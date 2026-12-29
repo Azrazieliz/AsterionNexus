@@ -462,6 +462,7 @@ internal object NexusComicReviewDialog{
             if(e.dialogueKey!=null)panel.addView(label(when(p.orderStatus){
                 "owner"->"Your saved page order · wording and artwork still require review."
                 "changed_regions"->"The text regions changed. Your earlier order was not applied."
+                "ambiguous"->"Competing source-panel layouts. Confirm the exact speech sequence before automatic release."
                 else->"Suggested page order · check the speech sequence against the original."
             }))
             panel.addView(label(e.reason))

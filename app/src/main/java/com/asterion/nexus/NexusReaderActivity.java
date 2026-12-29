@@ -1616,7 +1616,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         current=index;requestedPage=index;renderFailed=false;
         opening.setVisibility(View.INVISIBLE);
         if(first)setReaderChrome(false);
-        String label=mode==0&&book!=null?NexusReaderContents.visible(book.chapterTitle(index)):
+        String label=mode==0&&book!=null?NexusReaderContents.visible(book.chapterDisplayTitle(index)):
             mode==7?spreadsheetLabel(index):"";
         position.setText((index+1)+" / "+count+(label.isBlank()?"":" · "+label));
         syncReadingSeek();

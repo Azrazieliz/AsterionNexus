@@ -99,7 +99,9 @@ internal object NexusComicEdition {
     internal fun render(original:Bitmap,result:NexusBookOcr.Result,language:String,translate:(String)->String,stop:()->Boolean):Pair<Bitmap,JSONObject> =
         render(original,result,language,translate,stop){_,_->null}
     internal fun render(original:Bitmap,result:NexusBookOcr.Result,language:String,translate:(String)->String,stop:()->Boolean,
-                        order:NexusComicDialogue.Choice?=null,corrected:(String,String)->String?):Pair<Bitmap,JSONObject>{
+                        order:NexusComicDialogue.Choice?=null,
+                        contextual:((String,NexusProseContext.Prior?,String?,Boolean)->String)?=null,
+                        corrected:(String,String)->String?):Pair<Bitmap,JSONObject>{
         val w=original.width;val h=original.height
         NexusComicResources.estimate(w,h) // guard bitmap extent even for direct render callers
         // Keep native resolution without a third page-sized allocation.
@@ -196,11 +198,52 @@ internal object NexusComicEdition {
             }
             val candidates=groups.values.map{dialogue(it.first,it.second)}+localGroups.map{dialogue(null,it)}
             val byKey=candidates.associateBy{it.block.key}
-            val schedule=NexusComicDialogue.plan(candidates.map{it.block},language,stop){x,start,end,from,to->
+            fun layout(blocks:List<NexusComicDialogue.Block>)=NexusComicDialogue.plan(blocks,language,stop){x,start,end,from,to->
                 NexusComicDialogue.gutter(x,start,end,from,to,pixel)
-            }.withOwner(order)
-            for(dialogueKey in schedule.keys){
+            }
+            val untouched=recognized.filter{!NexusTranslationQueue.hasCjk(it.text)}.map{line->
+                val key=NexusLorePolicy.digest("observed-source:"+language+":"+w+":"+h+":"+line.id+":"+
+                    NexusComicReviewPolicy.regionKey(line.text,rect(line.box).toString()))
+                key to line
+            }
+            // Include observed nontranslated text in source-panel geometry.
+            // These are NOT new dialogue correction addresses. Existing
+            // owner permutations continue to address the exact translated
+            // source geometry/wording they originally selected.
+            val completeLayout=layout(candidates.map{it.block}+untouched.map{(key,line)->
+                val b=line.box;NexusComicDialogue.Block(key,b.left,b.top,b.right,b.bottom)
+            })
+            val sourcePlan=layout(candidates.map{it.block})
+            val schedule=(if(completeLayout.confirmed)completeLayout.copy(keys=completeLayout.keys.filter{it in byKey})
+                else sourcePlan).withOwner(order)
+            val sourceLayout=completeLayout.receipt()
+                .put("untouched",JSONArray(untouched.map{(key,line)->JSONObject().put("key",key)
+                    .put("rect",rect(line.box)).put("source",line.text)}))
+            fun readingLines(d:Dialogue):List<Line>{
+                val lines=d.lines
+                val verticalOrder=if(d.safe!=null)language=="ja"&&lines.count{it.box.height()>it.box.width()*1.5}*2>=lines.size
+                    else lines.all(::vertical)
+                return if(verticalOrder)lines.sortedWith(compareByDescending<Line>{it.box.centerX()}.thenBy{it.box.top})
+                    else lines.sortedWith(compareBy<Line>{it.box.top}.thenBy{it.box.left})
+            }
+            fun literal(d:Dialogue)=readingLines(d).joinToString(if(language=="ja")"" else " "){it.text}
+            val sources=schedule.keys.associateWith{literal(byKey.getValue(it))}
+            val layoutRanks=completeLayout.keys.withIndex().associate{it.value to it.index}
+            fun adjacent(a:String,b:String)=schedule.confirmed&&(untouched.isEmpty()||
+                completeLayout.confirmed&&layoutRanks.getValue(b)==layoutRanks.getValue(a)+1)
+            var preceding:NexusProseContext.Prior?=null
+            for((ordinal,dialogueKey) in schedule.keys.withIndex()){
                 if(stop())throw InterruptedIOException("Comic edition paused")
+                val prior=preceding?.takeIf{adjacent(it.key,dialogueKey)}
+                // Failed/abstained regions break the contextual chain; an
+                // actual source neighbor can still be a bounded lookahead.
+                preceding=null
+                val next=schedule.keys.getOrNull(ordinal+1)?.takeIf{adjacent(dialogueKey,it)}?.let(sources::getValue)
+                val leading=ordinal==0&&schedule.confirmed&&(untouched.isEmpty()||
+                    completeLayout.confirmed&&completeLayout.keys.firstOrNull()==dialogueKey)
+                fun infer(source:String)=if(contextual!=null&&schedule.confirmed)contextual.invoke(source,prior,next,leading)else translate(source)
+                fun accepted(source:String,english:String){if(schedule.confirmed)
+                    preceding=NexusProseContext.Prior(dialogueKey,source,english)}
                 val (safe,lines)=byKey.getValue(dialogueKey)
                 if(safe!=null){
                     fun reject(reason:String){for(line in lines)unresolved.put(evidence(line).put("dialogue_key",dialogueKey).put("reason",reason))}
@@ -222,10 +265,8 @@ internal object NexusComicEdition {
                         if(unsafe)break
                     }
                     if(unsafe){reject("Artwork or unknown ink overlaps lettering");continue}
-                    val vertical=language=="ja"&&lines.count{it.box.height()>it.box.width()*1.5}*2>=lines.size
-                    val ordered=if(vertical)lines.sortedWith(compareByDescending<Line>{it.box.centerX()}.thenBy{it.box.top})
-                        else lines.sortedWith(compareBy<Line>{it.box.top}.thenBy{it.box.left})
-                    val source=ordered.joinToString(if(language=="ja")"" else " "){it.text}
+                    val ordered=readingLines(byKey.getValue(dialogueKey))
+                    val source=sources.getValue(dialogueKey)
                     val geometry=JSONArray(ordered.map{rect(it.box)})
                     val key=NexusComicReviewPolicy.regionKey(source,geometry.toString())
                     fun wordingEvidence()=JSONObject().put("dialogue_key",dialogueKey).put("key",key).put("regions",JSONArray(ordered.map{it.id}))
@@ -234,7 +275,7 @@ internal object NexusComicEdition {
                     fun rejectWording(reason:String,english:String?=null){
                         unresolved.put(wordingEvidence().put("reason",reason).put("english",english?:JSONObject.NULL))
                     }
-                    val text=try{corrected(key,source)?:translate(source)}catch(e:InterruptedException){throw e}catch(e:InterruptedIOException){throw e}catch(e:Exception){rejectWording("Translation or approved lore needs review");continue}
+                    val text=try{corrected(key,source)?:infer(source)}catch(e:InterruptedException){throw e}catch(e:InterruptedIOException){throw e}catch(e:Exception){rejectWording("Translation or approved lore needs review");continue}
                     if(text.isBlank()||NexusTranslationQueue.hasCjk(text)){rejectWording("Incomplete English text");continue}
                     val center = Rect(safe.box).apply { inset(width() / 5, height() / 6) }
                     val lettering = if (center.width() * center.height() > box.width() * box.height() &&
@@ -263,11 +304,11 @@ internal object NexusComicEdition {
                     val changed = Rect(box).apply { union(lettering) }
                     replaced.put(wordingEvidence().put("english",text).put("rect",rect(changed))
                         .put("lettering",layer.evidence).put("restoration",JSONObject().put("method","enclosed-fill-ink-mask/1")))
+                    accepted(source,text)
                     continue
                 }
-                val ordered=if(lines.all(::vertical))lines.sortedWith(compareByDescending<Line>{it.box.centerX()}.thenBy{it.box.top})
-                    else lines.sortedWith(compareBy<Line>{it.box.top}.thenBy{it.box.left})
-                val source=ordered.joinToString(if(language=="ja")"" else " "){it.text}
+                val ordered=readingLines(byKey.getValue(dialogueKey))
+                val source=sources.getValue(dialogueKey)
                 val geometry=JSONArray(ordered.map{rect(it.box)})
                 val key=NexusComicReviewPolicy.regionKey(source,geometry.toString())
                 val region=Rect(ordered.first().box)
@@ -292,7 +333,7 @@ internal object NexusComicEdition {
                     line.box.right-patch.left,line.box.bottom-patch.top)}
                 val mask=NexusComicLetteringMask.plan(pixels,pw,ph,boxes,stop)
                 if(mask==null){reject("Local artwork is not independently predictable; original lettering retained");continue}
-                val text=try{corrected(key,source)?:translate(source)}
+                val text=try{corrected(key,source)?:infer(source)}
                     catch(e:InterruptedException){throw e}
                     catch(e:InterruptedIOException){throw e}
                     catch(e:Exception){reject("Translation or approved lore needs review");continue}
@@ -337,10 +378,11 @@ internal object NexusComicEdition {
                         .put("held_out_mean_channel_error",mask.heldOutMean).put("held_out_max_channel_error",mask.heldOutMaximum)
                         .put("ink",if(mask.lightInk)"light" else "dark")
                         .put("status","visual_review_required")))
+                accepted(source,text)
             }
             return out to JSONObject().put("width",w).put("height",h).put("replaced",replaced).put("unresolved",unresolved)
                 .put("ocr_model",result.modelId).put("ocr_version",result.modelVersion).put("detected",result.boxesDetected)
-                .put("source_language",language).put("dialogue_order",schedule.receipt())
+                .put("source_language",language).put("dialogue_order",schedule.receipt()).put("source_layout",sourceLayout)
         }catch(e:Throwable){out.recycle();throw e}
     }
     private fun atomic(file:File,bytes:ByteArray){
@@ -375,7 +417,9 @@ internal object NexusComicEdition {
         step(context,item,work,next,language,revision,stop,translate,checkpoint){_,_,_->null}
     fun step(context:Context,item:NexusRegistry.Item,work:File,next:Int,language:String,revision:String,
              stop:()->Boolean,translate:(String)->String,checkpoint:(Int,Int)->Unit,
-             order:NexusComicDialogue.Choice?=null,corrected:(Int,String,String)->String?):File?{
+             order:NexusComicDialogue.Choice?=null,
+             contextual:((String,NexusProseContext.Prior?,String?,Boolean)->String)?=null,
+             corrected:(Int,String,String)->String?):File?{
         require(supports(item.mime))
         NexusRasterEdition.open(context,item,true).use{pages->
             val count=pages.count
@@ -401,7 +445,7 @@ internal object NexusComicEdition {
                         NexusBookOcr.stagedPage(context,input,language)
                     }finally{AtomicFile(input).delete()}
                     require(ocr.sourceWidth>0&&ocr.sourceHeight>0){"OCR geometry unavailable"}
-                    val (rendered,receipt)=render(original,ocr,language,translate,stop,order){key,source->corrected(next,key,source)}
+                    val (rendered,receipt)=render(original,ocr,language,translate,stop,order,contextual){key,source->corrected(next,key,source)}
                     val page=File(work,"comic-"+next+".png")
                     val expected=try{
                         png(rendered,page,minOf(NexusComicResources.PAGE_BYTES,NexusPhoneBudget.spendable(work)),stop)

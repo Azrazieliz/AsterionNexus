@@ -707,6 +707,7 @@ internal object NexusBookEnglishStaging {
                         row.optString("policy")==POLICY&&row.optString("source")==sourceSha&&row.optString("sourceSha256")==sha&&
                             row.optString("terms")==terms.policy&&row.optString("sourcePath")==path&&row.optLong("sourceBytes")==entry.length&&
                             row.optInt("page",-1)==i&&row.optBoolean("complete")&&row.has("reading")&&
+                            (!row.optBoolean("changed")||row.optString("dialogueMethod")==NexusComicDialogue.METHOD)&&
                             (!row.optBoolean("changed")||rendered.isFile&&rendered.length()==row.optLong("outputBytes")&&hash(rendered,stop)==row.optString("outputSha256"))
                     }
                     val row=if(retrieved!=null){
@@ -723,17 +724,32 @@ internal object NexusBookEnglishStaging {
                                 throw Incomplete("A readable illustrated page contains unsupported-language lettering")
                             val before=passages.translations;val beforeComparison=passages.comparisons
                             var outputSha=sha;var outputBytes=entry.length
-                            var lettering=0;var outputModel="";var reading:JSONObject?=null
+                            var lettering=0;var outputModel="";var reading:JSONObject?=null;var dialogueMethod=""
                             if(foreign.isNotEmpty()){
                                 val languages=foreign.map{sourceLanguage(it.text,null,declared)}.toSet()
                                 if(languages.size!=1)throw Incomplete("One illustrated page contains incompatible source languages; its exact lettering remains unresolved")
                                 val lang=languages.single();var occurrence=0
                                 val (image,receipt)=NexusComicEdition.render(bitmap,ocr,lang,{literal->
+                                    // Ambiguous source schedule cannot supply
+                                    // an admitted neighbor; this draft is held.
+                                    passages.reset()
                                     passages.translate(literal,lang,"comic:$i:"+(occurrence++))
-                                },stop)
+                                },stop,contextual={literal,prior,following,leading->
+                                    if(prior==null&&!leading)passages.reset()
+                                    passages.translate(literal,lang,"comic:$i:"+(occurrence++),following)
+                                }){_,_->null}
                                 try{
                                     if(receipt.getJSONArray("unresolved").length()!=0||receipt.getJSONArray("replaced").length()==0)
                                         throw Incomplete("Comic page ${i+1} still has unresolved source lettering or artwork overlap")
+                                    if(!NexusComicDialogue.permitsAutomatic(receipt))
+                                        throw Incomplete("Comic page ${i+1} has competing source dialogue orders; automatic release held")
+                                    dialogueMethod=NexusComicDialogue.METHOD
+                                    val layout=receipt.getJSONObject("source_layout")
+                                    val actual=receipt.getJSONObject("dialogue_order").getJSONArray("keys")
+                                    val full=layout.getJSONArray("keys")
+                                    if(layout.optInt("ambiguous_sections",-1)!=0||
+                                        full.length()==0||actual.length()==0||
+                                        full.getString(full.length()-1)!=actual.getString(actual.length()-1))passages.reset()
                                     val regions=NexusComicReviewPolicy.entries(receipt)
                                     if(regions.any{!it.replaced||!NexusComicReviewPolicy.validWording(it.english)})
                                         throw Incomplete("Comic page ${i+1} retains incomplete lettering evidence")
@@ -756,7 +772,7 @@ internal object NexusBookEnglishStaging {
                                 .put("page",i).put("sourcePath",path).put("sourceSha256",sha).put("sourceBytes",entry.length)
                                 .put("outputSha256",outputSha).put("outputBytes",outputBytes).put("changed",lettering>0)
                                 .put("width",bitmap.width).put("height",bitmap.height).put("complete",true)
-                                .put("letteringRegions",lettering).put("detected",ocr.boxesDetected).put("ocrModel",ocr.modelId+":"+ocr.modelVersion)
+                                .put("letteringRegions",lettering).put("dialogueMethod",dialogueMethod).put("detected",ocr.boxesDetected).put("ocrModel",ocr.modelId+":"+ocr.modelVersion)
                                 .put("outputOcrModel",outputModel).put("hasEnglish",lettering>0||ocr.regions.any{latin(it.text)})
                                 .put("reading",reading?:JSONObject.NULL)
                                 .put("stats",passages.stats(before,beforeComparison)).put("context",passages.contextState()).also{save(saved,it)}

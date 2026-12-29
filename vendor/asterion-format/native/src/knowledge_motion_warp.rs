@@ -177,7 +177,11 @@ fn frame(source:&Surface<'_>,out:&mut Vec<[f32;4]>,pos:Position,plane:usize,w:us
 pub(super) fn retime(source:Surface<'_>,w:usize,h:usize,t:usize,m:&Motion,gain:f64,b:&mut Budget<'_>)->Result<()>{
     retime_directional(source,w,h,t,m,gain,None,b).map(|_|())
 }
-pub(super) fn retime_directional(mut source:Surface<'_>,w:usize,h:usize,t:usize,m:&Motion,gain:f64,directions:Option<&[directional::Desired]>,b:&mut Budget<'_>)->Result<Value>{
+pub(super) fn retime_directional(source:Surface<'_>,w:usize,h:usize,t:usize,m:&Motion,gain:f64,directions:Option<&[directional::Desired]>,b:&mut Budget<'_>)->Result<Value>{
+    retime_with_adaptive(source,w,h,t,m,gain,directions,None,b)
+}
+pub(super) fn retime_with_adaptive(mut source:Surface<'_>,w:usize,h:usize,t:usize,m:&Motion,gain:f64,directions:Option<&[directional::Desired]>,
+    adaptive:Option<&adaptive_retime::Clock<'_>>,b:&mut Budget<'_>)->Result<Value>{
     let axis=usize::min(i32::MAX as usize-8,usize::MAX/4);
     if w==0||h==0||w>axis||h>axis||t<3{return Err("E_SHAPE: Motion frame geometry".into())}
     let pixels=w.checked_mul(h).ok_or("E_LIMIT: Motion frame")?;
@@ -258,15 +262,36 @@ pub(super) fn retime_directional(mut source:Surface<'_>,w:usize,h:usize,t:usize,
             // source observations in the registered interpolation.
         }
     }
-    render_with_regions(&mut source,&map,plane,w,h,available-bank_bytes,(!bank.is_empty()).then_some(bank.as_slice()),b)?;
-    Ok(proof)
+    let mut local_bank=None;let mut local_proof=Value::Null;let mut local_bytes=0;
+    if let Some(clock)=adaptive{
+        let baseline=(0..t).map(|f|if f==0{0.}else if f==t-1{(t-1)as f64}else{map[f].lo as f64+map[f].frac}).collect::<Vec<_>>();
+        let current=available-bank_bytes;
+        if let Some(mut alignment)=b.with_memory_cap(current,|b|adaptive_retime::align(clock,&source,w,h,t,&baseline,gain,current,b))?{
+            if alignment.resident<current&&room_for(&map,current-alignment.resident,b)?{
+                if let Some(times)=alignment.candidate.take(){
+                    let mut candidate=map.clone();
+                    for f in 1..t-1{let at=times[f];let lo=(at.floor()as usize).min(t-2);candidate[f]=Position{lo,frac:at-lo as f64};}
+                    if room_for(&candidate,current-alignment.resident,b)?{map=candidate;}
+                    else{alignment.proof["clockChanged"]=json!(false);alignment.proof["clockResourceDeferred"]=json!(true);}
+                }
+                local_bytes=alignment.resident;local_proof=alignment.proof;local_bank=Some(alignment.bank);
+            }
+        }
+    }
+    let registered=render_with_regions(&mut source,&map,plane,w,h,available-bank_bytes-local_bytes,
+        (!bank.is_empty()).then_some(bank.as_slice()),local_bank.as_deref(),b)?;
+    if !local_proof.is_null(){
+        local_proof["verifiedAdaptiveRegistrationCellUses"]=json!(registered);
+        Ok(json!({"schema":"asterion.e04-retiming-witnesses/1","directional":proof,"adaptive":local_proof}))
+    }else{Ok(proof)}
 }
 
 #[cfg(test)]
 fn render(source:&mut Surface<'_>,map:&[Position],plane:usize,w:usize,h:usize,available:u64,b:&mut Budget<'_>)->Result<()>{
-    render_with_regions(source,map,plane,w,h,available,None,b)
+    render_with_regions(source,map,plane,w,h,available,None,None,b).map(|_|())
 }
-fn render_with_regions(source:&mut Surface<'_>,map:&[Position],plane:usize,w:usize,h:usize,available:u64,coarse:Option<&[directional::Observed]>,b:&mut Budget<'_>)->Result<()>{
+fn render_with_regions(source:&mut Surface<'_>,map:&[Position],plane:usize,w:usize,h:usize,available:u64,coarse:Option<&[directional::Observed]>,
+    adaptive:Option<&[Vec<adaptive_retime::Anchor>]>,b:&mut Budget<'_>)->Result<usize>{
     let Plan{order,last,peak}=plan(map,b)?;
     let grid=(w.div_ceil(8)as u64).checked_mul(h.div_ceil(8)as u64).ok_or("E_LIMIT: Motion tile grid")?;
     let pending=(w as u64).checked_mul(h as u64).and_then(|n|n.checked_mul(peak as u64))
@@ -280,6 +305,7 @@ fn render_with_regions(source:&mut Surface<'_>,map:&[Position],plane:usize,w:usi
     // product-resolution or animation-duration ceiling.
     let cache_slots=usize::try_from((free/field_bytes).min(map.len()as u64))?;
     let mut fields=std::collections::VecDeque::<(usize,Vec<FlowCell>)>::new();
+    let mut verified_uses=0usize;
     let mut final_pair_use=vec![0usize;map.len()];
     for (i,&f) in order.iter().enumerate(){if map[f].frac>1e-8&&map[f].frac<1.-1e-8{final_pair_use[map[f].lo]=i;}}
     let mut waiting=Vec::new();waiting.try_reserve_exact(map.len())?;waiting.resize_with(map.len(),||None::<Vec<[f32;4]>>);
@@ -293,8 +319,9 @@ fn render_with_regions(source:&mut Surface<'_>,map:&[Position],plane:usize,w:usi
                 fields.remove(index).ok_or("E_INTEGRITY: retained Motion pair field")?.1
             }else{
                 if fields.len()>=cache_slots{fields.pop_front();}
-                displacement_with_regions(source,plane,w,h,pos.lo,coarse.and_then(|rows|rows.get(pos.lo)),b)?
+                displacement_with_regions(source,plane,w,h,pos.lo,coarse.and_then(|rows|rows.get(pos.lo)),adaptive.and_then(|rows|rows.get(pos.lo)).map(Vec::as_slice),b)?
             };
+            verified_uses=verified_uses.checked_add(field.iter().filter(|cell|cell.adaptive).count()).ok_or("E_LIMIT: adaptive registered cell uses")?;
             frame_registered(source,&mut plate,pos,plane,w,h,&field,b)?;
             if final_pair_use[pos.lo]>i{fields.push_back((pos.lo,field));}
         }else{frame_registered(source,&mut plate,pos,plane,w,h,&[],b)?;}
@@ -313,7 +340,7 @@ fn render_with_regions(source:&mut Surface<'_>,map:&[Position],plane:usize,w:usi
         }
     }
     if waiting.iter().any(Option::is_some){return Err("E_INTEGRITY: unpublished Motion output".into())}
-    Ok(())
+    Ok(verified_uses)
 }
 
 #[cfg(test)]

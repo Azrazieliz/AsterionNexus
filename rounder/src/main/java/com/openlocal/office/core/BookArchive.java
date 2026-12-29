@@ -30,18 +30,12 @@ public final class BookArchive implements Closeable {
     private final SeekableZip zip;
     private final ParcelFileDescriptor tempDescriptor;
     private final String token;
-    private final ArrayList<Chapter> chapters = new ArrayList<>();
-    private final LinkedHashMap<String,String> titles = new LinkedHashMap<>();
-    // Only package-declared passive resources may be served to EPUB WebView.
-    // Scripts, active HTML, arbitrary ZIP entries and external network remain denied.
-    private final Map<String,String> passiveResources = new HashMap<>();
-    private boolean fixedLayout = false;
-    private String bookTitle = "";
-    private String author = "";
-    private final java.util.LinkedHashSet<String> declaredLanguages=new java.util.LinkedHashSet<>();
-    private String preferredCoverName = null;
-    private final ArrayList<String> archiveImages = new ArrayList<>();
-    private final ArrayList<String> archiveAll = new ArrayList<>();
+    private final EpubMetadataLease metadataLease;
+    private final EpubPackageIndex packageIndex;
+    private final long files,imageMembers,relevantMembers;
+    private final LinkedHashMap<Integer,EpubPackageIndex.Chapter> chapterCache=
+        new LinkedHashMap<>(32,0.75f,true);
+    private long cachedTitleUnits;
     /** Preferred bounded authored-section size, not a document/file ceiling. */
     public static final int PREFERRED_CHAPTER_SECTION_BYTES=6*1024*1024;
     /** Compatibility parsers that return a complete DOM/string use actual
@@ -51,16 +45,6 @@ public final class BookArchive implements Closeable {
         Runtime runtime=Runtime.getRuntime();
         long free=Math.max(0L,runtime.maxMemory()-(runtime.totalMemory()-runtime.freeMemory()));
         return (int)Math.min(Integer.MAX_VALUE-8L,Math.max(0L,free/12L));
-    }
-    private static final int MAX_IMAGE_BYTES=128*1024*1024;
-
-    private static final class Chapter {
-        final String name;
-        final String title;
-        final boolean fixed,declaredTitle;
-        Chapter(String name,String title,boolean fixed,boolean declaredTitle){
-            this.name=name;this.title=title;this.fixed=fixed;this.declaredTitle=declaredTitle;
-        }
     }
 
     public BookArchive(Context ctx,Uri source,boolean epub) throws Exception {
@@ -88,7 +72,9 @@ public final class BookArchive implements Closeable {
         File temp=null;
         SeekableZip opened=null;
         ParcelFileDescriptor spoolHandle=null;
+        EpubMetadataLease lease=null;EpubPackageIndex catalog=null;
         try {
+            lease=new EpubMetadataLease(context);
             long providerStart=android.os.SystemClock.elapsedRealtime();
             handle=descriptorSource==null?context.getContentResolver().openFileDescriptor(uri,"r"):
                 descriptorSource.open();
@@ -118,7 +104,7 @@ public final class BookArchive implements Closeable {
                 // provider-owned FDs and does not download/copy them a second time.
                 long indexStart=android.os.SystemClock.elapsedRealtime();
                 android.util.Log.i("FG_PERF","ZIP_INDEX_BEGIN");
-                opened=new SeekableZip(handle);
+                opened=new SeekableZip(handle,new File(lease.directory,"directory.sqlite"));
                 android.util.Log.i("FG_PERF","ZIP_INDEX_ms="+
                     (android.os.SystemClock.elapsedRealtime()-indexStart));
             } catch(IOException indexError) {
@@ -133,33 +119,23 @@ public final class BookArchive implements Closeable {
                 temp=completed; // removed on close, never retained as a book cache
                 spoolHandle=ParcelFileDescriptor.open(completed,
                     ParcelFileDescriptor.MODE_READ_ONLY);
-                opened=new SeekableZip(spoolHandle);
+                opened=new SeekableZip(spoolHandle,new File(lease.directory,"directory.sqlite"));
             }
             zip=opened;
             descriptor=handle;
             temporary=temp;
             tempDescriptor=spoolHandle;
-            Enumeration<? extends ZipEntry> entries=zip.entries();
-            // The common SeekableZip admission already checked the complete
-            // entry count and retained metadata against the current heap.
-            while(entries.hasMoreElements()){
-                if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
-                ZipEntry entry=entries.nextElement();
-                String name=entry.getName();
-                if(!entry.isDirectory()){
-                    archiveAll.add(name);
-                    if(isReadablePage(name))archiveImages.add(name);
-                }
-            }
-            // Comic reading order is 1, 2, 3 ... 10, NOT 1, 10, 2.
-            archiveImages.sort(BookArchive::compareNatural);
-            archiveAll.sort(BookArchive::compareNatural);
-            if(epub)readPackage();
-        }catch(Exception failure){
+            metadataLease=lease;
+            files=zip.fileCount();imageMembers=zip.imageCount();relevantMembers=zip.relevantCount();
+            if(epub)catalog=EpubPackageIndex.open(zip,new File(lease.directory,"package.sqlite"));
+            packageIndex=catalog;
+        }catch(Exception|OutOfMemoryError failure){
+            if(catalog!=null)try{catalog.close();}catch(Exception ignored){}
             if(opened!=null)try{opened.close();}catch(IOException ignored){}
             if(handle!=null)try{handle.close();}catch(IOException ignored){}
             if(spoolHandle!=null)try{spoolHandle.close();}catch(IOException ignored){}
             if(temp!=null)temp.delete();
+            if(lease!=null)try{lease.close();}catch(IOException ignored){}
             throw failure;
         }
     }
@@ -172,35 +148,41 @@ public final class BookArchive implements Closeable {
         return -1L;
     }
     public String token(){return token;}
-    public String title(){return bookTitle;}
-    public String author(){return author;}
-    public int chapterCount(){return chapters.size();}
-    public int imageCount(){return archiveImages.size();}
-    /** EPUB manifest cover (when present) or first raster illustration.
-     * ZIP/CBZ: always use the first numerically ordered image. */
-    public String preferredCover() {
-        if(preferredCoverName!=null&&zip.getEntry(preferredCoverName)!=null
-           &&isRaster(preferredCoverName))return preferredCoverName;
-        for(String image:archiveImages)if(isRaster(image))return image;
+    public String title(){return packageIndex==null?"":packageIndex.title();}
+    public String author(){return packageIndex==null?"":packageIndex.author();}
+    public int chapterCount(){return packageIndex==null?0:packageIndex.count();}
+    public int imageCount(){return Math.toIntExact(imageMembers);}
+    private synchronized EpubPackageIndex.Chapter chapterAt(int index){
+        if(packageIndex==null||index<0||index>=chapterCount())return null;
+        EpubPackageIndex.Chapter found=chapterCache.get(index);if(found!=null)return found;
+        found=packageIndex.chapter(index);
+        if(found!=null){
+            long units=(long)found.path().length()+found.title().length()+32;
+            // Small reusable metadata cache, not a document/title ceiling.
+            long budget=256L*1024;
+            if(units<=budget){
+                while(!chapterCache.isEmpty()&&cachedTitleUnits+units>budget){
+                    var it=chapterCache.entrySet().iterator();var old=it.next().getValue();
+                    cachedTitleUnits-=old.path().length()+old.title().length()+32L;it.remove();
+                }
+                chapterCache.put(index,found);cachedTitleUnits+=units;
+            }
+        }
+        return found;
+    }
+    /** Declared package cover or first actually indexed raster member. */
+    public String preferredCover(){
+        String declared=packageIndex==null?null:packageIndex.cover();
+        if(declared!=null&&zip.getEntry(declared)!=null&&isRaster(declared))return declared;
+        for(long i=0;i<imageMembers;i++)try{
+            String name=zip.imageAt(i).getName();if(isRaster(name))return name;
+        }catch(IOException unavailable){return null;}
         return null;
     }
     private static boolean isRaster(String path){
         return isImage(path)&&!path.toLowerCase(Locale.ROOT).endsWith(".svg");
     }
-    /** A ZIP is a comic when nearly all displayable entries are image pages,
-     * independent of the ZIP extension or enclosing directory name.
-     * Metadata/hidden files do not influence classification. */
-    public boolean comicLike(){
-        if(archiveImages.size()<2)return false;
-        int readable=0;
-        for(String name:archiveAll){
-            String base=name.substring(name.lastIndexOf('/')+1);
-            if(base.startsWith(".")||name.startsWith("__MACOSX/")||
-               base.equalsIgnoreCase("Thumbs.db"))continue;
-            readable++;
-        }
-        return readable>=2&&archiveImages.size()*10L>=readable*8L;
-    }
+    public boolean comicLike(){return imageMembers>=2&&relevantMembers>=2&&imageMembers>=Math.ceil(relevantMembers*0.8d);}
     public static int compareNatural(String left,String right){
         int a=0,b=0;
         while(a<left.length()&&b<right.length()){
@@ -227,78 +209,97 @@ public final class BookArchive implements Closeable {
         }
         return Integer.compare(left.length()-a,right.length()-b);
     }
-    public String imageName(int index){return archiveImages.get(index);}
+    public String imageName(int index){
+        try{return zip.imageAt(index).getName();}catch(IOException e){throw new IllegalStateException("Image member unavailable",e);}
+    }
     public String assetUrl(String name){return "https://fg-assets.invalid/book/"+token+"/"+encodePath(name);}
     public JSONObject metadata() throws Exception {
         JSONObject object=new JSONObject();
         object.put("type","epub");
         object.put("format","epub");
-        object.put("title",bookTitle);
-        object.put("author",author);
-        object.put("declaredLanguages",new JSONArray(declaredLanguages));
-        object.put("chapters",chapters.size());
+        object.put("title",title());
+        object.put("author",author());
+        object.put("declaredLanguages",new JSONArray(packageIndex==null?List.of():packageIndex.languages()));
+        object.put("chapters",chapterCount());
         object.put("token",token);
         return object;
     }
     public JSONArray contents() throws Exception {
         JSONArray list=new JSONArray();
-        for(int i=0;i<chapters.size();i++){
-            Chapter c=chapters.get(i);
-            list.put(new JSONObject().put("index",i).put("title",c.title));
+        for(int i=0;i<chapterCount();i++){
+            list.put(new JSONObject().put("index",i).put("title",chapterTitle(i)));
         }
         return list;
     }
     public JSONObject chapter(int index) throws Exception {
-        if(index<0||index>=chapters.size())throw new IOException("Chapter index out of range");
-        Chapter c=chapters.get(index);
-        byte[] data=readSmall(c.name,domReadBudget());
+        EpubPackageIndex.Chapter c=chapterAt(index);
+        if(c==null)throw new IOException("Chapter index out of range");
+        byte[] data=readSmall(c.path(),domReadBudget());
         return new JSONObject()
-            .put("index",index).put("title",c.title)
-            .put("base",assetUrl(c.name)).put("fixed_layout",c.fixed)
+            .put("index",index).put("title",c.title())
+            .put("base",assetUrl(c.path())).put("fixed_layout",c.fixed())
             .put("html",new String(data,StandardCharsets.UTF_8));
     }
     /** Open the actual spine member without allocating its decoded body.
      * SeekableZip owns the declared expansion/CRC validation. Consumers
      * must read through EOF, and close the returned independent descriptor. */
     public InputStream chapterStream(int index) throws IOException {
-        if(index<0||index>=chapters.size())throw new IOException("Chapter index out of range");
-        ZipEntry entry=zip.getEntry(chapters.get(index).name);
+        EpubPackageIndex.Chapter chapter=chapterAt(index);
+        if(chapter==null)throw new IOException("Chapter index out of range");
+        ZipEntry entry=zip.getEntry(chapter.path());
         if(entry==null||entry.isDirectory())throw new IOException("Missing chapter member");
-        return zip.getInputStream(entry);
+        return zip.verifiedMember(entry);
     }
     public long chapterBytes(int index) throws IOException {
-        if(index<0||index>=chapters.size())throw new IOException("Chapter index out of range");
-        ZipEntry entry=zip.getEntry(chapters.get(index).name);
+        EpubPackageIndex.Chapter chapter=chapterAt(index);
+        if(chapter==null)throw new IOException("Chapter index out of range");
+        ZipEntry entry=zip.getEntry(chapter.path());
         if(entry==null||entry.getSize()<0)throw new IOException("Missing chapter extent");
         return entry.getSize();
     }
     public boolean chapterFixedLayout(int index){
-        return index>=0&&index<chapters.size()&&chapters.get(index).fixed;
+        EpubPackageIndex.Chapter chapter=chapterAt(index);return chapter!=null&&chapter.fixed();
     }
     /** Exact member identity, not a TOC label or a positional guess. */
     public String chapterMember(int index){
-        return index>=0&&index<chapters.size()?chapters.get(index).name:null;
+        EpubPackageIndex.Chapter chapter=chapterAt(index);return chapter==null?null:chapter.path();
     }
     public String chapterTitle(int index){
-        return index>=0&&index<chapters.size()?chapters.get(index).title:"";
+        EpubPackageIndex.Chapter chapter=chapterAt(index);return chapter==null?"":chapter.title();
+    }
+    /** Bounded display title; the full declared title remains available
+     * to the exact private text index and translation verification. */
+    public synchronized String chapterDisplayTitle(int index){
+        EpubPackageIndex.Chapter cached=chapterCache.get(index);
+        if(cached!=null){
+            String title=cached.title();if(title.length()<=320)return title;
+            int end=Character.isHighSurrogate(title.charAt(319))?319:320;return title.substring(0,end)+"…";
+        }
+        return packageIndex==null?"":packageIndex.displayTitle(index);
+    }
+    public record ContentsRow(int position,String title){}
+    public List<ContentsRow> contentsPage(String query,int after,int limit,android.os.CancellationSignal signal){
+        if(packageIndex==null)return List.of();
+        ArrayList<ContentsRow> result=new ArrayList<>();
+        for(var row:packageIndex.titles(query,after,limit,signal))result.add(new ContentsRow(row.ordinal(),row.title()));
+        return result;
     }
     /** Navigation labels may themselves be "Chapter N". Do not infer
      * their origin from the spelling of a Reader fallback. */
     public boolean chapterHasDeclaredTitle(int index){
-        return index>=0&&index<chapters.size()&&chapters.get(index).declaredTitle;
+        EpubPackageIndex.Chapter chapter=chapterAt(index);return chapter!=null&&chapter.declared();
     }
     public int chapterIndexForAsset(String requestedPath){
         if(requestedPath==null)return -1;
         String prefix="/book/"+token+"/";
         if(!requestedPath.startsWith(prefix))return -1;
         String path=decodePath(requestedPath.substring(prefix.length()));
-        for(int i=0;i<chapters.size();i++)if(chapters.get(i).name.equals(path))return i;
-        return -1;
+        return packageIndex==null?-1:packageIndex.indexOf(path);
     }
     public JSONArray images() throws Exception {
         JSONArray list=new JSONArray();
-        for(int i=0;i<archiveImages.size();i++) {
-            String entry=archiveImages.get(i);
+        for(int i=0;i<imageCount();i++) {
+            String entry=imageName(i);
             list.put(new JSONObject().put("index",i).put("name",entry)
                 .put("preview",true).put("streamed",true));
         }
@@ -306,11 +307,12 @@ public final class BookArchive implements Closeable {
     }
     public JSONArray fileList() throws Exception {
         JSONArray list=new JSONArray();
-        for(int i=0;i<archiveAll.size();i++){
-            String name=archiveAll.get(i);
-            ZipEntry e=zip.getEntry(name);
-            list.put(new JSONObject().put("name",name).put("size",e==null?-1:e.getSize())
-                .put("streamed",isImage(name)).put("preview",isImage(name)||isText(name)));
+        for(long start=0;start<files;start+=100L){
+            for(ZipEntry entry:zip.filePage(start,100)){
+                String name=entry.getName();
+                list.put(new JSONObject().put("name",name).put("size",entry.getSize())
+                    .put("streamed",isImage(name)).put("preview",isImage(name)||isText(name)));
+            }
         }
         return list;
     }
@@ -339,12 +341,17 @@ public final class BookArchive implements Closeable {
            path.contains("../")||path.equals(".."))return null;
         ZipEntry entry=zip.getEntry(path);
         if(entry==null||entry.isDirectory())return null;
-        String type=isImage(path)?mime(path):passiveResources.get(path);
+        String type=isImage(path)?mime(path):packageIndex==null?null:packageIndex.passiveMime(path);
         if(type==null)return null;
-        long limit=isImage(path)?MAX_IMAGE_BYTES:entry.getSize();
-        if(entry.getSize()>limit)throw new IOException("Book resource exceeds its decoding safety limit");
-        InputStream stream=zip.getInputStream(entry);
-        return new WebResourceResponse(type,type.equals("text/css")?"UTF-8":null,new BoundedStream(stream,limit));
+        if(entry.getSize()<0)throw new IOException("Book resource has no exact extent");
+        // Resource length is not a permanent archive-member ceiling. An
+        // unusually large inline raster is decoded at a bounded display
+        // resolution rather than asking WebView to materialize it all.
+        if(isImage(path)&&entry.getSize()>inlineImageBudget()){
+            if(isRaster(path))return sampled(entry);
+            throw new IOException("Not enough working memory for inline vector image");
+        }
+        return new WebResourceResponse(type,type.equals("text/css")?"UTF-8":null,zip.verifiedMember(entry));
     }
     /** Native sampled JPEG after an archive image fails to decode in WebView.
      * Bounded output and bounded pixel count prevent bitmap heap exhaustion.
@@ -357,51 +364,58 @@ public final class BookArchive implements Closeable {
         if(path.startsWith("/")||path.contains("../")||path.contains("\\")||
            path.indexOf('\0')>=0)return null;
         ZipEntry entry=zip.getEntry(path);
-        if(entry==null||entry.isDirectory()||!isImage(path)||
-           entry.getSize()>MAX_IMAGE_BYTES)return null;
-        android.graphics.BitmapFactory.Options opts=new android.graphics.BitmapFactory.Options();
-        opts.inJustDecodeBounds=true;
-        try(InputStream input=new BoundedStream(zip.getInputStream(entry),MAX_IMAGE_BYTES)){
-            android.graphics.BitmapFactory.decodeStream(input,null,opts);
-        }
-        if(opts.outWidth<=0||opts.outHeight<=0)return null;
-        int sample=1;
-        while(opts.outWidth/sample>4096||opts.outHeight/sample>4096||
-            (long)(opts.outWidth/sample)*(opts.outHeight/sample)>10000000L)
-            sample*=2;
-        opts.inJustDecodeBounds=false;
-        opts.inSampleSize=sample;
-        opts.inPreferredConfig=android.graphics.Bitmap.Config.RGB_565;
-        android.graphics.Bitmap decoded;
-        try(InputStream input=new BoundedStream(zip.getInputStream(entry),MAX_IMAGE_BYTES)){
-            decoded=android.graphics.BitmapFactory.decodeStream(input,null,opts);
-        }
-        if(decoded==null)throw new IOException("Archive image decoder returned no pixels");
-        java.io.ByteArrayOutputStream jpeg=new java.io.ByteArrayOutputStream(256*1024);
+        if(entry==null||entry.isDirectory()||!isRaster(path)||entry.getSize()<1)return null;
+        return sampled(entry);
+    }
+    private static long memoryHeadroom(){
+        Runtime runtime=Runtime.getRuntime();return Math.max(0L,runtime.maxMemory()-(runtime.totalMemory()-runtime.freeMemory()));
+    }
+    private static long inlineImageBudget(){return Math.max(1L,memoryHeadroom()/4);}
+    private WebResourceResponse sampled(ZipEntry entry)throws IOException{
+        android.graphics.Bitmap decoded=null;
         try{
-            if(!decoded.compress(android.graphics.Bitmap.CompressFormat.JPEG,86,jpeg))
-                throw new IOException("Archive fallback JPEG conversion failed");
-        }finally{decoded.recycle();}
-        android.util.Log.i("FG_IMAGE","ZIP_PAGE_SAMPLED sample="+sample+" bytes="+jpeg.size());
-        return new WebResourceResponse("image/jpeg",null,
-            new ByteArrayInputStream(jpeg.toByteArray()));
+            android.graphics.BitmapFactory.Options opts=new android.graphics.BitmapFactory.Options();opts.inJustDecodeBounds=true;
+            try(InputStream input=zip.verifiedMember(entry)){android.graphics.BitmapFactory.decodeStream(input,null,opts);}
+            if(opts.outWidth<=0||opts.outHeight<=0)throw new IOException("Archive image decoder returned no bounds");
+            long pixels=Math.max(1L,Math.min(10_000_000L,memoryHeadroom()/12));
+            int sample=1;
+            while(opts.outWidth/sample>4096||opts.outHeight/sample>4096||
+                (long)Math.max(1,opts.outWidth/sample)*Math.max(1,opts.outHeight/sample)>pixels){
+                if(sample>Integer.MAX_VALUE/2)throw new IOException("Not enough memory to display archive image");
+                sample*=2;
+            }
+            opts.inJustDecodeBounds=false;opts.inSampleSize=sample;opts.inPreferredConfig=android.graphics.Bitmap.Config.ARGB_8888;
+            try(InputStream input=zip.verifiedMember(entry)){
+                decoded=android.graphics.BitmapFactory.decodeStream(input,null,opts);
+                if(decoded==null)throw new IOException("Archive image decoder returned no pixels");
+                // Complete CRC/extent verification before returning decoded
+                // pixels; BitmapFactory may otherwise stop before ZIP EOF.
+                byte[] tail=new byte[65536];while(input.read(tail)!=-1)EpubMetadataLease.active();
+            }
+            ByteArrayOutputStream image=new ByteArrayOutputStream(256*1024);
+            boolean alpha=decoded.hasAlpha();
+            if(!decoded.compress(alpha?android.graphics.Bitmap.CompressFormat.PNG:android.graphics.Bitmap.CompressFormat.JPEG,86,image))
+                throw new IOException("Archive sampled image conversion failed");
+            return new WebResourceResponse(alpha?"image/png":"image/jpeg",null,new ByteArrayInputStream(image.toByteArray()));
+        }catch(OutOfMemoryError unavailable){throw new IOException("Not enough working memory for archive image",unavailable);}
+        finally{if(decoded!=null)decoded.recycle();}
     }
     /** Only the requested image is decompressed. Used by native bookshelf covers. */
     public InputStream coverStream(String name) throws IOException {
         if(name==null||!isImage(name))throw new IOException("Not a cover image");
         ZipEntry entry=zip.getEntry(name);
-        if(entry==null||entry.isDirectory()||entry.getSize()>128L*1024*1024)
-            throw new IOException("Cover is missing or exceeds decoding safety limit");
-        return zip.getInputStream(entry);
+        if(entry==null||entry.isDirectory()||entry.getSize()<1)
+            throw new IOException("Cover is missing");
+        return zip.verifiedMember(entry);
     }
     public String archiveEntry(int index) throws Exception {
-        if(index<0||index>=archiveImages.size())throw new IOException("Image index invalid");
-        return assetUrl(archiveImages.get(index));
+        if(index<0||index>=imageMembers)throw new IOException("Image index invalid");
+        return assetUrl(zip.imageAt(index).getName());
     }
     private ZipEntry boundImage(int index)throws IOException{
-        if(index<0||index>=archiveImages.size())throw new IOException("Image index invalid");
-        ZipEntry entry=zip.getEntry(archiveImages.get(index));
-        if(entry==null||entry.isDirectory()||entry.getSize()<=0||entry.getSize()>MAX_IMAGE_BYTES||entry.getCrc()<0)
+        if(index<0||index>=imageMembers)throw new IOException("Image index invalid");
+        ZipEntry entry=zip.imageAt(index);
+        if(entry==null||entry.isDirectory()||entry.getSize()<=0||entry.getCrc()<0)
             throw new IOException("Image member does not have a bounded length and checksum");
         return entry;
     }
@@ -410,16 +424,7 @@ public final class BookArchive implements Closeable {
         return boundImage(index).getSize();
     }
     public InputStream archiveImageForDetail(int index)throws IOException{
-        ZipEntry entry=boundImage(index);
-        final long crc=entry.getCrc();
-        return new CheckedInputStream(new BoundedStream(zip.getInputStream(entry),entry.getSize()),new CRC32()){
-            private int confirmEnd(int result)throws IOException{
-                if(result<0&&getChecksum().getValue()!=crc)throw new IOException("Image member checksum changed");
-                return result;
-            }
-            @Override public int read()throws IOException{return confirmEnd(super.read());}
-            @Override public int read(byte[] b,int off,int len)throws IOException{return confirmEnd(super.read(b,off,len));}
-        };
+        return zip.verifiedMember(boundImage(index));
     }
     /** ZIP metadata and Finder sidecar images must never become comic pages. */
     private static boolean isReadablePage(String name){
@@ -468,7 +473,7 @@ public final class BookArchive implements Closeable {
         ZipEntry e=zip.getEntry(path);
         if(e==null)throw new IOException("Book resource not found: "+path);
         if(e.getSize()>max)throw new IOException("A chapter is too large for one render section");
-        try(InputStream stream=zip.getInputStream(e)){
+        try(InputStream stream=zip.verifiedMember(e)){
             ByteArrayOutputStream output=new ByteArrayOutputStream();
             byte[] buffer=new byte[32768];int n;
             while((n=stream.read(buffer))!=-1){
@@ -558,125 +563,11 @@ public final class BookArchive implements Closeable {
         }
         return null;
     }
-    private void readPackage() throws Exception {
-        org.w3c.dom.Document container=document(readSmall("META-INF/container.xml",domReadBudget()));
-        NodeList roots=container.getElementsByTagNameNS("*","rootfile");
-        if(roots.getLength()==0)throw new IOException("EPUB is missing its package description");
-        String opf=field(element(roots.item(0)),"full-path");
-        if(opf.isBlank())throw new IOException("EPUB package path missing");
-        org.w3c.dom.Document packageDoc=document(readSmall(opf,domReadBudget()));
-        Element root=packageDoc.getDocumentElement();
-        bookTitle=contents(root,"title");author=contents(root,"creator");
-        NodeList languages=packageDoc.getElementsByTagNameNS("http://purl.org/dc/elements/1.1/","language");
-        for(int i=0;i<languages.getLength();i++){
-            String value=languages.item(i).getTextContent().trim();
-            if(!value.isEmpty())declaredLanguages.add(value);
-        }
-        NodeList layoutMetadata=packageDoc.getElementsByTagNameNS("*","meta");
-        for(int i=0;i<layoutMetadata.getLength();i++){
-            Element item=element(layoutMetadata.item(i));
-            if("rendition:layout".equals(field(item,"property"))&&
-                "pre-paginated".equals(item.getTextContent().trim()))fixedLayout=true;
-        }
-        String navPath=null;
-        String ncxPath=null;
-        Map<String,String> navTitles=new LinkedHashMap<>();
-        Map<String,String> byId=new LinkedHashMap<>();
-        Map<String,String> display=new LinkedHashMap<>();
-        NodeList manifest=packageDoc.getElementsByTagNameNS("*","item");
-        for(int i=0;i<manifest.getLength();i++){
-            Element item=element(manifest.item(i));
-            String id=field(item,"id"),href=field(item,"href");
-            if(id.isBlank()||href.isBlank())continue;
-            String name=normalPath(opf,href);
-            if(!name.isBlank()){
-                byId.put(id,name);display.put(id,href);
-                String properties=field(item,"properties");
-                String media=field(item,"media-type").trim().toLowerCase(Locale.ROOT);
-                if(media.equals("text/css")||media.equals("font/ttf")||media.equals("font/otf")||
-                    media.equals("font/woff")||media.equals("font/woff2")||
-                    media.equals("application/font-woff")||media.equals("application/font-sfnt")||
-                    media.equals("application/vnd.ms-opentype")||media.equals("application/x-font-ttf")||
-                    media.equals("application/x-font-opentype"))
-                    passiveResources.put(name,media);
-                if(Arrays.asList(properties.split("\\s+")).contains("nav"))navPath=name;
-                if("application/x-dtbncx+xml".equalsIgnoreCase(field(item,"media-type")))
-                    ncxPath=name;
-                // The selective-cover reader and full reader share the same
-                // manifest cover choice below.
-            }
-        }
-        preferredCoverName=manifestCover(packageDoc,opf,name->zip.getEntry(name)!=null);
-        // Navigation documents supply real editorial chapter titles. The
-        // ordinal fallback below is only a Reader label, never source text.
-        if(navPath!=null) {
-            try {
-                org.w3c.dom.Document navigation=document(readSmall(navPath,domReadBudget()));
-                NodeList links=navigation.getElementsByTagNameNS("*","a");
-                for(int i=0;i<links.getLength();i++){
-                    Element link=element(links.item(i));
-                    String href=field(link,"href"),label=link.getTextContent().trim();
-                    String resolved=normalPath(navPath,href);
-                    if(!resolved.isBlank()&&!label.isBlank()&&label.length()<220)
-                        navTitles.putIfAbsent(resolved,label);
-                }
-            }catch(Exception ignored){/* A missing/invalid NAV must not erase valid reading spine */ }
-        }
-        // EPUB2 titles live in toc.ncx, not an EPUB3 NAV document.
-        // Resolve NCX content targets relative to the NCX itself and strip
-        // fragment identifiers. A broken NCX must never hide a valid spine.
-        if(ncxPath!=null && navTitles.isEmpty()){
-            try{
-                org.w3c.dom.Document ncx=document(readSmall(ncxPath,domReadBudget()));
-                NodeList points=ncx.getElementsByTagNameNS("*","navPoint");
-                for(int i=0;i<points.getLength();i++){
-                    Element point=element(points.item(i));
-                    Element label=null,target=null;
-                    for(Node child=point.getFirstChild();child!=null;child=child.getNextSibling()){
-                        Element e=element(child);
-                        if(e==null)continue;
-                        String local=e.getLocalName();
-                        if("navLabel".equals(local))label=e;
-                        else if("content".equals(local))target=e;
-                    }
-                    if(label==null||target==null)continue;
-                    NodeList textNodes=label.getElementsByTagNameNS("*","text");
-                    String title=textNodes.getLength()>0?
-                        textNodes.item(0).getTextContent().trim():"";
-                    String resolved=normalPath(ncxPath,field(target,"src"));
-                    if(!title.isBlank()&&title.length()<220&&!resolved.isBlank())
-                        navTitles.putIfAbsent(resolved,title);
-                }
-            }catch(Exception ignored){/* preserve spine even with malformed NCX */}
-        }
-        NodeList spine=packageDoc.getElementsByTagNameNS("*","itemref");
-        for(int i=0;i<spine.getLength();i++){
-            Element item=element(spine.item(i));
-            String id=field(item,"idref"),name=byId.get(id);
-            if(name==null||!name.toLowerCase(Locale.ROOT).matches(".*\\.x?html?$"))continue;
-            String title=navTitles.getOrDefault(name,"Chapter "+(chapters.size()+1));
-            List<String> properties=Arrays.asList(field(item,"properties").split("\\s+"));
-            boolean fixed=properties.contains("rendition:layout-pre-paginated")||
-                (fixedLayout&&!properties.contains("rendition:layout-reflowable"));
-            chapters.add(new Chapter(name,title,fixed,navTitles.containsKey(name)));
-        }
-        if(chapters.isEmpty())throw new IOException("EPUB contains no readable spine chapters");
-    }
-    @Override public void close() throws IOException {
-        zip.close();descriptor.close();
-        if(tempDescriptor!=null)tempDescriptor.close();
-        if(temporary!=null)temporary.delete();
-    }
-    private static final class BoundedStream extends FilterInputStream{
-        private final long limit;private long total;
-        BoundedStream(InputStream source,long max){super(source);limit=max;}
-        @Override public int read()throws IOException{
-            int n=super.read();if(n!=-1&&++total>limit)throw new IOException("Book image too large");return n;
-        }
-        @Override public int read(byte[] data,int off,int len)throws IOException{
-            int n=super.read(data,off,len);
-            if(n>0&&(total+=n)>limit)throw new IOException("Book image too large");
-            return n;
-        }
+    @Override public synchronized void close() throws IOException {
+        chapterCache.clear();cachedTitleUnits=0;
+        try{if(packageIndex!=null)packageIndex.close();}
+        finally{try{zip.close();}finally{try{descriptor.close();}
+            finally{try{if(tempDescriptor!=null)tempDescriptor.close();}
+                finally{try{if(temporary!=null)temporary.delete();}finally{metadataLease.close();}}}}}
     }
 }

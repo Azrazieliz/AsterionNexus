@@ -50,7 +50,7 @@ internal object NexusAnimationSequence {
         }
         require(observed.size==request.length())
     }
-    private data class Window(val bytes:ByteArray,val frames:Int,val id:String,val direction:JSONObject?=null)
+    private data class Window(val bytes:ByteArray,val frames:Int,val id:String,val direction:JSONObject?=null,val adaptiveMotion:JSONObject?=null)
 
     /** Address the unframed plate by only its content inputs. Changing a
      * lens or a different shot never invalidates it. A changed identity
@@ -107,15 +107,34 @@ internal object NexusAnimationSequence {
                 it.getDouble("fitRegionalDirectionalLossAfter")<it.getDouble("fitRegionalDirectionalLossBefore")&&
                 it.getDouble("heldoutRegionalDirectionalLossAfter")<it.getDouble("heldoutRegionalDirectionalLossBefore"))
         }
+        fun adaptive(row:JSONObject):JSONObject?=row.optJSONObject("adaptiveMotionAlignment")?.also{
+            val clock=checkNotNull(request.optJSONObject("motionClock"))
+            val source=it.getJSONObject("sourceClock")
+            val attempted=it.getLong("attemptedSourceLocations");val complete=it.getLong("completeActualRecipientTracks")
+            val unsupported=it.getLong("unsupportedOrIncompleteLocations");val duplicates=it.getLong("duplicateRecipientOpeningLocations")
+            require(clock.optString("schema")==E04Take.FILM_MOTION_CLOCK&&request.optString("motionAdaptiveRetimePolicy")=="reciprocal-anchor-clock/1"&&
+                it.getString("schema")=="asterion.e04-adaptive-original-local-alignment/1"&&it.getBoolean("actualRecipientReciprocalPixels")&&
+                it.getBoolean("recipientCoordinateAssociationOnly")&&!it.getBoolean("semanticIdentityEstablished")&&
+                !it.getBoolean("unobservedLocationsInvented")&&it.getBoolean("authoredEndpointsRetained")&&
+                it.getBoolean("heldoutSameRasterNotIndependentCapture")&&source.getLong("firstProjectFrame")==clock.getLong("offset")&&
+                source.getLong("sourceIntervalNumerator")>0&&source.getLong("sourceIntervalDenominator")>0&&
+                complete>0&&unsupported>=0&&duplicates>=0&&Math.addExact(Math.addExact(complete,unsupported),duplicates)<=attempted&&
+                it.getLong("admittedRecipientRegistrationHints")>=0&&it.getLong("verifiedAdaptiveRegistrationCellUses")>=0)
+            if(it.getBoolean("clockChanged")){
+                require(it.getDouble("fitLocalLossAfter")<it.getDouble("fitLocalLossBefore")&&
+                    it.getDouble("heldoutLocalLossAfter")<it.getDouble("heldoutLocalLossBefore"))
+                val matched=it.getJSONArray("matchedIntervals");require(matched.length()==2&&matched.getLong(0)>0&&matched.getLong(1)>0)
+            }
+        }
         val blobs=store.directory(base,"plates")
-        fun checked(data:ByteArray,id:String,direction:JSONObject?=null):Window {
+        fun checked(data:ByteArray,id:String,direction:JSONObject?=null,adaptiveMotion:JSONObject?=null):Window {
             require(sha(data)==id&&data.size%stride==0){"A saved Animation window changed"}
             val n=data.size/stride
             require(if(continued)n in (maximum-maximum/2)..(maximum-2) else n==maximum)
-            return Window(data,n,id,direction)
+            return Window(data,n,id,direction,adaptiveMotion)
         }
         if(index.exists()){
-            var direction:JSONObject?=null
+            var direction:JSONObject?=null;var adaptiveMotion:JSONObject?=null
             require(index.isFile&&index.canonicalFile==index)
             val id=if(transport!=null){
                 require(index.length() in 1..receiptExtent)
@@ -126,7 +145,7 @@ internal object NexusAnimationSequence {
                 transport.observe(key,blob,request,row.getJSONObject("transport"))
                 if(appearance)appearanceReceipt(row)
                 registeredReceipt(row)
-                direction=directional(row)
+                direction=directional(row);adaptiveMotion=adaptive(row)
                 writing?.observe(row.getJSONObject("writing"))
                 blob
             }else if(studio&&writing==null){
@@ -137,7 +156,7 @@ internal object NexusAnimationSequence {
                 if(request.has("animationConstruction"))require(row.getInt("pages")>0&&p.sha.matches(row.getString("construction")))
                 if(appearance)appearanceReceipt(row)
                 registeredReceipt(row)
-                direction=directional(row)
+                direction=directional(row);adaptiveMotion=adaptive(row)
                 row.getString("blob")
             }else if(writing==null){
                 require(index.length()==64L)
@@ -149,16 +168,16 @@ internal object NexusAnimationSequence {
                 val evidence=row.getJSONObject("writing")
                 val blob=row.getString("blob")
                 val memory=if(appearance){appearanceReceipt(row);p.canonical(row.getJSONObject("appearanceMemoryReceipt"))}else ""
-                direction=directional(row)
+                direction=directional(row);adaptiveMotion=adaptive(row)
                 val registration=registeredReceipt(row)?.let{p.canonical(it)}?:""
-                require(row.getString("receipt")==p.digest(key+blob+p.canonical(evidence)+memory+(direction?.let{p.canonical(it)}?:"")+registration))
+                require(row.getString("receipt")==p.digest(key+blob+p.canonical(evidence)+memory+(direction?.let{p.canonical(it)}?:"")+(adaptiveMotion?.let{p.canonical(it)}?:"")+registration))
                 writing.observe(evidence)
                 blob
             }
             require(p.sha.matches(id))
             val source=File(blobs,id)
             require(source.isFile&&source.canonicalFile==source&&source.length() in 1..Math.multiplyExact(stride,maximum).toLong())
-            return checked(source.readBytes(),id,direction)
+            return checked(source.readBytes(),id,direction,adaptiveMotion)
         }
         val out=invoke(request)
         if(appearance)appearanceReceipt(out)
@@ -167,6 +186,9 @@ internal object NexusAnimationSequence {
         if(request.has("motionClock"))require(p.same(request.getJSONObject("motionClock"),out.getJSONObject("motionClock"))){
             "The Animation runtime did not confirm the requested cut clock"
         }
+        if(request.has("motionAdaptiveRetimePolicy"))require(out.optString("motionAdaptiveRetimePolicy")==request.getString("motionAdaptiveRetimePolicy")){
+            "The Animation runtime did not confirm adaptive local Motion retiming"
+        }
         require(out.getInt("frames")==maximum&&out.getBoolean("sourceConditioned")==(request.has("anchor")||request.has("keys")))
         if(request.has("keys"))require(out.optString("keyframeSpace")=="unprojected-scene-plate/1"){
             "This Animation runtime does not support authored keyframes"
@@ -174,7 +196,7 @@ internal object NexusAnimationSequence {
         val n=maximum-out.getInt("splice")
         require(n in 1..maximum)
         val registration=registeredReceipt(out,n)
-        val result=checked(unpack(out.getString("orderedRgba"),Math.multiplyExact(n,stride)),out.getString("sha256"),directional(out))
+        val result=checked(unpack(out.getString("orderedRgba"),Math.multiplyExact(n,stride)),out.getString("sha256"),directional(out),adaptive(out))
         store.write(File(blobs,result.id),result.bytes)
         if(transport!=null){
             val matches=out.getJSONObject("transport")
@@ -187,6 +209,7 @@ internal object NexusAnimationSequence {
                 row.put("writing",evidence)
             }
             result.direction?.let{row.put("directionalMotionAlignment",it)}
+            result.adaptiveMotion?.let{row.put("adaptiveMotionAlignment",it)}
             registration?.let{row.put("registeredDrawingResidual",it)}
             row.put("receipt",p.digest(row))
             store.write(index,p.utf8(p.canonical(row)))
@@ -196,6 +219,7 @@ internal object NexusAnimationSequence {
             if(request.has("animationConstruction"))row.put("pages",out.getInt("nativeConstructionPages")).put("construction",out.getString("nativeConstructionDigest"))
             if(appearance)row.put("appearanceMemoryReceipt",out.getJSONObject("appearanceMemoryReceipt"))
             result.direction?.let{row.put("directionalMotionAlignment",it)}
+            result.adaptiveMotion?.let{row.put("adaptiveMotionAlignment",it)}
             registration?.let{row.put("registeredDrawingResidual",it)}
             row.put("receipt",p.digest(row));store.write(index,p.utf8(p.canonical(row)))
         }else if(writing==null)store.write(index,p.utf8(result.id)) else{
@@ -204,8 +228,9 @@ internal object NexusAnimationSequence {
             val row=JSONObject().put("scope",key).put("blob",result.id).put("writing",evidence)
             val memory=if(appearance){val receipt=out.getJSONObject("appearanceMemoryReceipt");row.put("appearanceMemoryReceipt",receipt);p.canonical(receipt)}else ""
             result.direction?.let{row.put("directionalMotionAlignment",it)}
+            result.adaptiveMotion?.let{row.put("adaptiveMotionAlignment",it)}
             registration?.let{row.put("registeredDrawingResidual",it)}
-            row.put("receipt",p.digest(key+result.id+p.canonical(evidence)+memory+(result.direction?.let{p.canonical(it)}?:"")+(registration?.let{p.canonical(it)}?:"")))
+            row.put("receipt",p.digest(key+result.id+p.canonical(evidence)+memory+(result.direction?.let{p.canonical(it)}?:"")+(result.adaptiveMotion?.let{p.canonical(it)}?:"")+(registration?.let{p.canonical(it)}?:"")))
             store.write(index,p.utf8(p.canonical(row)))
         }
         return result
@@ -256,6 +281,28 @@ internal object NexusAnimationSequence {
                 ?:error("A selected Knowledge revision is no longer available")}
         }
         val knowledge=route?.operators(c,signal)?:NexusVisualKnowledge.production(c,"E04",selected,signal)
+        val adaptiveFilm=route==null&&approvedTask==null&&controlTask==null&&take.shotMotion&&take.studioMotionTimeline&&
+            (0 until knowledge.length()).any{i->knowledge.getJSONObject(i).optJSONObject("model")?.has("adaptiveRasterAnchors")==true}
+        // Select this implementation for a whole take at its first actual
+        // new plate. An old partial take keeps its exact existing request
+        // namespace rather than regenerating its committed prior windows.
+        var retimingPolicy:String?=null
+        fun bindRetimingPolicy(request:JSONObject){
+            if(!adaptiveFilm)return
+            val policyFile=File(store.directory(base,"motion-retiming"),key)
+            val chosen=retimingPolicy?:if(policyFile.isFile){
+                require(policyFile.canonicalFile==policyFile&&policyFile.length() in 1..64L)
+                policyFile.readText()
+            }else{
+                val previousIndex=File(store.directory(base,"index"),p.digest(request))
+                val mode=if(previousIndex.isFile)"legacy-regional-clock/1"else "reciprocal-anchor-clock/1"
+                store.write(policyFile,p.utf8(mode));mode
+            }
+            require(chosen=="legacy-regional-clock/1"||chosen=="reciprocal-anchor-clock/1")
+            retimingPolicy=chosen
+            if(chosen=="reciprocal-anchor-clock/1")request.put("motionAdaptiveRetimePolicy",chosen)
+        }
+
         if(authoredMotion)require(selected.isNotEmpty()&&selected.all(NexusResponsiveMotion::accepts))
         val phaseSources=if(route==null&&!authoredMotion)selected.filter(NexusMotionPhaseCooperation::accepts).map{NexusMotionPhaseCooperation.source(c,it,signal)}else emptyList()
         val closure=JSONArray()
@@ -591,6 +638,7 @@ internal object NexusAnimationSequence {
                     val detailDigest=MessageDigest.getInstance("SHA-256");var detailWindows=0
                     var gaps=0L
                     var directionalWindows=0;var heldoutDirectionalBefore=0.0;var heldoutDirectionalAfter=0.0
+                    var adaptiveWindows=0;var adaptiveClockWindows=0;var adaptiveVerifiedCells=0L;var adaptiveTracks=0L
                     fun emit(bytes:ByteArray){
                         signal.throwIfCanceled()
                         require(NexusPhoneBudget.spendable(work)>pictureReserve){"Storage reserve reached. The completed Animation windows are safe."}
@@ -682,8 +730,15 @@ internal object NexusAnimationSequence {
                         if(shot.surface==null&&!openingOnly)history?.request(Math.addExact(first,offset),identity,previous,
                             availableHistoryMemory(),signal::throwIfCanceled)?.let{source.put("appearanceHistory",it)}
                         script?.let{source.put("writing",it.put("offset",offset))}
+                        bindRetimingPolicy(source)
                         val clip=plate(base,source,stride,window,previous!=null,writing,transport,::invoke)
                         if(!openingOnly)clip.direction?.let{directionalWindows++;heldoutDirectionalBefore+=it.getDouble("heldoutRegionalDirectionalLossBefore");heldoutDirectionalAfter+=it.getDouble("heldoutRegionalDirectionalLossAfter")}
+                        if(!openingOnly)clip.adaptiveMotion?.let{
+                            adaptiveWindows++
+                            if(it.getBoolean("clockChanged"))adaptiveClockWindows++
+                            adaptiveVerifiedCells=Math.addExact(adaptiveVerifiedCells,it.getLong("verifiedAdaptiveRegistrationCellUses"))
+                            adaptiveTracks=Math.addExact(adaptiveTracks,it.getLong("completeActualRecipientTracks"))
+                        }
                         if(identity==null)identity=clip.bytes.copyOfRange(0,stride)
                         // Consume only actual frames inside this direction's
                         // interval. The unused decoder tail is not a new
@@ -758,7 +813,11 @@ internal object NexusAnimationSequence {
                         .put("transport",transport?.finish())
                         .put("stage",stage?.evidence(shot.frames)).put("surface",mesh?.evidence(shot.frames,signal)).put("generalRig",general?.evidence(shot.frames))
                         .apply{if(boundary!=null)put("precedingSourcePlaneSha256",sha(boundary));if(terminalPlane!=null)put("terminalSourcePlane",terminalPlane);if(terminalHistory!=null)put("terminalAppearanceHistory",terminalHistory)}.put("coverageGaps",gaps).put("rgbaSha256",p.hex(content.digest()))
-                        .apply{if(directionalWindows>0)put("directionalMotionAlignment",JSONObject().put("acceptedWindows",directionalWindows).put("heldoutRegionalDirectionalLossBefore",heldoutDirectionalBefore).put("heldoutRegionalDirectionalLossAfter",heldoutDirectionalAfter).put("sourceWindowAlignmentOnly",true))}
+                        .apply{if(directionalWindows>0)put("directionalMotionAlignment",JSONObject().put("acceptedWindows",directionalWindows).put("heldoutRegionalDirectionalLossBefore",heldoutDirectionalBefore).put("heldoutRegionalDirectionalLossAfter",heldoutDirectionalAfter).put("sourceWindowAlignmentOnly",true))
+                            if(adaptiveWindows>0)put("adaptiveMotionAlignment",JSONObject().put("observedWindows",adaptiveWindows)
+                                .put("acceptedLocalClockWindows",adaptiveClockWindows).put("completeRecipientTrackUses",adaptiveTracks)
+                                .put("verifiedAdaptiveRegistrationCellUses",adaptiveVerifiedCells)
+                                .put("sourceWindowAlignmentOnly",true).put("semanticIdentityEstablished",false))}
                         .put("plateSha256",p.hex(plates.digest())).put("keyIn",shot.keyIn?.json()).put("keyOut",shot.keyOut?.json())
                         .apply{semantic?.let{put("nativeConstructionDigest",p.digest(it))};if(detail!=null)put("temporalDetail",JSONObject().put("windows",detailWindows).put("digest",p.hex(detailDigest.digest()))) }))
                     methodology?.let{state->

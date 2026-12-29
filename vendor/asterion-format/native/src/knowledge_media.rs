@@ -389,16 +389,17 @@ fn regional_clock(source:&warp::Surface<'_>,t:usize,w:usize,h:usize,m:&Motion,b:
 // Refine them locally rather than limiting the temporal renderer to three
 // pixel displacements regardless of resolution. Unknown is not zero flow.
 #[derive(Clone,Copy,Default)]
-struct FlowCell{delta:[f64;2],confidence:f64}
+struct FlowCell{delta:[f64;2],confidence:f64,adaptive:bool}
 fn premultiplied(s:&warp::Surface<'_>,at:usize,plane:usize)->[f64;4]{
     let alpha=((s.at(3*plane+at,plane)+1.)*0.5).clamp(0.,1.);
     let rgb=|c:usize|((s.at(c*plane+at,plane)+1.)*0.5).clamp(0.,1.)*alpha;
     [rgb(0),rgb(1),rgb(2),alpha]
 }
 fn displacement(s:&warp::Surface<'_>,plane:usize,w:usize,h:usize,lo:usize,b:&mut Budget<'_>)->Result<Vec<FlowCell>>{
-    displacement_with_regions(s,plane,w,h,lo,None,b)
+    displacement_with_regions(s,plane,w,h,lo,None,None,b)
 }
-fn displacement_with_regions(s:&warp::Surface<'_>,plane:usize,w:usize,h:usize,lo:usize,retained:Option<&directional::Observed>,b:&mut Budget<'_>)->Result<Vec<FlowCell>>{
+fn displacement_with_regions(s:&warp::Surface<'_>,plane:usize,w:usize,h:usize,lo:usize,retained:Option<&directional::Observed>,
+    adaptive:Option<&[adaptive_retime::Anchor]>,b:&mut Budget<'_>)->Result<Vec<FlowCell>>{
     if w<7||h<7{return Ok(Vec::new())}
     let nx=(w+7)/8;let ny=(h+7)/8;let pixels=w*h;
     let read=|t:usize,i:usize|{
@@ -408,14 +409,39 @@ fn displacement_with_regions(s:&warp::Surface<'_>,plane:usize,w:usize,h:usize,lo
         Some(std::array::from_fn(|c|s.at(c*plane+at,plane)as f32))
     };
     let coarse=if let Some(p)=retained{*p}else{crate::owned_animation_corpus::borrowed_motion_regions(w,h,&read,b)?};
-    let find=|a:usize,z:usize,x:i32,y:i32,guess:[i32;2],b:&mut Budget<'_>|->Result<Option<([i32;2],f64)>>{
+    // Adaptive original evidence is a hypothesis generator only. These
+    // are independently remeasured actual recipient adjacent-pair pixels,
+    // never the K06 source displacement applied directly to the target.
+    // Nearby cells may add their measured shift to the normal reciprocal
+    // registration search, but only a verified tile match can move pixels.
+    let mut hints=std::collections::BTreeMap::<usize,(i64,[i32;2])>::new();
+    if let Some(anchors)=adaptive{
+        let bytes=(anchors.len()as u64).checked_mul(9*128).ok_or("E_LIMIT: sparse adaptive registration hints")?;
+        b.reserve(bytes)?;
+        for anchor in anchors{
+            b.charge(256,0)?;
+            if anchor.margin<=0.||anchor.pixel[0]<0||anchor.pixel[1]<0||anchor.pixel[0]as usize>=w||anchor.pixel[1]as usize>=h{continue;}
+            let col=anchor.pixel[0]as usize/8;let row=anchor.pixel[1]as usize/8;
+            let delta=[(anchor.displacement[0]*w as f64).round()as i32,(anchor.displacement[1]*h as f64).round()as i32];
+            for y in row.saturating_sub(1)..=(row+1).min(ny-1){for x in col.saturating_sub(1)..=(col+1).min(nx-1){
+                let dx=(8*x+4).min(w-2)as i64-anchor.pixel[0]as i64;
+                let dy=(8*y+4).min(h-2)as i64-anchor.pixel[1]as i64;
+                let d=dx*dx+dy*dy;
+                // One actual interpolation lattice spacing, not a global
+                // inference radius, confines the candidate's local reach.
+                if d<=64&&hints.get(&(y*nx+x)).is_none_or(|old|d<old.0){hints.insert(y*nx+x,(d,delta));}
+            }}
+        }
+    }
+
+    let find=|a:usize,z:usize,x:i32,y:i32,guess:[i32;2],extra:Option<[i32;2]>,b:&mut Budget<'_>|->Result<Option<([i32;2],f64)>>{
         let mut best=f64::INFINITY;let mut next=best;
         let mut delta=[0,0];let mut same=f64::INFINITY;
         let mut candidates=std::collections::BTreeSet::new();
         // Search the learned-coherent large hypothesis and the independent
         // small/stationary alternative. The local refinement radius does
         // not bound the displacement predicted by the original raster.
-        for center in [[0,0],guess]{for dv in -3..=3{for du in -3..=3{
+        for center in [[0,0],guess].into_iter().chain(extra){for dv in -3..=3{for du in -3..=3{
             let u=center[0]+du;let v=center[1]+dv;
             if x.checked_add(u).zip(y.checked_add(v)).is_some_and(|(a,z)|(1..w as i32-1).contains(&a)&&(1..h as i32-1).contains(&z)){candidates.insert([u,v]);}
         }}}
@@ -445,10 +471,13 @@ fn displacement_with_regions(s:&warp::Surface<'_>,plane:usize,w:usize,h:usize,lo
             let i=(8*x+4).min(w-2)as i32;let j=(8*y+4).min(h-2)as i32;
             let col=(i as usize*4/w).min(3);let row=(j as usize*4/h).min(3);
             let guess=coarse[row*4+col].map_or([0,0],|(v,_)|[(v[0]*w as f64).round()as i32,(v[1]*h as f64).round()as i32]);
-            let Some(([u,v],confidence))=find(lo,lo+1,i,j,guess,b)?else{continue;};
-            let Some(([r,t],back))=find(lo+1,lo,i+u,j+v,[-u,-v],b)?else{continue;};
+            let adaptive_hint=hints.get(&(y*nx+x)).map(|(_,delta)|*delta);
+            let Some(([u,v],confidence))=find(lo,lo+1,i,j,guess,adaptive_hint,b)?else{continue;};
+            let Some(([r,t],back))=find(lo+1,lo,i+u,j+v,[-u,-v],None,b)?else{continue;};
             if r+u==0&&t+v==0{
-                field[y*nx+x]=FlowCell{delta:[u as f64,v as f64],confidence:confidence.min(back)};
+                let adaptive=adaptive_hint.is_some()&&u.abs().max(v.abs())>3&&
+                    (u as i64-guess[0]as i64).abs().max((v as i64-guess[1]as i64).abs())>3;
+                field[y*nx+x]=FlowCell{delta:[u as f64,v as f64],confidence:confidence.min(back),adaptive};
             }
         }
     }
@@ -474,6 +503,7 @@ fn bilinear(x:f64,y:f64,w:usize,h:usize,value:impl Fn(usize)->f64)->f64{
 }
 
 #[path="knowledge_motion_warp.rs"]mod warp;
+#[path="knowledge_motion_adaptive_retime.rs"]mod adaptive_retime;
 #[path="knowledge_motion_directional.rs"]mod directional;
 
 // Coalesce evidence before retiming. Sequential warps would change the
@@ -551,7 +581,7 @@ pub(crate) fn scene_motion(rows:&[&Value],b:&mut Budget<'_>)->Result<(u32,Vec<[f
 }
 
 #[path="knowledge_motion_window.rs"]mod window;
-pub(crate) use window::{animation_plate,retime_window,motion_window_bounds};
+pub(crate) use window::{animation_plate,retime_window_with_policy,motion_window_bounds};
 
 pub(crate) fn animation(mut tensor:Value,models:&Value,b:&mut Budget<'_>)->Result<Value>{
     if models.is_null(){return Ok(tensor)}

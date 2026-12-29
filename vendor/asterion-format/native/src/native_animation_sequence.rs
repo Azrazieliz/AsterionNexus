@@ -288,6 +288,11 @@ impl NativeSession{
     }
 
     pub(super) fn animation_sequence(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        if q.get("motionAdaptiveRetimePolicy").is_some()&&
+            (q["mode"]!="generate"||q["motionClock"]["schema"]!="e04.film-motion/1"||q["motionAdaptiveRetimePolicy"]!="reciprocal-anchor-clock/1"){
+            return Err("E_CLOCK: adaptive original local retiming requires the ordinary exact film generation clock".into());
+        }
+
         if q.get("transport").is_some()&&(q["mode"]!="generate"||q["keys"].get("to").is_none()){
             return Err("E_TYPE: E04 patch transport requires two key drawings".into())
         }
@@ -1075,9 +1080,18 @@ impl NativeSession{
                 if k.offset>at||k.duration-k.offset>left{return Err("E_CLOCK: drawing outside E04 Motion".into())}
                 visible=visible.min(k.duration-k.offset);
             }
-            let direction=crate::knowledge_media::retime_window(&mut rgba[start*stride..(start+visible)*stride],
-                w,h,&q["knowledge"],clock,b)?;
-            if !direction.is_null(){result["directionalMotionAlignment"]=direction;}
+            let adaptive_policy=match q.get("motionAdaptiveRetimePolicy"){
+                None=>false,
+                Some(value)if value=="reciprocal-anchor-clock/1"&&clock["schema"]=="e04.film-motion/1"=>true,
+                _=>return Err("E_CLOCK: exact adaptive original film retiming policy required".into()),
+            };
+            let direction=crate::knowledge_media::retime_window_with_policy(&mut rgba[start*stride..(start+visible)*stride],
+                w,h,&q["knowledge"],clock,adaptive_policy,b)?;
+            if adaptive_policy{result["motionAdaptiveRetimePolicy"]=json!("reciprocal-anchor-clock/1");}
+            if direction["schema"]=="asterion.e04-retiming-witnesses/1"{
+                if !direction["directional"].is_null(){result["directionalMotionAlignment"]=direction["directional"].clone();}
+                if !direction["adaptive"].is_null(){result["adaptiveMotionAlignment"]=direction["adaptive"].clone();}
+            }else if !direction.is_null(){result["directionalMotionAlignment"]=direction;}
             result["motionClock"]=clock.clone();
         }
         if let Some(keys)=&keys{

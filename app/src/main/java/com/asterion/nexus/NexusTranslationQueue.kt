@@ -655,6 +655,25 @@ class NexusTranslationQueue(context:Context){
     private fun utf8(bytes:ByteArray):String=Charsets.UTF_8.newDecoder()
         .onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
         .decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+    /** Actual native candidate comparison from the admitted source dialogue
+     * neighbors. No contextual inference crosses an ambiguous page order or
+     * an unresolved lettering group. Explicit correction remains outermost. */
+    private fun comicContext(text:String,engine:NexusMarianEngine,memory:NexusLoreStore.Snapshot,
+            previous:NexusProseContext.Prior?,next:String?,stop:()->Boolean):String{
+        var prior=previous;var cursor=0
+        val container=NexusLorePolicy.digest(text)
+        return NexusProseSpans.translate(text,memory.terms,engine::fitsEditionSpan,stop){span->
+            val at=text.indexOf(span,cursor)
+            check(at>=cursor){"Comic source occurrence changed"}
+            cursor=at+span.length
+            val following=NexusProseContext.following(text,cursor,container,engine::fitsLookahead,stop)
+                ?:next?.let{NexusProseContext.following(it,0,NexusLorePolicy.digest(it),engine::fitsLookahead,stop)}
+            val wording=memory.terms[span]?.let{NexusLorePolicy.checked(span,it,memory.terms)}
+                ?:engine.translateWindow(app,span,memory.terms,NexusProseContext.Window(prior,following),stop).english
+            prior=NexusProseContext.Prior(NexusLorePolicy.digest(container+":"+at+":"+span),span,wording)
+            wording
+        }
+    }
     private fun translated(text:String,engine:NexusMarianEngine,memory:NexusLoreStore.Snapshot,stop:()->Boolean,
             review:NexusProseReview.Recorder?=null,nextSource:String?=null):String{
         val terms=if(review?.wholeTerms==true)memory.terms else emptyMap()
@@ -1176,7 +1195,7 @@ class NexusTranslationQueue(context:Context){
             checkStop(shouldStop)
             val memory=lore.snapshot(job.sha)
             val comic=if(NexusComicEdition.supports(job.mime))comicCorrections(job.sha) else null
-            val baseRevision=engine.identity+":lore-v1:"+memory.policy+(if(comic!=null)":comic-page-dialogue-v7:review:"+comic.fingerprint else if(job.mime=="application/epub+zip")":epub-reading-order-v6" else if(job.mime=="text/plain")":utf8-ranges-v5" else if(job.mime=="application/pdf")":pdf-reflow-v5" else ":prose-paragraph-v4")
+            val baseRevision=engine.identity+":lore-v1:"+memory.policy+(if(comic!=null)":comic-page-dialogue-v8:review:"+comic.fingerprint else if(job.mime=="application/epub+zip")":epub-reading-order-v6" else if(job.mime=="text/plain")":utf8-ranges-v5" else if(job.mime=="application/pdf")":pdf-reflow-v5" else ":prose-paragraph-v4")
             fun dialogueEpoch()=DB(app).use{h->
                 NexusComicDialogueHistory.epoch(h.readableDatabase,job.sha,job.language)
             }
@@ -1217,7 +1236,7 @@ class NexusTranslationQueue(context:Context){
                     {translated(it,engine,memory,shouldStop)},{next,total->
                         slice.input.recheck(registry,item)
                         if(!update(job,"running",next=next,total=total,model=revision))throw InterruptedException()
-                    },order){page,key,source->
+                    },order,{source,prior,following,_->comicContext(source,engine,memory,prior,following,shouldStop)}){page,key,source->
                     comic.wording(page,key,source)?.let{NexusLorePolicy.checked(source,it,memory.terms)}
                 }
             }else NexusProseReview.Recorder(app,job.sha,job.language,revision,job.token,memory).use{review->

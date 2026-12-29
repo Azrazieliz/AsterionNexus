@@ -74,7 +74,7 @@ impl Clock{
 fn slice(m:&Motion,c:&Clock,n:usize,b:&mut Budget<'_>)->Result<Option<Motion>>{
     Ok(slice_direction(m,c,n,b)?.map(|(m,_)|m))
 }
-fn slice_direction(m:&Motion,c:&Clock,n:usize,b:&mut Budget<'_>)->Result<Option<(Motion,Vec<directional::Desired>)>>{
+fn source_ratio(m:&Motion,c:&Clock)->Result<(u64,u64)>{
     let count=m.tracks.len()as u64;
     let (num,den)=if m.cycle==Some(true)&&c.closed{
         // A closed authored film uses whole observed cycles. Round the
@@ -85,6 +85,11 @@ fn slice_direction(m:&Motion,c:&Clock,n:usize,b:&mut Budget<'_>)->Result<Option<
         let repeats=scaled.checked_add(divisor/2).ok_or("E_LIMIT: closed Motion repeat clock")?/divisor;
         (count.checked_mul(repeats.max(1)).ok_or("E_LIMIT: closed Motion source interval count")?,c.frames-1)
     }else if m.cycle==Some(true){(m.fps as u64,c.fps)}else{(count,c.frames-1)};
+    Ok((num,den))
+}
+fn slice_direction(m:&Motion,c:&Clock,n:usize,b:&mut Budget<'_>)->Result<Option<(Motion,Vec<directional::Desired>)>>{
+    let count=m.tracks.len()as u64;
+    let (num,den)=source_ratio(m,c)?;
     let mut phase=Vec::new();phase.try_reserve_exact(n)?;phase.push(0.);
     let mut tracks=Vec::new();tracks.try_reserve_exact(n-1)?;let mut direction=Vec::new();direction.try_reserve_exact(n-1)?;
     let mut total=0.;
@@ -123,7 +128,11 @@ fn slice_direction(m:&Motion,c:&Clock,n:usize,b:&mut Budget<'_>)->Result<Option<
     Ok(Some((Motion{kind:"Motion".into(),fps:m.fps,tracks,phase,correspondence:m.correspondence,cycle:None,coupling:m.coupling.clone(),adaptive_anchors:None},direction)))
 }
 
+#[cfg(test)]
 pub(crate) fn retime_window(rgba:&mut [u8],w:usize,h:usize,models:&Value,clock:&Value,b:&mut Budget<'_>)->Result<Value>{
+    retime_window_with_policy(rgba,w,h,models,clock,false,b)
+}
+pub(crate) fn retime_window_with_policy(rgba:&mut [u8],w:usize,h:usize,models:&Value,clock:&Value,adaptive_policy:bool,b:&mut Budget<'_>)->Result<Value>{
     let pixels=w.checked_mul(h).filter(|&v|v>0).ok_or("E_SHAPE: Motion frame extent")?;
     let stride=pixels.checked_mul(4).ok_or("E_LIMIT: Motion stride")?;
     if rgba.len()%stride!=0{return Err("E_SHAPE: incomplete Motion frame".into())}
@@ -155,7 +164,10 @@ pub(crate) fn retime_window(rgba:&mut [u8],w:usize,h:usize,models:&Value,clock:&
         }
         return Ok(Value::Null)
     };
-    b.with_memory_cap(available,|b|warp::retime_directional(warp::Surface::Packed(rgba),w,h,n,&local,gain,(clock["schema"]=="e04.film-motion/1").then_some(direction.as_slice()),b))
+    let (num,den)=source_ratio(&law,&c)?;
+    let adaptive=if adaptive_policy&&clock["schema"]=="e04.film-motion/1"{adaptive_retime::Clock::new(&law,c.first,num,den)?}else{None};
+    b.with_memory_cap(available,|b|warp::retime_with_adaptive(warp::Surface::Packed(rgba),w,h,n,&local,gain,
+        (clock["schema"]=="e04.film-motion/1").then_some(direction.as_slice()),adaptive.as_ref(),b))
 }
 
 #[cfg(test)]

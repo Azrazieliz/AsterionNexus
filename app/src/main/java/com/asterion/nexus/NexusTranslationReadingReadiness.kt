@@ -193,6 +193,8 @@ internal object NexusTranslationReadingReadiness {
                 val receipt=JSONObject(String(bytes,Charsets.UTF_8))
                 check(receipt.getString("source")==w.source&&receipt.getString("revision")==w.revision&&receipt.getInt("page")==w.next&&
                     receipt.getString("sha256")==page.image&&receipt.getInt("width")==page.width&&receipt.getInt("height")==page.height)
+                if(!NexusComicDialogue.permitsAutomatic(receipt))
+                    throw NexusBookEnglishStaging.Incomplete("Comic page ${w.next+1} has ambiguous source dialogue order; exact owner order or new source-layout evidence required")
                 val entries=NexusComicReviewPolicy.entries(receipt)
                 if(entries.any{!it.replaced||!it.editable||it.dialogueKey==null||(it.fontPx?:0)<=0||(it.changedPixels?:0L)<=0L||
                         !NexusComicReviewPolicy.validWording(it.english)})throw NexusBookEnglishStaging.Incomplete("Unverified English lettering remains on page ${w.next+1}")

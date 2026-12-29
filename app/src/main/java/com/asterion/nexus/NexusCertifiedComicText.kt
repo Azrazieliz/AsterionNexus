@@ -65,7 +65,10 @@ internal object NexusCertifiedComicText {
         val entries=receipt?.let{NexusComicReviewPolicy.entries(it)}.orEmpty()
         if(entries.any{!it.replaced||it.bounds==null||it.dialogueKey==null||!NexusComicReviewPolicy.validWording(it.english)})return null
         val ownerOrder=receipt?.optJSONObject("dialogue_order")?.optString("order")
-        if(ownerOrder=="changed_regions")return null
+        if(ownerOrder=="changed_regions"||ownerOrder=="ambiguous")return null
+        val sourceLayout=receipt?.optJSONObject("source_layout")
+        val untouched=sourceLayout?.getJSONArray("untouched")
+        val seenUntouched=HashSet<String>()
         val assigned=HashMap<String,MutableList<NexusBookOcr.Region>>()
         val groups=ArrayList<Region>()
         for((i,region) in result.regions.withIndex()){
@@ -76,7 +79,18 @@ internal object NexusCertifiedComicText {
             val selected=matches.singleOrNull()
             if(selected!=null)assigned.getOrPut(checkNotNull(selected.dialogueKey)){ArrayList()}.add(region)
             else{
-                val key=p.digest("observed-english:"+image+":"+i+":"+region.text)
+                val key=if(untouched==null)p.digest("observed-english:"+image+":"+i+":"+region.text)
+                else{
+                    // Match independently reopened untouched lettering to
+                    // the actual source OCR region, not translated geometry
+                    // or a new guessed order from an English OCR detector.
+                    val matched=(0 until untouched.length()).map{untouched.getJSONObject(it)}.filter{row->
+                        val b=row.getJSONArray("rect")
+                        x>=b.getInt(0)&&x<b.getInt(2)&&y>=b.getInt(1)&&y<b.getInt(3)&&
+                            compact(row.getString("source"))==compact(region.text)&&compact(region.text).isNotBlank()
+                    }.singleOrNull()?:return null
+                    matched.getString("key").also{if(!seenUntouched.add(it))return null}
+                }
                 val left=floor(region.x*w).toInt().coerceIn(0,w-1);val top=floor(region.y*h).toInt().coerceIn(0,h-1)
                 val right=ceil((region.x+region.width)*w).toInt().coerceIn(left+1,w)
                 val bottom=ceil((region.y+region.height)*h).toInt().coerceIn(top+1,h)
@@ -94,13 +108,34 @@ internal object NexusCertifiedComicText {
         }
         if(groups.map{it.key}.distinct().size!=groups.size||groups.size>10000)return null
         val byKey=groups.associateBy{it.key}
-        val geometry=NexusComicDialogue.plan(groups.map{it.box},if(language=="ja")"ja" else "ko",stop){_,_,_,_,_->false}.keys
-        // Preserve the actual retained dialogue sequence even if a spatial
-        // proposal would reorder those translated groups. Untouched text
-        // remains interleaved by observed geometry, explicitly not owner order.
-        val translatedOrder=entries.map{checkNotNull(it.dialogueKey)}.iterator()
-        val ordered=geometry.map{key->if(checkNotNull(byKey[key]).replaced)checkNotNull(byKey[translatedOrder.next()])else checkNotNull(byKey[key])}
-        if(translatedOrder.hasNext())return null
+        if(untouched!=null&&seenUntouched.size!=untouched.length())return null
+        val retainedOrder=entries.map{checkNotNull(it.dialogueKey)}
+        val ordered=if(sourceLayout!=null){
+            // Preserve full source layout when it is supported and the
+            // independently observed output has the exact same group set.
+            // An owner permutation of only dialogue cannot implicitly
+            // establish positions for unrelated unchanged captions.
+            val raw=sourceLayout.getJSONArray("keys")
+            val full=List(raw.length()){raw.getString(it)}
+            if(!NexusComicDialogue.validKeys(full)||full.toSet()!=byKey.keys)return null
+            val order=if(ownerOrder=="owner"&&groups.size==entries.size)retainedOrder
+            else{
+                if(sourceLayout.optString("method")!=NexusComicDialogue.METHOD||
+                    sourceLayout.optInt("ambiguous_sections",-1)!=0||
+                    full.filter{checkNotNull(byKey[it]).replaced}!=retainedOrder)return null
+                full
+            }
+            order.map{checkNotNull(byKey[it])}
+        }else{
+            // Historical reports/unchanged English pages without an exact
+            // retained source schedule have only a geometry proposal.
+            val plan=NexusComicDialogue.plan(groups.map{it.box},if(language=="ja")"ja" else "ko",stop){_,_,_,_,_->false}
+            if(!plan.confirmed&&!(ownerOrder=="owner"&&groups.size==entries.size))return null
+            val translatedOrder=retainedOrder.iterator()
+            val found=plan.keys.map{key->if(checkNotNull(byKey[key]).replaced)checkNotNull(byKey[translatedOrder.next()])else checkNotNull(byKey[key])}
+            if(translatedOrder.hasNext())return null
+            found
+        }
         val rows=JSONArray()
         for(group in ordered)rows.put(JSONObject().put("key",group.key).put("text",group.text)
             .put("rect",JSONArray(listOf(group.box.left,group.box.top,group.box.right,group.box.bottom)))
@@ -112,6 +147,8 @@ internal object NexusCertifiedComicText {
             .put("body",text).put("bodySha256",p.digest(text)).put("allObservedRegionsRepresented",true)
             .put("allLetterRecallIndependentlyProven",false).put("intraPageSemanticOrderIndependentlyProven",false)
             .put("orderAuthority",when{
+                sourceLayout!=null&&ownerOrder!="owner"->"retained-observed-source-layout"
+                sourceLayout!=null&&ownerOrder=="owner"&&groups.size!=entries.size->"owner-dialogue-with-compatible-observed-source-layout"
                 entries.isEmpty()->"observed-geometry-proposal"
                 ownerOrder=="owner"&&groups.size==entries.size->"owner-dialogue-order"
                 ownerOrder=="owner"->"owner-dialogue-plus-geometric-untouched"

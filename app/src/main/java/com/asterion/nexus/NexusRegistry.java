@@ -3415,6 +3415,10 @@ public final class NexusRegistry {
      * owner events; conflicting or nontransferable state holds the original. */
     boolean preserveRasterEditionState(String account,long oldId,long newId,String oldSha,String newSha,
             com.openlocal.office.core.FgCloudRevision.Selection oldRev,com.openlocal.office.core.FgCloudRevision.Selection newRev,String operation){
+        return preserveRasterEditionState(account,oldId,newId,oldSha,newSha,oldRev,newRev,operation,false);
+    }
+    boolean preserveRasterEditionState(String account,long oldId,long newId,String oldSha,String newSha,
+            com.openlocal.office.core.FgCloudRevision.Selection oldRev,com.openlocal.office.core.FgCloudRevision.Selection newRev,String operation,boolean exactPngWebp){
         requireRatingIdentity(oldSha);requireRatingIdentity(newSha);requireRatingIdentity(operation);
         if(oldSha.equals(newSha)||oldId==newId)return false;
         RemoteLocation oldRemote=remote(account,oldId),newRemote=remote(account,newId);
@@ -3423,7 +3427,8 @@ public final class NexusRegistry {
             oldRev.md5==null||newRev.md5==null||!oldRev.md5.equals(oldRemote.md5)||!newRev.md5.equals(newRemote.md5))return false;
         Item before=findSourceIdentity("cloud-verified",account,"terabox:"+account+":"+oldId);
         Item after=findSourceIdentity("cloud-verified",account,"terabox:"+account+":"+newId);
-        if(before==null||after==null||!"image/png".equals(before.mime)||!"image/png".equals(after.mime))return false;
+        if(before==null||after==null||!"image/png".equals(before.mime)||
+            !(exactPngWebp?"image/webp":"image/png").equals(after.mime)||exactPngWebp&&newRev.size>=oldRev.size)return false;
         Database helper=new Database(app);SQLiteDatabase db=helper.getWritableDatabase();db.beginTransaction();
         try{
             if(exists(db,"SELECT 1 FROM collection_members WHERE sha256=?",oldSha)||

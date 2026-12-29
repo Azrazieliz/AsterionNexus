@@ -360,6 +360,14 @@ pub(crate) fn borrowed_motion_regions(w:usize,h:usize,read:&dyn Fn(usize,usize)-
     Ok(result)
 }
 
+/// Reciprocal support at one actual recipient location, rather than a
+/// request to treat the donor's local displacement as recipient truth.
+pub(crate) fn borrowed_motion_point(w:usize,h:usize,read:&dyn Fn(usize,usize)->Option<[f32;4]>,point:[i64;2],
+    b:&mut Budget<'_>)->Result<Option<([f64;2],f64)>>{
+    if w<5||h<5||w>i32::MAX as usize||h>i32::MAX as usize{return Ok(None);}
+    if point[0]<0||point[1]<0||point[0]>=w as i64||point[1]>=h as i64{return Ok(None);}
+    MotionRaster{pixels:MotionPixels::Reader(read),frames:2,h,w}.reciprocal(0,1,point,b)
+}
 pub(crate) fn borrowed_motion_anchors(w:usize,h:usize,read:&dyn Fn(usize,usize)->Option<[f32;4]>,b:&mut Budget<'_>)->Result<Value>{
     let raster=MotionRaster{pixels:MotionPixels::Reader(read),frames:2,h,w};
     let mut rows=Vec::new();

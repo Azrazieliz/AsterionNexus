@@ -35,7 +35,7 @@ internal object NexusDownloadV11MediaReplacement {
         // private retirement journal or award itself verified ownership.
         val clean=JSONObject(raw.metadata);for(key in listOf("mediaEditionCandidate","mediaSingleWork","mediaSource","mediaWork","mediaIdentity","mediaEdition","mediaEarlierSha","mediaEarlierWork","mediaEarlierMember","mediaReplacementJournal","mediaPredecessorWork","mediaEditionHold"))clean.remove(key)
         val output=raw.copy(metadata=clean.toString())
-        val raster=w.module in setOf("Artworks","Cosplays")&&w.members.singleOrNull()?.mime=="image/png"&&output.mime=="image/png"
+        val raster=w.module in setOf("Artworks","Cosplays")&&w.members.singleOrNull()?.mime in setOf("image/png","image/webp")&&w.members.singleOrNull()?.mime==output.mime
         val video=w.module in videoModules&&w.members.singleOrNull()?.mime?.startsWith("video/")==true&&output.mime=="video/mp4"
         val audio=w.module=="Audio"&&w.members.singleOrNull()?.mime in (flacMime+waveMime)&&output.mime in flacMime
         if(w.module !in eligibleModules||w.module!=output.module||!w.completeInventory||w.members.size!=1||output.memberIds!=listOf(w.members.single().id)||
@@ -46,7 +46,7 @@ internal object NexusDownloadV11MediaReplacement {
         val prior=store.mediaPredecessors(w,member.id).filter{it.receipt.sha256!=sha&&
             (!(raster||audio)||(JSONObject(it.metadata).optString("mediaPredecessorWork",w.id)==w.id&&it.memberIds==listOf(member.id)))}
         if(prior.isEmpty())return output.copy(metadata=meta.toString())
-        val extension=when{raster->"png";audio->"flac";else->"mp4"}
+        val extension=when{raster->if(output.mime=="image/webp")"webp" else "png";audio->"flac";else->"mp4"}
         val name=output.name.substringBeforeLast('.')+" ["+sha.take(16)+"]."+extension
         val prepared=output.copy(name=name,relativePath=output.relativePath.substringBeforeLast('/',"").let{if(it.isEmpty())name else "$it/$name"},metadata=meta.toString())
         if(prior.size!=1)return prepared.copy(metadata=meta.put("mediaEditionHold","Multiple possible predecessors").toString())
@@ -59,11 +59,13 @@ internal object NexusDownloadV11MediaReplacement {
             if(!store.comparablePublisherMedia(priorWork,w)||priorWork.members.single().id!=oldMember)return prepared
         }
         val wavePrior=audio&&old.receipt.path.endsWith(".wav",true)
-        if(!wavePrior&&!old.receipt.path.endsWith("."+extension,true))return prepared.copy(metadata=meta.put("mediaEditionHold","Unsupported predecessor container for exact track proof").toString())
+        val pngWebp=raster&&output.mime=="image/webp"&&old.receipt.path.endsWith(".png",true)
+        if(raster&&output.mime=="image/webp"&&!pngWebp)return prepared.copy(metadata=meta.put("mediaEditionHold","No supported exact prior PNG for this WebP candidate").toString())
+        if(!wavePrior&&!pngWebp&&!old.receipt.path.endsWith("."+extension,true))return prepared.copy(metadata=meta.put("mediaEditionHold","Unsupported predecessor container for exact track proof").toString())
         val key=digest(w.id+"\n"+member.id+"\n"+w.edition+"\n"+sha)
         fun bound()=prepared.copy(metadata=meta.put("mediaEarlierSha",old.receipt.sha256).put("mediaEarlierWork",oldWork).put("mediaEarlierMember",oldMember).put("mediaReplacementJournal",key).toString())
         if(read(c,w.module,key)!=null)return bound()
-        val file=File(dir,"media-prior-"+old.receipt.sha256+"."+(if(wavePrior)"wav" else extension)).canonicalFile;require(file.parentFile==dir.canonicalFile)
+        val file=File(dir,"media-prior-"+old.receipt.sha256+"."+(if(wavePrior)"wav" else if(pngWebp)"png" else extension)).canonicalFile;require(file.parentFile==dir.canonicalFile)
         try{
             active(stop)
             if(raster){
@@ -71,8 +73,9 @@ internal object NexusDownloadV11MediaReplacement {
                 // still own this original. No new edition identity is guessed.
                 if(oldWork!=w.id||oldMember!=member.id)return prepared
                 NexusDownloadV11Publication.restore(c,old.receipt,file,stop)
-                val proof=NexusPngEditionEvidence.improvement(file,output.file,stop)
-                    ?:return prepared.copy(metadata=meta.put("mediaEditionHold","No exact metadata-preserving PNG improvement").toString())
+                if(pngWebp&&output.file.length()>=old.receipt.bytes)return prepared.copy(metadata=meta.put("mediaEditionHold","No possible lossless storage improvement").toString())
+                val proof=(if(pngWebp)NexusPngEditionEvidence.webpImprovement(file,output.file,stop)else NexusPngEditionEvidence.improvement(file,output.file,stop))
+                    ?:return prepared.copy(metadata=meta.put("mediaEditionHold","No exact metadata-preserving raster improvement").toString())
                 val row=JSONObject().put("state","prepared").put("module",w.module).put("work",w.id).put("member",member.id).put("source",w.sourceId)
                     .put("identity",w.identity).put("edition",w.edition).put("oldWork",oldWork).put("oldMember",oldMember)
                     .put("old",receipt(old.receipt)).put("newSha",sha).put("newBytes",output.file.length())
@@ -112,6 +115,7 @@ internal object NexusDownloadV11MediaReplacement {
                 .put("method",method).put("durationUs",duration).put("priorEvidence",previous.json()).put("nextEvidence",next.json())
             save(c,w.module,key,row);return bound()
         }catch(e:InterruptedIOException){throw e}
+        catch(e:OutOfMemoryError){active(stop);return prepared.copy(metadata=meta.put("mediaEditionHold","Not enough current decoder workspace for exact rendition proof").toString())}
         catch(e:Exception){active(stop);return prepared.copy(metadata=meta.put("mediaEditionHold","Exact rendition proof unavailable").toString())}
         finally{if(file.isFile)file.delete()}
     }
@@ -191,7 +195,10 @@ internal object NexusDownloadV11MediaReplacement {
                 if(step!=NexusDownloadV11RetirementRecovery.Step.INSPECT_EXACT_OLD&&step!=NexusDownloadV11RetirementRecovery.Step.CONFIRM_REQUEST_ABSENCE)return@withFolderLocks
                 if(!store.canRetireMediaPredecessor(work,member,old,next))return@withFolderLocks
                 if(NexusRounderPlaybackActivity.editionPlayerActive())return@withFolderLocks
-                val preserved=if(j.optBoolean("raster"))reg.preserveRasterEditionState(old.account,old.remoteId,next.remoteId,old.sha256,next.sha256,revision,newPin.qualifiedRevision(),key)
+                val preserved=if(j.optBoolean("raster"))reg.preserveRasterEditionState(old.account,old.remoteId,next.remoteId,old.sha256,next.sha256,revision,newPin.qualifiedRevision(),key,
+                    j.optString("method")=="png-webp-exact-opaque-lossless-smaller-storage/1"&&
+                        j.optInt("priorWidth")==j.optInt("nextWidth")&&j.optInt("priorHeight")==j.optInt("nextHeight")&&
+                        j.optString("metadataProof").matches(Regex("[0-9a-f]{64}"))&&next.bytes<old.bytes)
                     else reg.preserveMediaEditionState(old.account,old.remoteId,next.remoteId,old.sha256,next.sha256,revision,newPin.qualifiedRevision(),j.getLong("durationUs"),key,
                         j.has("losslessAudio"),j.optString("method")=="same-member-exact-wav-flac-pcm-and-metadata-smaller-original/1"&&
                             j.optJSONObject("losslessAudio")?.optString("priorContainer")=="wav")
