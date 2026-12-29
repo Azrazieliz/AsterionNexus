@@ -414,18 +414,20 @@ internal object NexusWritingSequence {
                 .put("plan",id).put("executable",pin.sha).put("revision",pin.revision)
             val retained=NexusPhoneReview.load(file)
             if(retained!=null){
-                val version=retained.getString("schema").substringAfterLast("/").also{require(it in setOf("1","2","3","4","5","6"))}
+                val version=retained.getString("schema").substringAfterLast("/").also{require(it in setOf("1","2","3","4","5","6","7"))}
                 require(p.same(retained,expected(version)))
-                when(version){"1"->"same-scope-questions/1";"2"->"attributed-perspectives/2";"3"->"scoped-event-dependencies/3";"4"->"focused-event-recall/4";"5"->"character-objective-recall/5";else->"character-information-access/6"}
-            }else if(!olderPlan){current();NexusPhoneReview.save(file,expected("6"));"character-information-access/6"}else null
+                when(version){"1"->"same-scope-questions/1";"2"->"attributed-perspectives/2";"3"->"scoped-event-dependencies/3";"4"->"focused-event-recall/4";"5"->"character-objective-recall/5";"6"->"character-information-access/6";else->"open-relational-recall/7"}
+            }else if(!olderPlan){current();NexusPhoneReview.save(file,expected("7"));"open-relational-recall/7"}else null
         }else null
         val temporalFrontier=if(signed==null&&route==null&&plan.creative!=null&&adaptiveMethodology==null){
             val file=AtomicFile(File(base,"$id.temporal-frontier-policy"))
-            val expected=JSONObject().put("schema","nexus.writing-temporal-frontier/1").put("plan",id).put("executable",pin.sha).put("revision",pin.revision)
+            fun expected(version:String)=JSONObject().put("schema","nexus.writing-temporal-frontier/$version").put("plan",id).put("executable",pin.sha).put("revision",pin.revision)
             val retained=NexusPhoneReview.load(file)
-            if(retained!=null){require(p.same(retained,expected));true}
-            else if(!olderPlan){current();NexusPhoneReview.save(file,expected);true}else false
-        }else false
+            if(retained!=null){
+                val version=retained.getString("schema").substringAfterLast("/").also{require(it in setOf("1","2"))}
+                require(p.same(retained,expected(version)));if(version=="1")"scoped-transitive-repair/1" else "scoped-relational-frontier/2"
+            }else if(!olderPlan){current();NexusPhoneReview.save(file,expected("2"));"scoped-relational-frontier/2"}else null
+        }else null
         val causalRetake=if(signed==null&&route==null&&plan.creative!=null){
             val file=AtomicFile(File(base,"$id.causal-retake-policy"))
             fun expected(version:String)=JSONObject().put("schema","nexus.writing-causal-retake/$version").put("plan",id).put("executable",pin.sha).put("revision",pin.revision)
@@ -497,7 +499,7 @@ internal object NexusWritingSequence {
                         // original passages can actually be selected below.
                         val eligible=passages.mapTo(hashSetOf()){it.section}
                         NexusWritingSemanticRecall.evidence(query,source(index,resolved(index)),source(1,resolved(1)),
-                            candidates.map{(number,row)->source(number,row)},free/16,trajectoryAware=narrativeTrajectories,perspectiveAware=narrativeAgenda=="character-information-access/6").filterKeys{it in eligible}
+                            candidates.map{(number,row)->source(number,row)},free/16,trajectoryAware=narrativeTrajectories,perspectiveAware=narrativeAgenda in setOf("character-information-access/6","open-relational-recall/7"),relationalAware=narrativeAgenda=="open-relational-recall/7").filterKeys{it in eligible}
                     }else emptyMap()
                     return NexusWritingMemory.select(query,passages,remaining,typed).map{it.section}
                 }
@@ -507,7 +509,7 @@ internal object NexusWritingSequence {
                     fun sourcePin(number:Int,row:JSONObject){signal.throwIfCanceled();roster.update(p.utf8("$number:${row.getString("literalSha256")}:${row.getLong("bytes")}:${observationPin(row)}\n"))}
                     sourcePin(1,resolved(1));for((number,row)in candidates)sourcePin(number,row);sourcePin(index,resolved(index))
                     val descriptor=p.digest(JSONObject().put("plan",id).put("section",index+1).put("direction",direction).put("preceding",p.digest(preceding)).put("priorRoster",p.hex(roster.digest()))
-                        .apply{if(narrativeTrajectories)put("trajectoryPolicy","source-state-trajectories/1");if(narrativeAgenda=="character-information-access/6")put("perspectivePolicy",narrativeAgenda)})
+                        .apply{if(narrativeTrajectories)put("trajectoryPolicy","source-state-trajectories/1");if(narrativeAgenda in setOf("character-information-access/6","open-relational-recall/7"))put("perspectivePolicy",narrativeAgenda)})
                     val journal=AtomicFile(File(base,"$id.$index.$descriptor.recall"))
                     fun journalBudget()=((vm.maxMemory()-(vm.totalMemory()-vm.freeMemory()))/12).coerceIn(1,Int.MAX_VALUE.toLong()).toInt()
                     val saved=NexusPhoneReview.load(journal,(journalBudget().toLong()+512).coerceAtMost(Int.MAX_VALUE.toLong()),checkCapacity=true)
@@ -605,7 +607,7 @@ internal object NexusWritingSequence {
                             NexusWritingMemory.matching(memoryProfiles.acquire(row.digest){row.literal},query))
                     }
                     val typed=NexusWritingSemanticRecall.evidence(query,source(index+1),source(1),
-                        eligible.map(::source),free/16,trajectoryAware=true,perspectiveAware=narrativeAgenda=="character-information-access/6")
+                        eligible.map(::source),free/16,trajectoryAware=true,perspectiveAware=narrativeAgenda in setOf("character-information-access/6","open-relational-recall/7"),relationalAware=narrativeAgenda=="open-relational-recall/7")
                     val ranked=NexusWritingMemory.select(query,candidates,allowance,typed).map{it.section}
                     val selected=mutableSetOf<Int>()
                     val bySection=candidates.associateBy{it.section}
@@ -650,7 +652,7 @@ internal object NexusWritingSequence {
                 if(sourceProcedureExecution)request.put("sourceProcedureExecution","observed-native/1")
                 if(narrativeTrajectories)request.put("manuscriptTrajectoryPolicy","source-state-trajectories/1")
                 if(narrativeAgenda!=null)request.put("manuscriptAgendaPolicy",narrativeAgenda)
-                if(temporalFrontier&&mode=="continue")request.put("temporalFrontierPolicy","scoped-transitive-repair/1")
+                if(temporalFrontier!=null&&mode=="continue")request.put("temporalFrontierPolicy",temporalFrontier)
                 if(causalRetake!=null&&mode=="continue")request.put("causalRetakePolicy",causalRetake)
                 fun grantKey()=p.digest(JSONObject().put("schema",SCHEMA).put("section",index).put("request",request)
                     .apply{if(provenance!=null)put("signedTask",provenance)})
@@ -727,7 +729,7 @@ internal object NexusWritingSequence {
                 }
                 if(request.has("temporalFrontierPolicy")){
                     val receipt=observed.getJSONObject("temporalFrontierSelection")
-                    require(receipt.getString("schema")=="asterion.writing-temporal-frontier/1"&&!receipt.getBoolean("qualityAccepted")&&!receipt.getBoolean("canonicalWrite"))
+                    require(receipt.getString("schema")=="asterion.writing-temporal-frontier/"+request.getString("temporalFrontierPolicy").substringAfterLast("/")&&!receipt.getBoolean("qualityAccepted")&&!receipt.getBoolean("canonicalWrite"))
                     existing?.optJSONObject("temporalFrontierSelection")?.let{require(p.same(it,receipt))}
                 }
                 if(request.has("causalRetakePolicy")){

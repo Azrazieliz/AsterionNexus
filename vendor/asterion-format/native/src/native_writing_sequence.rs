@@ -889,7 +889,7 @@ Complete draft:
                 }
             }else{(capture,Value::Null)};
             let carriage=narrative_carriage(q,b)?;
-            let (capture,agenda_receipt)=if matches!(q["manuscriptAgendaPolicy"].as_str(),Some("same-scope-questions/1"|"attributed-perspectives/2"|"scoped-event-dependencies/3"|"focused-event-recall/4"|"character-objective-recall/5"|"character-information-access/6"))&&q["mode"]=="continue"{
+            let (capture,agenda_receipt)=if matches!(q["manuscriptAgendaPolicy"].as_str(),Some("same-scope-questions/1"|"attributed-perspectives/2"|"scoped-event-dependencies/3"|"focused-event-recall/4"|"character-objective-recall/5"|"character-information-access/6"|"open-relational-recall/7"))&&q["mode"]=="continue"{
                 if let Some(carriage)=&carriage{
                     // Optional agenda preparation cannot consume the
                     // producer's remaining working grant. Keep the exact
@@ -897,7 +897,8 @@ Complete draft:
                     let old_work=b.limits.work;
                     b.limits.work=b.work.saturating_add(old_work.saturating_sub(b.work)/8);
                     let attempt=b.with_memory_cap(b.limits.memory_bytes/4,|b|{
-                        let access=q["manuscriptAgendaPolicy"]=="character-information-access/6";
+                        let relational=q["manuscriptAgendaPolicy"]=="open-relational-recall/7";
+                        let access=relational||q["manuscriptAgendaPolicy"]=="character-information-access/6";
                         let goals=access||q["manuscriptAgendaPolicy"]=="character-objective-recall/5";
                         let focused=goals||q["manuscriptAgendaPolicy"]=="focused-event-recall/4";
                         let rows=if focused{agenda::focused_questions(carriage,b)?}else if q["manuscriptAgendaPolicy"]=="scoped-event-dependencies/3"{agenda::event_questions(carriage,b)?}else if q["manuscriptAgendaPolicy"]=="attributed-perspectives/2"{agenda::combined_questions(carriage,b)?}else{agenda::questions(carriage,b)?};
@@ -911,7 +912,8 @@ Complete draft:
                                 Err(e)=>Err(e)
                             }
                         };
-                        if access{agenda::access_condition(capture.clone(),&rows,carriage,b,fits).map(Some)}
+                        if relational{agenda::relational_condition(capture.clone(),&rows,carriage,b,fits).map(Some)}
+                        else if access{agenda::access_condition(capture.clone(),&rows,carriage,b,fits).map(Some)}
                         else if goals{agenda::goal_condition(capture.clone(),&rows,carriage,b,fits).map(Some)}
                         else if focused{agenda::focused_condition(capture.clone(),&rows,carriage,b,fits).map(Some)}
                         else{agenda::condition(capture.clone(),&rows,b,fits).map(Some)}
@@ -959,14 +961,17 @@ Complete draft:
             self.check_output_retention(&observed["dependencies"],"local",&cancel)?;
             if !specialist_route.is_null(){crate::native_session::text_specialists::writing_receipt(specialist_route,&observed["result"]["textSpecialistRouting"])?;}
             let mut temporal_receipt=Value::Null;
-            if q["temporalFrontierPolicy"]=="scoped-transitive-repair/1"&&q["mode"]=="continue"&&methodology_guidance.is_null(){
+            let relational_frontier=q["temporalFrontierPolicy"]=="scoped-relational-frontier/2";
+            if (relational_frontier||q["temporalFrontierPolicy"]=="scoped-transitive-repair/1")&&q["mode"]=="continue"&&methodology_guidance.is_null(){
                 let before=operative::digest_metered("production-probe",&observed["result"],&mut|n|b.charge(n,0))?;
                 let old=b.limits.work;let replay=q.get("temporalFrontierReplay");
                 let decision=if replay.is_some_and(|r|r["state"]=="resource-pending"){
                     Ok((0,replay.unwrap().clone()))
                 }else{
                     b.limits.work=b.work.saturating_add(old.saturating_sub(b.work)/8);
-                    let attempt=b.with_memory_cap(b.limits.memory_bytes/4,|b|temporal_frontier::choose(&observed["result"],carriage.as_ref(),b));
+                    let attempt=b.with_memory_cap(b.limits.memory_bytes/4,|b|if relational_frontier{
+                        temporal_frontier::choose_relational(&observed["result"],carriage.as_ref(),b)
+                    }else{temporal_frontier::choose(&observed["result"],carriage.as_ref(),b)});
                     b.limits.work=old;attempt
                 };
                 match decision{
@@ -977,7 +982,7 @@ Complete draft:
                         temporal_receipt=receipt;
                     },
                     Err(e)if replay.is_none()&&["E_RESOURCE","E_BUDGET","E_LIMIT"].iter().any(|p|e.to_string().starts_with(p))=>{
-                        b.check()?;temporal_receipt=json!({"schema":"asterion.writing-temporal-frontier/1","state":"resource-pending",
+                        b.check()?;temporal_receipt=json!({"schema":if relational_frontier{"asterion.writing-temporal-frontier/2"}else{"asterion.writing-temporal-frontier/1"},"state":"resource-pending",
                             "selectedOrdinal":0,"originalOperationDigest":before,"qualityAccepted":false,"canonicalWrite":false});
                     },Err(e)=>return Err(e)
                 }

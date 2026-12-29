@@ -10,7 +10,7 @@ internal object NexusWritingSemanticRecall {
     private val p=NexusCorpusProtocol
     private val hash=Regex("[0-9a-f]{64}")
     data class Source(val section:Int,val literalSha:String,val observation:JSONObject?)
-    private data class Claim(val key:String,val trajectory:String,val entities:Set<String>,val labels:Set<String>,val perspective:Set<String>,val accessMatters:Set<String>)
+    private data class Claim(val key:String,val trajectory:String,val entities:Set<String>,val labels:Set<String>,val perspective:Set<String>,val accessMatters:Set<String>,val scopedLinks:Set<String>,val scope:String)
     private data class Observation(val parser:String,val claims:List<Claim>)
     // Real memory grant; exceeding it abandons optional semantic retrieval,
     // retaining normal lexical selection. No section or claim count ceiling.
@@ -18,7 +18,7 @@ internal object NexusWritingSemanticRecall {
         private var used=0L
         fun retain(bytes:Long):Boolean{if(bytes<0||bytes>maximum-used)return false;used+=bytes;return true}
     }
-    private fun read(source:Source,grant:Grant,trajectoryAware:Boolean,perspectiveAware:Boolean):Observation?{
+    private fun read(source:Source,grant:Grant,trajectoryAware:Boolean,perspectiveAware:Boolean,relationalAware:Boolean):Observation?{
         val row=source.observation?:return null
         if(row.optString("schema")!="asterion.writing-narrative-observation/1"||row.optString("literalSha256")!=source.literalSha||
             !hash.matches(source.literalSha)||row.opt("canonicalWrite")!=false||row.opt("independentAcceptance")!=false)return null
@@ -36,7 +36,7 @@ internal object NexusWritingSemanticRecall {
                 (commitment=="quoted"&&((speaker as? String).isNullOrEmpty()))||
                 (commitment!="quoted"&&speaker!=JSONObject.NULL)||span.length()!=2||span.optLong(0,-1)<0||span.optLong(1,-1)<=span.optLong(0,-1)||
                 !hash.matches(claim.optString("spanSha256")))return null
-            val entities=linkedSetOf<String>();val labels=linkedSetOf<String>()
+            val entities=linkedSetOf<String>();val labels=linkedSetOf<String>();val scopedLinks=linkedSetOf<String>()
             val participants=linkedSetOf<String>();val perspective=linkedSetOf<String>();val accessMatters=linkedSetOf<String>()
             labels+=NexusWritingMemory.profile(predicate).frequencies.keys
             for(j in 0 until arguments.length()){
@@ -46,9 +46,11 @@ internal object NexusWritingSemanticRecall {
                 if(entity!=null){
                     if(entity.isEmpty())return null
                     entities+=p.digest(JSONObject().put("type",type).put("entity",entity));labels+=NexusWritingMemory.profile(entity).frequencies.keys
+                    if(relationalAware)scopedLinks+=p.digest(JSONObject().put("parser",parser).put("scope",scope).put("type",type).put("entity",entity))
                     if(perspectiveAware&&type in setOf("character","person","agent","speaker","recipient"))participants+=entity
                 }
-                else if(reference!=null){if(!hash.matches(reference))return null;entities+=p.digest(JSONObject().put("type",type).put("claim",reference))}
+                else if(reference!=null){if(!hash.matches(reference))return null;entities+=p.digest(JSONObject().put("type",type).put("claim",reference))
+                    if(relationalAware)scopedLinks+=p.digest(JSONObject().put("parser",parser).put("scope",scope).put("claim",reference))}
                 else if(term.has("literal")){val value=term.opt("literal");if(value is JSONObject||value is org.json.JSONArray)return null;if(value is String)labels+=NexusWritingMemory.profile(value).frequencies.keys}
                 else return null
             }
@@ -77,22 +79,84 @@ internal object NexusWritingSemanticRecall {
                 }
                 if(matter!=null)for(who in participants)accessMatters+=p.digest(JSONObject().put("parser",parser).put("scope",scope).put("speakerLabel",who).put("matter",matter))
             }
-            val size=256L+trajectory.length*2L+entities.sumOf{it.length.toLong()*2+96}+labels.sumOf{it.length.toLong()*2+96}+
+            // Link only complete native proposition families in the exact
+            // parser and scope; unlike a passage-level edge, an unrelated
+            // co-occurring proposition cannot extend the connected path.
+            if(relationalAware)scopedLinks+=p.digest(JSONObject().put("parser",parser).put("scope",scope).put("predicate",predicate).put("arguments",arguments))
+            val size=256L+scope.length*2L+scopedLinks.size*192L+trajectory.length*2L+entities.sumOf{it.length.toLong()*2+96}+labels.sumOf{it.length.toLong()*2+96}+
                 (perspective.size+accessMatters.size)*192L
             if(!grant.retain(size))throw NoMemory()
-            result+=Claim(digest,trajectory,entities,labels,perspective,accessMatters)
+            result+=Claim(digest,trajectory,entities,labels,perspective,accessMatters,scopedLinks,scope)
         }
         return Observation(parser,result)
+    }
+    /**
+     * Claim-level graph rather than one connected node per passage. A
+     * frequently repeated protagonist forms a high-fanout connection; it
+     * cannot accidentally bridge every other fact in their chapters. Exact
+     * same-scope links are preferred, and lexical-only matches never expand
+     * into another plot thread. The raw sections are reopened by native
+     * carriage, not promoted as any new semantic observation.
+     */
+    private fun relationalEvidence(prior:Observation,earlier:Map<Int,Observation>,wanted:Set<String>,known:Set<String>,grant:Grant):Map<Int,Map<String,Double>>{
+        data class Node(val section:Int,val claim:Claim)
+        data class Hop(val id:Int,val cost:Long)
+        val nodes=ArrayList<Node>()
+        val links=HashMap<String,MutableList<Int>>()
+        for((section,obs)in earlier)for(claim in obs.claims){
+            if(!grant.retain(128))throw NoMemory()
+            val id=nodes.size;nodes+=Node(section,claim)
+            for(key in claim.scopedLinks){
+                if(!grant.retain(96))throw NoMemory()
+                links.getOrPut(key){ArrayList()}.add(id)
+            }
+        }
+        val seeds=prior.claims.flatMapTo(hashSetOf()){it.scopedLinks}
+        val activeScopes=prior.claims.mapTo(hashSetOf()){it.scope}
+        val distances=LongArray(nodes.size){Long.MAX_VALUE}
+        val work=java.util.PriorityQueue<Hop>(compareBy<Hop>{it.cost}.thenBy{it.id})
+        for(key in seeds)for(i in links[key].orEmpty())if(distances[i]!=0L){
+            distances[i]=0;work.add(Hop(i,0))
+        }
+        val expanded=hashSetOf<String>()
+        while(work.isNotEmpty()){
+            val hop=work.remove();if(distances[hop.id]!=hop.cost)continue
+            for(key in nodes[hop.id].claim.scopedLinks){
+                if(!expanded.add(key))continue
+                val peers=links[key].orEmpty()
+                val distance=Math.addExact(hop.cost,peers.size.toLong())
+                for(peer in peers)if(distance<distances[peer]){
+                    distances[peer]=distance
+                    if(!grant.retain(40))throw NoMemory()
+                    work.add(Hop(peer,distance))
+                }
+            }
+        }
+        val result=linkedMapOf<Int,MutableMap<String,Double>>()
+        for(i in nodes.indices){
+            val node=nodes[i];val claim=node.claim
+            if(claim.key in known)continue
+            val distance=distances[i]
+            // Lexical-only/possible cross-scope continuations remain a
+            // lower evidence weight. No invented cross-scope identity.
+            val weight=if(distance!=Long.MAX_VALUE)1.0/(distance.toDouble()+1.0)
+                else if(claim.scope in activeScopes&&claim.labels.any{it in wanted})0.125
+                else continue
+            if(!grant.retain(128))throw NoMemory()
+            val record=result.getOrPut(node.section){linkedMapOf()}
+            record[claim.key]=maxOf(record[claim.key]?:0.0,weight)
+        }
+        return result
     }
     private class NoMemory:RuntimeException()
     /** Returns each reachable section's novel typed proposition evidence.
      * Exact prior parser ID and source digest are checked before using it.
      * The selected raw passages are independently rechecked natively later. */
-    fun evidence(query:NexusWritingMemory.Profile,preceding:Source,opening:Source?,earlier:List<Source>,available:Long,trajectoryAware:Boolean=false,perspectiveAware:Boolean=false):Map<Int,Map<String,Double>>{
+    fun evidence(query:NexusWritingMemory.Profile,preceding:Source,opening:Source?,earlier:List<Source>,available:Long,trajectoryAware:Boolean=false,perspectiveAware:Boolean=false,relationalAware:Boolean=false):Map<Int,Map<String,Double>>{
         if(earlier.isEmpty()||available<=0)return emptyMap()
         return try{
             val grant=Grant(available)
-            val prior=read(preceding,grant,trajectoryAware,perspectiveAware)?:opening?.let{read(it,grant,trajectoryAware,perspectiveAware)}?:return emptyMap()
+            val prior=read(preceding,grant,trajectoryAware,perspectiveAware,relationalAware)?:opening?.let{read(it,grant,trajectoryAware,perspectiveAware,relationalAware)}?:return emptyMap()
             val known=prior.claims.mapTo(hashSetOf()){it.key}
             val tracks=if(trajectoryAware)prior.claims.mapTo(hashSetOf()){it.trajectory}else emptySet()
             val access=if(perspectiveAware)prior.claims.flatMapTo(hashSetOf()){it.accessMatters}else emptySet()
@@ -102,13 +166,14 @@ internal object NexusWritingSemanticRecall {
             val wanted=query.frequencies.keys
             val observations=linkedMapOf<Int,Observation>();val byEntity=mutableMapOf<String,MutableSet<Int>>()
             for(source in earlier){
-                val observation=read(source,grant,trajectoryAware,perspectiveAware)?:continue
+                val observation=read(source,grant,trajectoryAware,perspectiveAware,relationalAware)?:continue
                 if(observation.parser!=prior.parser||observation.claims.isEmpty())continue
                 if(observations.put(source.section,observation)!=null)return emptyMap()
-                for(claim in observation.claims)for(entity in links(claim)){
+                if(!relationalAware)for(claim in observation.claims)for(entity in links(claim)){
                     if(!grant.retain(64))throw NoMemory();byEntity.getOrPut(entity){linkedSetOf()}.add(source.section)
                 }
             }
+            if(relationalAware)return relationalEvidence(prior,observations,wanted,known,grant)
             val distance=mutableMapOf<Int,Int>();val queue=ArrayDeque<Int>()
             for((section,observation)in observations){
                 if(observation.claims.any{claim->links(claim).any{it in anchors}||claim.labels.any{it in wanted}}){distance[section]=0;queue.add(section)}

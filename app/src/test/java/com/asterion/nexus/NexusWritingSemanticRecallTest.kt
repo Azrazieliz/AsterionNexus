@@ -59,4 +59,21 @@ class NexusWritingSemanticRecallTest {
         assertTrue(evidence.getValue(2).values.single()>1.0)
     }
 
+    @Test fun openRelationRecallDoesNotBridgeUnrelatedPropositionsInTheSamePassage(){
+        val a=entity("traveller","new-type");val b=entity("relic","new-type")
+        val unrelated=entity("lake","new-type")
+        val prior=source(7,claim("unfamiliar-ritual",a,b))
+        val joined=source(4,claim("ritual-dependency",b,entity("seal","new-type")),
+            claim("irrelevant-thread",unrelated,entity("boat","new-type")))
+        val connected=source(2,claim("unknown-relation",entity("seal","new-type"),entity("door","new-type")))
+        val falseBridge=source(3,claim("unrelated-relation",unrelated,entity("bird","new-type")))
+        val otherScope=claim("other-scope",a,entity("different","new-type")).apply{getJSONObject("atom").put("scope","dream")}
+        val query=NexusWritingMemory.profile("continue")
+        val evidence=NexusWritingSemanticRecall.evidence(query,prior,null,listOf(connected,falseBridge,joined,source(5,otherScope)),1_000_000L,
+            trajectoryAware=true,perspectiveAware=true,relationalAware=true)
+        assertEquals(setOf(2,4),evidence.keys)
+        assertEquals(1,evidence.getValue(4).size)
+        assertTrue(evidence.getValue(4).values.single()>evidence.getValue(2).values.single())
+    }
+
 }

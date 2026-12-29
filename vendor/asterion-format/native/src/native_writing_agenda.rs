@@ -143,6 +143,17 @@ pub(super) fn access_condition(capture:String,rows:&[Value],carriage:&Value,b:&m
     let (capture,access_receipt)=access::condition(capture,carriage,b,fits)?;
     receipt["characterInformationAccess"]=access_receipt;Ok((capture,receipt))
 }
+#[path="native_writing_relational_recall.rs"]mod relational_recall;
+pub(super) fn relational_condition(capture:String,rows:&[Value],carriage:&Value,b:&mut Budget<'_>,
+    mut fits:impl FnMut(&str,&mut Budget<'_>)->Result<bool>)->Result<(String,Value)>{
+    // The open acquired relation graph drives initial context rather than a
+    // fixed vocabulary of goals, actions or speaker terms. Retain the old
+    // specialized agenda afterwards where the actual encoder still fits it.
+    let (capture,relations)=relational_recall::condition(capture,carriage,b,&mut fits)?;
+    let (capture,mut receipt)=access_condition(capture,rows,carriage,b,fits)?;
+    receipt["openRelationalRecall"]=relations;
+    Ok((capture,receipt))
+}
 pub(super) fn condition(mut capture:String,rows:&[Value],b:&mut Budget<'_>,
     mut fits:impl FnMut(&str,&mut Budget<'_>)->Result<bool>)->Result<(String,Value)>{
     let mut admitted=Vec::new();let mut omitted=Vec::new();let mut perspectives=Vec::new();let mut event_graphs=Vec::new();
