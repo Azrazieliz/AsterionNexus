@@ -20,6 +20,27 @@ class NexusPersonalUnderstandingTest {
         assertTrue(prediction.support>=2)
         assertEquals(99L,prediction.revision)
     }
+    @Test fun qualitativeOwnerFactsRetainScopedDenialHistoryAndNeverNumericTaste() {
+        val fact=NexusPersonalUnderstanding.Facet("values","working principle","Prefer deliberate depth")
+        fun stated(id:String,stamp:Long,affirmed:Boolean,scope:Map<String,String>,active:Boolean=true)=
+            NexusPersonalUnderstanding.PropositionEvidence(id,stamp,affirmed,scope,active,fact)
+        val broad=stated("broad",1,true,emptyMap())
+        val old=stated("old-project",2,true,mapOf("project" to "urgent"),false)
+        val narrow=stated("exception",3,false,mapOf("project" to "urgent"))
+        val task=stated("task",4,true,mapOf("task" to "review"))
+        val general=u.resolveProposition(listOf(broad,old,narrow),emptyMap())!!
+        assertTrue(general.getBoolean("affirmed"))
+        assertTrue(general.isNull("strength"))
+        assertFalse(general.getBoolean("numericPreference"))
+        val scoped=u.resolveProposition(listOf(broad,old,narrow),mapOf("project" to "urgent"))!!
+        assertFalse(scoped.getBoolean("affirmed"))
+        assertEquals("broad",scoped.getJSONArray("contextualExceptions").getJSONObject(0).getString("id"))
+        assertEquals(3,scoped.getInt("historyCount"))
+        val conflict=u.resolveProposition(listOf(broad,narrow,task),mapOf("project" to "urgent","task" to "review"))!!
+        assertTrue(conflict.isNull("affirmed"))
+        assertEquals("contradictory-scopes",conflict.getString("state"))
+        assertNull(u.resolveProposition(listOf(old),mapOf("project" to "urgent")))
+    }
     @Test fun scopedExplicitFeatureEvidenceCanAdjustOnlyIndependentlySupportedAbsoluteForecasts() {
         val feature=NexusPersonalUnderstanding.Facet("treatment","expression","legible")
         fun item(i:Int,preferred:Boolean,ctx:Map<String,String> = emptyMap())=NexusPersonalUnderstanding.Work(

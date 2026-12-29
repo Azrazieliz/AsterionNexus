@@ -63,6 +63,7 @@ internal object NexusPreferencePeer {
             p.OBJECTIVE_QUERY->NexusPersistentIntent.query(c,NexusIntentContract.query(request))
             p.OBJECTIVE_MUTATE->NexusPersistentIntent.mutate(c,NexusIntentContract.mutation(request))
             p.IMPROVEMENT_QUERY->p.improvement(request).let{NexusSpecialistImprovement.query(c,it.profile,it.offset,it.limit)}
+            p.IMPROVEMENT_RECEIPT->p.improvementReceipt(request).let{NexusSpecialistImprovement.acknowledge(c,it.profile,it.reportId,it.disposition)}
             p.COMPARISON->{
                 val command=p.comparison(request,System.currentTimeMillis())
                 val revision=model.recordEvidenceComparison(c,command.scope.domain,command.scope.context,command.preferred,command.other,
@@ -85,6 +86,13 @@ internal object NexusPreferencePeer {
                     command.scope.context,"control:"+command.eventId,command.observedAt,command.expected,command.expectedAuthority)
                 JSONObject().put("revision",revision).put("eventId",command.eventId)
             }
+            p.PROPOSITION->{
+                val command=p.proposition(request,System.currentTimeMillis())
+                val revision=model.recordProposition(c,command.scope.domain,NexusPersonalUnderstanding.Facet(command.role,command.key,command.value),command.affirmed,
+                    command.scope.context,"control:"+command.eventId,command.observedAt,command.expected,command.expectedAuthority)
+                JSONObject().put("revision",revision).put("eventId",command.eventId).put("knowledgeAuthority",command.expectedAuthority)
+                    .put("kind","proposition").put("affirmed",command.affirmed)
+            }
             p.RETRACT->{
                 val command=p.retract(request)
                 val revision=model.retract(c,"control:"+command.eventId,command.expected,command.expectedAuthority)
@@ -103,9 +111,19 @@ internal object NexusPreferencePeer {
                     }
                 }}finally{db.close()}
                 current(c,scope,row.put("candidates",active))
+                // Optional bundled comparison questions, derived only from
+                // this same current genuine candidate page. Existing clients
+                // may continue to use individual candidates.
+                val session=NexusPreferenceCalibrationSession.offer(c,scope.domain,scope.context,row)
+                current(c,scope,row.put("session",session?:JSONObject.NULL))
             }
             p.CALIBRATION_RECEIPT->{
                 val command=p.receipt(request)
+                if(command.candidateId.startsWith("session:")){
+                    require(NexusPreferenceCalibrationSession.acknowledge(c,command.scope.domain,command.scope.context,
+                        command.candidateId,command.revision,command.disposition))
+                    return model.authorityState(c).put("candidateId",command.candidateId).put("kind","calibration-session-receipt")
+                }
                 val key=scopeKey(command.scope)
                 val db=Notifications(c)
                 try{

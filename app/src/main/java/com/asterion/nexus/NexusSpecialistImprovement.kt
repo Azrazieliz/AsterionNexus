@@ -17,7 +17,7 @@ import org.json.JSONObject
 internal object NexusSpecialistImprovement {
     private val p=NexusCorpusProtocol
     private val store=NexusIntegratedExecutables
-    private class Ledger(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-specialist-improvement.db",null,1){
+    private class Ledger(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-specialist-improvement.db",null,2){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE observations(profile TEXT NOT NULL,signature TEXT NOT NULL,source TEXT NOT NULL,event TEXT NOT NULL,producer TEXT NOT NULL,receipt TEXT NOT NULL,seen INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(profile,signature,source,event)) WITHOUT ROWID")
             db.execSQL("CREATE INDEX issue_profile ON observations(profile,signature,producer,seen)")
@@ -26,8 +26,14 @@ internal object NexusSpecialistImprovement {
             db.execSQL("INSERT INTO creative_frontier VALUES(1,0,'')")
             db.execSQL("CREATE TABLE unreadable(profile TEXT NOT NULL,trial TEXT NOT NULL,PRIMARY KEY(profile,trial)) WITHOUT ROWID")
             db.execSQL("CREATE TABLE interventions(profile TEXT NOT NULL,trial TEXT NOT NULL,diagnosis TEXT NOT NULL,action TEXT NOT NULL,observed INTEGER NOT NULL,PRIMARY KEY(profile,trial,diagnosis)) WITHOUT ROWID")
+            createReports(db)
         }
-        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("Unsupported improvement observation migration")
+        private fun createReports(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE control_report(profile TEXT NOT NULL,id TEXT NOT NULL,offered INTEGER NOT NULL,disposition TEXT,acknowledged INTEGER,PRIMARY KEY(profile,id)) WITHOUT ROWID")
+        }
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
+            require(oldVersion==1&&newVersion==2);createReports(db)
+        }
     }
     private inline fun <T> read(c:Context,block:(SQLiteDatabase)->T):T{
         val helper=Ledger(c);try{return block(helper.readableDatabase)}finally{helper.close()}
@@ -186,14 +192,15 @@ internal object NexusSpecialistImprovement {
      * media, observations from owner chats, training originals or credentials. */
     fun query(c:Context,profile:String,offset:Int,limit:Int):JSONObject{
         require(profile in store.profiles&&offset>=0&&limit in 1..50)
-        val rows=read(c){db->db.rawQuery("""SELECT signature,source,COUNT(DISTINCT event),COUNT(DISTINCT producer),MAX(seen) FROM observations WHERE profile=?
+        val current=runCatching{store.editions(c,profile).firstOrNull()?.sha}.getOrNull()
+        return write(c){db->
+        val rows=db.rawQuery("""SELECT signature,source,COUNT(DISTINCT event),COUNT(DISTINCT producer),MAX(seen) FROM observations WHERE profile=?
             GROUP BY signature,source HAVING COUNT(DISTINCT event)>=2 ORDER BY MAX(seen) DESC,signature,source LIMIT ? OFFSET ?""",
             arrayOf(profile,(limit+1).toString(),offset.toString())).use{r->buildList{while(r.moveToNext()){
                 add(JSONObject().put("signature",r.getString(0)).put("source",r.getString(1))
                     .put("distinctOutcomes",r.getLong(2)).put("distinctProducers",r.getLong(3)).put("observed",r.getLong(4)))
-            }}}}
-        val current=runCatching{store.editions(c,profile).firstOrNull()?.sha}.getOrNull()
-        val output=read(c){db->rows.take(limit).map{row->
+            }}}
+        val output=rows.take(limit).map{row->
             val key=row.getString("signature");val source=row.getString("source")
             val evidence=db.rawQuery("SELECT body FROM observations WHERE profile=? AND signature=? AND source=? ORDER BY seen DESC,event LIMIT 8",
                 arrayOf(profile,key,source)).use{r->buildList{while(r.moveToNext())add(JSONObject(r.getString(0)))}}
@@ -218,10 +225,38 @@ internal object NexusSpecialistImprovement {
                 .put("currentEvaluatorAuthorityReverified",false)
                 .put("recordedWholeBaselineStillCurrent",source=="diagnosis"&&current==producer)
                 .apply{if(selected.isNotBlank())put("selectedAction",selected)}
-        }}
-        val unreadable=read(c){db->db.rawQuery("SELECT COUNT(*) FROM unreadable WHERE profile=?",arrayOf(profile)).use{it.moveToFirst();it.getLong(0)}}
-        return JSONObject().put("schema","nexus.specialist-improvement/1").put("profile",profile).put("issues",JSONArray(output))
+            // Exact scoped report version: new evidence, changed selected
+            // route or drift of the recorded baseline creates a new report.
+            // Mere polling and acknowledgment never create another issue.
+            val id=p.digest(JSONObject().put("profile",profile).put("report",row))
+            db.insertWithOnConflict("control_report",null,ContentValues().apply{
+                put("profile",profile);put("id",id);put("offered",System.currentTimeMillis())
+            },SQLiteDatabase.CONFLICT_IGNORE)
+            val acknowledgment=db.rawQuery("SELECT disposition FROM control_report WHERE profile=? AND id=?",arrayOf(profile,id)).use{
+                if(it.moveToFirst()&&!it.isNull(0))it.getString(0)else null
+            }
+            row.put("reportId",id).put("communicationReceipt",acknowledgment?:JSONObject.NULL)
+        }
+        val unreadable=db.rawQuery("SELECT COUNT(*) FROM unreadable WHERE profile=?",arrayOf(profile)).use{it.moveToFirst();it.getLong(0)}
+        JSONObject().put("schema","nexus.specialist-improvement/1").put("profile",profile).put("issues",JSONArray(output))
             .put("unreadableRetainedReceipts",unreadable)
             .put("nextOffset",if(rows.size>limit)offset+limit else JSONObject.NULL)
+        }
+    }
+    /** A communication receipt is not a diagnosis acceptance, completed
+     * change or authorization to perform new work. Acknowledge only a report
+     * actually offered to the signed Control peer, including an old delivery
+     * after fresh evidence appeared. New versions keep independent receipts. */
+    fun acknowledge(c:Context,profile:String,id:String,disposition:String):JSONObject=write(c){db->
+        require(profile in store.profiles&&p.sha.matches(id)&&disposition in setOf("presented","dismissed"))
+        val previous=db.rawQuery("SELECT disposition FROM control_report WHERE profile=? AND id=?",arrayOf(profile,id)).use{
+            require(it.moveToFirst());if(it.isNull(0))null else it.getString(0)
+        }
+        val result=if(previous=="dismissed")previous else disposition
+        if(result!=previous)db.update("control_report",ContentValues().apply{
+            put("disposition",result);put("acknowledged",System.currentTimeMillis())
+        },"profile=? AND id=?",arrayOf(profile,id))
+        JSONObject().put("profile",profile).put("reportId",id).put("communicationReceipt",result)
+            .put("softwareChangeAuthorized",false).put("ownerApprovalRecorded",false)
     }
 }

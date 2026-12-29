@@ -144,13 +144,14 @@ internal object NexusKnowledgeAutonomy {
                 catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){false}
             val turns=c.getSharedPreferences("nexus-knowledge-autonomy-turn",Context.MODE_PRIVATE)
             val domainTurn=turns.getInt("domain",0)
-            check(turns.edit().putInt("domain",(domainTurn+1)%3).commit())
+            check(turns.edit().putInt("domain",(domainTurn+1)%4).commit())
             if(domainTurn==1&&NexusObservedKnowledgeDiscovery.runSlice(c,signal))return true
             if(domainTurn==2){
                 val found=try{NexusObservedArtistDiscovery.discover(c,signal)}
                     catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){false}
                 if(NexusObservedArtistDiscovery.runSlice(c,signal)||found)return true
             }
+            if(domainTurn==3&&NexusOriginalCharacterDesign.runSlice(c,signal))return true
             return LocalDatabase(c).use{db->
                 val needs=NexusCharacterNeeds(db);needs.install()
                 val scanned=needs.discover(128)||observations
@@ -269,7 +270,7 @@ internal object NexusKnowledgeAutonomy {
                     current()
                     val member=NexusDirectCharacterLookup.Member(first.name,first.seriesName,first.character,null,indexed=match)
                     val row=NexusDirectReferenceCreator.run(c,"K01",first.name,"Corroborated current Library identity observations.",
-                        first.seriesName,first.character,selected.keys.toList(),member,null,"",signal,selected.mapValues{it.value.sha},::current)
+                        first.seriesName,first.character,selected.keys.toList(),member,null,"",signal,selected.mapValues{it.value.sha},recheck=::current)
                     require(row.optString("profile")=="K01"&&row.optString("directReferenceIdentity")==need.character)
                     for(s in selected.values)prior.put(JSONObject().put("image",s.image).put("sha",s.sha).put("proof",s.proof)
                         .put("fingerprint",s.fingerprint).put("width",s.width).put("height",s.height))

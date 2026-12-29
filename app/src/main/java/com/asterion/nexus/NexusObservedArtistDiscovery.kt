@@ -242,7 +242,7 @@ internal object NexusObservedArtistDiscovery {
                 .put("performer",group.name).put("publisherScopedIdentity",group.key)
                 .put("recordingEvidence",JSONArray(group.rows.map{it.credit})).toString()
             val row=NexusDirectReferenceCreator.run(c,"K05",group.name,brief,null,group.key,originals.map{it.first},
-                null,null,"",signal,originals.associate{it.first to it.second.receipt.sha256},::current)
+                null,null,"",signal,originals.associate{it.first to it.second.receipt.sha256},recheck=::current)
             require(row.optString("profile")=="K05"&&row.optString("directReferenceIdentity")==group.key)
             store.finish(group.key,"retained",row.getString("namespace"),"Native signed Artist closure; actual vocal utility not independently established",0)
             true

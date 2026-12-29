@@ -56,4 +56,23 @@ class NexusPreferencePeerContractTest{
         assertEquals(7L,p.evidence(request.put("evidenceIds",org.json.JSONArray(listOf("exact-source")))).scope.expectedRevision)
         assertEquals(id,p.statement(statement().put("expectedAuthority",id),300L).expectedAuthority)
     }
+    @Test fun qualitativeOwnerContextCannotActAsTasteRatingOrAgentDirective(){
+        val authority="123e4567-e89b-12d3-a456-426614174000"
+        val row=statement().put("domain","working-habits").put("context",JSONObject().put("recipient","interim assistant").put("project","current project"))
+            .put("affirmed",false).put("expectedAuthority",authority)
+        row.remove("score")
+        val p0=p.proposition(row,300L)
+        assertFalse(p0.affirmed);assertEquals("interim assistant",p0.scope.context["recipient"]);assertEquals(authority,p0.expectedAuthority)
+        assertTrue(runCatching{p.proposition(JSONObject(row.toString()).put("score",0),300L)}.isFailure)
+        assertTrue(runCatching{p.proposition(JSONObject(row.toString()).put("affirmed","false"),300L)}.isFailure)
+        assertTrue(runCatching{p.proposition(JSONObject(row.toString()).put("ownerConfirmed",false),300L)}.isFailure)
+        assertTrue(runCatching{p.proposition(JSONObject(row.toString()).apply{remove("expectedAuthority")},300L)}.isFailure)
+        assertTrue(runCatching{p.proposition(JSONObject(row.toString()).put("execute",true),300L)}.isFailure)
+    }
+    @Test fun improvementCommunicationDoesNotAuthorizeChanges(){
+        val receipt=JSONObject().put("schema",p.SCHEMA).put("profile","E07").put("reportId","a".repeat(64)).put("disposition","presented")
+        assertEquals("presented",p.improvementReceipt(receipt).disposition)
+        assertTrue(runCatching{p.improvementReceipt(JSONObject(receipt.toString()).put("disposition","approved"))}.isFailure)
+        assertTrue(runCatching{p.improvementReceipt(JSONObject(receipt.toString()).put("ownerConfirmed",true))}.isFailure)
+    }
 }

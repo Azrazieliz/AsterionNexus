@@ -156,25 +156,38 @@ internal object NexusOriginalStoryState {
                 arrayOf(project,sourceSha)).use{it.moveToFirst();it.getInt(0)}
         }finally{helper.close()}
     }
-    fun matchIdentity(c:Context,project:String,sourceSha:String,passage:String):JSONObject?{
+    fun matchIdentity(c:Context,project:String,sourceSha:String,passage:String,section:Int?=null):JSONObject?{
         var offset=0
+        val candidates=mutableListOf<JSONObject>()
         while(true){
-            val candidates=identities(c,project,sourceSha,offset,30)
-            candidates.firstOrNull{r->
-                if(r.optInt("observedSections")<2)return@firstOrNull false
-                val name=r.getString("identity")
-                Regex("(?<![\\p{L}\\p{N}])"+Regex.escape(name)+"(?![\\p{L}\\p{N}])",RegexOption.IGNORE_CASE).containsMatchIn(passage)
-            }?.let{return it}
-            if(candidates.size<30)return null
-            offset=Math.addExact(offset,candidates.size)
+            val page=identities(c,project,sourceSha,offset,30)
+            for(row in page){
+                val name=row.getString("identity")
+                if(Regex("(?<![\\p{L}\\p{N}])"+Regex.escape(name)+"(?![\\p{L}\\p{N}])",RegexOption.IGNORE_CASE).containsMatchIn(passage))
+                    candidates.add(row)
+            }
+            if(page.size<30)break
+            offset=Math.addExact(offset,page.size)
+        }
+        // Never pick a namesake from another native scope using its spelling.
+        // The selected identity is a deliberate authored design direction,
+        // not an independently recognized visual subject.
+        val distinct=candidates.groupBy{it.getString("identity").lowercase()}
+        return distinct.values.mapNotNull{group->group.singleOrNull()}.firstOrNull{row->
+            if(row.optInt("observedSections")<2)return@firstOrNull false
+            if(section==null)return@firstOrNull true
+            val h=Db(c.applicationContext)
+            try{h.readableDatabase.rawQuery("SELECT 1 FROM subjects WHERE project=? AND sha=? AND identity=? AND scope=? AND parser=? AND section=? LIMIT 1",
+                arrayOf(project,sourceSha,row.getString("identity"),row.getString("scope"),row.getString("parser"),section.toString())).use{it.moveToFirst()}}
+            finally{h.close()}
         }
     }
-    fun witnesses(c:Context,project:String,sourceSha:String,identity:String,scope:String,parser:String,offset:Int=0,limit:Int=30):List<JSONObject>{
-        require(offset>=0&&limit>0&&p.sha.matches(sourceSha))
+    fun witnesses(c:Context,project:String,sourceSha:String,identity:String,scope:String,parser:String,offset:Int=0,limit:Int=30,section:Int?=null):List<JSONObject>{
+        require(offset>=0&&limit>0&&p.sha.matches(sourceSha)&&(section==null||section>0))
         val helper=Db(c.applicationContext)
         return try{
-            helper.readableDatabase.rawQuery("SELECT q.body FROM claims q JOIN subjects s ON s.project=q.project AND s.sha=q.sha AND s.section=q.section AND s.claim=q.id JOIN sources r ON r.project=q.project AND r.sha=q.sha WHERE r.ready=1 AND q.project=? AND q.sha=? AND s.identity=? AND s.scope=? AND s.parser=? ORDER BY q.section,q.id LIMIT ? OFFSET ?",
-                arrayOf(project,sourceSha,identity,scope,parser,limit.toString(),offset.toString())).use{buildList{while(it.moveToNext())add(JSONObject(it.getString(0)))}}
+            helper.readableDatabase.rawQuery("SELECT q.body FROM claims q JOIN subjects s ON s.project=q.project AND s.sha=q.sha AND s.section=q.section AND s.claim=q.id JOIN sources r ON r.project=q.project AND r.sha=q.sha WHERE r.ready=1 AND q.project=? AND q.sha=? AND s.identity=? AND s.scope=? AND s.parser=?"+(if(section!=null)" AND s.section=?"else "")+" ORDER BY q.section,q.id LIMIT ? OFFSET ?",
+                arrayOf(project,sourceSha,identity,scope,parser)+(if(section==null)emptyArray()else arrayOf(section.toString()))+arrayOf(limit.toString(),offset.toString())).use{buildList{while(it.moveToNext())add(JSONObject(it.getString(0)))}}
         }finally{helper.close()}
     }
 }

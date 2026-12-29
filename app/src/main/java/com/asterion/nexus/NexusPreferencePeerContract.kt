@@ -20,7 +20,9 @@ internal object NexusPreferencePeerContract {
     const val MAINTENANCE_QUERY="asterion.control.preference.v1.maintenance_query"
     const val IMPROVEMENT_QUERY="asterion.control.preference.v1.improvement_query"
     const val COMPARISON="asterion.control.preference.v1.comparison"
-    val operations=setOf(SNAPSHOT,EVIDENCE,STATEMENT,RETRACT,CALIBRATION,CALIBRATION_RECEIPT,OBJECTIVE_QUERY,OBJECTIVE_MUTATE,MAINTENANCE_QUERY,IMPROVEMENT_QUERY,COMPARISON)
+    const val PROPOSITION="asterion.control.preference.v1.proposition"
+    const val IMPROVEMENT_RECEIPT="asterion.control.preference.v1.improvement_receipt"
+    val operations=setOf(SNAPSHOT,EVIDENCE,STATEMENT,RETRACT,CALIBRATION,CALIBRATION_RECEIPT,OBJECTIVE_QUERY,OBJECTIVE_MUTATE,MAINTENANCE_QUERY,IMPROVEMENT_QUERY,COMPARISON,PROPOSITION,IMPROVEMENT_RECEIPT)
     private const val REQUEST_BYTES=32*1024
     const val RESPONSE_BYTES=96*1024
     private fun keys(row:JSONObject)=row.keys().asSequence().toSet()
@@ -42,9 +44,11 @@ internal object NexusPreferencePeerContract {
         val expectedAuthority:String?=null,val expectedRevision:Long?=null)
     data class EvidenceRequest(val scope:Scope,val ids:List<String>?)
     data class Statement(val eventId:String,val scope:Scope,val role:String,val key:String,val value:String,val score:Int,val observedAt:Long,val expected:Long,val expectedAuthority:String?=null)
+    data class Proposition(val eventId:String,val scope:Scope,val role:String,val key:String,val value:String,val affirmed:Boolean,val observedAt:Long,val expected:Long,val expectedAuthority:String)
     data class Retraction(val eventId:String,val expected:Long,val expectedAuthority:String?=null)
     data class Comparison(val eventId:String,val scope:Scope,val preferred:String,val other:String,val observedAt:Long,val expected:Long,val expectedAuthority:String?=null)
     data class ImprovementQuery(val profile:String,val offset:Int,val limit:Int)
+    data class ImprovementReceipt(val profile:String,val reportId:String,val disposition:String)
     data class Receipt(val candidateId:String,val scope:Scope,val disposition:String,val revision:Long)
     fun parse(raw:String):JSONObject{
         require(raw.toByteArray(Charsets.UTF_8).size in 1..REQUEST_BYTES)
@@ -94,6 +98,16 @@ internal object NexusPreferencePeerContract {
         return Statement(id(row),scope(row,false),text(f,"role",100),text(f,"key",150),text(f,"value",512),
             integer(row,"score",0,100).toInt(),integer(row,"observedAt",1,Math.addExact(now,300_000)),integer(row,"expectedRevision",0,Long.MAX_VALUE),authority(row))
     }
+    /** Qualitative owner-confirmed fact or stance, never a taste score,
+     * an inferred behaviour, a raw transcript or a request to execute. The
+     * new mutation has no legacy clients and always pins authority identity. */
+    fun proposition(row:JSONObject,now:Long):Proposition{
+        expect(row,setOf("schema","domain","eventId","ownerConfirmed","facet","affirmed","observedAt","expectedRevision","expectedAuthority"),setOf("context"))
+        owner(row);val f=row.getJSONObject("facet");expect(f,setOf("role","key","value"))
+        val affirmed=row.get("affirmed");require(affirmed is Boolean)
+        return Proposition(id(row),scope(row,false),text(f,"role",100),text(f,"key",150),text(f,"value",512),affirmed,
+            integer(row,"observedAt",1,Math.addExact(now,300_000)),integer(row,"expectedRevision",0,Long.MAX_VALUE),checkNotNull(authority(row)))
+    }
     fun retract(row:JSONObject):Retraction{
         expect(row,setOf("schema","eventId","ownerConfirmed","expectedRevision"),setOf("expectedAuthority"));owner(row)
         return Retraction(id(row),integer(row,"expectedRevision",0,Long.MAX_VALUE),authority(row))
@@ -109,6 +123,13 @@ internal object NexusPreferencePeerContract {
         val profile=text(row,"profile",3).also{require(it.matches(Regex("E0[1-9]")))}
         return ImprovementQuery(profile,if(row.has("offset"))integer(row,"offset",0,(Int.MAX_VALUE-50).toLong()).toInt()else 0,
             if(row.has("limit"))integer(row,"limit",1,50).toInt()else 20)
+    }
+    fun improvementReceipt(row:JSONObject):ImprovementReceipt {
+        expect(row,setOf("schema","profile","reportId","disposition"))
+        val profile=text(row,"profile",3).also{require(it.matches(Regex("E0[1-9]")))}
+        val id=text(row,"reportId",64).also{require(it.matches(Regex("[0-9a-f]{64}")))}
+        val disposition=text(row,"disposition",20).also{require(it in setOf("presented","dismissed"))}
+        return ImprovementReceipt(profile,id,disposition)
     }
     fun receipt(row:JSONObject):Receipt{
         expect(row,setOf("schema","candidateId","domain","disposition","revision"),setOf("context"))

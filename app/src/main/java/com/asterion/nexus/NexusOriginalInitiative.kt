@@ -28,19 +28,23 @@ internal object NexusOriginalInitiative {
     private val p=NexusCorpusProtocol
     private val profiles=listOf("E07","E01","E05","E03","E02","E04","E06")
     private val terminal=setOf("finished","unfinished","withdrawn")
-    private class Store(c:Context):SQLiteOpenHelper(c,"nexus-original-initiative.db",null,2){
+    private class Store(c:Context):SQLiteOpenHelper(c,"nexus-original-initiative.db",null,3){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE work(id TEXT PRIMARY KEY,profile TEXT NOT NULL,project TEXT,phase TEXT NOT NULL,due INTEGER NOT NULL,updated INTEGER NOT NULL,body TEXT NOT NULL)")
             db.execSQL("CREATE INDEX work_due ON work(phase,due,updated)")
             db.execSQL("CREATE INDEX work_project ON work(project,profile,updated)")
             db.execSQL("CREATE INDEX work_profile ON work(profile,updated)")
-            failures(db)
+            failures(db);designOffers(db)
         }
         private fun failures(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE IF NOT EXISTS failure_events(id TEXT PRIMARY KEY,work TEXT NOT NULL,updated INTEGER NOT NULL,body TEXT NOT NULL)")
             db.execSQL("CREATE INDEX IF NOT EXISTS failure_event_cursor ON failure_events(updated,id)")
         }
-        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){require(oldVersion==1&&newVersion==2);failures(db)}
+        private fun designOffers(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE IF NOT EXISTS design_offers(work TEXT PRIMARY KEY,offered INTEGER NOT NULL)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS design_variant_pending(identity TEXT PRIMARY KEY,project TEXT NOT NULL,body TEXT NOT NULL)")
+        }
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){require(oldVersion in 1..2&&newVersion==3);failures(db);designOffers(db)}
     }
     private fun <T> read(c:Context,block:(SQLiteDatabase)->T):T{
         val store=Store(c.applicationContext)
@@ -61,6 +65,8 @@ internal object NexusOriginalInitiative {
             put("updated",work.getLong("updated"));put("body",p.canonical(work))
         }
         require(db.insertWithOnConflict("work",null,values,SQLiteDatabase.CONFLICT_REPLACE)>=0)
+        if(work.getString("phase")=="finished"&&work.has("characterDesign"))
+            db.execSQL("INSERT OR IGNORE INTO design_offers(work,offered) VALUES(?,0)",arrayOf(work.getString("id")))
     }
     private fun put(c:Context,work:JSONObject){
         val store=Store(c.applicationContext)
@@ -110,7 +116,97 @@ internal object NexusOriginalInitiative {
         require(exact.kind=="integrated"&&exact.profile==profile);NexusIntegratedExecutables.retained(c,exact);return exact
     }
     private fun chosen(w:JSONObject)=w.getJSONArray("ideas").getJSONObject(w.getInt("selected"))
-    private fun authoredBrief(w:JSONObject)=w.optString("explicitBrief").takeIf{it.isNotBlank()}?:chosen(w).getString("text")
+    private fun authoredBrief(w:JSONObject):String{
+        val idea=w.optString("explicitBrief").takeIf{it.isNotBlank()}?:chosen(w).getString("text")
+        val design=w.optJSONObject("characterDesign")?:return idea
+        return design.getString("designInstruction")+"\n"+idea
+    }
+    private fun validateDesignSource(c:Context,design:JSONObject,signal:CancellationSignal){
+        signal.throwIfCanceled()
+        val project=design.getString("project")
+        val story=checkNotNull(load(c,design.getString("storyWork")))
+        require(story.getString("profile")=="E07"&&story.getString("phase")=="finished"&&story.getString("project")==project)
+        val source=story.getJSONObject("result")
+        require(source.getString("sha")==design.getString("storySha"))
+        val uri=Uri.Builder().scheme("content").authority(c.packageName+".generated-content").appendPath("E07")
+            .appendPath(source.getString("id")).appendPath(source.getString("file")).build()
+        val (saved,file)=NexusIntegratedResults.resolve(c,uri)
+        require(saved.sha==design.getString("storySha")&&saved.project==project)
+        NexusIntegratedResults.verify(file,saved,signal)
+        val witness=NexusOriginalStoryState.witnesses(c,project,saved.sha,design.getString("identity"),design.getString("scope"),design.getString("parser"),0,1,design.getInt("storySection")).single()
+        require(witness.getString("sourceSha256")==saved.sha&&p.digest(witness)==design.getString("claimWitnessSha"))
+        require(design.getString("identityKey")==p.digest(JSONObject().put("project",project)
+            .put("identity",design.getString("identity")).put("scope",design.getString("scope"))))
+    }
+    /** Exact source-time intended design, then exact ordinary native output.
+     * This is working author-defined continuity, never resemblance acceptance. */
+    fun characterDesignReceipt(c:Context,workId:String,signal:CancellationSignal):JSONObject?{
+        val work=load(c,workId)?:return null
+        val design=work.optJSONObject("characterDesign")?:return null
+        if(work.optString("phase")!="finished"||work.optString("profile") !in setOf("E01","E02"))return null
+        require(work.getString("project")==design.getString("project")&&!work.has("explicitBrief"))
+        validateDesignSource(c,design,signal)
+        val jobId=work.getString("job")
+        val job=checkNotNull(NexusArtworkJobs.read(c,jobId));val request=job.getJSONObject("request")
+        require(job.getString("state")=="complete"&&request.getString("originalInitiative")==workId&&
+            request.getString("project")==work.getString("project")&&request.getString("producer")==work.getString("producer")&&
+            request.getString("originalBrief").startsWith(design.getString("designInstruction")+"\n"))
+        require(p.digest(request)==jobId)
+        val result=checkNotNull(NexusArtworkJobs.result(c,job))
+        val selected=work.getJSONObject("result")
+        require(selected.getString("sha")==result.sha&&selected.getString("id")==result.id&&selected.getString("job")==jobId&&result.project==work.getString("project"))
+        val (saved,file)=NexusIntegratedResults.resolve(c,NexusIntegratedResults.uri(c,result))
+        require(saved==result);NexusIntegratedResults.verify(file,result,signal)
+        val pins=request.getJSONArray("knowledge")
+        val characterPins=(0 until pins.length()).map(pins::getJSONObject).filter{
+            NexusPrivateReviewSource.parse(c,Uri.parse(it.getString("uri"))).profile=="K01"
+        }
+        val native=NexusArtworkLibrary.review(c,result,signal).native
+        val variant=design.optString("designRole")=="source-conditioned-variant"
+        var actualCondition:JSONObject?=null
+        if(variant){
+            val exact=design.getJSONObject("workingKnowledge")
+            require(characterPins.size==1&&p.same(characterPins.single(),exact))
+            val binding=NexusPrivateReviewSource.parse(c,Uri.parse(exact.getString("uri")))
+            fun exactPin(pin:JSONObject)=pin.getString("sha256")==binding.sha&&pin.getString("revision")==binding.revision&&
+                pin.getString("manifestChunk")==exact.getString("manifest")
+            val prepared=native.optJSONArray("artworkKnowledgeEvidence")?:return null
+            require((0 until prepared.length()).map(prepared::getJSONObject).any(::exactPin))
+            val direct=native.optJSONArray("artworkIdentityReferenceSources")?:JSONArray()
+            val primarySha=design.getString("primaryOriginalSha")
+            val used=(0 until direct.length()).map(direct::getJSONObject).firstOrNull{row->
+                exactPin(row.getJSONObject("knowledgePin"))&&row.getJSONArray("views").let{views->
+                    views.length()>=2&&(0 until views.length()).map(views::getJSONObject).any{it.getString("originalSha256")==primarySha}
+                }
+            }
+            if(used!=null)actualCondition=JSONObject().put("kind","direct-multi-view-reference").put("source",p.digest(used))
+            else if(design.optString("workingCondition")=="typed-single-source-appearance"){
+                val subjects=native.optJSONObject("artworkConstruction")?.optJSONArray("characters")?:return null
+                val subject=(0 until subjects.length()).map(subjects::getJSONObject).singleOrNull{it.getString("id")=="original-project:"+design.getString("identityKey")}?:return null
+                val appearance=subject.optJSONObject("appearance")?.takeIf{it.length()>0}?:return null
+                // Verify the exact selected signed file still carries the
+                // author-defined canonical source and its actual observed roster.
+                val row=NexusKnowledgeFiles.metadata(c,binding)
+                require(row.getString("manifestChunk")==exact.getString("manifest")&&row.getJSONObject("originalProjectIdentity").getString("outputSha")==primarySha)
+                val originals=NexusArtworkKnowledge.localizerOriginals(c,row,signal)?.second?:return null
+                require(primarySha in originals)
+                actualCondition=JSONObject().put("kind","typed-single-source-appearance").put("appearanceSha",p.digest(appearance))
+                    .put("primaryObservedSha",primarySha).put("directPixelReference",false)
+            }else return null
+        }else require(characterPins.isEmpty())
+        require(native.getString("originalInitiative")==workId&&native.getString("encodedSha256")==result.sha&&native.getString("executable")==result.producer)
+        val receiptFile=File(file.parentFile,"receipt.json")
+        val receiptSha=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(receiptFile.readBytes()))
+        val receipt=NexusIntegratedResults.evolutionReceipt(c,result.id,receiptSha,signal)
+        require(receipt.getJSONObject("nativeResult").getString("encodedSha256")==result.sha)
+        return p.copy(design).put("schema","nexus.original-character-design/1").put("work",workId)
+            .put("producer",result.producer).put("producerRevision",result.revision).put("profile",result.profile)
+            .put("outputId",result.id).put("outputFile",result.file).put("outputSha",result.sha).put("outputBytes",result.bytes)
+            .put("outputMime",result.mime).put("job",jobId).put("jobRequestDigest",jobId).put("nativeReceiptSha",receiptSha)
+            .put("designIntentSha",p.digest(design)).put("designBriefSha",p.digest(request.getString("originalBrief")))
+            .put("ownerAccepted",false).put("independentIdentityAccepted",false)
+            .also{receipt->actualCondition?.let{receipt.put("actualCondition",it)}}
+    }
     private fun objectiveCurrent(c:Context,w:JSONObject):Boolean=
         !w.has("objective")||runCatching{
             val id=w.getString("objective");val revision=w.getString("objectiveRevision")
@@ -382,6 +478,9 @@ internal object NexusOriginalInitiative {
                         append("\nPreviously observed original character candidate: ").append(identity.getString("identity"))
                         append(". Preserve working continuity only where supported by the exact prior passage.")
                     }
+                    w.optJSONObject("characterDesign")?.let{design->
+                        append("\n").append(design.getString("designInstruction"))
+                    }
                     if(independent)append("\nTry an alternative genuinely different development.")
                 }else if(independent){
                     append("\nConsider a materially different approach from this first candidate, not dictated by personal tastes: ")
@@ -436,8 +535,43 @@ internal object NexusOriginalInitiative {
             else space.projects().singleOrNull{it.name==name}?:space.createProject(name)
         w.put("project",project.id);phase(c,w,"dispatch","Original editable Astra project retained");return true
     }
-    private fun exactKnowledge(c:Context,w:JSONObject,signal:CancellationSignal)=NexusVisualKnowledge.list(c,w.getString("profile"),signal)
-        .filter{it.optString("project")==w.getString("project")&&NexusVisualKnowledge.accepts(it,w.getString("profile"))}
+    private fun exactKnowledge(c:Context,w:JSONObject,signal:CancellationSignal):List<JSONObject>{
+        val rows=NexusVisualKnowledge.list(c,w.getString("profile"),signal)
+            .filter{it.optString("project")==w.getString("project")&&NexusVisualKnowledge.accepts(it,w.getString("profile"))}
+        val design=w.optJSONObject("characterDesign")?:return rows
+        // Primary original design never silently uses another project's or
+        // another character's appearance. Follow-up selection is exact only.
+        val nonCharacters=rows.filterNot{it.optString("profile")=="K01"}
+        val source=design.optJSONObject("workingKnowledge")?:return nonCharacters
+        val pin=NexusPrivateReviewSource.parse(c,Uri.parse(source.getString("uri")))
+        val row=NexusKnowledgeFiles.metadata(c,pin)
+        require(pin.profile=="K01"&&row.optString("project")==design.getString("project")&&row.getString("manifestChunk")==source.getString("manifest")&&
+            NexusKnowledgeFiles.requireStudySelection(c,row)==pin&&NexusVisualKnowledge.accepts(row,w.getString("profile")))
+        return nonCharacters+row
+    }
+    private fun offerDesign(c:Context,workId:String,signal:CancellationSignal){
+        val row=checkNotNull(load(c,workId))
+        val variant=row.getJSONObject("characterDesign").optString("designRole")=="source-conditioned-variant"
+        val qualified=!variant||characterDesignReceipt(c,workId,signal)!=null
+        if(qualified)NexusOriginalCharacterDesign.offer(c,workId)
+        val store=Store(c.applicationContext)
+        try{store.writableDatabase.execSQL("INSERT OR REPLACE INTO design_offers(work,offered) VALUES(?,?)",
+            arrayOf<Any>(workId,if(qualified)System.currentTimeMillis()else -1L))}finally{store.close()}
+    }
+    private fun pendingVariant(c:Context,design:JSONObject,reason:String,source:JSONObject?){
+        val body=p.copy(design).put("reason",reason).put("pending",true).put("independentIdentityAccepted",false)
+        source?.let{body.put("selectedKnowledge",it.optString("sha256")).put("selectedKnowledgeRevision",it.optString("revision"))}
+        val store=Store(c.applicationContext)
+        try{store.writableDatabase.execSQL("INSERT OR REPLACE INTO design_variant_pending(identity,project,body) VALUES(?,?,?)",
+            arrayOf<Any>(design.getString("identityKey"),design.getString("project"),p.canonical(body)))}finally{store.close()}
+    }
+    private fun recoverDesignOffer(c:Context,signal:CancellationSignal):Boolean{
+        val candidate=read(c){db->db.rawQuery("SELECT d.work FROM design_offers d JOIN work w ON w.id=d.work WHERE d.offered=0 AND w.phase='finished' ORDER BY w.updated,w.id LIMIT 1",null).use{
+            if(it.moveToFirst())it.getString(0)else null
+        }}?:return false
+        offerDesign(c,candidate,signal)
+        return true
+    }
     private fun output(saved:NexusIntegratedResults.Saved)=JSONObject().put("profile",saved.profile).put("id",saved.id)
         .put("file",saved.file).put("sha",saved.sha).put("bytes",saved.bytes).put("producer",saved.producer)
         .put("namespace",saved.namespace).put("revision",saved.revision).put("mime",saved.mime)
@@ -446,6 +580,8 @@ internal object NexusOriginalInitiative {
         w.put("result",result).put("ownerAccepted",false).put("independentQualityAccepted",false)
         item?.let{w.put("delivery",delivery(it)).put("cloud",NexusCloudPublication.status(c,it))}
         phase(c,w,"finished","Native output retained; artistic judgement and verified cloud delivery are separate")
+        // The durable offer is written with the finished row. A separate
+        // coordinator turn verifies variants and submits the actual offer.
     }
     private fun exactWriting(c:Context,pin:NexusPrivateReviewSource.Binding,native:JSONObject,project:String,signal:CancellationSignal):NexusIntegratedResults.Saved{
         val id=UUID.nameUUIDFromBytes(p.utf8("E07/"+pin.sha+"/"+native.getString("plan"))).toString()
@@ -614,9 +750,12 @@ internal object NexusOriginalInitiative {
             phase(c,w,"native-worker","Persistent writing/audio production scheduled")
             schedule(c,id);return true
         }
+        w.optJSONObject("characterDesign")?.let{design->
+            require(w.getString("project")==design.getString("project"));validateDesignSource(c,design,signal)
+        }
         val brief=authoredBrief(w)
         if(profile in setOf("E01","E02")&&!w.has("explicitBrief")&&!w.optBoolean("themeAttempted")){
-            try{NexusDirectWrittenCreator.fromAutonomousOriginal(c,"K03",w.getString("title"),brief,project,id,signal)}
+            try{NexusDirectWrittenCreator.fromAutonomousOriginal(c,"K03",w.getString("title"),chosen(w).getString("text"),project,id,signal)}
             catch(e:OperationCanceledException){throw e}
             catch(e:Exception){w.put("themeUnavailable",e.message.orEmpty().take(400))}
             w.put("themeAttempted",true);put(c,w)
@@ -838,7 +977,7 @@ internal object NexusOriginalInitiative {
     private fun continuation(c:Context,profile:String,signal:CancellationSignal):JSONObject?{
         // Alternate new worlds and earlier continuity. Only exact completed
         // authored prose may be carried forward. This is not owner-approved canon.
-        if(profile !in setOf("E07","E01","E05"))return null
+        if(profile !in setOf("E07","E01","E02","E05"))return null
         val sourceProfile=if(profile=="E05")"E05"else "E07"
         val prior=read(c){db->rows(db,"profile=? AND phase='finished'",arrayOf(sourceProfile),"updated DESC","12")}
         for(item in prior){
@@ -870,7 +1009,7 @@ internal object NexusOriginalInitiative {
                     .put("section",index+1).put("page",page.part).put("excerpt",page.text).put("excerptSha",p.digest(page.text))
                 // Only a native-observed identity actually named in this
                 // exact working passage may condition the next work.
-                NexusOriginalStoryState.matchIdentity(c,project,saved.sha,page.text)?.let{context.put("workingIdentity",it)}
+                NexusOriginalStoryState.matchIdentity(c,project,saved.sha,page.text,index+1)?.let{context.put("workingIdentity",it)}
                 return context
             }catch(e:OperationCanceledException){throw e}catch(_:Exception){}
         }
@@ -883,6 +1022,7 @@ internal object NexusOriginalInitiative {
             try{while(!Thread.currentThread().isInterrupted){if(stop()){signal.cancel();break};Thread.sleep(250)}}catch(_:InterruptedException){}
         }.apply{isDaemon=true;start()}
         try{
+            if(runCatching{recoverDesignOffer(app,signal)}.getOrDefault(false))return true
             val now=System.currentTimeMillis()
             val active=read(app){rows(it,"phase NOT IN ('finished','unfinished','withdrawn')",emptyArray())}
             // Worker phases are independently scheduled and do not hold the
@@ -917,7 +1057,57 @@ internal object NexusOriginalInitiative {
                     val sung=if(explore)false else try{producer(app,"E06",signal);true}catch(e:OperationCanceledException){throw e}catch(_:Exception){false}
                     new.put("song",sung)
                 }
-                if(history>0&&!explore)continuation(app,profile,signal)?.let{new.put("source",it)}
+                if(history>0&&!explore)continuation(app,profile,signal)?.let{context->
+                    new.put("source",context)
+                    if(profile in setOf("E01","E02")){
+                        val identity=context.optJSONObject("workingIdentity")
+                        if(identity!=null){
+                            val project=context.getString("project");val source=context.getJSONObject("source")
+                            val name=identity.getString("identity");val scope=identity.getString("scope");val parser=identity.getString("parser")
+                            val witness=NexusOriginalStoryState.witnesses(app,project,source.getString("sha"),name,scope,parser,0,1,context.getInt("section")).single()
+                            val key=p.digest(JSONObject().put("project",project).put("identity",name).put("scope",scope))
+                            val design=JSONObject().put("project",project).put("storyWork",context.getString("id")).put("storySha",source.getString("sha"))
+                                .put("storySection",context.getInt("section")).put("identity",name).put("scope",scope).put("parser",parser).put("identityKey",key).put("claimWitnessSha",p.digest(witness))
+                                .put("designInstruction","Create a single primary original character design for $name in this established fictional project; distinguish the subject clearly, preserve the observed story identity, and do not depict an external character. This is the author's intended local working design, not recognition evidence.")
+                            val primary=read(app){db->rows(db,"project=? AND phase='finished'",arrayOf(project))}.any{
+                                it.optJSONObject("characterDesign")?.optString("identityKey")==key&&
+                                    it.getJSONObject("characterDesign").optString("designRole")!="source-conditioned-variant"
+                            }
+                            if(primary){
+                                val existing=NexusOriginalCharacterDesign.workingKnowledge(app,project,key,signal)
+                                if(existing==null||!NexusVisualKnowledge.accepts(existing,profile)){
+                                    // Do not recreate an unconditioned primary merely because
+                                    // its exact working Knowledge is not yet materialized.
+                                    pendingVariant(app,design,"Exact working original Character not selectable",existing)
+                                    new.remove("source")
+                                }else{
+                                    val exact=NexusKnowledgeFiles.requireStudySelection(app,existing)
+                                    val primarySha=existing.getJSONObject("originalProjectIdentity").getString("outputSha")
+                                    val roster=NexusArtworkKnowledge.localizerOriginals(app,existing,signal)?.second?:emptySet()
+                                    val exports=existing.optJSONObject("signedCapabilities")?.optJSONArray("exports")?:JSONArray()
+                                    val typed=(0 until exports.length()).any{exports.getString(it)=="character.appearance"}
+                                    val mode=when{
+                                        primarySha in roster&&roster.size>=2->"direct-multi-view-reference"
+                                        primarySha in roster&&typed->"typed-single-source-appearance"
+                                        else->null
+                                    }
+                                    if(mode==null){
+                                        pendingVariant(app,design,"No acquired exact direct multi-view or typed single-source appearance route",existing)
+                                        new.remove("source")
+                                    }else{
+                                        design.put("designRole","source-conditioned-variant").put("workingCondition",mode).put("primaryOriginalSha",primarySha)
+                                            .put("workingKnowledge",JSONObject().put("uri",NexusPrivateReviewSource.uri(app,exact).toString()).put("manifest",existing.getString("manifestChunk")))
+                                            .put("designInstruction","Create a new original view of $name in this established fictional project, using the exact retained Character design as visual conditioning. Do not copy the original composition or claim independent identity verification.")
+                                        validateDesignSource(app,design,signal);new.put("characterDesign",design)
+                                    }
+                                }
+                            }else{
+                                design.put("designRole","primary")
+                                validateDesignSource(app,design,signal);new.put("characterDesign",design)
+                            }
+                        }
+                    }
+                }
                 put(app,new);return true
             }
             return false

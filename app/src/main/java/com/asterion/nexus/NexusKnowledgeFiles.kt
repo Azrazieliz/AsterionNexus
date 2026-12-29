@@ -1212,6 +1212,17 @@ internal object NexusKnowledgeFiles {
                 "K01"->{
                     val identity=payload.getJSONObject("data").getJSONObject("character").getJSONObject("identity")
                     require(identity.getString("canonicalForm")==referenceSources.identity){"The constructed Character identity differs from the selected identity"}
+                    if(referenceSources.originalDesign!=null){
+                        val declared=identity.opt("series")
+                        val series=when(declared){
+                            is String->declared
+                            is JSONObject->listOf("name","canonicalId","code").map{declared.optString(it)}.firstOrNull{it.isNotBlank()}
+                            else->null
+                        }
+                        require(identity.optString("name")==referenceSources.title&&series==referenceSources.series){
+                            "Native Character must preserve the authored name and project-local series"
+                        }
+                    }
                 }
                 "K03"->require(exports.has("theme.construct")){"The constructed Theme has no executable scene realization."}
                 "K04"->require(listOf("style.apply","style.construct-passes","style.study").all{exports.has(it)})
@@ -1272,6 +1283,10 @@ internal object NexusKnowledgeFiles {
                         discovery.put("autonomousLibraryCharacter",JSONObject().put("schema","nexus.autonomous-library-character/1")
                             .put("canonicalIdentity",source.identity).put("sourceOriginals",JSONArray(source.evidence.map{it.sha}))
                             .put("independentlyAccepted",false))
+                    }
+                    referenceSources?.originalDesign?.let{proof->
+                        require(profile=="K01"&&!proof.getBoolean("ownerAccepted")&&!proof.getBoolean("independentIdentityAccepted"))
+                        discovery.put("autonomousOriginalCharacter",p.copy(proof))
                     }
                     route?.mark(discovery)
                     signedCreator?.let{discovery.put("signedCreator",it.task.receipt())}
@@ -1453,6 +1468,10 @@ internal object NexusKnowledgeFiles {
                             .put("referenceCount",source.evidence.size)
                         if(source.observedLibrary)row.put("autonomousLibrarySource",true)
                             .put("sourceOriginals",JSONArray(source.evidence.map{it.sha}))
+                        source.originalDesign?.let{proof->
+                            row.put("authoredOriginalDesign",true).put("originalProjectIdentity",p.copy(proof))
+                                .put("sourceOriginals",JSONArray(source.evidence.map{it.sha})).put("personalApproval",false)
+                        }
                         if(artistReferenceDynamics)row.put("artistReferenceDynamics",true)
                         if(artistAcquiredDescriptions)row.put("artistAcquiredDescriptions",true)
                         source.identity?.let{row.put("directReferenceIdentity",it)}

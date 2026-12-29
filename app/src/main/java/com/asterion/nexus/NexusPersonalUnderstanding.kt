@@ -69,6 +69,13 @@ internal object NexusPersonalUnderstanding {
     private fun parseTerm(s:String)=JSONArray(s).let{Facet(it.getString(0),it.getString(1),it.getString(2))}
     private fun vectorTerm(r:Representation)="representation:"+sha(r.space+"\u001f"+r.revision)
     private fun family(f:Facet)="family:"+JSONArray(listOf(f.role,f.key)).toString()
+    private const val PROPOSITION_PREFIX="qualitative-proposition:"
+    private fun propositionFacet(f:Facet):Facet {
+        require(f.role.isNotBlank()&&f.key.isNotBlank()&&f.value.isNotBlank()&&!norm(f.role).startsWith(PROPOSITION_PREFIX))
+        require(listOf(f.role,f.key,f.value).all{v->v.none{it.code<32}})
+        return Facet(PROPOSITION_PREFIX+norm(f.role),norm(f.key),f.value.trim())
+    }
+    private fun isProposition(f:Facet)=f.role.startsWith(PROPOSITION_PREFIX)
     private fun keys(w:Work)=w.facets.map(::term)+w.representations.map(::vectorTerm)
     private fun contextApplies(scope:Map<String,String>,actual:Map<String,String>)=scope.all{actual[it.key]==it.value}
     private const val DATABASE_NAME="nexus-owner-knowledge.sqlite"
@@ -339,8 +346,11 @@ internal object NexusPersonalUnderstanding {
             val cv=ContentValues().apply{put("id",eventId);put("revision",r);put("stamp",stamp);put("kind",kind);put("slot",slot)
                 put("domain",domain);put("work",key);if(score==null)putNull("score")else put("score",score);put("payload",encoded);put("active",if(effective)1 else 0)}
             db.insertOrThrow("events",null,cv)
-            if(kind=="statement"||kind=="feature")db.execSQL("INSERT INTO event_facts(term,event) VALUES(?,?)",
-                arrayOf(term(facet(payload.getJSONObject("facet"))),eventId))
+            if(kind in setOf("statement","feature","proposition")){
+                val f=facet(payload.getJSONObject("facet"))
+                db.execSQL("INSERT INTO event_facts(term,event) VALUES(?,?)",
+                    arrayOf(term(if(kind=="proposition")propositionFacet(f)else f),eventId))
+            }
             if(kind=="comparison"&&effective){
                 listOf("preferred","other").forEach{k->db.execSQL("INSERT INTO comparison_works(work,event) VALUES(?,?)",
                     arrayOf(workKey(work(payload.getJSONObject(k))),eventId))}
@@ -524,9 +534,24 @@ internal object NexusPersonalUnderstanding {
     }
     fun recordStatement(c:Context,domain:String,facet:Facet,score:Int,context:Map<String,String>,
         eventId:String,observedAt:Long,expectedRevision:Long?=null,expectedAuthority:String?=null):Long {
-        val d=norm(domain);val f=canonical(facet);val ctx=canonicalContext(context);require(d.isNotBlank())
+        val d=norm(domain);val f=canonical(facet);val ctx=canonicalContext(context);require(d.isNotBlank()&&!isProposition(f))
         return submit(c,eventId,observedAt,"statement","statement:"+sha(d+term(f)+JSONObject(ctx)),d,"",score,
             JSONObject().put("facet",facetJson(f)).put("context",JSONObject(ctx)),expectedRevision,expectedAuthority=expectedAuthority){db,r,effective->
+            changedFacet(db,d,f,r)
+        }
+    }
+    /** Explicitly confirmed qualitative owner assertion or denial. No
+     * media rating or numeric opinion is created. A different proposition
+     * value is independent; only an explicit correction of this exact
+     * proposition and scope replaces its prior assertion. */
+    fun recordProposition(c:Context,domain:String,facet:Facet,affirmed:Boolean,context:Map<String,String>,
+        eventId:String,observedAt:Long,expectedRevision:Long?=null,expectedAuthority:String?=null):Long {
+        require(eventId.startsWith("control:")&&observedAt>0)
+        val d=norm(domain);val f=propositionFacet(facet);val ctx=canonicalContext(context);require(d.isNotBlank())
+        val original=Facet(facet.role.trim(),facet.key.trim(),facet.value.trim())
+        return submit(c,eventId,observedAt,"proposition","proposition:"+sha(d+term(f)+JSONObject(ctx)),d,"",null,
+            JSONObject().put("facet",facetJson(original)).put("context",JSONObject(ctx)).put("affirmed",affirmed)
+                .put("provenance","owner-confirmed-control"),expectedRevision,expectedAuthority=expectedAuthority){db,r,_->
             changedFacet(db,d,f,r)
         }
     }
@@ -534,7 +559,7 @@ internal object NexusPersonalUnderstanding {
         verifyAuthority(db,expectedAuthority)
         db.rawQuery("SELECT revision,kind,active,slot,domain,work,payload FROM events WHERE id=?",arrayOf(eventId)).use{q->
             require(q.moveToFirst()){"Unknown owner evidence"}
-            require(q.getString(1) in setOf("rating","feature","comparison","statement")){"Not retractable owner evidence"}
+            require(q.getString(1) in setOf("rating","feature","comparison","statement","proposition")){"Not retractable owner evidence"}
             if(q.getInt(2)==0)return@write revision(db)
             val slot=q.getString(3)
             val slotRev=db.rawQuery("SELECT revision FROM slot_state WHERE slot=?",arrayOf(slot)).use{if(it.moveToFirst())it.getLong(0)else q.getLong(0)}
@@ -544,7 +569,10 @@ internal object NexusPersonalUnderstanding {
             db.execSQL("UPDATE events SET active=0 WHERE id=?",arrayOf(eventId))
             db.execSQL("UPDATE slot_state SET revision=? WHERE slot=?",arrayOf<Any>(r,slot))
             val d=q.getString(4);val id=q.getString(5);last(db,id)?.let{changed(db,it,r)}
-            if(q.getString(1) in setOf("statement","feature"))changedFacet(db,last(db,id)?.domain?:d,facet(JSONObject(q.getString(6)).getJSONObject("facet")),r)
+            if(q.getString(1) in setOf("statement","feature","proposition")){
+                val f=facet(JSONObject(q.getString(6)).getJSONObject("facet"))
+                changedFacet(db,last(db,id)?.domain?:d,if(q.getString(1)=="proposition")propositionFacet(f)else f,r)
+            }
             if(q.getString(1)=="comparison"){val p=JSONObject(q.getString(6));listOf("preferred","other").forEach{k->
                 last(db,workKey(work(p.getJSONObject(k))))?.let{changed(db,it,r)}
             }}
@@ -1071,14 +1099,14 @@ internal object NexusPersonalUnderstanding {
             val scope=p.optJSONObject("context")?.let{q->q.keys().asSequence().associateWith{q.getString(it)}}.orEmpty()
             return a.domain==domain&&b.domain==domain&&contextApplies(a.context,ctx)&&contextApplies(b.context,ctx)&&contextApplies(scope,ctx)
         }
-        val scope=if(kind=="statement")p.getJSONObject("context").let{a->a.keys().asSequence().associateWith{a.getString(it)}}
+        val scope=if(kind in setOf("statement","proposition"))p.getJSONObject("context").let{a->a.keys().asSequence().associateWith{a.getString(it)}}
             else w?.context.orEmpty()
         return contextApplies(scope,ctx)
     }
     private fun scopedEvidence(db:SQLiteDatabase,domain:String,ctx:Map<String,String>,offset:Int,limit:Int):List<Evidence> {
         val out=mutableListOf<Evidence>()
         db.rawQuery("""SELECT e.id,e.revision,e.stamp,e.kind,e.score,e.payload,w.descriptor,e.active
-            FROM events e LEFT JOIN works w ON e.work=w.id WHERE e.kind IN ('rating','feature','comparison','statement') AND COALESCE(w.domain,e.domain)=?
+            FROM events e LEFT JOIN works w ON e.work=w.id WHERE e.kind IN ('rating','feature','comparison','statement','proposition') AND COALESCE(w.domain,e.domain)=?
             ORDER BY e.revision DESC""",arrayOf(domain)).use{q->
             var skipped=0
             while(q.moveToNext()&&out.size<limit){
@@ -1091,6 +1119,8 @@ internal object NexusPersonalUnderstanding {
     }
     private fun evidenceJson(e:Evidence)=JSONObject().put("id",e.id).put("revision",e.rev).put("observedAt",if(e.stamp>0)e.stamp else JSONObject.NULL).put("kind",e.kind)
         .put("active",e.active).put("score",e.score?:JSONObject.NULL).put("identity",e.work?.identity?:JSONObject.NULL)
+        .put("affirmed",if(e.kind=="proposition")e.payload.getBoolean("affirmed")else JSONObject.NULL)
+        .put("provenance",if(e.kind=="proposition")e.payload.getString("provenance")else JSONObject.NULL)
         .put("facet",e.payload.optJSONObject("facet")?:JSONObject.NULL).put("context",e.payload.optJSONObject("context")?:JSONObject(e.work?.context.orEmpty()))
         .put("cohort",e.work?.cohort?:JSONObject.NULL)
         .put("preferred",e.payload.optJSONObject("preferred")?.optString("identity")?:JSONObject.NULL)
@@ -1108,7 +1138,7 @@ internal object NexusPersonalUnderstanding {
         val rows=ids.distinct().mapNotNull{id->
             db.rawQuery("""SELECT e.id,e.revision,e.stamp,e.kind,e.score,e.payload,w.descriptor,e.active
                 FROM events e LEFT JOIN works w ON e.work=w.id WHERE e.id=? AND e.kind IN
-                ('rating','feature','comparison','statement') AND COALESCE(w.domain,e.domain)=?""",arrayOf(id,d)).use{q->
+                ('rating','feature','comparison','statement','proposition') AND COALESCE(w.domain,e.domain)=?""",arrayOf(id,d)).use{q->
                 if(!q.moveToFirst())return@use null
                 val p=JSONObject(q.getString(5));val w=if(q.isNull(6))null else work(JSONObject(q.getString(6)))
                 if(!evidenceApplies(db,q.getString(3),p,w,d,ctx))return@use null
@@ -1209,6 +1239,18 @@ internal object NexusPersonalUnderstanding {
             return rows.singleOrNull()
         }
         throw IllegalStateException("Personal Knowledge changed during consultation; retry")
+    }
+    fun proposition(c:Context,domain:String,context:Map<String,String>,facet:Facet):JSONObject? {
+        prepareKnowledge(c)
+        repeat(4){
+            val page=read(c){db->
+                val rev=revision(db)
+                KnowledgePage(evidenceIdentity(db),rev,listOf(projected(c,db,norm(domain),canonicalContext(context),term(propositionFacet(facet)),rev)),false)
+            }
+            val rows=issue(c,page)?:return@repeat
+            return rows.singleOrNull()
+        }
+        throw IllegalStateException("Personal Knowledge changed during proposition consultation; retry")
     }
     /** Progress by effective dependency revision and stable term key. New
      * labels, descriptor corrections and sibling family changes advance only
@@ -1332,8 +1374,47 @@ internal object NexusPersonalUnderstanding {
                 .put("state","owner-revised-same-feature-on-work")
         }.take(12))
     }
+    internal data class PropositionEvidence(val id:String,val stamp:Long,val affirmed:Boolean,val scope:Map<String,String>,
+        val active:Boolean,val facet:Facet)
+    internal fun resolveProposition(history:List<PropositionEvidence>,ctx:Map<String,String>):JSONObject? {
+        val applicable=history.filter{contextApplies(it.scope,ctx)}
+        val active=applicable.filter{it.active}
+        if(active.isEmpty())return null
+        // Explicit more-specific affirmation or denial supersedes a
+        // broader assertion only in that scope. Incomparable scopes may
+        // genuinely conflict; do not make one false precision.
+        val maximal=active.filter{candidate->active.none{other->
+            other.scope.size>candidate.scope.size&&contextApplies(candidate.scope,other.scope)
+        }}
+        val conflict=maximal.map{it.affirmed}.distinct().size>1
+        val current=maximal.maxWithOrNull(compareBy({it.scope.size},{it.stamp}))!!
+        fun row(p:PropositionEvidence)=JSONObject().put("id",p.id).put("observedAt",p.stamp).put("affirmed",p.affirmed)
+            .put("scope",JSONObject(p.scope)).put("active",p.active)
+        val exceptions=if(conflict)emptyList()else active.filter{it.affirmed!=current.affirmed&&
+            it.scope.size<current.scope.size&&contextApplies(it.scope,current.scope)}
+        return facetJson(current.facet).put("kind","owner-proposition").put("provenance","owner-confirmed-control")
+            .put("affirmed",if(conflict)JSONObject.NULL else current.affirmed)
+            .put("state",if(conflict)"contradictory-scopes"else if(current.affirmed)"affirmed"else "denied")
+            .put("context",JSONObject(if(conflict)ctx else current.scope)).put("strength",JSONObject.NULL).put("confidence",JSONObject.NULL)
+            .put("evidenceReferences",JSONArray(maximal.map{it.id}.take(12)))
+            .put("applicableStatements",JSONArray(maximal.take(12).map(::row)))
+            .put("contextualExceptions",JSONArray(exceptions.take(12).map(::row)))
+            .put("historicalStatements",JSONArray(applicable.sortedByDescending{it.stamp}.take(12).map(::row)))
+            .put("historyCount",applicable.size).put("lastConfirmation",current.stamp)
+            .put("numericPreference",false).put("relationships",JSONArray())
+    }
+    private fun qualitativeConclusion(db:SQLiteDatabase,d:String,k:String,ctx:Map<String,String>):JSONObject? {
+        val history=db.rawQuery("""SELECT e.id,e.stamp,e.payload,e.active FROM event_facts ef JOIN events e ON e.id=ef.event
+            WHERE ef.term=? AND e.domain=? AND e.kind='proposition' AND e.score IS NULL ORDER BY e.stamp DESC,e.revision DESC""",
+            arrayOf(k,d)).use{q->buildList{while(q.moveToNext()){
+                val p=JSONObject(q.getString(2));val scope=p.getJSONObject("context").let{a->a.keys().asSequence().associateWith{a.getString(it)}}
+                add(PropositionEvidence(q.getString(0),q.getLong(1),p.getBoolean("affirmed"),scope,q.getInt(3)!=0,facet(p.getJSONObject("facet"))))
+            }}}
+        return resolveProposition(history,ctx)
+    }
     private fun evaluateConclusion(db:SQLiteDatabase,d:String,ctx:Map<String,String>,k:String):JSONObject? {
             val f=parseTerm(k)
+            if(isProposition(f))return qualitativeConclusion(db,d,k,ctx)
             val statementHistory=statements(db,d,k,ctx)
             val activeStatements=statementHistory.filter{it.active}
             val maximal=activeStatements.filter{candidate->activeStatements.none{other->
@@ -1446,11 +1527,20 @@ internal object NexusPersonalUnderstanding {
         val terms=db.rawQuery("SELECT term FROM knowledge_terms WHERE domain=? ORDER BY term LIMIT ? OFFSET ?",
             arrayOf(d,(n+1).toString(),offset.coerceAtLeast(0).toString())).use{q->buildList{while(q.moveToNext())add(q.getString(0))}}
         val candidates=terms.take(n).mapNotNull{k->
-            val f=parseTerm(k);val matches=contrast(db,d,f,ctx)
+            val f=parseTerm(k);if(isProposition(f))return@mapNotNull null
+            val matches=contrast(db,d,f,ctx)
             if(matches.size<2||matches.none{it.effect>10}||matches.none{it.effect< -10})return@mapNotNull null
-            val a=matches.maxBy{it.effect};val b=matches.minBy{it.effect};val examples=(a.refs+b.refs).distinct().sorted()
+            val pair=matches.filter{it.effect>10}.flatMap{a->matches.filter{b->b.effect< -10&&
+                a.cohorts.intersect(b.cohorts).isEmpty()&&a.refs.toSet().intersect(b.refs.toSet()).isEmpty()&&
+                a.refs.distinct().size==2&&b.refs.distinct().size==2}.map{b->a to b}}
+                .maxByOrNull{(a,b)->a.effect-b.effect}?:return@mapNotNull null
+            val (a,b)=pair;val examples=(a.refs+b.refs).distinct().sorted()
             facetJson(f).put("id","calibration:"+sha(d+k+JSONObject(ctx)+examples.joinToString(":")))
-                .put("context",JSONObject(ctx)).put("examples",JSONArray(examples)).put("reason","Contradictory independent matched observations; clarify treatment or combination")
+                .put("context",JSONObject(ctx)).put("examples",JSONArray(examples))
+                .put("comparisons",JSONArray(listOf(a,b).map{pair->JSONObject()
+                    .put("evidenceIds",JSONArray(pair.refs.sorted())).put("effectMagnitude",abs(pair.effect))}))
+                .put("disagreementMagnitude",a.effect-b.effect)
+                .put("reason","Contradictory independent matched observations; clarify treatment or combination")
         }
         authorityState(db).put("candidates",JSONArray(candidates)).put("nextOffset",if(terms.size>n)offset+n else JSONObject.NULL)
     }

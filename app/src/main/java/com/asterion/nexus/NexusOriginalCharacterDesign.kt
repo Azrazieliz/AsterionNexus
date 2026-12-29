@@ -1,0 +1,162 @@
+package com.asterion.nexus
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import android.net.Uri
+import android.os.CancellationSignal
+import android.os.OperationCanceledException
+import org.json.JSONObject
+
+/**
+ * Original authorship and visual identification are different authorities.
+ * A completed native design, explicitly intended for a verified native story
+ * character before dispatch, can define a local project's working Character.
+ * It cannot establish independent resemblance, public identity or approval.
+ */
+internal object NexusOriginalCharacterDesign {
+    private val p=NexusCorpusProtocol
+    private class Ledger(c:Context):SQLiteOpenHelper(c,"nexus-original-character-designs.db",null,1) {
+        override fun onCreate(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE offers(work TEXT PRIMARY KEY,due INTEGER NOT NULL,state TEXT NOT NULL,detail TEXT)")
+            db.execSQL("CREATE INDEX offers_due ON offers(state,due)")
+            db.execSQL("CREATE TABLE identities(identity TEXT PRIMARY KEY,project TEXT NOT NULL,work TEXT NOT NULL,namespace TEXT NOT NULL)")
+        }
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=Unit
+    }
+    fun localIdentity(proof:JSONObject)="original-project:"+proof.getString("identityKey").also{require(p.sha.matches(it))}
+    fun localSeries(project:String)="Original project "+project.also{require(p.uuid.matches(it))}
+    fun offer(c:Context,workId:String){
+        require(p.uuid.matches(workId))
+        Ledger(c).use{it.writableDatabase.insertWithOnConflict("offers",null,ContentValues().apply{
+            put("work",workId);put("due",0L);put("state","pending")
+        },SQLiteDatabase.CONFLICT_IGNORE)}
+    }
+    private fun namespace(c:Context,project:String,key:String):String?=Ledger(c).use{ledger->
+        ledger.readableDatabase.rawQuery("SELECT namespace FROM identities WHERE identity=? AND project=?",arrayOf(key,project)).use{
+            if(it.moveToFirst())it.getString(0)else null
+        }
+    }
+    /** The row metadata is only an index. Reopen the signed original definition
+     * and actual operative native identity before returning a study selection. */
+    private fun verify(c:Context,row:JSONObject,project:String,key:String,signal:CancellationSignal):JSONObject{
+        val proof=row.getJSONObject("originalProjectIdentity")
+        require(row.getString("project")==project&&row.getString("profile")=="K01"&&
+            row.getBoolean("authoredOriginalDesign")&&proof.getString("identityKey")==key&&
+            proof.getString("project")==project&&!proof.getBoolean("ownerAccepted")&&!proof.getBoolean("independentIdentityAccepted")&&
+            row.getString("directReferenceIdentity")==localIdentity(proof)&&row.getString("directReferenceSeries")==localSeries(project))
+        val pin=NexusKnowledgeFiles.requireStudySelection(c,row)
+        NexusVisualKnowledge.read(c,pin,signal){native->
+            val info=JSONObject(native.request("{\"method\":\"inspect\"}"))
+            require(info.getString("namespace")==pin.namespace&&info.getString("revision")==pin.revision&&info.getString("profile")=="K01")
+            require(p.same(info.getJSONObject("discovery").getJSONObject("autonomousOriginalCharacter"),proof))
+        }
+        val descriptor=NexusK01IdentificationIntake.inspect(c,row,signal).getJSONObject("identity")
+        val declared=descriptor.opt("series")
+        val series=when(declared){
+            is String->declared
+            is JSONObject->listOf("name","canonicalId","code").map{declared.optString(it)}.firstOrNull{it.isNotBlank()}
+            else->null
+        }
+        require(descriptor.getString("canonicalForm")==localIdentity(proof)&&
+            descriptor.optString("name")==proof.getString("identity")&&series==localSeries(project))
+        return row
+    }
+    private fun remember(c:Context,project:String,key:String,workId:String,row:JSONObject){
+        val value=row.getString("namespace")
+        Ledger(c).use{ledger->
+            ledger.writableDatabase.insertWithOnConflict("identities",null,ContentValues().apply{
+                put("identity",key);put("project",project);put("work",workId);put("namespace",value)
+            },SQLiteDatabase.CONFLICT_IGNORE)
+        }
+        require(namespace(c,project,key)==value){"Original identity already has another working file"}
+    }
+    /** The ordinary creative continuation may condition on this working
+     * Character only if its signed visual capability is actually selectable. */
+    fun workingKnowledge(c:Context,project:String,identityKey:String,signal:CancellationSignal):JSONObject?{
+        require(p.uuid.matches(project)&&p.sha.matches(identityKey))
+        val id=namespace(c,project,identityKey)?:return null
+        return try{
+            val row=NexusKnowledgeFiles.current(c,id)?:return null
+            val checked=verify(c,row,project,identityKey,signal)
+            val available=NexusKnowledgeFiles.operationalMetadata(c,NexusKnowledgeFiles.binding(checked),signal)
+            available.takeIf{NexusVisualKnowledge.accepts(it,"E01")}
+        }catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();null}
+    }
+    /** Recover the publication/mapping interruption using the ordinary
+     * project result index, without enumerating the complete Library. */
+    private fun recover(c:Context,project:String,key:String,signal:CancellationSignal):JSONObject?{
+        var cursor:NexusResultIndex.Cursor?=null
+        val filter=NexusResultIndex.Filter(project=project,profile="K01",knowledgeOnly=true)
+        do{
+            signal.throwIfCanceled()
+            val page=NexusResultIndex.page(c,filter,cursor,32)
+            for(item in page.items){
+                val row=NexusKnowledgeFiles.current(c,item.ref.id)?:continue
+                if(row.optJSONObject("originalProjectIdentity")?.optString("identityKey")==key)
+                    return verify(c,row,project,key,signal)
+            }
+            // An incomplete index cannot establish absence safely.
+            require(!page.incomplete){"Original project result index is incomplete"}
+            cursor=page.next
+        }while(cursor!=null)
+        return null
+    }
+    private fun complete(c:Context,work:String,state:String,detail:String){
+        Ledger(c).use{it.writableDatabase.update("offers",ContentValues().apply{
+            put("state",state);put("detail",detail);put("due",System.currentTimeMillis()+30*60*1000L)
+        },"work=?",arrayOf(work))}
+    }
+    // Ordinary Knowledge maintenance is already serialized by its own duty;
+    // no cross-specialist dispatcher or lock is introduced.
+    @Synchronized fun runSlice(c:Context,signal:CancellationSignal):Boolean{
+        val work=Ledger(c).use{ledger->ledger.readableDatabase.rawQuery(
+            "SELECT work FROM offers WHERE state='pending' AND due<=? ORDER BY due,work LIMIT 1",arrayOf(System.currentTimeMillis().toString())).use{
+            if(it.moveToFirst())it.getString(0)else null
+        }}?:return false
+        try{
+            val proof=NexusOriginalInitiative.characterDesignReceipt(c,work,signal)
+                ?:throw IllegalStateException("Exact authored design receipt is not yet available")
+            require(proof.getString("schema")=="nexus.original-character-design/1"&&proof.getString("work")==work&&
+                proof.getString("profile") in setOf("E01","E02")&&proof.getString("outputMime").startsWith("image/")&&
+                !proof.getBoolean("ownerAccepted")&&!proof.getBoolean("independentIdentityAccepted"))
+            val project=proof.getString("project");val key=proof.getString("identityKey");val title=proof.getString("identity")
+            require(p.uuid.matches(project)&&p.sha.matches(key)&&title.isNotBlank()&&
+                key==p.digest(JSONObject().put("project",project).put("identity",title).put("scope",proof.getString("scope"))))
+            val mapped=namespace(c,project,key)
+            if(mapped!=null){
+                // If the owner removed a previously issued working file, do not
+                // silently recreate it from a historical design offer.
+                val row=NexusKnowledgeFiles.current(c,mapped)
+                if(row==null){complete(c,work,"retired","Previously issued working Character is no longer selected");return true}
+                verify(c,row,project,key,signal)
+                complete(c,work,"issued","Existing authored working Character");return true
+            }
+            recover(c,project,key,signal)?.let{row->
+                remember(c,project,key,work,row);complete(c,work,"issued","Recovered working Character");return true
+            }
+            require(proof.optString("designRole","primary")=="primary"){"A conditioned variant cannot create the primary definition"}
+            val source=Uri.Builder().scheme("content").authority(c.packageName+".generated-content")
+                .appendPath(proof.getString("profile")).appendPath(proof.getString("outputId")).appendPath(proof.getString("outputFile")).build()
+            fun recheck(){
+                signal.throwIfCanceled()
+                val fresh=checkNotNull(NexusOriginalInitiative.characterDesignReceipt(c,work,signal))
+                require(p.same(fresh,proof)){"Original design receipt changed"}
+            }
+            val row=NexusDirectReferenceCreator.run(c,"K01",title,
+                "Working original project character definition. "+proof.getString("designInstruction"),
+                localSeries(project),localIdentity(proof),listOf(source),null,null,project,signal,
+                libraryRoots=mapOf(source to proof.getString("outputSha")),originalDesign=proof,recheck=::recheck)
+            verify(c,row,project,key,signal)
+            remember(c,project,key,work,row)
+            complete(c,work,"issued","Signed working authored Character; independent visual acceptance not established")
+            return true
+        }catch(cancel:OperationCanceledException){throw cancel}
+        catch(failure:Exception){
+            signal.throwIfCanceled()
+            complete(c,work,"pending",failure.message.orEmpty().take(400))
+            return false
+        }
+    }
+}
