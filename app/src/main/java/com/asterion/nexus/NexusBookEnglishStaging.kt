@@ -301,6 +301,110 @@ internal object NexusBookEnglishStaging {
             }
         }
     }
+
+    private data class StreamMarkup(val shape:String,val languages:Set<String>,val bodyLatin:Long,val changed:Boolean)
+    /** Strict streaming XHTML transform. We compare the ordered namespace-
+     * resolved element/attribute shape and every protected text byte against
+     * independent output parsing. Active content is never interpreted. */
+    private fun streamingXhtml(input:java.io.InputStream,out:java.io.OutputStream?,path:String,edition:String?,
+                               passages:Passages?,stop:()->Boolean):StreamMarkup{
+        val parser=android.util.Xml.newPullParser()
+        parser.setFeature(org.xmlpull.v1.XmlPullParser.FEATURE_PROCESS_NAMESPACES,true)
+        parser.setFeature(org.xmlpull.v1.XmlPullParser.FEATURE_PROCESS_DOCDECL,false)
+        parser.setInput(input,"UTF-8")
+        val writer=out?.let{android.util.Xml.newSerializer().apply{setOutput(it,"UTF-8");startDocument("UTF-8",null)}}
+        val digest=java.security.MessageDigest.getInstance("SHA-256")
+        fun field(text:String){val bytes=p.utf8(text);digest.update(p.utf8(bytes.size.toString()+":"));digest.update(bytes)}
+        data class Scope(val local:String,val language:String?,val excluded:Boolean)
+        val stack=ArrayList<Scope>();val scripts=linkedSetOf<String>()
+        val pending=StringBuilder();var occurrence=0L;var bodyLatin=0L;var changed=false
+        fun flush(){
+            if(pending.isEmpty())return
+            active(stop)
+            val text=pending.toString();pending.setLength(0)
+            if(unreadable(text))throw Incomplete("Invalid source text encoding inside XHTML")
+            val protected=stack.lastOrNull()?.excluded==true
+            if(protected){
+                field("protected");field(text)
+                writer?.text(text)
+                return
+            }
+            val script=NexusTranslationQueue.scriptEvidence(text)
+            if(script.mixed)throw Incomplete("A readable source passage combines incompatible scripts")
+            script.language?.let(scripts::add)
+            val translated=if(passages!=null&&NexusTranslationQueue.hasCjk(text)){
+                val lang=sourceLanguage(text,stack.lastOrNull()?.language,edition)
+                val result=passages.translate(text,lang,"stream-epub:"+path+":"+(occurrence++))
+                if(NexusTranslationQueue.hasCjk(result)||unreadable(result)||!latin(result))throw Incomplete("A streamed translated passage remains incomplete")
+                changed=true;result
+            }else{
+                occurrence++
+                if(passages!=null&&latin(text))passages.reset()
+                text
+            }
+            if(stack.any{it.local=="body"}&&latin(translated))bodyLatin++
+            writer?.text(translated)
+        }
+        while(true){
+            active(stop)
+            when(parser.nextToken()){
+                org.xmlpull.v1.XmlPullParser.START_TAG->{
+                    flush()
+                    val ns=parser.namespace.orEmpty();val name=parser.name
+                    field("start");field(ns);field(name)
+                    val attrs=(0 until parser.attributeCount).map{a->
+                        Triple(parser.getAttributeNamespace(a).orEmpty(),parser.getAttributeName(a),parser.getAttributeValue(a))
+                    }
+                    val lang=attrs.firstOrNull{(n,k,_)->k=="lang"&&(n.isBlank()||n=="http://www.w3.org/XML/1998/namespace")}?.third
+                    val parent=stack.lastOrNull()
+                    stack.add(Scope(name.lowercase(Locale.ROOT),lang?:parent?.language,
+                        parent?.excluded==true||name.lowercase(Locale.ROOT) in setOf("script","style","code","rt","rp")))
+                    for((n,k,v) in attrs.sortedWith(compareBy<Triple<String,String,String>>{it.first}.thenBy{it.second})){
+                        if(k=="lang"&&(n.isBlank()||n=="http://www.w3.org/XML/1998/namespace"))continue
+                        field("attr");field(n);field(k);field(v)
+                    }
+                    if(writer!=null){
+                        for(n in parser.getNamespaceCount(parser.depth-1) until parser.getNamespaceCount(parser.depth))
+                            writer.setPrefix(parser.getNamespacePrefix(n).orEmpty(),parser.getNamespaceUri(n).orEmpty())
+                        writer.startTag(ns,name)
+                        for((n,k,v) in attrs){
+                            val value=if(passages!=null&&k=="lang"&&(n.isBlank()||n=="http://www.w3.org/XML/1998/namespace")&&language(v) in supported){
+                                if(v!="en")changed=true;"en"
+                            }else v
+                            writer.attribute(n,k,value)
+                        }
+                    }
+                }
+                org.xmlpull.v1.XmlPullParser.END_TAG->{
+                    flush();field("end");field(parser.namespace.orEmpty());field(parser.name)
+                    writer?.endTag(parser.namespace.orEmpty(),parser.name)
+                    if(stack.isEmpty())throw Incomplete("Malformed reading markup")
+                    stack.removeAt(stack.lastIndex)
+                }
+                org.xmlpull.v1.XmlPullParser.TEXT,org.xmlpull.v1.XmlPullParser.CDSECT,
+                org.xmlpull.v1.XmlPullParser.ENTITY_REF,org.xmlpull.v1.XmlPullParser.IGNORABLE_WHITESPACE->{
+                    pending.append(parser.text?:throw Incomplete("Unresolved entity in readable markup"))
+                    // Single huge source text nodes remain bounded at
+                    // Unicode-safe logical spans (not a chapter-size cap).
+                    if(pending.length>=64*1024&&stack.lastOrNull()?.excluded!=true&&
+                        !Character.isHighSurrogate(pending.last()))flush()
+                }
+                org.xmlpull.v1.XmlPullParser.COMMENT->{flush();field("comment");field(parser.text.orEmpty());writer?.comment(parser.text.orEmpty())}
+                org.xmlpull.v1.XmlPullParser.PROCESSING_INSTRUCTION->{flush();field("pi");field(parser.text.orEmpty());writer?.processingInstruction(parser.text.orEmpty())}
+                org.xmlpull.v1.XmlPullParser.DOCDECL->{
+                    flush();val text=parser.text.orEmpty()
+                    if(text.contains('[')||text.contains("ENTITY",true))throw Incomplete("Unsupported entity declarations")
+                    field("docdecl");field(text);writer?.docdecl(text)
+                }
+                org.xmlpull.v1.XmlPullParser.END_DOCUMENT->{
+                    flush()
+                    if(stack.isNotEmpty())throw Incomplete("Incomplete reading markup")
+                    writer?.endDocument();writer?.flush()
+                    return StreamMarkup(digest.digest().joinToString(""){"%02x".format(it.toInt()and 255)},scripts,bodyLatin,changed)
+                }
+            }
+        }
+    }
     private fun verifyMarkup(zip:ZipFile,entry:NexusZipExtraction.Entry,stop:()->Boolean):Long{
         // For ordinary modest HTML, retain the established tolerant parser.
         // Oversized genuine XHTML is validated incrementally instead.
@@ -376,6 +480,35 @@ internal object NexusBookEnglishStaging {
                             if(name in chapters)body+=observed
                             continue
                         }
+                    }
+                    if(entry.length>2L*1024*1024&&name.substringAfterLast('.').lowercase(Locale.ROOT) in setOf("xhtml","html","htm")){
+                        val member=checkNotNull(zip.getEntry(name))
+                        val sourceShape=zip.getInputStream(member).use{streamingXhtml(it,null,name,roster.second,null,stop)}
+                        val actualLanguage=if(roster.second==null||roster.second=="en")sourceShape.languages.singleOrNull()?:roster.second else roster.second
+                        var translated:StreamMarkup?=null
+                        val part=NexusTranslationCheckpoint.Identity(sourceSha,POLICY+":"+terms.policy,index,name)
+                        val length=NexusTranslationCheckpoint.writeBlock(work,part){out->
+                            val guarded=object:java.io.FilterOutputStream(out){
+                                var remaining=NexusPhoneBudget.spendable(work)
+                                override fun write(bytes:ByteArray,offset:Int,count:Int){
+                                    active(stop);if(count>remaining||remaining<=0)throw Pending("Waiting for private EPUB translation workspace")
+                                    this.out.write(bytes,offset,count);remaining-=count
+                                }
+                                override fun write(value:Int){write(byteArrayOf(value.toByte()),0,1)}
+                            }
+                            translated=zip.getInputStream(member).use{streamingXhtml(it,guarded,name,actualLanguage,passages,stop)}
+                        }
+                        val observed=checkNotNull(translated)
+                        val file=File(work,"part-"+index);val shape=file.inputStream().use{streamingXhtml(it,null,name,"en",null,stop)}
+                        if(shape.shape!=sourceShape.shape||observed.shape!=sourceShape.shape)
+                            throw Incomplete("The streamed translated EPUB markup changed structural references or protected content")
+                        file.inputStream().use{streamedEnglish(it,name,stop)}
+                        val sha=memberHash(zip,entry,stop);val outputSha=hash(file,stop)
+                        if(observed.changed){
+                            proof[name]=map(name,sha,entry.length,name,outputSha,length);changed=true
+                        }else proof[name]=map(name,sha,entry.length,name,sha,entry.length)
+                        if(name in chapters)body+=shape.bodyLatin
+                        continue
                     }
                     val raw=markupBytes(zip,entry,stop);val original=strictUtf8(raw)
                     val result=markup(original,name,roster.second,passages,stop)

@@ -150,12 +150,12 @@ internal object NexusDownloadV11Web : Adapter {
             "mp4","m4v"->"video/mp4";"mov"->"video/quicktime";"webm"->"video/webm";"mkv"->"video/x-matroska"
             "flv"->"video/x-flv";"ts"->"video/mp2t";"m3u8"->manifestMime;"mpd"->dashMime
             "zip"->"application/zip";"rar"->"application/x-rar-compressed";"7z"->"application/x-7z-compressed"
-            "vtt"->"text/vtt";"srt"->"application/x-subrip"
+            "vtt"->"text/vtt";"srt"->"application/x-subrip";"txt"->"text/plain"
             else->AdaptiveFileFormat.entries.firstOrNull{it.extension==ext}?.mime
         }
         val declared=hint?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)?.let{if(it in setOf("application/x-mpegurl","audio/mpegurl","audio/x-mpegurl"))manifestMime else it}?.takeIf{
             it.startsWith("image/")||it.startsWith("video/")||it in subtitleTypes||manifest(it)||
-                AdaptiveFileFormat.fromMime(it)!=null||it in setOf("application/zip","application/x-rar-compressed","application/x-7z-compressed")
+                AdaptiveFileFormat.fromMime(it)!=null||it=="text/plain"&&(byUrl==null||byUrl=="text/plain")||it in setOf("application/zip","application/x-rar-compressed","application/x-7z-compressed")
         }
         if(declared!=null&&byUrl!=null&&declared.substringBefore('/')!=byUrl.substringBefore('/'))return null
         return declared?:byUrl
@@ -163,7 +163,7 @@ internal object NexusDownloadV11Web : Adapter {
     private fun extension(mime:String,address:String)=when(mime){
         "image/jpeg"->"jpg";"video/mp4"->"mp4";"video/quicktime"->"mov";"video/x-matroska"->"mkv"
         "video/x-flv"->"flv";"video/mp2t"->"ts";manifestMime,dashMime->"mp4";"application/zip"->"zip"
-        "application/x-rar-compressed"->"rar";"application/x-7z-compressed"->"7z";"application/x-archive"->"archive";"text/vtt"->"vtt";"application/x-subrip"->"srt"
+        "application/x-rar-compressed"->"rar";"application/x-7z-compressed"->"7z";"application/x-archive"->"archive";"text/vtt"->"vtt";"application/x-subrip"->"srt";"text/plain"->"txt"
         else->AdaptiveFileFormat.fromMime(mime)?.extension?:pathLeaf(address).substringAfterLast('.',"").lowercase(Locale.ROOT).takeIf{it.matches(Regex("[a-z0-9]{1,12}"))}
             ?:mime.substringAfter('/').takeIf{it.matches(Regex("[a-z0-9]{1,12}"))}?:"bin"
     }
@@ -620,7 +620,7 @@ internal object NexusDownloadV11Web : Adapter {
         // or declare completeness from a cover. The specialist resolves
         // its exact chapter census through the same shared transport.
         if(observedBook&&(data.optString("bookFormat")=="written"||meta(source).optString("bookFormat")=="written")&&
-            members(first,r,entities).none{it.mime in setOf("application/epub+zip","application/zip","application/pdf")})
+            members(first,r,entities).none{it.mime in setOf("application/epub+zip","application/zip","application/pdf","text/plain")})
             return Work(id,source.id,source.module,title,source.id+":"+declared,edition,emptyList(),false,
                 data.put("bookFormat","written").put("inventoryState","chapter-roster-observed").toString(),"written")
         val observed=linkedMapOf<String,Candidate>();val visited=hashSetOf<String>();val locators=hashSetOf<String>()
@@ -1217,7 +1217,12 @@ internal object NexusDownloadV11Web : Adapter {
         val worker=if(resolution!=null)AdaptiveProviderTransport(context,referer,{!stop()&&!Thread.currentThread().isInterrupted})
             else transport(context,source,stop)
         val subtitle=mediaType in subtitleTypes
-        val probed=if(subtitle||dependency)null else (worker.verify(AdaptiveCandidate(locator,referer,mediaKind,fileFormat=AdaptiveFileFormat.fromMime(mediaType)))
+        val textPayload=mediaType=="text/plain"
+        // Plain text has no reliable magic beyond its encoding. The exact
+        // typed member, actual response type/extent and strict streaming
+        // Unicode verification below are its transport authority. No
+        // duplicate prefix-only network request is necessary.
+        val probed=if(subtitle||dependency||textPayload)null else (worker.verify(AdaptiveCandidate(locator,referer,mediaKind,fileFormat=AdaptiveFileFormat.fromMime(mediaType)))
             ?:throw IOException("Publisher does not expose a verified original of the selected type"))
         if(probed!=null){
             require(probed.mime==mediaType||(resolution!=null||mediaType=="application/x-archive")&&mediaKind==MediaKind.ARCHIVE&&kind(probed.mime)==MediaKind.ARCHIVE){
@@ -1236,9 +1241,10 @@ internal object NexusDownloadV11Web : Adapter {
         val expected=resolution?.expectedBytes?:member.bytes?:probed?.expectedBytes
         val media=MediaRef(SourceId.ADAPTIVE,member.id,work.id,details.optInt("index"),locator,locator,referer,
             probed?.mime?:mediaType,mediaKind,expectedOriginalWidth=probed?.width,expectedOriginalHeight=probed?.height,
-            expectedOriginalBytes=expected,observedTag=probed?.observedTag)
+            expectedOriginalBytes=expected,observedTag=probed?.observedTag?:if(textPayload)opt(details,"observedTag")?.takeIf(GalleryRangePolicy::strong)else null)
         fun verifySelected(file:File){
-            if(!dependency)verifyPayload(file,if(subtitle)null else media,mediaType,stop,archivePassword)
+            if(textPayload)NexusDownloadV11WrittenText.verify(file,stop)
+            else if(!dependency)verifyPayload(file,if(subtitle)null else media,mediaType,stop,archivePassword)
             else{
                 // Exact publisher SHA, final length and transport pin are
                 // mandatory below. Opaque binaries are valid package members;
@@ -1257,7 +1263,7 @@ internal object NexusDownloadV11Web : Adapter {
             if(known!=null&&known.optString("member")==member.id&&known.optLong("bytes")==destination.length()&&
                 known.optString("sha256")==hash(destination,stop)&&
                 (resolution?.expectedMd5==null||known.optString("publisherMd5").equals(resolution.expectedMd5,true))&&
-                (probed?.observedTag==null||known.optString("observedTag")==probed.observedTag)&&
+                (media.observedTag==null||known.optString("observedTag")==media.observedTag)&&
                 (member.sha256==null||known.optString("sha256").equals(member.sha256,true))&&
                 (expected==null||expected==destination.length())){
                 verifySelected(destination);return destination
@@ -1270,7 +1276,7 @@ internal object NexusDownloadV11Web : Adapter {
         if(part.isFile&&ready!=null&&ready.optString("member")==member.id&&ready.optLong("bytes")==part.length()&&
             ready.optString("sha256")==hash(part,stop)&&(expected==null||expected==part.length())&&
             (resolution?.expectedMd5==null||ready.optString("publisherMd5").equals(resolution.expectedMd5,true))&&
-            (probed?.observedTag==null||ready.optString("observedTag")==probed.observedTag)&&
+            (media.observedTag==null||ready.optString("observedTag")==media.observedTag)&&
             (member.sha256==null||ready.optString("sha256").equals(member.sha256,true))){
             verifySelected(part);atomically(part,destination);journal.delete();return destination
         }
@@ -1303,7 +1309,7 @@ internal object NexusDownloadV11Web : Adapter {
                 }
             }
             writeReceipt(File(destination.parentFile,destination.name+".verified"),JSONObject().put("member",member.id)
-                .put("bytes",part.length()).put("sha256",sha).put("observedTag",probed?.observedTag).put("publisherMd5",publisherMd5))
+                .put("bytes",part.length()).put("sha256",sha).put("observedTag",media.observedTag).put("publisherMd5",publisherMd5))
             atomically(part,destination)
             journal.delete();android.util.AtomicFile(receivedJournal).delete()
             return destination
@@ -1313,7 +1319,7 @@ internal object NexusDownloadV11Web : Adapter {
             completed.optLong("bytes")==part.length()&&part.length()>0&&
             completed.optString("sha256").matches(extentPattern)&&
             (expected==null||expected==part.length())&&
-            (probed?.observedTag==null||completed.optString("observedTag")==probed.observedTag)&&
+            (media.observedTag==null||completed.optString("observedTag")==media.observedTag)&&
             completed.optString("publisherMd5")==resolution?.expectedMd5.orEmpty()){
             val sha=hash(part,stop)
             if(sha==completed.optString("sha256"))return finishReceived(sha)
@@ -1327,7 +1333,7 @@ internal object NexusDownloadV11Web : Adapter {
             ?.let{row->
                 val pinned=GalleryRangePin(row.getLong("offset"),row.getLong("total"),row.getString("etag"),row.getString("urlHash"))
                 if(!GalleryRangePolicy.strong(pinned.etag)||pinned.offset !in 1L until pinned.total||
-                    (expected!=null&&pinned.total!=expected)||(probed?.observedTag!=null&&probed.observedTag!=pinned.etag))null
+                    (expected!=null&&pinned.total!=expected)||(media.observedTag!=null&&media.observedTag!=pinned.etag))null
                 else{
                     val state=hashPrefix(part,pinned.offset,stop)
                     val check=checkpointHash(state)
@@ -1347,6 +1353,9 @@ internal object NexusDownloadV11Web : Adapter {
         try{
             worker.open(media,pin).use{response->
                 active(stop)
+                if(textPayload)require(response.contentType.orEmpty().lowercase(Locale.ROOT) in setOf("text/plain","application/octet-stream","")){
+                    "Selected written original returned another content type"
+                }
                 if(dependency)require(!response.contentType.orEmpty().startsWith("text/html",true)){"Dependency provider returned a page rather than an original"}
                 val append=pin!=null&&GalleryRangePolicy.matches(pin,response)
                 require(response.statusCode==200||append){"Original returned an unverified partial response"}
@@ -1356,7 +1365,8 @@ internal object NexusDownloadV11Web : Adapter {
                 val effectiveTotal=total?:-1L
                 if(total!=null)GalleryRangePolicy.requireSpace(destination.parentFile!!.usableSpace,total-begin,if(append)0 else part.length())
                 resumePin=if(append)pin else total?.let{GalleryRangePolicy.newPin(response,it)}
-                if(!append&&!subtitle&&!dependency)GalleryRangePolicy.replacementPrefix(response.input,effectiveTotal,mediaKind,
+                if(!append&&textPayload)NexusDownloadV11WrittenText.replacement(response.input,effectiveTotal,stop)
+                else if(!append&&!subtitle&&!dependency)GalleryRangePolicy.replacementPrefix(response.input,effectiveTotal,mediaKind,
                     AdaptiveFileFormat.fromMime(media.mimeHint),{active(stop)})
                 if(!append)journal.delete()
                 RandomAccessFile(part,"rw").use{out->
@@ -1386,7 +1396,7 @@ internal object NexusDownloadV11Web : Adapter {
                         require(bytes>0&&(total==null||bytes==total)){"Original ended before its proven extent"}
                         val sha=hex(running.digest())
                         writeReceipt(receivedJournal,JSONObject().put("binding",binding).put("bytes",bytes)
-                            .put("sha256",sha).put("observedTag",probed?.observedTag).put("publisherMd5",resolution?.expectedMd5.orEmpty()))
+                            .put("sha256",sha).put("observedTag",media.observedTag).put("publisherMd5",resolution?.expectedMd5.orEmpty()))
                         receivedSha=sha
                         // No need to seal a prefix after complete EOF.
                         sealed=bytes

@@ -176,6 +176,14 @@ public final class FgTeraboxClient {
         FgPermanentStorage.Owner owner=FgPermanentStorage.current(context);
         return owner!=null&&scope.equals(owner.browser);
     }
+    /** Offline retained-image/index authorization only. Never use this
+     * weaker local ownership check as a network or original-read lease. */
+    public static boolean retainedScopeActive(Context context,String scope){
+        if(!validScope(scope))return false;
+        if(FgCloudReaderAuthority.separated(context))return FgCloudReaderAuthority.retainedScope(context,scope);
+        FgPermanentStorage.Owner owner=FgPermanentStorage.current(context);
+        return owner!=null&&scope.equals(owner.browser);
+    }
     static FgCloudReaderAuthority.Slot mainReaderSlot(Context context,String scope){
         if(!validScope(scope)||FgCloudReaderAuthority.separated(context))return null;
         FgPermanentStorage.Owner owner=FgPermanentStorage.current(context);
@@ -2103,6 +2111,19 @@ public final class FgTeraboxClient {
                 (position,length)->readRange(id.path,position,length,id.size,null,this));
             requireAccess();
             return copied;
+        }
+        synchronized IndexedRange renewExact(FgTeraboxClient renewed)throws Exception{
+            if(closed||renewed==FgTeraboxClient.this)throw new IOException("Indexed reader renewal unavailable");
+            renewed.requireScope(scope);
+            JSONObject details=renewed.selectedFileMetadata(id.path);
+            if(!"0".equals(details.optString("isdir","")))throw new IOException("Indexed file required");
+            // Preserve the existing selector instance: it retains the
+            // original object ID and revision clock observed on first read.
+            // Re-parsing the URI would discard that independent pin.
+            id.requireMatching(scope,details.optString("path",""),details.optString("fs_id",""),
+                details.optString("size",""),details.optString("server_mtime",""),details.optString("md5",""));
+            renewed.requireScope(scope);
+            return renewed.new IndexedRange(id,scope,windows,signal);
         }
         @Override public synchronized void close(){
             closed=true;current=null;verifiedRoute=null;

@@ -24,14 +24,19 @@ internal object NexusDownloadV11EnglishAdmission {
         Pair<Output,String>{
         require(output.module=="Books")
         val suffix=output.name.substringAfterLast('.',"").lowercase(java.util.Locale.ROOT)
-        val mime=when{
+        val inputMeta=JSONObject(output.metadata)
+        val inputMime=when{
+            output.mime=="application/pdf"&&suffix=="pdf"&&inputMeta.optString("bookFormat")=="illustrated"->"application/pdf"
+            output.mime=="text/plain"&&suffix=="txt"->"text/plain"
             output.mime=="application/epub+zip"||suffix=="epub"->"application/epub+zip"
             output.mime in setOf("application/zip","application/x-cbz","application/vnd.comicbook+zip")||suffix in setOf("zip","cbz")->"application/zip"
             else->throw java.io.IOException("New book acquisition requires a complete English EPUB or illustrated ZIP; source format needs verified conversion")
         }
+        val mime=when(inputMime){"text/plain"->"application/epub+zip";"application/pdf"->"application/zip";else->inputMime}
         val stage=File(dir,"english-"+sourceSha).canonicalFile
         require(stage.parentFile==dir.canonicalFile&&(stage.isDirectory||stage.mkdirs()||stage.isDirectory))
-        val certified=NexusBookEnglishStaging.prepare(c,output.file,mime,declaredLanguage,stage,stop)
+        val certified=if(inputMime=="application/pdf")NexusBookEnglishStaging.prepareIllustratedPdf(c,output.file,declaredLanguage,stage,stop)
+            else NexusBookEnglishStaging.prepare(c,output.file,inputMime,declaredLanguage,stage,stop)
         require(certified.sourceSha256==sourceSha&&certified.mime==mime&&certified.file.isFile&&
             certified.bytes==certified.file.length()&&hash.matches(certified.sha256)&&
             (certified.file.canonicalFile==output.file.canonicalFile||certified.file.canonicalFile.toPath().startsWith(stage.toPath())))
@@ -39,13 +44,16 @@ internal object NexusDownloadV11EnglishAdmission {
         require(provenance.optString("schema")=="nexus.english-reading-edition/1"&&
             provenance.optBoolean("completeReadingCoverage")&&provenance.optBoolean("independentTechnicalReadiness")&&
             provenance.optString("language")=="en"&&provenance.optString("sourceSha256")==sourceSha&&
-            provenance.optString("outputSha256")==certified.sha256&&provenance.optLong("outputBytes")==certified.bytes)
+            provenance.optString("outputSha256")==certified.sha256&&provenance.optLong("outputBytes")==certified.bytes&&
+            (inputMime!="text/plain"||certified.changed&&provenance.optString("sourceMappingKind")=="decoded-text-sections")&&
+            (inputMime!="application/pdf"||certified.changed&&provenance.optString("sourceMappingKind")=="rendered-pdf-pages"))
         val metadata=JSONObject(output.metadata)
         metadata.optJSONObject("archiveMembers")?.let{original->
             metadata.put("sourceArchiveMembers",JSONObject(original.toString()))
             metadata.put("archiveMembers",mappedMembers(original,provenance,certified.file,certified.sha256,certified.bytes,certified.changed))
         }
         metadata.put("englishReading",provenance).put("language","en").put("sourcePackageSha256",sourceSha)
+        if(inputMime=="application/pdf")metadata.put("destinationCategory","comics")
         val name=output.name.substringBeforeLast('.')+(if(mime=="application/epub+zip")".epub" else ".zip")
         val relative=output.relativePath.substringBeforeLast('/',"").let{if(it.isEmpty())name else "$it/$name"}
         return output.copy(file=certified.file.canonicalFile,name=name,mime=mime,relativePath=relative,metadata=metadata.toString()) to certified.sha256

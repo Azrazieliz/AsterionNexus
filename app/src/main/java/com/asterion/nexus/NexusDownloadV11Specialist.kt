@@ -274,7 +274,7 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             if(!selected.completeInventory||selected.members.isEmpty()||!matchingEnglishVariant(data,declared,actual))continue
             val originFormat=data.optString("bookFormat")
             val targetFormat=actual.optString("bookFormat").ifBlank{
-                if(selected.members.all{ext(it.name)=="epub"})"written" else if(selected.members.all{ext(it.name) in setOf("zip","cbz")})"illustrated" else ""
+                if(selected.members.all{ext(it.name) in setOf("epub","txt")})"written" else if(selected.members.all{ext(it.name) in setOf("zip","cbz")})"illustrated" else ""
             }
             if(targetFormat !in setOf("written","illustrated")||originFormat.isNotBlank()&&originFormat!=targetFormat)continue
             val route=JSONObject().put("schema","nexus.english-source-variant/1").put("origin",JSONObject(data.toString()))
@@ -303,6 +303,7 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             when{
                 NovelEpubParser.supportedSeries(address)->"written"
                 BookEntryPolicy.series(address)->"illustrated"
+                work.members.size==1&&ext(work.members.single().name)=="txt"->"written"
                 else->""
             }
         }
@@ -353,7 +354,7 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         catch(e:java.util.concurrent.CancellationException){throw e}
         catch(e:Exception){active(stop);return normalized.copy(completeInventory=false,
             metadata=m.put("inventoryPending",e.message.orEmpty().take(240)).toString())}
-        if(mode.isBlank()||address.isBlank()||work.members.any{ext(it.name) in setOf("epub","zip","cbz","pdf")})return normalized
+        if(mode.isBlank()||address.isBlank()||work.members.any{ext(it.name) in setOf("epub","zip","cbz","pdf","txt")})return normalized
         if(mode !in setOf("written","illustrated"))return normalized.copy(completeInventory=false)
         val stable=stableBookTitle(normalized,source,address,mode)
         return try{
@@ -883,13 +884,26 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         val filename=clean(work.title)+(if(written)".epub" else ".zip")
         val facts=JSONObject(m.toString()).put("completePackage",true)
             .put("destinationCategory",if(written)"books" else "comics")
-        // A genuine single source PDF is retained as PDF, never masquerading
-        // as an EPUB or comic ZIP.
+        // A verified, explicitly selected single written text input goes
+        // to the B04 converter in private staging. It is not published as
+        // a TXT book, nor accepted as an EPUB based on its file extension.
+        if(extensions==setOf("txt")){
+            require(written&&members.size==1)
+            val member=members.single();val file=files.getValue(member.id)
+            require(member.mime=="text/plain")
+            NexusDownloadV11WrittenText.verify(file,stop)
+            facts.put("archiveMembers",JSONObject().put(member.id,JSONObject().put("kind","whole-archive-v1")))
+            return listOf(Output(file,clean(work.title)+".txt","text/plain","Books",listOf(member.id),
+                metadata=facts.put("destinationCategory","books").toString()))
+        }
+        // A genuine selected source PDF remains a private PDF until the
+        // independent B04 converter has verified and certified every page.
+        // Unclassified/written PDF is not silently projected into text.
         if(extensions==setOf("pdf")){
             require(members.size==1);val member=members.single();val file=files.getValue(member.id)
             require(file.inputStream().use{String(it.readNBytes(5),Charsets.US_ASCII)}=="%PDF-")
             facts.put("archiveMembers",JSONObject().put(member.id,JSONObject().put("kind","whole-archive-v1")))
-            return listOf(Output(file,clean(work.title)+".pdf","application/pdf","Books",listOf(member.id),metadata=facts.put("destinationCategory","books").toString()))
+            return listOf(Output(file,clean(work.title)+".pdf","application/pdf","Books",listOf(member.id),metadata=facts.put("destinationCategory",if(m.optString("bookFormat")=="illustrated")"comics" else "books").toString()))
         }
         require(directory.isDirectory||directory.mkdirs())
         val temp=File(directory,"book-"+key(work.id+"\n"+work.edition)+".part")

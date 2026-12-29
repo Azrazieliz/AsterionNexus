@@ -1734,7 +1734,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
     }
     /** Retained metadata is available offline to the current account owner. */
     public static PreviewMetadata cachedPreviewMetadata(Context context,String scope,String path,long expectedSize)throws java.io.IOException{
-        if(!FgTeraboxClient.scopeActive(context,scope))return null;
+        if(!FgTeraboxClient.retainedScopeActive(context,scope))return null;
         if(path==null||!path.startsWith("/"))return null;
         java.io.File file=context.getDatabasePath("rounder-terabox-search-v1.db");
         if(!file.isFile())return null;
@@ -1748,7 +1748,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 if(row.moveToFirst()&&(expectedSize<0||row.getLong(0)==expectedSize))result=new PreviewMetadata(row);
             }
         }catch(android.database.SQLException unavailable){return null;}
-        return FgTeraboxClient.scopeActive(context,scope)?result:null;
+        return FgTeraboxClient.retainedScopeActive(context,scope)?result:null;
     }
     /** Existing authenticated metadata only: bounded Home selection, no scan,
      * provider listing, original read or acquisition is triggered here. */

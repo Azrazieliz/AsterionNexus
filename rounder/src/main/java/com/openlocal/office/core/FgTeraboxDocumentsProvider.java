@@ -17,6 +17,8 @@ import android.net.Uri;
 import java.io.IOException;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.FileInputStream;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import android.content.ContentResolver;
@@ -321,6 +323,41 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
         try{return FgSafPackageSelection.length(docId.substring(docId.lastIndexOf('.')+1),docId.startsWith("tb3:"));}
         catch(Exception ignored){return -1;}
     }
+    /** Nexus already prepares complete Library previews in its background
+     * journal. The isolated SAF provider must not bypass that journal or
+     * reopen cloud bytes merely because Android requested a tile. A local
+     * cached preview remains accessible for the same retained owner even
+     * when the original transport session requires renewal. */
+    private AssetFileDescriptor retainedThumbnail(String documentId,String cloud,CancellationSignal signal)throws Exception{
+        String scope=scopeOf(documentId);
+        if(scope==null||!FgTeraboxClient.retainedScopeActive(getContext(),scope))
+            throw new IOException("Retained preview owner unavailable");
+        if(signal!=null)signal.throwIfCanceled();
+        FgCloudRevision.Selection selected=revisionForDocument(documentId,cloud);
+        long size=hintedLength(documentId),modified=selected==null?0L:selected.modified;
+        String id=selected==null?"":Long.toString(selected.objectId),md5=selected==null?null:selected.md5;
+        if(selected==null){
+            FgTeraboxSearchIndex.PreviewMetadata indexed=FgTeraboxSearchIndex.cachedPreviewMetadata(getContext(),scope,cloud,size);
+            if(indexed==null)throw new IOException("Indexed preview revision unavailable");
+            size=indexed.size;modified=indexed.modified;id=indexed.objectId;md5=indexed.checksum;
+        }
+        if(size<0||modified<=0||id.isEmpty()||"0".equals(id))throw new IOException("Exact preview revision unavailable");
+        String prepared=FgDerivedPreviewCache.cloudPreparedIdentity(scope,cloud,id,size,modified,"original-still",md5);
+        String legacy=FgDerivedPreviewCache.cloudIdentity(scope,cloud,id,size,modified,"original-still");
+        InputStream source=FgDerivedPreviewCache.openCached(getContext(),prepared);
+        if(source==null&&!legacy.equals(prepared))source=FgDerivedPreviewCache.openCached(getContext(),legacy);
+        if(source==null)throw new IOException("Persistent preview not prepared yet");
+        try(InputStream retained=source){
+            if(!(retained instanceof FileInputStream))throw new IOException("Preview is not file backed");
+            ParcelFileDescriptor fd=ParcelFileDescriptor.dup(((FileInputStream)retained).getFD());
+            try{
+                if(signal!=null)signal.throwIfCanceled();
+                if(!FgTeraboxClient.retainedScopeActive(getContext(),scope))throw new IOException("Retained preview owner changed");
+                return new AssetFileDescriptor(fd,0,AssetFileDescriptor.UNKNOWN_LENGTH);
+            }catch(Exception changed){fd.close();throw changed;}
+        }
+    }
+
     /** Standard Android SAF thumbnail API. AsterionCore can request a
      * small cached preview without streaming an entire remote original.
      * This returns a duplicate FD of Rounder's persistent thumbnail cache.
@@ -335,6 +372,8 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
             String cloud=path(documentId);
             if(!FgTeraboxClient.image(cloud))
                 throw new IOException("Not an image with a cloud thumbnail");
+            if(getContext().getPackageName().startsWith("com.asterion.nexus"))
+                return retainedThumbnail(documentId,cloud,signal);
             FgTeraboxClient selected=clientForDocument(documentId);
             String selectedScope=selected.metadataScope();
             selected.requireScope(selectedScope);
@@ -869,52 +908,85 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
                     new ProxyFileDescriptorCallback() {
                         private long blockOffset = -1;
                         private byte[] block;
+                        private FgTeraboxClient reader=selected;
+                        private FgTeraboxClient.IndexedRange range=indexed;
                         @Override public long onGetSize() { return fileSize; }
-                        @Override public synchronized int onRead(long offset, int request, byte[] data)
-                                throws android.system.ErrnoException {
-                            try {
-                                selected.requireScope(openedScope);
-                                if (signal != null && signal.isCanceled()) throw new IOException("Read cancelled");
-                                if(offset<0||request<0||request>data.length)throw new IOException("Invalid file read");
-                                if(request==0||offset>=fileSize)return 0;
-                                int remaining = (int)Math.min(request, fileSize - offset);
-                                int done = 0;
-                                while (done < remaining) {
-                                    long position = offset + done;
-                                    if(signal!=null&&signal.isCanceled())throw new IOException("Read cancelled");
-                                    if(indexed!=null){
-                                        done+=indexed.copy(position,stride,data,done,remaining-done);
-                                        continue;
-                                    }
-                                    if (block == null || position < blockOffset ||
-                                        position >= blockOffset + block.length) {
-                                        // Larger image entries in ZIP64 may need many sequential
-                                        // byte ranges. Cache a bounded 2 MiB cloud block
-                                        // in memory only; do not write page data to disk.
-                                        int fetch=(int)Math.min(stride,fileSize-position);
-                                        byte[] verified=selected.readDocumentRange(cloudPath,position,fetch,fileSize,revision,signal);
-                                        if(signal!=null&&signal.isCanceled())throw new IOException("Read cancelled");
-                                        // Publish a cached block only after the actual fetch
-                                        // succeeds. Failure must not mislabel the prior bytes.
-                                        block=verified;blockOffset=position;
-                                        selected.requireScope(openedScope);
-                                        if (block.length == 0) throw new IOException("Unexpected end of cloud file");
-                                    }
-                                    int index = (int)(position - blockOffset);
-                                    int count = Math.min(remaining - done, block.length - index);
-                                    System.arraycopy(block, index, data, done, count);
-                                    done += count;
+                        private boolean refreshReader()throws Exception{
+                            try{reader.requireScope(openedScope);return false;}
+                            catch(IOException stale){
+                                // A superseded lease may be replaced only for
+                                // the exact selected object, never a path/
+                                // extent-only document. Same account identity
+                                // remains the authoritative retained scope.
+                                if(range==null&&(revision==null||revision.md5==null))throw stale;
+                                if(signal!=null)signal.throwIfCanceled();
+                                FgTeraboxClient renewed=FgTeraboxClient.forScope(getContext(),openedScope);
+                                if(renewed==reader)throw stale;
+                                renewed.requireScope(openedScope);
+                                if(revision!=null)revision.requireDetails(renewed.selectedFileMetadata(cloudPath));
+                                if(range!=null){
+                                    FgTeraboxClient.IndexedRange next=range.renewExact(renewed);
+                                    range.close();range=next;
                                 }
-                                selected.requireScope(openedScope);
-                                return done;
-                            } catch (Exception ex) {
-                                android.util.Log.w("FG_TERA_PROVIDER", "Range read unavailable: " + ex.getClass().getSimpleName());
-                                throw new android.system.ErrnoException("TeraBox read", FgCloudTransportFault.errno(ex));
+                                reader=renewed;block=null;blockOffset=-1;
+                                return true;
+                            }
+                        }
+                        private int readExact(long offset,int request,byte[] data)throws Exception{
+                            refreshReader();
+                            if(signal!=null&&signal.isCanceled())throw new IOException("Read cancelled");
+                            if(offset<0||request<0||request>data.length)throw new IOException("Invalid file read");
+                            if(request==0||offset>=fileSize)return 0;
+                            int remaining=(int)Math.min(request,fileSize-offset);
+                            int done=0;
+                            while(done<remaining){
+                                long position=offset+done;
+                                if(signal!=null&&signal.isCanceled())throw new IOException("Read cancelled");
+                                if(range!=null){
+                                    done+=range.copy(position,stride,data,done,remaining-done);
+                                    continue;
+                                }
+                                if(block==null||position<blockOffset||position>=blockOffset+block.length){
+                                    int fetch=(int)Math.min(stride,fileSize-position);
+                                    byte[] verified=reader.readDocumentRange(cloudPath,position,fetch,fileSize,revision,signal);
+                                    if(signal!=null&&signal.isCanceled())throw new IOException("Read cancelled");
+                                    // The bytes become visible only after a
+                                    // current exact lease confirms the read.
+                                    reader.requireScope(openedScope);
+                                    block=verified;blockOffset=position;
+                                    if(block.length==0)throw new IOException("Unexpected end of cloud file");
+                                }
+                                int index=(int)(position-blockOffset);
+                                int count=Math.min(remaining-done,block.length-index);
+                                System.arraycopy(block,index,data,done,count);done+=count;
+                            }
+                            reader.requireScope(openedScope);
+                            return done;
+                        }
+                        @Override public synchronized int onRead(long offset,int request,byte[] data)
+                                throws android.system.ErrnoException {
+                            try{
+                                try{return readExact(offset,request,data);}
+                                catch(Exception first){
+                                    // If same-owner renewal raced an in-flight
+                                    // read, discard all old range blocks and
+                                    // retry this exact offset once. A mere
+                                    // network failure or rate limit is not a
+                                    // renewal and retains the original error.
+                                    boolean renewed;
+                                    try{renewed=refreshReader();}
+                                    catch(Exception notRenewed){if(first!=notRenewed)first.addSuppressed(notRenewed);throw first;}
+                                    if(!renewed)throw first;
+                                    return readExact(offset,request,data);
+                                }
+                            }catch(Exception ex){
+                                android.util.Log.w("FG_TERA_PROVIDER","Range read unavailable: "+ex.getClass().getSimpleName());
+                                throw new android.system.ErrnoException("TeraBox read",FgCloudTransportFault.errno(ex));
                             }
                         }
                         @Override public synchronized void onRelease(){
                             block=null;
-                            if(indexed!=null)indexed.close();
+                            if(range!=null)range.close();
                             slot.release();
                         }
                     },slot.handler());

@@ -20,6 +20,7 @@ public final class FgCloudReaderAuthority {
     private static final String ACCOUNTS="reader-accounts-v1";
     private static final String PRIMARY="reader-primary-v1";
     private static final String CHECK="verify-scoped-reader-v1";
+    private static final String RETAINED="retained-preview-owner-v1";
     private static final java.util.concurrent.atomic.AtomicBoolean checking=new java.util.concurrent.atomic.AtomicBoolean();
     private static final java.util.concurrent.Executor checks=java.util.concurrent.Executors.newSingleThreadExecutor();
     private static final String PERMIT="permit";
@@ -87,6 +88,12 @@ public final class FgCloudReaderAuthority {
             return request(context,CURRENT,scope,args).getBoolean("current",false);
         }catch(IOException unavailable){return false;}
     }
+    /** Local retained previews do not require a credential lease. This
+     * only exposes an exact current-owner yes/no to the same UID. */
+    static boolean retainedScope(Context context,String scope){
+        try{return request(context,RETAINED,scope,null).getBoolean("retained",false);}
+        catch(IOException unavailable){return false;}
+    }
     static List<FgTeraboxClient.Account> accounts(Context context){
         try{
             Bundle result=request(context,ACCOUNTS,null,null);
@@ -130,6 +137,13 @@ public final class FgCloudReaderAuthority {
             return reply;
         }
         if(!FgTeraboxClient.validScope(scope))throw new IllegalArgumentException("Invalid cloud reader account");
+        if(RETAINED.equals(method)){
+            if(arguments!=null&&!arguments.isEmpty())throw new IllegalArgumentException("Invalid retained preview scope");
+            FgPermanentStorage.Owner owner=FgPermanentStorage.current(context);
+            Bundle reply=new Bundle();
+            reply.putBoolean("retained",owner!=null&&scope.equals(owner.browser));
+            return reply;
+        }
         if(OPEN.equals(method)){
             if(arguments!=null&&!arguments.isEmpty())throw new IllegalArgumentException("Invalid cloud reader scope");
             Slot slot=FgTeraboxClient.mainReaderSlot(context,scope);
