@@ -67,6 +67,18 @@ class NexusPreferencePeerContractTest{
         assertTrue(runCatching{p.unknownSubjectLimit(row.put("limit",51))}.isFailure)
         assertTrue(runCatching{p.unknownSubjectLimit(row.put("limit",1).put("identityAccepted",true))}.isFailure)
     }
+    @Test fun unresolvedSubjectContinuationIsBoundedByExistingConsultation(){
+        val row=JSONObject().put("schema",p.SCHEMA).put("limit",5)
+        val cursor=NexusPreferencePeerContract.UnknownSubjectContinuation("a".repeat(64),1L,4,false,
+            NexusUnknownSubjectPagination.GroupKey(7,"b".repeat(64)),null,listOf("c".repeat(64)))
+        assertEquals(cursor,p.unknownSubjects(row.put("continuation",cursor.wire())).continuation)
+        assertTrue(runCatching{p.unknownSubjects(row.put("limit",4))}.isFailure)
+        row.put("limit",5)
+        assertTrue(runCatching{p.unknownSubjects(row.put("continuation",cursor.wire().put("beforePair",15L)))}.isFailure)
+        val pairs=cursor.copy(groupsComplete=true,afterGroup=null,beforePair=null)
+        assertEquals(pairs,p.unknownSubjects(row.put("continuation",pairs.wire())).continuation)
+        assertTrue(runCatching{p.unknownSubjects(row.put("continuation",pairs.wire().put("acceptedGroups",org.json.JSONArray(listOf("a".repeat(64),"b".repeat(64))))))}.isFailure)
+    }
     @Test fun skippedCalibrationHasNoJudgement(){
         val row=JSONObject().put("schema",p.SCHEMA).put("domain","artistic").put("candidateId","test").put("disposition","skipped").put("revision",4L)
         assertEquals("skipped",p.receipt(row).disposition)

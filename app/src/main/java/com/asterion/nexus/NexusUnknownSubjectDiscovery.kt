@@ -193,28 +193,60 @@ internal object NexusUnknownSubjectDiscovery {
     }
     /** Current source-bound evidence for Control consultation. Never return
      * stale or cross-edition observations as if accepted Character Knowledge. */
-    fun candidates(c:Context,limit:Int):JSONArray=LocalDatabase(c).use{local->
-        require(limit in 1..50);val db=local.writableDatabase;install(db);NexusUnknownSubjectGroups.install(db)
-        val current=(NexusCoreRecognitionNative(c).selection() as? CoreOwnerArtworkAnalysis.Selection.Selected)?.ref?:return@use JSONArray()
-        val result=JSONArray();val acceptedGroups=linkedSetOf<String>()
-        for(group in NexusUnknownSubjectGroups.cohorts(db,current.edition,current.authority,limit)){
-            if(group.sample.all{(image,witness)->
-                val source=StandaloneRuntime.e08SemanticOriginal(witness.getJSONObject("source").getString("sha256"),Long.MAX_VALUE)
-                source?.imageId==image&&exactReviewSourceRevision(image,StandaloneRuntime.nexusRatingSource(image))==witness.optString("sourceRevision")&&taxonomyCurrent(c,witness.optJSONObject("filingTaxonomy"))
-            }){result.put(NexusUnknownSubjectGroups.receipt(group));acceptedGroups.add(group.id)}
+    private data class PairWitness(val receipt:String,val leftSha:String,val rightSha:String,val left:Int,val right:Int)
+    fun candidates(c:Context,query:NexusPreferencePeerContract.UnknownSubjectQuery):JSONObject=LocalDatabase(c).use{local->
+        val limit=query.limit;require(limit in 1..50);val db=local.writableDatabase;install(db);NexusUnknownSubjectGroups.install(db)
+        val result=JSONArray()
+        fun response(next:NexusPreferencePeerContract.UnknownSubjectContinuation?=null)=JSONObject().put("schema","nexus.unknown-subject-consultation/1")
+            .put("candidates",result).put("consultationIncomplete",next!=null).put("continuation",next?.wire()?:JSONObject.NULL)
+            .put("searchComplete",false).put("identityAccepted",false).put("canonicalWrite",false)
+        val native=NexusCoreRecognitionNative(c)
+        val current=(native.selection() as? CoreOwnerArtworkAnalysis.Selection.Selected)?.ref
+        val cursor=query.continuation
+        // A continuation cannot mix independently selected native editions.
+        // Each returned witness is still checked against its individual
+        // current source and filing taxonomy; the scan is not a snapshot or
+        // an exhaustive search for unfamiliar identities.
+        check(cursor==null||current!=null&&cursor.edition==current.edition&&cursor.authority==current.authority){"UNKNOWN_SUBJECT_CONTINUATION_STALE"}
+        if(current==null)return@use response()
+        var remaining=cursor?.remaining?:limit
+        var budget=NexusUnknownSubjectPagination.WORK_BUDGET
+        val acceptedGroups=cursor?.acceptedGroups?.toCollection(linkedSetOf<String>())?:linkedSetOf()
+        fun next(groupsComplete:Boolean,groupAfter:NexusUnknownSubjectPagination.GroupKey?,pairBefore:Long?)=
+            NexusPreferencePeerContract.UnknownSubjectContinuation(current.edition,current.authority,remaining,groupsComplete,groupAfter,pairBefore,acceptedGroups.toList())
+        if(cursor?.groupsComplete!=true){
+            val page=NexusUnknownSubjectGroups.cohorts(db,current.edition,current.authority,remaining,budget,cursor?.afterGroup){group->
+                group.id !in acceptedGroups&&group.sample.all{(image,witness)->
+                    val source=StandaloneRuntime.e08SemanticOriginal(witness.getJSONObject("source").getString("sha256"),Long.MAX_VALUE)
+                    source?.imageId==image&&exactReviewSourceRevision(image,StandaloneRuntime.nexusRatingSource(image))==witness.optString("sourceRevision")&&taxonomyCurrent(c,witness.optJSONObject("filingTaxonomy"))
+                }
+            }
+            for(group in page.values){result.put(NexusUnknownSubjectGroups.receipt(group));acceptedGroups.add(group.id)}
+            remaining-=page.values.size;budget-=page.inspected
+            check(native.selection()==CoreOwnerArtworkAnalysis.Selection.Selected(current)){"UNKNOWN_SUBJECT_CONTINUATION_STALE"}
+            if(remaining==0)return@use response()
+            if(!page.exhausted)return@use response(next(false,checkNotNull(page.after),null))
         }
-        if(result.length()>=limit)return@use result
         val excluded=if(acceptedGroups.isEmpty())""else " AND NOT EXISTS(SELECT 1 FROM nx_unknown_group_member m WHERE m.pair=p.id AND m.group_id IN ("+acceptedGroups.joinToString(","){"?"}+"))"
-        db.rawQuery("""SELECT p.receipt,a.sha,b.sha,a.image,b.image FROM nx_unknown_pair p JOIN nx_unknown_view a ON a.image=p.left_image
-            JOIN nx_unknown_view b ON b.image=p.right_image WHERE EXISTS(SELECT 1 FROM fusion_native_recognition_evidence n WHERE n.image_id=a.image AND n.proof=a.proof AND n.edition=? AND n.authority=?)
-            AND EXISTS(SELECT 1 FROM fusion_native_recognition_evidence n WHERE n.image_id=b.image AND n.proof=b.proof AND n.edition=? AND n.authority=?) $excluded ORDER BY p.rowid DESC LIMIT ?""",
-            (listOf(current.edition,current.authority.toString(),current.edition,current.authority.toString())+acceptedGroups+(limit-result.length()).toString()).toTypedArray()).use{r->while(r.moveToNext()){
-                val a=StandaloneRuntime.e08SemanticOriginal(r.getString(1),Long.MAX_VALUE);val b=StandaloneRuntime.e08SemanticOriginal(r.getString(2),Long.MAX_VALUE)
-                val receipt=JSONObject(r.getString(0));val roots=receipt.getJSONArray("sources")
-                if(a!=null&&b!=null&&a.imageId==r.getInt(3)&&b.imageId==r.getInt(4)&&roots.length()==2&&
-                    exactReviewSourceRevision(a.imageId,StandaloneRuntime.nexusRatingSource(a.imageId))==roots.getJSONObject(0).getString("sourceRevision")&&
-                    exactReviewSourceRevision(b.imageId,StandaloneRuntime.nexusRatingSource(b.imageId))==roots.getJSONObject(1).getString("sourceRevision")&&
-                    taxonomyCurrent(c,roots.getJSONObject(0).optJSONObject("filingTaxonomy"))&&taxonomyCurrent(c,roots.getJSONObject(1).optJSONObject("filingTaxonomy")))result.put(receipt)
-            }};result
+        val page=NexusUnknownSubjectPagination.scan(cursor?.beforePair,remaining,budget,load={before,step->
+            val continuation=if(before==null)"" else " AND p.rowid<?"
+            db.rawQuery("""SELECT p.rowid,p.receipt,a.sha,b.sha,a.image,b.image FROM nx_unknown_pair p JOIN nx_unknown_view a ON a.image=p.left_image
+                JOIN nx_unknown_view b ON b.image=p.right_image WHERE EXISTS(SELECT 1 FROM fusion_native_recognition_evidence n WHERE n.image_id=a.image AND n.proof=a.proof AND n.edition=? AND n.authority=?)
+                AND EXISTS(SELECT 1 FROM fusion_native_recognition_evidence n WHERE n.image_id=b.image AND n.proof=b.proof AND n.edition=? AND n.authority=?) $excluded $continuation ORDER BY p.rowid DESC LIMIT ?""",
+                (listOf(current.edition,current.authority.toString(),current.edition,current.authority.toString())+acceptedGroups+(before?.let{listOf(it.toString())}?:emptyList())+step.toString()).toTypedArray()).use{r->buildList{
+                    while(r.moveToNext())add(NexusUnknownSubjectPagination.Row(r.getLong(0),PairWitness(r.getString(1),r.getString(2),r.getString(3),r.getInt(4),r.getInt(5))))
+                }}
+        },admit={row->
+            val a=StandaloneRuntime.e08SemanticOriginal(row.leftSha,Long.MAX_VALUE);val b=StandaloneRuntime.e08SemanticOriginal(row.rightSha,Long.MAX_VALUE)
+            val receipt=JSONObject(row.receipt);val roots=receipt.getJSONArray("sources")
+            receipt.takeIf{a!=null&&b!=null&&a.imageId==row.left&&b.imageId==row.right&&roots.length()==2&&
+                exactReviewSourceRevision(a.imageId,StandaloneRuntime.nexusRatingSource(a.imageId))==roots.getJSONObject(0).getString("sourceRevision")&&
+                exactReviewSourceRevision(b.imageId,StandaloneRuntime.nexusRatingSource(b.imageId))==roots.getJSONObject(1).getString("sourceRevision")&&
+                taxonomyCurrent(c,roots.getJSONObject(0).optJSONObject("filingTaxonomy"))&&taxonomyCurrent(c,roots.getJSONObject(1).optJSONObject("filingTaxonomy"))}
+        })
+        for(receipt in page.values)result.put(receipt)
+        remaining-=page.values.size
+        check(native.selection()==CoreOwnerArtworkAnalysis.Selection.Selected(current)){"UNKNOWN_SUBJECT_CONTINUATION_STALE"}
+        response(if(remaining>0&&!page.exhausted)next(true,null,page.after)else null)
     }
 }

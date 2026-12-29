@@ -104,22 +104,29 @@ internal object NexusUnknownSubjectGroups {
     /** Current source examples are a bounded consultation page, not the
      * stored population. Emit one group rather than all of its pair edges.
      * A group must retain at least three independent source observations. */
-    fun cohorts(db:SQLiteDatabase,edition:String,authority:Long,limit:Int):List<Cohort>{
-        val ids=db.rawQuery("""SELECT g.id,g.scope,g.anchor,g.member_count,
+    fun cohorts(db:SQLiteDatabase,edition:String,authority:Long,limit:Int,budget:Int,
+                after:NexusUnknownSubjectPagination.GroupKey?,currentSample:(Cohort)->Boolean):NexusUnknownSubjectPagination.Page<NexusUnknownSubjectPagination.GroupKey,Cohort> =
+        NexusUnknownSubjectPagination.scan(after,limit,budget,load={key,step->
+            val continuation=if(key==null)"" else " AND (g.member_count<? OR (g.member_count=? AND g.id>?))"
+            db.rawQuery("""SELECT g.id,g.scope,g.anchor,g.member_count,
               (SELECT MIN(m.anchor_cosine) FROM nx_unknown_group_member m WHERE m.group_id=g.id),
               (SELECT MAX(m.alternative) FROM nx_unknown_group_member m WHERE m.group_id=g.id)
             FROM nx_unknown_group g WHERE g.member_count>=3
             AND EXISTS(SELECT 1 FROM fusion_native_recognition_evidence n WHERE n.image_id=g.anchor AND n.proof=g.anchor_proof AND n.edition=? AND n.authority=?)
-            ORDER BY g.member_count DESC,g.id LIMIT ?""",arrayOf(edition,authority.toString(),limit.toString())).use{r->buildList{
-                while(r.moveToNext())add(Cohort(r.getString(0),r.getString(1),r.getLong(3),emptyList(),lowerBound(r.getDouble(4)),r.getDouble(5)) to r.getInt(2))
+            $continuation ORDER BY g.member_count DESC,g.id LIMIT ?""",
+            (listOf(edition,authority.toString())+(key?.let{listOf(it.count.toString(),it.count.toString(),it.id)}?:emptyList())+step.toString()).toTypedArray()).use{r->buildList{
+                while(r.moveToNext()){
+                    val group=Cohort(r.getString(0),r.getString(1),r.getLong(3),emptyList(),lowerBound(r.getDouble(4)),r.getDouble(5))
+                    add(NexusUnknownSubjectPagination.Row(NexusUnknownSubjectPagination.GroupKey(group.size,group.id),group to r.getInt(2)))
+                }
             }}
-        return ids.mapNotNull{(group,anchor)->
-            if(group.lower<=group.alternative)return@mapNotNull null
-            val sample=db.rawQuery("""SELECT m.image,v.witness FROM nx_unknown_group_member m JOIN nx_unknown_view v ON v.image=m.image AND v.proof=m.proof AND v.scope=?
-                WHERE m.group_id=? ORDER BY CASE WHEN m.image=? THEN 0 ELSE 1 END,m.anchor_cosine,m.image LIMIT 4""",arrayOf(group.scope,group.id,anchor.toString())).use{r->buildList{while(r.moveToNext())add(r.getInt(0) to JSONObject(r.getString(1)))}}
-            if(sample.size<3)null else group.copy(sample=sample)
-        }
-    }
+        },admit={ (group,anchor)->
+            if(group.lower<=group.alternative)null else {
+                val sample=db.rawQuery("""SELECT m.image,v.witness FROM nx_unknown_group_member m JOIN nx_unknown_view v ON v.image=m.image AND v.proof=m.proof AND v.scope=?
+                    WHERE m.group_id=? ORDER BY CASE WHEN m.image=? THEN 0 ELSE 1 END,m.anchor_cosine,m.image LIMIT 4""",arrayOf(group.scope,group.id,anchor.toString())).use{r->buildList{while(r.moveToNext())add(r.getInt(0) to JSONObject(r.getString(1)))}}
+                if(sample.size<3)null else group.copy(sample=sample).takeIf(currentSample)
+            }
+        })
     fun receipt(group:Cohort)=JSONObject().put("schema","nexus.unknown-subject-retrieval/1").put("id",group.id).put("scope",group.scope)
         .put("sources",JSONArray(group.sample.map{it.second})).put("similarity",group.lower).put("observedAlternativeFrontier",group.alternative)
         .put("memberCount",group.size).put("sourceSampleComplete",group.sample.size.toLong()==group.size)

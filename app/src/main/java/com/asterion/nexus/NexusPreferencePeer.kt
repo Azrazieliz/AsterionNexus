@@ -84,9 +84,7 @@ internal object NexusPreferencePeer {
                 }
                 JSONObject().put("revision",revision).put("eventId",command.eventId).put("kind","ordinal-work-comparison")
             }
-            p.UNKNOWN_SUBJECT_QUERY->JSONObject().put("schema","nexus.unknown-subject-consultation/1")
-                .put("candidates",NexusUnknownSubjectDiscovery.candidates(c,p.unknownSubjectLimit(request)))
-                .put("searchComplete",false).put("identityAccepted",false).put("canonicalWrite",false)
+            p.UNKNOWN_SUBJECT_QUERY->NexusUnknownSubjectDiscovery.candidates(c,p.unknownSubjects(request))
             p.MAINTENANCE_QUERY->NexusIntentContract.maintenance(request).let{(series,character)->
                 JSONObject().put("origin","maintenance").put("mode","maintenance")
                     .put("observed",NexusKnowledgeAutonomy.characterStatus(c,series,character))

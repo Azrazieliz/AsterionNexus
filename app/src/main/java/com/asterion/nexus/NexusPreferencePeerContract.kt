@@ -146,10 +146,35 @@ internal object NexusPreferencePeerContract {
     }
     /** Bounded consultation of source-bound unresolved recurrence only;
      * neither identity assignment nor a request to acquire a reference. */
-    fun unknownSubjectLimit(row:JSONObject):Int{
-        expect(row,setOf("schema"),setOf("limit"))
-        return if(row.has("limit"))integer(row,"limit",1,50).toInt()else 10
+    data class UnknownSubjectQuery(val limit:Int,val continuation:UnknownSubjectContinuation?)
+    data class UnknownSubjectContinuation(val edition:String,val authority:Long,val remaining:Int,
+        val groupsComplete:Boolean,val afterGroup:NexusUnknownSubjectPagination.GroupKey?,val beforePair:Long?,val acceptedGroups:List<String>){
+        fun wire()=JSONObject().put("edition",edition).put("authority",authority).put("remaining",remaining)
+            .put("groupsComplete",groupsComplete).put("acceptedGroups",org.json.JSONArray(acceptedGroups)).also{row->
+                afterGroup?.let{row.put("afterCount",it.count).put("afterGroup",it.id)}
+                beforePair?.let{row.put("beforePair",it)}
+            }
     }
+    fun unknownSubjects(row:JSONObject):UnknownSubjectQuery{
+        expect(row,setOf("schema"),setOf("limit","continuation"))
+        val limit=if(row.has("limit"))integer(row,"limit",1,50).toInt()else 10
+        if(!row.has("continuation"))return UnknownSubjectQuery(limit,null)
+        val cursor=row.getJSONObject("continuation")
+        expect(cursor,setOf("edition","authority","remaining","groupsComplete","acceptedGroups"),setOf("afterCount","afterGroup","beforePair"))
+        fun hash(key:String)=text(cursor,key,64).also{require(it.matches(Regex("[a-f0-9]{64}")))}
+        val groupsComplete=cursor.get("groupsComplete").also{require(it is Boolean)} as Boolean
+        val remaining=integer(cursor,"remaining",1,limit.toLong()).toInt()
+        val accepted=cursor.getJSONArray("acceptedGroups");require(accepted.length()<=limit-remaining)
+        val ids=(0 until accepted.length()).map{i->accepted.get(i).also{require(it is String&&it.matches(Regex("[a-f0-9]{64}")))} as String}
+        require(ids.distinct().size==ids.size)
+        require(cursor.has("afterCount")==cursor.has("afterGroup"))
+        val after=if(cursor.has("afterCount"))NexusUnknownSubjectPagination.GroupKey(integer(cursor,"afterCount",3,Long.MAX_VALUE),hash("afterGroup"))else null
+        val before=if(cursor.has("beforePair"))integer(cursor,"beforePair",Long.MIN_VALUE,Long.MAX_VALUE)else null
+        require(if(groupsComplete)after==null else after!=null&&before==null)
+        return UnknownSubjectQuery(limit,UnknownSubjectContinuation(hash("edition"),integer(cursor,"authority",1,Long.MAX_VALUE),remaining,groupsComplete,after,before,ids))
+    }
+    // Existing callers that only inspect the result count remain compatible.
+    fun unknownSubjectLimit(row:JSONObject):Int=unknownSubjects(row).limit
     fun improvement(row:JSONObject):ImprovementQuery{
         expect(row,setOf("schema","profile"),setOf("offset","limit"))
         val profile=text(row,"profile",3).also{require(it.matches(Regex("E0[1-9]")))}
