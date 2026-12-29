@@ -42,11 +42,57 @@ internal object NexusRasterSurvey {
         }
         return p.hex(digest.digest())
     }
-    /** A possible owned private source is enough to suppress a new
-     * discretionary download until its exact availability is resolved. */
-    fun possibleOriginal(c:Context,digest:String):Boolean{
-        require(p.sha.matches(digest))
-        return File(root(c),digest+".source").exists()
+    enum class OriginalStatus { ABSENT, EXACT, DAMAGED, UNCERTAIN }
+
+    /** Only a missing entry or a stable, readable regular file with wrong
+     * bytes permits the existing exact-reference acquisition path. Do not
+     * mistake permission/I/O failures, replacement races, or symlinks for
+     * absence. Never change custody here; captureExact repairs atomically
+     * only after independently verifying the incoming exact bytes. */
+    fun originalStatus(c:Context,digest:String,bytes:Long,signal:CancellationSignal):OriginalStatus{
+        require(p.sha.matches(digest)&&bytes>0)
+        signal.throwIfCanceled()
+        try{
+            val directory=root(c)
+            val dirStamp=NexusPrivateFileStamp(android.system.Os.lstat(directory.path))
+            if(!android.system.OsConstants.S_ISDIR(dirStamp.mode))return OriginalStatus.UNCERTAIN
+            val file=File(directory,digest+".source")
+            val before=try{NexusPrivateFileStamp(android.system.Os.lstat(file.path))}
+            catch(e:android.system.ErrnoException){
+                signal.throwIfCanceled()
+                return if(e.errno==android.system.OsConstants.ENOENT&&
+                    dirStamp==NexusPrivateFileStamp(android.system.Os.lstat(directory.path)))OriginalStatus.ABSENT
+                else OriginalStatus.UNCERTAIN
+            }
+            if(!android.system.OsConstants.S_ISREG(before.mode)||file.canonicalFile!=file.absoluteFile)return OriginalStatus.UNCERTAIN
+            val flags=android.system.OsConstants.O_RDONLY or android.system.OsConstants.O_NOFOLLOW or
+                android.system.OsConstants.O_CLOEXEC or android.system.OsConstants.O_NONBLOCK
+            val fd=android.system.Os.open(file.path,flags,0)
+            try{
+                if(before!=NexusPrivateFileStamp(android.system.Os.fstat(fd)))return OriginalStatus.UNCERTAIN
+                val actual=MessageDigest.getInstance("SHA-256")
+                var total=0L
+                val buffer=ByteArray(131072)
+                while(true){
+                    signal.throwIfCanceled()
+                    val n=android.system.Os.read(fd,buffer,0,buffer.size)
+                    if(n==0)break
+                    if(n<0||n>buffer.size||n.toLong()>before.bytes-total)return OriginalStatus.UNCERTAIN
+                    total+=n
+                    actual.update(buffer,0,n)
+                }
+                signal.throwIfCanceled()
+                if(total!=before.bytes||before!=NexusPrivateFileStamp(android.system.Os.fstat(fd))||
+                    before!=NexusPrivateFileStamp(android.system.Os.lstat(file.path))||
+                    dirStamp!=NexusPrivateFileStamp(android.system.Os.lstat(directory.path)))return OriginalStatus.UNCERTAIN
+                val actualSha=p.hex(actual.digest())
+                // Correct digest but contradictory signed length is not a
+                // damaged original, and fetching those same bytes cannot fix it.
+                return if(actualSha!=digest)OriginalStatus.DAMAGED
+                    else if(total==bytes)OriginalStatus.EXACT else OriginalStatus.UNCERTAIN
+            }finally{android.system.Os.close(fd)}
+        }catch(e:android.os.OperationCanceledException){throw e}
+        catch(_:Exception){signal.throwIfCanceled();return OriginalStatus.UNCERTAIN}
     }
     fun original(c:Context,digest:String,signal:CancellationSignal,review:Boolean=false):File{
         require(p.sha.matches(digest))

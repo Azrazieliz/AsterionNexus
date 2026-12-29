@@ -317,6 +317,7 @@ internal object AcquisitionRecoverySimulation {
             com.asterion.nexus.NexusArtworkStorageSimulation.phoneStageOwnership(context)
             com.asterion.nexus.NexusDownloadV11SourceFrontierFixture.verify(context)
             com.asterion.nexus.NexusDownloadPreferenceFixture.verify(context)
+            com.asterion.nexus.NexusExactRasterReferenceFixture.verify(context)
             listingMigration(context)
             registeredBookOffer(context)
             temporaryOriginals(context)

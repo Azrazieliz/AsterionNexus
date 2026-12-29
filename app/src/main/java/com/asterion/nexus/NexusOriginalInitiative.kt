@@ -413,7 +413,15 @@ internal object NexusOriginalInitiative {
         val selected=binding(c,w,"producer")
         if(verified.optString("producer")!=selected.sha||verified.optString("revision")!=selected.revision||
             verified.optInt("views")<=0||!runCatching{NexusControlAssetWork.general(c,"E03")==selected}.getOrDefault(false))return null
-        if(NexusRasterSurvey.possibleOriginal(c,required.getString("sha256")))return null
+        when(NexusRasterSurvey.originalStatus(c,required.getString("sha256"),required.getLong("bytes"),CancellationSignal())){
+            NexusRasterSurvey.OriginalStatus.EXACT->return null
+            // A pending reference must survive uncertainty. The existing
+            // Download recheck distinguishes exceptions from resolved needs.
+            NexusRasterSurvey.OriginalStatus.UNCERTAIN->error("Exact private original availability unresolved")
+            NexusRasterSurvey.OriginalStatus.ABSENT,NexusRasterSurvey.OriginalStatus.DAMAGED->Unit
+        }
+        // Hashing a large damaged original may outlast an owner change.
+        if(!referenceCurrent(c,w)||!runCatching{NexusControlAssetWork.general(c,"E03")==selected}.getOrDefault(false))return null
         return p.copy(required)
     }
     fun isExactReferenceNeed(c:Context,project:String,revision:String,workId:String):Boolean=exactReferenceNeed(c,project,revision,workId)!=null
@@ -497,6 +505,13 @@ internal object NexusOriginalInitiative {
                             delay(c,w,"Exact required catalogue source is not confirmed",30);return false
                         }
                         checkInitiative(c,id,signal);require(referenceCurrent(c,w))
+                        when(NexusRasterSurvey.originalStatus(c,sha,bytes,signal)){
+                            NexusRasterSurvey.OriginalStatus.EXACT,NexusRasterSurvey.OriginalStatus.UNCERTAIN->{
+                                delay(c,w,"Exact private original availability unresolved; no duplicate acquisition",15)
+                                return false
+                            }
+                            NexusRasterSurvey.OriginalStatus.ABSENT,NexusRasterSurvey.OriginalStatus.DAMAGED->Unit
+                        }
                         val requested=store.requestProjectReference(r.getString("work"),w.getString("project"),w.getString("objectiveRevision"),
                             "Exact current Geometry owner-selected appearance source "+sha)
                         if(requested)NexusDownloadV11Runtime.kick(c)
