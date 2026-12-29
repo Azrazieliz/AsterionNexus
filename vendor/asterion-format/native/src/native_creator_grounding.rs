@@ -168,6 +168,80 @@ fn text_relation(claim:&Claim,source:&str,raw:&str,report:&Value)->Option<Value>
     Some(json!({"source":source,"leftByteSpan":[a.0,a.1],"rightByteSpan":[z.0,z.1],"relationMatches":matches,
         "association":"exact-text-source-window-reference","basis":"original-presentation-order-not-event-order"}))
 }
+/// A partially useful ordinary construction can teach the actual relation
+/// operation even when its complete Knowledge file fails. Only an explicitly
+/// source-bound presentation/geometry predicate is corrected, not a guessed
+/// identity, literary event, semantic label, material or causal assertion.
+/// The target is independently recomputed from the original source scope.
+pub(crate) fn partial_relation_targets(tree:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<(Value,BTreeSet<String>)>>{
+    let n=crate::native_program::value_bytes(tree,b.max_bytes,0)?;
+    b.reserve(n.checked_mul(4).ok_or("E_LIMIT: partial source construction tree")?)?;
+    let mut actual=creator_tree::materialize_proposal(tree)?;
+    let mut claims=Vec::new();
+    scan(&actual["data"],"/data",&mut claims,b,c)?;
+    scan(&actual["relations"],"/relations",&mut claims,b,c)?;
+    let texts=text_sources(context,b,c)?;
+    let observed_regions=regions(context,b,c)?;
+    // Bind only unique observed original source identities with actual
+    // retained source rights. A conflicting duplicate is not an observation.
+    let mut roots=BTreeMap::<&str,usize>::new();
+    let mut admitted=BTreeSet::new();
+    for row in context["task"]["evidence"].as_array().into_iter().flatten(){
+        b.charge(1,c)?;
+        if let Some(root)=row["root"].as_str(){
+            *roots.entry(root).or_default()+=1;
+            if root.len()==64&&root.bytes().all(|v|v.is_ascii_hexdigit())&&row["sha256"]==root&&
+                row["rightsReceipt"].as_str().is_some_and(|s|!s.is_empty()){
+                admitted.insert(root);
+            }
+        }
+    }
+    let mut paths=BTreeSet::new();
+    for item in claims{
+        b.charge(1,c)?;
+        let Some(root)=item.source.as_deref().filter(|s|roots.get(s)==Some(&1)&&admitted.contains(s))else{continue};
+        let Some(record)=actual.pointer(&item.path).and_then(Value::as_object)else{continue};
+        // Ambiguous parallel predicate fields cannot be safely repaired.
+        let keys=["predicate","relationship","relation"].into_iter().filter(|k|record.contains_key(*k)).collect::<Vec<_>>();
+        let [key]=keys.as_slice()else{continue};
+        let left_count=["subject","from","source"].into_iter().filter(|k|record.contains_key(*k)).count();
+        let right_count=["object","to","target"].into_iter().filter(|k|record.contains_key(*k)).count();
+        if record.contains_key("roles"){
+            if left_count!=0||right_count!=0||record["roles"].as_array().is_none_or(|v|v.len()!=2){continue}
+        }else if left_count!=1||right_count!=1{continue}
+        let mut basis=None;
+        let predicate=match record.get("basis").and_then(Value::as_str){
+            Some("exact-source-byte-order"|"exact-source-byte-range"|"original-presentation-order-not-event-order")
+                if matches!(item.predicate.as_str(),"before"|"after"|"overlaps")=>{
+                let Some((raw,report))=texts.get(root)else{continue};
+                let (Some(a),Some(z))=(window_span(raw,report,&item.left),window_span(raw,report,&item.right))else{continue};
+                if a==z{continue}
+                let p=if a.1<=z.0{"before"}else if z.1<=a.0{"after"}else{"overlaps"};
+                basis=Some(if p=="overlaps"{"exact-source-byte-range"}else{"exact-source-byte-order"});p
+            },
+            Some("encoded-raster-interval") if item.metric.is_none()=>{
+                let (Some((a,true)),Some((z,true)))=(locate(&observed_regions,root,&item.left),locate(&observed_regions,root,&item.right))else{continue};
+                if a.id==z.id||a.rect==z.rect{continue}
+                // Repair only the measured relation within its selected axis.
+                // Two unrelated correct axes need not imply the user's intent.
+                if spatial(&item.predicate,a.rect,z.rect)==Some(true){item.predicate.as_str()}
+                else{let inverse=match item.predicate.as_str(){"left-of"=>"right-of","right-of"=>"left-of","above"=>"below","below"=>"above","inside"=>"contains","contains"=>"inside",_=>continue};
+                    if spatial(inverse,a.rect,z.rect)!=Some(true){continue}inverse}
+            },
+            _=>continue
+        };
+        let path=format!("{}/{}",item.path,key);
+        *actual.pointer_mut(&path).ok_or("E_INTEGRITY: partial source relation target")?=json!(predicate);
+        paths.insert(path);
+        if let Some(value)=basis{
+            let path=format!("{}/basis",item.path);
+            *actual.pointer_mut(&path).ok_or("E_INTEGRITY: partial source relation basis")?=json!(value);
+            paths.insert(path);
+        }
+    }
+    if paths.is_empty(){return Ok(None)}
+    Ok(Some((creator_tree::type_proposal(&actual)?,paths)))
+}
 // A generated candidate may copy a source-binding witness from its
 // acquired input. This is a verification of the stated representation,
 // never a verification of inferred truth. The candidate must explicitly
@@ -866,6 +940,34 @@ pub(crate) fn choose(original:&Value,revised:&Value,b:&mut Budget,c:&AtomicBool)
         let got=ground(&decoded(json!({"sourceRoot":"original-pin","relationship":"left-of","roles":["r/0","r/1"]}))?,&scene,&mut budget(),&c)?;
         assert_eq!(got["bounded_search"]["sourceGrounding"]["supported"],0);
         assert_eq!(got["bounded_search"]["sourceGrounding"]["applicable"],false);
+        Ok(())
+    }
+    #[test] fn partial_original_course_corrects_only_independently_observed_source_relation()->Result<()>{
+        use sha2::{Digest,Sha256};
+        let stop=AtomicBool::new(false);let raw="雪 then 岩";
+        let root=format!("{:x}",Sha256::digest(raw.as_bytes()));
+        let mut source=json!({"task":{"evidence":[{"root":root,"sha256":root,"bytes":raw.len(),"rightsReceipt":"ordinary-original",
+            "native":{"observations":[{"selection":{"text":raw}}],"learnedInterpretation":{"schema":"nexus.creator-acquired-observation/1",
+            "sourceSha256":root,"modality":"text","independentlyAccepted":false,"windows":[
+                {"complete":false,"scope":{"startByte":0,"endByte":3}},{"complete":false,"scope":{"startByte":9,"endByte":12}}]}}}]}});
+        let candidate=json!({"assertions":[],"content":{},"data":{"theme":{"unknown":"unverified invention","sourceOrder":{
+            "sourceRoot":root,"predicate":"after","roles":["w/0","w/1"],"basis":"exact-source-byte-order","claim":"not accepted"},
+            "unscoped":{"sourceRoot":root,"predicate":"after","roles":["w/0","w/1"]}}},
+            "derivative":"K03","discovery":{},"exports":{},"mechanisms":[],"objects":[],"operations":{},"relations":[],"uncertainty":[]});
+        let tree=creator_tree::type_proposal(&candidate)?;
+        let (corrected,paths)=partial_relation_targets(&tree,&source,&mut budget(),&stop)?.unwrap();
+        let material=creator_tree::materialize_proposal(&corrected)?;
+        let mut expected=candidate.clone();expected["data"]["theme"]["sourceOrder"]["predicate"]=json!("before");
+        assert_eq!(material,expected);
+        assert_eq!(paths,BTreeSet::from(["/data/theme/sourceOrder/basis".to_owned(),"/data/theme/sourceOrder/predicate".to_owned()]));
+        // A contradictory original, missing scope or duplicate observation
+        // does not become an independently confirmed learning target.
+        let original=source["task"]["evidence"][0].clone();
+        source["task"]["evidence"].as_array_mut().unwrap().push(original);
+        assert!(partial_relation_targets(&tree,&source,&mut budget(),&stop)?.is_none());
+        source["task"]["evidence"].as_array_mut().unwrap().pop();
+        source["task"]["evidence"][0]["native"]["observations"][0]["selection"]["text"]=json!("different");
+        assert!(partial_relation_targets(&tree,&source,&mut budget(),&stop)?.is_none());
         Ok(())
     }
     #[test] fn text_window_relation_repairs_original_order_not_narrative_time()->Result<()>{

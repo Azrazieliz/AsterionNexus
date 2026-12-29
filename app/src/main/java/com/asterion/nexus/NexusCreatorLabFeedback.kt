@@ -24,7 +24,7 @@ internal object NexusCreatorLabFeedback {
     })
 
     private fun payload(c:Context,sha:String,kind:String,digest:String)=File(root(c),"$sha.$kind-$digest.json").also{
-        require(p.sha.matches(sha)&&p.sha.matches(digest)&&kind in setOf("proposal","pair","scoped")&&it.canonicalFile==it)
+        require(p.sha.matches(sha)&&p.sha.matches(digest)&&kind in setOf("proposal","pair","scoped","source-scoped")&&it.canonicalFile==it)
     }
     private fun retainPayload(c:Context,sha:String,kind:String,raw:ByteArray,s:CancellationSignal):String{
         val digest=NexusCreatorIntake.hash(raw);val file=payload(c,sha,kind,digest)
@@ -93,6 +93,10 @@ internal object NexusCreatorLabFeedback {
             val bytes=p.utf8(scoped.toString())
             body.put("scopedPairSha256",retainPayload(c,fileSha,"scoped",bytes,s)).put("scopedPairBytes",bytes.size.toLong())
         }
+        NexusCreatorScopedFeedback.sourceCourse(proof)?.let{scoped->
+            val bytes=p.utf8(scoped.toString())
+            body.put("sourceScopedPairSha256",retainPayload(c,fileSha,"source-scoped",bytes,s)).put("sourceScopedPairBytes",bytes.size.toLong())
+        }
         NexusPhoneReview.save(construction(c,row.getString("sha256")),body)
     }
     private fun retainedConstruction(c:Context,pin:NexusPrivateReviewSource.Binding,s:CancellationSignal):JSONObject?{
@@ -114,6 +118,18 @@ internal object NexusCreatorLabFeedback {
             ?.let{value.put("trainingPair",it)}
         if(value.has("scopedPairBytes"))reopenPayload(c,pin.sha,"scoped",value.getLong("scopedPairBytes"),value.getString("scopedPairSha256"),s)
             ?.let{value.put("scopedPair",it)}
+        if(value.has("sourceScopedPairBytes"))reopenPayload(c,pin.sha,"source-scoped",value.getLong("sourceScopedPairBytes"),value.getString("sourceScopedPairSha256"),s)
+            ?.let{value.put("sourceScopedPair",it)}
+        else value.optString("trainingPair").takeIf{it.isNotBlank()}?.let{raw->
+            // Existing retained files can yield this new independent source
+            // course without reconstructing or silently upgrading their
+            // original accepted Knowledge.
+            val old=runCatching{Json.parseToJsonElement(raw).jsonObject}.getOrNull()
+            if(old!=null)NexusCreatorScopedFeedback.sourceCourse(buildJsonObject{put("trainingPair",old)})?.let{
+                value.put("sourceScopedPair",it.toString()).put("sourceScopedPairSha256",p.digest(it.toString()))
+                    .put("sourceScopedPairBytes",p.utf8(it.toString()).size.toLong())
+            }
+        }
         return value
     }
 
@@ -236,7 +252,8 @@ internal object NexusCreatorLabFeedback {
         if(pin.kind!="knowledge"||pin.profile !in setOf("K01","K02","K03","K04","K05","K06"))return null
         val row=testedRow(c,pin,0,JSONObject(),s)?:return null
         return row.takeIf{it.optBoolean("operationalTestPassed")&&
-            (it.optString("trainingPair").isNotBlank()||it.optString("scopedTrainingPair").isNotBlank())}
+            (it.optString("trainingPair").isNotBlank()||it.optString("scopedTrainingPair").isNotBlank())||
+            it.optString("sourceScopedTrainingPair").isNotBlank()}
     }
     private fun testedRow(c:Context,pin:NexusPrivateReviewSource.Binding,rating:Int,downstream:JSONObject,s:CancellationSignal):JSONObject?{
                 s.throwIfCanceled()
@@ -281,6 +298,14 @@ internal object NexusCreatorLabFeedback {
                                 NexusCreatorTeachingAttribution.sameTree(checkNotNull(pairValue).getValue("tree").jsonObject,proposal)&&
                                 NexusCreatorDomainTrials.matchesTestedSource(pin.profile,JSONObject(proposal.toString()),test)){
                                 put("trainingPair",pair).put("trainingPairSha256",full.getString("trainingPairSha256"))
+                            }
+                        }
+                        full.optString("sourceScopedPair").takeIf{it.isNotBlank()}?.let{raw->
+                            require(p.digest(raw)==full.getString("sourceScopedPairSha256"))
+                            if(NexusJournalWire.admitLocal(full.getLong("sourceScopedPairBytes"),12)){
+                                NexusCreatorScopedFeedback.sourceTested(raw,pin,test)?.let{pair->
+                                    put("sourceScopedTrainingPair",pair).put("sourceScopedTrainingPairSha256",p.digest(pair))
+                                }
                             }
                         }
                         full.optString("scopedPair").takeIf{it.isNotBlank()}?.let{raw->

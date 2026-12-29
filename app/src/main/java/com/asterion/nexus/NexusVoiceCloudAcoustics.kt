@@ -46,7 +46,13 @@ internal object NexusVoiceCloudAcoustics {
         val approval=p.digest(consent)
         val studioTemplate=NexusVoiceLibraryFoundation.template(c)
         val studioHead=NexusArtworkPartitions.latestVoiceAcousticParent(c,account,studio=true)
-        val studioRoom=studioHead!=null||NexusPhoneBudget.spendable(c.noBackupFilesDir)>=NexusVoiceLibraryFoundation.minimumStorage(studioTemplate)
+        val minimum=NexusVoiceLibraryFoundation.minimumStorage(studioTemplate)
+        val spendable=NexusPhoneBudget.spendable(c.noBackupFilesDir)
+        // The extracted parent already owns one immutable parameter/Adam
+        // bank. Actual copy/working-set admission remains native.
+        val currentIncumbent=if(studioHead==null&&spendable>=minimum/2)
+            NexusCreatorTraining.fullVoiceAcousticParent(c,studioTemplate,signal)else null
+        val studioRoom=studioHead!=null||spendable>=minimum||currentIncumbent!=null
         // Reopen an exact old compact or new studio request before choosing
         // a different architecture for subsequent originals. A transient
         // resource change must not supersede a partially acquired batch.
@@ -81,18 +87,21 @@ internal object NexusVoiceCloudAcoustics {
             }
             return NexusVoiceTraining.Status("All currently compatible construction audio has a retained acoustic component checkpoint. Full vocal supervision and production qualification remain separate.",review=true)
         }
+        val incumbent=if(retained!=null)retained.optJSONObject("voiceIncumbentAcoustic")
+            else if(studio&&studioHead==null)currentIncumbent else null
         val identity=JSONObject().put("schema","nexus.e06-cloud-acoustic-batch/1").put("account",account)
             .put("capture",capture).put("approval",approval).put("inventory",inventory).put("snapshot",snapshot)
             .put("partition",batch.plan).put("entries",JSONArray(batch.entries)).apply{
                 if(studio)put("acousticTier",NexusVoiceLibraryFoundation.STUDIO)
                 if(shortOnly)put("studioShortFallback",true)
+                incumbent?.let{put("voiceIncumbentAcoustic",it)}
             }
         // A partially trained batch retains its exact enrollment. A newly
         // captured population does not retarget that signed optimizer cursor.
         val binding=p.digest(identity);val job=id(binding);val address="batch:$binding"
         val before=prefs(c).getString(address,null)?.let(::JSONObject)
         if(before!=null)require(p.same(before.getJSONObject("identity"),identity))
-        val parent=NexusArtworkPartitions.latestVoiceAcousticParent(c,account,studio)?.wire()
+        val parent=incumbent?:NexusArtworkPartitions.latestVoiceAcousticParent(c,account,studio)?.wire()
         val inherited=NexusCreatorTraining.componentParentCapacityForJob(c,job,"E06",parent,signal)
         val maximum=before?.getLong("maximum")?:NexusCreatorSpans.successorMaximum(c.noBackupFilesDir.canonicalFile,job,
             NexusPhoneBudget.automaticStudyMaximum(c.noBackupFilesDir),inherited,signal)
@@ -112,6 +121,98 @@ internal object NexusVoiceCloudAcoustics {
             NexusLibraryLearningExecution.checkEnrollment(q,job,"E06",binding,maximum,roots)
             val actual=q.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
             require((actual.optString("acousticSampling")=="verified-original-observed-mono-48khz-studio-spectral-pcm/3")==studio)
+            if(incumbent!=null)require(p.same(actual.getJSONObject("voiceIncumbentAcoustic"),incumbent))
+            else require(!actual.has("voiceIncumbentAcoustic"))
+        }
+        // A single previously reserved ordinary work provides an independent
+        // comparison of the exact full incumbent's acoustic subgraph and
+        // its private successor. No phonetic/artist annotation is requested.
+        fun compareIncumbent(terminal:JSONObject):JSONObject?{
+            if(incumbent==null)return null
+            val key="comparison:$job"
+            prefs(c).getString(key,null)?.let{raw->
+                return JSONObject(raw).also{
+                    require(it.getString("checkpoint")==terminal.getString("checkpointSha256")&&p.same(it.getJSONObject("incumbent"),incumbent))
+                }
+            }
+            try{
+                current()
+                val held=NexusArtworkPartitions.voiceAcousticBatch(c,prior,account,signal,studio=true,sealed=true)
+                if(held.plan!=batch.plan||held.exhausted)return null
+                val row=held.entries.single()
+                val asset=row.getString("assetId");val sha=row.getString("sha256");val extent=row.getLong("bytes")
+                require(sha !in roots&&extent<=NexusPhoneBudget.spendable(c.cacheDir))
+                val file=File.createTempFile("e06-sealed-acoustic-",".part",c.cacheDir)
+                val heldRequest=try{
+                    NexusCorpusClient.embedded(c).use{client->NexusCorpusStorage.open(c).use{store->
+                        store.requireObservedAdmission(client,inventory,snapshot)
+                        val promoted=store.reconcileObservedOriginal(inventory,asset,snapshot)
+                        require(promoted.getJSONObject("verification").getString("originalSha256")==sha&&
+                            promoted.getJSONObject("observed").getString("sourceRevision")==row.getString("sourceRevision"))
+                        client.inventoryOriginal(inventory,asset,row.getString("sourceRevision"),signal).use{original->
+                            var received=0L;val block=ByteArray(131072)
+                            file.outputStream().use{out->while(true){signal.throwIfCanceled();val n=original.readNext(block,0,block.size)
+                                if(n<0)break;require(n>0&&n<=extent-received);out.write(block,0,n);received+=n
+                            };out.flush();out.fd.sync()}
+                            require(received==extent&&NexusOriginalStore.matches(file,extent,sha){signal.throwIfCanceled()})
+                        }
+                    }}
+                    val course=NexusCreatorCurriculum(UUID.nameUUIDFromBytes(p.utf8("$job/held-acoustic")).toString(),"E06",binding,1,studioTemplate,diverseAcoustic=true)
+                    course.add(sha){count,emit->NexusVoiceAcousticInput.captureFile(c,file,sha,extent,course,count,signal,::current,emit,observeIdentity=false)}
+                    course.request()
+                }finally{file.delete()}
+                // Exact ordinary held-out window selection is independent of
+                // the optimizer. Compare two diverse windows once, rather
+                // than repeatedly calculating sixteen near-identical tests.
+                val authority=heldRequest.getJSONObject("authority").put("partition","sealed").put("learningAllowed",false).put("sealedTruth",true)
+                val all=heldRequest.getJSONArray("samples")
+                val samples=JSONArray(listOf(all.getJSONObject(0),all.getJSONObject(all.length()-1)))
+                heldRequest.remove("samples")
+                val holdout=JSONObject().put("schema","asterion.local-laboratory-holdout/1").put("profile","E06")
+                    .put("comparisonMode","retained-model-only/1").put("authority",p.copy(authority))
+                    .put("samples",samples).put("sourceRequest",heldRequest)
+                NexusLessonCustody.enroll(c,signal){
+                    NexusVisualLessonVault.enforceBoundaries(c,roots.toSet(),setOf(sha),signal)
+                    NexusCreatorPersonalVault.enforceBoundaries(c,roots.toSet(),setOf(sha),signal)
+                }
+                val before=NexusCreatorTraining.evaluateFullVoiceAcoustic(c,incumbent,holdout,signal)
+                val after=NexusCreatorTraining.evaluateLaboratory(c,job,holdout,signal)
+                require(before.getString("holdoutSha256")==after.getString("holdoutSha256")&&after.getJSONArray("before").length()==0)
+                val old=before.getJSONObject("objectiveReadback").getJSONObject("after")
+                val next=after.getJSONObject("objectiveReadback").getJSONObject("after")
+                val names=old.keys().asSequence().sorted().toList()
+                require(names.size==13&&names.toSet()==next.keys().asSequence().toSet())
+                fun totals(value:JSONObject)=JSONArray(names.map{name->
+                    val values=value.getJSONArray(name);require(values.length()==samples.length())
+                    (0 until values.length()).map(values::getDouble).also{require(it.all{v->v.isFinite()&&v>=0.0})}.sum()
+                })
+                val improved=NexusSelfTraining.beneficial(before.getJSONArray("after"),after.getJSONArray("after"))&&
+                    NexusSelfTraining.beneficial(totals(old),totals(next))
+                val result=JSONObject().put("checkpoint",terminal.getString("checkpointSha256")).put("incumbent",incumbent)
+                    .put("heldOriginal",sha).put("before",before).put("after",after).put("improved",improved)
+                current();check(prefs(c).edit().putString(key,result.toString()).commit())
+                return result
+            }catch(short:NexusVoiceAcousticInput.ShortOriginal){
+                // The exact measured extent belongs to the held file, not
+                // the construction population. Retain the component anyway.
+                signal.throwIfCanceled();return null
+            }catch(e:android.os.OperationCanceledException){throw e}
+            catch(_:Exception){signal.throwIfCanceled();return null}
+        }
+        fun completeBatch():String{
+            val terminal=NexusCreatorTraining.acousticTerminal(c,job,signal)
+            val comparison=compareIncumbent(terminal)
+            current()
+            if(comparison?.optBoolean("improved")==false){
+                NexusArtworkPartitions.voiceAcousticRejected(c,account,batch.entries,terminal,comparison)
+            }else NexusArtworkPartitions.voiceAcousticComplete(c,account,batch.entries,terminal,studio)
+            check(prefs(c).edit().remove(address).commit())
+            return when{
+                comparison?.optBoolean("improved")==true->"Ordinary acoustic candidate improved across the independent measured work; the complete Voice remains unchanged."
+                comparison!=null->"Acoustic candidate did not improve the incumbent on the independent work; retained the complete incumbent."
+                incumbent!=null->"Retained an unqualified compatible acoustic component; the full Voice remains unchanged."
+                else->"Retained the completed native acoustic component; checking for new originals…"
+            }
         }
         return NexusIntegratedExecutables.learningLease(c,"E06"){
             NexusPhoneBudget.exclusive(c,signal){NexusCreatorDrafts(c,job).exclusive draft@{
@@ -119,9 +220,7 @@ internal object NexusVoiceCloudAcoustics {
                 val stored=NexusCreatorTraining.committedLibraryComponent(c,job,signal,::enrollment)
                 val finished=stored?.progress?.takeIf{it.getBoolean("complete")}
                 if(finished!=null){
-                    NexusArtworkPartitions.voiceAcousticComplete(c,account,batch.entries,NexusCreatorTraining.acousticTerminal(c,job,signal),studio)
-                    check(prefs(c).edit().remove(address).commit())
-                    return@draft NexusVoiceTraining.Status("Retained the completed native acoustic component; checking for new originals…",pending=true)
+                    return@draft NexusVoiceTraining.Status(completeBatch(),pending=true)
                 }
                 fun boundary(){
                     current()
@@ -182,7 +281,9 @@ internal object NexusVoiceCloudAcoustics {
                         // observation extents. Native reconstructs only that
                         // exact parameter-preserving shape migration.
                         parent?.let{exactParent->
-                            q.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").put("componentAcousticParent",exactParent)
+                            val source=q.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
+                            source.put("componentAcousticParent",exactParent)
+                            incumbent?.let{source.put("voiceIncumbentAcoustic",it)}
                         }
                     }
                 }else null
@@ -194,8 +295,11 @@ internal object NexusVoiceCloudAcoustics {
                     val latest=checkNotNull(NexusCreatorTraining.committedLibraryComponent(c,job,signal,::enrollment)?.progress)
                     val step=latest.getInt("step");require(step==(stored?.cursor?.step?:0)+NexusCreatorCurriculum.CHECKPOINT)
                     if(latest.getBoolean("complete")){
-                        boundary();NexusArtworkPartitions.voiceAcousticComplete(c,account,batch.entries,NexusCreatorTraining.acousticTerminal(c,job,signal),studio)
-                        check(prefs(c).edit().remove(address).commit())
+                        boundary()
+                        // This slice is committed. Independent observation
+                        // resumes from that terminal on the next worker
+                        // without holding the global lesson admission lease.
+                        return@enroll NexusVoiceTraining.Status("Acoustic updates committed; retaining and checking the candidate next…",pending=true)
                     }
                     NexusVoiceTraining.Status("Native ${if(latest.optBoolean("cumulative"))"cumulative " else ""}${if(studio)"studio spectral " else "compact "}acoustic learning step $step of ${latest.getInt("steps")} · ${roots.size} exact original recordings.",pending=true)
                 }

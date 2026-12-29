@@ -20,9 +20,13 @@ internal object NexusCreatorFullPair {
         val schema=pair.getValue("schema").jsonPrimitive.content
         require(schema in setOf(SCHEMA,NexusCreatorScopedFeedback.PAIR)&&pair["context"] is JsonObject)
         if(schema==NexusCreatorScopedFeedback.PAIR){
-            val proof=pair.getValue("scope").jsonObject.getValue("independentTest").jsonObject
+            val scope=pair.getValue("scope").jsonObject
+            val partial=scope["schema"]?.jsonPrimitive?.content==NexusCreatorScopedFeedback.SOURCE_COURSE
+            val proof=scope.getValue(if(partial)"sourceBinding" else "independentTest").jsonObject
             require(proof["fileSha256"]?.jsonPrimitive?.content==source&&proof["workSha256"]?.jsonPrimitive?.content==work&&
-                proof["observationSha256"]?.jsonPrimitive?.content==receipt&&proof["operationalTestPassed"]?.jsonPrimitive?.booleanOrNull==true)
+                proof["observationSha256"]?.jsonPrimitive?.content==receipt&&(if(partial)
+                    proof["nativeClosureVerified"]?.jsonPrimitive?.booleanOrNull==true&&proof["operationalAcceptanceGranted"]?.jsonPrimitive?.booleanOrNull==false
+                else proof["operationalTestPassed"]?.jsonPrimitive?.booleanOrNull==true))
         }
         val tree=pair.getValue("tree").jsonObject
         require(tree.getValue("derivative").jsonPrimitive.content.matches(Regex("K0[1-7]"))&&
@@ -163,7 +167,9 @@ internal object NexusCreatorFullPair {
         if(pin.sha!=sha||pin.namespace!=namespace||pin.revision!=revision)return null
         val tested=NexusCreatorLabFeedback.exactTeachingRow(c,pin,s)?:return null
         val work=p.digest(namespace);val receipt=tested.getString("observationSha256")
-        val pairs=listOf("scopedTrainingPair","trainingPair").mapNotNull{key->
+        val eligible=if(tested.optBoolean("operationalTestPassed"))listOf("scopedTrainingPair","trainingPair","sourceScopedTrainingPair")
+            else listOf("sourceScopedTrainingPair")
+        val pairs=eligible.mapNotNull{key->
             val raw=tested.optString(key).takeIf{it.isNotBlank()}?:return@mapNotNull null
             require(p.digest(raw)==tested.getString(key+"Sha256"))
             wrap(raw,sha,work,receipt).also{require(profile(it)==pin.profile)}
@@ -200,6 +206,7 @@ internal object NexusCreatorFullPair {
         val tested=mutableListOf<JSONObject>()
         var single:JSONObject?=null
         var scopedSingle:JSONObject?=null
+        var sourceScopedSingle:JSONObject?=null
         var remaining=false
         if(!heldOut)for(kind in profiles){
             // Search the actual specialty until an eligible exact example
@@ -220,6 +227,15 @@ internal object NexusCreatorFullPair {
                     // only ranks already operation-tested exact examples;
                     // a failed or unavailable check falls back to independent
                     // authored construction, not self-reinforcement.
+                    // Partial teacher is independently source-derived, never a
+                    // full self-output or a positive domain operation result.
+                    if(sourceScopedSingle==null){
+                        row.optString("sourceScopedTrainingPair").takeIf{it.isNotBlank()}?.let{raw->
+                            require(p.digest(raw)==row.getString("sourceScopedTrainingPairSha256"))
+                            val scoped=wrap(raw,row.getString("fileSha256"),p.digest(row.getString("namespace")),row.getString("observationSha256"))
+                            if(profile(scoped)==kind&&(admit==null||admit(scoped)))sourceScopedSingle=scoped
+                        }
+                    }
                     if(!row.optBoolean("operationalTestPassed"))return@choose false
                     if(scopedSingle==null){
                         row.optString("scopedTrainingPair").takeIf{it.isNotBlank()}?.let{raw->
@@ -250,7 +266,8 @@ internal object NexusCreatorFullPair {
                 if(offered>1||candidates.hasNext())remaining=true
             }
         }
-        scopedSingle?.let{scoped->
+        if(sourceScopedSingle!=null)remaining=true
+        (scopedSingle?:sourceScopedSingle.takeIf{tested.isEmpty()&&single==null})?.let{scoped->
             // A scoped objective is a single exact native source, never
             // packaged as an ordinary full-tree bundle. Same-profile
             // independently authored holdout remains selected separately.
@@ -290,10 +307,10 @@ internal object NexusCreatorFullPair {
         // locally issued file can teach the actual constructor without manual
         // exports, prompts, JSON entry, or loading the sealed examples.
         if(!heldOut)for(row in NexusCreatorLabFeedback.testedConstructionSequence(c,s,learned)){
-            if(!row.optBoolean("operationalTestPassed"))continue
-            val raw=row.optString("trainingPair").takeIf{it.isNotBlank()}?:continue
+            val key=if(row.optBoolean("operationalTestPassed")&&row.optString("trainingPair").isNotBlank())"trainingPair" else "sourceScopedTrainingPair"
+            val raw=row.optString(key).takeIf{it.isNotBlank()}?:continue
             val source=row.getString("fileSha256")
-            require(p.digest(raw)==row.getString("trainingPairSha256"))
+            require(p.digest(raw)==row.getString(key+"Sha256"))
             // Retain the exact source. The signed course builder measures
             // its actual envelope; never reject a pair on a guessed share
             // of a historical approval size.

@@ -407,7 +407,17 @@ fn admit(request: &Value, b: &mut Budget<'_>) -> Result<owned_graph::Checked> {
             if next>remaining{return Err("E_RESOURCE_EXHAUSTED: Voice corrective incidence".into())}used.set(next);Ok(())})?;
         b.charge(used.get(),0)?;
     }
-    if acoustic_correction::validate(request)?{
+    let acoustic_incumbent=request["proposal"]["architecture"]["source"].get("voiceIncumbentAcoustic").is_some();
+    let acoustic_corrective=acoustic_correction::validate(request)?;
+    if acoustic_incumbent&&(!refinement::spectral_voice_component(request)||acoustic_corrective||
+        request["authority"].get("refinementFocus").is_some()||request["authority"].get("adapterFocus").is_some()){
+        return Err("E_PERMISSION: private compatible incumbent acoustic continuation".into());
+    }
+    if acoustic_corrective||acoustic_incumbent{
+        // For a full-incumbent descendant, preserve the complete prior
+        // reconstruction branch and its optimizer. Train only the actual
+        // future-exclusive numerical ancestry; this is not a claimed
+        // defect witness or a replacement of the full Voice.
         let graph=checked.graphs.get("voice.waveform-continuation").ok_or("E_MODEL: exact acoustic corrective graph")?;
         let used=std::cell::Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
         let local=acoustic_correction::select(graph,&|w|{b.check()?;let next=used.get().checked_add(w).ok_or("E_LIMIT: acoustic correction ancestry")?;
@@ -417,7 +427,7 @@ fn admit(request: &Value, b: &mut Budget<'_>) -> Result<owned_graph::Checked> {
         let selected_graph=checked.recipe["stages"].as_array().and_then(|v|v.first()).ok_or("E_MODEL: exact acoustic corrective stage")?;
         if selected_graph["graph"]!="voice.waveform-continuation"{return Err("E_MODEL: actual corrective graph differs".into())}
         checked.recipe["exclusiveParameters"]=json!(selected);
-        checked.recipe["refinementFocus"]=json!(acoustic_correction::POLICY);
+        checked.recipe["refinementFocus"]=json!(if acoustic_incumbent{refinement::VOICE_EXTRACT}else{acoustic_correction::POLICY});
         checked.recipe["refinementGraphs"]=json!(["voice.waveform-continuation"]);
     }
     if let Some(component)=request["authority"]["refinementFocus"].as_str(){
@@ -684,7 +694,7 @@ fn advance_with_recovery(
     let mut request = parse(bytes, &mut b)?;
     authorize(&request, grant, &mut b)?;
     if let Some(g)=grant{b.limits.work=private_work(&request,g)?;}
-    if (request["authority"].get("refinementFocus").is_some()||request["authority"].get("adapterFocus").is_some()||request["proposal"]["architecture"]["source"].get("voiceAcousticCorrection").is_some()||voice_supervised_correction::selected(&request)||text_foundation::selected(&request)&&!grant.is_some_and(|g|g.verify))&&parent.is_none(){
+    if (request["authority"].get("refinementFocus").is_some()||request["authority"].get("adapterFocus").is_some()||request["proposal"]["architecture"]["source"].get("voiceAcousticCorrection").is_some()||request["proposal"]["architecture"]["source"].get("voiceIncumbentAcoustic").is_some()||voice_supervised_correction::selected(&request)||text_foundation::selected(&request)&&!grant.is_some_and(|g|g.verify))&&parent.is_none(){
         return Err("E_PERMISSION: targeted acquisition requires an authenticated predecessor".into())
     }
     let revision = format!("{:x}", Sha256::digest(bytes));

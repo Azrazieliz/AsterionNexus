@@ -135,12 +135,14 @@ internal object NexusCreatorTraining {
         require(digest==expected)
         return signedParentCapacity(c,parent,digest,checkpoint.json(),signal)
     }
-    private fun signedParentCapacity(c:Context,parent:String,digest:String,checkpoint:JSONObject,signal:CancellationSignal):NexusCreatorSpans.ParentCapacity{
+    private fun signedParentCapacity(c:Context,parent:String,digest:String,checkpoint:JSONObject,signal:CancellationSignal,only:Set<String>?=null):NexusCreatorSpans.ParentCapacity{
         require(checkpoint.getBoolean("complete"))
         val parameters=checkpoint.getJSONObject("checkpoint").getJSONObject("parameters")
         val spans=linkedMapOf<String,Long>()
+        require(only==null||only.all{parameters.has(it)})
         for(name in parameters.keys()){
-            signal.throwIfCanceled();val row=parameters.getJSONObject(name)
+            signal.throwIfCanceled();if(only!=null&&name !in only)continue
+            val row=parameters.getJSONObject(name)
             for(slot in listOf("tensor","first","second")){
                 val references=row.getJSONObject(slot).getJSONArray("nativeSpans")
                 for(index in 0 until references.length()){
@@ -151,7 +153,7 @@ internal object NexusCreatorTraining {
             }
         }
         return NexusCreatorSpans.ParentCapacity(parent,digest,spans).also{
-            if(spans.size.toLong()*192L<=NexusResidentBudget.capacity(c)/64)retainedCapacityMemo.set(it)
+            if(only==null&&spans.size.toLong()*192L<=NexusResidentBudget.capacity(c)/64)retainedCapacityMemo.set(it)
         }
     }
     /** A cumulative library study pins its actual component predecessor in
@@ -171,12 +173,16 @@ internal object NexusCreatorTraining {
             if(row==null||row.optString("job")==id)return null
             val parent=row.getString("job");require(p.uuid.matches(parent))
             val expected=NexusGenesisInput.hash(row.getString("checkpointSha256"))
-            retainedCapacityMemo.get()?.takeIf{it.job==parent&&it.checkpoint==expected}?.let{return it}
-            val journal=Journal(c,parent,signal=signal);val request=journal.read(0)
+            val discovery=Journal(c,parent,signal=signal);val request=discovery.read(0)
             require(sha(request.raw)==row.getString("requestSha256")&&request.json().getString("profile")==profile)
-            require(journal.head()==STEPS)
-            val terminal=journal.read(STEPS);require(sha(terminal.raw)==expected)
-            signedParentCapacity(c,parent,expected,terminal.json(),signal)
+            val fullVoice=if(profile=="E06")NexusGenesisInput.terminal(request.json(),parent,profile)else null
+            val journal=if(fullVoice!=null)Journal(c,parent,full=checkNotNull(NexusFullAcquisition.route("E06")),signal=signal)else discovery
+            if(fullVoice==null)retainedCapacityMemo.get()?.takeIf{it.job==parent&&it.checkpoint==expected}?.let{return it}
+            val step=fullVoice?:STEPS
+            require(journal.head()==step)
+            val terminal=journal.read(step);require(sha(terminal.raw)==expected)
+            val only=if(fullVoice!=null)NexusVoiceLibraryFoundation.template(c).getJSONObject("architecture").getJSONObject("parameters").keys().asSequence().toSet()else null
+            signedParentCapacity(c,parent,expected,terminal.json(),signal,only)
         }catch(error:Exception){signal.throwIfCanceled();null}
     }
     internal fun creatorParentCapacityForReview(c:Context,id:String,signal:CancellationSignal):NexusCreatorSpans.ParentCapacity?=
@@ -2273,6 +2279,76 @@ internal object NexusCreatorTraining {
         }
     }
 
+    /** Read actual incumbent acoustic weights through the exact compatible
+     * spectral observation graph without running an optimizer or loading the
+     * unrelated full linguistic/expressive bank. */
+    internal fun evaluateFullVoiceAcoustic(c:Context,pin:JSONObject,holdout:JSONObject,signal:CancellationSignal):JSONObject{
+        val id=pin.getString("job")
+        return NexusCreatorDrafts(c,id).exclusive{
+            val journal=Journal(c,id,full=checkNotNull(NexusFullAcquisition.route("E06")),signal=signal)
+            val source=journal.read(0)
+            val step=checkNotNull(NexusGenesisInput.terminal(source.json(),id,"E06"))
+            val terminal=journal.enrolledTerminal(step)
+            require(journal.head()==step&&sha(source.raw)==pin.getString("requestSha256")&&sha(terminal.raw)==pin.getString("checkpointSha256"))
+            val raw=NexusSymbolicRequest.value(holdout);val signed=sign(raw);signal.throwIfCanceled()
+            val reply=org.asterion.runtime.InitialAcquisition.evaluateLaboratory(source.raw,source.proof,terminal.raw,terminal.proof,
+                journal.publicKey(),journal.spans,NexusCreatorSpans.maximum(source.json()),signed.raw,signed.proof)
+            signal.throwIfCanceled()
+            JSONObject(reply.toString(Charsets.UTF_8)).also{
+                require(it.getString("schema")=="asterion.local-laboratory-comparison/1"&&it.getString("requestSha256")==sha(source.raw)&&
+                    it.getString("checkpointSha256")==sha(terminal.raw)&&it.getString("holdoutSha256")==sha(raw)&&
+                    !it.getBoolean("heldoutConsumedByOptimizer")&&!it.getBoolean("canonicalWrite")&&it.getJSONArray("before").length()==0)
+            }
+        }
+    }
+
+    /** A serving Voice can donate a private acoustic initialization once.
+     * Numerical compatibility is checked from the actual signed graph;
+     * a pending acquisition or a merely declared capacity is not a donor. */
+    internal fun fullVoiceAcousticParent(c:Context,studioTemplate:JSONObject,signal:CancellationSignal):JSONObject?{
+        val origin=NexusIntegratedExecutables.architectureOrigin(c,"E06")?:return null
+        val learned=NexusIntegratedExecutables.acquisition(c,"E06")?:return null
+        if(!learned.optBoolean("complete")||learned.optString("requestSha256")!=origin.journal.optString("requestSha256")||
+            learned.optString("checkpointSha256")!=origin.journal.optString("checkpointSha256"))return null
+        val pin=JSONObject().put("job",origin.journal.getString("job"))
+            .put("requestSha256",origin.journal.getString("requestSha256")).put("checkpointSha256",origin.journal.getString("checkpointSha256"))
+        return try{
+            val id=pin.getString("job")
+            NexusCreatorDrafts(c,id).exclusive{
+                val journal=Journal(c,id,full=checkNotNull(NexusFullAcquisition.route("E06")),signal=signal)
+                val enrolled=journal.read(0);val request=enrolled.json()
+                val step=NexusGenesisInput.terminal(request,id,"E06")?:return@exclusive null
+                if(journal.head()!=step)return@exclusive null
+                val checkpoint=journal.enrolledTerminal(step)
+                if(sha(enrolled.raw)!=pin.getString("requestSha256")||sha(checkpoint.raw)!=pin.getString("checkpointSha256")||
+                    !checkpoint.json().getBoolean("complete"))return@exclusive null
+                val arch=request.getJSONObject("proposal").getJSONObject("architecture")
+                val specs=arch.getJSONObject("parameters")
+                val target=studioTemplate.getJSONObject("architecture").getJSONObject("parameters")
+                if(target.keys().asSequence().any{key->!specs.has(key)||!p.same(specs.getJSONObject(key),target.getJSONObject(key))})return@exclusive null
+                // A portable serving edition may legitimately have retired
+                // acquisition moments. Don't bind a successor that cannot
+                // inherit its exact selected optimizer state.
+                val bank=checkpoint.json().getJSONObject("checkpoint").getJSONObject("parameters")
+                for(name in target.keys()){
+                    val record=bank.getJSONObject(name)
+                    for(slot in listOf("tensor","first","second")){
+                        val references=record.getJSONObject(slot).getJSONArray("nativeSpans")
+                        if(references.length()==0)return@exclusive null
+                        for(i in 0 until references.length()){
+                            signal.throwIfCanceled()
+                            val span=references.getJSONObject(i)
+                            val digest=NexusGenesisInput.hash(span.getString("sha256"))
+                            val file=File(journal.spans,"acquisition-span-$digest")
+                            if(!java.nio.file.Files.isRegularFile(file.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS)||file.length()!=span.getLong("bytes"))return@exclusive null
+                        }
+                    }
+                }
+                pin
+            }
+        }catch(e:android.os.OperationCanceledException){throw e}catch(_:Exception){signal.throwIfCanceled();null}
+    }
+
     internal fun acousticTopology(request:JSONObject):String{
         require(request.getString("profile")=="E06")
         val plan=request.getJSONObject("proposal");val arch=plan.getJSONObject("architecture");val source=arch.getJSONObject("source")
@@ -2292,7 +2368,10 @@ internal object NexusCreatorTraining {
         return JSONObject().put("topology",acousticTopology(request)).put("job",id)
             .put("requestSha256",sha(head.request.raw)).put("checkpointSha256",sha(last.raw))
             .apply{request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
-                .optJSONObject("componentAcousticParent")?.let{put("parent",it)}}
+                 .let{source->
+                    source.optJSONObject("voiceIncumbentAcoustic")?.let{put("incumbentAcoustic",it)}
+                    if(!source.has("voiceIncumbentAcoustic"))source.optJSONObject("componentAcousticParent")?.let{put("parent",it)}
+                }}
     }
     private data class ComponentParentFrames(val journal:Journal,val request:Signed,val checkpoint:Signed,val summary:JSONObject)
     /** Only after a child has an actual committed checkpoint. The exact
@@ -2321,6 +2400,17 @@ internal object NexusCreatorTraining {
             source.getJSONObject("voiceProfile").getString("id")=="nexus.voice.library48k.v2")
         val parentId=wanted.getString("job");require(p.uuid.matches(parentId)&&parentId!=approved.getString("job"))
         return NexusCreatorDrafts(c,parentId).exclusive{
+            if(!fullVoice&&source.has("voiceIncumbentAcoustic")){
+                require(p.same(wanted,source.getJSONObject("voiceIncumbentAcoustic")))
+                val donor=Journal(c,parentId,full=checkNotNull(NexusFullAcquisition.route("E06")),signal=signal);val sourceRequest=donor.read(0)
+                val step=checkNotNull(NexusGenesisInput.terminal(sourceRequest.json(),parentId,"E06"))
+                require(donor.head()==step&&sha(sourceRequest.raw)==wanted.getString("requestSha256"))
+                val terminal=donor.enrolledTerminal(step)
+                require(sha(terminal.raw)==wanted.getString("checkpointSha256")&&terminal.json().getBoolean("complete"))
+                signal.throwIfCanceled()
+                return@exclusive org.asterion.runtime.InitialAcquisition.advanceRefinedStored(request.raw,request.proof,previous?.raw,previous?.proof,
+                    journal.publicKey(),journal.spans,NexusCreatorSpans.maximum(approved),sourceRequest.raw,sourceRequest.proof,terminal.raw,terminal.proof,donor.spans)
+            }
             val continued=if(previous!=null)continuedComponentParent(c,parentId,"E06",signal)else null
             val actual=continued?.summary?:acousticTerminal(c,parentId,signal)
             if(!fullVoice)acousticTopology(approved) // Native verifies any exact local window migration.

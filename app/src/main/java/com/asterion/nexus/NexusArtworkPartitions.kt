@@ -593,6 +593,7 @@ internal object NexusArtworkPartitions {
         // cumulative with its own coverage.
         db.execSQL("CREATE TABLE IF NOT EXISTS voice_studio_acoustic_history(account TEXT NOT NULL,sha TEXT NOT NULL,checkpoint TEXT NOT NULL,PRIMARY KEY(account,sha))")
         db.execSQL("CREATE TABLE IF NOT EXISTS voice_studio_acoustic_heads(account TEXT NOT NULL,topology TEXT NOT NULL,job TEXT NOT NULL,request TEXT NOT NULL,checkpoint TEXT NOT NULL,PRIMARY KEY(account,topology))")
+        db.execSQL("CREATE TABLE IF NOT EXISTS voice_studio_acoustic_attempts(account TEXT NOT NULL,sha TEXT NOT NULL,checkpoint TEXT NOT NULL,comparison TEXT NOT NULL,PRIMARY KEY(account,sha))")
         db.execSQL("CREATE TABLE IF NOT EXISTS voice_acoustic_short(account TEXT NOT NULL,sha TEXT NOT NULL,frames INTEGER NOT NULL,PRIMARY KEY(account,sha))")
         db.execSQL("CREATE INDEX IF NOT EXISTS voice_assets_node ON assets(plan,node,ordinal)")
     }
@@ -600,8 +601,9 @@ internal object NexusArtworkPartitions {
      * E05 model. Only actually verified construction originals can contribute
      * to the raw Voice component; a held-out source never becomes teaching. */
     @Synchronized fun voiceAcousticBatch(c:Context,parentJob:JSONObject,account:String,signal:CancellationSignal,
-                                         studio:Boolean=false,onlyStudioShort:Boolean=false,pinned:VoiceBatch?=null):VoiceBatch{
+                                         studio:Boolean=false,onlyStudioShort:Boolean=false,pinned:VoiceBatch?=null,sealed:Boolean=false):VoiceBatch{
         require(!studio||!onlyStudioShort)
+        require(!sealed||(studio&&!onlyStudioShort&&pinned==null))
         require(parentJob.optBoolean("soundOriginalPreparation")&&parentJob.getString("state")=="prepared"&&!parentJob.has("artworkPartitionRole"))
         NexusNativePreparation.requireLiveConnection(c,parentJob,true)
         val full=parentJob.getJSONObject("frontier");val inventory=full.getJSONObject("inventory").getString("inventoryId");val snapshot=full.getString("snapshotId")
@@ -617,6 +619,13 @@ internal object NexusArtworkPartitions {
                 transaction(db){
                     val conflict=db.rawQuery("SELECT 1 FROM history h JOIN nodes n ON n.id=h.node JOIN components v ON v.plan=n.plan AND v.root=n.component_root WHERE n.plan=? AND h.role<>v.role LIMIT 1",arrayOf(plan.id)).use{it.moveToFirst()}
                     require(!conflict);db.execSQL("INSERT OR IGNORE INTO history(node,role) SELECT n.id,v.role FROM nodes n JOIN components v ON v.plan=n.plan AND v.root=n.component_root WHERE n.plan=?",arrayOf(plan.id))
+                }
+                if(sealed)return@use db.rawQuery("""SELECT a.ordinal,a.id,n.value FROM assets a JOIN nodes n ON n.plan=a.plan AND n.id=a.node
+                    JOIN components v ON v.plan=a.plan AND v.root=a.root
+                    WHERE a.plan=? AND a.grouped=1 AND v.role='sealed' AND n.kind='sha'
+                    AND NOT EXISTS(SELECT 1 FROM voice_acoustic_short q WHERE q.account=? AND q.sha=n.value AND q.frames<?)
+                    ORDER BY a.ordinal LIMIT 1""",arrayOf(plan.id,account,NexusVoiceLibraryFoundation.STUDIO_FRAMES.toString())).use{r->
+                    buildList{while(r.moveToNext())add(Triple(r.getLong(0),r.getString(1),r.getString(2)))}
                 }
                 if(pinned!=null){
                     // Coverage may have advanced immediately before a crash.
@@ -642,14 +651,15 @@ internal object NexusArtworkPartitions {
                 val args=mutableListOf(plan.id,account,account,required.toString())
                 if(onlyStudioShort)args.add(account)
                 if(!studio)args.add(account)
-                if(studio)args.add(account)
+                val skipRejected=if(studio)"AND NOT EXISTS(SELECT 1 FROM voice_studio_acoustic_attempts rejected WHERE rejected.account=? AND rejected.sha=n.value)" else ""
+                if(studio){args.add(account);args.add(account)}
                 args.add(NexusCreatorCurriculum.STEPS.toString())
                 db.rawQuery("""SELECT a.ordinal,a.id,n.value FROM assets a JOIN nodes n ON n.plan=a.plan AND n.id=a.node
                     JOIN components v ON v.plan=a.plan AND v.root=a.root
                     WHERE a.plan=? AND a.grouped=1 AND v.role='construction' AND n.kind='sha'
                     AND NOT EXISTS(SELECT 1 FROM $history h WHERE h.account=? AND h.sha=n.value)
                     AND NOT EXISTS(SELECT 1 FROM voice_acoustic_short q0 WHERE q0.account=? AND q0.sha=n.value AND q0.frames<?)
-                    $shortOnly $noDuplicate
+                    $shortOnly $noDuplicate $skipRejected
                     AND NOT EXISTS(SELECT 1 FROM assets b WHERE b.plan=a.plan AND b.node=a.node AND b.grouped=1 AND b.ordinal<a.ordinal)
                     ORDER BY $order LIMIT ?""",args.toTypedArray()).use{r->buildList{while(r.moveToNext())add(Triple(r.getLong(0),r.getString(1),r.getString(2)))}}
             }
@@ -747,6 +757,19 @@ internal object NexusArtworkPartitions {
     @Synchronized fun voiceAcousticHead(c:Context,account:String,topology:String):JSONObject?{
         require(p.sha.matches(topology))
         return Database(c).use{helper->val db=helper.writableDatabase;voiceHistory(db);voiceHead(db,account,topology)}
+    }
+    /** A measured rejected candidate is attempted, not learned coverage.
+     * Do not replay those same originals automatically or replace the
+     * independent component head with a measured regression. */
+    @Synchronized fun voiceAcousticRejected(c:Context,account:String,entries:List<JSONObject>,terminal:JSONObject,comparison:JSONObject){
+        val checkpoint=terminal.getString("checkpointSha256")
+        require(p.sha.matches(checkpoint)&&comparison.getBoolean("improved")==false)
+        Database(c).use{helper->val db=helper.writableDatabase;voiceHistory(db);transaction(db){
+            for(row in entries){
+                val sha=row.getString("sha256");require(p.sha.matches(sha))
+                db.execSQL("INSERT OR REPLACE INTO voice_studio_acoustic_attempts(account,sha,checkpoint,comparison) VALUES(?,?,?,?)",arrayOf(account,sha,checkpoint,comparison.toString()))
+            }
+        }}
     }
     @Synchronized fun voiceAcousticComplete(c:Context,account:String,entries:List<JSONObject>,terminal:JSONObject,studio:Boolean=false){
         val topology=terminal.getString("topology");val checkpoint=terminal.getString("checkpointSha256");val job=terminal.getString("job");val request=terminal.getString("requestSha256")

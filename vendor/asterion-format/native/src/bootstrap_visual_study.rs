@@ -134,6 +134,85 @@ fn fit_pairs(rows:&[Study],lambda:f64)->Result<Transfer>{
 fn distance(a:&[Rgb],z:&[Rgb])->Rgb{
     std::array::from_fn(|c|a.iter().zip(z).map(|(x,y)|(x[c]-y[c]).abs()).sum::<f64>()/a.len() as f64)
 }
+// Select a transferable composition field without consuming its designated
+// comparison original. The coarse source grouping is only a nomination.
+// Each distinct teaching original is independently withheld once; the fixed
+// comparison original is tested only after the resolution is frozen.
+fn fit_ordinary_layout(rows:&[Study],prior:&Value,prior_model:&Value,b:&mut Budget<'_>)->Result<(Transfer,Value)>{
+    let last=rows.last().ok_or("E_INCOMPLETE: ordinary Theme originals")?;
+    let mut held=BTreeSet::new();
+    if let Some(old)=prior["evaluation"]["ordinaryLayoutGeneralization"]["heldRoots"].as_array(){
+        for root in old{held.insert(root.as_str().ok_or("E_INTEGRITY: retained Theme control root")?.to_owned());}
+    }
+    held.insert(last.root.clone());
+    let old_roster:BTreeSet<_>=prior["originals"].as_array().into_iter().flatten().filter_map(|row|row["sha256"].as_str()).collect();
+    let fresh=if old_roster.is_empty(){last}else{
+        rows.iter().rev().find(|row|!old_roster.contains(row.root.as_str()))
+            .ok_or("E_INCONCLUSIVE: ordinary Theme requires a fresh original control")?
+    };
+    held.insert(fresh.root.clone());
+    if held.iter().any(|root|!rows.iter().any(|row|&row.root==root)){return Err("E_INTEGRITY: retained Theme control missing".into())}
+    let teach:Vec<_>=rows.iter().filter(|row|!held.contains(&row.root)).collect();
+    let control:Vec<_>=rows.iter().filter(|row|held.contains(&row.root)).collect();
+    if teach.len()<2{return Err("E_INCONCLUSIVE: ordinary Theme needs distinct teaching originals".into())}
+    let dense:Vec<_>=teach.iter().map(|row|signature(&row.pixels,"K03",8)).collect();
+    let mut choices=Vec::new();let mut alternatives=Vec::new();
+    let error=|model:&Transfer,target:&[Rgb]|{
+        distance(&(0..target.len()).map(|i|model.predict([0.;3],((i%8)as f64+0.5)/8.,
+            ((i/8)as f64+0.5)/8.,[0.;3])).collect::<Vec<_>>(),target)
+    };
+    for k in [2,4,8]{
+        b.charge((teach.len()*N*320) as u64,0)?;
+        let rows:Vec<_>=teach.iter().map(|row|signature(&row.pixels,"K03",k)).collect();
+        let mut total=vec![[0.;3];k*k];
+        for row in &rows{for (sum,part) in total.iter_mut().zip(row){for c in 0..3{sum[c]+=part[c];}}}
+        let mut errors=[0.;3];let mut neutral=[0.;3];let mut improved=0;
+        for (row,target) in rows.iter().zip(&dense){
+            b.branch()?;
+            let residual=total.iter().zip(row).map(|(all,held)|std::array::from_fn(|c|
+                (all[c]-held[c])/(teach.len()-1) as f64)).collect();
+            let fit=Transfer::Layout{side:k,residual};
+            let next=error(&fit,target);let baseline=distance(&vec![[0.;3];target.len()],target);
+            if next.iter().sum::<f64>()+1./255.<baseline.iter().sum::<f64>(){improved+=1;}
+            for c in 0..3{errors[c]+=next[c]/teach.len() as f64;neutral[c]+=baseline[c]/teach.len() as f64;}
+        }
+        let transferable=improved*2>=teach.len()&&errors.iter().sum::<f64>()+1./255.<neutral.iter().sum::<f64>()&&
+            (0..3).all(|c|errors[c]<=neutral[c]+1./255.);
+        alternatives.push(json!({"side":k,"heldTeachingChannelMAE":errors,"neutralChannelMAE":neutral,
+            "improvedTeachingOriginals":improved,"transferable":transferable}));
+        if transferable{let residual=total.iter().map(|all|all.map(|x|x/teach.len() as f64)).collect();
+            choices.push((errors.iter().sum::<f64>(),Transfer::Layout{side:k,residual},k));}
+    }
+    let (_,model,side)=choices.into_iter().min_by(|a,z|a.0.total_cmp(&z.0)).ok_or("E_INCONCLUSIVE: no independent ordinary Theme layout transfer")?;
+    model.validate()?;
+    let target=signature(&fresh.pixels,"K03",8);
+    let next=error(&model,&target);let neutral=distance(&vec![[0.;3];target.len()],&target);
+    let passed=next.iter().sum::<f64>()+1./255.<neutral.iter().sum::<f64>()&&
+        (0..3).all(|c|next[c]<=neutral[c]+1./255.);
+    if !passed{return Err("E_INCONCLUSIVE: frozen ordinary Theme control did not transfer".into())}
+    let mut comparisons=Vec::new();
+    if !prior_model.is_null(){
+        let incumbent:Transfer=serde_json::from_value(prior_model.clone())?;
+        incumbent.validate()?;
+        for row in &control{
+            let target=signature(&row.pixels,"K03",8);
+            let old=error(&incumbent,&target);let candidate=error(&model,&target);
+            let non_regression=(0..3).all(|c|candidate[c]<=old[c]+1./255.);
+            let fresh_gain=candidate.iter().sum::<f64>()+1./255.<old.iter().sum::<f64>();
+            if !non_regression||row.root==fresh.root&&!fresh_gain{
+                return Err("E_INCONCLUSIVE: ordinary Theme candidate did not improve fresh control while preserving retained layout".into())
+            }
+            comparisons.push(json!({"root":row.root,"priorChannelMAE":old,"candidateChannelMAE":candidate,
+                "fresh":row.root==fresh.root,"nonRegressed":non_regression,"improved":fresh_gain}));
+        }
+    }
+    Ok((model,json!({"alternatives":alternatives,"selectedSide":side,"identityChannelMAE":neutral,
+        "selectionRoots":control.iter().map(|r|&r.root).collect::<Vec<_>>(),
+        "fitRoots":teach.iter().map(|r|&r.root).collect::<Vec<_>>(),"ordinaryLayoutGeneralization":{
+        "teachingControls":teach.len(),"finalControlConsumedBySelection":false,"finalControlPassed":passed,
+        "heldRoots":held,"freshRoot":fresh.root,"incumbentComparisons":comparisons,
+        "candidateChannelMAE":next,"neutralChannelMAE":neutral},"independentQuality":"unevaluated"})))
+}
 fn fit(profile:&str,rows:&[Study],b:&mut Budget<'_>)->Result<(Transfer,Value)>{
     let paired=profile=="K02";
     let split=rows.len()-if paired{2}else{1};
@@ -280,9 +359,15 @@ fn image_content(em:&mut Emitter<'_>,profile:&str,brief:&str,rows:&[Study],repor
             // similarity. The named source projection remains inspectable.
             if let Some(patterns)=report["sceneRelations"]["patterns"].as_array(){
                 let comparison=&report["sceneRelations"]["independentComparison"];
+                let teaching_examples=if let Some(roots)=report["sceneRelations"]["teachingSources"].as_array(){
+                    roots.iter().map(|root|rows.iter().position(|row|root.as_str()==Some(row.root.as_str()))
+                        .map(|j|examples[j].clone()).ok_or_else(||"E_EVIDENCE: spatial teaching source missing".into())).collect::<Result<Vec<_>>>()?
+                }else{examples[..examples.len()-1].to_vec()};
+                let comparison_example=rows.iter().position(|row|report["sceneRelations"]["comparisonSource"].as_str()==Some(row.root.as_str()))
+                    .and_then(|i|examples.get(i)).ok_or("E_EVIDENCE: spatial comparison source missing")?;
                 let geometry=em.object("spatial-relationships","native:representation",json!({
                     "title":"Observed arrangement and contrast","requirements":["corresponding measured regions"],
-                    "dependencies":examples[..examples.len()-1],"variation":report["sceneRelations"]["correspondence"],
+                    "dependencies":teaching_examples,"variation":report["sceneRelations"]["correspondence"],
                     "interaction":"image-plane location, area, contact and relative luminance",
                     "verification":comparison,"regions":report["sceneRelations"]["regions"],
                     "mechanism":mechanism,"scope":"measured region hypotheses, not semantic subject labels"}),b)?;
@@ -292,14 +377,14 @@ fn image_content(em:&mut Emitter<'_>,profile:&str,brief:&str,rows:&[Study],repor
                     let source_ids=|key:&str|->Result<Vec<String>>{
                         pattern[key].as_array().ok_or("E_TYPE: scene relation evidence")?.iter().map(|v|{
                             let j=v.as_u64().ok_or("E_TYPE: scene relation source")? as usize;
-                            examples.get(j).filter(|_|j+1<examples.len()).cloned().ok_or_else(||"E_EVIDENCE: reserved comparison used for teaching".into())
+                            teaching_examples.get(j).cloned().ok_or_else(||"E_EVIDENCE: reserved comparison used for teaching".into())
                         }).collect()
                     };
                     let relation=em.object(&format!("relation/{i}"),"native:representation",json!({
                         "title":format!("Region {} · {} · region {}",pattern["from"],pattern["relation"].as_str().unwrap_or("relation"),pattern["to"]),
                         "relation":pattern["relation"],"participants":[pattern["from"],pattern["to"]],
                         "support":source_ids("examples")?,"opposition":source_ids("opposingExamples")?,
-                        "comparisonSource":examples.last(),"independentComparison":comparison["relations"][i],
+                        "comparisonSource":comparison_example,"independentComparison":comparison["relations"][i],
                         "scope":"measured image regions; semantic correspondence unqualified"}),b)?;
                     relation_cards.push(relation);
                 }
@@ -846,7 +931,8 @@ impl NativeSession{
             }else{crate::knowledge_media::observe(&rows,fps,endpoint_identity,regions,b)?};
             (json!({"op":"record","fields":{"model":{"op":"const","value":law},"strength":{"op":"input","path":"/strength"}}}),report)
         }else{
-        let (mut model,mut report)=fit(profile,&rows,b)?;
+        let ordinary_theme=profile=="K03"&&(q["ordinaryLibraryThemeStudy"]==true||previous_study["evaluation"]["ordinaryLibraryThemeStudy"]==true);
+        let (mut model,mut report)=if ordinary_theme{fit_ordinary_layout(&rows,&previous_study,&q["predecessor"]["model"],b)?}else{fit(profile,&rows,b)?};
         if independent&&!q["predecessor"].is_null(){
             let prior:Transfer=serde_json::from_value(q["predecessor"]["model"].clone())?;
             prior.validate()?;
@@ -862,6 +948,7 @@ impl NativeSession{
             };
             let old=score(&prior);let next=score(&model);
             let retain=(0..3).any(|c|next[c]>old[c]+1./255.);
+            if ordinary_theme&&retain{return Err("E_INCONCLUSIVE: ordinary Theme candidate regressed on retained comparison".into())}
             if retain{model=prior;}
             report["previousColourLawComparison"]=json!({"priorChannelMAE":old,"candidateChannelMAE":next,
                 "retainedPrior":retain,"comparisonUnchanged":true});
@@ -1024,6 +1111,10 @@ impl NativeSession{
             if profile!="K04"{return Err("E_SCOPE: ordinary Library style study is K04 only".into())}
             report["ordinaryLibraryStyleStudy"]=json!(true);
         }
+        if q["ordinaryLibraryThemeStudy"]==true||previous_study["evaluation"]["ordinaryLibraryThemeStudy"]==true{
+            if profile!="K03"{return Err("E_SCOPE: ordinary Library Theme study is K03 only".into())}
+            report["ordinaryLibraryThemeStudy"]=json!(true);
+        }
         report["contextWindows"]=json!(coverage);
         if independent{
             if report.get("briefAffinity").is_some(){report["briefAffinity"]=Value::Null;}
@@ -1055,7 +1146,12 @@ impl NativeSession{
         }else{Vec::new()};
         let mut survey=written_context::Survey::default();
         let spatial=if !artist&&profile!="K06"{
-            let images=rows[..train].iter().map(|row|row.raw.chunks_exact(4).map(|p|
+            let ordinary_theme=report["ordinaryLibraryThemeStudy"]==true;
+            let teaching:Vec<_>=if ordinary_theme{
+                let roots=report["fitRoots"].as_array().ok_or("E_INTEGRITY: Theme teaching roster")?;
+                rows.iter().filter(|row|roots.iter().any(|root|root.as_str()==Some(row.root.as_str()))).collect()
+            }else{rows[..train].iter().collect()};
+            let images=teaching.iter().map(|row|row.raw.chunks_exact(4).map(|p|
                 std::array::from_fn(|c|p[c]as f64/255.)).collect::<Vec<Rgb>>()).collect::<Vec<_>>();
             // Directly compare observed writing against the same E09 space
             // as these projections. Exclude authored directives and record
@@ -1068,9 +1164,17 @@ impl NativeSession{
                 })?;
                 if let Some(link)=link{links.push(link);}
             }
-            let check=if profile=="K03"{Some(rows[train].raw.chunks_exact(4).map(|p|
-                std::array::from_fn(|c|p[c]as f64/255.)).collect::<Vec<Rgb>>())}else{None};
-            crate::knowledge_appearance::spatial_observations(&images,check.as_deref(),b)?
+            let control=if ordinary_theme{
+                rows.iter().find(|row|report["ordinaryLayoutGeneralization"]["freshRoot"].as_str()==Some(row.root.as_str()))
+            }else if profile=="K03"{rows.get(train)}else{None};
+            let check=control.map(|row|row.raw.chunks_exact(4).map(|p|
+                std::array::from_fn(|c|p[c]as f64/255.)).collect::<Vec<Rgb>>());
+            let mut observed=crate::knowledge_appearance::spatial_observations(&images,check.as_deref(),b)?;
+            if ordinary_theme{
+                observed["teachingSources"]=json!(teaching.iter().map(|row|&row.root).collect::<Vec<_>>());
+                observed["comparisonSource"]=json!(control.ok_or("E_INTEGRITY: fresh spatial control")?.root);
+            }
+            observed
         }else{Value::Null};
         crate::knowledge_grounding::attach(&mut relations,q,profile,&spatial,&bands,&report,&links,b)?;
         if q["written"].as_array().is_some_and(|rows|!rows.is_empty())&&relations["grounding"].is_object(){
@@ -1112,7 +1216,13 @@ impl NativeSession{
         }
         if profile=="K03"&&!spatial.is_null(){
             report["sceneRelations"]=spatial.clone();
-            report["sceneRelations"]["comparisonSource"]=json!(rows[train].root);
+            if report["ordinaryLibraryThemeStudy"]!=true{report["sceneRelations"]["comparisonSource"]=json!(rows[train].root);}
+            if report["ordinaryLibraryThemeStudy"]==true{
+                let c=&spatial["independentComparison"];
+                let supported=c["supported"].as_u64().unwrap_or(0);
+                let opposed=c["opposed"].as_u64().unwrap_or(0);
+                if supported==0||supported<=opposed{return Err("E_INCONCLUSIVE: ordinary Theme region relations did not transfer".into())}
+            }
         }
         if independent&&relations["grounding"].is_object(){
             relations["grounding"]["newTextImageAffinityMeasured"]=json!(false);

@@ -508,14 +508,14 @@ pub(super) const VOICE_TRANSFER:&str="asterion.e06-acoustic-bootstrap-transfer/1
 fn transfer_name(name:&str)->bool{
     name.starts_with("parameter/waveform.codec.")||matches!(name,"parameter/alignment_features.0.weight"|"parameter/alignment_features.0.bias"|"parameter/transcription_context.weight"|"parameter/transcription_context.bias")
 }
-fn studio_target(request:&Value)->bool{
+pub(super) fn studio_target(request:&Value)->bool{
     matches!(request["proposal"]["architecture"]["source"]["voiceCapacityEdition"].as_str(),Some("nexus.voice.studio48k.v3"|"nexus.voice.concert48k.v1"|"nexus.voice.symphonic48k.v1"|"nexus.voice.studio48k.v4"|"nexus.voice.concert48k.v2"|"nexus.voice.symphonic48k.v2"|"nexus.voice.studio48k.v5"|"nexus.voice.concert48k.v3"|"nexus.voice.symphonic48k.v3"|"nexus.voice.studio48k.v6"|"nexus.voice.concert48k.v4"|"nexus.voice.symphonic48k.v4"|"nexus.voice.studio48k.v7"|"nexus.voice.concert48k.v5"|"nexus.voice.symphonic48k.v5"|"nexus.voice.studio48k.v8"|"nexus.voice.concert48k.v6"|"nexus.voice.symphonic48k.v6"|"nexus.voice.studio48k.v9"|"nexus.voice.concert48k.v7"|"nexus.voice.symphonic48k.v7"|"nexus.voice.studio48k.v10"|"nexus.voice.concert48k.v8"|"nexus.voice.symphonic48k.v8"|"nexus.voice.orchestral48k.v1"|"nexus.voice.studio48k.v11"|"nexus.voice.concert48k.v9"|"nexus.voice.symphonic48k.v9"|"nexus.voice.orchestral48k.v2"))
 }
 fn target_transfer_name(name:&str,studio:bool)->bool{
     if studio {name.starts_with("parameter/waveform.")||name.starts_with("parameter/alignment_features.")||name.starts_with("parameter/transcription_context.")}
     else {transfer_name(name)}
 }
-fn full_voice_target(request:&Value)->bool{
+pub(super) fn full_voice_target(request:&Value)->bool{
     let source=&request["proposal"]["architecture"]["source"];
     request["profile"]=="E06"&&source["purpose"]=="initial-owned-acquisition"&&source["voiceProfile"]["id"]=="nexus.voice.library48k.v2"
         &&source["ownedArchitecture"]["sample_rate"]==48000&&source["ownedArchitecture"]["input_channels"]==1
@@ -560,6 +560,43 @@ pub(super) fn check_voice_transfer_record(record:&Value,request:&Value)->Result<
         return Err("E_INTEGRITY: complete transferred and independently initialized Voice parameter roster".into())
     }
     Ok(fresh)
+}
+
+/// Extract the compatible observed-acoustic bank of a completed full
+/// studio Voice. The discarded roster belongs solely to the private child:
+/// the production incumbent, linguistic/expressive tensors and optimizer
+/// remain immutable in their existing full journal.
+pub(super) const VOICE_EXTRACT:&str="asterion.e06-full-acoustic-extraction/1";
+fn voice_extract_plan(source:&Value,request:&Value,proof:&Value,parent:&Parent<'_>,old:&owned_graph::Checked,new:&owned_graph::Checked,b:&mut Budget<'_>)->Result<(Value,BTreeSet<String>,BTreeSet<String>)>{
+    admit_studio_voice_component(request)?;
+    let pin=acoustic_parent_pin(source,parent);
+    if !full_voice_target(source)||!studio_target(source)||!spectral_voice_component(request)||
+        request["proposal"]["architecture"]["source"]["componentAcousticParent"]!=pin||
+        request["proposal"]["architecture"]["source"]["voiceIncumbentAcoustic"]!=pin {
+        return Err("E_INCOMPATIBLE: exact completed studio Voice acoustic extraction".into());
+    }
+    bootstrap_component_admission::admit(source,proof,b)?;
+    let old_catalog=old.parameters.as_object().ok_or("E_MODEL: full Voice parameter bank")?;
+    let new_catalog=new.parameters.as_object().ok_or("E_MODEL: acoustic extraction bank")?;
+    let transferred:BTreeSet<String>=new_catalog.keys().cloned().collect();
+    if transferred.is_empty()||transferred.iter().any(|name|!target_transfer_name(name,true)||old_catalog.get(name)!=new_catalog.get(name)){
+        return Err("E_INCOMPATIBLE: exact existing Voice acoustic parameter descriptors required".into());
+    }
+    let discarded:BTreeSet<String>=old_catalog.keys().filter(|n|!transferred.contains(*n)).cloned().collect();
+    if discarded.is_empty(){return Err("E_INCOMPATIBLE: extraction cannot replace the full Voice bank".into())}
+    Ok((json!({"schema":VOICE_EXTRACT,"source":pin,"transferred":transferred,"newLearnedParameters":0,"qualityEvaluated":false}),BTreeSet::new(),discarded))
+}
+pub(super) fn check_voice_extract_record(record:&Value,request:&Value)->Result<()>{
+    exact(record,&["schema","source","transferred","newLearnedParameters","qualityEvaluated"])?;
+    let source=&request["proposal"]["architecture"]["source"];
+    let catalog=request["proposal"]["architecture"]["parameters"].as_object().ok_or("E_MODEL: extracted acoustic bank")?;
+    let transferred:BTreeSet<String>=catalog.keys().cloned().collect();
+    if !spectral_voice_component(request)||record["schema"]!=VOICE_EXTRACT||record["newLearnedParameters"]!=0||record["qualityEvaluated"]!=false||
+        record["source"]!=source["voiceIncumbentAcoustic"]||record["source"]!=source["componentAcousticParent"]||
+        transferred.is_empty()||transferred.iter().any(|name|!target_transfer_name(name,true))||record["transferred"]!=json!(transferred){
+        return Err("E_INTEGRITY: exact extracted Voice acoustic bank".into())
+    }
+    Ok(())
 }
 
 pub(super) const WRITING_TRANSFER:&str="asterion.e07-library-language-transfer/1";
@@ -635,10 +672,12 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
     // Reconstruct a neutral expansion independently from the authenticated
     // predecessor. A declaration of preservation alone grants nothing.
     let voice_transfer=raw_voice_component(&source)&&full_voice_target(request);
+    let voice_extract=request["proposal"]["architecture"]["source"].get("voiceIncumbentAcoustic").is_some();
     let writing_transfer=raw_writing_component(&source)&&full_writing_target(request);
     let visual_transfer=visual_pretraining::selected(&source)&&visual_pretraining::target(request);
     let transfer=voice_transfer||writing_transfer||visual_transfer||text_transfer;
     let (migration,fresh,mut discarded)=if text_transfer{text_foundation::transfer(&source,request,&acoustic_parent_pin(&source,parent),b)?}
+    else if voice_extract{voice_extract_plan(&source,request,&proof,parent,&prior,checked,b)?}
     else if voice_transfer{voice_transfer_plan(&source,request,&proof,parent,&prior,checked)?}
     else if writing_transfer{writing_transfer_plan(&source,request,&proof,parent,&prior,checked)?}
     else if visual_transfer{visual_pretraining::transfer(&source,request,&acoustic_parent_pin(&source,parent),&proof,&prior.parameters,&checked.parameters,b)?}
@@ -672,6 +711,7 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
         return Err("E_INCOMPATIBLE: native graph or optimizer changed; explicit parameter migration is required".into());
     }
     if text_transfer{text_foundation::check_record(&migration,request,b)?;bootstrap_component_admission::admit_checked(&source,&proof,b,&prior.recipe)?;}
+    else if voice_extract{check_voice_extract_record(&migration,request)?;}
     else if voice_transfer{check_voice_transfer_record(&migration,request)?;}
     else if writing_transfer{check_writing_transfer_record(&migration,request)?;}
     else if visual_transfer{visual_pretraining::check_transfer(&migration,request)?;}
@@ -699,7 +739,7 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
         rows.keys().filter(|name|!discarded.contains(*name)).cloned().collect::<BTreeSet<_>>()
     }else{select_restarts(&request["profile"],continued,rows,||{
         let mut restart=BTreeSet::<String>::new();
-        for (parameter,row) in rows{for name in ["first","second"]{
+        for (parameter,row) in rows{if voice_extract&&discarded.contains(parameter){continue} for name in ["first","second"]{
             for span in row[name]["nativeSpans"].as_array().filter(|s|!s.is_empty()).ok_or("E_INTEGRITY: original slot index")?{
                 b.charge(64,0)?;
                 match fs::symlink_metadata(span_path(&work.root,span)?){
@@ -756,7 +796,7 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
     // request/checkpoint, owner, topology and tensor/warm-slot hashes.
     // The caller compares this to the enrolled child before opening it.
     if continued.is_some(){return Ok((Value::Null,base));}
-    if !text_transfer{
+    if !text_transfer&&!voice_extract{
         if absent{crate::native_session::acquisition_storage::verify_component_slots(&work.root,&proof["checkpoint"],false,&restart,false,b)?;}
         else{storage::verify(&work,&source,&proof["checkpoint"],b)?;}
     }
@@ -767,7 +807,7 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
     // The full signed donor acquisition/coverage proof was admitted above.
     // Independently verify only the actual selected masters now; no donor
     // moment or unrelated tensor must be loaded, copied, or retained.
-    if text_transfer{crate::native_session::acquisition_storage::verify_component_slots(&work.root,&proof["checkpoint"],false,&restart,false,b)?;}
+    if text_transfer||voice_extract{crate::native_session::acquisition_storage::verify_component_slots(&work.root,&proof["checkpoint"],false,&restart,false,b)?;}
     let rows=proof["checkpoint"]["parameters"].as_object().ok_or("E_TYPE: successor parameter bank")?;
     let mut references=BTreeMap::new();
     for (name,row) in rows{for slot in ["tensor","first","second"]{

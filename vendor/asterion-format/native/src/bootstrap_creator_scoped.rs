@@ -18,6 +18,25 @@ fn independent_test(test:&Value)->Result<()>{
     }
     Ok(())
 }
+pub(super) const PARTIAL_SOURCE:&str="asterion.creator-masked-original-relation-course/1";
+/// This scope has no independent Knowledge operation pass or owner
+/// acceptance. The signed source allocation permits study of its exact
+/// original observations, not the uninterpreted remainder of the model.
+pub(super) fn partial_target(context:&Value,target:&Value,scope:&Value,b:&mut Budget<'_>)->Result<(Value,BTreeSet<String>)>{
+    exact(scope,&["schema","sourceBinding"])?;
+    if scope["schema"]!=PARTIAL_SOURCE{return Err("E_EVIDENCE: exact partial-original construction course".into())}
+    let binding=&scope["sourceBinding"];
+    exact(binding,&["fileSha256","workSha256","observationSha256","nativeClosureVerified","operationalAcceptanceGranted"])?;
+    if binding["nativeClosureVerified"]!=true||binding["operationalAcceptanceGranted"]!=false{return Err("E_PERMISSION: partial Creator lesson is not qualified Knowledge".into())}
+    for key in ["fileSha256","observationSha256","workSha256"]{
+        let value:Digest=nonempty(binding,key)?.parse()?;
+        if value==Digest::default(){return Err("E_EVIDENCE: exact retained original construction identity".into())}
+    }
+    let mut numeric=Numeric::new(b.limits.memory_bytes.saturating_sub(16<<20),b.limits.work.saturating_sub(b.work));
+    let out=crate::native_program::creator_grounding::partial_relation_targets(target,context,&mut numeric,b.cancellation());
+    b.record_observed(numeric.work,0,false)?;
+    out?.ok_or_else(||"E_EVIDENCE: no independently addressable partial source relation".into())
+}
 fn confirmed_paths(context:&Value,target:&Value,scope:&Value,b:&mut Budget<'_>)->Result<BTreeSet<String>>{
     if scope["schema"]=="asterion.creator-scoped-cross-source-repair/1"{
         exact(scope,&["schema","reopen","independentTest"])?;
@@ -100,7 +119,7 @@ fn scoped_rows(rows:&[Value],at:&mut usize,parent:&str,paths:&BTreeSet<String>,a
     }
     Ok(())
 }
-fn masks(compact:&Value,answer:&str,labels:&[i64],lex:&Value,paths:&BTreeSet<String>,b:&mut Budget<'_>)->Result<Vec<i64>>{
+pub(super) fn masks(compact:&Value,answer:&str,labels:&[i64],lex:&Value,paths:&BTreeSet<String>,b:&mut Budget<'_>)->Result<Vec<i64>>{
     let rows=compact["nodes"].as_array().ok_or("E_TREE: compact Creator node roster")?;
     let mut selected=BTreeSet::new();let mut found=BTreeSet::new();let mut at=0usize;
     scoped_rows(rows,&mut at,"",paths,false,&mut selected,&mut found,b)?;

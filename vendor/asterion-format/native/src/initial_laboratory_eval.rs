@@ -189,7 +189,8 @@ fn run(request_raw:&[u8],previous:&[u8],holdout_raw:&[u8],signer:Digest,root:std
         return raw_apertures::run(&request,request_raw,previous,&holdout,holdout_raw,signer,&grant,&mut b,c);
     }
     let full_creator=request["profile"]=="E09"&&request["proposal"]["architecture"]["source"]["purpose"]=="initial-owned-acquisition";
-    if !full_creator&&(!matches!(request["profile"].as_str(),Some("E03"|"E06"|"E09"))||
+    let full_voice=refinement::full_voice_target(&request)&&refinement::studio_target(&request);
+    if !full_creator&&!full_voice&&(!matches!(request["profile"].as_str(),Some("E03"|"E06"|"E09"))||
         request["proposal"]["architecture"]["source"]["purpose"]!="private-component-study"){
         return Err("E_SCOPE: laboratory component or full Creator observation".into());
     }
@@ -201,7 +202,10 @@ fn run(request_raw:&[u8],previous:&[u8],holdout_raw:&[u8],signer:Digest,root:std
     let rev=format!("{:x}",Sha256::digest(request_raw));
     let saved=checkpoint(&mut prior,&request,&rev,&signer.to_string(),Some(&grant))?;
     let work=grant.open(&request,&mut b)?;
-    storage::verify(&work,&request,&saved,&mut b)?;
+    // Full Voice comparison observes only the compatible acoustic bank;
+    // each retained tensor used below is read and hashed by Parameters.
+    // The full signed completed journal is still validated above.
+    if !full_voice{storage::verify(&work,&request,&saved,&mut b)?;}
     let acquired=roots(&request["authority"]["originals"])?;
     let held=roots(&holdout["authority"]["originals"])?;
     if !held.is_disjoint(&acquired){return Err("E_EVIDENCE: holdout overlaps construction".into());}
@@ -265,16 +269,31 @@ fn run(request_raw:&[u8],previous:&[u8],holdout_raw:&[u8],signer:Digest,root:std
     }else{None};
     let rows=projected.as_deref().unwrap_or(raw_rows);
     let mut observed=BTreeSet::new();
+    let observation_request=if full_voice{
+        let independent=&holdout["sourceRequest"];
+        if !refinement::spectral_voice_component(independent)||independent["authority"]["partition"]!="sealed"||
+            independent["authority"]["learningAllowed"]!=false||independent["authority"]["sealedTruth"]!=true||
+            roots(&independent["authority"]["originals"])?!=held {
+            return Err("E_EVIDENCE: exact independent spectral Voice observation".into());
+        }
+        let full=&request["proposal"]["architecture"]["parameters"];
+        let measured=independent["proposal"]["architecture"]["parameters"].as_object().ok_or("E_MODEL: acoustic evaluation parameter roster")?;
+        if measured.is_empty()||measured.iter().any(|(name,descriptor)|full.get(name)!=Some(descriptor)){
+            return Err("E_INCOMPATIBLE: incumbent acoustic parameters cannot execute the exact spectral observation".into());
+        }
+        refinement::admit_studio_voice_component(independent)?;
+        independent
+    }else{&request};
     for row in rows{
         exact(row,&["stage","fields","evidence"])?;
         let sources=roots(&row["evidence"])?;
         if !sources.is_subset(&held){return Err("E_EVIDENCE: held-out sample binding".into());}
-        observed.extend(sources);check_fields(row,request["proposal"]["acquisition"]["maximum_sample_bytes"].as_u64().ok_or("E_MODEL: sample budget")?,&mut b)?;
+        observed.extend(sources);check_fields(row,observation_request["proposal"]["acquisition"]["maximum_sample_bytes"].as_u64().ok_or("E_MODEL: sample budget")?,&mut b)?;
     }
     if observed!=held{return Err("E_EVIDENCE: held-out original missing".into());}
-    let checked=admit(&request,&mut b)?;
-    let spectral=refinement::spectral_voice_component(&request);
-    if spectral{spectral_observation::verify(&request,rows,&mut b)?;}
+    let checked=admit(observation_request,&mut b)?;
+    let spectral=refinement::spectral_voice_component(observation_request);
+    if spectral{spectral_observation::verify(observation_request,rows,&mut b)?;}
     let limit=b.limits.memory_bytes.checked_sub(value_bytes(&holdout,b.limits.memory_bytes,0)?).ok_or("E_RESOURCE: laboratory holdout residency")?;
     let source=Parameters{work:&work,saved:Some(&saved),seed:&checked.recipe["seed"],declarations:&checked.parameters};
     let initial=Parameters{saved:None,..source};
@@ -283,7 +302,7 @@ fn run(request_raw:&[u8],previous:&[u8],holdout_raw:&[u8],signer:Digest,root:std
     // contributes no evidence. First acquisition still performs that control.
     let retained_only=match holdout.get("comparisonMode"){
         None=>false,
-        Some(v) if full_creator&&v=="retained-model-only/1"=>true,
+        Some(v) if (full_creator||spectral)&&v=="retained-model-only/1"=>true,
         _=>return Err("E_TYPE: unsupported laboratory comparison mode".into())
     };
     let observation_work=b.limits.work.saturating_sub(b.work)/if retained_only{1}else{2};

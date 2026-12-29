@@ -24,6 +24,7 @@ import java.util.UUID
 internal object NexusLibraryStyleDiscovery {
     private val p=NexusCorpusProtocol
     const val SCHEMA="nexus.ordinary-library-style-study/1"
+    const val THEME_SCHEMA="nexus.ordinary-library-theme-study/1"
     private const val PAUSE=30L*60*1000
     private data class View(val image:Int,val sha:String,val bytes:Long,val revision:String,
                             val cohort:String,val nomination:String,val subjects:Set<String>,val perceptual:String,
@@ -35,29 +36,33 @@ internal object NexusLibraryStyleDiscovery {
             .put("width",width).put("height",height).put("location",location)
             .put("subjectIdentityEstablished",false)
     }
+    private class Queue(private val theme:Boolean){
+    private val prefix=if(theme)"nx_library_theme_" else "nx_library_style_"
+    private val profile=if(theme)"K03" else "K04"
+    private val proofKey=if(theme)"libraryTheme" else "libraryStyle"
     private fun install(db:SQLiteDatabase){
-        if(db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nx_library_style_frontier'",null).use{it.moveToFirst()})return
+        if(db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='${prefix}frontier'",null).use{it.moveToFirst()})return
         db.beginTransactionNonExclusive()
         try{
-            db.execSQL("CREATE TABLE IF NOT EXISTS nx_library_style_frontier(slot INTEGER PRIMARY KEY,last_image INTEGER NOT NULL)")
-            db.execSQL("INSERT OR IGNORE INTO nx_library_style_frontier VALUES(1,0)")
-            db.execSQL("CREATE TABLE IF NOT EXISTS nx_library_style_pending(image INTEGER PRIMARY KEY)")
-            db.execSQL("""CREATE TABLE IF NOT EXISTS nx_library_style_sources(image INTEGER PRIMARY KEY,
+            db.execSQL("CREATE TABLE IF NOT EXISTS ${prefix}frontier(slot INTEGER PRIMARY KEY,last_image INTEGER NOT NULL)")
+            db.execSQL("INSERT OR IGNORE INTO ${prefix}frontier VALUES(1,0)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS ${prefix}pending(image INTEGER PRIMARY KEY)")
+            db.execSQL("""CREATE TABLE IF NOT EXISTS ${prefix}sources(image INTEGER PRIMARY KEY,
                 cohort TEXT NOT NULL, sha TEXT NOT NULL, diversity TEXT NOT NULL, witness TEXT NOT NULL)""")
-            db.execSQL("CREATE INDEX IF NOT EXISTS nx_library_style_grouping ON nx_library_style_sources(cohort,diversity,image)")
-            db.execSQL("""CREATE TABLE IF NOT EXISTS nx_library_style_groups(cohort TEXT PRIMARY KEY,namespace TEXT NOT NULL,
+            db.execSQL("CREATE INDEX IF NOT EXISTS ${prefix}grouping ON ${prefix}sources(cohort,diversity,image)")
+            db.execSQL("""CREATE TABLE IF NOT EXISTS ${prefix}groups(cohort TEXT PRIMARY KEY,namespace TEXT NOT NULL,
                 due INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'candidate',attempt TEXT NOT NULL DEFAULT '')""")
-            db.execSQL("CREATE INDEX IF NOT EXISTS nx_library_style_due ON nx_library_style_groups(due,state)")
-            db.execSQL("""CREATE TABLE IF NOT EXISTS nx_library_style_search(cohort TEXT PRIMARY KEY,
+            db.execSQL("CREATE INDEX IF NOT EXISTS ${prefix}due ON ${prefix}groups(due,state)")
+            db.execSQL("""CREATE TABLE IF NOT EXISTS ${prefix}search(cohort TEXT PRIMARY KEY,
                 after_image INTEGER NOT NULL,picks TEXT NOT NULL)""")
-            db.execSQL("""CREATE TABLE IF NOT EXISTS nx_library_style_studied(cohort TEXT NOT NULL,sha TEXT NOT NULL,
+            db.execSQL("""CREATE TABLE IF NOT EXISTS ${prefix}studied(cohort TEXT NOT NULL,sha TEXT NOT NULL,
                 PRIMARY KEY(cohort,sha)) WITHOUT ROWID""")
             for(table in listOf("fusion_image_fingerprints","fusion_image_artists","fusion_native_series_membership","nexus_artwork_catalog_bindings","images")){
                 for(op in listOf("INSERT","UPDATE","DELETE")){
                     val ref=if(op=="DELETE")"OLD" else "NEW"
                     val event=if(table=="images"&&op=="UPDATE")"UPDATE OF active,uri,size_bytes,modified_at_ms,last_modified_ms" else op
-                    db.execSQL("""CREATE TRIGGER IF NOT EXISTS nx_library_style_${table}_$op AFTER $event ON $table BEGIN
-                        INSERT OR IGNORE INTO nx_library_style_pending VALUES($ref.image_id);
+                    db.execSQL("""CREATE TRIGGER IF NOT EXISTS ${prefix}${table}_$op AFTER $event ON $table BEGIN
+                        INSERT OR IGNORE INTO ${prefix}pending VALUES($ref.image_id);
                     END""")
                 }
             }
@@ -65,15 +70,15 @@ internal object NexusLibraryStyleDiscovery {
         }finally{db.endTransaction()}
     }
     private fun seed(db:SQLiteDatabase):Boolean{
-        val after=db.rawQuery("SELECT last_image FROM nx_library_style_frontier WHERE slot=1",null).use{check(it.moveToFirst());it.getInt(0)}
+        val after=db.rawQuery("SELECT last_image FROM ${prefix}frontier WHERE slot=1",null).use{check(it.moveToFirst());it.getInt(0)}
         if(after<0)return false
         val rows=db.rawQuery("SELECT image_id FROM fusion_image_fingerprints WHERE image_id>? ORDER BY image_id LIMIT 128",arrayOf(after.toString())).use{r->
             buildList{while(r.moveToNext())add(r.getInt(0))}
         }
         db.beginTransactionNonExclusive()
         try{
-            for(id in rows)db.execSQL("INSERT OR IGNORE INTO nx_library_style_pending VALUES(?)",arrayOf(id))
-            db.execSQL("UPDATE nx_library_style_frontier SET last_image=? WHERE slot=1",arrayOf(rows.lastOrNull()?:-1))
+            for(id in rows)db.execSQL("INSERT OR IGNORE INTO ${prefix}pending VALUES(?)",arrayOf(id))
+            db.execSQL("UPDATE ${prefix}frontier SET last_image=? WHERE slot=1",arrayOf(rows.lastOrNull()?:-1))
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
         return rows.isNotEmpty()
@@ -82,12 +87,12 @@ internal object NexusLibraryStyleDiscovery {
      * descriptor accumulated at fingerprinting. No ratings are involved.
      * Exclude spatial balance/subject placement features. Coarse bins are
      * solely a bounded nomination index, never a learned style classification. */
-    internal fun coarseNomination(raw:String?):String?{
+    private fun coarseNomination(raw:String?):String?{
         if(raw==null)return null
         return runCatching{
             val a=JSONArray(raw)
             require(a.length()==12)
-            val axes=listOf(0,1,2,3,4,5).map{a.getDouble(it).also{v->require(v.isFinite()&&v in -1.0..1.0)}}
+            val axes=(if(theme)listOf(6,7,8,9)else listOf(0,1,2,3,4,5)).map{a.getDouble(it).also{v->require(v.isFinite()&&v in -1.0..1.0)}}
             axes.joinToString(":"){if(it< -1.0/3)"l" else if(it>1.0/3)"h" else "m"}
         }.getOrNull()
     }
@@ -120,17 +125,21 @@ internal object NexusLibraryStyleDiscovery {
         }
         // Ambiguous creator attribution falls back to anonymous technical
         // similarity. Neither absence nor disagreement turns into a label.
-        val cue=artist.singleOrNull()?.let{"library-attribution:"+it}
+        val cue=if(theme){
+            val composition=coarseNomination(f[4])?:return null
+            val extent=if(width.toDouble()/height<0.8)"portrait" else if(width.toDouble()/height>1.25)"landscape" else "square"
+            "anonymous-composition-nomination:"+extent+":"+composition
+        }else artist.singleOrNull()?.let{"library-attribution:"+it}
             ?:coarseNomination(f[4])?.let{"anonymous-pixel-nomination:"+it}?:return null
         val subjects=db.rawQuery("""SELECT DISTINCT character_id FROM fusion_native_series_membership
             WHERE image_id=? AND source_sha=? AND source_revision=? ORDER BY character_id""",arrayOf(id.toString(),sha,revision)).use{r->
             buildSet{while(r.moveToNext())add(r.getString(0).substringBefore('-'))}
         }
-        return View(id,sha,bytes,revision,p.digest("k04-cohort/1:"+cue),cue.substringBefore(':'),subjects,hash,width,height,
+        return View(id,sha,bytes,revision,p.digest(profile.lowercase()+"-cohort/1:"+cue),cue.substringBefore(':'),subjects,hash,width,height,
             p.digest(uri.toString()),uri)
     }
     private fun refresh(c:Context,db:SQLiteDatabase,s:CancellationSignal):Boolean{
-        val ids=db.rawQuery("SELECT image FROM nx_library_style_pending ORDER BY image LIMIT 32",null).use{r->
+        val ids=db.rawQuery("SELECT image FROM ${prefix}pending ORDER BY image LIMIT 32",null).use{r->
             buildList{while(r.moveToNext())add(r.getInt(0))}
         }
         for(id in ids){
@@ -140,24 +149,24 @@ internal object NexusLibraryStyleDiscovery {
             db.beginTransactionNonExclusive()
             try{
                 val current=live(c,db,id,s)
-                val old=db.rawQuery("SELECT cohort,witness FROM nx_library_style_sources WHERE image=?",arrayOf(id.toString())).use{r->
+                val old=db.rawQuery("SELECT cohort,witness FROM ${prefix}sources WHERE image=?",arrayOf(id.toString())).use{r->
                     if(r.moveToFirst())r.getString(0) to r.getString(1) else null
                 }
                 if(current==null||old?.second!=current.wire().toString()){
-                    db.delete("nx_library_style_sources","image=?",arrayOf(id.toString()))
+                    db.delete("${prefix}sources","image=?",arrayOf(id.toString()))
                     old?.let{
-                        db.execSQL("UPDATE nx_library_style_groups SET due=0 WHERE cohort=?",arrayOf(it.first))
-                        db.delete("nx_library_style_search","cohort=?",arrayOf(it.first))
+                        db.execSQL("UPDATE ${prefix}groups SET due=0 WHERE cohort=?",arrayOf(it.first))
+                        db.delete("${prefix}search","cohort=?",arrayOf(it.first))
                     }
                     if(current!=null){
-                        val ns=UUID.nameUUIDFromBytes(p.utf8("library-style/"+current.cohort)).toString()
-                        db.execSQL("INSERT OR IGNORE INTO nx_library_style_groups(cohort,namespace) VALUES(?,?)",arrayOf(current.cohort,ns))
-                        db.execSQL("INSERT INTO nx_library_style_sources VALUES(?,?,?,?,?)",arrayOf(id,current.cohort,current.sha,current.diversity,current.wire().toString()))
-                        db.execSQL("UPDATE nx_library_style_groups SET due=0 WHERE cohort=?",arrayOf(current.cohort))
-                        db.execSQL("DELETE FROM nx_library_style_search WHERE cohort=? AND after_image>=?",arrayOf(current.cohort,id))
+                        val ns=UUID.nameUUIDFromBytes(p.utf8((if(theme)"library-theme/" else "library-style/")+current.cohort)).toString()
+                        db.execSQL("INSERT OR IGNORE INTO ${prefix}groups(cohort,namespace) VALUES(?,?)",arrayOf(current.cohort,ns))
+                        db.execSQL("INSERT INTO ${prefix}sources VALUES(?,?,?,?,?)",arrayOf(id,current.cohort,current.sha,current.diversity,current.wire().toString()))
+                        db.execSQL("UPDATE ${prefix}groups SET due=0 WHERE cohort=?",arrayOf(current.cohort))
+                        db.execSQL("DELETE FROM ${prefix}search WHERE cohort=? AND after_image>=?",arrayOf(current.cohort,id))
                     }
                 }
-                db.delete("nx_library_style_pending","image=?",arrayOf(id.toString()))
+                db.delete("${prefix}pending","image=?",arrayOf(id.toString()))
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
         }
@@ -180,7 +189,7 @@ internal object NexusLibraryStyleDiscovery {
      * may demonstrate transfer, never semantic identity independence. */
     private data class Search(val views:List<View>,val more:Boolean)
     private fun select(c:Context,db:SQLiteDatabase,cohort:String,s:CancellationSignal):Search{
-        val resumed=db.rawQuery("SELECT after_image,picks FROM nx_library_style_search WHERE cohort=?",arrayOf(cohort)).use{r->
+        val resumed=db.rawQuery("SELECT after_image,picks FROM ${prefix}search WHERE cohort=?",arrayOf(cohort)).use{r->
             if(r.moveToFirst())r.getInt(0) to JSONArray(r.getString(1)) else 0 to JSONArray()
         }
         val out=mutableListOf<View>()
@@ -189,7 +198,7 @@ internal object NexusLibraryStyleDiscovery {
             val old=resumed.second.getJSONObject(i)
             val current=live(c,db,old.getInt("imageId"),s)?.takeIf{it.cohort==cohort&&p.same(it.wire(),old)}
             if(current==null||out.any{!separate(it,current)}||
-                db.rawQuery("SELECT 1 FROM nx_library_style_studied WHERE cohort=? AND sha=?",arrayOf(cohort,current.sha)).use{it.moveToFirst()}){
+                db.rawQuery("SELECT 1 FROM ${prefix}studied WHERE cohort=? AND sha=?",arrayOf(cohort,current.sha)).use{it.moveToFirst()}){
                 // One candidate changed. Keep the actual population, not
                 // stale pointers to a previous source revision.
                 out.clear();after=0;break
@@ -200,10 +209,10 @@ internal object NexusLibraryStyleDiscovery {
         // Prefer different known subject families; unlabelled works remain
         // eligible. The first distinct source per family is considered in
         // each page; later views become eligible once that source is studied.
-        val page=db.rawQuery("""SELECT s.image FROM nx_library_style_sources s
-            WHERE s.cohort=? AND s.image>? AND NOT EXISTS(SELECT 1 FROM nx_library_style_studied u WHERE u.cohort=s.cohort AND u.sha=s.sha)
-            AND s.image=(SELECT min(x.image) FROM nx_library_style_sources x WHERE x.cohort=s.cohort AND x.diversity=s.diversity
-                AND NOT EXISTS(SELECT 1 FROM nx_library_style_studied u WHERE u.cohort=x.cohort AND u.sha=x.sha))
+        val page=db.rawQuery("""SELECT s.image FROM ${prefix}sources s
+            WHERE s.cohort=? AND s.image>? AND NOT EXISTS(SELECT 1 FROM ${prefix}studied u WHERE u.cohort=s.cohort AND u.sha=s.sha)
+            AND s.image=(SELECT min(x.image) FROM ${prefix}sources x WHERE x.cohort=s.cohort AND x.diversity=s.diversity
+                AND NOT EXISTS(SELECT 1 FROM ${prefix}studied u WHERE u.cohort=x.cohort AND u.sha=x.sha))
             ORDER BY s.image LIMIT 64""",arrayOf(cohort,after.toString()),s).use{rows->
             buildList{while(rows.moveToNext())add(rows.getInt(0))}
         }
@@ -215,10 +224,100 @@ internal object NexusLibraryStyleDiscovery {
             // fit exposes the next sources to the same file-owned learner.
             if(out.size>=4)break
         }
-        db.execSQL("INSERT OR REPLACE INTO nx_library_style_search VALUES(?,?,?)",
+        db.execSQL("INSERT OR REPLACE INTO ${prefix}search VALUES(?,?,?)",
             arrayOf(cohort,after,JSONArray(out.map{it.wire()}).toString()))
         return Search(out,page.size==64||after!=(page.lastOrNull()?:after))
     }
+    @Synchronized fun runSlice(c:Context,s:CancellationSignal):Boolean=LocalDatabase(c).use{local->
+        val db=local.writableDatabase;install(db)
+        val changed=seed(db) or refresh(c,db,s)
+        val group=db.rawQuery("""SELECT g.cohort,g.namespace,g.attempt FROM ${prefix}groups g WHERE g.due<=?
+            AND (SELECT count(DISTINCT x.diversity) FROM ${prefix}sources x WHERE x.cohort=g.cohort AND
+                NOT EXISTS(SELECT 1 FROM ${prefix}studied u WHERE u.cohort=x.cohort AND u.sha=x.sha))>=3
+            ORDER BY g.due,g.cohort LIMIT 1""",arrayOf(System.currentTimeMillis().toString())).use{r->
+            if(r.moveToFirst())Triple(r.getString(0),r.getString(1),r.getString(2))else null
+        }?:return@use changed
+        val (cohort,ns,previousAttempt)=group
+        fun state(value:String,delay:Long,attempt:String=previousAttempt){
+            db.execSQL("UPDATE ${prefix}groups SET due=?,state=?,attempt=? WHERE cohort=?",
+                arrayOf<Any>(if(delay==Long.MAX_VALUE)Long.MAX_VALUE else System.currentTimeMillis()+delay,value,attempt,cohort))
+        }
+        val search=select(c,db,cohort,s)
+        val selected=search.views
+        if(selected.size<3){
+            state(if(search.more)"searching-diverse-originals" else "awaiting-diverse-originals",
+                if(search.more)0 else Long.MAX_VALUE)
+            return@use changed||search.more
+        }
+        val originals=selected.map{it.sha}
+        val proof=JSONObject().put("schema",if(theme)THEME_SCHEMA else SCHEMA).put("cohort",cohort)
+            .put("observations",JSONArray(selected.map{it.wire()})).put("teachingOriginals",JSONArray(originals.dropLast(1)))
+            .put("selectionOriginal",originals.last()).put("artistIdentityEstablished",false)
+            .put("independentlyAccepted",false)
+        val batch=p.digest(proof)
+        val current=NexusKnowledgeFiles.current(c,ns)
+        if(current!=null&&current.optJSONObject("autonomousStudy")?.optString("group")!=cohort){
+            state("namespace-conflict",Long.MAX_VALUE,batch);return@use changed
+        }
+        fun done(){
+            db.beginTransactionNonExclusive()
+            try{
+                for(sha in originals)db.execSQL("INSERT OR IGNORE INTO ${prefix}studied VALUES(?,?)",arrayOf(cohort,sha))
+                db.delete("${prefix}search","cohort=?",arrayOf(cohort))
+                state("candidate",0,batch)
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
+        // Durable consumption follows verified signed publication. Recover
+        // an interrupted acknowledgement without reprocessing originals.
+        if(current?.optJSONObject("autonomousStudy")?.optJSONObject(proofKey)?.let(p::digest)==batch||
+            current!=null&&NexusKnowledgeFiles.studyBatchResult(c,ns,batch)!=null){done();return@use true}
+        if(current!=null&&!NexusKnowledgeFiles.canEvolveLocally(c,current)){
+            state("awaiting-file-signer",PAUSE,batch);return@use changed
+        }
+        if(previousAttempt==batch&&db.rawQuery("SELECT state FROM ${prefix}groups WHERE cohort=?",arrayOf(cohort)).use{it.moveToFirst();it.getString(0)=="inconclusive"}){
+            // The identical inadequate population is not another learning
+            // event. The next batch tries new distinct sources when present.
+            done();return@use changed
+        }
+        val provenance=JSONObject().put("schema","nexus.observed-knowledge-study/1").put("profile",profile).put("namespace",ns)
+            .put("group",cohort).put("qualityAccepted",false).put(proofKey,proof)
+            .put("observations",proof.getJSONArray("observations"))
+        fun recheck(){
+            s.throwIfCanceled()
+            require(selected.all{live(c,db,it.image,s)?.let{now->p.same(it.wire(),now.wire())}==true}){"Library style originals or nomination changed"}
+            require(NexusKnowledgeFiles.current(c,ns)?.getString("sha256")==current?.getString("sha256")){"Style predecessor changed"}
+        }
+        try{
+            recheck()
+            val producer=current?.let(NexusKnowledgeFiles::binding)?:NexusApprovedCreateEdition.open(c,"E09",null,s)
+            val perform={
+                NexusPhoneBudget.exclusive(c,s){
+                    NexusVisualKnowledge.create(c,profile,(if(theme)"Observed Library composition " else "Observed Library treatment ")+cohort.take(10),selected.map{it.uri},
+                        current,emptyList(),s,0,"",emptyList(),emptyList(),producer,intakeBatch=batch.takeIf{current!=null},
+                        beforeCommit=::recheck,autonomousStudy=provenance.takeIf{current==null},exactOriginals=originals){}
+                }
+            }
+            val result=if(current==null)NexusIntegratedExecutables.learningLease(c,"E09",perform)else perform()
+            require(result.optString("namespace")==ns&&result.optString("profile")==profile)
+            done();true
+        }catch(cancel:OperationCanceledException){throw cancel}
+        catch(failure:Exception){
+            s.throwIfCanceled()
+            if(failure is Inconclusive||failure.message.orEmpty().contains("independent example disagrees with the visual collection")||failure.message.orEmpty().contains("E_INCONCLUSIVE: ordinary Theme")||failure.message.orEmpty().contains("E_INCONCLUSIVE: no independent ordinary Theme")||failure.message.orEmpty().contains("E_INCONCLUSIVE: frozen ordinary Theme")){
+                // Insufficient/contradictory treatment remains an exact
+                // historical observation, not an accepted Style. The next
+                // ordinary originals form a different learning attempt.
+                state("inconclusive",0,batch)
+            }else state("retry",PAUSE,batch)
+            changed
+        }
+    }
+    }
+    private val style=Queue(false)
+    private val theme=Queue(true)
+    fun runSlice(c:Context,s:CancellationSignal)=style.runSlice(c,s)
+    fun runThemeSlice(c:Context,s:CancellationSignal)=theme.runSlice(c,s)
     internal fun transferable(report:JSONObject,roots:JSONArray):Boolean{
         val survey=report.optJSONObject("survey")?:return false
         if(survey.optInt("originals")!=roots.length()||survey.optInt("independentGroups")!=roots.length()||
@@ -233,90 +332,5 @@ internal object NexusLibraryStyleDiscovery {
         val chroma=survey.optJSONObject("chromaLift")
         return supported(survey.optJSONObject("lift"))||supported(chroma?.optJSONObject("redGreen"))||supported(chroma?.optJSONObject("blueGreen"))
     }
-    @Synchronized fun runSlice(c:Context,s:CancellationSignal):Boolean=LocalDatabase(c).use{local->
-        val db=local.writableDatabase;install(db)
-        val changed=seed(db) or refresh(c,db,s)
-        val group=db.rawQuery("""SELECT g.cohort,g.namespace,g.attempt FROM nx_library_style_groups g WHERE g.due<=?
-            AND (SELECT count(DISTINCT x.diversity) FROM nx_library_style_sources x WHERE x.cohort=g.cohort AND
-                NOT EXISTS(SELECT 1 FROM nx_library_style_studied u WHERE u.cohort=x.cohort AND u.sha=x.sha))>=3
-            ORDER BY g.due,g.cohort LIMIT 1""",arrayOf(System.currentTimeMillis().toString())).use{r->
-            if(r.moveToFirst())Triple(r.getString(0),r.getString(1),r.getString(2))else null
-        }?:return@use changed
-        val (cohort,ns,previousAttempt)=group
-        fun state(value:String,delay:Long,attempt:String=previousAttempt){
-            db.execSQL("UPDATE nx_library_style_groups SET due=?,state=?,attempt=? WHERE cohort=?",
-                arrayOf<Any>(if(delay==Long.MAX_VALUE)Long.MAX_VALUE else System.currentTimeMillis()+delay,value,attempt,cohort))
-        }
-        val search=select(c,db,cohort,s)
-        val selected=search.views
-        if(selected.size<3){
-            state(if(search.more)"searching-diverse-originals" else "awaiting-diverse-originals",
-                if(search.more)0 else Long.MAX_VALUE)
-            return@use changed||search.more
-        }
-        val originals=selected.map{it.sha}
-        val proof=JSONObject().put("schema",SCHEMA).put("cohort",cohort)
-            .put("observations",JSONArray(selected.map{it.wire()})).put("teachingOriginals",JSONArray(originals.dropLast(1)))
-            .put("selectionOriginal",originals.last()).put("artistIdentityEstablished",false)
-            .put("independentlyAccepted",false)
-        val batch=p.digest(proof)
-        val current=NexusKnowledgeFiles.current(c,ns)
-        if(current!=null&&current.optJSONObject("autonomousStudy")?.optString("group")!=cohort){
-            state("namespace-conflict",Long.MAX_VALUE,batch);return@use changed
-        }
-        fun done(){
-            db.beginTransactionNonExclusive()
-            try{
-                for(sha in originals)db.execSQL("INSERT OR IGNORE INTO nx_library_style_studied VALUES(?,?)",arrayOf(cohort,sha))
-                db.delete("nx_library_style_search","cohort=?",arrayOf(cohort))
-                state("candidate",0,batch)
-                db.setTransactionSuccessful()
-            }finally{db.endTransaction()}
-        }
-        // Durable consumption follows verified signed publication. Recover
-        // an interrupted acknowledgement without reprocessing originals.
-        if(current?.optJSONObject("autonomousStudy")?.optJSONObject("libraryStyle")?.let(p::digest)==batch||
-            current!=null&&NexusKnowledgeFiles.studyBatchResult(c,ns,batch)!=null){done();return@use true}
-        if(current!=null&&!NexusKnowledgeFiles.canEvolveLocally(c,current)){
-            state("awaiting-file-signer",PAUSE,batch);return@use changed
-        }
-        if(previousAttempt==batch&&db.rawQuery("SELECT state FROM nx_library_style_groups WHERE cohort=?",arrayOf(cohort)).use{it.moveToFirst();it.getString(0)=="inconclusive"}){
-            // The identical inadequate population is not another learning
-            // event. The next batch tries new distinct sources when present.
-            done();return@use changed
-        }
-        val provenance=JSONObject().put("schema","nexus.observed-knowledge-study/1").put("profile","K04").put("namespace",ns)
-            .put("group",cohort).put("qualityAccepted",false).put("libraryStyle",proof)
-            .put("observations",proof.getJSONArray("observations"))
-        fun recheck(){
-            s.throwIfCanceled()
-            require(selected.all{live(c,db,it.image,s)?.let{now->p.same(it.wire(),now.wire())}==true}){"Library style originals or nomination changed"}
-            require(NexusKnowledgeFiles.current(c,ns)?.getString("sha256")==current?.getString("sha256")){"Style predecessor changed"}
-        }
-        try{
-            recheck()
-            val producer=current?.let(NexusKnowledgeFiles::binding)?:NexusApprovedCreateEdition.open(c,"E09",null,s)
-            val perform={
-                NexusPhoneBudget.exclusive(c,s){
-                    NexusVisualKnowledge.create(c,"K04","Observed Library treatment "+cohort.take(10),selected.map{it.uri},
-                        current,emptyList(),s,0,"",emptyList(),emptyList(),producer,intakeBatch=batch.takeIf{current!=null},
-                        beforeCommit=::recheck,autonomousStudy=provenance.takeIf{current==null},exactOriginals=originals){}
-                }
-            }
-            val result=if(current==null)NexusIntegratedExecutables.learningLease(c,"E09",perform)else perform()
-            require(result.optString("namespace")==ns&&result.optString("profile")=="K04")
-            done();true
-        }catch(cancel:OperationCanceledException){throw cancel}
-        catch(failure:Exception){
-            s.throwIfCanceled()
-            if(failure is Inconclusive||failure.message.orEmpty().contains("independent example disagrees with the visual collection")){
-                // Insufficient/contradictory treatment remains an exact
-                // historical observation, not an accepted Style. The next
-                // ordinary originals form a different learning attempt.
-                state("inconclusive",0,batch)
-            }else state("retry",PAUSE,batch)
-            changed
-        }
-    }
-    class Inconclusive:IllegalStateException("No cross-work native full-original style residual transferred")
+    class Inconclusive:IllegalStateException("No cross-work native observable transfer")
 }

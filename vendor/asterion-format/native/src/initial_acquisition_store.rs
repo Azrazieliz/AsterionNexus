@@ -233,6 +233,10 @@ pub(super) fn check_catalog(receipt: &Value, request: &Value) -> Result<()> {
                 Some(super::architecture_growth::RECORD)=>{
                     fresh=super::architecture_growth::check_record(growth,request)?;
                 },
+                Some(super::refinement::VOICE_EXTRACT)=>{
+                    super::refinement::check_voice_extract_record(growth,request)?;
+                    if growth["source"]["requestSha256"]!=base["requestSha256"]||growth["source"]["checkpointSha256"]!=base["checkpointSha256"]{return Err("E_INTEGRITY: full Acoustic parent changed".into())}
+                },
                 Some(super::refinement::VOICE_TRANSFER)=>{
                     fresh=super::refinement::check_voice_transfer_record(growth,request)?;
                     if growth["source"]["requestSha256"]!=base["requestSha256"]||growth["source"]["checkpointSha256"]!=base["checkpointSha256"]{

@@ -244,7 +244,8 @@ pub(super) fn full_pair_fields(request: &Value, lesson: &Value, b: &mut Budget<'
     }
     let source=&request["proposal"]["architecture"]["source"];
     let context=parse(nonempty(lesson,"brief")?.as_bytes(),b)?;
-    let target=parse(nonempty(lesson,"answer")?.as_bytes(),b)?;
+    let original_target=parse(nonempty(lesson,"answer")?.as_bytes(),b)?;
+    let scope=if scoped{Some(parse(nonempty(lesson,"scope")?.as_bytes(),b)?)}else{None};
     let mut context_fields=vec!["availableAssets","availableResources","fittedKnowledge","fittedResources","nativeKernels","observedMechanisms",
         "retainedVocalKnowledge","semanticReferences","task"];
     if scoped&&context.get("ownerExportPolicy").is_some(){context_fields.push("ownerExportPolicy");}
@@ -253,7 +254,12 @@ pub(super) fn full_pair_fields(request: &Value, lesson: &Value, b: &mut Budget<'
         !context["semanticReferences"].is_object() || !context["nativeKernels"].is_array() {
         return Err("E_EVIDENCE: actual complete constructor context".into());
     }
-    construction("",&target,true,b)?;
+    construction("",&original_target,true,b)?;
+    let (target,partial_paths)=if scope.as_ref().is_some_and(|s|s["schema"]==scoped::PARTIAL_SOURCE){
+        let (target,paths)=scoped::partial_target(&context,&original_target,scope.as_ref().unwrap(),b)?;
+        construction("",&target,true,b)?;
+        (target,Some(paths))
+    }else{(original_target,None)};
     let brief=serde_json::to_string(&context)?;
     let compact=if blueprint{crate::owned_decode::creator_tree::compact_blueprint(&target)?}
         else{crate::owned_decode::creator_tree::compact(&target)?};
@@ -266,16 +272,24 @@ pub(super) fn full_pair_fields(request: &Value, lesson: &Value, b: &mut Budget<'
     let ctx=tokens(&lex,&brief,u64::try_from(brief.len())?.checked_add(2).ok_or("E_LIMIT: pair context")?,b)?;
     let labels=tokens(&lex,&answer,u64::try_from(answer.len())?.checked_add(2).ok_or("E_LIMIT: pair target")?,b)?;
     let count=labels.len().checked_sub(1).ok_or("E_EVIDENCE: complete target EOS")?;
-    let extent=ctx.len().checked_add(count.checked_mul(2).ok_or("E_LIMIT: pair extent")?)
+    let partial=partial_paths.is_some();
+    let objectives=if let Some(paths)=partial_paths{
+        scoped::masks(&compact,&answer,&labels,&lex,&paths,b)?
+    }else if let Some(scope)=scope{
+        scoped::targets(&context,&target,&scope,&compact,&answer,&labels,&lex,b)?
+    }else{labels[1..].to_vec()};
+    // The graph is causal. In the new partial source course, trailing
+    // uncredited model rows cannot affect any earlier supported target;
+    // omit them from the expensive forward/backward pass, never from the
+    // separately retained proposal. Historical projections stay identical.
+    let live=if partial{objectives.iter().rposition(|v|*v!=-100).ok_or("E_EVIDENCE: empty partial Creator loss")?+1}else{count};
+    let extent=ctx.len().checked_add(live.checked_mul(2).ok_or("E_LIMIT: pair extent")?)
         .and_then(|n|n.checked_mul(4)).ok_or("E_LIMIT: pair extent")?;
-    if extent as u64>maximum { return Err("E_RESOURCE: complete Constructor pair exceeds signed numerical sample grant".into()); }
-    let objectives=if scoped{let scope=parse(nonempty(lesson,"scope")?.as_bytes(),b)?;
-        scoped::targets(&context,&target,&scope,&compact,&answer,&labels,&lex,b)?}
-        else{labels[1..].to_vec()};
+    if extent as u64>maximum { return Err("E_RESOURCE: Creator pair exceeds signed numerical sample grant".into()); }
     Ok(json!({
         "brief_tokens":{"dtype":"int32","shape":[1,ctx.len()],"values":ctx},
-        "tokens":{"dtype":"int32","shape":[1,count],"values":&labels[..count]},
-        "targets":{"dtype":"f32le","shape":[1,count],"values":objectives}
+        "tokens":{"dtype":"int32","shape":[1,live],"values":&labels[..live]},
+        "targets":{"dtype":"f32le","shape":[1,live],"values":&objectives[..live]}
     }))
 }
 

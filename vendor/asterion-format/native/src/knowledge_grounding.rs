@@ -34,7 +34,11 @@ pub(crate) fn attach(relations:&mut Value,request:&Value,profile:&str,spatial:&V
     bands:&[[f64;4]],report:&Value,links:&[Value],b:&mut Budget<'_>)->Result<()>{
     let input=request["originals"].as_array().ok_or("E_TYPE: study observations")?;
     let excluded=match profile{"K02"|"K05"=>2,"K03"|"K04"=>1,_=>0};
-    let teaching=&input[..input.len().checked_sub(excluded).ok_or("E_EVIDENCE: missing study controls")?];
+    let teaching:Vec<_>=if profile=="K03"&&report["ordinaryLibraryThemeStudy"]==true{
+        let selected=spatial["teachingSources"].as_array().ok_or("E_INTEGRITY: ordinary Theme spatial teaching roster")?;
+        selected.iter().map(|root|input.iter().find(|row|row["sha256"]==*root)
+            .ok_or("E_INTEGRITY: ordinary Theme spatial source missing")).collect::<std::result::Result<Vec<_>,_>>()?
+    }else{input[..input.len().checked_sub(excluded).ok_or("E_EVIDENCE: missing study controls")?].iter().collect()};
     let roots=teaching.iter().map(|r|operative::field(r,"sha256")).collect::<Result<Vec<_>>>()?;
     let projections=teaching.iter().enumerate().map(|(index,row)|{
         if profile=="K05"{return Ok(roots[index].to_owned())}

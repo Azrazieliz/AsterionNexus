@@ -987,7 +987,7 @@ internal object NexusVisualKnowledge {
         }
 
         if(autonomousStudy!=null){
-            require(type in setOf("K02","K04","K06")&&prior==null&&signedCreator==null&&reviewed==null&&
+            require(type in setOf("K02","K03","K04","K06")&&prior==null&&signedCreator==null&&reviewed==null&&
                 p.uuid.matches(autonomousStudy.getString("namespace"))&&autonomousStudy.optString("profile")==type)
             beforeCommit()
         }
@@ -1201,6 +1201,8 @@ internal object NexusVisualKnowledge {
         if(bank.length()>0)request.put("surveys",bank)
         if(type=="K04"&&(autonomousStudy?.has("libraryStyle")==true||prior?.optJSONObject("autonomousStudy")?.has("libraryStyle")==true))
             request.put("ordinaryLibraryStyleStudy",true)
+        if(type=="K03"&&(autonomousStudy?.has("libraryTheme")==true||prior?.optJSONObject("autonomousStudy")?.has("libraryTheme")==true))
+            request.put("ordinaryLibraryThemeStudy",true)
         if(independentCharacter!=null)request.put("characterStudyEvidence",JSONArray(independentCharacter)).put("characterStudyControls",characterControls)
 
         if(meshes.length()>0)request.put("meshes",meshes)
@@ -1234,6 +1236,17 @@ internal object NexusVisualKnowledge {
             val observations=proof.getJSONArray("observations")
             require((0 until observations.length()).map{observations.getJSONObject(it).getString("originalSha256")}==exactOriginals)
             if(!NexusLibraryStyleDiscovery.transferable(actual,observations))throw NexusLibraryStyleDiscovery.Inconclusive()
+        }
+        autonomousStudy?.optJSONObject("libraryTheme")?.let{proof->
+            require(type=="K03"&&prior==null&&proof.getString("schema")==NexusLibraryStyleDiscovery.THEME_SCHEMA)
+            val actual=JSONObject(candidate.getValue("comparison").toString())
+            val observations=proof.getJSONArray("observations")
+            require((0 until observations.length()).map{observations.getJSONObject(it).getString("originalSha256")}==exactOriginals)
+            val transfer=actual.optJSONObject("ordinaryLayoutGeneralization")
+            val relations=actual.optJSONObject("sceneRelations")?.optJSONObject("independentComparison")
+            if(transfer?.optBoolean("finalControlPassed")!=true||transfer.optBoolean("finalControlConsumedBySelection",true)||
+                transfer.optInt("teachingControls")<2||relations==null||relations.optInt("supported")<=relations.optInt("opposed"))
+                throw NexusLibraryStyleDiscovery.Inconclusive()
         }
         autonomousStudy?.optJSONObject("subordinateStyle")?.let{proof->
             require(type=="K04"&&prior==null)

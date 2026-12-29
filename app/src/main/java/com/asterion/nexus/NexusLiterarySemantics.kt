@@ -18,13 +18,17 @@ import java.util.concurrent.TimeUnit
 internal object NexusLiterarySemantics {
     private const val AUTHORITY="nexus-native-literary-observation/1"
     private val p=NexusCorpusProtocol
-    private class Db(c:Context):SQLiteOpenHelper(c,"nexus-literary-semantic-study.db",null,5){
+    private class Db(c:Context):SQLiteOpenHelper(c,"nexus-literary-semantic-study.db",null,6){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE work(sha TEXT PRIMARY KEY,phase TEXT NOT NULL,due INTEGER NOT NULL,updated INTEGER NOT NULL,body TEXT NOT NULL)")
             db.execSQL("CREATE INDEX literary_semantic_due ON work(phase,due,updated)")
             db.execSQL("CREATE TABLE windows(study TEXT NOT NULL,chapter INTEGER NOT NULL,start INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(study,chapter,start))")
             db.execSQL("CREATE TABLE patterns(study TEXT NOT NULL,category TEXT NOT NULL,count INTEGER NOT NULL,PRIMARY KEY(study,category))")
-            snapshots(db);relationships(db);publications(db);representationUpgrade(db)
+            snapshots(db);relationships(db);publications(db);representationUpgrade(db);contextPublications(db)
+        }
+        private fun contextPublications(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE IF NOT EXISTS context_publications(sha TEXT PRIMARY KEY,stamp INTEGER NOT NULL,body TEXT NOT NULL,submitted INTEGER NOT NULL,due INTEGER NOT NULL)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS context_publication_due ON context_publications(submitted,due,stamp)")
         }
         private fun snapshots(db:SQLiteDatabase){db.execSQL("CREATE TABLE IF NOT EXISTS studies(study TEXT PRIMARY KEY,phase TEXT NOT NULL,body TEXT NOT NULL)")}
         private fun relationships(db:SQLiteDatabase){
@@ -43,8 +47,8 @@ internal object NexusLiterarySemantics {
             db.execSQL("CREATE INDEX IF NOT EXISTS representation_retry_due ON representation_retry(due,sha)")
         }
         override fun onUpgrade(db:SQLiteDatabase,a:Int,b:Int){
-            require(a in 1..4&&b==5);snapshots(db);relationships(db);publications(db);representationUpgrade(db)
-            if(a==4)return
+            require(a in 1..5&&b==6);snapshots(db);relationships(db);publications(db);representationUpgrade(db);contextPublications(db)
+            if(a>=4)return
             // Old completed studies actually submitted complete observations.
             // Retain the latest stamped one without reprocessing its windows.
             db.rawQuery("SELECT body FROM studies WHERE phase='done' UNION SELECT body FROM work WHERE phase='done'",null).use{cursor->
@@ -95,7 +99,17 @@ internal object NexusLiterarySemantics {
         if(current!=null){
             val changed=current.stamp!=retained.second.optLong("indexStamp")||current.location!=retained.second.optLong("location")||
                 current.mime!=retained.second.optString("sourceMime",NexusLiteraryIndex.EPUB)
-            val needsUpgrade=retained.second.optInt("observationProtocol")<2||retained.first=="partial"&&retained.second.optInt("semanticPublicationVersion")<2
+            val terminal=!changed&&retained.first in setOf("done","partial")
+            val contextualUpgrade=terminal&&retained.second.optInt("observationProtocol")<3&&NexusPreferenceEvidence.literaryStudyAllowed(c,sha)&&
+                publication(c,sha)?.second?.let{saved->saved.optBoolean("submitted")&&
+                    saved.getJSONObject("receipt").optString("observationState")!="stale-authority-cleared"&&
+                    sameIndex(saved.getJSONObject("receipt"),current.location,current.stamp,current.mime)}==true
+            // A new supported owner event can awaken an already measured
+            // context publication; this is metadata only, never another
+            // native source pass.
+            if(terminal&&retained.second.has("contextAggregate")&&NexusPreferenceEvidence.literaryStudyAllowed(c,sha))
+                write(c){it.execSQL("UPDATE context_publications SET due=0 WHERE sha=? AND submitted=0",arrayOf(sha))}
+            val needsUpgrade=retained.second.optInt("observationProtocol")<2||retained.first=="partial"&&retained.second.optInt("semanticPublicationVersion")<2||contextualUpgrade
             if((changed||retained.second.optString("unavailableReason")=="Current owner judgment or independent book support unavailable"&&NexusPreferenceEvidence.literaryStudyAllowed(c,sha))&&retained.first !in setOf("done","partial")){
                 // A verified index revision wakes a delayed worker immediately;
                 // do not mutate a possibly executing cursor. Its next source
@@ -105,7 +119,7 @@ internal object NexusLiterarySemantics {
             }else if(retained.first in setOf("done","partial")&&(changed||needsUpgrade))write(c){db->
                 // Do not overwrite an active producer's newer cursor. Keep
                 // historic study snapshots immutable on index replacement.
-                db.update("work",values(sha,"pending",if(changed)fresh()else retained.second,0),
+                db.update("work",values(sha,"pending",if(changed)fresh()else if(contextualUpgrade)fresh().put("contextOnly",true)else retained.second,0),
                     "sha=? AND phase=? AND body=?",arrayOf(sha,retained.first,p.canonical(retained.second)))
             }
             else if(retained.first=="done"&&!changed){
@@ -203,21 +217,57 @@ internal object NexusLiterarySemantics {
         if(state=="unresolved")require(relations.isNullOrEmpty())
         return Report(parser,state,total,patterns,observed.getBoolean("crossWindowSemanticContinuityUnverified"),relations)
     }
-    private fun observe(c:Context,pin:NexusPrivateReviewSource.Binding,literal:String,digest:String,bookSha:String,signal:CancellationSignal):Report=
+    private data class Observation(val parser:Report?,val activation:NexusLiteraryContextRepresentation.Window?,
+                                   val parserUnavailable:Boolean=false,val contextUnavailable:Boolean=false)
+    private class ContextResource(cause:Exception):IllegalStateException(cause.message,cause)
+    private fun unavailable(e:Exception):Boolean {
+        val message=e.message.orEmpty()
+        return message.contains("E_UNSUPPORTED")||message.contains("E_INCOMPLETE")||message.contains("unknown method",true)
+    }
+    private fun observe(c:Context,pin:NexusPrivateReviewSource.Binding,literal:String,digest:String,bookSha:String,signal:CancellationSignal,
+                        observeContext:Boolean=false,skipParser:Boolean=false,contextProtocol:Boolean=false):Observation=
         NexusPhoneBudget.exclusive(c,signal){
             NexusVisualKnowledge.read(c,pin,signal){native->
-                val q=JSONObject().put("method","nativeLiteraryObservation").put("expected",pin.revision)
-                    .put("literal",literal).put("literalSha256",digest)
-                val raw=try{JSONObject(native.request(p.copy(q).put("bookSha256",bookSha).toString()))}
-                    catch(e:Exception){
-                        signal.throwIfCanceled()
-                        // Older packages may reject the additional field. Only a
-                        // typed unsupported/unknown-field response permits legacy observation.
+                var noContext=false
+                // Actual learned context first. If the device can't complete
+                // this scope now, retry the same exact cursor rather than
+                // lose coverage or repeat an expensive parser first.
+                val activation=if(observeContext)try{
+                    val q=JSONObject().put("method","nativeWritingRepresentation").put("expected",pin.revision)
+                        .put("literal",literal).put("literalSha256",digest)
+                    val value=JSONObject(native.request(q.toString()))
+                    NexusLiteraryContextRepresentation.window(pin,digest,value)
+                }catch(stop:OperationCanceledException){throw stop}catch(e:Exception){
+                    signal.throwIfCanceled()
+                    if(!unavailable(e)){
                         val message=e.message.orEmpty()
-                        if(!message.contains("bookSha256")||!(message.contains("unknown",true)||message.contains("unsupported",true)))throw e
-                        JSONObject(native.request(q.toString()))
+                        if(message.contains("E_BUDGET")||message.contains("E_RESOURCE")||message.contains("E_CAPACITY"))
+                            throw ContextResource(e)
+                        throw e
                     }
-                report(pin,digest,raw,bookSha)
+                    noContext=true;null
+                }else null
+                var noParser=false
+                val parser=if(skipParser)null else try{
+                    val q=JSONObject().put("method","nativeLiteraryObservation").put("expected",pin.revision)
+                        .put("literal",literal).put("literalSha256",digest)
+                    val raw=try{JSONObject(native.request(p.copy(q).put("bookSha256",bookSha).toString()))}
+                        catch(e:Exception){
+                            signal.throwIfCanceled()
+                            val message=e.message.orEmpty()
+                            if(!message.contains("bookSha256")||!(message.contains("unknown",true)||message.contains("unsupported",true)))throw e
+                            JSONObject(native.request(q.toString()))
+                        }
+                    report(pin,digest,raw,bookSha)
+                }catch(stop:OperationCanceledException){throw stop}catch(e:Exception){
+                    signal.throwIfCanceled()
+                    // Never treat failure to obtain symbolic claims as
+                    // a failed contextual representation. With a valid
+                    // acquired observation, unknown claims remain unknown.
+                    if(!contextProtocol||activation==null)throw e
+                    noParser=unavailable(e);null
+                }
+                Observation(parser,activation,noParser,noContext)
             }
         }
     private fun publication(c:Context,sha:String):Pair<Long,JSONObject>?=read(c){db->
@@ -228,6 +278,95 @@ internal object NexusLiterarySemantics {
     private fun savePublication(c:Context,sha:String,stamp:Long,receipt:JSONObject,submitted:Boolean){
         write(c){db->db.execSQL("INSERT OR REPLACE INTO publications(sha,stamp,body) VALUES(?,?,?)",
             arrayOf<Any>(sha,stamp,p.canonical(JSONObject().put("receipt",receipt).put("submitted",submitted))))}
+    }
+    private fun contextPublication(c:Context,sha:String):Pair<Long,JSONObject>?=read(c){db->
+        db.rawQuery("SELECT stamp,body FROM context_publications WHERE sha=?",arrayOf(sha)).use{
+            if(it.moveToFirst())it.getLong(0) to JSONObject(it.getString(1))else null
+        }
+    }
+    private fun saveContextPublication(c:Context,sha:String,stamp:Long,receipt:JSONObject,submitted:Boolean){
+        write(c){db->db.execSQL("INSERT OR REPLACE INTO context_publications(sha,stamp,body,submitted,due) VALUES(?,?,?,?,0)",
+            arrayOf<Any>(sha,stamp,p.canonical(JSONObject().put("receipt",receipt).put("submitted",submitted)),if(submitted)1 else 0))}
+    }
+    private fun deferContextPublication(c:Context,sha:String,stamp:Long,minutes:Long){
+        write(c){it.execSQL("UPDATE context_publications SET due=? WHERE sha=? AND stamp=? AND submitted=0",
+            arrayOf<Any>(System.currentTimeMillis()+TimeUnit.MINUTES.toMillis(minutes),sha,stamp))}
+    }
+    private fun retainContext(c:Context,sha:String,receipt:JSONObject,stamp:Long){
+        require(receipt.getString("source")==sha)
+        val vectors=if(receipt.optBoolean("wholeLiteralCoverage"))NexusLiteraryContextRepresentation.vectors(receipt)else emptyList()
+        val evidence=p.digest(receipt)
+        NexusPersonalUnderstanding.retractRepresentationsForSource(c,sha,NexusLiteraryContextRepresentation.PREFIX,
+            "native-literary-context-superseded:$evidence",stamp,vectors.map{it.space to it.revision}.toSet())
+        for(v in vectors){
+            val work=NexusPersonalUnderstanding.Work("Books","sha:"+sha)
+            NexusPersonalUnderstanding.recordRepresentation(c,work,
+                NexusPersonalUnderstanding.Representation(v.space,v.revision,sha,v.values,evidence),
+                "native-literary-context:"+evidence+":"+v.space+":"+v.revision+":"+stamp,stamp)
+        }
+        NexusPreferenceEvidence.markLibraryChanged(c,sha)
+    }
+    private fun clearStaleContext(c:Context,sha:String,book:JSONObject,signal:CancellationSignal):Boolean{
+        val previous=contextPublication(c,sha)?:return false
+        val old=previous.second.getJSONObject("receipt")
+        val current=sameIndex(old,book.getLong("location"),book.getLong("stamp"),book.optString("sourceMime",NexusLiteraryIndex.EPUB))
+        if(current&&previous.second.getBoolean("submitted"))return false
+        if(current&&old.optString("schema")!="nexus.native-literary-context-stale/1")return false
+        val stamp=if(current)previous.first else maxOf(System.currentTimeMillis(),Math.addExact(previous.first,1L))
+        val receipt=if(current)old else JSONObject().put("schema","nexus.native-literary-context-stale/1")
+            .put("source",sha).put("sourceLocation",book.getLong("location")).put("indexStamp",book.getLong("stamp"))
+            .put("sourceMime",book.getString("sourceMime")).put("wholeLiteralCoverage",false).put("supersedes",p.digest(old))
+        if(!current)saveContextPublication(c,sha,stamp,receipt,false)
+        signal.throwIfCanceled()
+        if(!currentIndex(c,sha,book.getLong("location"),book.getLong("stamp"),book.getString("sourceMime")))return true
+        // Exact changed source authority retracts only the affected latent
+        // spaces; explicit ratings and semantic parser observations stay.
+        retainContext(c,sha,receipt,stamp)
+        saveContextPublication(c,sha,stamp,receipt,true)
+        return true
+    }
+    private fun finishContext(c:Context,sha:String,body:JSONObject,signal:CancellationSignal):Boolean{
+        val receipt=NexusLiteraryContextRepresentation.receipt(sha,body)?:return false
+        val previous=contextPublication(c,sha)
+        val same=previous?.takeIf{p.same(it.second.getJSONObject("receipt"),receipt)}
+        if(same?.second?.optBoolean("submitted")==true)return true
+        val stamp=same?.first?:maxOf(System.currentTimeMillis(),Math.addExact(previous?.first?:0L,1L))
+        saveContextPublication(c,sha,stamp,receipt,false)
+        signal.throwIfCanceled()
+        if(!currentIndex(c,sha,body.getLong("location"),body.getLong("indexStamp"),body.optString("sourceMime",NexusLiteraryIndex.EPUB))||
+            !NexusPreferenceEvidence.literaryStudyAllowed(c,sha))return false
+        return try{
+            retainContext(c,sha,receipt,stamp)
+            saveContextPublication(c,sha,stamp,receipt,true)
+            true
+        }catch(stop:OperationCanceledException){throw stop}catch(_:Exception){
+            signal.throwIfCanceled();deferContextPublication(c,sha,stamp,30);false
+        }
+    }
+    /** Retry only a measured, exact, pending descriptor, never re-open the
+     * source book merely because the owner model was temporarily unable to
+     * persist its independent representation. */
+    private fun advanceContextPublication(c:Context,signal:CancellationSignal):Boolean{
+        val candidate=read(c){db->db.rawQuery("SELECT sha,stamp,body FROM context_publications WHERE submitted=0 AND due<=? ORDER BY due,stamp LIMIT 1",
+            arrayOf(System.currentTimeMillis().toString())).use{r->if(r.moveToFirst())Triple(r.getString(0),r.getLong(1),JSONObject(r.getString(2)))else null}}
+            ?:return false
+        val (sha,stamp,saved)=candidate
+        val receipt=saved.getJSONObject("receipt")
+        signal.throwIfCanceled()
+        if(!currentIndex(c,sha,receipt.getLong("sourceLocation"),receipt.getLong("indexStamp"),receipt.getString("sourceMime"))||
+            receipt.optBoolean("wholeLiteralCoverage")&&!NexusPreferenceEvidence.literaryStudyAllowed(c,sha)){
+            deferContextPublication(c,sha,stamp,60);return true
+        }
+        try{
+            retainContext(c,sha,receipt,stamp)
+            // Confirm the exact original pending descriptor is still live.
+            val current=contextPublication(c,sha)
+            if(current!=null&&current.first==stamp&&p.same(current.second.getJSONObject("receipt"),receipt))
+                saveContextPublication(c,sha,stamp,receipt,true)
+        }catch(stop:OperationCanceledException){throw stop}catch(_:Exception){
+            signal.throwIfCanceled();deferContextPublication(c,sha,stamp,30)
+        }
+        return true
     }
     /** The new representation bank consumes only the exact *previously
      * verified* complete native descriptor. It never opens a missing book,
@@ -248,6 +387,12 @@ internal object NexusLiterarySemantics {
         NexusPreferenceEvidence.markLibraryChanged(c,sha)
     }
     private var upgradeTurn=true
+    private var publicationTurn=true
+    private fun publicationSlice(c:Context,signal:CancellationSignal):Boolean{
+        val contextFirst=publicationTurn;publicationTurn=!publicationTurn
+        return if(contextFirst)advanceContextPublication(c,signal)||advanceRepresentationUpgrade(c,signal)
+            else advanceRepresentationUpgrade(c,signal)||advanceContextPublication(c,signal)
+    }
     /** One exact publication per alternate semantic slice. A one-way
      * indexed migration of retained receipt metadata only; no Library
      * traversal or repeated native observation. Transient failures get
@@ -322,6 +467,20 @@ internal object NexusLiterarySemantics {
         if(!NexusPreferenceEvidence.literaryStudyAllowed(c,sha)){defer(c,sha,body,"Current owner judgment or independent book support unavailable",720);return false}
         if(!currentIndex(c,sha,body.getLong("location"),body.getLong("indexStamp"),body.optString("sourceMime",NexusLiteraryIndex.EPUB))){
             write(c){put(it,sha,"pending",fresh())};return true
+        }
+        val contextual=if(body.optInt("observationProtocol")>=3)finishContext(c,sha,body,signal)else false
+        if(body.optBoolean("contextOnly")){
+            // This was an explicit incremental upgrade of a previously
+            // submitted exact parser receipt. It never replaces that
+            // descriptive authority with unresolved/empty parser observations.
+            body.put("semanticPublicationVersion",2).put("contextPublicationVersion",1)
+            if(!currentIndex(c,sha,body.getLong("location"),body.getLong("indexStamp"),body.optString("sourceMime",NexusLiteraryIndex.EPUB)))
+                write(c){put(it,sha,"pending",fresh())}
+            else {
+                val completeTyped=publication(c,sha)?.second?.optJSONObject("receipt")?.optBoolean("wholeBookObservationAvailable")==true
+                write(c){put(it,sha,if(contextual&&completeTyped)"done"else "partial",body,System.currentTimeMillis()+TimeUnit.HOURS.toMillis(12))}
+            }
+            return true
         }
         val study=body.getString("study")
         val patterns=read(c){db->db.rawQuery("SELECT category,count FROM patterns WHERE study=? ORDER BY category",arrayOf(study)).use{
@@ -419,17 +578,19 @@ internal object NexusLiterarySemantics {
             savePublication(c,sha,stamp,receipt,true)
         }
         body.put("semanticPublicationVersion",2)
+        if(body.optInt("observationProtocol")>=3)body.put("contextPublicationVersion",1)
         if(!currentIndex(c,sha,body.getLong("location"),body.getLong("indexStamp"),body.optString("sourceMime",NexusLiteraryIndex.EPUB)))write(c){put(it,sha,"pending",fresh())}
-        else write(c){put(it,sha,if(complete)"done"else "partial",body,System.currentTimeMillis()+TimeUnit.HOURS.toMillis(12))}
+        else write(c){put(it,sha,if(complete&&(body.optInt("observationProtocol")<3||contextual))"done"else "partial",
+            body,System.currentTimeMillis()+TimeUnit.HOURS.toMillis(12))}
         return true
     }
     fun advance(c:Context,signal:CancellationSignal):Boolean{
         signal.throwIfCanceled()
         val migrate=upgradeTurn;upgradeTurn=!upgradeTurn
-        if(migrate&&advanceRepresentationUpgrade(c,signal))return true
+        if(migrate&&publicationSlice(c,signal))return true
         val queued=read(c){db->db.rawQuery("SELECT sha,body,phase FROM work WHERE due<=? AND phase<>'done' ORDER BY updated LIMIT 1",
             arrayOf(System.currentTimeMillis().toString())).use{if(it.moveToFirst())Triple(it.getString(0),JSONObject(it.getString(1)),it.getString(2))else null}}
-            ?:return if(!migrate)advanceRepresentationUpgrade(c,signal)else false
+            ?:return if(!migrate)publicationSlice(c,signal)else false
         val (sha,prior,phase)=queued
         if(!NexusPreferenceEvidence.literaryStudyAllowed(c,sha)){defer(c,sha,prior,"Current owner judgment or independent book support unavailable",720);return false}
         val source=NexusLiteraryIndex.current(c,sha)
@@ -437,17 +598,34 @@ internal object NexusLiterarySemantics {
             defer(c,sha,prior,"Exact indexed Books source not complete or no longer available",30);return false
         }
         val book=JSONObject().put("count",source.count).put("location",source.location).put("stamp",source.stamp).put("sourceMime",source.mime)
+        if(clearStaleContext(c,sha,book,signal))return true
         if(clearStale(c,sha,book,signal))return true
         if(phase=="submitting"&&prior.optLong("location")==book.getLong("location")&&prior.optLong("indexStamp")==source.stamp&&prior.optString("sourceMime",NexusLiteraryIndex.EPUB)==source.mime)
             return finish(c,sha,prior,signal)
         val pin=try{actualProducer(c,signal)}catch(e:OperationCanceledException){throw e}
         catch(e:Exception){defer(c,sha,prior,"Acquired E07 observation unavailable: "+e.message.orEmpty().take(400),120);return false}
+        // An existing exact in-flight V2 study keeps its cursor and
+        // protocol. A fresh acquisition (or targeted context-only upgrade)
+        // may learn context even if the symbolic parser cannot read a work.
+        val exactPrior=prior.optString("producerSha")==pin.sha&&prior.optString("producerRevision")==pin.revision&&
+            prior.optLong("location")==source.location&&prior.optLong("indexStamp")==source.stamp&&
+            prior.optString("sourceMime",NexusLiteraryIndex.EPUB)==source.mime
+        val protocol=if(exactPrior&&prior.optInt("observationProtocol")==2)2 else 3
+        val priorTyped=prior.optBoolean("contextOnly")&&publication(c,sha)?.second?.let{saved->
+            val receipt=saved.getJSONObject("receipt")
+            saved.optBoolean("submitted")&&receipt.optString("observationState")!="stale-authority-cleared"&&
+                sameIndex(receipt,source.location,source.stamp,source.mime)
+        }==true
+        val contextOnly=prior.optBoolean("contextOnly")&&priorTyped&&(exactPrior||!prior.has("study"))
         val study=p.digest(JSONObject().put("source",sha).put("indexStamp",book.getLong("stamp")).put("location",book.getLong("location"))
-            .put("producer",pin.sha).put("revision",pin.revision).put("observationProtocol",2)
-            .apply{if(NexusLiteraryIndex.sectioned(source.mime))put("sourceMime",source.mime)})
-        val body=if(prior.optString("study")==study)prior else fresh().put("observationProtocol",2).put("study",study).put("indexStamp",book.getLong("stamp"))
+            .put("producer",pin.sha).put("revision",pin.revision).put("observationProtocol",protocol)
+            .apply{if(NexusLiteraryIndex.sectioned(source.mime))put("sourceMime",source.mime)
+                if(contextOnly)put("contextOnly",true)})
+        val body=if(prior.optString("study")==study)prior else fresh().put("observationProtocol",protocol).put("study",study).put("indexStamp",book.getLong("stamp"))
             .put("location",book.getLong("location")).put("chapterCount",book.getInt("count"))
-            .put("producerSha",pin.sha).put("producerRevision",pin.revision).apply{if(NexusLiteraryIndex.sectioned(source.mime))put("sourceMime",source.mime)}
+            .put("producerSha",pin.sha).put("producerRevision",pin.revision).apply{
+                if(NexusLiteraryIndex.sectioned(source.mime))put("sourceMime",source.mime);if(contextOnly)put("contextOnly",true)
+            }
         if(prior.optString("study")!=study){
             if(!NexusLiteraryIndex.hasCompleteNativeText(c,sha,source)){defer(c,sha,prior,"Complete native book index coverage unavailable",60);return false}
             val retained=read(c){db->db.rawQuery("SELECT phase,body FROM studies WHERE study=?",arrayOf(study)).use{
@@ -458,7 +636,10 @@ internal object NexusLiterarySemantics {
             val receipt=stored?.optJSONObject("receipt")
             val committed=publication(c,sha)?.second
             val stillPublished=receipt!=null&&committed?.optBoolean("submitted")==true&&p.same(receipt,committed.getJSONObject("receipt"))
-            val resume=if(retained?.first in setOf("done","partial")&&!stillPublished)"submitting"else retained?.first?:"pending"
+            val storedContext=stored?.takeIf{it.optInt("observationProtocol")>=3}?.let{NexusLiteraryContextRepresentation.receipt(sha,it)}
+            val currentContext=if(storedContext==null)null else contextPublication(c,sha)?.second
+            val contextStillPublished=storedContext==null||currentContext?.let{it.optBoolean("submitted")&&p.same(it.getJSONObject("receipt"),storedContext)}==true
+            val resume=if(retained?.first in setOf("done","partial")&&(!stillPublished||!contextStillPublished))"submitting"else retained?.first?:"pending"
             write(c){put(it,sha,resume,stored?:body)};return true
         }
         // No repeated processing of the same unsuccessful acquired edition.
@@ -472,7 +653,8 @@ internal object NexusLiterarySemantics {
         }
         val chapter=body.getInt("chapter");val start=body.getLong("offset")
         if(chapter>=body.getInt("chapterCount"))return finish(c,sha,body,signal)
-        val maxScalars=maxOf(1,NexusIntegratedExecutables.writingWindow(c).first/4)
+        val nativeScalars=maxOf(1,(NexusIntegratedExecutables.writingWindow(c).first-(if(protocol>=3)4 else 0))/4)
+        val maxScalars=if(protocol>=3)minOf(nativeScalars,body.optInt("contextWindowScalars",nativeScalars).coerceAtLeast(1))else nativeScalars
         val reader=NexusBookIndex.DB(c.applicationContext)
         val local=try{reader.readableDatabase.rawQuery("SELECT c.coverage,c.source_method,substr(t.body,?,?) FROM chapters c JOIN book_text t ON t.docid=c.rowid WHERE c.sha=? AND c.chapter=?",
             arrayOf(start.toString(),maxScalars.toString(),sha,chapter.toString())).use{
@@ -496,7 +678,20 @@ internal object NexusLiterarySemantics {
             };return true
         }
         val digest=p.digest(chunk.literal)
-        val observed=try{observe(c,pin,chunk.literal,digest,sha,signal)}catch(e:OperationCanceledException){throw e}
+        val observation=try{observe(c,pin,chunk.literal,digest,sha,signal,
+            observeContext=protocol>=3&&!body.optBoolean("contextUnavailable"),
+            skipParser=contextOnly||protocol>=3&&body.optBoolean("parserUnavailable"),contextProtocol=protocol>=3)}catch(e:OperationCanceledException){throw e}
+        catch(e:ContextResource){
+            signal.throwIfCanceled()
+            // Bound actual acquired inference by the current device: smaller
+            // complete source windows, not a shortened book. Exact source
+            // position is unchanged. If a single source scalar can't be
+            // studied by this edition, don't starve the independent parser.
+            if(maxScalars>1)body.put("contextWindowScalars",maxOf(1,maxScalars/2))
+            else{body.put("contextUnavailable",true);body.remove("contextWindowScalars")}
+            if(contextOnly&&body.optBoolean("contextUnavailable"))return finish(c,sha,body,signal)
+            write(c){put(it,sha,"pending",body)};return true
+        }
         catch(e:Exception){
             // Do not advance an unavailable or interrupted native call.
             // Retain the exact source cursor for a genuine retry.
@@ -511,19 +706,32 @@ internal object NexusLiterarySemantics {
         // Check the source projection didn't change while the native call ran.
         val current=currentIndex(c,sha,body.getLong("location"),body.getLong("indexStamp"),source.mime)
         if(!current){write(c){put(it,sha,"pending",fresh())};return true}
-        if(body.has("parser"))require(body.getString("parser")==observed.parser)else body.put("parser",observed.parser)
+        val observed=observation.parser
+        observed?.let{parser->
+            if(body.has("parser"))require(body.getString("parser")==parser.parser)else body.put("parser",parser.parser)
+        }
+        if(observation.parserUnavailable)body.put("parserUnavailable",true)
+        if(observation.contextUnavailable)body.put("contextUnavailable",true)
+        if(observed==null&&observation.activation==null&&(body.optBoolean("contextUnavailable")||contextOnly)){
+            // Neither actual source observer is available for this edition.
+            // Retain the unresolved position without pretending coverage.
+            body.put("unavailableEdition",pin.sha).put("terminalUnavailableWindow",JSONObject()
+                .put(if(NexusLiteraryIndex.sectioned(source.mime))"section"else "chapter",chapter+1).put("scalarStart",start-1).put("literalSha256",digest))
+            return finish(c,sha,body,signal)
+        }
         val witness=JSONObject().put("schema","nexus.native-literary-window/1").put("source",sha).put("study",study)
             .put(if(NexusLiteraryIndex.sectioned(source.mime))"section"else "chapter",chapter+1).put("scalarStart",start-1).put("scalars",chunk.scalars).put("literalSha256",digest)
-            .put("parser",observed.parser).put("state",observed.state).put("claimCount",observed.count)
-            .put("crossWindowSemanticContinuityUnverified",observed.crossWindow)
-            .put("profile",JSONArray(observed.patterns.map{(k,n)->p.copy(k).put("count",n)}))
+            .put("parser",observed?.parser?:JSONObject.NULL).put("state",observed?.state?:"unresolved").put("claimCount",observed?.count?:0L)
+            .put("crossWindowSemanticContinuityUnverified",observed?.crossWindow?:true)
+            .put("profile",JSONArray(observed?.patterns.orEmpty().map{(k,n)->p.copy(k).put("count",n)}))
+        observation.activation?.let{actual->witness.put("contextReceipt",actual.receipt).put("contextUsable",actual.usable).put("contextEncoder",actual.closure)}
         write(c){db->
             // Exact category counts and cursor advance commit together. No
             // prior prediction or generated text can strengthen this record.
             db.execSQL("INSERT INTO windows(study,chapter,start,body) VALUES(?,?,?,?)",arrayOf<Any>(study,chapter,start,p.canonical(witness)))
-            if(observed.relationships!=null){
+            observed?.relationships?.let{relationships->
                 body.put("relationshipWindows",Math.addExact(body.optLong("relationshipWindows"),1L))
-                observed.relationships.forEach{(relation,n)->
+                relationships.forEach{(relation,n)->
                     db.execSQL("INSERT INTO relationships(study,chapter,start,category,count) VALUES(?,?,?,?,?)",
                         arrayOf<Any>(study,chapter,start,p.canonical(relation),n))
                     if(relation.isNull("scopeDigest"))return@forEach
@@ -547,14 +755,15 @@ internal object NexusLiterarySemantics {
                         arrayOf<Any>(study,ids.getString(j),chapter,start))
                 }
             }
-            observed.patterns.forEach{(category,n)->
+            observed?.patterns.orEmpty().forEach{(category,n)->
                 val key=p.canonical(category)
                 db.execSQL("INSERT OR IGNORE INTO patterns(study,category,count) VALUES(?,?,0)",arrayOf(study,key))
                 db.execSQL("UPDATE patterns SET count=count+? WHERE study=? AND category=?",arrayOf<Any>(n,study,key))
             }
-            body.put("claimCount",Math.addExact(body.optLong("claimCount"),observed.count))
-            val field=if(observed.state=="observed")"observedWindows"else "unresolvedWindows"
-            body.put(field,Math.addExact(body.optLong(field),1L)).put("crossWindow",body.optBoolean("crossWindow")||observed.crossWindow)
+            observation.activation?.let{NexusLiteraryContextRepresentation.add(body,it,chunk.scalars)}
+            body.put("claimCount",Math.addExact(body.optLong("claimCount"),observed?.count?:0L))
+            val field=if(observed?.state=="observed")"observedWindows"else "unresolvedWindows"
+            body.put(field,Math.addExact(body.optLong(field),1L)).put("crossWindow",body.optBoolean("crossWindow")||(observed?.crossWindow?:true))
             body.remove("unavailableReason")
             if(chunk.atEnd)body.put("chapter",chapter+1).put("offset",1L).put("covered",body.optInt("covered")+1)
             else body.put("offset",Math.addExact(start,chunk.scalars.toLong()))
