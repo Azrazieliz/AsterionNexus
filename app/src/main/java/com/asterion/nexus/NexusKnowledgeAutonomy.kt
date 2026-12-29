@@ -28,6 +28,43 @@ internal object NexusKnowledgeAutonomy {
     internal fun signerAvailable(c:Context,namespace:String){
         LocalDatabase(c).use{db->NexusCharacterNeeds(db).apply{install();wakeNamespace(namespace)}}
     }
+    fun requestCharacter(c:Context,series:String,character:String,imageIds:List<Int>,signal:CancellationSignal):JSONObject{
+        require(series.matches(Regex("SE[0-9]+(?:-[0-9]+)?"))&&character.matches(Regex("CH[0-9]+(?:-[0-9]+)?")))
+        val signed=if(imageIds.isEmpty())NexusK07Transfer.characterLookup(c,character,series,signal,exactIds=true).singleOrNull()
+            ?:error("Exact current signed Character and Series association unavailable") else null
+        StandaloneRuntime.initialize(c)
+        return LocalDatabase(c).use{db->
+            val query=NexusCharacterNeeds(db);query.install()
+            for(id in imageIds.distinct()){
+                signal.throwIfCanceled()
+                val source=checkNotNull(query.current(id,signal)){"Unverified Character source"}
+                require(source.series==series&&source.character==character&&original(c,source)!=null)
+            }
+            if(signed!=null){
+                NexusKnowledgeQuestions.characterLink(signed.getJSONObject("character"))?.let{
+                    NexusKnowledgeFiles.resolveAssociatedCharacter(c,it,signal)
+                }?.let{retained->
+                    val head=NexusKnowledgeFiles.current(c,retained.getString("namespace"))
+                    if(head!=null)query.bindExisting(series,character,head.getString("namespace"))
+                }
+            }
+            query.request(series,character)
+            status(c,query,series,character)
+        }
+    }
+    fun characterStatus(c:Context,series:String,character:String):JSONObject=LocalDatabase(c).use{db->
+        val query=NexusCharacterNeeds(db);query.install();status(c,query,series,character)
+    }
+    private fun status(c:Context,query:NexusCharacterNeeds,series:String,character:String):JSONObject=
+        query.status(series,character).apply{
+            optString("namespace").takeIf(p.uuid::matches)?.let{namespace->
+                NexusKnowledgeFiles.current(c,namespace)?.let{row->
+                    put("revision",row.getString("revision")).put("sha256",row.getString("sha256"))
+                    put("independentDownstreamWitnesses",query.witnessCount(namespace,row.getString("revision")))
+                    put("independentAdmission",row.optBoolean("independentCreatorAdmitted")||row.optBoolean("collectionIndependentlyAdmitted"))
+                }
+            }
+        }
     private fun original(c:Context,s:NexusCharacterNeeds.Source):Uri?{
         if(s.account==null)return Uri.parse(s.uri).takeUnless{it.authority==FgTeraboxDocumentsProvider.AUTHORITY}
         if(!NduSettings.hasAccount(c,s.account))return null
@@ -88,6 +125,15 @@ internal object NexusKnowledgeAutonomy {
             StandaloneRuntime.initialize(c)
             val observations=try{NexusKnowledgeObservationQueue.advance(c,signal)}
                 catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){false}
+            val turns=c.getSharedPreferences("nexus-knowledge-autonomy-turn",Context.MODE_PRIVATE)
+            val domainTurn=turns.getInt("domain",0)
+            check(turns.edit().putInt("domain",(domainTurn+1)%3).commit())
+            if(domainTurn==1&&NexusObservedKnowledgeDiscovery.runSlice(c,signal))return true
+            if(domainTurn==2){
+                val found=try{NexusObservedArtistDiscovery.discover(c,signal)}
+                    catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){false}
+                if(NexusObservedArtistDiscovery.runSlice(c,signal)||found)return true
+            }
             return LocalDatabase(c).use{db->
                 val needs=NexusCharacterNeeds(db);needs.install()
                 val scanned=needs.discover(128)||observations

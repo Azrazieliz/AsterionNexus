@@ -1150,8 +1150,10 @@ internal object NexusKnowledgeFiles {
                     signedCreator:NexusSignedCreatorTask.Authority?=null,
                     writtenSource:NexusDirectWrittenCreator.Source?=null,
                     conceptSource:NexusDirectWrittenCreator.Source?=null,
-                    referenceSources:NexusDirectReferenceCreator.Sources?=null,beforeCommit:()->Unit={}):JSONObject{
+                    referenceSources:NexusDirectReferenceCreator.Sources?=null,beforeCommit:()->Unit={},autonomousStudy:JSONObject?=null):JSONObject{
         require(studyBase==null||parents!=null)
+        if(autonomousStudy!=null)require(parents!=null&&producer.profile=="E09"&&
+            autonomousStudy.optString("schema")=="nexus.observed-knowledge-study/1")
         if(proposal!=null)require(parents==null&&proposal.ordinal in 0 until 256&&p.sha.matches(proposal.digest))
         val independent=producer.kind=="knowledge"
         require(independent||producer.kind=="integrated"&&producer.profile=="E09")
@@ -1426,6 +1428,10 @@ internal object NexusKnowledgeFiles {
                                 row.put("identificationRegistration",registration).put("collectionIndependentlyAdmitted",false).put("independentCreatorAdmitted",false)
                             }
                         }
+                    }
+                    autonomousStudy?.let{
+                        require(it.getString("namespace")==namespace&&it.getString("profile")==profile)
+                        row.put("autonomousStudy",p.copy(it)).put("personalApproval",false)
                     }
                     if(!independent&&candidate.optBoolean("portableClosure"))
                         row.put("creationResultSha256",p.digest(receipt))

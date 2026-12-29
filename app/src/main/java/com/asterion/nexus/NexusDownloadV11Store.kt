@@ -20,7 +20,7 @@ import com.asterion.nexus.NexusDownloadV11Contract.Receipt
  * short claim transactions shared by all agents. No network or file transfer
  * belongs inside a transaction. Expired tokens never authorize a commit. */
 internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
-    context.applicationContext,"nexus-download-revision11.db",null,12) {
+    context.applicationContext,"nexus-download-revision11.db",null,13) {
 
     data class Position(val cursor:String?,val complete:Boolean,val updated:Long=0,val generation:Long=0)
     data class Status(val state:String,val total:Int,val verified:Int,val error:String?=null,
@@ -113,6 +113,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         upgradeV10(db)
         upgradeRetrievalElections(db)
         upgradeEpisodeRetirements(db)
+        upgradePreferenceDependencies(db)
     }
     private fun upgradeV2(db:SQLiteDatabase){
         db.execSQL("ALTER TABLE positions ADD COLUMN generation INTEGER NOT NULL DEFAULT 0")
@@ -217,8 +218,17 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             disposition TEXT,path TEXT,observed_at INTEGER,created INTEGER NOT NULL,FOREIGN KEY(object_id) REFERENCES objects(id),FOREIGN KEY(replacement_id) REFERENCES objects(id))""")
         db.execSQL("CREATE INDEX episode_retirement_replacement ON episode_source_retirements(replacement_id,disposition)")
     }
+    private fun upgradePreferenceDependencies(db:SQLiteDatabase){
+        // Metadata-only inverted dependency index. Existing catalogue is
+        // populated lazily through ordinary observation/maintenance, not a
+        // migration-time full scan or original retrieval.
+        db.execSQL("""CREATE TABLE preference_dependencies(domain TEXT NOT NULL,term TEXT NOT NULL,work_id TEXT NOT NULL,
+            PRIMARY KEY(domain,term,work_id),FOREIGN KEY(work_id) REFERENCES works(id) ON DELETE CASCADE)""")
+        db.execSQL("CREATE INDEX preference_dependencies_work ON preference_dependencies(work_id)")
+        db.execSQL("""CREATE TABLE preference_indexed(work_id TEXT PRIMARY KEY,FOREIGN KEY(work_id) REFERENCES works(id) ON DELETE CASCADE)""")
+    }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-        require(oldVersion in 1..11&&newVersion==12){"Unsupported download store schema migration $oldVersion to $newVersion"}
+        require(oldVersion in 1..12&&newVersion==13){"Unsupported download store schema migration $oldVersion to $newVersion"}
         if(oldVersion==1)upgradeV2(db)
         if(oldVersion<=2)upgradeV3(db)
         if(oldVersion<=3)upgradeV4(db)
@@ -229,7 +239,8 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         if(oldVersion<=8)upgradeV9(db)
         if(oldVersion<=9)upgradeV10(db)
         if(oldVersion<=10)upgradeRetrievalElections(db)
-        upgradeEpisodeRetirements(db)
+        if(oldVersion<=11)upgradeEpisodeRetirements(db)
+        upgradePreferenceDependencies(db)
     }
     private inline fun <T> tx(block:(SQLiteDatabase)->T):T {
         val db=writableDatabase
@@ -432,6 +443,24 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             ON m.work_id=s.work_id AND m.id=s.member_id AND m.version=s.version
             WHERE s.work_id=works.id AND m.active=1),0) WHERE id=?""",arrayOf(workId))
     }
+    private fun indexPreference(db:SQLiteDatabase,w:Work){
+        val terms=linkedSetOf<Pair<String,String>>()
+        var indexed=true
+        fun add(module:String,raw:String){
+            val arr=json(raw).optJSONArray("preferenceDependencies")
+            if(arr==null){indexed=false;return}
+            for(i in 0 until arr.length())arr.optString(i).takeIf{it.isNotBlank()}?.let{
+                terms.add(module.lowercase(java.util.Locale.ROOT) to it)
+            }
+        }
+        if(w.kind=="torrent"||w.module=="Torrents")w.members.forEach{m->m.destinationModule?.let{add(it,m.metadata)}}
+        else add(w.module,w.metadata)
+        db.delete("preference_dependencies","work_id=?",arrayOf(w.id))
+        for((domain,term)in terms)db.insertWithOnConflict("preference_dependencies",null,
+            values("domain" to domain,"term" to term,"work_id" to w.id),SQLiteDatabase.CONFLICT_IGNORE)
+        if(indexed)db.insertWithOnConflict("preference_indexed",null,values("work_id" to w.id),SQLiteDatabase.CONFLICT_IGNORE)
+        else db.delete("preference_indexed","work_id=?",arrayOf(w.id))
+    }
     fun putWork(work:Work)=tx{putWork(it,work,true)}
     private fun putWork(db:SQLiteDatabase,w:Work,autoAllowed:Boolean){
         require(w.id.isNotBlank()&&w.sourceId.isNotBlank()&&w.identity.isNotBlank()&&w.edition.isNotBlank())
@@ -495,6 +524,9 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                 mv.put("work_id",w.id);mv.put("id",m.id);db.insertOrThrow("members",null,mv)
             }
         }
+        if(old==null||old.metadata!=effectiveMetadata||old.members.map{it.id to it.metadata}!=next.map{it.id to it.metadata}||
+            query(db,"SELECT work_id FROM preference_indexed WHERE work_id=?",listOf(w.id)){it.s("work_id")}.isEmpty())
+            indexPreference(db,effective.copy(members=next,completeInventory=inventoryComplete))
         // A claim's revision is immutable while retrieving; changed discovery
         // cannot commit over a new source revision. Same-version writes remain.
         if(previousRevision!=revision){
@@ -890,17 +922,24 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         // source context even after a deliberate removal or proven book
         // replacement. An unpublished/staged/unverified claim is not a label.
         val db=readableDatabase
-        val rows=query(db,"""SELECT DISTINCT COALESCE(m.destination,w.module) AS module,w.title,w.metadata,w.identity,b.metadata AS retained
+        val rows=query(db,"""SELECT DISTINCT COALESCE(m.destination,w.module) AS module,w.title,w.metadata,w.identity,w.kind,w.module AS source_module,m.id AS member_id,CASE WHEN m.version=b.version THEN m.metadata ELSE '{}' END AS member_metadata,b.metadata AS retained
             FROM objects o JOIN bindings b ON b.object_id=o.id JOIN works w ON w.id=b.work_id JOIN members m
                 ON m.work_id=b.work_id AND m.id=b.member_id
             WHERE o.sha=? AND o.verified_at>0 AND b.verified_at>0
-            UNION SELECT 'Books',w.title,w.metadata,w.identity,p.metadata FROM book_packages p JOIN objects o ON o.id=p.object_id
+            UNION SELECT 'Books',w.title,w.metadata,w.identity,w.kind,w.module,'','{}',p.metadata FROM book_packages p JOIN objects o ON o.id=p.object_id
                 JOIN works w ON w.id=p.work_id WHERE o.sha=? AND o.verified_at>0 AND p.recorded>0""",listOf(hash,hash)){
             val historical=json(it.s("retained")).optJSONObject("preferenceContext")
             val module=historical?.optString("module")?.takeIf(String::isNotBlank)?:it.s("module")
-            WorkContext(module,historical?.optString("title")?.takeIf(String::isNotBlank)?:it.s("title"),
-                historical?.optJSONObject("metadata")?.toString()?:it.s("metadata"),
-                NexusDownloadV11Preference.cohort(module,it.s("identity")))
+            val memberId=it.s("member_id").takeIf{id->id.isNotBlank()&&(it.s("source_module")=="Torrents"||it.s("kind")=="torrent")}
+            val memberFacts=it.s("member_metadata")
+            // Older torrent output context was stamped with the container
+            // title. Prefer exact retained member facts; no filename guess.
+            val memberHistorical=historical?.takeIf{memberId==null||it.has("cohort")}
+            WorkContext(module,memberHistorical?.takeIf{it.has("title")}?.optString("title")
+                ?:if(memberId!=null)json(memberFacts).optString("title")else it.s("title"),
+                memberHistorical?.optJSONObject("metadata")?.toString()?:if(memberId!=null)memberFacts else it.s("metadata"),
+                memberHistorical?.optString("cohort")?.takeIf(String::isNotBlank)
+                    ?:NexusDownloadV11Preference.cohort(module,it.s("identity"),memberId))
         }
         return rows.distinct()
     }
@@ -1011,45 +1050,63 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     /** Predictions run outside the write transaction. Recheck exact work
      * revision prior to committing only preference metadata, not content. */
     fun updatePreference(id:String):Boolean{
-        val before=work(id)?:return false
-        val projected=projectPreference(before)
-        if(projected==before)return false
-        return tx{db->
-            val row=query(db,"SELECT * FROM works WHERE id=?",listOf(id)){work(db,it) to it.b("auto_allowed")}.singleOrNull()?:return@tx false
-            if(row.first!=before)return@tx false
-            db.update("works",values("metadata" to projected.metadata),"id=?",arrayOf(id))
-            for(m in projected.members)db.update("members",values("metadata" to m.metadata,
-                "eligible_auto" to (row.second&&eligible(db,projected.copy(explicit=false),m,false))),
-                "work_id=? AND id=? AND active=1",arrayOf(id,m.id))
-            fenceObjectiveClaims(db,id)
-            true
+        // A concurrent source observation can change factual descriptors
+        // during inference without changing its byte roster. Never treat a
+        // failed compare-and-write as a current discretionary grant.
+        repeat(3){
+            val before=work(id)?:return false
+            val projected=projectPreference(before)
+            val committed=tx{db->
+                val row=query(db,"SELECT * FROM works WHERE id=?",listOf(id)){work(db,it) to it.b("auto_allowed")}.singleOrNull()?:return@tx false
+                if(row.first!=before)return@tx null
+                if(projected==before)return@tx false
+                db.update("works",values("metadata" to projected.metadata),"id=?",arrayOf(id))
+                for(m in projected.members)db.update("members",values("metadata" to m.metadata,
+                    "eligible_auto" to (row.second&&eligible(db,projected.copy(explicit=false),m,false))),
+                    "work_id=? AND id=? AND active=1",arrayOf(id,m.id))
+                indexPreference(db,projected)
+                fenceObjectiveClaims(db,id)
+                true
+            }
+            if(committed!=null)return committed
         }
+        throw ConcurrentModificationException("Preference descriptors changed during verification")
     }
     /** Durable bounded catalogue cursor; no scan of Library originals. */
-    fun preferenceWindow(module:String,after:String,limit:Int,dependency:String?=null):List<String>{
+    fun preferenceWindow(module:String,after:String,limit:Int,dependency:String?=null,domain:String=module):List<String>{
         require(limit>0)
-        val base="""SELECT DISTINCT w.id FROM works w JOIN sources s ON s.id=w.source_id AND s.module=w.module
-            WHERE w.module=? AND w.id>? AND w.removed=0 AND w.inventory=1 AND w.auto_allowed=1 AND s.enabled=1"""
-        val filters=mutableListOf<String>();val args=mutableListOf(module,after)
-        if(dependency!=null){
-            val exact=if(dependency.startsWith("work:"))dependency.removePrefix("work:")else dependency.removePrefix("cohort:")
-            if(exact.startsWith("sha:")&&sha(exact.removePrefix("sha:"))!=null){
-                val digest=exact.removePrefix("sha:")
-                filters+="""(EXISTS(SELECT 1 FROM members m WHERE m.work_id=w.id AND m.active=1 AND m.sha=?) OR
-                    EXISTS(SELECT 1 FROM observed_originals a JOIN members m ON m.work_id=a.work_id AND m.id=a.member_id
-                        AND m.version=a.version WHERE a.work_id=w.id AND m.active=1 AND a.sha=?))"""
-                args+=listOf(digest,digest)
-            }else{
-                val term=if(dependency.startsWith("["))runCatching{JSONArray(dependency).getString(2)}.getOrDefault("")else exact
-                val tokens=Regex("[\\p{L}\\p{N}\\p{M}]+").findAll(term).map{it.value}.toList()
-                if(tokens.isEmpty())return emptyList()
-                val match=tokens.joinToString(" "){ "\"$it\"" }
-                filters+="w.rowid IN (SELECT docid FROM works_search WHERE works_search MATCH ?)"
-                args+=match
-            }
+        // Search-only rows also carry suggestions and must be reconsidered
+        // after owner corrections. Auto authority is not acquired here.
+        val db=readableDatabase
+        val base="""SELECT w.id FROM works w WHERE w.module=? AND w.id>? AND w.removed=0 AND w.inventory=1"""
+        if(dependency==null)return query(db,base+" ORDER BY w.id LIMIT ?",listOf(module,after,limit.toString())){it.s("id")}
+        // The compound primary key supports selective dependency+id range
+        // reads even with a very large catalogue. No broad metadata scan.
+        val exactMatches=query(db,"""SELECT p.work_id AS id FROM preference_dependencies p JOIN works w ON w.id=p.work_id
+            WHERE p.domain=? AND p.term=? AND p.work_id>? AND w.module=? AND w.inventory=1 AND w.removed=0
+            ORDER BY p.work_id LIMIT ?""",listOf(domain.lowercase(java.util.Locale.ROOT),dependency,after,module,limit.toString())){it.s("id")}
+        // Before all historical entries have been lazily projected, FTS
+        // narrows old metadata. Fetch at most the same page width and merge
+        // exact and historical keysets without hiding either predecessor.
+        val exact=if(dependency.startsWith("work:"))dependency.removePrefix("work:")else dependency.removePrefix("cohort:")
+        val legacyArgs=mutableListOf(module,after)
+        val unindexed="w.id NOT IN (SELECT work_id FROM preference_indexed)"
+        val fallback=if(exact.startsWith("sha:")&&sha(exact.removePrefix("sha:"))!=null){
+            val digest=exact.removePrefix("sha:")
+            legacyArgs+=listOf(digest,digest)
+            """(w.id IN (SELECT work_id FROM members WHERE active=1 AND sha=?) OR
+                w.id IN (SELECT a.work_id FROM observed_originals a JOIN members m ON m.work_id=a.work_id
+                    AND m.id=a.member_id AND m.version=a.version WHERE m.active=1 AND a.sha=?))"""
+        }else{
+            val term=if(dependency.startsWith("["))runCatching{JSONArray(dependency).getString(2)}.getOrDefault("")else exact
+            val tokens=Regex("[\\p{L}\\p{N}\\p{M}]+").findAll(term).map{it.value}.toList()
+            if(tokens.isEmpty())return exactMatches
+            legacyArgs+=tokens.joinToString(" "){ "\"$it\"" }
+            "w.rowid IN (SELECT docid FROM works_search WHERE works_search MATCH ?)"
         }
-        return query(readableDatabase,base+filters.joinToString("",prefix=if(filters.isEmpty())""else " AND ")+" ORDER BY w.id LIMIT ?",
-            args+limit.toString()){it.s("id")}
+        val legacy=query(db,base+" AND "+unindexed+" AND "+fallback+" ORDER BY w.id LIMIT ?",
+            legacyArgs+limit.toString()){it.s("id")}
+        return (exactMatches+legacy).distinct().sorted().take(limit)
     }
     private fun objectiveRevision(o:Objective)=digest(o.id,o.module,o.subject,JSONArray(o.aliases),o.scope,o.action,o.metadata,o.enabled)
     private fun objective(c:Cursor):Objective{
@@ -1702,6 +1759,14 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         if(deleted)refreshStaging(db,workId)
         deleted
     }
+    private fun retainedPreferenceContext(w:Work,selected:List<Member>,module:String):JSONObject{
+        val memberSpecific=(w.kind=="torrent"||w.module=="Torrents")&&selected.size==1
+        val member=selected.singleOrNull()?.takeIf{memberSpecific}
+        val facts=json(member?.metadata?:w.metadata)
+        val title=if(member!=null)facts.optString("title")else w.title
+        return JSONObject().put("module",module).put("title",title).put("metadata",facts)
+            .put("cohort",NexusDownloadV11Preference.cohort(module,w.identity,member?.id))
+    }
     /** Caller must verify the exact remote object and Library admission before
      * invoking. Multiple members may belong to one verified complete package. */
     fun recordReceipt(claim:Claim,memberIds:List<String>,receipt:Receipt,metadata:String="{}")=
@@ -1734,7 +1799,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             val module=selected.map{it.destinationModule?:claim.work.module}.distinct().single()
             val now=System.currentTimeMillis()
             val objectId=storeObject(db,receipt,module)
-            val context=JSONObject().put("module",module).put("title",claim.work.title).put("metadata",json(claim.work.metadata))
+            val context=retainedPreferenceContext(claim.work,selected,module)
             val retainedMetadata=json(output.metadata).put("preferenceContext",context).toString()
             if(module=="Books"&&json(output.metadata).optBoolean("completePackage"))
                 retainBookPackage(db,claim.work.id,objectId,memberIds,retainedMetadata,now)
@@ -1747,6 +1812,20 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         }
         refreshGameMaintenance(db,claim.work)
         Unit
+        }
+        // Only committed verified Library bindings can enrich exact
+        // preference descriptors. This is a dirty observation signal,
+        // never a vote or a reason to redownload the original.
+        outputs.map{it.receipt.sha256}.distinct().forEach{sha->
+            runCatching{NexusPreferenceEvidence.markLibraryChanged(app,sha)}
+        }
+        outputs.forEach{output->
+            val selected=output.memberIds.mapNotNull{id->claim.work.members.singleOrNull{it.id==id}}
+            if(selected.size==1&&selected.size==output.memberIds.size&&
+                selected.all{(it.destinationModule?:claim.work.module)=="Audio"}){
+                val retained=json(output.metadata).put("preferenceContext",retainedPreferenceContext(claim.work,selected,"Audio")).toString()
+                runCatching{NexusObservedArtistDiscovery.enroll(app,output.receipt,retained,claim.work.sourceId)}
+            }
         }
         runCatching{
             val w=claim.work

@@ -20,6 +20,40 @@ class NexusPersonalUnderstandingTest {
         assertTrue(prediction.support>=2)
         assertEquals(99L,prediction.revision)
     }
+    @Test fun exactCombinationCanWinDespitePoorIndividualTraits() {
+        fun combination(i:Int,a:Boolean,b:Boolean):NexusPersonalUnderstanding.Work=
+            NexusPersonalUnderstanding.Work("artworks","work-$i","group-$i",listOf(
+                NexusPersonalUnderstanding.Facet("identity","character","unrelated-$i"),
+                NexusPersonalUnderstanding.Facet("treatment","lighting",if(a)"backlit"else "frontlit"),
+                NexusPersonalUnderstanding.Facet("treatment","expression",if(b)"legible"else "obscured")
+            ))
+        val examples=(1..48).map{i->
+            val a=i%4>=2;val b=i%2==1
+            val score=when{a&&b->96;a->12;b->16;else->64}
+            NexusPersonalUnderstanding.Example(combination(i,a,b),score,"combo-$i")
+        }
+        val both=NexusPersonalUnderstanding.Transfer.predict(combination(100,true,true),examples,1L)
+        val one=NexusPersonalUnderstanding.Transfer.predict(combination(101,true,false),examples,1L)
+        assertNotNull(both);assertNotNull(one)
+        assertTrue(both!!.rating>75)
+        assertTrue(one!!.rating<35)
+        assertTrue(both.rating-one.rating>40)
+    }
+    @Test fun nativeFeatureContrastIsLearnedEvenWhenOtherDimensionsAreConstant() {
+        fun numeric(i:Int,high:Boolean):NexusPersonalUnderstanding.Work {
+            val sha=i.toString(16).padStart(64,'0')
+            val values=List(12){1.0}+listOf(if(high)0.7 else 0.1)
+            return NexusPersonalUnderstanding.Work("audio","sha:$sha","g-$i",representations=listOf(
+                NexusPersonalUnderstanding.Representation("acoustic-fixture","revision",sha,values,"fixture:$sha")))
+        }
+        val examples=(1..32).map{i->NexusPersonalUnderstanding.Example(numeric(i,i%2==0),if(i%2==0)92 else 8,"audio-$i")}
+        val good=NexusPersonalUnderstanding.Transfer.predict(numeric(100,true),examples,2L)
+        val poor=NexusPersonalUnderstanding.Transfer.predict(numeric(101,false),examples,2L)
+        assertNotNull(good);assertNotNull(poor)
+        assertTrue(good!!.rating>80)
+        assertTrue(poor!!.rating<20)
+        assertTrue(good.reason.contains("normalized")||good.reason.contains("relevance"))
+    }
     @Test fun newUnratedEmbeddingInvalidatesOnlyExactWork() {
         val work=measured(1,true)
         assertEquals(setOf("work:"+work.identity),u.affectedTerms(work,false))

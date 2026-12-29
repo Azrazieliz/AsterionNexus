@@ -56,7 +56,10 @@ internal object NexusKnowledgeObservationQueue {
         val row=JSONObject(bytes.toString(Charsets.UTF_8));require(row.getString("id")==id)
         val references=references(row).map{it.namespace}.distinct()
         val sha=p.hex(MessageDigest.getInstance("SHA-256").digest(bytes))
-        Ledger(c).use{it.add(id,sha,references)}
+        Ledger(c).use{ledger->
+            ledger.add(id,sha,references)
+            if(runCatching{NexusObservedKnowledgeDiscovery.enroll(c,row,sha)}.isSuccess)ledger.domainEnrolled(id,sha)
+        }
     }
     fun enqueue(c:Context,id:String,bytes:ByteArray){
         prepare(c,id,bytes)
@@ -90,6 +93,14 @@ internal object NexusKnowledgeObservationQueue {
                 ledger.frontier(page.next?.encode(filter.scope()),page.next==null);progressed=true
             }
         }
+        for((id,sha) in ledger.pendingDomain(8)){
+            signal.throwIfCanceled()
+            val raw=NexusIntegratedResults.observationReceipt(c,id)
+            if(raw==null||p.hex(MessageDigest.getInstance("SHA-256").digest(raw))!=sha){ledger.deferDomain(id,sha);continue}
+            if(runCatching{NexusObservedKnowledgeDiscovery.enroll(c,JSONObject(raw.toString(Charsets.UTF_8)),sha)}.isSuccess){
+                ledger.domainEnrolled(id,sha);progressed=true
+            }else ledger.deferDomain(id,sha)
+        }
         for((id,sha) in ledger.pending(8)){
             signal.throwIfCanceled()
             val raw=NexusIntegratedResults.observationReceipt(c,id)
@@ -104,26 +115,40 @@ internal object NexusKnowledgeObservationQueue {
         }
         progressed
     }
-    internal class Ledger(c:Context):SQLiteOpenHelper(c,"nexus-knowledge-observation-ledger.db",null,2){
+    internal class Ledger(c:Context):SQLiteOpenHelper(c,"nexus-knowledge-observation-ledger.db",null,4){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE observed(namespace TEXT NOT NULL, law TEXT NOT NULL, evidence TEXT NOT NULL, PRIMARY KEY(namespace,law,evidence))")
             addOutbox(db)
         }
         private fun addOutbox(db:SQLiteDatabase){
             db.execSQL("""CREATE TABLE outbox(id TEXT NOT NULL,sha TEXT NOT NULL,state TEXT NOT NULL,not_before INTEGER NOT NULL,
-                PRIMARY KEY(id,sha))""")
+                domain_pending INTEGER NOT NULL DEFAULT 1,domain_after INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(id,sha))""")
             db.execSQL("CREATE INDEX observation_due ON outbox(not_before,state)")
+            db.execSQL("CREATE INDEX observation_domain_pending ON outbox(domain_pending,domain_after,id)")
             db.execSQL("""CREATE TABLE observation_dependencies(id TEXT NOT NULL,sha TEXT NOT NULL,namespace TEXT NOT NULL,
                 PRIMARY KEY(id,sha,namespace))""")
             db.execSQL("CREATE INDEX observation_dependency_lookup ON observation_dependencies(namespace,id,sha)")
             db.execSQL("CREATE TABLE scan_frontier(slot INTEGER PRIMARY KEY CHECK(slot=1),cursor TEXT,complete INTEGER NOT NULL)")
             db.execSQL("INSERT INTO scan_frontier VALUES(1,NULL,0)")
         }
-        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){require(oldVersion==1&&newVersion==2);addOutbox(db)}
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
+            require(oldVersion in 1..3&&newVersion==4)
+            if(oldVersion==1)addOutbox(db)else{
+                if(oldVersion==2)db.execSQL("ALTER TABLE outbox ADD COLUMN domain_pending INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE outbox ADD COLUMN domain_after INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("DROP INDEX IF EXISTS observation_domain_pending")
+                db.execSQL("CREATE INDEX observation_domain_pending ON outbox(domain_pending,domain_after,id)")
+            }
+        }
+        fun pendingDomain(limit:Int)=readableDatabase.rawQuery("SELECT id,sha FROM outbox WHERE domain_pending=1 AND domain_after<=? ORDER BY domain_after,id LIMIT ?",
+            arrayOf(System.currentTimeMillis().toString(),limit.toString())).use{r->buildList{while(r.moveToNext())add(r.getString(0) to r.getString(1))}}
+        fun deferDomain(id:String,sha:String){writableDatabase.execSQL("UPDATE outbox SET domain_after=? WHERE id=? AND sha=?",
+            arrayOf<Any>(System.currentTimeMillis()+30L*60*1000,id,sha))}
+        fun domainEnrolled(id:String,sha:String){writableDatabase.execSQL("UPDATE outbox SET domain_pending=0 WHERE id=? AND sha=?",arrayOf(id,sha))}
         fun add(id:String,sha:String,namespaces:List<String>){
             val db=writableDatabase;db.beginTransactionNonExclusive()
             try{
-                db.execSQL("INSERT OR IGNORE INTO outbox VALUES(?,?,?,0)",arrayOf(id,sha,if(namespaces.isEmpty())"not-applicable" else "prepared"))
+                db.execSQL("INSERT OR IGNORE INTO outbox(id,sha,state,not_before) VALUES(?,?,?,0)",arrayOf(id,sha,if(namespaces.isEmpty())"not-applicable" else "prepared"))
                 for(ns in namespaces)db.execSQL("INSERT OR IGNORE INTO observation_dependencies VALUES(?,?,?)",arrayOf(id,sha,ns))
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}

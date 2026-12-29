@@ -65,6 +65,7 @@ internal object NexusPersonalUnderstanding {
     private fun term(f:Facet)=JSONArray(listOf(f.role,f.key,f.value)).toString()
     private fun parseTerm(s:String)=JSONArray(s).let{Facet(it.getString(0),it.getString(1),it.getString(2))}
     private fun vectorTerm(r:Representation)="representation:"+sha(r.space+"\u001f"+r.revision)
+    private fun family(f:Facet)="family:"+JSONArray(listOf(f.role,f.key)).toString()
     private fun keys(w:Work)=w.facets.map(::term)+w.representations.map(::vectorTerm)
     private fun contextApplies(scope:Map<String,String>,actual:Map<String,String>)=scope.all{actual[it.key]==it.value}
     private const val DATABASE_NAME="nexus-owner-knowledge.sqlite"
@@ -96,6 +97,14 @@ internal object NexusPersonalUnderstanding {
             db.execSQL("CREATE INDEX comparison_event ON comparison_works(event)")
             db.execSQL("CREATE TABLE changed(domain TEXT NOT NULL,term TEXT NOT NULL,revision INTEGER NOT NULL,PRIMARY KEY(domain,term))")
             db.execSQL("CREATE INDEX changed_revision ON changed(domain,revision)")
+            // Actual Knowledge conclusions live separately from ordinary
+            // high-volume source/evidence records within the one private
+            // authoritative file. Rebuildable derived rows bind exact
+            // dependency versions, never merely a stale global timestamp.
+            db.execSQL("CREATE TABLE knowledge_terms(domain TEXT NOT NULL,term TEXT NOT NULL,family TEXT NOT NULL,revision INTEGER NOT NULL,PRIMARY KEY(domain,term))")
+            db.execSQL("CREATE INDEX knowledge_term_revision ON knowledge_terms(revision,domain,term)")
+            db.execSQL("CREATE TABLE knowledge_projection(domain TEXT NOT NULL,scope TEXT NOT NULL,term TEXT NOT NULL,dependency INTEGER NOT NULL,issued_revision INTEGER NOT NULL,conclusion TEXT,PRIMARY KEY(domain,scope,term))")
+            db.execSQL("CREATE INDEX knowledge_projection_scope ON knowledge_projection(domain,scope,dependency)")
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("Unsupported preference Knowledge migration")
     }
@@ -136,13 +145,18 @@ internal object NexusPersonalUnderstanding {
             WHERE cw.work=? AND e.kind='comparison' AND e.active=1 LIMIT 1""",arrayOf(id)).use{it.moveToFirst()}
     }
     private fun changed(db:SQLiteDatabase,w:Work,r:Long,ownerEvidence:Boolean=true) {
-        affectedTerms(w,ownerEvidence).forEach{
-            db.execSQL("INSERT OR REPLACE INTO changed(domain,term,revision) VALUES(?,?,?)",arrayOf<Any>(w.domain,it,r))
-        }
+        affectedTerms(w,ownerEvidence).forEach{readTermChanged(db,w.domain,it,r)}
     }
     private fun changedFacet(db:SQLiteDatabase,domain:String,f:Facet,r:Long)=readTermChanged(db,domain,term(f),r)
     private fun readTermChanged(db:SQLiteDatabase,domain:String,k:String,r:Long) {
         db.execSQL("INSERT OR REPLACE INTO changed(domain,term,revision) VALUES(?,?,?)",arrayOf<Any>(domain,k,r))
+        if(k.startsWith("[")){
+            val related=family(parseTerm(k))
+            db.execSQL("INSERT OR REPLACE INTO knowledge_terms(domain,term,family,revision) VALUES(?,?,?,?)",arrayOf<Any>(domain,k,related,r))
+            // A new rated alternative on the same axis changes contrast
+            // evidence for sibling values, including those absent from it.
+            db.execSQL("INSERT OR REPLACE INTO changed(domain,term,revision) VALUES(?,?,?)",arrayOf<Any>(domain,related,r))
+        }
     }
     internal fun preserveCohort(identity:String,prior:String?,incoming:String):String {
         // A verified group learned from an extractor must survive later
@@ -209,7 +223,7 @@ internal object NexusPersonalUnderstanding {
     private fun <T,K> List<T>.distinctByLatest(key:(T)->K)=asReversed().distinctBy(key).asReversed()
     private fun submit(c:Context,eventId:String,stamp:Long,kind:String,slot:String,domain:String,key:String,score:Int?,
         payload:JSONObject,expectedRevision:Long?=null,apply:(SQLiteDatabase,Long,Boolean)->Unit):Long {
-        require(eventId.isNotBlank()&&(stamp>0||stamp==0L&&kind in setOf("rating","feature")&&score!=null)&&(score==null||score in 0..100))
+        require(eventId.isNotBlank()&&(stamp>0||stamp==0L&&score!=null&&(kind in setOf("rating","feature")||kind=="statement"&&eventId.startsWith("legacy:")))&&(score==null||score in 0..100))
         val encoded=payload.toString()
         return write(c){db->
             db.rawQuery("SELECT revision,payload,kind,slot,score,stamp FROM events WHERE id=?",arrayOf(eventId)).use{q->
@@ -336,6 +350,9 @@ internal object NexusPersonalUnderstanding {
             db.execSQL("UPDATE state SET revision=?",arrayOf(r));r
         }
     }
+    fun hasRepresentation(c:Context,work:Work,space:String,revision:String):Boolean=read(c){db->
+        last(db,workKey(canonical(work)))?.representations?.any{it.space==space&&it.revision==revision}==true
+    }
     fun ownerRating(c:Context,work:Work):Int?=read(c){db->
         db.rawQuery("SELECT score FROM events WHERE slot=? AND active=1",arrayOf("rating:"+workKey(canonical(work)))).use{
             if(it.moveToFirst()&&!it.isNull(0))it.getInt(0)else null
@@ -376,7 +393,57 @@ internal object NexusPersonalUnderstanding {
         private fun compatible(a:Work,b:Work)=a.domain==b.domain&&contextApplies(b.context,a.context)&&
             a.context.all{(k,v)->b.context[k]?.let{it==v}?:true}&&
             b.context.all{(k,v)->a.context[k]?.let{it==v}?:true}
-        private fun similarity(a:Work,b:Work,mode:Int):Double {
+        private data class Space(val id:String,val revision:String,val dim:Int)
+        private fun space(r:Representation)=Space(r.space,r.revision,r.values.size)
+        private data class Metric(val scale:DoubleArray,val deviation:DoubleArray,val relevance:DoubleArray)
+        /**
+         * Fit numerical feature scales and supervised relevance from
+         * independent groups, not raw example counts. Learned relevance
+         * competes against uniform standardized distance. Frequent but
+         * uninformative acoustic energy channels, for example, no longer
+         * swamp differences in dynamics. Every fold fits its own metric.
+         */
+        private fun metrics(rows:List<Example>):Map<Space,Metric> {
+            val spaces=rows.flatMap{e->e.work.representations.map{r->space(r) to (e to r)}}
+                .groupBy({it.first},{it.second})
+            return spaces.mapNotNull{(key,items)->
+                val groups=items.groupBy{it.first.work.cohort}
+                if(groups.size<3)return@mapNotNull null
+                val scale=DoubleArray(key.dim){i->items.maxOf{abs(it.second.values[i])}.takeIf{it>0}?:1.0}
+                val vectors=groups.values.map{group->
+                    val mean=DoubleArray(key.dim){i->group.map{it.second.values[i]/scale[i]}.average()}
+                    mean to group.map{it.first.score.toDouble()}.average()
+                }
+                val scoreMean=vectors.map{it.second}.average()
+                val scoreVar=vectors.map{(it.second-scoreMean).pow(2)}.average()
+                val mean=DoubleArray(key.dim){i->vectors.map{it.first[i]}.average()}
+                val dev=DoubleArray(key.dim){i->sqrt(vectors.map{(it.first[i]-mean[i]).pow(2)}.average())}
+                val relevant=DoubleArray(key.dim){i->
+                    if(dev[i]<=1e-12||scoreVar<=1e-12)0.0 else {
+                        val covariance=vectors.map{(it.first[i]-mean[i])*(it.second-scoreMean)}.average()
+                        (covariance/(dev[i]*sqrt(scoreVar))).coerceIn(-1.0,1.0).pow(2)
+                    }
+                }
+                if(dev.none{it>1e-12})null else key to Metric(scale,dev,relevant)
+            }.toMap()
+        }
+        private fun standardized(a:Representation,b:Representation,metric:Metric,supervised:Boolean):Double{
+            var distance=0.0;var total=0.0;var unsupported=0
+            for(i in a.values.indices){
+                val sd=metric.deviation[i]
+                if(sd<=1e-12){
+                    // An unprecedented change on a constant training channel
+                    // is uncertainty, not positive evidence of similarity.
+                    if(abs(a.values[i]/metric.scale[i]-b.values[i]/metric.scale[i])>0.1)unsupported++
+                    continue
+                }
+                val weight=if(supervised)0.10+0.90*metric.relevance[i]else 1.0
+                val dx=(a.values[i]/metric.scale[i]-b.values[i]/metric.scale[i])/sd
+                distance+=weight*dx.coerceIn(-20.0,20.0).pow(2);total+=weight
+            }
+            return if(total<=0.0)0.0 else exp(-1.5*distance/total-2.0*unsupported/a.values.size)
+        }
+        private fun similarity(a:Work,b:Work,mode:Int,metric:Map<Space,Metric> = emptyMap()):Double {
             if(!compatible(a,b))return 0.0
             // Explicitly separated roles: character identity can explain one
             // work without spreading its score to every depiction.
@@ -393,14 +460,16 @@ internal object NexusPersonalUnderstanding {
             // Cosine is calibrated on correct model space/revision and shape.
             // A squared angular-distance kernel learns smooth transfer without
             // requiring the same subject, artist or tag.
-            val visual=a.representations.flatMap{x->b.representations.filter{
-                it.space==x.space&&it.revision==x.revision&&it.values.size==x.values.size
+            val visual=if(mode !in setOf(2,3,5,6))0.0 else a.representations.flatMap{x->b.representations.filter{
+                space(it)==space(x)
             }.map{y->
-                val sx=x.values.maxOf{abs(it)};val sy=y.values.maxOf{abs(it)}
-                if(sx==0.0||sy==0.0)0.0 else {
-                    val u=x.values.map{it/sx};val v=y.values.map{it/sy}
-                    val cosine=(u.indices.sumOf{u[it]*v[it]}/sqrt(u.sumOf{it*it}*v.sumOf{it*it})).coerceIn(-1.0,1.0)
-                    ((cosine-0.60)/0.40).coerceIn(0.0,1.0).pow(2)
+                if(mode>=5)metric[space(x)]?.let{standardized(x,y,it,mode==6)}?:0.0 else {
+                    val sx=x.values.maxOf{abs(it)};val sy=y.values.maxOf{abs(it)}
+                    if(sx==0.0||sy==0.0)0.0 else {
+                        val u=x.values.map{it/sx};val v=y.values.map{it/sy}
+                        val cosine=(u.indices.sumOf{u[it]*v[it]}/sqrt(u.sumOf{it*it}*v.sumOf{it*it})).coerceIn(-1.0,1.0)
+                        ((cosine-0.60)/0.40).coerceIn(0.0,1.0).pow(2)
+                    }
                 }
             }}.maxOrNull()?:0.0
             val contextual=if(a.context==b.context)1.0 else if(contextApplies(b.context,a.context))0.75 else 0.0
@@ -410,6 +479,7 @@ internal object NexusPersonalUnderstanding {
                 2->visual
                 3->max(0.70*visual,0.65*semantic.pow(2)+0.35*identity.averageOrZero()*treatment.averageOrZero())
                 4->if(roleScores.size>=2) roleScores.map{it.second}.reduce{u,v->u*v} else 0.0
+                5,6->visual
                 else->0.0
             }
         }
@@ -428,9 +498,11 @@ internal object NexusPersonalUnderstanding {
                     val mean=indices.sumOf{weights[it]*rows[it].score}/w
                     weight+=cap;total+=cap*mean
                     square+=cap*indices.sumOf{weights[it]*rows[it].score.toDouble().pow(2)}/w
-                    support++
-                    val best=indices.maxByOrNull{weights[it]}!!
-                    refs+=rows[best].event to cap
+                    if(cap>=0.05){
+                        support++
+                        val best=indices.maxByOrNull{weights[it]}!!
+                        refs+=rows[best].event to cap
+                    }
                 }
             }
             if(support<2||weight<=0.05)return null
@@ -455,11 +527,14 @@ internal object NexusPersonalUnderstanding {
             val holdout=ordered.filterIndexed{i,_->i%4==0}.toSet()
             val calibration=rows.filter{it.work.cohort !in holdout}
             val trainGroups=calibration.groupBy{it.work.cohort}
-            val candidates=(0..4).mapNotNull{mode->
+            val metricsByGroup=if(calibration.none{it.work.representations.isNotEmpty()})emptyMap() else
+                trainGroups.keys.associateWith{group->metrics(calibration.filter{it.work.cohort!=group})}
+            val candidates=(0..6).mapNotNull{mode->
                 var error=0.0;var baseline=0.0;var tested=0
                 val sims=Array(calibration.size){i->DoubleArray(calibration.size){j->
                     if(calibration[i].work.cohort==calibration[j].work.cohort)0.0
-                    else similarity(calibration[i].work,calibration[j].work,mode)
+                    else similarity(calibration[i].work,calibration[j].work,mode,
+                        if(mode>=5)metricsByGroup[calibration[i].work.cohort].orEmpty()else emptyMap())
                 }}
                 trainGroups.forEach{(group,held)->
                     val base=trainGroups.filterKeys{it!=group}.values.map{items->items.map{it.score}.average()}.average()
@@ -474,11 +549,12 @@ internal object NexusPersonalUnderstanding {
             }
             val winner=candidates.minByOrNull{it.error}
             val qualified=winner?.let{mode->
+                val metric=if(mode.mode>=5)metrics(calibration)else emptyMap()
                 val baseline=trainGroups.values.map{items->items.map{it.score}.average()}.average()
                 val tests=holdout.mapNotNull{cohort->
                     val held=groups.getValue(cohort)
                     val errors=held.mapNotNull{item->
-                        weighted(calibration,DoubleArray(calibration.size){i->similarity(item.work,calibration[i].work,mode.mode)})
+                        weighted(calibration,DoubleArray(calibration.size){i->similarity(item.work,calibration[i].work,mode.mode,metric)})
                             ?.let{prediction->abs(prediction.rating-item.score) to abs(baseline-item.score)}
                     }
                     if(errors.isEmpty())null else errors.map{it.first}.average() to errors.map{it.second}.average()
@@ -492,15 +568,17 @@ internal object NexusPersonalUnderstanding {
             return qualified
         }
         fun predict(query:Work,rows:List<Example>,revision:Long):Estimate? {
-            val eligible=rows.filter{it.work.identity!=query.identity&&it.work.cohort!=query.cohort&&compatible(query,it.work)}
+            val eligible=rows.filter{it.work.identity!=query.identity&&it.work.cohort!=query.cohort&&compatible(query,it.work)}.sortedBy{it.event}
             val q=qualify(eligible)?:return null
-            val fit=weighted(eligible,DoubleArray(eligible.size){similarity(query,eligible[it].work,q.mode)})?:return null
+            val metric=if(q.mode>=5)metrics(eligible)else emptyMap()
+            val fit=weighted(eligible,DoubleArray(eligible.size){similarity(query,eligible[it].work,q.mode,metric)})?:return null
             val concordance=(1.0-sqrt(fit.variance)/50).coerceIn(0.0,1.0)
             val confidence=(min(1.0,fit.weight/4)*min(1.0,q.groups/12.0)*
                 (1.0-q.error/50).coerceIn(0.0,1.0)*(0.5+0.5*concordance)).coerceIn(0.0,0.99)
             return Estimate(fit.rating.roundToInt().coerceIn(0,100),confidence,revision,fit.support,
                 "Independent held-out cohort validation: mean error %.1f (baseline %.1f); %s".format(Locale.ROOT,q.error,q.baseline,
-                    listOf("contextual facets","treatment transfer","native observed representation","joint treatment/representation","interaction")[q.mode]),fit.refs)
+                    listOf("contextual facets","treatment transfer","native observed representation","joint treatment/representation","interaction",
+                        "variance-normalized native representation","learned feature relevance in native representation")[q.mode]),fit.refs)
         }
     }
 
@@ -622,19 +700,74 @@ internal object NexusPersonalUnderstanding {
             .put("context",JSONObject(ctx)).put("evidenceReferences",JSONArray(refs.distinct().take(12)))
             .put("lastConfirmation",if(last>0)last else JSONObject.NULL).put("kind",kind).put("relationships",JSONArray(relations.map(::facetJson)))
 
-    fun snapshot(c:Context,domain:String,context:Map<String,String> = emptyMap(),offset:Int=0,limit:Int=50):JSONObject=read(c){db->
-        val d=norm(domain);val ctx=canonicalContext(context);val n=limit.coerceIn(1,100)
-        // Keyset-indexed persistent observations, with direct statements at
-        // their exact scope taking precedence over broader inferences.
-        val terms=db.rawQuery("""SELECT term FROM changed WHERE domain=? AND term LIKE '[%' ORDER BY term LIMIT ? OFFSET ?""",
-            arrayOf(d,(n+1).toString(),offset.coerceAtLeast(0).toString())).use{q->buildList{while(q.moveToNext())add(q.getString(0))}}
-        val conclusions=terms.take(n).mapNotNull{k->evaluateConclusion(db,d,ctx,k)}
-        JSONObject().put("schema","asterion.owner-knowledge/1").put("revision",revision(db))
-            .put("domain",d).put("conclusions",JSONArray(conclusions))
-            .put("nextOffset",if(terms.size>n)offset+n else JSONObject.NULL)
+    private data class ProjectedConclusion(val domain:String,val scope:String,val term:String,val dependency:Long,
+        val issuedRevision:Long,val row:JSONObject?,val fresh:Boolean)
+    private fun conclusionDependency(db:SQLiteDatabase,d:String,k:String):Long {
+        val related=family(parseTerm(k))
+        return db.rawQuery("SELECT COALESCE(MAX(revision),0) FROM changed WHERE domain=? AND term IN (?,?)",arrayOf(d,k,related)).use{
+            it.moveToFirst();it.getLong(0)
+        }
     }
-    fun conclusion(c:Context,domain:String,context:Map<String,String>,facet:Facet):JSONObject?=read(c){db->
-        evaluateConclusion(db,norm(domain),canonicalContext(context),term(canonical(facet)))
+    private fun projected(db:SQLiteDatabase,d:String,ctx:Map<String,String>,k:String,rev:Long):ProjectedConclusion {
+        val scope=JSONObject(ctx).toString();val dependency=conclusionDependency(db,d,k)
+        val current=db.rawQuery("SELECT dependency,issued_revision,conclusion FROM knowledge_projection WHERE domain=? AND scope=? AND term=?",
+            arrayOf(d,scope,k)).use{q->
+            if(q.moveToFirst()&&q.getLong(0)==dependency)ProjectedConclusion(d,scope,k,dependency,q.getLong(1),
+                if(q.isNull(2))null else JSONObject(q.getString(2)),false)else null
+        }
+        if(current!=null)return current
+        if(dependency==0L)return ProjectedConclusion(d,scope,k,0,rev,null,false)
+        val row=evaluateConclusion(db,d,ctx,k)?.put("dependencyRevision",dependency)?.put("issuedRevision",rev)
+        return ProjectedConclusion(d,scope,k,dependency,rev,row,true)
+    }
+    private fun publish(c:Context,rows:List<ProjectedConclusion>){
+        val fresh=rows.filter{it.fresh}
+        if(fresh.isEmpty())return
+        // Materialize a complete scoped page atomically, but never issue a
+        // conclusion whose source dependency changed after its computation.
+        // This is a derived projection, not a new opinion or evidence event.
+        write(c){db->fresh.forEach{item->
+            if(conclusionDependency(db,item.domain,item.term)!=item.dependency)return@forEach
+            val cv=ContentValues().apply{put("domain",item.domain);put("scope",item.scope);put("term",item.term)
+                put("dependency",item.dependency);put("issued_revision",item.issuedRevision)
+                if(item.row==null)putNull("conclusion")else put("conclusion",item.row.toString())}
+            db.insertWithOnConflict("knowledge_projection",null,cv,SQLiteDatabase.CONFLICT_REPLACE)
+        }}
+    }
+    fun snapshot(c:Context,domain:String,context:Map<String,String> = emptyMap(),offset:Int=0,limit:Int=50):JSONObject {
+        val d=norm(domain);val ctx=canonicalContext(context);val n=limit.coerceIn(1,100)
+        val data=read(c){db->
+            val rev=revision(db)
+            val terms=db.rawQuery("SELECT term FROM knowledge_terms WHERE domain=? ORDER BY term LIMIT ? OFFSET ?",
+                arrayOf(d,(n+1).toString(),offset.coerceAtLeast(0).toString())).use{q->buildList{while(q.moveToNext())add(q.getString(0))}}
+            val items=terms.take(n).map{k->projected(db,d,ctx,k,rev)}
+            Triple(rev,items,terms.size>n)
+        }
+        publish(c,data.second)
+        return JSONObject().put("schema","asterion.owner-knowledge/1").put("revision",data.first)
+            .put("domain",d).put("conclusions",JSONArray(data.second.mapNotNull{it.row}))
+            .put("nextOffset",if(data.third)offset+n else JSONObject.NULL)
+    }
+    fun conclusion(c:Context,domain:String,context:Map<String,String>,facet:Facet):JSONObject? {
+        val row=read(c){db->projected(db,norm(domain),canonicalContext(context),term(canonical(facet)),revision(db))}
+        publish(c,listOf(row));return row.row
+    }
+    /** Background slice: materialize stale global-scope Knowledge only.
+     * A direct scoped consultation also materializes that requested page.
+     * No reopening originals or scanning the whole Library. */
+    fun materializePending(c:Context,limit:Int=16):Boolean {
+        val rows=read(c){db->
+            val rev=revision(db)
+            db.rawQuery("""SELECT k.domain,k.term FROM knowledge_terms k
+                LEFT JOIN changed f ON f.domain=k.domain AND f.term=k.family
+                LEFT JOIN knowledge_projection q ON q.domain=k.domain AND q.term=k.term AND q.scope='{}'
+                WHERE q.dependency IS NULL OR q.dependency<MAX(k.revision,COALESCE(f.revision,0))
+                ORDER BY k.revision DESC,k.domain,k.term LIMIT ?""",arrayOf(limit.coerceIn(1,100).toString())).use{q->
+                buildList{while(q.moveToNext())add(projected(db,q.getString(0),emptyMap(),q.getString(1),rev))}
+            }
+        }
+        publish(c,rows)
+        return rows.any{it.fresh}
     }
     private fun evaluateConclusion(db:SQLiteDatabase,d:String,ctx:Map<String,String>,k:String):JSONObject? {
             val f=parseTerm(k)
@@ -735,7 +868,7 @@ internal object NexusPersonalUnderstanding {
     }
     fun calibrationCandidates(c:Context,domain:String,context:Map<String,String> = emptyMap(),offset:Int=0,limit:Int=50):JSONObject=read(c){db->
         val d=norm(domain);val ctx=canonicalContext(context);val n=limit.coerceIn(1,100)
-        val terms=db.rawQuery("SELECT term FROM changed WHERE domain=? AND term LIKE '[%' ORDER BY term LIMIT ? OFFSET ?",
+        val terms=db.rawQuery("SELECT term FROM knowledge_terms WHERE domain=? ORDER BY term LIMIT ? OFFSET ?",
             arrayOf(d,(n+1).toString(),offset.coerceAtLeast(0).toString())).use{q->buildList{while(q.moveToNext())add(q.getString(0))}}
         val candidates=terms.take(n).mapNotNull{k->
             val f=parseTerm(k);val matches=contrast(db,d,f,ctx)

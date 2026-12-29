@@ -487,6 +487,17 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
         return Ok(value);
     }
     if matches!(q["kernel"].as_str(),Some("sequence.decode"|"sequence.encode")){
+        if q["ownerLiteraryObservation"]==true{
+            if q["kernel"]!="sequence.decode"||source.reader.manifest().manifest.profile!=Some(crate::neutral::identity::Profile::Executable(7))||
+                acquisition_authorized||q["inputs"].get("controls").is_some(){
+                return Err("E_PERMISSION: isolated current Writing source observer".into());
+            }
+            let literal=q["inputs"]["literal"].as_str().ok_or("E_TYPE: exact literary literal")?;
+            if literal.is_empty()||q["inputs"]["literalSha256"]!=format!("{:x}",Sha256::digest(literal.as_bytes())){
+                return Err("E_INTEGRITY: exact literary literal changed".into());
+            }
+            return crate::owned_decode::observe_owner_literary_source(program,literal,&parameters,&mut numeric,cancelled);
+        }
         if let Some(route)=q["inputs"]["controls"].get("textSpecialistRoute"){
             if q["kernel"]!="sequence.decode"||q["inputs"]["controls"].get("activeSpecialists").is_some(){return Err("E_TYPE: coherent acquired Writing route controls".into());}
             let (selected,mut receipt)=crate::native_session::text_specialists::writing_program(program,route,&mut numeric,cancelled)?;

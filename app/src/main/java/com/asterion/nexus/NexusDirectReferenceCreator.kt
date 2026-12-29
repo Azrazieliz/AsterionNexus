@@ -102,7 +102,7 @@ internal object NexusDirectReferenceCreator {
 
     /** The decoded audio observation spans the complete recording, not its
      * first seconds. The source stays separate from waveform summaries. */
-    internal fun acoustic(file:File,signal:CancellationSignal):JSONObject=RandomAccessFile(file,"r").use{f->
+    internal fun acoustic(file:File,signal:CancellationSignal,retainOpeningSamples:Boolean=true):JSONObject=RandomAccessFile(file,"r").use{f->
         val fmt=NexusPcmEdit.inspect(f)
         val windows=minOf(24L,fmt.frames).toInt()
         val pulse=NexusCreatorPulseObservation(fmt.rate,fmt.frames)
@@ -135,7 +135,7 @@ internal object NexusDirectReferenceCreator {
             prior=mean
             // Preserve a small real contiguous sample per interval; this is
             // measured context, not a resynthesized or claimed vocal identity.
-            if(samples[index].length()<32)samples[index].put(mean)
+            if(retainOpeningSamples&&samples[index].length()<32)samples[index].put(mean)
         }
         JSONObject().put("schema","asterion.creator-acoustic-observation/1")
             .put("sampleRate",fmt.rate).put("channels",fmt.channels).put("frames",fmt.frames)
@@ -146,13 +146,13 @@ internal object NexusDirectReferenceCreator {
                 .put("observedOpeningSamples",samples[i])}))
     }
 
-    private fun acquire(c:Context,uri:Uri,dir:File,ordinal:Int,profile:String,maximum:Long,signal:CancellationSignal):Source{
+    private fun acquire(c:Context,uri:Uri,dir:File,ordinal:Int,profile:String,maximum:Long,signal:CancellationSignal,verifiedLibrary:Boolean=false):Source{
         require(uri.scheme=="content"&&(!uri.authority.isNullOrBlank()))
         val library=uri.authority==c.packageName+".library"
         val known=if(library)NexusLibraryProvider.selectedOriginal(c,uri).also{
             require(NexusLibraryProvider.uriForItem(c,it)==uri)
         }else null
-        require(library||NexusRetainedRead.has(c,uri)||c.checkUriPermission(uri,android.os.Process.myPid(),android.os.Process.myUid(),android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)==android.content.pm.PackageManager.PERMISSION_GRANTED)
+        require(library||(verifiedLibrary&&uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY)||NexusRetainedRead.has(c,uri)||c.checkUriPermission(uri,android.os.Process.myPid(),android.os.Process.myUid(),android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)==android.content.pm.PackageManager.PERMISSION_GRANTED)
         val name=known?.displayName?:runCatching{c.contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{r->if(r.moveToFirst())r.getString(0)else null}}.getOrNull()?:"Original "+(ordinal+1)
         val mime=known?.mime?:c.contentResolver.getType(uri).orEmpty()
         require(mime.startsWith(if(profile=="K05")"audio/" else "image/")){"Select a compatible original"}
@@ -188,6 +188,17 @@ internal object NexusDirectReferenceCreator {
                 try{NexusAnimationOriginalAudio.convertExistingToWav(stage,decoded,signal,true);acoustic(decoded,signal)}
                 catch(e:Exception){decoded.delete();throw e}
             }else NexusVisualKnowledge.sample(stage,expected,signal,true,false,null,null,c,fullResolution=true,directionalStyle=profile=="K04")
+            if(decoded!=null&&known!=null){
+                // Reuse already measured exact owner-selected Library audio.
+                // This does not initiate a second acquisition or influence
+                // Creator acceptance, and the personal projection discards
+                // ordered samples/no source audio is stored by this route.
+                try{
+                    val receipt=p.digest(JSONObject().put("source","verified-existing-library-reference")
+                        .put("sha256",expected).put("bytes",count))
+                    NexusPersonalAcousticPreference.retain(c,expected,count,observation,receipt)
+                }catch(e:android.os.OperationCanceledException){throw e}catch(_:Exception){signal.throwIfCanceled()}
+            }
             return@studyOriginal Source(stage,name,expected,mime,count,observation,pages,decodedAudio=decoded)
         }.let{return it}
     }
@@ -233,7 +244,7 @@ internal object NexusDirectReferenceCreator {
         NexusPhoneBudget.exclusive(c,signal){
             require(profile in setOf("K01","K03","K04","K05")&&title.isNotBlank()&&(profile=="K01"||originals.isNotEmpty()))
             require(profile!="K01"||!series.isNullOrBlank()&&!identity.isNullOrBlank())
-            if(libraryRoots!=null)require(profile=="K01"&&libraryRoots.keys==originals.toSet()&&libraryRoots.values.all(p.sha::matches))
+            if(libraryRoots!=null)require(profile in setOf("K01","K05")&&libraryRoots.keys==originals.toSet()&&libraryRoots.values.all(p.sha::matches))
             recheck()
             val pin=NexusApprovedCreateEdition.open(c,"E09",selected,signal)
             val admission=NexusIntegratedExecutables.retained(c,pin).admission
@@ -246,7 +257,7 @@ internal object NexusDirectReferenceCreator {
                 var remaining=maximum
                 val publicEvidence=ArrayList<NexusK07Wikidata.Source>()
                 val refs=originals.distinct().mapIndexed{index,uri->
-                    acquire(c,uri,lease.directory,index,profile,remaining,signal).also{
+                    acquire(c,uri,lease.directory,index,profile,remaining,signal,libraryRoots!=null).also{
                         remaining-=it.bytes
                         require(libraryRoots==null||it.sha==libraryRoots[uri]){"Recognized original changed"}
                     }.let{if(libraryRoots==null)it else it.copy(provenance="verified-library-original")}
@@ -279,7 +290,7 @@ internal object NexusDirectReferenceCreator {
                     require(refs.isNotEmpty()){"No attributed public image was found. Add an exact Character reference from the Library or device."}
                 }
                 val uniqueRefs=refs.distinctBy{it.sha}
-                if(libraryRoots!=null){require(uniqueRefs.size>=2);recheck()}
+                if(libraryRoots!=null){require(uniqueRefs.size>=if(profile=="K05")3 else 2);recheck()}
                 val sourceText=buildString{append(title);series?.let{append("\nSeries: ").append(it)};if(brief.isNotBlank())append("\n").append(brief)}
                 val journal=NexusDirectCreationJournal.open(c,pin,profile,project,JSONObject()
                     .put("title",title).put("briefSha256",p.digest(sourceText)).put("identity",identity?:JSONObject.NULL)
@@ -298,7 +309,7 @@ internal object NexusDirectReferenceCreator {
                         .put("native",observed.put("claimsCanonicalTruth",false))
                 }
                 val author=p.utf8(sourceText)
-                evidence.put(row(NexusCreatorIntake.hash(author),author.size.toLong(),"text/plain",if(libraryRoots==null)"owner-authored-reference-brief" else "library-identity-observation",
+                evidence.put(row(NexusCreatorIntake.hash(author),author.size.toLong(),"text/plain",if(libraryRoots==null)"owner-authored-reference-brief" else if(profile=="K05")"verified-library-performer-attribution" else "library-identity-observation",
                     JSONObject().put("modality","text").put("observations",JSONArray().put(JSONObject().put("selection",JSONObject().put("text",sourceText))))))
                 for(ref in uniqueRefs){
                     val original=row(ref.sha,ref.bytes,ref.mime,ref.provenance,

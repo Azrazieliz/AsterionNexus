@@ -423,7 +423,7 @@ internal object NexusK07Transfer {
     /** Exact name+series resolution against the current signed index. A
      * namesake from another work is never returned as a matching Character.
      * This is a read, not canonical admission or K01 creation. */
-    fun characterLookup(c:Context,name:String,series:String,s:CancellationSignal):List<JSONObject> = exclusive(c){
+    fun characterLookup(c:Context,name:String,series:String,s:CancellationSignal,exactIds:Boolean=false):List<JSONObject> = exclusive(c){
         require(name.isNotBlank()&&series.isNotBlank())
         val saved=checkNotNull(read(c));require(saved.optString("phase")=="local-k07")
         val file=retainedFile(c,saved,s);val prior=saved.getJSONObject("catalog")
@@ -439,13 +439,14 @@ internal object NexusK07Transfer {
             try{
                 fun query(code:String,label:String):List<JSONObject>{
                     s.throwIfCanceled()
-                    val q=JSONObject().put("method","nativeQuery").put("operation","canonicalCatalog").put("mode","resolve")
+                    val q=JSONObject().put("method","nativeQuery").put("operation","canonicalCatalog").put("mode",if(exactIds)"get" else "resolve")
                         .put("canonicalNamespace",code).put("namespace",namespace).put("revision",revision)
-                        .put("name",label).put("scope","*").put("locale","*")
+                        .apply{if(exactIds)put("canonicalId",label)else put("name",label).put("scope","*").put("locale","*")}
                     val res=JSONObject(reader.request(q.toString()))
                     require(res.getBoolean("complete")&&res.getString("revision")==revision&&res.getString("namespace")==namespace)
                     val entries=res.getJSONArray("entries")
-                    return (0 until entries.length()).map(entries::getJSONObject).filter{it.optString("lifecycle")!="retired"}
+                    return (0 until entries.length()).map(entries::getJSONObject).filter{it.optString("lifecycle")!="retired"&&
+                        (!exactIds||it.optString("canonicalId")==label)}
                 }
                 val works=query("SE",series).associateBy{it.getString("canonicalId")}
                 if(works.isEmpty())return@use emptyList()

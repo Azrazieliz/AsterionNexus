@@ -210,6 +210,8 @@ class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){
         val id=inputData.getString("id")?:return Result.failure()
         val generation=inputData.getLong("generation",-1)
         val initial=NexusArtworkJobs.current(c,id,generation)?:return Result.success()
+        val initiative=initial.getJSONObject("request").optString("originalInitiative").takeIf{it.isNotBlank()}
+        val power=initiative?.let{NexusOriginalInitiative.powerWatch(c,signal,it)}
         return try{
             setForegroundAsync(foreground(id)).get()
             if(!NexusArtworkJobs.update(c,id,generation,"running","Opening Artwork"))return Result.success()
@@ -227,7 +229,8 @@ class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){
             // expensive phases once the exact native master was retained.
             NexusArtworkJobs.result(c,initial)?.let{complete->
                 val plan=NexusArtworkJobs.plan(q.getJSONObject("plan"))
-                val delivery=NexusArtworkLibrary.publish(c,complete,signal)
+                initiative?.let{NexusOriginalInitiative.checkInitiative(c,it,signal)}
+            val delivery=NexusArtworkLibrary.publish(c,complete,signal)
                 NexusArtworkJobs.update(c,id,generation,"complete",if(delivery.cloudQueued)"${plan.outputFormat.title} saved · TeraBox sync queued" else "${plan.outputFormat.title} saved to Library",initial.getString("result"))
                 return Result.success()
             }
@@ -257,8 +260,7 @@ class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){
             var last=0L
             val production=if(q.has("originalInitiative"))NexusBackgroundLearningDemand.observe(c,signal)
                 else if(privateReview==null)NexusBackgroundLearningDemand.production(c)else null
-            val power=if(q.has("originalInitiative"))NexusOriginalInitiative.powerWatch(c,signal)else null
-            power.use{production.use{NexusIntegratedExecutables.learningLease(c,pin.profile){
+            production.use{NexusIntegratedExecutables.learningLease(c,pin.profile){
                 NexusProgressiveCanvas.run(c,pin,q.optString("originalBrief").takeIf{it.isNotBlank()} ?: if(pin.profile=="E02")"Original realistic photograph" else "Original anime illustration",width,height,q.getString("seed"),knowledge,null,null,signal,
                     approved=frame,project=if(privateReview==null)project else null,artwork=plan,
                     subjectLocalizerDigest=q.optString("subjectLocalizerDigest").takeIf(p.sha::matches),
@@ -271,7 +273,7 @@ class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){
                         last=now
                     }
                 }
-            }}}
+            }}
             signal.throwIfCanceled()
             if(privateReview!=null){
                 val complete=checkNotNull(privateSaved)
@@ -281,6 +283,7 @@ class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){
             val complete=checkNotNull(saved)
             val token=NexusResultReference.save(c,complete)
             check(NexusArtworkJobs.update(c,id,generation,"running","Native artwork complete · saving to Library",token)){"Artwork paused"}
+            initiative?.let{NexusOriginalInitiative.checkInitiative(c,it,signal)}
             val delivery=NexusArtworkLibrary.publish(c,complete,signal)
             NexusArtworkJobs.update(c,id,generation,"complete",if(delivery.cloudQueued)"${plan.outputFormat.title} saved · TeraBox sync queued" else "${plan.outputFormat.title} saved to Library",token)
             Result.success()
@@ -293,6 +296,6 @@ class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){
             }else{NexusArtworkJobs.update(c,id,generation,"blocked",e.message?:"Artwork could not finish");Result.failure()}
         }catch(failure:LinkageError){
             NexusArtworkJobs.update(c,id,generation,"blocked","Native Artwork runtime unavailable");Result.failure()
-        }
+        }finally{power?.close()}
     }
 }

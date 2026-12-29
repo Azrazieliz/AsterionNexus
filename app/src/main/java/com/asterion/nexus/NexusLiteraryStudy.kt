@@ -43,6 +43,7 @@ internal object NexusLiteraryStudy {
             }
             db.writableDatabase.insertWithOnConflict("study",null,row,SQLiteDatabase.CONFLICT_IGNORE)
         }finally{db.close()}
+        NexusLiterarySemantics.request(c,sha)
     }
     internal class Measure(row:JSONObject=JSONObject()){
         var words=row.optLong("words");private set
@@ -113,7 +114,27 @@ internal object NexusLiteraryStudy {
             return out
         }
     }
+    fun advance(c:Context,stop:()->Boolean):Boolean {
+        if(stop())return false
+        val signal=CancellationSignal()
+        val watcher=Thread{
+            try{while(!Thread.currentThread().isInterrupted){if(stop()){signal.cancel();break};Thread.sleep(250)}}catch(_:InterruptedException){}
+        }.apply{isDaemon=true;start()}
+        return try{advance(c,signal)}finally{watcher.interrupt()}
+    }
     fun advance(c:Context,signal:CancellationSignal):Boolean{
+        signal.throwIfCanceled()
+        val app=c.applicationContext
+        val turns=app.getSharedPreferences("nexus-literary-study-turn",Context.MODE_PRIVATE)
+        val semantic=turns.getBoolean("semantic",false)
+        check(turns.edit().putBoolean("semantic",!semantic).commit())
+        // One exact operation per slice. Native observation is independent
+        // of a long structural backlog, and unavailable native editions do
+        // not block the cheaper genuine factual study.
+        return if(semantic)NexusLiterarySemantics.advance(app,signal)||advanceMeasured(app,signal)
+            else advanceMeasured(app,signal)||NexusLiterarySemantics.advance(app,signal)
+    }
+    private fun advanceMeasured(c:Context,signal:CancellationSignal):Boolean{
         signal.throwIfCanceled()
         val app=c.applicationContext
         val helper=Store(app)

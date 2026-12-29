@@ -70,6 +70,37 @@ class NexusCharacterNeeds(private val store:LocalDatabase){
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
     }
+    fun request(series:String,character:String){
+        val db=store.writableDatabase;db.beginTransactionNonExclusive()
+        try{
+            db.execSQL("INSERT OR REPLACE INTO nexus_character_need(series,character) VALUES(?,?)",arrayOf(series,character))
+            db.execSQL("UPDATE nexus_character_knowledge_task SET next_attempt=0 WHERE series=? AND character=?",arrayOf(series,character))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
+    fun witnessCount(namespace:String,revision:String):Int=store.readableDatabase.rawQuery(
+        """SELECT count(DISTINCT w.original_sha) FROM nexus_character_downstream_witness w WHERE w.namespace=? AND w.revision=?
+         AND EXISTS($sourceSql AND n.source_sha=w.original_sha AND n.proof=w.receipt_sha)""",arrayOf(namespace,revision)).use{r->check(r.moveToFirst());r.getInt(0)}
+    fun bindExisting(series:String,character:String,namespace:String){
+        val db=store.writableDatabase;db.beginTransactionNonExclusive()
+        try{
+            db.execSQL("INSERT OR IGNORE INTO nexus_character_knowledge_task(series,character,namespace,state) VALUES(?,?,?,'existing')",
+                arrayOf(series,character,namespace))
+            db.execSQL("UPDATE nexus_character_knowledge_task SET namespace=? WHERE series=? AND character=? AND namespace IS NULL",
+                arrayOf(namespace,series,character))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
+    fun status(series:String,character:String):JSONObject=store.readableDatabase.rawQuery(
+        "SELECT namespace,state,detail,next_attempt FROM nexus_character_knowledge_task WHERE series=? AND character=?",
+        arrayOf(series,character)).use{r->
+        JSONObject().put("series",series).put("character",character).put("qualityAccepted",false).apply{
+            if(r.moveToFirst()){
+                put("namespace",r.getString(0)?:JSONObject.NULL);put("state",r.getString(1))
+                put("detail",r.getString(2));put("nextAttempt",r.getLong(3))
+            }else put("state","pending-or-unobserved")
+        }
+    }
     fun discover(limit:Int):Boolean{
         val db=store.writableDatabase
         db.beginTransactionNonExclusive()

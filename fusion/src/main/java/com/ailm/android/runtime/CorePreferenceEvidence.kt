@@ -32,6 +32,7 @@ object CorePreferenceEvidence {
         db.execSQL("CREATE TABLE IF NOT EXISTS core_preference_recompute(image_id INTEGER PRIMARY KEY,retry_after INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE IF NOT EXISTS core_preference_candidate_cursor(singleton INTEGER PRIMARY KEY CHECK(singleton=1),last_id INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE IF NOT EXISTS core_preference_dependency_cursor(domain TEXT PRIMARY KEY,completed INTEGER NOT NULL,target INTEGER NOT NULL,after_term TEXT NOT NULL)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS core_preference_fanout(domain TEXT NOT NULL,term TEXT NOT NULL,revision INTEGER NOT NULL,last_image INTEGER NOT NULL,PRIMARY KEY(domain,term))")
         for(table in listOf("core_preference_events","core_preference_dirty","core_preference_recompute")){
             val installed=db.rawQuery("PRAGMA table_info($table)",null).use{r->var present=false;while(r.moveToNext())if(r.getString(1)=="retry_after")present=true;present}
             if(!installed)db.execSQL("ALTER TABLE $table ADD COLUMN retry_after INTEGER NOT NULL DEFAULT 0")

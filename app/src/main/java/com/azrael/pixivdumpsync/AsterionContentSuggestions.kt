@@ -12,6 +12,8 @@ import com.asterion.videoflow.VideoDb
 import com.asterion.videoflow.VideoEngine
 import com.asterion.nexus.NexusOriginalStore
 import com.asterion.nexus.NexusRegistry
+import com.asterion.nexus.NexusPersonalUnderstanding
+import com.asterion.nexus.NexusPreferenceEvidence
 import org.json.JSONObject
 import java.text.Normalizer
 import java.util.Locale
@@ -115,12 +117,121 @@ object AsterionContentSuggestions {
         val text=interestTerms(raw).joinToString("\n")
         if(prior!=interests(context))return false
         val prefs=context.getSharedPreferences("asterion_recommendations",Context.MODE_PRIVATE)
+        val revision=java.util.UUID.randomUUID().toString()
+        val at=System.currentTimeMillis()
+        val priorAt=prefs.getLong("private_suggestion_observed_at",0)
+        val change=JSONObject().put("priorText",prior.text).put("priorRevision",prior.revision).put("priorAt",priorAt)
+            .put("nextText",text).put("nextRevision",revision).put("nextAt",at)
         check(prefs.edit().putString("private_suggestion_terms",text)
-            .putString("private_suggestion_revision",java.util.UUID.randomUUID().toString()).commit())
+            .putString("private_suggestion_revision",revision).putLong("private_suggestion_observed_at",at)
+            .putString("authority-interest-event:"+revision,change.toString()).commit())
+        NexusPreferenceEvidence.nudge(context)
         return true
     }
 
     private fun feedback(context:Context)=context.getSharedPreferences("nexus_discovery_feedback",Context.MODE_PRIVATE)
+    private const val AUTHORITY_EVENT="authority-event:"
+    private const val AUTHORITY_HISTORY="authority-history-recovered"
+    private fun stagedFeedback(edit:android.content.SharedPreferences.Editor,key:String,prior:String?,next:String?){
+        val id=java.util.UUID.randomUUID().toString()
+        edit.putString(AUTHORITY_EVENT+id,JSONObject().put("key",key)
+            .put("prior",prior?:JSONObject.NULL).put("next",next?:JSONObject.NULL)
+            .put("at",System.currentTimeMillis()).toString())
+    }
+
+    /** Explicit recommendation relevance is about this candidate in the
+     * recommendation context, not proven enjoyment of the actual work. */
+    private fun authorityChoice(context:Context,key:String,raw:String):String?{
+        val row=runCatching{JSONObject(raw)}.getOrNull()?:return null
+        if(row.optString("evidence")!="owner_preference")return null
+        val choice=retainedChoice(raw)?.takeIf{it.identity==key}?:return null
+        val revision=row.optString("revision").takeIf{it.isNotBlank()}?:return null
+        if(choice.updatedAt<=0)return null
+        val event="suggestion-relevance:$key:$revision"
+        val title=choice.title.takeIf(String::isNotBlank)?:"candidate"
+        NexusPersonalUnderstanding.recordStatement(context,"Recommendations",
+            NexusPersonalUnderstanding.Facet("recommendation-relevance","candidate",title),
+            if(choice.accepted)100 else 0,mapOf("purpose" to "local suggestions","candidate" to key),
+            event,choice.updatedAt)
+        return event
+    }
+
+    /** The existing local interest editor is explicit presentation intent.
+     * Removing a phrase withdraws its prior statement; it does not create an
+     * artificial negative rating for a work, creator or topic. */
+    private fun interestStatement(context:Context,title:String,revision:String,at:Long):String?{
+        if(revision.isBlank()||title.isBlank())return null
+        val id=(if(at==0L)"legacy:" else "")+"local-interest:$revision:"+NexusOriginalStore.sourceKey(title.lowercase(Locale.ROOT))
+        NexusPersonalUnderstanding.recordStatement(context,"Recommendations",
+            NexusPersonalUnderstanding.Facet("presentation-interest","phrase",title),100,
+            mapOf("purpose" to "local suggestions"),id,at)
+        return id
+    }
+    private fun advanceInterestEvidence(context:Context,stop:()->Boolean):Boolean {
+        val prefs=context.getSharedPreferences("asterion_recommendations",Context.MODE_PRIVATE)
+        val pending=prefs.all.entries.mapNotNull{(name,raw)->
+            if(!name.startsWith("authority-interest-event:")||raw !is String)null else
+                runCatching{Triple(name,raw,JSONObject(raw))}.getOrNull()
+        }.sortedBy{it.third.optLong("nextAt")}.take(4)
+        var progress=false
+        for((name,raw,row) in pending){
+            if(stop())return progress
+            try {
+                for(phrase in interestTerms(row.getString("priorText"))){
+                    interestStatement(context,phrase,row.getString("priorRevision"),row.getLong("priorAt"))
+                        ?.let{NexusPersonalUnderstanding.retract(context,it)}
+                }
+                for(phrase in interestTerms(row.getString("nextText")))
+                    interestStatement(context,phrase,row.getString("nextRevision"),row.getLong("nextAt"))
+                if(prefs.getString(name,null)==raw)check(prefs.edit().remove(name).commit())
+                progress=true
+            }catch(error:Exception){android.util.Log.w("NexusPreferenceEvidence","Local presentation interests retained for retry",error)}
+        }
+        if(!stop()&&pending.isEmpty()&&!prefs.getBoolean("authority-interest-recovered",false)){
+            val previous=interests(context)
+            val stamp=prefs.getLong("private_suggestion_observed_at",0)
+            for(phrase in interestTerms(previous.text))interestStatement(context,phrase,previous.revision,stamp)
+            if(previous==interests(context))check(prefs.edit().putBoolean("authority-interest-recovered",true).commit())
+            progress=true
+        }
+        return progress
+    }
+
+    /** Resume exact save/Undo transitions. Legacy rows from acquisition are
+     * never imported; only explicit owner evidence survives recovery. */
+    internal fun advancePreferenceEvidence(context:Context,stop:()->Boolean):Boolean{
+        val prefs=feedback(context)
+        var progress=false
+        val pending=prefs.all.entries.mapNotNull{(name,raw)->
+            if(!name.startsWith(AUTHORITY_EVENT)||raw !is String)null else
+                runCatching{Triple(name,raw,JSONObject(raw))}.getOrNull()
+        }.sortedBy{it.third.optLong("at")}.take(24)
+        for((name,raw,row) in pending){
+            if(stop())return progress
+            try {
+                val key=row.getString("key")
+                val prior=if(row.isNull("prior"))null else row.getString("prior")
+                val next=if(row.isNull("next"))null else row.getString("next")
+                prior?.let{authorityChoice(context,key,it)}?.let{NexusPersonalUnderstanding.retract(context,it)}
+                next?.let{authorityChoice(context,key,it)}
+                if(prefs.getString(name,null)==raw)check(prefs.edit().remove(name).commit())
+                progress=true
+            }catch(error:Exception){android.util.Log.w("NexusPreferenceEvidence","Recommendation feedback retained for retry",error)}
+        }
+        if(stop())return progress
+        // Historical explicit decisions are owner actions, unlike arbitrary
+        // provider likes or a visit to a recommendation.
+        if(!prefs.getBoolean(AUTHORITY_HISTORY,false)){
+            for((key,value) in prefs.all){
+                if(stop())return progress
+                if(key.matches(Regex("[0-9a-f]{64}"))&&value is String)authorityChoice(context,key,value)
+            }
+            check(prefs.edit().putBoolean(AUTHORITY_HISTORY,true).commit())
+            progress=true
+        }
+        return if(stop())progress else advanceInterestEvidence(context,stop)||progress
+    }
+
 
     internal data class PreferenceUndo(val key:String,val installed:String,val previous:String?)
 
@@ -150,7 +261,9 @@ object AsterionContentSuggestions {
         val prefs=feedback(context)
         val previous=prefs.getString(key,null)
         val edit=prefs.edit().putString(key,row)
-        if(confirm)check(edit.commit()) else edit.apply()
+        stagedFeedback(edit,key,previous,row)
+        check(edit.commit())
+        NexusPreferenceEvidence.nudge(context)
         return PreferenceUndo(key,row,previous)
     }
 
@@ -160,8 +273,15 @@ object AsterionContentSuggestions {
         val prefs=feedback(context)
         if(prefs.getString(change.key,null)!=change.installed)return false
         val edit=prefs.edit()
-        if(change.previous==null)edit.remove(change.key) else edit.putString(change.key,change.previous)
-        if(confirm)check(edit.commit()) else edit.apply()
+        val previous=change.previous?.let{raw->runCatching{JSONObject(raw)}.getOrNull()?.let{row->
+            if(row.optString("evidence")=="owner_preference")
+                row.put("revision",java.util.UUID.randomUUID().toString()).put("updated",System.currentTimeMillis()).toString()
+            else raw
+        }?:raw}
+        if(previous==null)edit.remove(change.key) else edit.putString(change.key,previous)
+        stagedFeedback(edit,change.key,change.installed,previous)
+        check(edit.commit())
+        NexusPreferenceEvidence.nudge(context)
         return true
     }
 

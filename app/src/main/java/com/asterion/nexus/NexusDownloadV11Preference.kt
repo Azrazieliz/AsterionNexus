@@ -21,7 +21,8 @@ internal object NexusDownloadV11Preference {
     private fun clean(raw:String)=Normalizer.normalize(raw,Normalizer.Form.NFKC).trim().takeIf{
         it.isNotBlank()&&!it.contains("://")&&!it.contains("magnet:",true)&&it.none(Char::isISOControl)
     }
-    fun cohort(module:String,identity:String)= "download-group:"+hash(module.lowercase(Locale.ROOT)+"\u0000"+identity)
+    fun cohort(module:String,identity:String,memberId:String?=null)= "download-group:"+hash(module.lowercase(Locale.ROOT)+"\u0000"+identity+
+        (memberId?.let{"\u0000"+it}?:""))
     private val keys=mapOf("tags" to "tag","tag" to "tag","genres" to "genre","genre" to "genre",
         "creator" to "creator","creators" to "creator","artist" to "artist","artists" to "artist",
         "author" to "author","authors" to "author","series" to "series","character" to "character",
@@ -47,7 +48,7 @@ internal object NexusDownloadV11Preference {
         val digest=(verifiedSha?:members.singleOrNull()?.sha256)?.lowercase(Locale.ROOT)?.takeIf{it.matches(Regex("[0-9a-f]{64}"))}
         return Understanding.Work(module,digest?.let{"sha:"+it}
             ?:"download:"+hash(w.sourceId+"\u0000"+w.identity+"\u0000"+w.edition+"\u0000"+m?.id.orEmpty()),
-            cohort(module,w.identity),facets(raw.toString()))
+            cohort(module,w.identity,m?.id),facets(raw.toString()))
     }
     private fun bytes(members:List<Member>):Long?{
         if(members.isEmpty()||members.any{it.bytes==null||it.bytes<=0})return null
@@ -55,8 +56,8 @@ internal object NexusDownloadV11Preference {
     }
     fun unknown(w:Work):Work{
         fun clear(raw:String)=json(raw).apply{
-            listOf("preferenceFingerprint","preferenceIdentity","preferenceCohort","preferenceMatched","preferenceAvoided",
-                "personalRating","suggestedRating","suggestedRatingConfidence","suggestedRatingRevision","suggestedRatingSupport","suggestedRatingReason")
+            listOf("preferenceFingerprint","preferenceIdentity","preferenceCohort","preferenceDependencies","preferenceMatched","preferenceAvoided",
+                "personalRating","suggestedRating","suggestedRatingConfidence","suggestedRatingRevision","suggestedRatingSupport","suggestedRatingReason","preferenceFamiliarSubject","preferenceFamiliarCreator","preferenceFamiliarSeries")
                 .forEach(::remove)
             put("preferenceProjection",SCHEMA);put("preferenceEligible",false);put("preferenceDecision","UNKNOWN")
         }.toString()
@@ -78,20 +79,26 @@ internal object NexusDownloadV11Preference {
         val follow=m==null&&w.module=="Audio"&&w.followed
         val revision=Understanding.dependencyRevision(c,d)
         val fingerprint=hash(d.toString()+"\u0000"+revision+"\u0000"+size+"\u0000"+typical+"\u0000"+follow+"\u0000"+w.completeInventory)
-        if(metadata.optString("preferenceProjection")==SCHEMA&&metadata.optString("preferenceFingerprint")==fingerprint)return metadata.toString()
+        if(metadata.optString("preferenceProjection")==SCHEMA&&metadata.optString("preferenceFingerprint")==fingerprint&&
+            metadata.optJSONArray("preferenceDependencies")!=null)return metadata.toString()
+        val dependencies=Understanding.dependencyTerms(c,d).sorted()
         val actual=Understanding.ownerRating(c,d)
         val estimate=if(actual==null)Understanding.predict(c,d)else null
         val value=actual?.let{NexusDownloadPreferenceChoice.Value(it,1.0,true)}
             ?:estimate?.let{NexusDownloadPreferenceChoice.Value(it.rating,it.confidence)}
         val choice=NexusDownloadPreferenceChoice.evaluate(NexusDownloadPreferenceChoice.Opportunity(value,size,typical,follow))
         listOf("preferenceMatched","preferenceAvoided","personalRating","suggestedRating","suggestedRatingConfidence",
-            "suggestedRatingRevision","suggestedRatingSupport","suggestedRatingReason").forEach(metadata::remove)
+            "suggestedRatingRevision","suggestedRatingSupport","suggestedRatingReason","preferenceFamiliarSubject","preferenceFamiliarCreator","preferenceFamiliarSeries").forEach(metadata::remove)
         if(actual!=null)metadata.put("personalRating",actual)
         if(estimate!=null)metadata.put("suggestedRating",estimate.rating).put("suggestedRatingConfidence",estimate.confidence)
             .put("suggestedRatingRevision",estimate.revision).put("suggestedRatingSupport",estimate.support)
             .put("suggestedRatingReason",estimate.reason)
+            .put("preferenceFamiliarSubject",estimate.familiarSubject?:JSONObject.NULL)
+            .put("preferenceFamiliarCreator",estimate.familiarCreator?:JSONObject.NULL)
+            .put("preferenceFamiliarSeries",estimate.familiarSeries?:JSONObject.NULL)
         return metadata.put("preferenceProjection",SCHEMA).put("preferenceFingerprint",fingerprint)
             .put("preferenceIdentity",d.identity).put("preferenceCohort",d.cohort)
+            .put("preferenceDependencies",JSONArray(dependencies))
             .put("preferenceEligible",w.completeInventory&&choice==NexusDownloadPreferenceChoice.Result.ACQUIRE)
             .put("preferenceDecision",choice.name).toString()
     }
@@ -130,14 +137,31 @@ internal object NexusDownloadV11Preference {
             .putString("$module:prefer",JSONArray(topics.prefer).toString()).putString("$module:avoid",JSONArray(topics.avoid).toString()).apply()
         return topics
     }
+    /** Prefer a genuinely unfamiliar subject or creator, measured against
+     * independent owner-rated works, rather than merely an absent keyword.
+     * This is a catalogue discovery direction, not acquisition permission. */
+    fun explorationFacets(c:Context,w:Work,known:Set<String>):List<String>{
+        val d=descriptor(w);val facts=d.facets.filter{it.key!="title"&&it.value.lowercase(Locale.ROOT) !in known}
+        val familiarity=runCatching{Understanding.familiarity(c,d)}.getOrNull()
+        val novel=facts.filter{f->when(f.key){
+            "character","subject","identity"->familiarity?.subject==false
+            "creator","artist","author","performer","studio"->familiarity?.creator==false
+            "series","franchise"->familiarity?.series==false
+            else->false
+        }}
+        return (if(novel.isNotEmpty())novel else facts).map{it.value}.distinctBy{it.lowercase(Locale.ROOT)}
+    }
     fun recordDisplayed(c:Context,w:Work,m:Member?=null){
         val data=json(m?.metadata?:w.metadata)
         if(data.optString("preferenceProjection")!=SCHEMA||!data.has("suggestedRating")||data.has("personalRating"))return
         val base=descriptor(w,m)
         val d=base.copy(identity=data.optString("preferenceIdentity").ifBlank{base.identity},
             cohort=data.optString("preferenceCohort").ifBlank{base.cohort})
+        fun known(key:String)=data.opt(key) as? Boolean
         val estimate=Understanding.Estimate(data.getInt("suggestedRating"),data.getDouble("suggestedRatingConfidence"),
-            data.getLong("suggestedRatingRevision"),data.getInt("suggestedRatingSupport"),data.optString("suggestedRatingReason"))
+            data.getLong("suggestedRatingRevision"),data.getInt("suggestedRatingSupport"),data.optString("suggestedRatingReason"),
+            familiarSubject=known("preferenceFamiliarSubject"),familiarCreator=known("preferenceFamiliarCreator"),
+            familiarSeries=known("preferenceFamiliarSeries"))
         NexusPreferencePredictionJournal.remember(c,d,estimate)
     }
     fun recordUsed(c:Context,w:Work){

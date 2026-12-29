@@ -762,6 +762,64 @@ Complete draft:
         b.output(&result)?;Ok(result)
     }
 
+    /// Personal reading uses the acquired E07 parser on exact indexed
+    /// source bytes. It neither generates a passage nor admits a Knowledge
+    /// revision. Only agreed literal-backed predicate/role distributions
+    /// leave the native boundary; unknown and truncated readings abstain.
+    pub(crate) fn literary_observation(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        use std::collections::BTreeMap;
+        let manifest=&self.source.reader.manifest().manifest;
+        if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
+            q["expected"]!=self.source.revision()||!manifest.dependencies.is_empty()||
+            manifest.profile!=Some(Profile::Executable(7)){
+            return Err("E_PERMISSION: current self-contained Writing edition required".into())
+        }
+        let literal=q["literal"].as_str().ok_or("E_TYPE: exact literary source")?;
+        if literal.is_empty()||q["literalSha256"]!=sha_text(literal){
+            return Err("E_INTEGRITY: literary source literal changed".into())
+        }
+        let export=manifest.exports.get("produce/document").ok_or("E_INCOMPLETE: signed Writing source observer")?;
+        let mechanism_id=export.object.to_string();
+        let mechanism=self.source.record("mechanisms",&mechanism_id,b)?.ok_or("E_INCOMPLETE: signed Writing mechanism")?;
+        let program=operative::field(&mechanism["payload"],"program")?.to_owned();
+        let request=json!({"kernel":"sequence.decode","program":program,"ownerLiteraryObservation":true,
+            "inputs":{"literal":literal,"literalSha256":q["literalSha256"]}});
+        let readback=crate::native_kernels::request(&request,&self.source,&mechanism_id,b,false,None,None,None,
+            &self.acceleration_qualifications,self.inference_scratch.as_deref(),&self.trust,self.observed_authority_time()?)?;
+        b.check()?;
+        if cancel.load(std::sync::atomic::Ordering::Acquire){
+            return Err("E_CANCELLED: literary observation".into())
+        }
+        let pin=readback["parserProgramDigest"].as_str().filter(|v|v.len()==64&&v.bytes().all(|c|c.is_ascii_hexdigit()))
+            .ok_or("E_INTEGRITY: literary parser identity")?;
+        let compact=compact_narrative_observation(literal,&readback,b)?;
+        let mut counts=BTreeMap::<(String,Vec<String>,String,bool),u64>::new();
+        if let Some(observation)=&compact{
+            for claim in observation["claims"].as_array().into_iter().flatten(){
+                b.charge(1,0)?;
+                let atom=&claim["atom"];
+                let predicate=atom["predicate"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual literary predicate")?;
+                let roles=atom["arguments"].as_array().ok_or("E_TYPE: actual literary arguments")?.iter()
+                    .map(|a|a["type"].as_str().filter(|v|!v.is_empty()).map(str::to_owned).ok_or("E_TYPE: actual literary role".into()))
+                    .collect::<Result<Vec<_>>>()?;
+                let commitment=claim["commitment"].as_str().ok_or("E_TYPE: actual literary commitment")?;
+                let negative=atom["negative"].as_bool().ok_or("E_TYPE: actual literary polarity")?;
+                let count=counts.entry((predicate.to_owned(),roles,commitment.to_owned(),negative)).or_default();
+                *count=count.checked_add(1).ok_or("E_LIMIT: literary claim distribution")?;
+            }
+        }
+        let claim_count=counts.values().try_fold(0u64,|sum,n|sum.checked_add(*n).ok_or("E_LIMIT: literary claim count"))?;
+        let profiles=counts.into_iter().map(|((predicate,roles,commitment,negative),count)|json!({
+            "predicate":predicate,"argumentRoles":roles,"commitment":commitment,"negative":negative,"count":count
+        })).collect::<Vec<_>>();
+        let result=json!({"schema":"asterion.personal-literary-observation/1","namespace":self.source.namespace(),
+            "revision":self.source.revision(),"literalSha256":q["literalSha256"],"parserProgramDigest":pin,
+            "state":if claim_count>0{"observed"}else{"unresolved"},"claimCount":claim_count,"profile":profiles,
+            "crossWindowSemanticContinuityUnverified":readback["crossWindowSemanticContinuityUnverified"]==true,
+            "independentAcceptance":false,"canonicalWrite":false});
+        b.output(&result)?;Ok(result)
+    }
+
     pub(crate) fn writing_section(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let manifest=&self.source.reader.manifest().manifest;
         if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||

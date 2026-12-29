@@ -8050,12 +8050,29 @@ object StandaloneRuntime {
             val terms=port.changed(domain,state.complete,state.after,128)
             db.beginTransactionNonExclusive()
             try {
-                for(term in terms)db.execSQL("""INSERT OR IGNORE INTO core_preference_recompute(image_id)
-                    SELECT image_id FROM core_preference_candidate_terms WHERE domain=? AND term=?""",arrayOf(domain,term))
+                for(term in terms)db.execSQL("INSERT OR REPLACE INTO core_preference_fanout(domain,term,revision,last_image) VALUES(?,?,?,0)",
+                    arrayOf(domain,term,target))
                 db.execSQL("INSERT OR REPLACE INTO core_preference_dependency_cursor(domain,completed,target,after_term) VALUES(?,?,?,?)",
                     if(terms.size<128)arrayOf(domain,target,target,"") else arrayOf(domain,state.complete,target,terms.last()))
                 db.setTransactionSuccessful()
                 progress=true
+            }finally{db.endTransaction()}
+        }
+        if(stop())return progress
+        data class Fanout(val domain:String,val term:String,val revision:Long,val after:Int)
+        val fanout=db.rawQuery("SELECT domain,term,revision,last_image FROM core_preference_fanout ORDER BY revision,domain,term LIMIT 1",null).use{r->
+            if(r.moveToFirst())Fanout(r.getString(0),r.getString(1),r.getLong(2),r.getInt(3)) else null}
+        if(fanout!=null){
+            db.beginTransactionNonExclusive()
+            try {
+                val affected=db.rawQuery("SELECT image_id FROM core_preference_candidate_terms WHERE domain=? AND term=? AND image_id>? ORDER BY image_id LIMIT 256",
+                    arrayOf(fanout.domain,fanout.term,fanout.after.toString())).use{r->buildList{while(r.moveToNext())add(r.getInt(0))}}
+                for(image in affected)db.execSQL("INSERT OR IGNORE INTO core_preference_recompute(image_id) VALUES(?)",arrayOf(image))
+                if(affected.size<256)db.delete("core_preference_fanout","domain=? AND term=? AND revision=?",
+                    arrayOf(fanout.domain,fanout.term,fanout.revision.toString()))
+                else db.execSQL("UPDATE core_preference_fanout SET last_image=? WHERE domain=? AND term=? AND revision=?",
+                    arrayOf(affected.last(),fanout.domain,fanout.term,fanout.revision))
+                db.setTransactionSuccessful();progress=true
             }finally{db.endTransaction()}
         }
         if(stop())return progress

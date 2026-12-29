@@ -63,8 +63,10 @@ internal class NexusInitiativeWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 if(heavy)NexusPhoneBudget.ready(c,signal)
                 val changed=journal.run(lane,::stop){when(lane){
                     "evidence"->NexusPreferenceEvidence.runSlice(c,::stop)
-                    "knowledge"->NexusKnowledgeAutonomy.runSlice(c,::stop)
-                    "creative"->NexusOriginalInitiative.advance(c,::stop)
+                    "knowledge"->{val intent=runCatching{NexusPersistentIntent.advanceKnowledge(c,signal)}.getOrDefault(false)
+                        NexusKnowledgeAutonomy.runSlice(c,::stop)||intent}
+                    "creative"->{val intent=runCatching{NexusPersistentIntent.advanceCreative(c,signal)}.getOrDefault(false)
+                        NexusOriginalInitiative.advance(c,::stop)||intent}
                     "improvement"->NexusCreatorAutoStudy.advance(c,signal)
                     else->false
                 }}
@@ -118,6 +120,7 @@ internal class NexusInitiativeWorker(c:Context,p:WorkerParameters):Worker(c,p){
             // WorkManager enrollment may wait for its own database. Do not
             // hold the application's existing native recovery or UI launch.
             kotlin.concurrent.thread(name="nexus-initiative-enrollment",isDaemon=true){
+                runCatching{NexusObjectiveControlWorker.wake(app)}
                 runCatching{ensure(app)}.onFailure{android.util.Log.w("NexusInitiative","Autonomous continuation scheduling deferred")}
             }
         }

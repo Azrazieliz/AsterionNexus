@@ -142,7 +142,7 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
         val c=applicationContext;val id=inputData.getString("id")?:return Result.failure();val generation=inputData.getLong("generation",-1)
         val admitted=NexusAnimationStudioJobs.current(c,id,generation)?:return Result.success()
         val background=if(admitted.getJSONObject("request").has("originalInitiative"))NexusBackgroundLearningDemand.observe(c,signal)else null
-        val power=if(background!=null)NexusOriginalInitiative.powerWatch(c,signal)else null
+        val power=if(background!=null)NexusOriginalInitiative.powerWatch(c,signal,admitted.getJSONObject("request").getString("originalInitiative"))else null
         return try{setForegroundAsync(foreground(id)).get();NexusAnimationStudioJobs.locked(c,id){
             val row=NexusAnimationStudioJobs.current(c,id,generation)?:return@locked Result.success();val q=row.getJSONObject("request")
             fun progress(message:String){signal.throwIfCanceled();if(!NexusAnimationStudioJobs.update(c,id,generation,"running",message))throw android.os.OperationCanceledException()}
@@ -226,6 +226,7 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
             }
             val result=NexusIntegratedResults.sequence(c,pin,key);require(result.take==take);NexusIntegratedResults.verify(result.file,result.saved,signal)
             progress("Saving the completed animation to Library")
+            q.optString("originalInitiative").takeIf{it.isNotBlank()}?.let{NexusOriginalInitiative.checkInitiative(c,it,signal)}
             NexusAnimationLibrary.publish(c,pin,result,NexusAnimationStudioPlan.Format.valueOf(q.getString("format")),signal)
             val rigs=if(take.shots.any{it.surface?.skin!=null||it.surface?.generalRigClip!=null}){
                 progress("Saving the reusable animated model to Library");NexusAnimationLibrary.publishRig(c,pin,result,signal,::progress)

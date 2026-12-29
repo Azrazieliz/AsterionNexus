@@ -1,0 +1,382 @@
+package com.asterion.nexus
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import android.os.CancellationSignal
+import android.os.OperationCanceledException
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+/** Durable meaning of a goal, separate from the producer's execution journal.
+ * Explicit directions, inferred interests, and ongoing maintenance remain
+ * distinguishable; no arbitrary commands, account grants, or Download
+ * dispatcher. Exact worker IDs and generation fences join native outcomes. */
+internal object NexusPersistentIntent {
+    private val contract=NexusIntentContract
+    private class Store(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-persistent-objectives.db",null,1){
+        override fun onCreate(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE objective(id TEXT PRIMARY KEY,kind TEXT NOT NULL,origin TEXT NOT NULL,mode TEXT NOT NULL,revision INTEGER NOT NULL,generation INTEGER NOT NULL,desired TEXT NOT NULL,phase TEXT NOT NULL,due INTEGER NOT NULL,updated INTEGER NOT NULL,body TEXT NOT NULL)")
+            db.execSQL("CREATE INDEX objective_due ON objective(kind,desired,due,origin,updated)")
+            db.execSQL("CREATE TABLE event(id TEXT PRIMARY KEY,objective TEXT NOT NULL,body TEXT NOT NULL,revision INTEGER NOT NULL)")
+            db.execSQL("CREATE TABLE retired(work TEXT PRIMARY KEY,objective TEXT NOT NULL,generation INTEGER NOT NULL,updated INTEGER NOT NULL,nextAt INTEGER NOT NULL DEFAULT 0)")
+            db.execSQL("CREATE TABLE outcome(objective TEXT NOT NULL,generation INTEGER NOT NULL,receipt TEXT NOT NULL,PRIMARY KEY(objective,generation)) WITHOUT ROWID")
+            db.execSQL("CREATE TABLE interest_scan(profile TEXT PRIMARY KEY,revision INTEGER NOT NULL,offset INTEGER NOT NULL,checked INTEGER NOT NULL,complete INTEGER NOT NULL)")
+        }
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("Unsupported objective migration")
+    }
+    private inline fun <T> read(c:Context,block:(SQLiteDatabase)->T):T{
+        val helper=Store(c);try{return block(helper.readableDatabase)}finally{helper.close()}
+    }
+    private inline fun <T> write(c:Context,block:(SQLiteDatabase)->T):T{
+        val helper=Store(c);try{
+            val db=helper.writableDatabase;db.beginTransactionNonExclusive()
+            try{val result=block(db);db.setTransactionSuccessful();return result}finally{db.endTransaction()}
+        }finally{helper.close()}
+    }
+    private fun load(db:SQLiteDatabase,id:String):JSONObject?=db.rawQuery("SELECT body FROM objective WHERE id=?",arrayOf(id)).use{
+        if(it.moveToFirst())JSONObject(it.getString(0))else null
+    }
+    private fun save(db:SQLiteDatabase,row:JSONObject){
+        row.put("updated",System.currentTimeMillis())
+        val values=ContentValues().apply{
+            for(k in listOf("id","kind","origin","mode","desired","phase"))put(k,row.getString(k))
+            for(k in listOf("revision","generation","due","updated"))put(k,row.getLong(k))
+            put("body",row.toString())
+        }
+        check(db.insertWithOnConflict("objective",null,values,SQLiteDatabase.CONFLICT_REPLACE)>=0)
+    }
+    private fun deterministicWork(row:JSONObject):String=UUID.nameUUIDFromBytes(NexusCorpusProtocol.utf8(NexusCorpusProtocol.canonical(
+        JSONObject().put("objective",row.getString("id")).put("revision",row.getLong("generation").toString())))).toString()
+    private fun retire(db:SQLiteDatabase,row:JSONObject){
+        if(row.optString("kind")!="creative")return
+        val work=row.optString("workId").takeIf{it.isNotBlank()}?:deterministicWork(row)
+        if(row.optString("phase")=="verified")return
+        db.insertWithOnConflict("retired",null,ContentValues().apply{
+            put("work",work);put("objective",row.getString("id"));put("generation",row.getLong("generation"));put("updated",System.currentTimeMillis())
+        },SQLiteDatabase.CONFLICT_IGNORE)
+    }
+    private fun definition(row:JSONObject,d:NexusIntentContract.Definition){
+        row.put("kind",d.kind).put("mode",d.mode).put("definition",d.wire())
+    }
+    /** Exactly one owner mutation event; an old offline replay must never
+     * resurrect a canceled generation. Producer phase updates do not alter
+     * the owner's revision. */
+    fun mutate(c:Context,request:NexusIntentContract.Mutation):JSONObject{
+        val result=write(c){db->
+            val command=JSONObject().put("id",request.id).put("expectedRevision",request.expectedRevision).put("action",request.action)
+                .apply{request.definition?.let{put("definition",it.wire())}}
+            val oldEvent=db.rawQuery("SELECT objective,body,revision FROM event WHERE id=?",arrayOf(request.event)).use{
+                if(it.moveToFirst())Triple(it.getString(0),it.getString(1),it.getLong(2))else null
+            }
+            if(oldEvent!=null){
+                require(oldEvent.first==request.id&&NexusCorpusProtocol.same(JSONObject(oldEvent.second),command))
+                return@write JSONObject().put("objectiveId",request.id).put("revision",oldEvent.third).put("duplicate",true)
+            }
+            val old=load(db,request.id)
+            check((old?.getLong("revision")?:0L)==request.expectedRevision){"OBJECTIVE_REVISION_CONFLICT"}
+            val row=if(request.action=="create"){
+                require(old==null)
+                JSONObject().put("id",request.id).put("origin","explicit").put("revision",1L).put("generation",1L)
+                    .put("desired","active").put("phase","pending").put("due",0L).apply{definition(this,checkNotNull(request.definition))}
+            }else{
+                val r=checkNotNull(old)
+                val desired=r.getString("desired")
+                val terminal=desired in setOf("cancelled","complete")
+                when(request.action){
+                    "correct"->{
+                        require(desired!="cancelled")
+                        val next=checkNotNull(request.definition)
+                        if(r.getString("origin")!="explicit"||!NexusCorpusProtocol.same(r.getJSONObject("definition"),next.wire())){
+                            retire(db,r);r.remove("workId");r.remove("receipt");r.remove("evidence");r.remove("observed");r.remove("ownerAdoptedInference")
+                            r.put("origin","explicit").put("generation",Math.addExact(r.getLong("generation"),1L))
+                                .put("desired",if(desired=="paused")"paused" else "active").put("phase","pending").put("due",0L)
+                            definition(r,next)
+                        }
+                    }
+                    "pause"->{require(!terminal);r.put("desired","paused").put("due",0L)
+                        if(r.getString("kind")=="creative")r.put("phase","pause-pending")}
+                    "resume"->{require(desired in setOf("paused","inferred-hold"));r.put("desired","active").put("due",0L)
+                        if(r.getString("origin")=="inferred")r.put("origin","explicit").put("ownerAdoptedInference",true)
+                        if(r.getString("kind")=="creative")r.put("phase","paused")}
+
+                    "cancel"->{require(!terminal);retire(db,r);r.put("desired","cancelled").put("due",0L)}
+                    else->error("Unknown mutation")
+                }
+                r.put("revision",Math.addExact(r.getLong("revision"),1L));r
+            }
+            save(db,row)
+            db.insertOrThrow("event",null,ContentValues().apply{
+                put("id",request.event);put("objective",request.id);put("body",command.toString());put("revision",row.getLong("revision"))
+            })
+            JSONObject().put("objectiveId",request.id).put("revision",row.getLong("revision")).put("duplicate",false)
+        }
+        // Producer transitions occur via their own worker, not the Binder
+        // response. A correction cannot launch a remote action directly.
+        runCatching{NexusObjectiveControlWorker.wake(c)}
+        runCatching{NexusInitiativeWorker.nudge(c,"creative")};runCatching{NexusInitiativeWorker.nudge(c,"knowledge")}
+        return result
+    }
+    fun query(c:Context,q:NexusIntentContract.Query):JSONObject=read(c){db->
+        val rows=if(q.id!=null)listOfNotNull(load(db,q.id)?.takeIf{it.getString("kind")==q.kind}) else db.rawQuery(
+            "SELECT body FROM objective WHERE kind=? ORDER BY updated DESC,id LIMIT ? OFFSET ?",
+            arrayOf(q.kind,(q.limit+1).toString(),q.offset.toString())
+        ).use{r->buildList{while(r.moveToNext())add(JSONObject(r.getString(0)))}}
+        JSONObject().put("schema","nexus.semantic-objectives/1").put("objectives",JSONArray(rows.take(q.limit))).put("nextOffset",if(rows.size>q.limit)q.offset+q.limit else JSONObject.NULL).apply{
+            if(q.id!=null&&rows.isNotEmpty()){
+                val outcomes=db.rawQuery("SELECT generation,receipt FROM outcome WHERE objective=? ORDER BY generation DESC LIMIT ? OFFSET ?",
+                    arrayOf(q.id,(q.limit+1).toString(),q.offset.toString())).use{r->buildList{while(r.moveToNext())add(JSONObject().put("generation",r.getLong(0)).put("receipt",JSONObject(r.getString(1))))}}
+                put("outcomes",JSONArray(outcomes.take(q.limit)));put("outcomeNextOffset",if(outcomes.size>q.limit)q.offset+q.limit else JSONObject.NULL)
+            }
+        }
+    }
+    private fun next(c:Context,kind:String):JSONObject?=read(c){db->db.rawQuery("""SELECT body FROM objective WHERE kind=? AND due<=?
+        AND desired='active' ORDER BY CASE origin WHEN 'explicit' THEN 0 ELSE 1 END,due,updated LIMIT 1""",
+        arrayOf(kind,System.currentTimeMillis().toString())).use{if(it.moveToFirst())JSONObject(it.getString(0))else null}}
+    /** Checked by the actual producer before each stage and native worker.
+     * Even a crash after producer enrollment and before the objective binding
+     * cannot continue a generation withdrawn by its owner. */
+    fun mayExecute(c:Context,id:String,revision:String):Boolean{
+        val row=read(c){db->load(db,id)}?:return false
+        if(row.getLong("generation").toString()!=revision||row.getString("desired")!="active")return false
+        if(row.optString("origin")=="inferred"&&!stillSupported(c,row)){
+            update(c,row){it.put("desired","inferred-hold").put("phase","pause-pending").put("due",0L)}
+            runCatching{NexusObjectiveControlWorker.wake(c)}
+            return false
+        }
+        return read(c){db->load(db,id)?.let{it.getLong("generation").toString()==revision&&it.getString("desired")=="active"}==true}
+    }
+    private fun current(db:SQLiteDatabase,row:JSONObject):JSONObject?=load(db,row.getString("id"))?.takeIf{
+        it.getLong("generation")==row.getLong("generation")&&it.getLong("revision")==row.getLong("revision")&&it.getString("desired")==row.getString("desired")
+    }
+    private fun update(c:Context,old:JSONObject,block:(JSONObject)->Unit):Boolean=write(c){db->
+        val live=current(db,old)?:return@write false;block(live);save(db,live);true
+    }
+    private fun deferred(c:Context,row:JSONObject,phase:String,minutes:Long){
+        update(c,row){it.put("phase",phase).put("due",System.currentTimeMillis()+minutes*60_000L)}
+    }
+    private fun receipt(c:Context,row:JSONObject,result:JSONObject):Boolean=write(c){db->
+        val live=current(db,row)?:return@write false
+        require(live.getString("desired")=="active")
+        val generation=live.getLong("generation")
+        val prior=live.optJSONObject("receipt")
+        // A maintenance check of the exact same revision is not another
+        // achievement. Record the next verified revision once, never a polling
+        // loop of duplicate receipts.
+        if(live.getString("mode")=="maintenance"&&prior?.optString("sha256")==result.optString("sha256")&&prior?.optString("revision")==result.optString("revision")){
+            live.put("due",System.currentTimeMillis()+900_000L);save(db,live);return@write false
+        }
+        db.insertWithOnConflict("outcome",null,ContentValues().apply{
+            put("objective",live.getString("id"));put("generation",generation);put("receipt",result.toString())
+        },SQLiteDatabase.CONFLICT_IGNORE)
+        live.put("receipt",result).put("phase","verified")
+        when(live.getString("mode")){
+            "once"->live.put("desired","complete").put("due",0L)
+            "recurring"->{
+                val interval=live.getJSONObject("definition").getLong("intervalMs")
+                live.put("generation",Math.addExact(generation,1L)).put("phase","pending")
+                    .put("due",Math.addExact(System.currentTimeMillis(),interval)).remove("workId")
+            }
+            else->live.put("generation",Math.addExact(generation,1L)).put("due",System.currentTimeMillis()+900_000L)
+        }
+        save(db,live);true
+    }
+    private fun retired(c:Context):String?=read(c){db->db.rawQuery("SELECT work FROM retired WHERE nextAt<=? ORDER BY updated LIMIT 1",arrayOf(System.currentTimeMillis().toString())).use{if(it.moveToFirst())it.getString(0)else null}}
+    /** Small independent control reconciliation, also allowed when the
+     * device is foreground or master power is OFF. This never begins work. */
+    fun advanceControl(c:Context):Boolean{
+        retired(c)?.let{work->
+            try{NexusOriginalInitiative.withdrawObjective(c,work)
+                write(c){it.delete("retired","work=?",arrayOf(work))}
+            }catch(_:Exception){write(c){db->db.execSQL("UPDATE retired SET nextAt=? WHERE work=?",arrayOf(System.currentTimeMillis()+30_000L,work))}}
+            return true
+        }
+        val paused=read(c){db->db.rawQuery("SELECT body FROM objective WHERE kind='creative' AND desired IN ('paused','inferred-hold') AND phase='pause-pending' AND due<=? ORDER BY updated LIMIT 1",arrayOf(System.currentTimeMillis().toString())).use{
+            if(it.moveToFirst())JSONObject(it.getString(0))else null}}
+        if(paused!=null){
+            return try{
+                NexusOriginalInitiative.pauseObjective(c,paused.optString("workId").takeIf{it.isNotBlank()}?:deterministicWork(paused))
+                update(c,paused){it.put("phase",if(it.getString("desired")=="inferred-hold")"evidence-withdrawn" else "paused")}
+            }catch(_:Exception){update(c,paused){it.put("due",System.currentTimeMillis()+30_000L)}}
+        }
+        return false
+    }
+    fun pendingControl(c:Context):Boolean=read(c){db->db.rawQuery("""SELECT 1 FROM retired UNION ALL SELECT 1 FROM objective
+        WHERE kind='creative' AND desired IN ('paused','inferred-hold') AND phase='pause-pending' LIMIT 1""",null).use{it.moveToFirst()}}
+    /** The creative agent owns its own exact native objective. A retry of
+     * enqueueObjective uses the same generation ID, never a new project.
+     * A stale generation cannot commit a receipt after correction. */
+    fun advanceCreative(c:Context,signal:CancellationSignal):Boolean{
+        val row=next(c,"creative")?:return discoverInferred(c)
+        signal.throwIfCanceled()
+        val id=row.getString("id");val generation=row.getLong("generation").toString()
+        val scope=row.getJSONObject("definition").getJSONObject("scope")
+        val work=row.optString("workId").takeIf{it.isNotBlank()}
+        if(row.optString("origin")=="inferred"&&!stillSupported(c,row)){
+            // Withdrawal affects only the inferred direction. Preserve the
+            // producer's editable state and unrelated original projects.
+            if(work!=null)NexusOriginalInitiative.pauseObjective(c,work)
+            return update(c,row){it.put("desired","inferred-hold").put("phase","evidence-withdrawn").put("due",0L)}
+        }
+        if(work==null){
+            val started=try{if(row.has("evidence")&&(row.optString("origin")=="inferred"||row.optBoolean("ownerAdoptedInference")))NexusOriginalInitiative.enqueueInferredObjective(c,id,generation,scope.getString("profile"),scope.getString("brief"),signal,row.getJSONObject("evidence").toString())
+                else NexusOriginalInitiative.enqueueObjective(c,id,generation,scope.getString("profile"),scope.getString("brief"),scope.optString("project").takeIf{it.isNotEmpty()},signal,scope.optString("writingKind").takeIf{it.isNotEmpty()})
+            }catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){deferred(c,row,"producer-unavailable",15);return false}
+            require(started==deterministicWork(row))
+            write(c){db->
+                val live=load(db,id)
+                if(live!=null&&live.getLong("generation")==generation.toLong()&&live.getString("desired") !in setOf("cancelled","complete")){
+                    // A simultaneous pause preserves this exact producer and
+                    // resumes its checkpoint; only replaced generations retire.
+                    live.put("workId",started)
+                    if(live.getString("desired")=="active")live.put("phase","working").put("due",System.currentTimeMillis()+60_000L)
+                    else live.put("phase","pause-pending")
+                    save(db,live)
+                }else db.insertWithOnConflict("retired",null,ContentValues().apply{put("work",started);put("objective",id);put("generation",generation.toLong());put("updated",System.currentTimeMillis())},SQLiteDatabase.CONFLICT_IGNORE)
+            }
+            runCatching{NexusObjectiveControlWorker.wake(c)}
+            return true
+        }
+        var status=NexusOriginalInitiative.objectiveStatus(c,work)?:run{deferred(c,row,"producer-unavailable",15);return false}
+        require(status.optString("objective")==id&&status.optString("objectiveRevision")==generation)
+        if(status.optString("phase")=="paused"&&row.optString("phase")!="evidence-withdrawn"){
+            NexusOriginalInitiative.resumeObjective(c,work)
+            status=NexusOriginalInitiative.objectiveStatus(c,work)?:return false
+        }
+        if(status.optString("phase")=="finished"&&status.has("result")){
+            // Native product, exact retained/readable result and permanent
+            // verified cloud receipt are separately observed. Never complete
+            // a persistent objective on a queued publication or mere plan.
+            if(status.optBoolean("verifiedRetained")&&status.optBoolean("verifiedCloud"))return receipt(c,row,status)
+            return update(c,row){it.put("observed",status).put("phase","awaiting-publication").put("due",System.currentTimeMillis()+900_000L)}
+        }
+        if(status.optString("phase") in setOf("unfinished","withdrawn")){
+            deferred(c,row,"producer-incomplete",15);return false
+        }
+        deferred(c,row,"working",1);return false
+    }
+    private val creativeDomains=linkedMapOf("E07" to "Books","E01" to "Artworks","E05" to "Audio","E02" to "Cosplays","E03" to "3D Assets")
+    private val optionalKinds=setOf("genre","tone","mood","pacing","composition","material","arrangement","instrument","theme","narrative","setting")
+    private fun scope(row:JSONObject):Map<String,String> = row.optJSONObject("context")?.let{q->q.keys().asSequence().associateWith{q.getString(it)}}.orEmpty()
+    private fun facet(row:JSONObject)=NexusPersonalUnderstanding.Facet(row.getString("role"),row.getString("key"),row.getString("value"))
+    private fun supported(conclusion:JSONObject):Boolean{
+        val f=facet(conclusion)
+        if(f.role.lowercase() !in optionalKinds&&f.key.lowercase() !in optionalKinds)return false
+        if(conclusion.optString("kind") !in setOf("owner-feature","owner-comparison","matched-context-contrast"))return false
+        if(conclusion.optInt("support")<3||conclusion.optInt("contradiction")>=conclusion.optInt("support")||
+            conclusion.optDouble("strength")<0.25||conclusion.optDouble("confidence")<0.6)return false
+        val relationships=conclusion.optJSONArray("relationships")?:JSONArray()
+        if(conclusion.optString("kind")=="matched-context-contrast"&&relationships.length()==0)return false
+        if((0 until relationships.length()).any{
+            val f=facet(relationships.getJSONObject(it));f.role !in optionalKinds&&f.key !in optionalKinds
+        })return false
+        return true
+    }
+    private fun proof(c:Context,domain:String,conclusion:JSONObject):JSONObject?{
+        if(!supported(conclusion))return null
+        val ids=conclusion.optJSONArray("evidenceReferences")?:return null
+        val exact=(0 until ids.length()).map(ids::getString).distinct()
+        if(exact.size<3||exact.any{it.isBlank()||it.length>256})return null
+        val evidence=NexusPersonalUnderstanding.evidenceByIds(c,domain,scope(conclusion),exact)
+        val rows=evidence.getJSONArray("evidence")
+        if(rows.length()!=exact.size||(0 until rows.length()).any{
+            val e=rows.getJSONObject(it);!e.optBoolean("active")||e.optString("kind") !in setOf("rating","feature","comparison","statement")
+        })return null
+        return JSONObject().put("domain",domain).put("conclusion",conclusion).put("revision",evidence.getLong("revision"))
+            .put("references",JSONArray(exact))
+    }
+    private fun stillSupported(c:Context,row:JSONObject):Boolean{
+        val old=row.getJSONObject("evidence");val conclusion=old.getJSONObject("conclusion")
+        val revision=NexusPersonalUnderstanding.revision(c)
+        if(row.optLong("checkedEvidenceRevision",old.getLong("revision"))==revision)return true
+        val revised=NexusPersonalUnderstanding.conclusion(c,old.getString("domain"),scope(conclusion),facet(conclusion))
+        val verified=revised?.let{proof(c,old.getString("domain"),it)}
+        // If a concurrent unrelated judgement moved the revision during this
+        // comparison, retry rather than withdraw on an inconsistent read.
+        if(NexusPersonalUnderstanding.revision(c)!=revision)return true
+        if(revised==null||verified==null||verified.getLong("revision")!=revision)return false
+        // The original evidence is retained as the exact producer input.
+        // New confirmation is separate, not silently rewriting the brief.
+        fun relationships(q:JSONObject):List<String>{val a=q.optJSONArray("relationships")?:JSONArray();return (0 until a.length()).map{NexusCorpusProtocol.canonical(a.getJSONObject(it))}.sorted()}
+        if(relationships(conclusion)!=relationships(revised))return false
+        update(c,row){it.put("checkedEvidenceRevision",verified.getLong("revision")).put("latestConfirmation",verified)}
+        return true
+    }
+    /** A bounded incremental pass over genuine owner-supported conclusions,
+     * not the number of owned or downloaded works. A semantic interest may
+     * propose one exploratory original; it never creates an acquisition
+     * commitment or substitutes for an explicit creative brief. */
+    private fun discoverInferred(c:Context):Boolean{
+        val revision=NexusPersonalUnderstanding.revision(c)
+        if(revision<=0)return false
+        val selected=read(c){db->creativeDomains.entries.map{entry->
+            val state=db.rawQuery("SELECT revision,offset,checked,complete FROM interest_scan WHERE profile=?",arrayOf(entry.key)).use{
+                if(it.moveToFirst())longArrayOf(it.getLong(0),it.getLong(1),it.getLong(2),it.getLong(3))else longArrayOf(-1L,0L,0L,0L)
+            }
+            entry to state
+        }.filter{(entry,state)->(state[0]!=revision||state[3]==0L)&&db.rawQuery(
+            "SELECT body FROM objective WHERE kind='creative' AND origin='inferred' AND desired='active'",null
+        ).use{r->var busy=false;while(r.moveToNext())if(JSONObject(r.getString(0)).getJSONObject("definition").getJSONObject("scope").getString("profile")==entry.key)busy=true;!busy}}
+            .minByOrNull{it.second[2]}}?:return false
+        val (entry,state)=selected;val domain=entry.value;val profile=entry.key
+        val continuing=state[3]==0L&&state[0]>=0
+        val offset=if(continuing)state[1].toInt()else 0
+        val startRevision=if(continuing)state[0]else revision
+        val context=mapOf("purpose" to "creation")
+        val snapshot=NexusPersonalUnderstanding.snapshot(c,domain,context,offset,8)
+        val actual=snapshot.getLong("revision")
+        if(actual!=revision)return false
+        val rows=snapshot.getJSONArray("conclusions")
+        var proposal:JSONObject?=null
+        for(i in 0 until rows.length()){
+            val conclusion=rows.getJSONObject(i)
+            if(!supported(conclusion))continue
+            val f=facet(conclusion)
+            val id=UUID.nameUUIDFromBytes(NexusCorpusProtocol.utf8(NexusCorpusProtocol.canonical(JSONObject().put("profile",profile).put("domain",domain)
+                .put("role",f.role).put("key",f.key).put("value",f.value).put("context",JSONObject(scope(conclusion)))))).toString()
+            if(read(c){db->load(db,id)}!=null)continue
+            val exact=proof(c,domain,conclusion)?:continue
+            if(exact.getLong("revision")!=actual)continue
+            val relationships=conclusion.optJSONArray("relationships")?:JSONArray()
+            val direction="Explore an original interpretation of "+f.key+": "+f.value+
+                if(relationships.length()>0)" only in combination with "+relationships.toString() else " if it suits the work."
+            val d=NexusIntentContract.Definition("creative","once",JSONObject().put("profile",profile).put("brief",direction),null)
+            proposal=JSONObject().put("id",id).put("origin","inferred").put("revision",1L).put("generation",1L)
+                .put("desired","active").put("phase","pending").put("due",0L).put("evidence",exact)
+            definition(proposal,d);break
+        }
+        var created=false
+        write(c){db->
+            proposal?.let{row->if(load(db,row.getString("id"))==null){save(db,row);created=true}}
+            db.insertWithOnConflict("interest_scan",null,ContentValues().apply{
+                val finished=snapshot.isNull("nextOffset")
+                put("profile",profile);put("revision",if(finished)actual else startRevision);put("offset",if(finished)0 else snapshot.getInt("nextOffset"))
+                // A changing evidence set gets a later bounded pass; it
+                // never forces the current traversal back to the first page.
+                put("checked",System.currentTimeMillis());put("complete",if(finished&&startRevision==actual)1 else 0)
+            },SQLiteDatabase.CONFLICT_REPLACE)
+        }
+        return created
+    }
+    /** Character requests enroll only exact current local observations in
+     * ordinary Knowledge maintenance. Completion requires an actual matching
+     * retained revision and independently observed downstream use. */
+    fun advanceKnowledge(c:Context,signal:CancellationSignal):Boolean{
+        val row=next(c,"character")?:return false
+        val scope=row.getJSONObject("definition").getJSONObject("scope")
+        val series=scope.getString("series");val character=scope.getString("character")
+        signal.throwIfCanceled()
+        if(row.optString("phase") in setOf("pending","source-unavailable")){
+            val ids=scope.getJSONArray("imageIds")
+            val observed=try{NexusKnowledgeAutonomy.requestCharacter(c,series,character,(0 until ids.length()).map(ids::getInt),signal)}
+                catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){deferred(c,row,"source-unavailable",15);return false}
+            return update(c,row){it.put("phase","working").put("observed",observed).put("due",System.currentTimeMillis()+60_000L)}
+        }
+        val status=NexusKnowledgeAutonomy.characterStatus(c,series,character)
+        if(status.optBoolean("independentAdmission")&&status.optInt("independentDownstreamWitnesses",0)>0&&
+            NexusCorpusProtocol.sha.matches(status.optString("sha256"))&&status.optString("revision").isNotBlank())return receipt(c,row,status)
+        return update(c,row){it.put("phase",if(status.optInt("independentDownstreamWitnesses",0)>0)"awaiting-independent-admission" else "awaiting-evidence").put("observed",status).put("due",System.currentTimeMillis()+900_000L)}
+    }
+}

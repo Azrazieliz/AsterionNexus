@@ -47,3 +47,44 @@ and `reason` (`INVALID_REQUEST`, `OUT_OF_SCOPE`, `REVISION_CONFLICT`,
 Control must keep operation and question IDs across reconnects; Nexus performs
 ordinary activity independently. This is the Nexus endpoint contract, not evidence
 that the separate Control implementation has integrated or exercised it.
+
+## Persistent semantic objectives
+
+The same authenticated provider adds two scoped methods, with no arbitrary tool
+or external-action permissions:
+
+- `objective_query`: `kind` (`creative` or `character`), optional `objectiveId`
+  UUID, `offset`, `limit`. Returns `nexus.semantic-objectives/1` with owner
+  revision, producer generation, origin, mode, desired state, phase and exact
+  observed receipts. A specific objective also exposes bounded outcome history.
+- `objective_mutate`: `objectiveId`, independent stable `eventId` (UUID),
+  `expectedRevision` (0 only for creation), `ownerConfirmed: true`, `action`
+  (`create`, `correct`, `pause`, `resume`, `cancel`). Creation and correction
+  require `definition: {kind, mode, scope, intervalMs?}`. Other actions never
+  accept a replacement definition. An exact replay is acknowledged without
+  renewing work; another revision conflict requires resolving the owner's actual
+  intention. Resume of a held inferred direction is explicit owner adoption,
+  not new inferred taste evidence.
+- Creative scope: `profile` E01–E07, exact original `brief`, optional existing
+  `project` UUID, optional E07 `writingKind` (`light-novel`, `lyrics`,
+  `game-script`). `mode` is `once` or `recurring`; recurring requires the
+  owner's positive `intervalMs`, measured after verified output delivery.
+- Character scope: exact K07 `series`, `character`, `imageIds` of current Core
+  originals, or omit `imageIds` when the signed K07 roster already establishes
+  the exact identity and relationship. `mode` is `once` or `maintenance`. An objective supplies a reason
+  to study the existing verified originals, never authority to acquire unseen
+  references or fabricate Character acceptance. Ordinary independent Knowledge
+  maintenance survives withdrawal of this particular request.
+
+A creative objective completes only after the actual producer retained a
+readable result and permanent cloud publication is verified. Its artistic
+quality and owner approval remain separate. Character completion requires exact
+current selected independently admitted revision and real downstream witness. Pause preserves the
+producer checkpoint; correction replaces the generation and retires only that
+specific prior activity, leaving existing outputs/history. The producer checks
+objective generation and desired state before execution. Native capability
+failures remain incomplete. Inferred objectives derive from scoped supporting
+owner observations and are optional exploratory directions, not owner-authored
+briefs or speculative acquisition authority. They suspend when evidence no
+longer supports them. Elysium can consult or correct them through this contract;
+Nexus continues independently without Control.

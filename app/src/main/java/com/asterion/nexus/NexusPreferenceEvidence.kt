@@ -5,7 +5,9 @@ import com.ailm.android.runtime.CorePreferenceEvidence
 import com.ailm.android.runtime.StandaloneRuntime
 import java.security.MessageDigest
 import android.os.CancellationSignal
+import android.os.PowerManager
 import android.util.Log
+import com.azrael.pixivdumpsync.AsterionContentSuggestions
 
 /** Durable owner-event ingress. The outbox records the act of rating, not
  * ownership, external favourites, technical analysis, or previous predictions. */
@@ -43,6 +45,18 @@ internal object NexusPreferenceEvidence {
         return NexusPersonalUnderstanding.Work(domain,identity,cohort,
             (inherited+core?.facets.orEmpty().map{facet(it.role,it.key,it.value)}).distinct())
     }
+    fun verifiedLibraryDescriptor(c:Context,sha:String):NexusPersonalUnderstanding.Work?{
+        if(!digest.matches(sha))return null
+        val registered=NexusRegistry(c).retainedResultIndex().use{h->
+            h.readableDatabase.rawQuery("""SELECT 1 FROM originals WHERE sha256=?
+                UNION SELECT 1 FROM device_content_proofs WHERE sha256=? LIMIT 1""",arrayOf(sha,sha)).use{it.moveToFirst()}
+        }
+        if(!registered&&NexusDownloadV11Store(c).use{it.workContextsForDigest(sha).isEmpty()})return null
+        return descriptor(c,sha)
+    }
+    fun markLibraryChanged(c:Context,sha:String){
+        runCatching{NexusLibraryPreferenceProjection.mark(c,sha);nudge(c)}
+    }
     private fun authorityWork(sha:String)=NexusPersonalUnderstanding.Work("Library","sha:$sha")
     private fun record(c:Context,sha:String,score:Int?,time:Long,dimension:String?=null,actual:NexusPersonalUnderstanding.Work?=null){
         require(digest.matches(sha)&&time>=0)
@@ -62,7 +76,7 @@ internal object NexusPreferenceEvidence {
     fun suggestion(c:Context,sha:String):String{
         if(!digest.matches(sha))return "Suggested rating: unknown"
         val work=descriptor(c,sha)
-        val estimate=NexusPersonalUnderstanding.predict(c,work)?:return "Suggested rating: unknown"
+        val estimate=NexusLibraryPreferenceProjection.estimate(c,work)?:return "Suggested rating: unknown"
         NexusPreferencePredictionJournal.remember(c,work,estimate)
         return "Suggested personal rating: ${estimate.rating}/100 · ${estimate.support} independent examples · ${(estimate.confidence*100).toInt()}% confidence"
     }
@@ -111,6 +125,10 @@ internal object NexusPreferenceEvidence {
                 record(c,e.sha,e.score.takeIf{it>=0},e.time,actual=work)
                 if(work.domain!="Library")correction(c,work,"registry-descriptor:${e.sha}:${e.time}:${hash(work.toString())}",e.time)
                 if(work.domain=="Books"&&e.score>=0)NexusLiteraryStudy.request(c,e.sha)
+                if(work.domain=="Audio"){
+                    if(e.score>=0)queueAcoustic(db,e.sha,e.time)
+                    else db.delete("preference_acoustic_pending","sha=? AND observed_at<=?",arrayOf(e.sha,e.time.toString()))
+                }
                 if(work.domain=="Library"&&e.score>=0){
                     db.execSQL("INSERT OR IGNORE INTO preference_unresolved_ratings(sha256,score,observed_at,retry_after) VALUES(?,?,?,?)",
                         arrayOf(e.sha,e.score,e.time,System.currentTimeMillis()+3600000))
@@ -135,6 +153,7 @@ internal object NexusPreferenceEvidence {
                 if(work.domain!="Library"){
                     correction(c,work,"registry-late-descriptor:${e.sha}:${e.retry}:${hash(work.toString())}",now)
                     if(work.domain=="Books")NexusLiteraryStudy.request(c,e.sha)
+                    if(work.domain=="Audio")queueAcoustic(db,e.sha,e.time)
                     db.delete("preference_unresolved_ratings","sha256=? AND observed_at=?",arrayOf(e.sha,e.time.toString()))
                     progress=true
                 }else db.execSQL("UPDATE preference_unresolved_ratings SET retry_after=? WHERE sha256=? AND observed_at=?",
@@ -161,6 +180,45 @@ internal object NexusPreferenceEvidence {
         }
         return true
     }
+    private fun queueAcoustic(db:android.database.sqlite.SQLiteDatabase,sha:String,observedAt:Long){
+        db.execSQL("INSERT OR IGNORE INTO preference_acoustic_pending(sha,observed_at) VALUES(?,?)",arrayOf(sha,observedAt))
+        db.execSQL("UPDATE preference_acoustic_pending SET observed_at=?,retry_after=0 WHERE sha=? AND observed_at<=?",
+            arrayOf(observedAt,sha,observedAt))
+    }
+    private fun idle(c:Context)=((c.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isInteractive==false)
+    /** Audio decode is not an interactive evidence task. One existing local
+     * source at a time, never fetch a missing original, and cancel immediately
+     * when foreground use resumes or the autonomous worker is stopped. */
+    private fun idleWork(c:Context,stop:()->Boolean,run:(CancellationSignal)->Boolean):Boolean {
+        if(stop()||!idle(c))return false
+        val signal=CancellationSignal()
+        val watch=Thread({
+            try{while(!Thread.currentThread().isInterrupted&&!signal.isCanceled){
+                if(stop()||!idle(c)){signal.cancel();break}
+                Thread.sleep(250)
+            }}catch(_:InterruptedException){}
+        },"nexus-preference-idle-read").apply{isDaemon=true;start()}
+        return try{run(signal)}finally{watch.interrupt()}
+    }
+    private fun advanceAcoustic(c:Context,stop:()->Boolean):Boolean=idleWork(c,stop){signal->
+        NexusRegistry(c).retainedResultIndex().use{h->
+            val db=h.writableDatabase
+            val row=db.rawQuery("SELECT sha,observed_at FROM preference_acoustic_pending WHERE retry_after<=? ORDER BY observed_at LIMIT 1",
+                arrayOf(System.currentTimeMillis().toString())).use{r->if(r.moveToFirst())r.getString(0) to r.getLong(1) else null}
+                ?:return@idleWork false
+            val (sha,time)=row
+            val rating=NexusPersonalUnderstanding.ownerRating(c,NexusPersonalUnderstanding.Work("Audio","sha:$sha"))
+            if(rating==null||NexusPersonalAcousticPreference.observeLocal(c,sha,signal)){
+                db.delete("preference_acoustic_pending","sha=? AND observed_at=?",arrayOf(sha,time.toString()))
+                true
+            }else{
+                db.execSQL("UPDATE preference_acoustic_pending SET retry_after=? WHERE sha=? AND observed_at=?",
+                    arrayOf(System.currentTimeMillis()+86400000,sha,time))
+                false
+            }
+        }
+    }
+
     /** Used by ordinary autonomous evidence recovery. Independent sources
      * make progress even if one database or native representation is unavailable. */
     fun runSlice(c:Context,stop:()->Boolean):Boolean=synchronized(gate){
@@ -168,10 +226,14 @@ internal object NexusPreferenceEvidence {
         var progressed=false
         if(CorePreferenceEvidence.port==null)install(c)
         progressed=runCatching{registrySlice(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Library evidence recovery deferred",it)}.getOrDefault(false)||progressed
+        if(!stop())progressed=runCatching{NexusLibraryPreferenceProjection.advance(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Library suggestion projection deferred",it)}.getOrDefault(false)||progressed
+        if(!stop())progressed=runCatching{AsterionContentSuggestions.advancePreferenceEvidence(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Explicit suggestion feedback deferred",it)}.getOrDefault(false)||progressed
         if(!stop())progressed=runCatching{StandaloneRuntime.runCorePreferenceEvidence(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Core evidence recovery deferred",it)}.getOrDefault(false)||progressed
         if(!stop())progressed=runCatching{NexusE08PersonalBridge.advance(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","E08 representation recovery deferred",it)}.getOrDefault(false)||progressed
         if(!stop())progressed=runCatching{NexusArtworkPreference.syncPersonal(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Artwork representation recovery deferred",it)}.getOrDefault(false)||progressed
-        if(!stop())progressed=runCatching{NexusLiteraryStudy.advance(c,CancellationSignal())}.onFailure{Log.w("NexusPreferenceEvidence","Literary study deferred",it)}.getOrDefault(false)||progressed
+        if(!stop())progressed=runCatching{advanceAcoustic(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Acoustic observation deferred",it)}.getOrDefault(false)||progressed
+        if(!stop())progressed=runCatching{idleWork(c,stop){NexusLiteraryStudy.advance(c,it)}}.onFailure{Log.w("NexusPreferenceEvidence","Literary study deferred",it)}.getOrDefault(false)||progressed
+        if(!stop())progressed=runCatching{NexusPersonalUnderstanding.materializePending(c,8)}.onFailure{Log.w("NexusPreferenceEvidence","Preference Knowledge projection deferred",it)}.getOrDefault(false)||progressed
         progressed
     }
 }

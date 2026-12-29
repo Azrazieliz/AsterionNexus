@@ -830,7 +830,7 @@ internal object NexusVisualKnowledge {
                                launch:NexusPrivateReviewSource.Binding,project:String?,brief:String,uris:List<Uri>,
                                prior:JSONObject?,studyBase:NexusPrivateReviewSource.Binding?,previous:JSONObject?,model:JSONObject?,
                                fps:Int,motion:NexusMotionAreas?,signal:CancellationSignal,signedCreator:NexusSignedCreatorTask.Authority?,
-                               intakeBatch:String?,measurementOnly:Boolean,progress:(String)->Unit):JSONObject {
+                               intakeBatch:String?,measurementOnly:Boolean,autonomousStudy:JSONObject?,beforeCommit:()->Unit,progress:(String)->Unit):JSONObject {
         val history=previous?.getJSONArray("originals")
         val oldEvaluation=previous?.getJSONObject("evaluation")?.getJSONObject("motion")
         if(history!=null){
@@ -841,7 +841,7 @@ internal object NexusVisualKnowledge {
         val regions=oldEvaluation?.getInt("regionMask")?:motion?.mask?:65535
         require(regions in 1..65535)
         NexusMotionCapacity.check(c,admission,uris.size.toLong(),signal,originalRaster=true)
-        val namespace=prior?.getString("namespace")?:UUID.randomUUID().toString()
+        val namespace=prior?.getString("namespace")?:autonomousStudy?.getString("namespace")?:UUID.randomUUID().toString()
         val originals=JSONArray()
         val rasterPins=JSONArray()
         val raw=NexusOriginalMotionRasters.open(c,creator,admission,signal).use{held->
@@ -888,7 +888,7 @@ internal object NexusVisualKnowledge {
             progress("Tracking movement at original resolution")
             readStudy(c,creator,signal){it.request(request.toString())}
         }
-        if(measurementOnly)return applyMeasuredReport(c,checkNotNull(prior),raw,signal,intakeBatch)
+        if(measurementOnly)return applyMeasuredReport(c,checkNotNull(prior),raw,signal,intakeBatch,beforeCommit)
         NexusMotionCapacity.beforeParse(raw,signal)
         val candidate=Json.parseToJsonElement(raw).jsonObject.toMutableMap()
         require(candidate.getValue("namespace").jsonPrimitive.content==namespace&&
@@ -899,7 +899,8 @@ internal object NexusVisualKnowledge {
         if(prior!=null)candidate["expectedRevision"]=JsonPrimitive(prior.getString("revision"))
         progress("Signing and reopening the native Motion study")
         return files.materialize(c,creator,JsonObject(candidate),raw,signal,JSONArray(),
-            NexusIntegratedResults.Delivery(creator,project),studyBase=studyBase,signedCreator=signedCreator)
+            NexusIntegratedResults.Delivery(creator,project),studyBase=studyBase,signedCreator=signedCreator,
+            autonomousStudy=autonomousStudy,beforeCommit=beforeCommit)
     }
 
     internal fun createSignedCreator(c:Context,authority:NexusSignedCreatorTask.Authority,originals:List<Uri>,
@@ -917,7 +918,12 @@ internal object NexusVisualKnowledge {
     fun create(c:Context,type:String,brief:String,uris:List<Uri>,prior:JSONObject?,reuse:List<JSONObject>,signal:CancellationSignal,fps:Int,artist:String,documents:List<Uri>,shapes:List<Uri>,
                producer:NexusPrivateReviewSource.Binding,project:String?=null,reviewed:NexusMeasuredProduction.Route?=null,
                motion:NexusMotionAreas?=null,signedCreator:NexusSignedCreatorTask.Authority?=null,
-               intakeBatch:String?=null,beforeCommit:()->Unit={},progress:(String)->Unit):JSONObject{
+               intakeBatch:String?=null,beforeCommit:()->Unit={},autonomousStudy:JSONObject?=null,progress:(String)->Unit):JSONObject{
+        if(autonomousStudy!=null){
+            require(type in setOf("K02","K04","K06")&&prior==null&&signedCreator==null&&reviewed==null&&
+                p.uuid.matches(autonomousStudy.getString("namespace"))&&autonomousStudy.optString("profile")==type)
+            beforeCommit()
+        }
         if(signedCreator!=null){
             val exact=signedCreator.task
             require(reviewed==null&&motion==null&&prior==null&&documents.isEmpty()&&shapes.isEmpty()&&reuse.isEmpty()&&
@@ -964,7 +970,7 @@ internal object NexusVisualKnowledge {
         if(type=="K06"&&(previous==null||previous.optString("schema")==NexusOriginalMotionRasters.TRANSPORT)){
             require(reuse.isEmpty()&&documents.isEmpty()&&shapes.isEmpty())
             return originalMotion(c,creator.binding,creator.admission,producer,project,purpose,uris,prior,studyBase,
-                previous,predecessor?.rule,fps,motion,signal,signedCreator,intakeBatch,measurementOnly,progress)
+                previous,predecessor?.rule,fps,motion,signal,signedCreator,intakeBatch,measurementOnly,autonomousStudy,beforeCommit,progress)
         }
         val rebind=previous!=null&&reuse.isNotEmpty()
         if(rebind){
@@ -1085,7 +1091,7 @@ internal object NexusVisualKnowledge {
                 meshes.put(grant.append(c,uri,signal,mesh=true))
             }
         }
-        val namespace=prior?.getString("namespace")?:UUID.randomUUID().toString()
+        val namespace=prior?.getString("namespace")?:autonomousStudy?.getString("namespace")?:UUID.randomUUID().toString()
         val request=JSONObject().put("method","nativeVisualStudy").put("expected",creator.binding.revision)
             .put("derivative",type).put("target",namespace).put("instruction",purpose)
             .put("fps",fps).put("originals",originals).put("parents",parents)
@@ -1132,6 +1138,6 @@ internal object NexusVisualKnowledge {
         }
         progress("Signing and reopening the native candidate")
         return files.materialize(c,creator.binding,JsonObject(candidate),raw,signal,parents,
-            NexusIntegratedResults.Delivery(creator.binding,project,reviewed),studyBase=studyBase,signedCreator=signedCreator,beforeCommit=beforeCommit)
+            NexusIntegratedResults.Delivery(creator.binding,project,reviewed),studyBase=studyBase,signedCreator=signedCreator,beforeCommit=beforeCommit,autonomousStudy=autonomousStudy)
     }
 }

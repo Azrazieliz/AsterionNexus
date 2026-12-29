@@ -142,7 +142,7 @@ class NexusControlLibraryProvider : ContentProvider() {
                 if(result.toByteArray(Charsets.UTF_8).size>NexusPreferencePeerContract.RESPONSE_BYTES)return failure("PAGE_TOO_LARGE")
                 Bundle().apply{putBoolean("ok",true);putString("result_json",result)}
             }catch(e:IllegalStateException){
-                failure(if(e.message=="PREFERENCE_REVISION_CONFLICT")"REVISION_CONFLICT" else "UNREADABLE")
+                failure(if(e.message in setOf("PREFERENCE_REVISION_CONFLICT","OBJECTIVE_REVISION_CONFLICT"))"REVISION_CONFLICT" else "UNREADABLE")
             }catch(_:Exception){failure("INVALID_REQUEST")}
         }
         val required = when (method) {

@@ -80,6 +80,7 @@ internal object NexusResultIndex {
                 title TEXT NOT NULL, mime TEXT NOT NULL, bytes INTEGER NOT NULL CHECK(bytes>0), created INTEGER NOT NULL,
                 sha TEXT NOT NULL, revision TEXT NOT NULL, project TEXT, terms TEXT NOT NULL)""")
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_result_receipts ON result_locators(receipt)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_result_original_sha ON result_locators(sha,locator)")
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_recent_results ON result_locators(created DESC,locator)")
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_project_results ON result_locators(project,created DESC,locator)")
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_specialist_results ON result_locators(profile,created DESC,locator)")
@@ -185,6 +186,22 @@ internal object NexusResultIndex {
         }
         if(complete)reconciled=version
         complete
+    }
+
+    /** Exact generated raster identity, never title similarity. Only
+     * media locators whose actual immutable receipt still agrees qualify. */
+    fun exactRaster(c:Context,sha:String):NexusIntegratedResults.Saved?=open(c){db->
+        require(p.sha.matches(sha));reconcile(c,db)
+        db.rawQuery("""SELECT owner,asset,profile FROM result_locators
+            WHERE sha=? AND locator LIKE 'm:%' AND mime='image/png' ORDER BY ordinal""",arrayOf(sha)).use{r->
+            while(r.moveToNext()){
+                val uri=Uri.Builder().scheme("content").authority(c.packageName+".generated-content")
+                    .appendPath(r.getString(2)).appendPath(r.getString(0)).appendPath(r.getString(1)).build()
+                val saved=runCatching{NexusIntegratedResults.resolve(c,uri).first}.getOrNull()
+                if(saved?.sha==sha)return@open saved
+            }
+            null
+        }
     }
 
     fun resolve(c:Context,ref:Ref):Item {

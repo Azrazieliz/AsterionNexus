@@ -108,7 +108,7 @@ internal class FusionPreferenceReview(
             db.rawQuery("SELECT last_id FROM core_preference_candidate_cursor WHERE singleton=1",null).use{it.moveToFirst()&&it.getLong(0)<0}
         val indexed=if(projected)"""AND i.image_id IN (
             SELECT image_id FROM fusion_image_profiles WHERE rating BETWEEN 0 AND ${threshold-1}
-                AND replace(replace(metadata_json,' ',''),char(9),'') LIKE '%"precision_overall_set":true%'
+                AND replace(replace(replace(replace(metadata_json,' ',''),char(9),''),char(10),''),char(13),'') LIKE '%"precision_overall_set":true%'
             UNION SELECT image_id FROM core_preference_candidates WHERE score BETWEEN 0 AND ${threshold-1}
             UNION SELECT image_id FROM core_preference_recompute)""" else ""
         db.rawQuery("""SELECT i.image_id,i.uri,i.filename,p.metadata_json,p.rating,k.rating_source,k.score,k.source_key,

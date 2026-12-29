@@ -165,7 +165,7 @@ class NexusGeometryWorker(c:Context,parameters:WorkerParameters):Worker(c,parame
         val generation=inputData.getLong("generation",-1)
         val admitted=NexusGeometryJobs.current(c,id,generation)?:return Result.success()
         val background=if(admitted.getJSONObject("request").has("originalInitiative"))NexusBackgroundLearningDemand.observe(c,signal)else null
-        val power=if(background!=null)NexusOriginalInitiative.powerWatch(c,signal)else null
+        val power=if(background!=null)NexusOriginalInitiative.powerWatch(c,signal,admitted.getJSONObject("request").getString("originalInitiative"))else null
         return try{
             setForegroundAsync(foreground(id)).get()
             NexusGeometryJobs.locked(c,id){
@@ -199,6 +199,7 @@ class NexusGeometryWorker(c:Context,parameters:WorkerParameters):Worker(c,parame
                     produced
                 }
                 progress("Publishing the retained model to Library")
+                q.optString("originalInitiative").takeIf{it.isNotBlank()}?.let{NexusOriginalInitiative.checkInitiative(c,it,signal)}
                 NexusGeometryLibrary.publish(c,result,signal)
                 val output=NexusIntegratedResults.resolve(c,NexusIntegratedResults.uri(c,result)).second
                 val referenceUse=JSONObject(File(output.parentFile,"receipt.json").readText()).getJSONObject("nativeResult")

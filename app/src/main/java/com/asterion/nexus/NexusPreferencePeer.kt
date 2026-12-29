@@ -56,6 +56,8 @@ internal object NexusPreferencePeer {
     fun apply(c:Context,method:String,raw:String):JSONObject{
         val request=p.parse(raw)
         return when(method){
+            p.OBJECTIVE_QUERY->NexusPersistentIntent.query(c,NexusIntentContract.query(request))
+            p.OBJECTIVE_MUTATE->NexusPersistentIntent.mutate(c,NexusIntentContract.mutation(request))
             p.SNAPSHOT->p.read(request).let{model.snapshot(c,it.domain,it.context,it.offset,it.limit)}
             p.EVIDENCE->p.evidence(request).let{query->
                 val scope=query.scope

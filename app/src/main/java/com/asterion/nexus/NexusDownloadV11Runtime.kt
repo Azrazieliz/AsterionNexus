@@ -448,23 +448,28 @@ internal object NexusDownloadV11Runtime {
             // Process a changed typed dependency via the existing catalogue
             // index first. This includes formerly ineligible items. The
             // revision frontier is held until its current page finishes.
-            val done=prefs.getLong(key+":completed",0L)
-            val target=prefs.getLong(key+":target",done).takeIf{it>done}?:revision
+            val domains=if(module=="Torrents")store.modules().filter{it!="Torrents"}else listOf(module)
+            val domainCycle=prefs.getLong(key+":receiving-cycle",0L).coerceAtLeast(0L)
+            val domain=domains[(domainCycle%domains.size).toInt()]
+            prefs.edit().putLong(key+":receiving-cycle",if(domainCycle==Long.MAX_VALUE)0 else domainCycle+1).apply()
+            val frontierKey=key+":domain:"+domain
+            val done=prefs.getLong(frontierKey+":completed",0L)
+            val target=prefs.getLong(frontierKey+":target",done).takeIf{it>done}?:revision
             if(target>done){
-                val prior=prefs.getString(key+":term-after","").orEmpty()
-                val active=prefs.getString(key+":term-active","").orEmpty().ifBlank{
-                    NexusPersonalUnderstanding.changedDependencies(c,module,done,prior,1).firstOrNull().orEmpty()}
+                val prior=prefs.getString(frontierKey+":term-after","").orEmpty()
+                val active=prefs.getString(frontierKey+":term-active","").orEmpty().ifBlank{
+                    NexusPersonalUnderstanding.changedDependencies(c,domain,done,prior,1).firstOrNull().orEmpty()}
                 if(active.isEmpty()){
-                    prefs.edit().putLong(key+":completed",target).remove(key+":term-after").remove(key+":term-active")
-                        .remove(key+":work-after").apply()
+                    prefs.edit().putLong(frontierKey+":completed",target).remove(frontierKey+":term-after").remove(frontierKey+":term-active")
+                        .remove(frontierKey+":work-after").apply()
                 }else{
-                    val cursor=prefs.getString(key+":work-after","").orEmpty()
-                    val batch=store.preferenceWindow(module,cursor,32,active)
+                    val cursor=prefs.getString(frontierKey+":work-after","").orEmpty()
+                    val batch=store.preferenceWindow(module,cursor,32,active,domain)
                     var last=cursor
                     for(id in batch){checkActive(stop);if(store.updatePreference(id))changed=true;last=id
-                        prefs.edit().putLong(key+":target",target).putString(key+":term-active",active).putString(key+":work-after",last).apply()}
-                    if(batch.size<32)prefs.edit().putLong(key+":target",target).putString(key+":term-after",active)
-                        .remove(key+":term-active").remove(key+":work-after").apply()
+                        prefs.edit().putLong(frontierKey+":target",target).putString(frontierKey+":term-active",active).putString(frontierKey+":work-after",last).apply()}
+                    if(batch.size<32)prefs.edit().putLong(frontierKey+":target",target).putString(frontierKey+":term-after",active)
+                        .remove(frontierKey+":term-active").remove(frontierKey+":work-after").apply()
                 }
             }
             // Independent rolling fallback for unresolved dependencies,
@@ -489,9 +494,8 @@ internal object NexusDownloadV11Runtime {
         return NexusDownloadV11Store(c).use{store->
             val candidates=store.explorationSeeds(module,after,24)
             p.edit().putString(key,if(candidates.size<24)""else candidates.last().id).apply()
-            candidates.flatMap{w->NexusDownloadV11Preference.facets(w.metadata)}
-                .filter{it.key!="title"&&it.value.lowercase() !in known}
-                .map{it.value}.distinctBy{it.lowercase()}.let{terms->
+            candidates.flatMap{w->NexusDownloadV11Preference.explorationFacets(c,w,known)}
+                .distinctBy{it.lowercase()}.let{terms->
                     terms.getOrNull((cycle%maxOf(1,terms.size)).toInt())
                         ?:store.customModules().firstOrNull{it.name==module}?.description?.takeIf{it.isNotBlank()}
                         ?:module}

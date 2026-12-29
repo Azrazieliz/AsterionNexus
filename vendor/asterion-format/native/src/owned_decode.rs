@@ -657,6 +657,10 @@ fn encode_metered(program:&Value,inputs:&Value,source:&dyn ParameterSource,budge
 /// A forward program may use a fixed admitted token capacity. Causal attention
 /// makes the logits at the actual final prefix token independent of later PAD
 /// positions. Exhausting capacity yields incomplete, never implicit truncation.
+pub(crate) fn observe_owner_literary_source(program:&Value,literal:&str,source:&dyn ParameterSource,budget:&mut Budget,cancel:&AtomicBool)->Result<Value>{
+    semantic::observe_owner_literary_source(program,literal,source,budget,cancel)
+}
+
 pub fn decode(program:&Value,inputs:&Value,source:&dyn ParameterSource,budget:&mut Budget,cancel:&AtomicBool)->Result<Value>{
     budget.with_live_scope(|budget|{
         if let Some(result)=semantic::decode(program,inputs,source,budget,cancel)?{Ok(result)}

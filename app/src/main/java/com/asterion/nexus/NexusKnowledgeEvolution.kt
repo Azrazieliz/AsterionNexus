@@ -15,6 +15,7 @@ internal object NexusKnowledgeEvolution {
         NexusRetainedRead.retain(c,uri)
         check(prefs(c).edit().putString(row.getString("namespace"),uri.toString()).commit())
         runCatching{NexusKnowledgeObservationQueue.signerAvailable(c,row.getString("namespace"))}
+        runCatching{NexusObservedKnowledgeDiscovery.signerAvailable(c,row.getString("namespace"))}
         if(row.optString("profile")=="K01")runCatching{NexusKnowledgeAutonomy.signerAvailable(c,row.getString("namespace"))}
     }
     fun describe(c:Context,row:JSONObject,s:CancellationSignal)=NexusKnowledgeFiles.directEvolution(c,row,

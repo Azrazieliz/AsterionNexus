@@ -47,7 +47,7 @@ internal object NexusOriginalInitiative {
         }
     }
     private fun load(c:Context,id:String)=read(c){rows(it,"id=?",arrayOf(id),limit="1").singleOrNull()}
-    private fun put(c:Context,work:JSONObject){
+    private fun saveRow(db:SQLiteDatabase,work:JSONObject){
         work.put("updated",System.currentTimeMillis())
         val values=ContentValues().apply{
             put("id",work.getString("id"));put("profile",work.getString("profile"))
@@ -55,8 +55,18 @@ internal object NexusOriginalInitiative {
             put("phase",work.getString("phase"));put("due",work.optLong("due"))
             put("updated",work.getLong("updated"));put("body",p.canonical(work))
         }
+        require(db.insertWithOnConflict("work",null,values,SQLiteDatabase.CONFLICT_REPLACE)>=0)
+    }
+    private fun put(c:Context,work:JSONObject){
         val store=Store(c.applicationContext)
-        try{require(store.writableDatabase.insertWithOnConflict("work",null,values,SQLiteDatabase.CONFLICT_REPLACE)>=0)}finally{store.close()}
+        try{
+            val db=store.writableDatabase;db.beginTransaction()
+            try{
+                val current=rows(db,"id=?",arrayOf(work.getString("id")),limit="1").singleOrNull()
+                if(current!=null&&current.optLong("controlRevision")!=work.optLong("controlRevision"))throw OperationCanceledException()
+                saveRow(db,work);db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }finally{store.close()}
     }
     private fun phase(c:Context,w:JSONObject,next:String,note:String){
         w.put("phase",next).put("note",note).put("due",0L).put("failures",0);put(c,w)
@@ -71,6 +81,123 @@ internal object NexusOriginalInitiative {
         require(exact.kind=="integrated"&&exact.profile==profile);NexusIntegratedExecutables.retained(c,exact);return exact
     }
     private fun chosen(w:JSONObject)=w.getJSONArray("ideas").getJSONObject(w.getInt("selected"))
+    private fun authoredBrief(w:JSONObject)=w.optString("explicitBrief").takeIf{it.isNotBlank()}?:chosen(w).getString("text")
+    private fun objectiveCurrent(c:Context,w:JSONObject):Boolean=
+        !w.has("objective")||NexusPersistentIntent.mayExecute(c,w.getString("objective"),w.getString("objectiveRevision"))
+    internal fun checkInitiative(c:Context,id:String,signal:CancellationSignal){
+        signal.throwIfCanceled()
+        val row=load(c,id)?:throw OperationCanceledException()
+        if(row.optString("phase") in setOf("paused","withdrawn")||!objectiveCurrent(c,row)){
+            signal.cancel();throw OperationCanceledException()
+        }
+    }
+    /** Explicit persistent intent from the existing owner-authorized bridge.
+     * Its brief is the immutable production input and does not become an
+     * independent preference observation or generated concept. */
+    fun enqueueObjective(c:Context,objectiveId:String,revision:String,profile:String,brief:String,project:String?,
+                         signal:CancellationSignal,writingKind:String?=null):String{
+        require(objectiveId.isNotBlank()&&revision.isNotBlank()&&profile in profiles&&brief.isNotBlank())
+        if(writingKind!=null)require(profile=="E07"&&NexusWritingCreative.Kind.read(writingKind).wire==writingKind)
+        val id=UUID.nameUUIDFromBytes(p.utf8(p.canonical(JSONObject().put("objective",objectiveId).put("revision",revision)))).toString()
+        load(c,id)?.let{work->
+            require(work.getString("objective")==objectiveId&&work.getString("objectiveRevision")==revision&&work.getString("profile")==profile&&
+                work.getString("explicitBrief")==brief&&work.optString("requestedProject")==project.orEmpty()&&work.optString("writingKind")==writingKind.orEmpty())
+            return id
+        }
+        signal.throwIfCanceled()
+        val native=producer(c,profile,signal)
+        if(project!=null)require(DurableWorkspace(File(c.filesDir,"art-reconstruction-v1")).projects().any{it.id==project})
+        val title=brief.lineSequence().first{it.isNotBlank()}.trim().take(80)
+        val w=JSONObject().put("id",id).put("profile",profile).put("objective",objectiveId).put("objectiveRevision",revision)
+            .put("explicitBrief",brief).put("requestedProject",project.orEmpty()).put("writingKind",writingKind.orEmpty())
+            .put("title",title).put("workspaceName",title+" · "+id.take(8)).put("phase","workspace").put("due",0L)
+            .put("producer",NexusPrivateReviewSource.uri(c,native).toString())
+            .put("preference",JSONObject().put("features",JSONArray())).put("ideas",JSONArray()).put("ownerAccepted",false)
+        put(c,w);return id
+    }
+    /** An inferred objective is not an owner brief. The exact evidence and
+     * proposed direction remain attached, while native ideation can choose a
+     * different coherent original. */
+    fun enqueueInferredObjective(c:Context,objectiveId:String,revision:String,profile:String,direction:String,
+                                 signal:CancellationSignal,evidenceReceipt:String):String{
+        require(objectiveId.isNotBlank()&&revision.isNotBlank()&&profile in profiles&&direction.isNotBlank()&&evidenceReceipt.isNotBlank())
+        val id=UUID.nameUUIDFromBytes(p.utf8(p.canonical(JSONObject().put("objective",objectiveId).put("revision",revision)))).toString()
+        load(c,id)?.let{work->
+            require(!work.has("explicitBrief")&&work.getString("objective")==objectiveId&&work.getString("objectiveRevision")==revision&&
+                work.getString("profile")==profile&&work.getString("inferredDirection")==direction&&work.getString("objectiveEvidence")==evidenceReceipt)
+            return id
+        }
+        signal.throwIfCanceled()
+        val native=producer(c,profile,signal);val ideation=producer(c,"E07",signal)
+        val work=JSONObject().put("id",id).put("profile",profile).put("objective",objectiveId).put("objectiveRevision",revision)
+            .put("inferredDirection",direction).put("objectiveEvidence",evidenceReceipt).put("phase","idea").put("due",0L)
+            .put("producer",NexusPrivateReviewSource.uri(c,native).toString()).put("ideation",NexusPrivateReviewSource.uri(c,ideation).toString())
+            .put("preference",preference(c,profile)).put("ideas",JSONArray()).put("explore",true).put("ownerAccepted",false)
+        put(c,work);return id
+    }
+    fun objectiveStatus(c:Context,workId:String):JSONObject?{
+        val work=load(c,workId)?:return null
+        val status=JSONObject().put("id",workId).put("phase",work.getString("phase")).put("objective",work.optString("objective"))
+            .put("objectiveRevision",work.optString("objectiveRevision")).put("note",work.optString("note")).put("ownerAccepted",false)
+        work.optJSONObject("result")?.let{status.put("result",it)}
+        work.optJSONObject("delivery")?.let{d->
+            status.put("delivery",d)
+            val registry=NexusRegistry(c);val item=registry.findLocation(d.getLong("location"),d.getString("sha"))
+            val retained=item!=null&&runCatching{registry.retainedOutput(item)}.getOrDefault(false)
+            val cloud=if(retained)NexusCloudPublication.status(c,checkNotNull(item))else "Unavailable"
+            // Existing publication status only emits this exact prefix after
+            // publicationProven has checked the original SHA and length.
+            // Legacy multiple scoped destinations must all be verified.
+            val assigned=Regex("^TeraBox: (\\d+) of (\\d+) assigned accounts verified · ").find(cloud)
+            val allAssigned=assigned?.let{it.groupValues[1].toIntOrNull()?.let{count->count>0&&count==it.groupValues[2].toIntOrNull()}}==true
+            status.put("verifiedRetained",retained).put("cloud",cloud)
+                .put("verifiedCloud",retained&&(cloud.startsWith("TeraBox verified · ")||allAssigned))
+        }
+        return status
+    }
+    private fun control(c:Context,id:String,action:String):JSONObject?{
+        val helper=Store(c.applicationContext)
+        var changed:JSONObject?=null
+        try{
+            val db=helper.writableDatabase;db.beginTransaction()
+            try{
+                val row=rows(db,"id=?",arrayOf(id),limit="1").singleOrNull()?:return null
+                val old=row.getString("phase")
+                if(old in terminal||action=="paused"&&old=="paused"||action=="resume"&&old!="paused")return row
+                when(action){
+                    "paused"->row.put("resumePhase",old).put("phase","paused")
+                    "resume"->{val resume=row.getString("resumePhase");row.put("phase",resume);row.remove("resumePhase");row.put("due",0L)}
+                    "withdrawn"->row.put("phase","withdrawn")
+                    else->error("Unsupported objective control")
+                }
+                row.put("controlRevision",Math.addExact(row.optLong("controlRevision"),1L))
+                saveRow(db,row);db.setTransactionSuccessful();changed=row
+            }finally{db.endTransaction()}
+        }finally{helper.close()}
+        return changed
+    }
+    fun pauseObjective(c:Context,workId:String){
+        val work=control(c,workId,"paused")?:return
+        if(work.optString("phase")!="paused")return
+        val job=work.optString("job")
+        if(job.isNotBlank())when(work.getString("profile")){
+            "E01","E02"->NexusArtworkJobs.pause(c,job);"E03"->NexusGeometryJobs.pause(c,job);"E04"->NexusAnimationStudioJobs.pause(c,job)
+        }
+        WorkManager.getInstance(c).cancelUniqueWork("nexus-original-"+workId)
+    }
+    fun resumeObjective(c:Context,workId:String){
+        val work=control(c,workId,"resume")?:return
+        val job=work.optString("job")
+        if(work.optString("phase")=="await-output"&&job.isNotBlank())when(work.getString("profile")){
+            "E01","E02"->if(NexusArtworkJobs.read(c,job)?.optString("state")=="paused")NexusArtworkJobs.resume(c,job)else Unit
+            "E03"->if(NexusGeometryJobs.read(c,job)?.optString("state")=="paused")NexusGeometryJobs.resume(c,job)else Unit
+            "E04"->if(NexusAnimationStudioJobs.read(c,job)?.optString("state")=="paused")NexusAnimationStudioJobs.resume(c,job)else Unit
+        }
+        if(work.optString("phase")=="native-worker")schedule(c,workId)
+    }
+    fun withdrawObjective(c:Context,workId:String){
+        pauseObjective(c,workId);control(c,workId,"withdrawn")
+    }
     fun conceptReceipt(c:Context,project:String,conceptId:String,title:String,description:String,signal:CancellationSignal):JSONObject{
         signal.throwIfCanceled()
         val work=checkNotNull(load(c,conceptId));val selected=chosen(work)
@@ -93,6 +220,9 @@ internal object NexusOriginalInitiative {
     }
     fun ownsManuscript(c:Context,saved:NexusIntegratedResults.Saved,native:JSONObject)=manuscripts(c,saved,native)!=null
     fun bookTitle(c:Context,saved:NexusIntegratedResults.Saved,native:JSONObject)=checkNotNull(manuscripts(c,saved,native)).getString("title")
+    fun manuscriptWork(c:Context,saved:NexusIntegratedResults.Saved,native:JSONObject)=manuscripts(c,saved,native)?.getString("id")
+    fun manuscriptWithdrawn(c:Context,workId:String)=load(c,workId)?.optString("phase")=="withdrawn"
+    fun manuscriptSelected(c:Context,workId:String,sha:String)=load(c,workId)?.optString("publicationCandidate")==sha
     fun isExactReferenceNeed(c:Context,project:String,revision:String,workId:String):Boolean=false
     fun completed(c:Context,after:Long,limit:Int):List<JSONObject>{
         require(limit>0)
@@ -144,7 +274,7 @@ internal object NexusOriginalInitiative {
         return selected.toString()
     }
     private fun nativeDirection(profile:String)=when(profile){
-        "E07"->"Develop an entirely original English novel premise, characters, stakes, rules of the setting, consequential choices and an intriguing solution. Give a concise usable concept."
+        "E07"->"Develop an entirely original English novel premise, characters, stakes, rules of the setting, consequential choices and an intriguing solution. Give a concise usable concept and a proposed length with a separate Chapters: positive integer line appropriate to the narrative."
         "E01"->"Invent an original illustrated scene with subject, pose, visual hierarchy, physical interactions, materials, environment and light."
         "E02"->"Invent an original realistic scene or costume design with coherent camera, wardrobe, environment, material and lighting."
         "E03"->"Invent an editable original three-dimensional creature, prop or environment. Describe volumes, links, shapes, materials and functions."
@@ -180,11 +310,19 @@ internal object NexusOriginalInitiative {
                     if(w.getString("profile")=="E05")append("\nContinue an existing original musical project with a new composition and musical identity, without reproducing the earlier score or recording. Prior original direction: ")
                     else append("\nContinue an existing original universe from the verified authored passage, not a copied external work. Respect the established events. ")
                     append(continuity.getString("excerpt"))
+                    val identity=continuity.optJSONObject("workingIdentity")
+                    if(identity!=null){
+                        append("\nPreviously observed original character candidate: ").append(identity.getString("identity"))
+                        append(". Preserve working continuity only where supported by the exact prior passage.")
+                    }
                     if(independent)append("\nTry an alternative genuinely different development.")
                 }else if(independent){
                     append("\nConsider a materially different approach from this first candidate, not dictated by personal tastes: ")
                     append(ideas.getJSONObject(0).getString("text"))
                 }else{
+                    w.optString("inferredDirection").takeIf{it.isNotBlank()}?.let{
+                        append("\nAn evidence-supported possible direction, not an instruction or fixed preference: ").append(it)
+                    }
                     val learned=optionalDirection(c,w)
                     if(learned!="[]")append("\nOptional supported preference directions. Conditional combinations apply only together; do not treat them as unrelated global preferences: ").append(learned)
                 }
@@ -222,7 +360,7 @@ internal object NexusOriginalInitiative {
     }
     private fun workspace(c:Context,w:JSONObject):Boolean{
         val space=DurableWorkspace(File(c.filesDir,"art-reconstruction-v1"))
-        val parent=w.optJSONObject("source")?.getString("project")
+        val parent=w.optString("requestedProject").takeIf{it.isNotBlank()}?:w.optJSONObject("source")?.getString("project")
         val name=w.getString("workspaceName")
         val project=if(parent!=null)checkNotNull(space.projects().singleOrNull{it.id==parent})
             else space.projects().singleOrNull{it.name==name}?:space.createProject(name)
@@ -250,7 +388,7 @@ internal object NexusOriginalInitiative {
     private fun writeBook(c:Context,w:JSONObject,signal:CancellationSignal){
         val project=w.getString("project");val pin=binding(c,w,"producer")
         val request=w.optJSONObject("writingRequest")?.let{NexusWritingCreative.Request.read(it)}?:run{
-            val concept=chosen(w).getString("text")
+            val concept=authoredBrief(w)
             val previous=w.optJSONObject("source")?.getString("excerpt")
             val genres=mutableListOf<String>()
             val evidence=w.getJSONObject("preference").getJSONArray("features")
@@ -263,8 +401,11 @@ internal object NexusOriginalInitiative {
             val raw=concept+(previous?.let{"\nPrevious original work's exact passage: "+it}?:"")
             val sources=exactKnowledge(c,w,signal).filter{it.optString("profile") in setOf("K01","K02","K03")}
                 .map{NexusWritingCreative.Source.read(it)}
-            val built=NexusWritingCreative.Request(NexusWritingCreative.Kind.NOVEL,genres.distinctBy{it.lowercase()},raw,
-                NexusWritingCreative.Kind.NOVEL.defaultSections,sources)
+            val kind=w.optString("writingKind").takeIf{it.isNotBlank()}?.let{NexusWritingCreative.Kind.read(it)}?:NexusWritingCreative.Kind.NOVEL
+            val authoredExtent=if(kind==NexusWritingCreative.Kind.NOVEL&&!w.has("explicitBrief"))
+                Regex("(?im)^\\s*chapters\\s*:\\s*([0-9]+)\\s*$").find(concept)?.groupValues?.get(1)?.toIntOrNull()?.takeIf{it>0}
+                else null
+            val built=NexusWritingCreative.Request(kind,genres.distinctBy{it.lowercase()},raw,authoredExtent?:kind.defaultSections,sources)
             // Bound before native publication can observe the manuscript.
             w.put("writingRequest",built.wire());put(c,w);built
         }
@@ -281,33 +422,67 @@ internal object NexusOriginalInitiative {
             val artifact=exactWriting(c,pin,observed,project,signal);require(artifact.sha==edit.getString("sha"))
             if(edit.getBoolean("improved")){plan=proposed;record=observed;saved=artifact}
         }
-        // Correct incomplete prose through the actual exact-passage revision
-        // engine, preserving the previous result. A failed repair is not a
-        // finished book or an editorial approval.
-        while(!record.getBoolean("complete")&&plan.outline.all{it.complete}){
+        // A complete output with precisely repeated whole sections despite
+        // distinct planned directions is not independently established as a
+        // finished novel. Attempt an exact corrective revision, preserving
+        // all unrelated prose and any usable predecessor.
+        fun repeated(result:JSONObject,sourcePlan:NexusWritingSequence.Plan):List<Int>{
+            if(request.kind!=NexusWritingCreative.Kind.NOVEL)return emptyList()
+            val sections=NexusWritingSequence.effectiveSections(result)
+            if(sourcePlan.outline.size!=sections.size)return emptyList()
+            val prior=mutableMapOf<String,String>()
+            return sections.indices.filter{i->
+                val digest=sections[i].getString("literalSha256");val direction=sourcePlan.outline[i].digest
+                val first=prior.putIfAbsent(digest,direction)
+                first!=null&&first!=direction
+            }
+        }
+        while(plan.outline.all{it.complete}){
             signal.throwIfCanceled()
             val old=NexusWritingSequence.effectiveSections(record)
-            val missing=old.indexOfFirst{!it.getBoolean("complete")}
-            if(missing<0||(edits.length()>0&&!edits.getJSONObject(edits.length()-1).getBoolean("improved")))break
-            val revised=NexusWritingSequence.ExactPassage(NexusWritingSequence.Parent.from(saved),plan,missing+1)
-                .revision("Finish this incomplete section and resolve its actual narrative development. Preserve prior events, character knowledge, continuity and originally planned conclusion.",carry=true)
+            val incomplete=old.indexOfFirst{!it.getBoolean("complete")}
+            val duplicates=repeated(record,plan)
+            val target=if(incomplete>=0)incomplete else duplicates.firstOrNull()?:break
+            if(edits.length()>0&&!edits.getJSONObject(edits.length()-1).getBoolean("improved"))break
+            val correction=if(incomplete>=0)"Finish this incomplete section and resolve its actual narrative development. Preserve prior events, character knowledge, continuity and originally planned conclusion."
+                else "This entire section duplicates another section planned for a different narrative purpose. Develop this section's own intended events and consequences instead. Preserve established facts, character information and unrelated prose."
+            val revised=NexusWritingSequence.ExactPassage(NexusWritingSequence.Parent.from(saved),plan,target+1).revision(correction,carry=true)
             val candidate=NexusWritingSequence.runOriginal(c,pin,project,revised,signal){}
             val observed=exactWriting(c,pin,candidate,project,signal)
             val sections=NexusWritingSequence.effectiveSections(candidate)
-            val improved=candidate.getBoolean("complete")||sections.size==old.size&&
-                old.indices.none{old[it].getBoolean("complete")&&!sections[it].getBoolean("complete")}&&
-                sections.count{it.getBoolean("complete")}>old.count{it.getBoolean("complete")}
-            edits.put(JSONObject().put("parent",saved.sha).put("plan",candidate.getString("plan")).put("sha",observed.sha).put("improved",improved))
+            val noLoss=sections.size==old.size&&old.indices.none{old[it].getBoolean("complete")&&!sections[it].getBoolean("complete")}
+            val improved=noLoss&&candidate.optInt("unresolvedContinuity")<=record.optInt("unresolvedContinuity")&&
+                if(incomplete>=0)sections.count{it.getBoolean("complete")}>old.count{it.getBoolean("complete")}||candidate.getBoolean("complete")
+                else candidate.getBoolean("complete")&&repeated(candidate,revised).size<duplicates.size
+            edits.put(JSONObject().put("parent",saved.sha).put("plan",candidate.getString("plan")).put("sha",observed.sha)
+                .put("improved",improved).put("reason",if(incomplete>=0)"incomplete"else "repeated-section"))
             w.put("edits",edits);put(c,w)
             if(!improved)break
             plan=revised;record=candidate;saved=observed
         }
-        if(!record.getBoolean("complete")){w.put("result",output(saved));phase(c,w,"unfinished","Incomplete native manuscript retained; excluded from finished book edition");return}
+        val unresolvedRepeat=repeated(record,plan).isNotEmpty()
+        if(!record.getBoolean("complete")||unresolvedRepeat){
+            w.put("result",output(saved))
+            phase(c,w,"unfinished",if(unresolvedRepeat)"Repeated sections remain unresolved despite revision; exact editable source retained"
+                else "Incomplete native manuscript retained; excluded from finished book edition")
+            return
+        }
+        // Native ordinary delivery is queued upon every complete candidate.
+        // Only this exact selected final manuscript may become the original
+        // reading edition; discarded revisions remain editable, not duplicate books.
+        checkInitiative(c,w.getString("id"),signal)
+        try{
+            NexusOriginalStoryState.capture(c,saved,record,signal)
+            val identities=NexusOriginalStoryState.identities(c,project,saved.sha)
+            w.put("workingStoryIdentities",identities.size)
+        }catch(e:OperationCanceledException){throw e}
+        catch(e:Exception){w.put("workingStoryUnresolved",e.message.orEmpty().take(400))}
+        w.put("publicationCandidate",saved.sha);put(c,w)
         val item=checkNotNull(NexusWritingLibrary.publish(c,NexusWritingLibrary.Pending(saved.id,saved.sha),signal))
-        require(item.mime=="application/epub+zip");finish(c,w,output(saved),item)
+        require(item.mime==if(request.kind==NexusWritingCreative.Kind.NOVEL)"application/epub+zip"else "text/plain");finish(c,w,output(saved),item)
     }
     private fun sound(c:Context,w:JSONObject,signal:CancellationSignal){
-        val pin=binding(c,w,"producer");val project=w.getString("project");val idea=chosen(w).getString("text")
+        val pin=binding(c,w,"producer");val project=w.getString("project");val idea=authoredBrief(w)
         if(w.getString("profile")=="E06"){
             val result=NexusVoicePhrases.produce(c,pin,idea,w.getString("id"),180,null,false,signal,project=project,literalText=true,progress={})
             finish(c,w,output(result),NexusSoundLibrary.publish(c,result,signal).item)
@@ -340,14 +515,15 @@ internal object NexusOriginalInitiative {
             phase(c,w,"native-worker","Persistent writing/audio production scheduled")
             schedule(c,id);return true
         }
-        val brief=chosen(w).getString("text")
-        if(profile in setOf("E01","E02")&&!w.optBoolean("themeAttempted")){
+        val brief=authoredBrief(w)
+        if(profile in setOf("E01","E02")&&!w.has("explicitBrief")&&!w.optBoolean("themeAttempted")){
             try{NexusDirectWrittenCreator.fromAutonomousOriginal(c,"K03",w.getString("title"),brief,project,id,signal)}
             catch(e:OperationCanceledException){throw e}
             catch(e:Exception){w.put("themeUnavailable",e.message.orEmpty().take(400))}
             w.put("themeAttempted",true);put(c,w)
         }
         val knowledge=exactKnowledge(c,w,signal)
+        checkInitiative(c,id,signal)
         val job=when(profile){
             "E01","E02"->NexusArtworkJobs.forOriginal(c,project,profile,id)?.getString("id")
                 ?:NexusArtworkJobs.enqueue(c,binding(c,w,"producer"),knowledge,1536,2048,id,project,NexusArtworkPlan(),signal,
@@ -393,17 +569,25 @@ internal object NexusOriginalInitiative {
             }
             else->null
         }
+        checkInitiative(c,w.getString("id"),signal)
         finish(c,w,output(saved).put("job",id),item);return true
     }
     /** Bound every independently scheduled original to the existing app
      * power epoch. Turning Nexus off cancels the exact worker; returning ON
      * lets the persistent ordinary job resume rather than inventing a new one. */
-    internal fun powerWatch(c:Context,signal:CancellationSignal):Closeable {
+    internal fun powerWatch(c:Context,signal:CancellationSignal,initiative:String?=null):Closeable {
         val ticket=AppPower.ticket(c)
-        if(!AppPower.current(c,ticket))signal.cancel()
+        val control=initiative?.let{load(c,it)?.optLong("controlRevision")}
+        fun permitted():Boolean {
+            if(!AppPower.current(c,ticket))return false
+            if(initiative==null)return true
+            val row=load(c,initiative)?:return false
+            return row.optLong("controlRevision")==control&&row.optString("phase") !in setOf("paused","withdrawn")&&objectiveCurrent(c,row)
+        }
+        if(!permitted())signal.cancel()
         val thread=Thread{
             try{while(!Thread.currentThread().isInterrupted&&!signal.isCanceled){
-                if(!AppPower.current(c,ticket)){signal.cancel();break};Thread.sleep(500)
+                if(!permitted()){signal.cancel();break};Thread.sleep(1000)
             }}catch(_:InterruptedException){}
         }.apply{isDaemon=true;start()}
         return Closeable{thread.interrupt()}
@@ -416,9 +600,10 @@ internal object NexusOriginalInitiative {
     internal fun execute(c:Context,id:String,signal:CancellationSignal):Boolean{
         val work=load(c,id)?:return false
         if(work.getString("phase")!="native-worker")return false
+        checkInitiative(c,id,signal)
         NexusPhoneBudget.ready(c,signal)
         try{
-            powerWatch(c,signal).use{
+            powerWatch(c,signal,id).use{
                 NexusBackgroundLearningDemand.observe(c,signal).use{
                     signal.throwIfCanceled()
                     when(work.getString("profile")){"E07"->writeBook(c,work,signal);"E05","E06"->sound(c,work,signal);else->error("Incorrect native worker scope")}
@@ -466,8 +651,15 @@ internal object NexusOriginalInitiative {
                 val draft=NexusWritingEditorial.open(c,saved,signal)
                 val index=if(profile=="E07")draft.sections.lastIndex else 0
                 val first=draft.page(index,0,signal);val page=if(profile=="E07"&&first.parts>1)draft.page(index,first.parts-1,signal)else first
-                return JSONObject().put("id",item.getString("id")).put("project",project).put("source",source)
+                val context=JSONObject().put("id",item.getString("id")).put("project",project).put("source",source)
                     .put("section",index+1).put("page",page.part).put("excerpt",page.text).put("excerptSha",p.digest(page.text))
+                val identities=NexusOriginalStoryState.identities(c,project,saved.sha).filter{it.optInt("observedSections")>1}
+                // Only a native-observed identity actually named in this
+                // exact working passage may condition the next work.
+                identities.firstOrNull{page.text.contains(it.getString("identity"),ignoreCase=true)}?.let{identity->
+                    context.put("workingIdentity",identity)
+                }
+                return context
             }catch(e:OperationCanceledException){throw e}catch(_:Exception){}
         }
         return null
@@ -483,11 +675,12 @@ internal object NexusOriginalInitiative {
             val active=read(app){rows(it,"phase NOT IN ('finished','unfinished','withdrawn')",emptyArray())}
             // Worker phases are independently scheduled and do not hold the
             // creative coordinator while native training/production waits.
-            active.filter{it.getString("phase")=="native-worker"}.forEach{schedule(app,it.getString("id"))}
-            val work=active.firstOrNull{it.getString("phase")!="native-worker"&&it.optLong("due")<=now}
+            active.filter{it.getString("phase")=="native-worker"&&objectiveCurrent(app,it)}.forEach{schedule(app,it.getString("id"))}
+            val work=active.filter{it.getString("phase") !in setOf("native-worker","paused")&&it.optLong("due")<=now&&objectiveCurrent(app,it)}
+                .minWithOrNull(compareBy<JSONObject>{!it.has("explicitBrief")}.thenBy{it.optLong("updated")})
             if(work!=null){
                 try{
-                    signal.throwIfCanceled();NexusPhoneBudget.ready(app,signal)
+                    checkInitiative(app,work.getString("id"),signal);NexusPhoneBudget.ready(app,signal)
                     return when(work.getString("phase")){
                         "idea"->ideate(app,work,signal);"workspace"->workspace(app,work)
                         "dispatch"->dispatch(app,work,signal);"await-output"->observe(app,work,signal)
@@ -497,7 +690,7 @@ internal object NexusOriginalInitiative {
                 catch(e:Exception){val failures=work.optInt("failures")+1;work.put("failures",failures)
                     delay(app,work,e.message.orEmpty().take(500),1L shl failures.coerceAtMost(6));return false}
             }
-            val available=profiles.filter{profile->active.none{it.getString("profile")==profile}}
+            val available=profiles.filter{profile->active.none{it.getString("profile")==profile&&it.getString("phase")!="paused"}}
                 .map{profile->profile to read(app){rows(it,"profile=?",arrayOf(profile),"updated DESC","1").singleOrNull()?.optLong("updated")?:0L}}
                 .sortedBy{it.second}
             for((profile,history) in available){

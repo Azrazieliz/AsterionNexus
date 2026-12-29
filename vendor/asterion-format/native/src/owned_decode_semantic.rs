@@ -347,6 +347,19 @@ fn observe(record_frontier:bool,text:&str,memory:&Value,protocol:&Value,source:&
     retain(&report,b,c)?;Ok(report)
 }
 
+/// Read an independently supplied literal with the file's actual acquired
+/// parser, not the realization head, prompt, or an authored answer key.
+/// Called only through the authenticated current E07 read-only observer.
+pub(super) fn observe_owner_literary_source(program:&Value,literal:&str,source:&dyn ParameterSource,
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let protocol=&program["semanticProduction"];
+    if program["observedAssociations"]!=true||protocol["schema"]!=PROTOCOL||
+        protocol["acquiredComponent"]!="duplex-semantic-parser"{
+        return Err("E_INCOMPLETE: current acquired Writing semantic parser required".into());
+    }
+    observe(true,literal,&Value::Null,protocol,source,b,c)
+}
+
 // Source-backed prose observations are a manuscript-local temporal view,
 // never additions to canonical Knowledge or a rule that forbids a state
 // transition. Retain every polarity/speaker variant of a chosen proposition

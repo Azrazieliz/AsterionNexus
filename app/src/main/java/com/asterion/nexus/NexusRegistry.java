@@ -81,7 +81,7 @@ public final class NexusRegistry {
             db.execSQL("CREATE INDEX idx_nexus_library_names ON locations(display_name COLLATE NOCASE)");
             db.execSQL("CREATE INDEX idx_nexus_library_sources ON locations(source_kind,account_key)");
             db.execSQL("CREATE TABLE jobs(job_key TEXT PRIMARY KEY,stage TEXT NOT NULL,received INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,error_code TEXT)");
-            createFileRatings(db);createPreferenceEvidence(db);createRemoteLocations(db);createCollections(db);createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);createCloudProgress(db);createOrganizationReview(db);createCleanupAttempts(db);createGalleryRoutes(db);createDeviceProgress(db);createDeviceContentProofs(db);createPdfSourceReceipts(db);NexusRelationRevision.install(db);NexusRegistryInventoryRevision.install(db);NexusCorpusProofRevision.install(db);createRecognitionReviews(db);
+            createFileRatings(db);createRemoteLocations(db);createCollections(db);createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);createCloudProgress(db);createOrganizationReview(db);createCleanupAttempts(db);createGalleryRoutes(db);createDeviceProgress(db);createDeviceContentProofs(db);createPreferenceEvidence(db);createPdfSourceReceipts(db);NexusRelationRevision.install(db);NexusRegistryInventoryRevision.install(db);NexusCorpusProofRevision.install(db);createRecognitionReviews(db);
         }
         private void createRecognitionReviews(SQLiteDatabase db){
             // Owner observations only, never a new taxonomy, canonical
@@ -105,6 +105,8 @@ public final class NexusRegistry {
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_organization_review_pending ON organization_review(state,updated_at,account)");
         }
         private void createPreferenceEvidence(SQLiteDatabase db){
+            db.execSQL("CREATE TABLE IF NOT EXISTS preference_schema_state(version INTEGER PRIMARY KEY)");
+            try(Cursor c=db.rawQuery("SELECT 1 FROM preference_schema_state WHERE version=2",null)){if(c.moveToFirst())return;}
             db.execSQL("CREATE TABLE IF NOT EXISTS preference_owner_events(id INTEGER PRIMARY KEY AUTOINCREMENT,sha256 TEXT NOT NULL,score INTEGER NOT NULL CHECK(score BETWEEN -1 AND 100),observed_at INTEGER NOT NULL,retry_after INTEGER NOT NULL DEFAULT 0,UNIQUE(sha256,observed_at,score))");
             boolean retry=false;
             try(Cursor c=db.rawQuery("PRAGMA table_info(preference_owner_events)",null)){
@@ -115,6 +117,27 @@ public final class NexusRegistry {
             db.execSQL("CREATE TABLE IF NOT EXISTS preference_nonmedia_ratings(sha256 TEXT PRIMARY KEY)");
             db.execSQL("CREATE TABLE IF NOT EXISTS preference_rating_ingress_state(name TEXT PRIMARY KEY,cursor TEXT NOT NULL)");
             db.execSQL("CREATE TABLE IF NOT EXISTS preference_unresolved_ratings(sha256 TEXT PRIMARY KEY,score INTEGER NOT NULL,observed_at INTEGER NOT NULL,retry_after INTEGER NOT NULL DEFAULT 0)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS preference_library_candidates(sha TEXT PRIMARY KEY,domain TEXT NOT NULL,descriptor TEXT NOT NULL,dependency_revision INTEGER NOT NULL,score INTEGER,estimate_json TEXT)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS preference_library_score ON preference_library_candidates(domain,score,sha)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS preference_library_domains ON preference_library_candidates(domain)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS preference_library_terms(sha TEXT NOT NULL,domain TEXT NOT NULL,term TEXT NOT NULL,PRIMARY KEY(sha,domain,term))");
+            db.execSQL("CREATE INDEX IF NOT EXISTS preference_library_dependency ON preference_library_terms(domain,term,sha)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS preference_library_dirty(revision INTEGER PRIMARY KEY AUTOINCREMENT,sha TEXT NOT NULL UNIQUE,retry_after INTEGER NOT NULL DEFAULT 0)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS preference_library_cursor(name TEXT PRIMARY KEY,cursor TEXT NOT NULL)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS preference_library_change_cursor(domain TEXT PRIMARY KEY,completed INTEGER NOT NULL,target INTEGER NOT NULL,after_term TEXT NOT NULL)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS preference_library_fanout(domain TEXT NOT NULL,term TEXT NOT NULL,revision INTEGER NOT NULL,last_sha TEXT NOT NULL,PRIMARY KEY(domain,term))");
+            for(String table:new String[]{"originals","device_content_proofs"}){
+                db.execSQL("CREATE TRIGGER IF NOT EXISTS pref_library_"+table+"_insert AFTER INSERT ON "+table+
+                    " WHEN NEW.mime NOT LIKE 'image/%' BEGIN INSERT OR REPLACE INTO preference_library_dirty(sha) VALUES(NEW.sha256); END");
+                db.execSQL("CREATE TRIGGER IF NOT EXISTS pref_library_"+table+"_update AFTER UPDATE OF sha256,mime ON "+table+
+                    " WHEN OLD.sha256 IS NOT NEW.sha256 OR OLD.mime IS NOT NEW.mime BEGIN "+
+                    "INSERT OR REPLACE INTO preference_library_dirty(sha) VALUES(OLD.sha256);"+
+                    "INSERT OR REPLACE INTO preference_library_dirty(sha) VALUES(NEW.sha256); END");
+                db.execSQL("CREATE TRIGGER IF NOT EXISTS pref_library_"+table+"_delete AFTER DELETE ON "+table+
+                    " BEGIN INSERT OR REPLACE INTO preference_library_dirty(sha) VALUES(OLD.sha256); END");
+            }
+            db.execSQL("CREATE TABLE IF NOT EXISTS preference_acoustic_pending(sha TEXT PRIMARY KEY,observed_at INTEGER NOT NULL,retry_after INTEGER NOT NULL DEFAULT 0)");
+            db.execSQL("INSERT OR REPLACE INTO preference_schema_state(version) VALUES(2)");
         }
         private void createFileRatings(SQLiteDatabase db){
             db.execSQL("CREATE TABLE IF NOT EXISTS file_ratings(sha256 TEXT PRIMARY KEY CHECK(length(sha256)=64),score INTEGER NOT NULL CHECK(score BETWEEN 0 AND 100),updated_at INTEGER NOT NULL)");

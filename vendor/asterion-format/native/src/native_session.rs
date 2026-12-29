@@ -1680,6 +1680,7 @@ impl NativeSession {
             "nativeCanvas"=>self.canvas(&q,&mut b,cancel.clone()),
             "nativeAnimationSequence"=>self.animation_sequence(&q,&mut b,cancel.clone()),
             "nativeWritingSection"=>self.writing_section(&q,&mut b,cancel.clone()),
+            "nativeLiteraryObservation"=>self.literary_observation(&q,&mut b,cancel.clone()),
             "nativeMethodologyTask"=>{
                 let manifest=&self.source.reader.manifest().manifest;
                 if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
