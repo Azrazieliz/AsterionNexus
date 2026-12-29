@@ -15,7 +15,7 @@ import com.asterion.nexus.NexusPersonalUnderstanding as Understanding
  * ownership, automatic acquisition or model predictions train this layer. */
 internal object NexusDownloadV11Preference {
     const val SCHEMA="asterion.nexus.acquisition-preference/1"
-    data class Topics(val prefer:List<String>,val avoid:List<String>)
+    data class Topics(val prefer:List<String>,val avoid:List<String>,val established:List<String> = emptyList())
     private fun json(raw:String)=runCatching{JSONObject(raw)}.getOrDefault(JSONObject())
     private fun hash(raw:String)=MessageDigest.getInstance("SHA-256").digest(raw.toByteArray()).joinToString(""){"%02x".format(it)}
     private fun clean(raw:String)=Normalizer.normalize(raw,Normalizer.Form.NFKC).trim().takeIf{
@@ -62,7 +62,8 @@ internal object NexusDownloadV11Preference {
     private val predictionFields=listOf("preferenceMatched","preferenceAvoided","personalRating","suggestedRating",
         "suggestedRatingConfidence","suggestedRatingRawConfidence","suggestedRatingRevision","suggestedRatingSupport","suggestedRatingReason",
         "suggestedRatingFamily","suggestedRatingEvidenceReferences","preferenceFamiliarSubject","preferenceFamiliarCreator","preferenceFamiliarSeries",
-        "preferenceCalibrationToken","preferenceCalibrationCohorts","preferenceCalibrationRecentCohorts","preferenceCalibrationFactor")
+        "preferenceCalibrationToken","preferenceCalibrationCohorts","preferenceCalibrationRecentCohorts","preferenceCalibrationFactor",
+        "preferenceExplorationPotential","preferenceExplorationAuthorized","preferenceExplorationAuthority")
     fun unknown(w:Work):Work{
         fun clear(raw:String)=json(raw).apply{
             (predictionFields+listOf("preferenceFingerprint","preferenceIdentity","preferenceCohort","preferenceDependencies"))
@@ -84,26 +85,29 @@ internal object NexusDownloadV11Preference {
             familiarSeries=known("preferenceFamiliarSeries"),family=data.optString("suggestedRatingFamily").takeUnless{it.isBlank()||it=="null"})
     }
     fun projection(c:Context,w:Work,typical:(String)->Long?,followRelevance:(Member?)->Boolean={false},
-                   verifiedDigest:(Member?)->String?={null}):Work{
+                   explorationSelected:Boolean=false,verifiedDigest:(Member?)->String?={null}):Work{
         val revisions=mutableMapOf<String,Long>()
         fun calibrationRevision(domain:String)=revisions.getOrPut(domain){NexusPreferencePredictionJournal.revision(c,domain)}
         if(w.module=="Torrents"||w.kind=="torrent"){
             return w.copy(members=w.members.map{m->
-                if(m.destinationModule==null)m else m.copy(metadata=project(c,w,m,typical(m.destinationModule),verifiedDigest(m),followRelevance(m),::calibrationRevision))
+                if(m.destinationModule==null)m else m.copy(metadata=project(c,w,m,typical(m.destinationModule),verifiedDigest(m),followRelevance(m),::calibrationRevision,false))
             })
         }
         if(w.module=="Unassigned")return w
-        return w.copy(metadata=project(c,w,null,typical(w.module),verifiedDigest(null),followRelevance(null),::calibrationRevision))
+        return w.copy(metadata=project(c,w,null,typical(w.module),verifiedDigest(null),followRelevance(null),::calibrationRevision,explorationSelected))
     }
     private fun project(c:Context,w:Work,m:Member?,typical:Long?,verifiedSha:String?,follow:Boolean,
-                        calibrationRevision:(String)->Long):String{
+                        calibrationRevision:(String)->Long,explorationSelected:Boolean):String{
         val d=descriptor(w,m,verifiedSha);val metadata=json(m?.metadata?:w.metadata)
         val size=bytes(if(m!=null)listOf(m)else w.members)
         val revision=Understanding.dependencyRevision(c,d)
-        val fingerprint=hash(d.toString()+"\u0000"+revision+"\u0000"+size+"\u0000"+typical+"\u0000"+follow+"\u0000"+w.completeInventory)
+        val exploration=m==null&&metadata.optBoolean("preferenceExploration")
+        val authority=Understanding.authorityState(c).getString("knowledgeAuthority")
+        val fingerprint=hash("projection-policy-2\u0000"+authority+"\u0000"+d+"\u0000"+revision+"\u0000"+size+"\u0000"+typical+
+            "\u0000"+follow+"\u0000"+w.completeInventory+"\u0000"+exploration+"\u0000"+explorationSelected)
         val sameInput=metadata.optString("preferenceProjection")==SCHEMA&&metadata.optString("preferenceFingerprint")==fingerprint&&
             metadata.optJSONArray("preferenceDependencies")!=null
-        val reusable=sameInput&&(!metadata.has("suggestedRating")||
+        val reusable=sameInput&&(!metadata.optBoolean("preferenceExplorationAuthorized")||explorationSelected)&&(!metadata.has("suggestedRating")||
             metadata.has("suggestedRatingRawConfidence")&&metadata.has("suggestedRatingFamily")&&metadata.has("suggestedRatingEvidenceReferences"))
         val dependencies=if(reusable)metadata.getJSONArray("preferenceDependencies").let{a->List(a.length()){a.getString(it)}}
             else Understanding.dependencyTerms(c,d).sorted()
@@ -120,7 +124,17 @@ internal object NexusDownloadV11Preference {
         val effectiveConfidence=estimate?.confidence?.times(adjustment?.factor?:1.0)
         val value=actual?.let{NexusDownloadPreferenceChoice.Value(it,1.0,true)}
             ?:estimate?.let{NexusDownloadPreferenceChoice.Value(it.rating,checkNotNull(effectiveConfidence))}
-        val choice=NexusDownloadPreferenceChoice.evaluate(NexusDownloadPreferenceChoice.Opportunity(value,size,typical,follow))
+        val opportunity=NexusDownloadPreferenceChoice.Opportunity(value,size,typical,follow)
+        val choice=NexusDownloadPreferenceChoice.evaluate(opportunity)
+        val prospective=if((exploration||explorationSelected)&&choice==NexusDownloadPreferenceChoice.Result.EXPLORE&&w.completeInventory){
+            // Look at actual independent owner-rated source familiarity. A
+            // missing prediction is not zero, and this utility is never
+            // inserted into the personal rating/evidence model.
+            val familiarity=Understanding.familiarity(c,d)
+            NexusDownloadPreferenceChoice.explorationValue(opportunity,
+                listOf(familiarity.subject,familiarity.creator,familiarity.series).any{it==false})
+        }else null
+        val authorized=explorationSelected&&prospective!=null
         predictionFields.forEach(metadata::remove)
         metadata.put("preferenceCalibrationToken",calibrationToken)
         if(actual!=null)metadata.put("personalRating",actual)
@@ -137,31 +151,43 @@ internal object NexusDownloadV11Preference {
         return metadata.put("preferenceProjection",SCHEMA).put("preferenceFingerprint",fingerprint)
             .put("preferenceIdentity",d.identity).put("preferenceCohort",d.cohort)
             .put("preferenceDependencies",JSONArray(dependencies))
-            .put("preferenceEligible",w.completeInventory&&choice==NexusDownloadPreferenceChoice.Result.ACQUIRE)
-            .put("preferenceDecision",choice.name).toString()
+            .apply{if(prospective!=null)put("preferenceExplorationPotential",prospective);if(authorized)put("preferenceExplorationAuthorized",true).put("preferenceExplorationAuthority",authority)}
+            .put("preferenceEligible",w.completeInventory&&(choice==NexusDownloadPreferenceChoice.Result.ACQUIRE||authorized))
+            .put("preferenceDecision",if(authorized)"EXPLORATORY_ACQUIRE" else choice.name).toString()
     }
     private fun readTopics(p:android.content.SharedPreferences,module:String):Topics{
         fun list(k:String)=runCatching{val a=JSONArray(p.getString("$module:$k","[]"));List(a.length()){a.getString(it)}}.getOrDefault(emptyList())
-        return Topics(list("prefer"),list("avoid"))
+        return Topics(list("prefer"),list("avoid"),list("established"))
     }
-    /** Topics are learned discovery directions only; no topic list can
-     * authorize a transfer. Refresh one bounded conclusion page at a time
-     * rather than rescanning the entire rated Library. */
+    /** Topics are discovery directions only; no topic list can authorize a
+     * transfer. Traverse a bounded page even if unrelated/new feedback moves
+     * the global revision. A later pass refreshes changed conclusions.
+     * Only scoped, supported conclusions count as established topics. */
     fun current(c:Context,module:String):Topics{
         val p=c.getSharedPreferences("nexus-v11-shared-preference-topics",Context.MODE_PRIVATE)
-        val revision=Understanding.revision(c)
-        val changed=p.getLong("$module:revision",-1L)!=revision
-        val from=if(changed)0 else p.getInt("$module:offset",0)
-        if(from<0&&!changed)return readTopics(p,module)
+        val state=Understanding.authorityState(c);val revision=state.getLong("revision");val authority=state.getString("knowledgeAuthority")
+        val sameAuthority=p.getString("$module:authority",null)==authority
+        val offset=p.getInt("$module:offset",-1)
+        val scanStart=p.getLong("$module:scan-start",-1L)
+        val completed=p.getLong("$module:revision",-1L)
+        if(sameAuthority&&offset<0&&completed==revision)return readTopics(p,module)
+        val continuing=sameAuthority&&offset>=0&&scanStart>=0
+        val from=if(continuing)offset else 0
         val batch=Understanding.snapshot(c,module,offset=from,limit=12)
+        if(batch.getString("knowledgeAuthority")!=authority)
+            return Topics(emptyList(),emptyList())
+        // Snapshot owns its verified current revision. Do not lose a page
+        // merely because an unrelated judgement arrived during consultation.
+        val actual=batch.getLong("revision");val start=if(continuing)scanStart else actual
         val arr=batch.optJSONArray("conclusions")?:JSONArray()
-        val old=if(changed)Topics(emptyList(),emptyList())else readTopics(p,module)
-        val yes=old.prefer.toMutableList();val no=old.avoid.toMutableList()
+        val old=if(continuing)readTopics(p,module)else Topics(emptyList(),emptyList())
+        val yes=old.prefer.toMutableList();val no=old.avoid.toMutableList();val established=old.established.toMutableList()
         for(i in 0 until arr.length()){
             val v=arr.optJSONObject(i)?:continue
             val word=clean(v.optString("value"))?:continue
-            // A conditional contrast/comparison is not an unscoped topic.
-            // These still affect the actual per-work contextual estimate.
+            // Conditional/ordinal and qualitative propositions must not
+            // become global good/bad discovery labels. Keep actual item
+            // predictions responsible for discretionary acquisition.
             if(v.optString("key")=="title"||v.optString("role")=="owner-quality-dimension"||
                 v.optString("kind") in setOf("matched-context-contrast","owner-comparison")||
                 (v.optJSONObject("context")?.length()?:0)>0||
@@ -169,17 +195,22 @@ internal object NexusDownloadV11Preference {
             val strength=v.optDouble("strength",0.0);val confidence=v.optDouble("confidence",0.0)
             if(confidence>0.0&&strength>0)yes.add(word)
             if(confidence>0.0&&strength<0)no.add(word)
+            if(NexusDownloadPreferenceChoice.establishedTopic(strength,confidence,v.optInt("support"),v.optInt("contradiction")))
+                established.add(word)
         }
-        val topics=Topics(yes.distinctBy{it.lowercase()},no.distinctBy{it.lowercase()})
-        p.edit().putLong("$module:revision",revision).putInt("$module:offset",batch.optInt("nextOffset",-1))
-            .putString("$module:prefer",JSONArray(topics.prefer).toString()).putString("$module:avoid",JSONArray(topics.avoid).toString()).apply()
+        val topics=Topics(yes.distinctBy{it.lowercase(Locale.ROOT)},no.distinctBy{it.lowercase(Locale.ROOT)},established.distinctBy{it.lowercase(Locale.ROOT)})
+        val next=batch.optInt("nextOffset",-1)
+        p.edit().putString("$module:authority",authority).putLong("$module:scan-start",start)
+            .putLong("$module:revision",if(next<0&&start==actual)actual else start).putInt("$module:offset",next)
+            .putString("$module:prefer",JSONArray(topics.prefer).toString()).putString("$module:avoid",JSONArray(topics.avoid).toString())
+            .putString("$module:established",JSONArray(topics.established).toString()).apply()
         return topics
     }
     /** Prefer a genuinely unfamiliar subject or creator, measured against
      * independent owner-rated works, rather than merely an absent keyword.
      * This is a catalogue discovery direction, not acquisition permission. */
     fun explorationFacets(c:Context,w:Work,known:Set<String>):List<String>{
-        val d=descriptor(w);val facts=d.facets.filter{it.key!="title"&&it.value.lowercase(Locale.ROOT) !in known}
+        val d=descriptor(w);val facts=d.facets.filter{it.key!="title"}
         val familiarity=runCatching{Understanding.familiarity(c,d)}.getOrNull()
         val novel=facts.filter{f->when(f.key){
             "character","subject","identity"->familiarity?.subject==false
@@ -187,7 +218,7 @@ internal object NexusDownloadV11Preference {
             "series","franchise"->familiarity?.series==false
             else->false
         }}
-        return (if(novel.isNotEmpty())novel else facts).map{it.value}.distinctBy{it.lowercase(Locale.ROOT)}
+        return (if(novel.isNotEmpty())novel else facts.filter{it.value.lowercase(Locale.ROOT) !in known}).map{it.value}.distinctBy{it.lowercase(Locale.ROOT)}
     }
     fun recordDisplayed(c:Context,w:Work,m:Member?=null){
         val data=json(m?.metadata?:w.metadata)

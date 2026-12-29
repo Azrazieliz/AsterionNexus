@@ -20,7 +20,7 @@ import com.asterion.nexus.NexusDownloadV11Contract.Receipt
  * short claim transactions shared by all agents. No network or file transfer
  * belongs inside a transaction. Expired tokens never authorize a commit. */
 internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
-    context.applicationContext,"nexus-download-revision11.db",null,13) {
+    context.applicationContext,"nexus-download-revision11.db",null,14) {
 
     data class Position(val cursor:String?,val complete:Boolean,val updated:Long=0,val generation:Long=0)
     data class Status(val state:String,val total:Int,val verified:Int,val error:String?=null,
@@ -114,6 +114,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         upgradeRetrievalElections(db)
         upgradeEpisodeRetirements(db)
         upgradePreferenceDependencies(db)
+        upgradeExplorationChoices(db)
     }
     private fun upgradeV2(db:SQLiteDatabase){
         db.execSQL("ALTER TABLE positions ADD COLUMN generation INTEGER NOT NULL DEFAULT 0")
@@ -228,7 +229,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         db.execSQL("""CREATE TABLE preference_indexed(work_id TEXT PRIMARY KEY,FOREIGN KEY(work_id) REFERENCES works(id) ON DELETE CASCADE)""")
     }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-        require(oldVersion in 1..12&&newVersion==13){"Unsupported download store schema migration $oldVersion to $newVersion"}
+        require(oldVersion in 1..13&&newVersion==14){"Unsupported download store schema migration $oldVersion to $newVersion"}
         if(oldVersion==1)upgradeV2(db)
         if(oldVersion<=2)upgradeV3(db)
         if(oldVersion<=3)upgradeV4(db)
@@ -240,7 +241,16 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         if(oldVersion<=9)upgradeV10(db)
         if(oldVersion<=10)upgradeRetrievalElections(db)
         if(oldVersion<=11)upgradeEpisodeRetirements(db)
-        upgradePreferenceDependencies(db)
+        if(oldVersion<=12)upgradePreferenceDependencies(db)
+        upgradeExplorationChoices(db)
+    }
+    private fun upgradeExplorationChoices(db:SQLiteDatabase){
+        // A discovery hit/metadata flag is not an acquisition grant. This
+        // table records a local agent's exact, account-bound selection. It
+        // never represents a standing objective or owner rating.
+        db.execSQL("""CREATE TABLE preference_exploration_selection(work_id TEXT NOT NULL,revision TEXT NOT NULL,account TEXT NOT NULL,
+            authority TEXT NOT NULL,evidence_revision INTEGER NOT NULL,selected_at INTEGER NOT NULL,
+            PRIMARY KEY(work_id,revision,account,authority),FOREIGN KEY(work_id) REFERENCES works(id) ON DELETE CASCADE) WITHOUT ROWID""")
     }
     private inline fun <T> tx(block:(SQLiteDatabase)->T):T {
         val db=writableDatabase
@@ -1010,8 +1020,59 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             db.update("members",values("eligible_auto" to allowed),"work_id=? AND active=1",arrayOf(candidate.id))
         }
     }
-    private fun preference(w:Work,member:Member?=null)= json(if((w.kind=="torrent"||w.module=="Torrents")&&member!=null)member.metadata else w.metadata).let{m->
-        m.optString("preferenceProjection")==NexusDownloadV11Preference.SCHEMA&&m.optBoolean("preferenceEligible")
+    private fun preference(db:SQLiteDatabase,w:Work,member:Member?=null)= json(if((w.kind=="torrent"||w.module=="Torrents")&&member!=null)member.metadata else w.metadata).let{m->
+        m.optString("preferenceProjection")==NexusDownloadV11Preference.SCHEMA&&m.optBoolean("preferenceEligible")&&
+            (if(m.optString("preferenceDecision")=="EXPLORATORY_ACQUIRE"||m.optBoolean("preferenceExplorationAuthorized"))
+                w.module!="Torrents"&&m.optBoolean("preferenceExplorationAuthorized")&&
+                    explorationChoiceCurrent(db,w,m.optString("preferenceExplorationAuthority"),currentBrowser()) else true)
+    }
+    private fun explorationRevision(w:Work)=digest(w.identity,w.edition,w.completeInventory,JSONArray(w.members.map(::memberVersion)))
+    private fun explorationChoiceCurrent(db:SQLiteDatabase,w:Work,authority:String,account:String):Boolean{
+        if(authority.isBlank()||account.isBlank())return false
+        return query(db,"SELECT 1 FROM preference_exploration_selection WHERE work_id=? AND revision=? AND authority=? AND account=? LIMIT 1",
+            listOf(w.id,explorationRevision(w),authority,account)){it.getInt(0)}.isNotEmpty()
+    }
+    private fun discretionaryExploration(db:SQLiteDatabase,w:Work):Boolean{
+        if(!completeWork(w)||w.explicit||w.required||w.members.any{it.destinationModule!=null&&it.destinationModule!=w.module||it.method=="torrent"})return false
+        val custom=if(w.module in NexusDownloadV11Contract.modules||w.module=="Unassigned")null else
+            query(db,"SELECT policy FROM modules WHERE name=?",listOf(w.module)){it.s("policy")}.singleOrNull()
+        return NexusDownloadPreferenceChoice.moduleCanExplore(w.module,w.kind,w.members.size,custom)
+    }
+    /** Choose one actual opportunity from this independent exploration
+     * discovery page. All unselected candidates remain in the catalogue. A
+     * local receipt binds the complete current roster; preference, cost,
+     * source state and genuine owner corrections are rechecked at claim. */
+    fun selectExploration(module:String,discovered:Set<String>):Boolean{
+        if(discovered.isEmpty())return false
+        val account=currentBrowser();if(account.isBlank())return false
+        val mind=NexusPersonalUnderstanding.authorityState(app)
+        val authority=mind.getString("knowledgeAuthority");val evidenceRevision=mind.getLong("revision")
+        data class Candidate(val work:Work,val utility:Double)
+        val candidates=discovered.mapNotNull{id->
+            val work=work(id)?:return@mapNotNull null
+            val db=readableDatabase
+            if(work.module!=module||!discretionaryExploration(db,work)||
+                explorationChoiceCurrent(db,work,authority,account)||hasActiveObjective(db,work.id,true)||
+                !json(work.metadata).optBoolean("preferenceExploration")||states(db,id).values.any{it.removed||it.verified||it.explicit})return@mapNotNull null
+            val projected=projectPreference(work);val meta=json(projected.metadata)
+            if(meta.optString("preferenceProjection")!=NexusDownloadV11Preference.SCHEMA||meta.optString("preferenceDecision")!="EXPLORE")return@mapNotNull null
+            val utility=meta.optDouble("preferenceExplorationPotential",Double.NaN)
+            Candidate(work,utility).takeIf{utility.isFinite()&&utility>0}
+        }.sortedWith(compareByDescending<Candidate>{it.utility}.thenBy{it.work.id})
+        val after=NexusPersonalUnderstanding.authorityState(app)
+        if(after.getString("knowledgeAuthority")!=authority||after.getLong("revision")!=evidenceRevision||currentBrowser()!=account)return false
+        for(candidate in candidates){
+            val selected=tx{db->
+                val w=query(db,"SELECT * FROM works WHERE id=? AND removed=0 AND auto_allowed=1",listOf(candidate.work.id)){work(db,it)}.singleOrNull()?:return@tx false
+                if(w!=candidate.work||!discretionaryExploration(db,w)||!json(w.metadata).optBoolean("preferenceExploration")||
+                    hasActiveObjective(db,w.id,true)||states(db,w.id).values.any{it.removed||it.verified||it.explicit}||
+                    source(db,w.sourceId,w.module)?.enabled!=true||currentBrowser()!=account)return@tx false
+                db.insertWithOnConflict("preference_exploration_selection",null,values("work_id" to w.id,"revision" to explorationRevision(w),
+                    "account" to account,"authority" to authority,"evidence_revision" to evidenceRevision,"selected_at" to System.currentTimeMillis()),SQLiteDatabase.CONFLICT_IGNORE)>=0
+            }
+            if(selected){updatePreference(candidate.work.id);return true}
+        }
+        return false
     }
     private object CostMemo { val values=mutableMapOf<String,Pair<Long,Long?>>() }
     fun typicalOriginalBytes(module:String):Long?{
@@ -1059,7 +1120,8 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                     facts.none{f->excluded.any{it.equals(f.value,true)}}
             }
         }
-        return NexusDownloadV11Preference.projection(app,w,::typicalOriginalBytes,::audioFollow){m->
+        val selected=discretionaryExploration(db,w)&&explorationChoiceCurrent(db,w,NexusPersonalUnderstanding.authorityState(app).getString("knowledgeAuthority"),currentBrowser())
+        return NexusDownloadV11Preference.projection(app,w,::typicalOriginalBytes,::audioFollow,selected){m->
             if(m==null)whole else byMember[m.id]?.map{it.digest}?.distinct()?.singleOrNull()
         }
     }
@@ -1287,13 +1349,13 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         return when(module){
             "Artworks"-> w.followed||w.required||json(w.metadata).optBoolean("platformRecommendation")
             "Cosplays"->true
-            "Porn","Hentai"->w.required||(preferenceCurrent&&preference(w,m))
-            "Books"->w.required||maintained(db,w)||(preferenceCurrent&&preference(w,m))
-            "Audio"->!w.kind.equals("audiobook",true)&&preferenceCurrent&&preference(w,m)
-            "3D Assets"->json(w.metadata).optBoolean("marginalStorageAcceptable")||(preferenceCurrent&&preference(w,m))
+            "Porn","Hentai"->w.required||(preferenceCurrent&&preference(db,w,m))
+            "Books"->w.required||maintained(db,w)||(preferenceCurrent&&preference(db,w,m))
+            "Audio"->!w.kind.equals("audiobook",true)&&preferenceCurrent&&preference(db,w,m)
+            "3D Assets"->json(w.metadata).optBoolean("marginalStorageAcceptable")||(preferenceCurrent&&preference(db,w,m))
             "Torrents"->false
             else->when(query(db,"SELECT policy FROM modules WHERE name=?",listOf(module)){it.s("policy")}.singleOrNull()){
-                "exhaustive"->true;"preference"->preferenceCurrent&&preference(w,m);"storage-aware"->json(w.metadata).optBoolean("marginalStorageAcceptable")||(preferenceCurrent&&preference(w,m))
+                "exhaustive"->true;"preference"->preferenceCurrent&&preference(db,w,m);"storage-aware"->json(w.metadata).optBoolean("marginalStorageAcceptable")||(preferenceCurrent&&preference(db,w,m))
                 else->false
             }
         }
@@ -1393,7 +1455,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         val objective=hasActiveObjective(db,w.id,referenceAllowed)
         val storage=storageDecision(db,w.sourceId,w.module)?.acceptable==true
         val discretionary=w.members.filter{m->state[m.id]?.let{!it.explicit}==true&&!w.explicit&&
-            !objective&&!(storage&&(m.destinationModule?:w.module)==w.module)&&!eligible(db,w,m,false,false)&&preference(w,m)}
+            !objective&&!(storage&&(m.destinationModule?:w.module)==w.module)&&!eligible(db,w,m,false,false)&&preference(db,w,m)}
         if(discretionary.isEmpty())return
         // Ordinary multi-member work has one whole-work judgement. Torrent
         // members have independent receiving scopes and item forecasts.

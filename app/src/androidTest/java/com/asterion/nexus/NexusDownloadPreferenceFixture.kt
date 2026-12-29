@@ -89,6 +89,7 @@ internal object NexusDownloadPreferenceFixture {
         check(Understanding.reconcileRetainedDescriptor(context,unseenCorrection,setOf("observed" to "author"),"fixture-unseen-source")==null)
         check(Understanding.revision(context)==after)
 
+        verifyExploratorySelection(context)
         // Independent, prior predictions and genuine feedback events in
         // the isolated journal; errors are stratified by preforecast
         // familiarity, never by knowledge learned after the judgement.
@@ -137,4 +138,46 @@ internal object NexusDownloadPreferenceFixture {
             }
         }
     }
+    /** Isolated synthetic catalogue and process-only offline authority. The
+     * inserted ordinary-cost witness stands in for a retained receipt; this
+     * fixture performs no provider retrieval or TeraBox publication. */
+    private fun verifyExploratorySelection(context:Context){
+        val browser=java.util.UUID.randomUUID().toString();val upload=java.util.UUID.randomUUID().toString()
+        val module="Neutral exploratory fixture"
+        val source=Source("neutral-exploration-source","https://neutral.example.org/","Neutral catalogue",module)
+        com.openlocal.office.core.OfflineFilesystemFixture.open(context,browser,upload).use{
+            NexusDownloadV11Store(context).use{db->
+                db.putModule(module,"Neutral exploratory fixture","preference");db.putSource(source)
+                db.writableDatabase.execSQL("INSERT INTO objects(account,path,remote_id,bytes,sha,checksum,module,verified_at,valid) VALUES(?,?,?,?,?,?,?,?,1)",
+                    arrayOf<Any>(browser,"/fixture/ordinary",901L,100L,"f".repeat(64),"1".repeat(32),module,1L))
+                fun work(id:String,bytes:Long,digest:String)=Work(id,source.id,module,id,id,"edition-1",
+                    listOf(Member("one","https://neutral.example.org/"+id,"work.bin",bytes=bytes,sha256=digest)),true,
+                    JSONObject().put("preferenceExploration",true).put("genre","unfamiliar-"+id).toString())
+                val cheap=work("neutral-affordable",50,"2".repeat(64));val ordinary=work("neutral-ordinary",100,"3".repeat(64))
+                val expensive=work("neutral-costly",10000,"4".repeat(64))
+                for(w in listOf(cheap,ordinary,expensive))db.putWork(db.projectPreference(w))
+                val before=JSONObject(checkNotNull(db.work(cheap.id)).metadata)
+                check(before.getString("preferenceDecision")=="EXPLORE"&&!before.getBoolean("preferenceEligible")&&!before.has("suggestedRating"))
+                check(db.claim(module,"exploration-before-choice",30_000L)==null)
+                // A flag in source metadata alone cannot authorize retrieval.
+                val projected=NexusDownloadV11Preference.projection(context,ordinary,{100L},explorationSelected=true)
+                check(JSONObject(projected.metadata).getBoolean("preferenceExplorationAuthorized"))
+                db.putWork(projected)
+                check(db.claim(module,"untrusted-choice-metadata",30_000L)==null)
+                check(db.selectExploration(module,setOf(expensive.id,ordinary.id,cheap.id)))
+                val claim=checkNotNull(db.claim(module,"exploration-after-choice",30_000L));check(claim.work.id==cheap.id)
+                val admitted=JSONObject(claim.work.metadata)
+                check(admitted.getString("preferenceDecision")=="EXPLORATORY_ACQUIRE"&&!admitted.has("suggestedRating")&&!admitted.has("personalRating"))
+                val descriptor=NexusDownloadV11Preference.descriptor(cheap)
+                check(Understanding.ownerRating(context,descriptor)==null)
+                Understanding.recordRating(context,descriptor,0,"fixture-exploration-zero",System.currentTimeMillis())
+                check(!db.refreshClaimAuthority(claim))
+                val corrected=JSONObject(checkNotNull(db.work(cheap.id)).metadata)
+                check(corrected.getInt("personalRating")==0&&!corrected.getBoolean("preferenceEligible"))
+                check(!db.selectExploration(module,setOf(cheap.id)))
+                check(db.claim(module,"exploration-after-correction",30_000L)==null)
+            }
+        }
+    }
+
 }

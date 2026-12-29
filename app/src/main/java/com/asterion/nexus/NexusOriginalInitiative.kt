@@ -1185,7 +1185,19 @@ internal object NexusOriginalInitiative {
                 }
                 val priorPlan=if(w.has("derivedBrief"))previous?.let{NexusOriginalEnsemble.Plan.read(it.getJSONObject("musicalPlan"))}else null
                 if(proposed==null&&priorPlan==null&&!w.has("explicitBrief")){
-                    failure(c,w,"native-musical-arrangement-unresolved",JSONObject().put("idea",p.digest(idea)).put("arrangement",w.optJSONObject("musicalArrangementReceipt")))
+                    // The native arrangement repair is an actual E07
+                    // nativeWritingSection result, not a failed E05 renderer.
+                    // A source-derived project without an acquired ideator
+                    // cannot manufacture that failure witness.
+                    val receipt=w.optJSONObject("musicalArrangementReceipt")
+                    if(receipt!=null&&w.has("ideation")){
+                        val actor=binding(c,w,"ideation")
+                        require(actor.profile=="E07"&&receipt.getString("schema")=="asterion.writing-section/1"&&
+                            receipt.getString("revision")==actor.revision&&receipt.getString("namespace")==actor.namespace&&
+                            p.sha.matches(receipt.getString("operationDigest"))&&p.sha.matches(receipt.getString("capturedSha256"))&&
+                            p.digest(receipt.getString("text"))==receipt.getString("literalSha256"))
+                        failure(c,w,"native-musical-arrangement-unresolved",JSONObject().put("idea",p.digest(idea)).put("arrangement",receipt))
+                    }else failure(c,w,"native-musical-arrangement-unavailable",JSONObject().put("idea",p.digest(idea)).put("arrangementRouteAvailable",false))
                     phase(c,w,"unfinished","Acquired native direction did not establish exact original arrangement controls; prior works preserved")
                     return
                 }

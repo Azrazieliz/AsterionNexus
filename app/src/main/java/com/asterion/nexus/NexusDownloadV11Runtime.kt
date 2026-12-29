@@ -492,7 +492,7 @@ internal object NexusDownloadV11Runtime {
         while(offset<prior.length()){
             val value=prior.optString(offset++)
             p.edit().putInt(key+":direction-offset",offset).apply()
-            if(value.isNotBlank()&&value.lowercase() !in known)return value
+            if(value.isNotBlank())return value
         }
         val after=p.getString(key,"").orEmpty()
         return NexusDownloadV11Store(c).use{store->
@@ -714,7 +714,7 @@ internal object NexusDownloadV11Runtime {
                 NexusDownloadV11Store(c).use{db->
                     if(!db.objectiveCurrent(objective))return false
                     db.putSource(discovery.source)
-                    val works=discovery.page.works.map{tasteWork(it,taste(c,module))}
+                    val works=discovery.page.works.map{scoreForReceivingModule(c,it,objective)}
                     val link=if(module=="Books"&&objective.action=="maintain")works.map(Work::id).toSet() else emptySet()
                     db.recordPage(discovery.source,Scope.OBJECTIVE,objective.id,discovery.page.copy(works=works),
                         objective=objective.takeIf{module=="Books"||module=="Games"},objectiveWorkIds=link)
@@ -734,6 +734,7 @@ internal object NexusDownloadV11Runtime {
         return try{
             val page=KeywordSources.generalWeb(c,term,cursor?.getOrNull(1)?.toLongOrNull()?:1L,cursor?.firstOrNull()?:"bing")
             var added=false
+            val explorationCandidates=linkedSetOf<String>()
             for(hit in page.hits){
                 checkActive(stop)
                 if(KeywordSources.generalPublisherUrl(hit.url)==null)continue
@@ -745,8 +746,8 @@ internal object NexusDownloadV11Runtime {
                 if(relevant.isEmpty())continue
                 val source=candidate.copy(enabled=true,metadata=json(candidate.metadata).put("autonomous",true).toString())
                 val scored=relevant.map{w->
-                    val projected=scoreForReceivingModule(c,w,objective)
-                    if(exploring)projected.copy(metadata=json(projected.metadata).put("preferenceExploration",true).toString())else projected
+                    val discoveredWork=if(exploring)w.copy(metadata=json(w.metadata).put("preferenceExploration",true).toString())else w
+                    scoreForReceivingModule(c,discoveredWork,objective)
                 }
                 val persisted=objective.takeUnless{it.action in setOf("preference","exploration")}
                 val linked=if(persisted!=null)scored.filter{objectiveAuthorizes(it,persisted)}.map(Work::id).toSet()else emptySet()
@@ -758,6 +759,7 @@ internal object NexusDownloadV11Runtime {
                     db.recordPage(source,Scope.OBJECTIVE,objective.id,Page(scored,null,true),objective=independent,objectiveWorkIds=linked)
                     if(persisted!=null)db.observeSiteCoverage(persisted,source,scored)
                     if(new)added=true
+                    if(exploring)explorationCandidates.addAll(scored.map(Work::id))
                 }
                 // A mirror is useful for a missing original without being a
                 // permanent whole-site subscription. Qualify actual catalogue
@@ -778,6 +780,8 @@ internal object NexusDownloadV11Runtime {
                     }
                 }
             }
+            checkActive(stop)
+            if(explorationCandidates.isNotEmpty())NexusDownloadV11Store(c).use{if(it.selectExploration(module,explorationCandidates))added=true}
             NexusDownloadV11Store(c).use{it.recordPage(probe,Scope.OBJECTIVE,objective.id,
                 Page(emptyList(),page.nextFirst?.let{"${page.provider}:$it"},!page.incomplete&&page.nextFirst==null),position.generation,objective.takeUnless{it.action in setOf("preference","exploration")})}
             if(!page.incomplete&&page.nextFirst==null)advanceObjectiveTerm(c,objective,key)
@@ -843,7 +847,7 @@ internal object NexusDownloadV11Runtime {
                 val topics=runCatching{taste(c,module)}.getOrDefault(NexusDownloadV11Preference.Topics(emptyList(),emptyList()))
                 val state=prefs(c);val cycle=state.getLong("taste-cycle:$module",0L).coerceAtLeast(0L)
                 val explore=topics.prefer.isEmpty()||cycle%3L==2L
-                val known=(topics.prefer+topics.avoid).map{it.lowercase()}.toSet()
+                val known=topics.established.map{it.lowercase(java.util.Locale.ROOT)}.toSet()
                 val probe=transient("https://www.bing.com/",module,"Objective discovery")
                 fun next(value:Long)=if(value==Long.MAX_VALUE)0L else value+1L
                 fun proposal(exploration:Boolean):NexusDownloadV11Store.Objective?{

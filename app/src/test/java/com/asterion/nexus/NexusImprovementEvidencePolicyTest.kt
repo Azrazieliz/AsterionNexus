@@ -14,6 +14,10 @@ class NexusImprovementEvidencePolicyTest {
     @Test fun nativeConceptFailuresMustBelongToTheirActualE07Actor(){
         assertTrue(p.ideation("native-idea-incomplete"));assertTrue(p.ideation("native-idea-repetition"))
         assertFalse(p.ideation("writing-native-incomplete"))
+        assertTrue(p.ideation("native-musical-arrangement-unresolved"))
+        assertEquals("native-output",p.production("native-musical-arrangement-unresolved","nativeWritingSection"))
+        assertFalse(p.ideation("native-musical-arrangement-unavailable"))
+        assertEquals("operational",p.production("native-musical-arrangement-unavailable",""))
         assertTrue(p.attributedIdeation("E07","ideation","nativeWritingSection","E01","a".repeat(64)))
         assertFalse(p.attributedIdeation("E01","ideation","nativeWritingSection","E01","a".repeat(64)))
         assertFalse(p.attributedIdeation("E07","","nativeWritingSection","E01","a".repeat(64)))
