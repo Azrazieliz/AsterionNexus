@@ -58,7 +58,7 @@ public final class NexusBookIndex {
         db.execSQL("ALTER TABLE books ADD COLUMN plain_stamp BLOB");
     }
     static final class DB extends SQLiteOpenHelper {
-        DB(Context c){super(c,"nexus_book_index_v1.sqlite",null,12);setWriteAheadLoggingEnabled(true);}
+        DB(Context c){super(c,"nexus_book_index_v1.sqlite",null,13);setWriteAheadLoggingEnabled(true);}
         @Override public void onCreate(SQLiteDatabase db){
             db.execSQL("CREATE TABLE books(sha TEXT PRIMARY KEY,title TEXT NOT NULL,mime TEXT NOT NULL,chapter_count INTEGER NOT NULL DEFAULT 0,next_chapter INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'queued',error TEXT,updated INTEGER NOT NULL)");
             db.execSQL("CREATE TABLE chapters(rowid INTEGER PRIMARY KEY AUTOINCREMENT,sha TEXT NOT NULL REFERENCES books(sha),chapter INTEGER NOT NULL,title TEXT NOT NULL,characters INTEGER NOT NULL,UNIQUE(sha,chapter))");
@@ -76,6 +76,7 @@ public final class NexusBookIndex {
             addScriptEvidence(db);
             addPlainOffset(db);
             addEpubStreaming(db);
+            NexusDocumentTextIndex.install(db);
         }
         private void addEpubStreaming(SQLiteDatabase db){
             db.execSQL("CREATE TABLE epub_index_parts(sha TEXT NOT NULL,chapter INTEGER NOT NULL,ordinal INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(sha,chapter,ordinal))");
@@ -139,6 +140,7 @@ public final class NexusBookIndex {
             if(before==9&&after>=10){addScriptEvidence(db);before=10;}
             if(before==10&&after>=11){addPlainOffset(db);before=11;}
             if(before==11&&after>=12){addEpubStreaming(db);before=12;}
+            if(before==12&&after>=13){NexusDocumentTextIndex.install(db);before=13;}
             if(before==after)return;
             throw new IllegalStateException("No destructive book-index migration");
         }
@@ -164,6 +166,14 @@ public final class NexusBookIndex {
         return "application/pdf".equalsIgnoreCase(mime) || "text/plain".equalsIgnoreCase(mime) || "application/epub+zip".equalsIgnoreCase(mime) ||
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document".equalsIgnoreCase(mime)||comic(mime)||NexusRarBook.supported(mime);
     }
+    /** Private FTS support is wider than translation/book workflows. Never
+     * make ordinary documents eligible for automatic book translation. */
+    public static boolean privateTextSupported(String mime,String name){
+        return supported(mime)||NexusDocumentTextIndex.profile(mime,name)!=null;
+    }
+    private static boolean privateTextSupported(NexusRegistry.Item item){
+        return item!=null&&privateTextSupported(item.mime,item.displayName);
+    }
     private static boolean comic(String mime){
         return "application/vnd.comicbook+zip".equalsIgnoreCase(mime)||"application/x-cbz".equalsIgnoreCase(mime)||"application/zip".equalsIgnoreCase(mime)||"application/x-zip-compressed".equalsIgnoreCase(mime);
     }
@@ -172,8 +182,8 @@ public final class NexusBookIndex {
         NexusRegistry.BookSeedPage page=new NexusRegistry(app).bookCandidatesAfter(prefs.getLong("cursor",0),100);
         for(NexusRegistry.Item item:page.items)enqueueRecord(item);
         if(!prefs.edit().putLong("cursor",page.cursor).commit())throw new IllegalStateException("Book seed cursor not saved");
-        boolean zip=seedZipBooks();
-        return page.more||zip;
+        boolean zip=seedZipBooks(),documents=seedDocuments();
+        return page.more||zip||documents;
     }
     private boolean seedZipBooks(){
         android.content.SharedPreferences prefs=app.getSharedPreferences("nexus_book_zip_seed_v1",0);
@@ -182,8 +192,16 @@ public final class NexusBookIndex {
         if(!prefs.edit().putLong("cursor",page.cursor).commit())throw new IllegalStateException("ZIP seed cursor not saved");
         return page.more;
     }
+    private boolean seedDocuments(){
+        android.content.SharedPreferences prefs=app.getSharedPreferences("nexus_document_text_seed_v1",0);
+        NexusRegistry.BookSeedPage page=new NexusRegistry(app).documentTextCandidatesAfter(prefs.getLong("cursor",0),100);
+        for(NexusRegistry.Item item:page.items)if(NexusDocumentTextIndex.profile(item.mime,item.displayName)!=null)enqueueRecord(item);
+        if(!prefs.edit().putLong("cursor",page.cursor).commit())throw new IllegalStateException("Document text seed cursor not saved");
+        return page.more;
+    }
     private boolean automaticBook(NexusRegistry.Item item){
-        if(item==null||!supported(item.mime))return false;
+        if(!privateTextSupported(item))return false;
+        if(NexusDocumentTextIndex.profile(item.mime,item.displayName)!=null)return true;
         if(!"application/zip".equalsIgnoreCase(item.mime)&&!"application/x-zip-compressed".equalsIgnoreCase(item.mime))return true;
         if(java.util.Set.of("downloader/comics","downloader/comic-selection","nexus-comic","nexus-book-assembly")
                 .contains(item.sourceKind))return true;
@@ -194,22 +212,29 @@ public final class NexusBookIndex {
     }
     /** Job creation does not read media or block the initiating acquisition. */
     public void enqueue(NexusRegistry.Item item){
-        if(item==null||!supported(item.mime))return;
+        if(!privateTextSupported(item))return;
         enqueueRecord(item);schedule();
     }
     private void enqueueRecord(NexusRegistry.Item item){
-        if(item==null||!supported(item.mime))return;
+        if(!privateTextSupported(item))return;
         DB helper=new DB(app);
         try{
             ContentValues row=new ContentValues();
             row.put("sha",item.sha256);row.put("title",item.displayName);
             row.put("source_location",item.locationId);
             row.put("mime",item.mime);row.put("updated",System.currentTimeMillis());
+            String profile=NexusDocumentTextIndex.profile(item.mime,item.displayName);
+            if(profile!=null)row.put("translation_checked",1);
             SQLiteDatabase db=helper.getWritableDatabase();
-            db.insertWithOnConflict("books",null,row,SQLiteDatabase.CONFLICT_IGNORE);
+            db.beginTransactionNonExclusive();
+            try{
+                db.insertWithOnConflict("books",null,row,SQLiteDatabase.CONFLICT_IGNORE);
+                if(profile!=null)NexusDocumentTextIndex.ensure(db,item,profile,false);
+                db.setTransactionSuccessful();
+            }finally{db.endTransaction();}
             boolean needsCertifiedUpgrade=false;
             if(comic(item.mime))try(Cursor check=db.rawQuery("SELECT 1 FROM books WHERE sha=? AND source_location=? "+
-                "AND state IN ('complete','partial','blocked_ocr') AND EXISTS(SELECT 1 FROM chapters WHERE chapters.sha=books.sha AND coverage<>'certified_rendered_text')",
+                "AND (state='blocked_ocr' OR state IN ('complete','partial') AND EXISTS(SELECT 1 FROM chapters WHERE chapters.sha=books.sha AND coverage<>'certified_rendered_text'))",
                 new String[]{item.sha256,Long.toString(item.locationId)})){
                 needsCertifiedUpgrade=check.moveToFirst();
             }
@@ -218,8 +243,8 @@ public final class NexusBookIndex {
                 // only through generic OCR, upgrade its own page projection
                 // once. Preserve all unrelated books and source identities.
                 db.execSQL("UPDATE books SET state='queued',next_chapter=0,translation_checked=1,error=NULL,updated=? "+
-                    "WHERE sha=? AND source_location=? AND state IN ('complete','partial','blocked_ocr') AND "+
-                    "EXISTS(SELECT 1 FROM chapters WHERE chapters.sha=books.sha AND coverage<>'certified_rendered_text')",
+                    "WHERE sha=? AND source_location=? AND (state='blocked_ocr' OR state IN ('complete','partial') AND "+
+                    "EXISTS(SELECT 1 FROM chapters WHERE chapters.sha=books.sha AND coverage<>'certified_rendered_text'))",
                     new Object[]{System.currentTimeMillis(),item.sha256,item.locationId});
             }
             // Recover only historical MIME rejection for the exact copy.
@@ -296,21 +321,23 @@ public final class NexusBookIndex {
         NexusRegistry registry=new NexusRegistry(app);
         NexusRegistry.Item source=sourceFor(registry,pending.sha,pending.location,pending.title);
         if(source==null){mark(pending.sha,"failed","Original registry item is unavailable",-1,-1);return seedMore||cjkMore||translationMore||hasQueued();}
-        if(!supported(source.mime)){
+        if(!privateTextSupported(source)){
             mark(pending.sha,"unsupported","No verified text reader",-1,-1);
             return seedMore||cjkMore||translationMore||hasQueued();
         }
         mark(pending.sha,"running","",pending.next,-1);
         try{
-            if(pending.next==0||"cloud-verified".equals(source.sourceKind)||!registry.localPresent(source))
+            String projection=NexusDocumentTextIndex.profile(source.mime,source.displayName);
+            if(projection==null&&(pending.next==0||"cloud-verified".equals(source.sourceKind)||!registry.localPresent(source)))
                 NexusCloudRetention.requireProcessingSource(app,source);
-            if(source.mime.equalsIgnoreCase("application/epub+zip"))indexEpub(pending,source,stop);
+            if(projection!=null)indexDocument(pending,source,projection,stop);
+            else if(source.mime.equalsIgnoreCase("application/epub+zip"))indexEpub(pending,source,stop);
             else if("text/plain".equalsIgnoreCase(source.mime))indexPlainText(pending,source,stop);
             else if("application/pdf".equalsIgnoreCase(source.mime))indexPdf(pending,source,stop);
             else if(NexusRarBook.supported(source.mime))indexRar(pending,source,stop);
             else if(comic(source.mime))indexComic(pending,source,stop);
             else indexDocx(pending,source,stop);
-        }catch(Exception error){
+        }catch(Exception|OutOfMemoryError error){
             if(stop.get()||Thread.currentThread().isInterrupted()){
                 mark(pending.sha,"queued","Interrupted safely; will resume",-1,-1);
             }else if(error instanceof NexusCloudRetention.SourceUnavailable||
@@ -334,6 +361,8 @@ public final class NexusBookIndex {
                 // Keep the existing JobScheduler backoff. Do not immediately
                 // reopen the same source or spin through the other books.
                 throw pressure;
+            }else if(error instanceof OutOfMemoryError){
+                mark(pending.sha,"failed","Not enough working memory for this document. Saved sections were kept.",-1,-1);
             }else if(error instanceof TextIndexStorage||error instanceof NexusBookOcr.StorageUnavailable||
                     error instanceof android.database.sqlite.SQLiteFullException){
                 mark(pending.sha,"failed","Free phone storage and retry indexing. Saved sections were kept.",-1,-1);
@@ -364,6 +393,21 @@ public final class NexusBookIndex {
         if(!interrupted(stop)&&turn.admits(android.os.SystemClock.elapsedRealtime()))return false;
         mark(p.sha,"queued","",page,count);
         return true;
+    }
+    private void indexDocument(Pending p,NexusRegistry.Item item,String profile,AtomicBoolean stop)throws Exception{
+        NexusDocumentTextIndex.Work work=NexusDocumentTextIndex.prepare(app,item,profile,stop);
+        NexusDocumentTextIndex.Binding binding=work.binding();int count=binding.total();
+        if(count<1||work.next()<0||work.next()>count)throw new IOException("Invalid projected document extent");
+        Turn turn=turn();
+        for(int page=work.next();page<count;page++){
+            if(yieldPage(turn,p,page,count,stop))return;
+            String body;
+            try(DB helper=new DB(app)){body=NexusDocumentTextIndex.page(helper.getReadableDatabase(),p.sha,binding,page);}
+            if(interrupted(stop))throw new InterruptedIOException("Private document indexing cancelled");
+            record(p.sha,page,"Text section "+(page+1),body,count,NexusDocumentTextIndex.METHOD,"","",
+                body.isBlank()?"empty":"native_text",false,null,null,binding);
+        }
+        finishCoverage(item,count,stop);
     }
     private void indexEpub(Pending p,NexusRegistry.Item item,AtomicBoolean stop)throws Exception {
         Uri uri=NexusLibraryProvider.uriForItem(app,item);
@@ -546,7 +590,7 @@ public final class NexusBookIndex {
             }
         }finally{helper.close();}
     }
-    private static final class TextIndexStorage extends RuntimeException {}
+    static final class TextIndexStorage extends RuntimeException {}
     static long indexHeadroom(long bodyBytes,int titleChars,int projectedChars,long pageBytes){
         if(bodyBytes<0||titleChars<0||projectedChars<0||pageBytes<1)
             throw new IllegalArgumentException("Invalid book index extent");
@@ -789,7 +833,7 @@ public final class NexusBookIndex {
                 throw new IOException("Book became unavailable before coverage was committed");
             db.setTransactionSuccessful();
         }finally{db.endTransaction();helper.close();}
-        if(complete&&("application/epub+zip".equalsIgnoreCase(item.mime)||"text/plain".equalsIgnoreCase(item.mime)
+        if(complete&&NexusDocumentTextIndex.profile(item.mime,item.displayName)==null&&("application/epub+zip".equalsIgnoreCase(item.mime)||"text/plain".equalsIgnoreCase(item.mime)
             ||"application/pdf".equalsIgnoreCase(item.mime)
             ||"application/vnd.openxmlformats-officedocument.wordprocessingml.document".equalsIgnoreCase(item.mime)))NexusPreferenceEvidence.markLibraryChanged(app,sha);
     }
@@ -878,6 +922,10 @@ public final class NexusBookIndex {
     }
     private void record(String sha,int chapter,String title,String body,int total,String method,String model,String version,
                         String coverage,boolean declaredTitle,String language,PlainWrite plain){
+        record(sha,chapter,title,body,total,method,model,version,coverage,declaredTitle,language,plain,null);
+    }
+    private void record(String sha,int chapter,String title,String body,int total,String method,String model,String version,
+                        String coverage,boolean declaredTitle,String language,PlainWrite plain,NexusDocumentTextIndex.Binding document){
         String indexedTitle=declaredTitle?title:"";
         NexusCjkTerms.Builder terms=new NexusCjkTerms.Builder();
         terms.append(indexedTitle);terms.append("\n");terms.append(body);
@@ -907,6 +955,9 @@ public final class NexusBookIndex {
             if(plain!=null){
                 NexusPlainBoundary.capture(db,id);
                 commitPlain(db,sha,chapter,plain);
+            }else if(document!=null){
+                NexusPlainBoundary.capture(db,id);
+                NexusDocumentTextIndex.consume(db,sha,document,chapter,body);
             }else db.execSQL("UPDATE books SET next_chapter=?,chapter_count=?,state='running',error=NULL,updated=? WHERE sha=?",
                 new Object[]{chapter+1,total,System.currentTimeMillis(),sha});
             db.setTransactionSuccessful();
@@ -935,6 +986,9 @@ public final class NexusBookIndex {
                     db.execSQL("UPDATE books SET state='failed',error='Restore the selected Library original and retry.' "+
                         "WHERE sha=? AND translation_checked=0 AND state IN ('complete','partial')",new Object[]{row[0]});
                     continue;
+                }
+                if(NexusDocumentTextIndex.profile(item.mime,item.displayName)!=null){
+                    db.execSQL("UPDATE books SET translation_checked=1 WHERE sha=?",new Object[]{row[0]});continue;
                 }
                 if(!"nexus-translation".equals(item.sourceKind)&&!"nexus-comic-release".equals(item.sourceKind)){
                     NexusCjkTerms.Scripts sample=new NexusCjkTerms.Scripts();
@@ -1018,8 +1072,20 @@ public final class NexusBookIndex {
         if(sha==null||!sha.matches("[0-9a-f]{64}")||selected<0)throw new IllegalArgumentException("Invalid book identity");
         NexusRegistry registry=new NexusRegistry(app);
         NexusRegistry.Item item=sourceFor(registry,sha,selected,"");
-        if(item==null||!supported(item.mime))throw new IllegalStateException("Book original unavailable");
+        if(!privateTextSupported(item))throw new IllegalStateException("Book original unavailable");
         enqueueRecord(item);
+        String profile=NexusDocumentTextIndex.profile(item.mime,item.displayName);
+        if(profile!=null){
+            try(DB helper=new DB(app)){
+                SQLiteDatabase db=helper.getWritableDatabase();db.beginTransactionNonExclusive();
+                try{
+                    if(!NexusDocumentTextIndex.ensure(db,item,profile,true))throw new IllegalStateException("This index belongs to a different Library copy");
+                    db.execSQL("UPDATE books SET state='queued',error=NULL,translation_checked=1 WHERE sha=? AND source_location=? AND state IN ('failed','waiting_remote','partial','unsupported')",
+                        new Object[]{sha,item.locationId});db.setTransactionSuccessful();
+                }finally{db.endTransaction();}
+            }
+            schedule();return status(sha);
+        }
         String language=new NexusTranslationQueue(app).ownerOcrLanguage(sha);
         DB helper=new DB(app);
         try{
@@ -1146,6 +1212,24 @@ public final class NexusBookIndex {
     /** Prefer the exact selected location when no local original is
      * available. A matching digest does not authorize a different cloud row.
      * Local verified originals keep the existing content-addressed projection. */
+    boolean canOpenPrivateMatch(NexusRegistry.Item item){
+        if(!privateTextSupported(item))return false;
+        String profile=NexusDocumentTextIndex.profile(item.mime,item.displayName);
+        try(DB helper=new DB(app)){
+            NexusDocumentTextIndex.Binding binding=NexusDocumentTextIndex.binding(helper.getReadableDatabase(),item.sha256);
+            if(profile==null)return binding==null;
+            return NexusDocumentTextIndex.same(binding,item,profile)&&binding.ready();
+        }
+    }
+    int completedDocumentPages(NexusRegistry.Item item){
+        String profile=NexusDocumentTextIndex.profile(item.mime,item.displayName);if(profile==null)return 0;
+        try(DB helper=new DB(app)){return NexusDocumentTextIndex.completed(helper.getReadableDatabase(),item,profile);}
+    }
+    String completedDocumentPage(NexusRegistry.Item item,int count,int page)throws IOException{
+        String profile=NexusDocumentTextIndex.profile(item.mime,item.displayName);
+        if(profile==null)throw new IOException("Selected original has no document projection");
+        try(DB helper=new DB(app)){return NexusDocumentTextIndex.completedPage(helper.getReadableDatabase(),item,profile,count,page);}
+    }
     int completedPlainPages(String sha,long location){
         if(sha==null||!sha.matches("[a-f0-9]{64}")||location<0)return 0;
         DB helper=new DB(app);
@@ -1428,7 +1512,9 @@ public final class NexusBookIndex {
             "FROM reader_passages m JOIN chapters c ON c.rowid=m.chapter_row JOIN books b ON c.sha=b.sha"+
             " JOIN registry.locations l ON l.sha256=c.sha AND l.id="+selection+
             (metadata?" JOIN registry.originals o ON o.sha256=c.sha":"")+
-            " WHERE c.chapter>=0 AND (b.chapter_count<=0 OR c.chapter<b.chapter_count)";
+            " WHERE c.chapter>=0 AND (b.chapter_count<=0 OR c.chapter<b.chapter_count)"+
+            " AND (c.source_method<>'native_projection_v1' OR (l.id=b.source_location AND EXISTS("+
+            "SELECT 1 FROM native_document_index d WHERE d.sha=c.sha AND d.location=l.id AND d.ready=1)))";
         if(!literalName.isEmpty())args.add(com.openlocal.office.core.FgFilenameSearch.fold(literalName));
         if(minimum!=null){sql+=" AND o.byte_length>=CAST(? AS INTEGER)";args.add(minimum.toString());}
         if(maximum!=null){sql+=" AND o.byte_length<=CAST(? AS INTEGER)";args.add(maximum.toString());}
@@ -1463,10 +1549,14 @@ public final class NexusBookIndex {
     }
     static List<Hit> inside(SQLiteDatabase db,NexusRegistry.Item selected,String query,int first,int until,
                             boolean reverse,int limit,android.os.CancellationSignal signal){
-        if(selected.locationId<1||!supported(selected.mime)||query==null||query.isBlank()||
+        if(selected.locationId<1||!privateTextSupported(selected)||query==null||query.isBlank()||
                 query.length()>NexusPlainBoundary.LIMIT||query.indexOf(0)>=0||
                 first<0||until<=first||limit<1||limit>100)throw new IllegalArgumentException("Invalid reader search");
         signal.throwIfCanceled();
+        String profile=NexusDocumentTextIndex.profile(selected.mime,selected.displayName);
+        NexusDocumentTextIndex.Binding authority=NexusDocumentTextIndex.binding(db,selected.sha256);
+        if(profile==null?authority!=null:!NexusDocumentTextIndex.same(authority,selected,profile)||!authority.ready())
+            return new ArrayList<>();
         boolean cjk=NexusCjkTerms.contains(query);
         String quoted="\""+query.replace("\"","\"\"")+"\"";
         ArrayList<String> args=new ArrayList<>(Arrays.asList(selected.sha256,Integer.toString(first),Integer.toString(until)));

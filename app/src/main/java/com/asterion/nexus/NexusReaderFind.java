@@ -98,7 +98,7 @@ final class NexusReaderFind {
 
     private NexusRegistry.Item selected()throws IOException{
         NexusRegistry.Item item=NexusReaderActivity.registeredOriginal(host,original,sha);
-        if(!NexusBookIndex.supported(item.mime))throw new IOException("Selected book unavailable");
+        if(!NexusBookIndex.privateTextSupported(item.mime,item.displayName))throw new IOException("Selected book unavailable");
         return item;
     }
 
@@ -125,7 +125,7 @@ final class NexusReaderFind {
                 if(expected!=null&&!expected.equals(key))throw new IOException();
                 NexusBookIndex index=new NexusBookIndex(host);
                 if(chosen!=null){
-                    if(chosen.location!=item.locationId||!item.sha256.equals(chosen.sha256))throw new IOException();
+                    if(chosen.location!=item.locationId||!item.sha256.equals(chosen.sha256)||!index.canOpenPrivateMatch(item))throw new IOException();
                     NexusBookIndex.Anchor exact=index.resolveHit(sha,chosen.chapter,query);
                     signal.throwIfCanceled();
                     if(!same(chosen,exact,sections)||!key.equals(selected().registeredSelectionKey()))throw new IOException();

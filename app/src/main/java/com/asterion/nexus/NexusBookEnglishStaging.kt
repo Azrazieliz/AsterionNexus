@@ -1222,7 +1222,7 @@ internal object NexusBookEnglishStaging {
         android.graphics.BitmapFactory.decodeFile(file.path,options)
         if(options.outWidth<=0||options.outHeight<=0||options.outMimeType!=mime)
             throw Incomplete("Embedded reading illustration does not match its actual encoded format")
-        val observed=NexusBookOcr.stagedPage(c,file,declared?.takeIf{it!="en"})
+        val observed=file.inputStream().use{NexusBookOcr.recognize(c,it,declared?.takeIf{lang->lang!="en"})}
         ocrCoverage(observed,options.outWidth,options.outHeight)
         if(observed.regions.any{NexusTranslationQueue.hasCjk(it.text)||foreignLetterRun(it.text)})
             throw Incomplete("Embedded illustration contains unresolved original-language lettering")

@@ -102,7 +102,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private String plainText;
     private final java.util.concurrent.atomic.AtomicReference<NexusOfficeTextStream> officeTextFlow=new java.util.concurrent.atomic.AtomicReference<>();
     private TextOpening textOpening;
-    private boolean indexedPlain;
+    private boolean indexedPlain,indexedDocument;
     private long indexedPlainLocation;
     private NexusRegistry.RemoteLocation indexedPlainRemote;
     private final java.util.concurrent.atomic.AtomicReference<NexusSpreadsheetStream> spreadsheet=new java.util.concurrent.atomic.AtomicReference<>();
@@ -221,6 +221,9 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             source.getPathSegments().size()==3&&"E07".equals(source.getPathSegments().get(0));
         String path=source.toString().toLowerCase(java.util.Locale.ROOT);
         String title=getIntent().getStringExtra("title");
+        // An indexed selected document keeps its original MIME as authority,
+        // but the same native router still determines its effective layout.
+        type=NexusFileOpen.resolveMime(type,title);
         if("application/pdf".equals(type)||path.endsWith(".pdf"))mode=1;
         else if("application/vnd.openxmlformats-officedocument.wordprocessingml.document".equals(type)
                 ||path.endsWith(".docx"))mode=3;
@@ -766,7 +769,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             .setOnMenuItemClickListener(item->{if(ready)display(Math.max(0,requestedPage));else startInitialization();return true;});
         // The large-text recovery path needs the index even before the
         // first page is available. Device intake always requires confirmation.
-        if((ready||renderFailed)&&NexusBookIndex.supported(getIntent().getType()))
+        if((ready||renderFailed)&&NexusBookIndex.supported(getIntent().getType())&&!indexedDocument&&
+            NexusDocumentTextIndex.profile(getIntent().getType(),getIntent().getStringExtra("title"))==null)
             menu.getMenu().add("Translation").setOnMenuItemClickListener(item->{
                 NexusReaderBooks.open(this,source,heading.getText().toString(),getIntent().getType(),
                     deviceRevision,cloudRevision,revisionGate,work);
@@ -774,8 +778,10 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             });
         if(ready){
             menu.getMenu().add(mode==0?"Contents":"Go to page").setOnMenuItemClickListener(item->{showContents();return true;});
-            if(canonicalSha!=null&&source.getQueryParameter("location")!=null&&NexusBookIndex.supported(getIntent().getType()))
-                menu.getMenu().add("Find in this book").setOnMenuItemClickListener(item->{findInBook();return true;});
+            if(canonicalSha!=null&&source.getQueryParameter("location")!=null&&
+                NexusBookIndex.privateTextSupported(getIntent().getType(),getIntent().getStringExtra("title")))
+                menu.getMenu().add(NexusDocumentTextIndex.profile(getIntent().getType(),getIntent().getStringExtra("title"))!=null?
+                    "Find in this document":"Find in this book").setOnMenuItemClickListener(item->{findInBook();return true;});
             if(supportsContinuous()){
                 final int continuousLayout=NexusReaderPagePolicy.restoreLayout(1,landscape());
                 menu.getMenu().add("Pages"+(layoutMode==0?" (current)":""))
@@ -964,7 +970,9 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                          (!exact.displayName.equals(getIntent().getStringExtra("title")) || !exact.mime.equals(getIntent().getType()))))
                     throw new IOException("Selected Library location changed. Refresh the search.");
                 indexedChapter=getIntent().getIntExtra("chapter",-1);
-                indexedMatch=new NexusBookIndex(this).resolveHit(canonicalSha,indexedChapter,privateQuery);
+                NexusBookIndex index=new NexusBookIndex(this);
+                if(!index.canOpenPrivateMatch(exact))throw new IOException("Private text index belongs to a different selected original");
+                indexedMatch=index.resolveHit(canonicalSha,indexedChapter,privateQuery);
                 if(indexedMatch==null || getIntent().hasExtra("nexus_private_boundary") &&
                         indexedMatch.crossesSection()!=getIntent().getBooleanExtra("nexus_private_boundary",false))
                     throw new IOException("Indexed match changed; search the private Library again");
@@ -1014,7 +1022,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 if(readerClosed||Thread.currentThread().isInterrupted()){closeSpreadsheet();return;}
                 verifyOriginalRevision();verifyPageScope();count=opened.count();
             } else if(mode==4){
-                indexedPlain=false;indexedPlainLocation=0;indexedPlainRemote=null;
+                indexedPlain=false;indexedDocument=false;indexedPlainLocation=0;indexedPlainRemote=null;
                 final int memoryLimit=24*1024*1024;
                 String officeKind=NexusOfficeDocuments.INSTANCE.kind(getIntent().getType(),getIntent().getStringExtra("title"));
                 boolean rawKind=java.util.Set.of("txt","md","markdown").contains(officeKind);
@@ -1022,7 +1030,18 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 boolean legacy=java.util.Set.of("doc","xls").contains(officeKind);
                 boolean plain="text/plain".equalsIgnoreCase(getIntent().getType())&&
                     (rawKind||!NexusOfficeDocuments.readable(getIntent().getType(),getIntent().getStringExtra("title")));
-                if(NexusOfficeTextStream.supported(officeKind)){
+                if(canonicalSha!=null&&source.getQueryParameter("location")!=null&&!NexusLibraryProvider.retainedPin(this,source)){
+                    NexusRegistry.Item item=NexusLibraryProvider.selectedOriginal(this,source);
+                    if(item==null||!canonicalSha.equals(item.sha256))throw new IOException("Selected original unavailable");
+                    int available=new NexusBookIndex(this).completedDocumentPages(item);
+                    if(available>0){
+                        NexusCloudRetention.requireProcessingSource(this,item);
+                        verifyOriginalRevision();verifyPageScope();
+                        indexedDocument=true;count=available;plainText=null;
+                    }
+                }
+                if(indexedDocument){/* Exact existing private pages, no re-opening of the original body. */}
+                else if(NexusOfficeTextStream.supported(officeKind)){
                     long expected=selectedDocumentLength();
                     NexusOfficeTextStream opened=NexusOfficeTextStream.open(this,selectedDocumentDescriptor(),expected,this::selectedDocumentStream,officeKind);
                     if(readerClosed||Thread.currentThread().isInterrupted()){opened.close();return;}
@@ -1045,7 +1064,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                         }
                     }
                 }
-                if(!indexedPlain&&officeTextFlow.get()==null&&(plain||rawKind||richText||legacy)){
+                if(!indexedPlain&&!indexedDocument&&officeTextFlow.get()==null&&(plain||rawKind||richText||legacy)){
                     // Open the actual selected original directly. A private
                     // text index is reusable but not required; ordinary read
                     // must not force a Library import, translation or pin.
@@ -1087,7 +1106,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                         verifyOriginalRevision();verifyPageScope();count=opened.count();plainText=null;
                     }
                 }
-                if(!indexedPlain&&officeTextFlow.get()==null){
+                if(!indexedPlain&&!indexedDocument&&officeTextFlow.get()==null){
                     byte[] raw=readBounded(source,memoryLimit);
                     if((plain||rawKind||richText||legacy)&&canonicalSha!=null){
                         long expected=selectedDocumentLength();
@@ -1371,7 +1390,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         }
     }
     private boolean plainTextReview(){
-        if(!"text/plain".equals(getIntent().getType()))return false;
+        if(indexedDocument||!"text/plain".equals(getIntent().getType()))return false;
         String kind=NexusOfficeDocuments.INSTANCE.kind(getIntent().getType(),getIntent().getStringExtra("title"));
         return java.util.Set.of("txt","md","markdown").contains(kind)||
             !NexusOfficeDocuments.readable(getIntent().getType(),getIntent().getStringExtra("title"));
@@ -1940,6 +1959,12 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 } else if(mode==4){
                     String page;NexusOfficeTextStream office=officeTextFlow.get();
                     if(office!=null){page=office.page(index);verifyOriginalRevision();verifyPageScope();}
+                    else if(indexedDocument){
+                        verifyOriginalRevision();verifyPageScope();
+                        NexusRegistry.Item selected=NexusLibraryProvider.selectedOriginal(this,source);
+                        if(selected==null||!canonicalSha.equals(selected.sha256))throw new IOException("Selected original changed");
+                        page=new NexusBookIndex(this).completedDocumentPage(selected,count,index);
+                    }
                     else if(indexedPlain){
                         var selected=NexusLibraryProvider.selectedOriginal(this,source);
                         var remote=indexedPlainRemote;

@@ -163,7 +163,7 @@ object NexusCloudActions {
                     }
                 }
                 check(!stop.get()&&!Thread.currentThread().isInterrupted){"Operation stopped"}
-                if(NexusBookIndex.supported(item.mime))NexusBookIndex(context).enqueueAutomatic(item)
+                if(NexusBookIndex.privateTextSupported(item.mime,item.displayName))NexusBookIndex(context).enqueueAutomatic(item)
                 item
             }
             a.runOnUiThread{

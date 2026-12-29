@@ -1919,7 +1919,7 @@ public final class NexusRegistry {
         if(item==null||!sha.equals(item.sha256))throw new IOException("Cloud original not indexed at its selected location");
         // A verified cloud book has the same indexing/translation eligibility as
         // a staged original. Registration itself never creates a local copy.
-        if(NexusBookIndex.supported(item.mime)){
+        if(NexusBookIndex.privateTextSupported(item.mime,item.displayName)){
             try{new NexusBookIndex(app).enqueueAutomatic(item);}
             catch(RuntimeException failure){
                 android.util.Log.w("NexusRegistry","Verified cloud book indexing could not be scheduled",failure);
@@ -3931,6 +3931,33 @@ public final class NexusRegistry {
             boolean more=items.size()==limit&&cursor<ceiling;
             return new BookSeedPage(items,more?cursor:ceiling,more);
         }finally{helper.close();}
+    }
+    /** One additional metadata-only frontier for newly supported private
+     * document text. Existing book/index cursors remain undisturbed. */
+    public BookSeedPage documentTextCandidatesAfter(long after,int limit){
+        if(after<0||limit<1||limit>200)throw new IllegalArgumentException("Invalid document seed cursor");
+        ArrayList<Item> items=new ArrayList<>();
+        try(Database helper=new Database(app)){
+            SQLiteDatabase db=helper.getReadableDatabase();long ceiling=after;
+            try(Cursor c=db.rawQuery("SELECT COALESCE(MAX(id),0) FROM locations",null)){if(c.moveToFirst())ceiling=Math.max(after,c.getLong(0));}
+            long cursor=after;
+            String candidate="(o.mime IN ('application/msword','application/vnd.ms-excel','application/vnd.openxmlformats-officedocument.presentationml.presentation',"+
+                "'application/vnd.oasis.opendocument.text','application/vnd.oasis.opendocument.spreadsheet','application/vnd.oasis.opendocument.presentation',"+
+                "'application/x-sdocx','application/rtf','text/rtf','text/html','application/xhtml+xml','text/markdown') OR "+
+                "(o.mime IN ('application/octet-stream','text/plain','application/zip','application/x-zip-compressed','*/*') AND "+
+                "(LOWER(l.display_name) LIKE '%.doc' OR LOWER(l.display_name) LIKE '%.xls' OR LOWER(l.display_name) LIKE '%.pptx' OR "+
+                "LOWER(l.display_name) LIKE '%.odt' OR LOWER(l.display_name) LIKE '%.ods' OR LOWER(l.display_name) LIKE '%.odp' OR "+
+                "LOWER(l.display_name) LIKE '%.sdocx' OR LOWER(l.display_name) LIKE '%.rtf' OR LOWER(l.display_name) LIKE '%.html' OR "+
+                "LOWER(l.display_name) LIKE '%.htm' OR LOWER(l.display_name) LIKE '%.xhtml' OR "+
+                "LOWER(l.display_name) LIKE '%.md' OR LOWER(l.display_name) LIKE '%.markdown' OR LOWER(l.display_name) LIKE '%.txt')))";
+            try(Cursor c=db.rawQuery("SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length FROM locations l "+
+                "JOIN originals o ON l.sha256=o.sha256 WHERE l.id>? AND l.id<=? AND "+candidate+" ORDER BY l.id LIMIT ?",
+                new String[]{Long.toString(after),Long.toString(ceiling),Integer.toString(limit)})){
+                while(c.moveToNext()){Item row=item(c);items.add(row);cursor=row.locationId;}
+            }
+            boolean more=items.size()==limit&&cursor<ceiling;
+            return new BookSeedPage(items,more?cursor:ceiling,more);
+        }
     }
     /** Metadata-only incremental coverage of registered preview-bearing originals. */
     public BookSeedPage previewCandidatesAfter(long after,int limit){

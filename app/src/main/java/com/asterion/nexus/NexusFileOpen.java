@@ -129,7 +129,7 @@ public final class NexusFileOpen {
         if(selected==null||hit==null||!selected.sha256.equals(hit.sha256)||selected.locationId<=0||
                 (hit.location>0 && hit.location!=selected.locationId)||hit.chapter<0||
                 query==null||query.isBlank()||query.length()>NexusPlainBoundary.LIMIT||
-                !NexusBookIndex.supported(selected.mime))throw new IllegalArgumentException("Invalid indexed reading selection");
+                !NexusBookIndex.privateTextSupported(selected.mime,selected.displayName))throw new IllegalArgumentException("Invalid indexed reading selection");
         Intent intent=new Intent(activity,NexusReaderActivity.class)
             .setDataAndType(NexusLibraryProvider.uriForItem(activity,selected),selected.mime)
             .putExtra("title",selected.displayName).putExtra("chapter",hit.chapter)

@@ -10,7 +10,8 @@ import java.util.List;
 
 /** The reader's fixed private sections are not literary breaks. Keep at
  * most queryLimit-1 code points on each side; no second copy of a book,
- * no combining distinct books, EPUB chapters, OCR pages or DOCX blocks. */
+ * no combining distinct books, EPUB chapters, OCR pages or DOCX blocks.
+ * Native document projections use the same fixed reader intervals. */
 final class NexusPlainBoundary {
     static final int LIMIT=180;
     private static final int SIDE=LIMIT-1;
@@ -31,7 +32,8 @@ final class NexusPlainBoundary {
     }
 
     private static final String LINK=" JOIN chapters r ON r.sha=c.sha AND r.chapter=c.chapter+1 "+
-        "JOIN books b ON b.sha=c.sha AND lower(b.mime)='text/plain' ";
+        "JOIN books b ON b.sha=c.sha AND (lower(b.mime)='text/plain' OR "+
+        "(c.source_method='native_projection_v1' AND r.source_method='native_projection_v1')) ";
     /** Update either neighbor on a resumed or replaced page. Both inputs
      * are read inside the same writer snapshot as the full text row. */
     static void capture(SQLiteDatabase db,long row){
