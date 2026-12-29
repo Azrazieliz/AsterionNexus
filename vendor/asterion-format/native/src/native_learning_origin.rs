@@ -200,6 +200,9 @@ impl NativeSession {
         if grant.revision!=self.source.revision()||grant.profile!=profile||q.as_object().is_none_or(|v|v.len()!=2)||
             q["method"]!="nativeRecoverLearning"{return Err("E_PERMISSION: exact source-bound recovery operation".into())}
         let (origin,descriptors,blueprint)=self.learning_material(q,b)?;
+        if origin["lineage"][0].get("voiceAcousticSuccessor").is_some(){
+            return Err("E_INCOMPLETE: full Voice successor recovery needs both exact parameter/Adam journal origins".into())
+        }
         let directory=grant.root.parent().ok_or("E_PERMISSION: recovery job directory")?;
         let work=learning_cycle::Work::open(&json!({"journal":directory,"maximumJournalBytes":grant.maximum,"maximumStateBytes":grant.maximum.min(super::initial_acquisition::portable_metadata(b.limits.memory_bytes).1)}),"spans",true)?;
         if work.root!=grant.root{return Err("E_PERMISSION: recovery storage changed".into())}

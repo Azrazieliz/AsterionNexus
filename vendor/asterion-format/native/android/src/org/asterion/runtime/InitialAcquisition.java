@@ -345,6 +345,61 @@ public final class InitialAcquisition {
         return MessageDigest.getInstance("SHA-256").digest(spki);
     }
 
+    /** Actual private full Voice acoustic-successor lowering. Both local
+     * request/checkpoint pairs are authenticated before entering native.
+     * Its full incumbent and private extraction remain read-only; the pack
+     * is a candidate representation, never an optimizer receipt or approval. */
+    private static byte[] voiceSuccessor(byte[] fullRequest, byte[] fullSignature, byte[] fullCheckpoint, byte[] fullProof,
+            File fullRoot, long fullMaximum, byte[] acousticRequest, byte[] acousticSignature, byte[] acousticCheckpoint,
+            byte[] acousticProof, File acousticRoot, long acousticMaximum, PublicKey key, String namespace,
+            long epoch, long sourceMaximum, java.io.OutputStream pack, byte[] plan) throws IOException {
+        if (fullRoot == null || acousticRoot == null || !fullRoot.isAbsolute() || !acousticRoot.isAbsolute() ||
+                !fullRoot.equals(fullRoot.getCanonicalFile()) || !acousticRoot.equals(acousticRoot.getCanonicalFile()) ||
+                !fullRoot.isDirectory() || !acousticRoot.isDirectory() || fullRoot.equals(acousticRoot) ||
+                fullMaximum < (4L << 20) || acousticMaximum < (4L << 20) ||
+                fullMaximum > 9_007_199_254_740_991L || acousticMaximum > 9_007_199_254_740_991L || plan == null ||
+                plan.length > planLimit() || namespace == null)
+            throw new IOException("E_PERMISSION: isolated exact Voice successor authorities required");
+        try {
+            byte[] signer=fingerprint(key);
+            byte[] f=checked(fullRequest,fullSignature,requestLimit(),key);
+            byte[] z=checked(fullCheckpoint,fullProof,progressLimit(),key);
+            byte[] a=checked(acousticRequest,acousticSignature,requestLimit(),key);
+            byte[] b=checked(acousticCheckpoint,acousticProof,progressLimit(),key);
+            admitCopy(f.length+z.length+a.length+b.length+plan.length);
+            System.loadLibrary("asterion_store");
+            return voiceSuccessor0(f,z,fullRoot.getAbsolutePath().getBytes(StandardCharsets.UTF_8),fullMaximum,
+                    a,b,acousticRoot.getAbsolutePath().getBytes(StandardCharsets.UTF_8),acousticMaximum,signer,
+                    namespace.getBytes(StandardCharsets.UTF_8),epoch,sourceMaximum,pack,plan.clone());
+        } catch (GeneralSecurityException ex) {
+            throw new IOException("E_PERMISSION: exact dual Voice journals require authenticated enrollment",ex);
+        }
+    }
+    public static byte[] inspectVoiceSuccessorStored(byte[] fullRequest, byte[] fullSignature, byte[] fullCheckpoint, byte[] fullProof,
+            File fullRoot, long fullMaximum, byte[] acousticRequest, byte[] acousticSignature, byte[] acousticCheckpoint,
+            byte[] acousticProof, File acousticRoot, long acousticMaximum, PublicKey key) throws IOException {
+        return voiceSuccessor(fullRequest,fullSignature,fullCheckpoint,fullProof,fullRoot,fullMaximum,
+                acousticRequest,acousticSignature,acousticCheckpoint,acousticProof,acousticRoot,acousticMaximum,key,"",0,0,null,new byte[0]);
+    }
+    public static byte[] lowerVoiceSuccessorStored(byte[] fullRequest, byte[] fullSignature, byte[] fullCheckpoint, byte[] fullProof,
+            File fullRoot, long fullMaximum, byte[] acousticRequest, byte[] acousticSignature, byte[] acousticCheckpoint,
+            byte[] acousticProof, File acousticRoot, long acousticMaximum, PublicKey key, String namespace,long epoch,
+            long sourceMaximum,java.io.OutputStream pack) throws IOException {
+        if(pack==null)throw new IOException("E_PERMISSION: private successor pack sink required");
+        return voiceSuccessor(fullRequest,fullSignature,fullCheckpoint,fullProof,fullRoot,fullMaximum,
+                acousticRequest,acousticSignature,acousticCheckpoint,acousticProof,acousticRoot,acousticMaximum,key,namespace,epoch,sourceMaximum,pack,new byte[0]);
+    }
+    public static byte[] verifyVoiceSuccessorStored(byte[] fullRequest, byte[] fullSignature, byte[] fullCheckpoint, byte[] fullProof,
+            File fullRoot, long fullMaximum, byte[] acousticRequest, byte[] acousticSignature, byte[] acousticCheckpoint,
+            byte[] acousticProof, File acousticRoot, long acousticMaximum, PublicKey key,String namespace,long epoch,byte[] plan) throws IOException {
+        if(plan==null||plan.length==0)throw new IOException("E_PERMISSION: exact candidate plan required");
+        return voiceSuccessor(fullRequest,fullSignature,fullCheckpoint,fullProof,fullRoot,fullMaximum,
+                acousticRequest,acousticSignature,acousticCheckpoint,acousticProof,acousticRoot,acousticMaximum,key,namespace,epoch,0,null,plan);
+    }
+    private static native byte[] voiceSuccessor0(byte[] full,byte[] fullCheckpoint,byte[] fullPath,long fullMaximum,
+            byte[] acoustic,byte[] acousticCheckpoint,byte[] acousticPath,long acousticMaximum,byte[] signer,
+            byte[] namespace,long epoch,long maximum,java.io.OutputStream pack,byte[] verificationPlan);
+
     private static byte[] genesis(byte[] requestUtf8, byte[] requestSignature,
             byte[] previousUtf8, byte[] previousSignature, PublicKey pinnedLocalKey,
             File privateRoot, long maximumBytes, byte[] namespace, long epoch,

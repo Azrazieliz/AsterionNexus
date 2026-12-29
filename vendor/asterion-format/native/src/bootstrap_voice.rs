@@ -638,6 +638,10 @@ pub(super) fn compile(
 /// parameters must still pass the identical acquired-source closure.
 pub(super) fn compile_direct<'a>(target:Acquired<'a>,namespace:&str,epoch:u64,maximum:u64,
     sink:&'a mut dyn FnMut(&[u8])->Result<()>,b:&mut Budget<'_>,c:&AtomicBool)->Result<Vec<u8>>{
+    compile_direct_overlay(target,None,namespace,epoch,maximum,sink,b,c)
+}
+pub(super) fn compile_direct_overlay<'a>(target:Acquired<'a>,overlay:Option<VoiceOverlay<'_>>,namespace:&str,epoch:u64,maximum:u64,
+    sink:&'a mut dyn FnMut(&[u8])->Result<()>,b:&mut Budget<'_>,c:&AtomicBool)->Result<Vec<u8>>{
     if target.registry["profile"]!="E06"||target.registry["productionSourceBound"]!=true||
         target.request["job"]==namespace||maximum==0{
         return Err("E_PERMISSION: exact standalone Voice acquisition required".into())
@@ -650,7 +654,8 @@ pub(super) fn compile_direct<'a>(target:Acquired<'a>,namespace:&str,epoch:u64,ma
     let mut em=new_emitter(namespace.parse()?,target.registry,maximum,sink,b)?;
     let mut templates=parse(include_bytes!("bootstrap_voice.json"),b)?;
     for k in ["sequence.encode","media.encode","tensor.flow","profileContract"]{em.templates[k]=templates[k].take();}
-    em.acquired(target.request,target.proof,target.work,None,b)?;
+    if let Some(overlay)=overlay{em.acquired_voice_overlay(&target,&overlay,b)?;}
+    else{em.acquired(target.request,target.proof,target.work,None,b)?;}
     let refs=heads(&mut em,arch,&lex,b)?;
     let (studies,roots)=observed.emit(&mut em,&refs,b)?;
     let catalog=window(&mut em,arch,namespace,refs,&mut templates,b)?;

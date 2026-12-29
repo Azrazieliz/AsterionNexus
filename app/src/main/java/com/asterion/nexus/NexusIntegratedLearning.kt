@@ -248,6 +248,89 @@ internal object NexusIntegratedLearning {
         }
     }
 
+    /** Prepare a real private composite Voice candidate without claiming a
+     * new full optimizer journal or changing the installed incumbent.
+     * Its explicit lineage is required for subsequent independent trials. */
+    internal fun prepareVoiceAcousticSuccessor(c:Context,component:JSONObject,incumbent:JSONObject,comparison:String?,signal:CancellationSignal):NexusIntegratedExecutables.Revision?=
+        NexusIntegratedExecutables.learningLease(c,"E06"){
+            val profile="E06"
+            val baseline=checkNotNull(NexusIntegratedExecutables.current(c,profile,signal))
+            val prior=checkNotNull(NexusIntegratedExecutables.operationalJournal(c,profile))
+            require(listOf("job","requestSha256","checkpointSha256").all{prior.getString(it)==incumbent.getString(it)})
+            // The direct native compiler preserves direct Voice. A paired
+            // interpreted edition requires its actual resolver too; don't
+            // silently strip it in an acoustic update.
+            if(requiresRetainedWriting(c,profile))return@learningLease null
+            val estimate=NexusEditionEstimate.inspect(c,profile,prior.getString("checkpointSha256"),signal)
+            val limits=NexusEditionEstimate.automaticCreationLimits(estimate.limits,estimate.available)
+            val dir=directory(c,profile);var result:NexusIntegratedExecutables.Revision?=null
+            serialized(dir){
+                releaseScratch(dir,signal)
+                val candidate=File(dir,"candidate.pending.asterion")
+                NexusIntegratedExecutables.releaseStage(c,profile,candidate,signal)
+                val source=File(dir,"chunks.pending")
+                val index=File(dir,"chunks.pending.runs")
+                for(file in listOf(source,index))require(file.canonicalFile==file&&(!file.exists()||file.delete()))
+                val epoch=System.currentTimeMillis();val namespace=baseline.binding.namespace
+                try{NexusPhoneBudget.exclusive(c,signal){
+                    val derived=NexusCreatorTraining.prepareVoiceSuccessorPack(c,component,incumbent,source,namespace,epoch,limits,signal)
+                    val packed=derived.pack
+                    val literal=Json.parseToJsonElement(NexusJournalWire.planText(packed.plan)).jsonObject
+                    require(literal["schema"]==JsonPrimitive("nexus.first-file-plan/1")&&literal["profile"]==JsonPrimitive(profile)&&
+                        literal["namespace"]==JsonPrimitive(namespace)&&literal.getValue("dependencies").jsonArray.isEmpty())
+                    val chunks=literal.getValue("chunks").jsonArray
+                    NexusEditionPack.Reader(source,packed).use{stream->NexusGenesisJobs.verifyStream(stream,packed.logical,chunks.size,true,signal::throwIfCanceled){i->JSONObject(chunks[i].jsonObject.toString())}}
+                    require(NexusIntegratedExecutables.current(c,profile,signal)?.binding==baseline.binding)
+                    val public=NexusExecutableKeys.publicKey(c)
+                    val opening=p.copy(baseline.admission.trust)
+                    val trusted=opening.optJSONObject("trustedKeys")?:JSONObject()
+                    trusted.put(namespace,JSONArray().put(public))
+                    val epochs=opening.optJSONObject("minimumEpochs")?:JSONObject()
+                    epochs.put(namespace,epochs.optLong(namespace,epoch))
+                    opening.put("trustedKeys",trusted).put("minimumEpochs",epochs).put("resources",limits.resources())
+                        .put("maximumStoreBytes",limits.candidate).put("maximumScratchStorageBytes",limits.scratch).put("maximumScratchWriteBytes",limits.scratch)
+                    val admission=NexusNativeTaskOptions.parse(opening.toString())
+                    val prepared=NexusExecutableKeys.withSigner(c){signer->
+                        val memory=NexusResidentBudget.preparationWindow(limits.memory,NexusResidentBudget.unclaimed(c))
+                        val envelope=p.copy(admission.trust).put("construct",true).put("edit",true).put("namespace",namespace)
+                            .put("profile",profile).put("authorityEpoch",epoch).put("maximumCandidateBytes",limits.candidate)
+                            .put("budget",limits.stagingBudget(admission,memory)).put("path",File(dir,"internal-state.asterion").path)
+                            .put("stagingPath",candidate.path).put("signingKeyFile",signer.path).put("sourcePack",packed.locator)
+                            .put("baseFile",NexusIntegratedExecutables.file(c,baseline.binding).path).put("expectedRevision",baseline.binding.revision)
+                        val fields=Json.parseToJsonElement(envelope.toString()).jsonObject.toMutableMap()
+                        for(name in listOf("chunks","records","exports","ownedRoots","evidenceRoots","dependencies","discovery"))fields[name]=literal.getValue(name)
+                        NexusResidentBudget.requireOpening(c,envelope)
+                        NexusFirstFiles.constructIntegrated(JsonObject(fields).toString(),signal)
+                    }
+                    require(source.delete())
+                    val lineage=derived.registry.getJSONObject("voiceAcousticSuccessor")
+                    val history=p.copy(prior).put("voiceAcousticSuccessor",lineage).put("voiceSuccessorVerification",derived.verification)
+                        .put("voiceSuccessorModel",derived.registry.getString("modelRevision"))
+                        .put("parentCheckpoint",prior.getString("checkpointSha256")).put("lineageComplete",true)
+                        .put("acquiredRoots",derived.registry.getJSONObject("manifest").getJSONArray("evidence_roots"))
+                    // Existing single-parent comparisons may not become an
+                    // approval for this distinct two-journal candidate.
+                    history.remove("comparison");comparison?.let{history.put("comparison",it)}
+                    history.remove(NexusVoiceSupervisedCorrection.FIELD)
+                    result=NexusIntegratedExecutables.install(c,profile,candidate,admission,signal,baseline.binding.sha,null,history,prepared)
+                    require(checkNotNull(result).candidate)
+                    candidate.delete();NexusPhoneBudget.changed(profile)
+                }}finally{
+                    source.delete();if(candidate.exists())NexusIntegratedExecutables.releaseStage(c,profile,candidate,signal)
+                }
+            }
+            result?.let{retained->
+                val suite=NexusIntegratedExecutables.probeReview(c,profile)
+                if(comparison!=null&&suite!=null&&suite.optBoolean("automatic")&&p.digest(suite)==comparison&&
+                    suite.optString("baseline")==baseline.binding.sha){
+                    try{NexusProductionComparison.evaluate(c,retained.binding,signal)}
+                    catch(e:android.os.OperationCanceledException){throw e}
+                    catch(_:Exception){signal.throwIfCanceled() /* candidate remains independently reviewable */}
+                }
+            }
+            result
+        }
+
     fun reconcile(c: Context, profile: String, signal: CancellationSignal,
                   allowance:NexusPhoneBudget.Edition?=null,
                   expectedCheckpoint:String?=null,

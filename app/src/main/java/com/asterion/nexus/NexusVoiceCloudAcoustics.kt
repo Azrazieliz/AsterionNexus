@@ -24,9 +24,34 @@ internal object NexusVoiceCloudAcoustics {
         raw[6]=((raw[6].toInt() and 15) or 64).toByte();raw[8]=((raw[8].toInt() and 63) or 128).toByte()
         return ByteBuffer.wrap(raw).run{UUID(long,long).toString()}
     }
+    private fun stageImprovedSuccessor(c:Context,signal:CancellationSignal):NexusVoiceTraining.Status?{
+        if(NexusIntegratedExecutables.candidates(c,"E06").isNotEmpty())return null
+        val live=NexusIntegratedExecutables.operationalJournal(c,"E06")?:return null
+        val found=prefs(c).all.entries.asSequence().filter{it.key.startsWith("comparison:")}.mapNotNull{(name,raw)->
+            val row=(raw as? String)?.let{runCatching{JSONObject(it)}.getOrNull()}?:return@mapNotNull null
+            val job=name.removePrefix("comparison:")
+            if(!row.optBoolean("improved")||prefs(c).getBoolean("successor-staged:$job",false)||
+                prefs(c).getLong("successor-retry:$job",0)>System.currentTimeMillis()||
+                listOf("job","requestSha256","checkpointSha256").any{row.optJSONObject("incumbent")?.optString(it)!=live.optString(it)})return@mapNotNull null
+            job to row
+        }.firstOrNull()?:return null
+        val(job,row)=found
+        return try{
+            val terminal=NexusCreatorDrafts(c,job).exclusive{NexusCreatorTraining.acousticTerminal(c,job,signal)}
+            require(terminal.getString("checkpointSha256")==row.getString("checkpoint"))
+            val pin=NexusVoiceIntake.Parent.read(terminal).wire()
+            val candidate=NexusIntegratedLearning.prepareVoiceAcousticSuccessor(c,pin,row.getJSONObject("incumbent"),
+                row.optString("fullComparison").takeIf(p.sha::matches),signal)?:return null
+            require(candidate.candidate)
+            check(prefs(c).edit().putBoolean("successor-staged:$job",true).commit())
+            NexusVoiceTraining.Status("Compatible full Voice candidate retained; current Voice remains available pending independent comparison and exact continuation recovery.",pending=true)
+        }catch(e:android.os.OperationCanceledException){throw e}
+        catch(_:Exception){signal.throwIfCanceled();prefs(c).edit().putLong("successor-retry:$job",System.currentTimeMillis()+30L*60*1000).commit();null}
+    }
     fun advance(c:Context,scope:NexusCorpusConsent.Scope,signal:CancellationSignal):NexusVoiceTraining.Status{
         val account=scope.account
         val consent=NexusArtworkTrainingSetup.voiceAcousticConsent(c,account)?:return NexusVoiceTraining.Status("Start Voice Train to authorize this Library's private acoustic learning.",review=true)
+        stageImprovedSuccessor(c,signal)?.let{return it}
         val review=NexusNativePreparation.review(c,scope)
         val observed=review.observation?:return NexusVoiceTraining.Status("Waiting for the retained Library catalogue…",pending=true)
         val capture=NexusLibraryPreparedTraining.capture(scope,observed).capturePin
@@ -94,7 +119,13 @@ internal object NexusVoiceCloudAcoustics {
             .put("partition",batch.plan).put("entries",JSONArray(batch.entries)).apply{
                 if(studio)put("acousticTier",NexusVoiceLibraryFoundation.STUDIO)
                 if(shortOnly)put("studioShortFallback",true)
-                incumbent?.let{put("voiceIncumbentAcoustic",it)}
+                incumbent?.let{
+                    put("voiceIncumbentAcoustic",it)
+                    val exact=if(retained!=null)retained.optString("fullComparison") else
+                        NexusIntegratedExecutables.probeReview(c,"E06")?.takeIf{suite->suite.optBoolean("automatic")&&
+                            suite.optString("baseline")==NexusIntegratedExecutables.architectureOrigin(c,"E06")?.baselineSha256}?.let(p::digest).orEmpty()
+                    if(p.sha.matches(exact))put("fullComparison",exact)
+                }
             }
         // A partially trained batch retains its exact enrollment. A newly
         // captured population does not retarget that signed optimizer cursor.
@@ -190,6 +221,7 @@ internal object NexusVoiceCloudAcoustics {
                     NexusSelfTraining.beneficial(totals(old),totals(next))
                 val result=JSONObject().put("checkpoint",terminal.getString("checkpointSha256")).put("incumbent",incumbent)
                     .put("heldOriginal",sha).put("before",before).put("after",after).put("improved",improved)
+                identity.optString("fullComparison").takeIf(p.sha::matches)?.let{result.put("fullComparison",it)}
                 current();check(prefs(c).edit().putString(key,result.toString()).commit())
                 return result
             }catch(short:NexusVoiceAcousticInput.ShortOriginal){

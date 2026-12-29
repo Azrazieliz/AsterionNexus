@@ -2280,6 +2280,96 @@ internal object NexusCreatorTraining {
         }
     }
 
+    /** Exact composite candidate preparation, not a purported complete
+     * full training receipt. The source pack is ordinary production data
+     * lowered by the native Voice builder and independently regenerated. */
+    internal data class VoiceSuccessorPack(val pack:NexusEditionPack.Result,val registry:JSONObject,val verification:JSONObject)
+    internal fun prepareVoiceSuccessorPack(c:Context,component:JSONObject,incumbent:JSONObject,source:File,namespace:String,epoch:Long,
+                                           limits:NexusPhoneBudget.Edition,signal:CancellationSignal):VoiceSuccessorPack{
+        val fullId=incumbent.getString("job");val donorId=component.getString("job")
+        require(fullId!=donorId&&p.uuid.matches(fullId)&&p.uuid.matches(donorId))
+        val jobs=listOf(fullId,donorId).sorted()
+        fun <T> leased(i:Int,action:()->T):T=if(i==jobs.size)action()else NexusCreatorDrafts(c,jobs[i]).exclusive{leased(i+1,action)}
+        return leased(0){
+            fun current(){
+                signal.throwIfCanceled()
+                val live=checkNotNull(NexusIntegratedExecutables.operationalJournal(c,"E06"))
+                require(listOf("job","requestSha256","checkpointSha256").all{live.getString(it)==incumbent.getString(it)})
+            }
+            current()
+            val full=Journal(c,fullId,full=checkNotNull(NexusFullAcquisition.route("E06")),signal=signal)
+            val a=full.read(0);val step=checkNotNull(NexusGenesisInput.terminal(a.json(),fullId,"E06"))
+            val z=full.enrolledTerminal(step);require(full.head()==step&&sha(a.raw)==incumbent.getString("requestSha256")&&sha(z.raw)==incumbent.getString("checkpointSha256"))
+            val donor=Journal(c,donorId,signal=signal);val d=donor.read(0);val w=donor.enrolledTerminal(STEPS)
+            require(donor.head()==STEPS&&sha(d.raw)==component.getString("requestSha256")&&sha(w.raw)==component.getString("checkpointSha256"))
+            val actual=d.json().getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
+            require(p.same(actual.getJSONObject("voiceIncumbentAcoustic"),incumbent))
+            val key=full.publicKey();require(key.encoded.contentEquals(donor.publicKey().encoded))
+            val byte=ByteArray::class.java;val long=java.lang.Long.TYPE
+            val common=arrayOf(byte,byte,byte,byte,File::class.java,long,byte,byte,byte,byte,File::class.java,long,java.security.PublicKey::class.java)
+            val arguments=arrayOf<Any>(a.raw,a.proof,z.raw,z.proof,full.spans,NexusCreatorSpans.maximum(a.json()),
+                d.raw,d.proof,w.raw,w.proof,donor.spans,NexusCreatorSpans.maximum(d.json()),key)
+            val runtime=Class.forName("org.asterion.runtime.InitialAcquisition")
+            fun invoke(name:String,types:Array<Class<*>>,args:Array<Any>)=
+                runtime.getDeclaredMethod(name,*common,*types).invoke(null,*arguments,*args) as ByteArray
+            val registry=JSONObject(invoke("inspectVoiceSuccessorStored",emptyArray(),emptyArray()).toString(Charsets.UTF_8))
+            val lineage=registry.getJSONObject("voiceAcousticSuccessor")
+            require(registry.getString("profile")=="E06"&&p.same(lineage.getJSONObject("incumbent"),incumbent)&&
+                lineage.getJSONObject("component").let{pin->listOf("job","requestSha256","checkpointSha256").all{pin.getString(it)==component.getString(it)}}&&
+                lineage.getBoolean("fullIndependentComparisonRequired")&&!lineage.getBoolean("qualityAccepted"))
+            val memory=NexusResidentBudget.preparationWindow(limits.memory,NexusResidentBudget.unclaimed(c))
+            val pack=NexusEditionPack.write(source,limits.source,limits.sourceRoom(checkNotNull(source.parentFile)),memory,{current();NexusPhoneBudget.ready(c,signal)}){output->
+                invoke("lowerVoiceSuccessorStored",arrayOf(String::class.java,long,long,java.io.OutputStream::class.java),
+                    arrayOf<Any>(namespace,epoch,limits.source,output))
+            }
+            current()
+            val verify=JSONObject(invoke("verifyVoiceSuccessorStored",arrayOf(String::class.java,long,byte),
+                arrayOf<Any>(namespace,epoch,pack.plan)).toString(Charsets.UTF_8))
+            require(verify.getString("schema")=="asterion.e06-acoustic-successor-verification/1"&&
+                verify.getString("modelRevision")==registry.getString("modelRevision")&&verify.getString("planSha256")==sha(pack.plan)&&
+                p.same(verify.getJSONObject("voiceAcousticSuccessor"),lineage)&&!verify.getBoolean("qualityAccepted"))
+            current()
+            VoiceSuccessorPack(pack,registry,verify)
+        }
+    }
+
+    /** Reopen the composite candidate's actual signed parameter table and
+     * compare every row to its precisely retained origin. Independent
+     * output evaluation may use it, but recovery/activation remain scoped. */
+    internal fun verifyVoiceSuccessorTrial(c:Context,pin:NexusPrivateReviewSource.Binding,journal:JSONObject,suite:JSONObject,signal:CancellationSignal){
+        val lineage=journal.getJSONObject("voiceAcousticSuccessor")
+        val incumbent=lineage.getJSONObject("incumbent");val component=lineage.getJSONObject("component")
+        val fullId=incumbent.getString("job");val donorId=component.getString("job")
+        require(fullId!=donorId&&pin.profile=="E06")
+        val jobs=listOf(fullId,donorId).sorted()
+        fun <T> leased(i:Int,action:()->T):T=if(i==jobs.size)action()else NexusCreatorDrafts(c,jobs[i]).exclusive{leased(i+1,action)}
+        leased(0){
+            val full=Journal(c,fullId,full=checkNotNull(NexusFullAcquisition.route("E06")),signal=signal)
+            val a=full.read(0);val step=checkNotNull(NexusGenesisInput.terminal(a.json(),fullId,"E06"));val z=full.enrolledTerminal(step)
+            val donor=Journal(c,donorId,signal=signal);val d=donor.read(0);val w=donor.enrolledTerminal(STEPS)
+            require(sha(a.raw)==incumbent.getString("requestSha256")&&sha(z.raw)==incumbent.getString("checkpointSha256")&&
+                sha(d.raw)==component.getString("requestSha256")&&sha(w.raw)==component.getString("checkpointSha256")&&
+                full.head()==step&&donor.head()==STEPS)
+            val before=z.json().getJSONObject("checkpoint").getJSONObject("parameters")
+            val after=w.json().getJSONObject("checkpoint").getJSONObject("parameters")
+            val changed=lineage.getJSONObject("replacedRows")
+            val origin=NexusVisualKnowledge.comparison(c,pin,signal,suite){native->
+                JSONObject(native.request(JSONObject().put("method","nativeLearningOrigin").put("expected",pin.revision).toString()))
+            }
+            require(origin.getString("modelRevision")==journal.getString("voiceSuccessorModel")&&
+                p.same(origin.getJSONArray("lineage").getJSONObject(0).getJSONObject("voiceAcousticSuccessor"),lineage))
+            val parameters=origin.getJSONObject("parameters");val history=origin.getJSONObject("parameter_acquisition")
+            require(before.length()==parameters.length()&&before.length()==history.length()&&changed.length()>0)
+            for(name in before.keys()){
+                signal.throwIfCanceled()
+                val row=if(changed.has(name))after.getJSONObject(name)else before.getJSONObject(name)
+                val owned=name.removePrefix("parameter/")
+                require(parameters.getJSONObject(owned).getString("sha256")==row.getJSONObject("tensor").getString("sha256")&&
+                    p.same(history.getJSONObject(owned),row.getJSONObject("acquisition")))
+            }
+        }
+    }
+
     /** Read actual incumbent acoustic weights through the exact compatible
      * spectral observation graph without running an optimizer or loading the
      * unrelated full linguistic/expressive bank. */

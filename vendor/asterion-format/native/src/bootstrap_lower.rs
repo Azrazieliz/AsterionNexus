@@ -88,6 +88,16 @@ pub(super) struct Acquired<'a> {
     pub work: &'a Work,
 }
 
+/// Native-only overlay: constructed exclusively by the authenticated
+/// full + extracted acoustic registry admission.
+pub(super) struct VoiceOverlay<'a>{
+    pub proof:&'a Value,pub work:&'a Work,pub selected:&'a BTreeSet<String>
+}
+pub(super) fn compile_voice_successor<'a>(full:Acquired<'a>,overlay:VoiceOverlay<'_>,namespace:&str,epoch:u64,maximum:u64,
+    sink:&'a mut dyn FnMut(&[u8])->Result<()>,b:&mut Budget<'_>,c:&AtomicBool)->Result<Vec<u8>>{
+    voice::compile_direct_overlay(full,Some(overlay),namespace,epoch,maximum,sink,b,c)
+}
+
 pub(super) fn compile_paired(
     target: Acquired<'_>,
     resolver: Acquired<'_>,
@@ -811,6 +821,32 @@ impl Emitter<'_> {
             d["dtype"] = json!("<f4");
             d["chunks"] = Value::Array(chunks);
             self.weights[key] = d;
+        }
+        Ok(())
+    }
+    /// Two authenticated journals contribute at their exact individual
+    /// tensor locations. No optimizer receipt is concatenated or rewritten.
+    /// The full source supplies all production graph and role definitions;
+    /// only the admitted waveform-flow rows may use the component donor.
+    fn acquired_voice_overlay(&mut self,full:&Acquired<'_>,overlay:&VoiceOverlay<'_>,b:&mut Budget<'_>)->Result<()>{
+        if full.request["profile"]!="E06"||overlay.selected.is_empty()||self.registry["manifest"]["lineage"][0]["voiceAcousticSuccessor"].is_null(){
+            return Err("E_PERMISSION: exact derived full Voice candidate".into());
+        }
+        // The conventional single-journal blueprint cannot recover the
+        // merged moments. Do not emit a false single-parent recovery grant.
+        self.recovery_blueprint=None;
+        let run=tensor_run(full.proof,b)?;
+        for (wire,owned) in object(&full.request["proposal"]["architecture"]["source"],"parameterNames")?{
+            let key=owned.as_str().ok_or("E_MODEL: full Voice owned parameter")?;
+            let (proof,work)=if overlay.selected.contains(wire){(overlay.proof,overlay.work)}else{(full.proof,full.work)};
+            let saved=&proof["checkpoint"]["parameters"][wire]["tensor"];
+            let registered=self.registry["manifest"]["parameters"][key].clone();
+            if saved["shape"]!=registered["shape"]||saved["sha256"]!=registered["sha256"]||saved["bytes"]!=registered["bytes"]{
+                return Err("E_INTEGRITY: merged Voice registry tensor differs from exact journal".into())
+            }
+            let chunks=self.tensor_chunks(work,saved,run,b)?;
+            let mut d=registered;d["dtype"]=json!("<f4");d["chunks"]=json!(chunks);
+            self.weights[key]=d;
         }
         Ok(())
     }

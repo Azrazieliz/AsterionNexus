@@ -378,7 +378,8 @@ internal object NexusProductionComparison {
                     terminal.approval==journal.getString("approvalBinding"))
                 if(pin.profile=="E07")require(NexusWriterControllerRefresh.controller(c,pin,signal)==NexusWriterControllerRefresh.CONTROLLER&&
                     NexusWriterControllerRefresh.controller(c,current,signal)!=NexusWriterControllerRefresh.CONTROLLER)
-            }else NexusCreatorTraining.verifyTrial(c,journal,pin.profile,signal)
+            }else if(journal.has("voiceAcousticSuccessor"))NexusCreatorTraining.verifyVoiceSuccessorTrial(c,pin,journal,spec,signal)
+            else NexusCreatorTraining.verifyTrial(c,journal,pin.profile,signal)
             if(pin.profile=="E06"&&!refresh)journal.optJSONObject(NexusVoiceSupervisedCorrection.FIELD)?.let{marker->
                 report.put(NexusVoiceSupervisedCorrection.FIELD,p.copy(marker))
                 NexusVoiceCorrectiveComparison.admit(pin.profile,report)
@@ -429,6 +430,10 @@ internal object NexusProductionComparison {
             })
             if(repeatable)report.put("retryComponent",role.key)
             return verdict("regression","Measured regression on ${adverse.size} paired dimensions. "+report.getString("strategy"))
+        }
+        if(result.getString("decision")=="beneficial"&&journal.has("voiceAcousticSuccessor")){
+            report.put("dualParentComparisonBeneficial",true)
+            return verdict("inconclusive","Independent full Voice comparison found gains. Activation awaits exact dual-journal learning recovery; the incumbent remains selected.")
         }
         if(result.getString("decision")=="beneficial")
             return verdict("beneficial",if(report.has(NexusWriterControllerRefresh.FIELD))

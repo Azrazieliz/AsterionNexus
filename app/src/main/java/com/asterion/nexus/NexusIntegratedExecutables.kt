@@ -1755,6 +1755,9 @@ internal object NexusIntegratedExecutables {
         require(report.getString("baseline")==baseline)
         val decision=report.getString("state")
         if(decision=="beneficial"){
+            require(row.optJSONObject("journal")?.has("voiceAcousticSuccessor")!=true){
+                "Dual-parent Voice candidate needs exact recoverable composite continuation and independent full output evaluation before activation"
+            }
             val visual=pin.profile in setOf("E01","E02")
             val key=if(visual)"imageReview" else "probeReview"
             val next=identity.getJSONObject(key)

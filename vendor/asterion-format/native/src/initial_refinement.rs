@@ -396,7 +396,7 @@ fn acoustic_parent_pin(source:&Value,parent:&Parent<'_>)->Value{
     json!({"job":source["job"],"requestSha256":format!("{:x}",Sha256::digest(parent.request)),
         "checkpointSha256":format!("{:x}",Sha256::digest(parent.progress))})
 }
-fn admit_raw_voice_proof(source:&Value,proof:&Value)->Result<()>{
+pub(super) fn admit_raw_voice_proof(source:&Value,proof:&Value)->Result<()>{
     admit_studio_voice_component(source)?;
     let from=&source["proposal"]["architecture"]["source"];
     if !raw_voice_component(source)||proof["phase"]!="private-component-acquisition"||proof["gradientMovement"]!=true

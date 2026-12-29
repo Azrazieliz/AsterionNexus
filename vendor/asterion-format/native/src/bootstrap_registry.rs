@@ -856,3 +856,6 @@ fn invoke_pair(
         }
     }
 }
+
+#[path="bootstrap_voice_successor.rs"]
+mod voice_successor;

@@ -411,10 +411,16 @@ fn direct_observed_domain<'a>(mut em:Emitter<'a>,profile:&str,title:&str,operati
     roots.push(json!({"table":"objects","id":root}));
     em.exports["asterion.profile"]=json!({"object":root,"contract":em.templates["profileContract"],
         "policy":{"scope":"private","publication":false},"closureRoots":roots});
-    let plan=json!({"schema":"nexus.first-file-plan/1","namespace":namespace,"profile":profile,"authorityEpoch":epoch,
+    let mut plan=json!({"schema":"nexus.first-file-plan/1","namespace":namespace,"profile":profile,"authorityEpoch":epoch,
         "ownedRoots":em.roots,"evidenceRoots":evidence_roots,"dependencies":[],
         "discovery":{"initialOwnedRegistry":pin(registry),(marker):true},
         "records":em.records,"exports":em.exports,"chunks":em.chunks});
+    if let Some(successor)=registry["manifest"]["lineage"][0].get("voiceAcousticSuccessor"){
+        if profile!="E06"{return Err("E_SCOPE: Voice successor candidate".into())}
+        // Retain distinct paired lineage while the plan remains strictly
+        // a private, independently unqualified candidate.
+        plan["discovery"]["voiceAcousticSuccessor"]=successor.clone();
+    }
     let _=value_bytes(&plan,b.limits.memory_bytes,0)?;
     document(&plan,usize::try_from(b.limits.output_bytes)?,b,c)
 }
