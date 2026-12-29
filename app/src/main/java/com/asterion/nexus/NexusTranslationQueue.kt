@@ -18,7 +18,7 @@ class NexusTranslationQueue(context:Context){
     private val app=context.applicationContext
     private val registry=NexusRegistry(app)
     private val lore=NexusLoreStore(app)
-    internal class DB(c:Context):SQLiteOpenHelper(c,"nexus_translation_v1.db",null,17){
+    internal class DB(c:Context):SQLiteOpenHelper(c,"nexus_translation_v1.db",null,18){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE jobs(sha TEXT PRIMARY KEY,mime TEXT NOT NULL,language TEXT NOT NULL,state TEXT NOT NULL,error TEXT,next INTEGER NOT NULL DEFAULT 0,total INTEGER NOT NULL DEFAULT 0,model TEXT,output TEXT,updated INTEGER NOT NULL,run_token TEXT,language_authority TEXT NOT NULL DEFAULT 'detected',declared_languages TEXT NOT NULL DEFAULT '[]')")
             db.execSQL("CREATE INDEX translation_pending ON jobs(state,updated)")
@@ -35,6 +35,7 @@ class NexusTranslationQueue(context:Context){
             addSource(db)
             NexusProseReview.installWordLocations(db)
             addPauseGeneration(db)
+            NexusTranslationReadingReadiness.install(db)
         }
         private fun addPauseGeneration(db:SQLiteDatabase){
             // Leases rotate per part. Advance this separate owner-control
@@ -65,7 +66,7 @@ class NexusTranslationQueue(context:Context){
             db.execSQL("CREATE TABLE comic_wording(source_sha TEXT NOT NULL,page INTEGER NOT NULL,region_key TEXT NOT NULL,source_text TEXT NOT NULL,english TEXT NOT NULL,event_id INTEGER NOT NULL REFERENCES comic_review_events(id),PRIMARY KEY(source_sha,page,region_key))")
         }
         override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){
-            require(new in 16..17 && old in 1 until new){"Unsupported translation schema migration"}
+            require(new in 16..18 && old in 1 until new){"Unsupported translation schema migration"}
             if(old<2)db.execSQL("ALTER TABLE jobs ADD COLUMN run_token TEXT")
             if(old<3){
                 db.execSQL("ALTER TABLE jobs ADD COLUMN language_authority TEXT NOT NULL DEFAULT 'detected'")
@@ -84,7 +85,8 @@ class NexusTranslationQueue(context:Context){
             if(old<14)NexusProseWording.install(db)
             if(old<15)addSource(db)
             if(old<16)NexusProseReview.installWordLocations(db)
-            if(new>=17)addPauseGeneration(db)
+            if(old<17&&new>=17)addPauseGeneration(db)
+            if(old<18&&new>=18)NexusTranslationReadingReadiness.install(db)
         }
     }
     internal data class Locations(val source:Long,val draft:Long)
@@ -358,8 +360,8 @@ class NexusTranslationQueue(context:Context){
                 val decision=c.getString(6)
                 return if(decision=="wording" || decision=="lettering")
                     reviewLabel(decision)+" of this independent edition."
-                else "English draft saved for review. The original is unchanged."+
-                    (c.getString(3)?.let{"\n"+it}?:"")
+                else NexusTranslationReadingReadiness.status(app,sha)?:
+                    ("English draft saved for review. The original is unchanged."+(c.getString(3)?.let{"\n"+it}?:""))
             }
             val label=when(c.getString(0)){
                 "queued"->"Waiting to translate"
@@ -574,7 +576,8 @@ class NexusTranslationQueue(context:Context){
         DB(app).use{cancelCurrent(it.writableDatabase,sha,location,mime,expected)}
     private fun hasPending():Boolean{
         val helper=DB(app)
-        try{return helper.readableDatabase.rawQuery("SELECT 1 FROM jobs WHERE language IN ('ja','ko') AND state IN ('queued','running') LIMIT 1",null).use{it.moveToFirst()}}
+        try{val db=helper.readableDatabase;return db.rawQuery("SELECT 1 FROM jobs WHERE language IN ('ja','ko') AND state IN ('queued','running') LIMIT 1",null).use{it.moveToFirst()}||
+            NexusTranslationReadingReadiness.pending(db)}
         finally{helper.close()}
     }
     private fun claim(preferred:Work?):Work?{
@@ -637,6 +640,7 @@ class NexusTranslationQueue(context:Context){
                 "AND (source_location IS NULL OR source_location=?)",arrayOf(job.sha,job.token,issued.source.toString()))==1
             if(ok){
                 retainLocations(db,job.sha,revision,draft,issued)
+                NexusTranslationReadingReadiness.enqueue(db,job.sha,revision,draft,issued)
                 if(job.mime=="application/epub+zip")db.delete("epub_source_parts","source_sha=?",arrayOf(job.sha))
                 if(job.mime=="text/plain")NexusTextBlocks.clear(db,NexusProseReview.run(job.sha,revision))
                 db.setTransactionSuccessful()
@@ -1015,6 +1019,18 @@ class NexusTranslationQueue(context:Context){
             // Never interrupt a publication just because this deadline passed.
             val until=android.os.SystemClock.elapsedRealtime()+WINDOW_MS
             return DB(app).use{helper->
+                // Independent technical reading checks have their own bounded
+                // phase. They do not consume the entire translation queue
+                // or hold another model resident during native OCR.
+                val readingUntil=android.os.SystemClock.elapsedRealtime()+WINDOW_MS/3
+                if(NexusTranslationReadingReadiness.pending(helper.readableDatabase)){
+                    do{
+                        if(stop.get()||Thread.currentThread().isInterrupted)return false
+                        if(underPressure())throw InterruptedIOException("Waiting for phone resources")
+                        val advanced=NexusTranslationReadingReadiness.advance(app){stop.get()}
+                        if(!advanced)break
+                    }while(android.os.SystemClock.elapsedRealtime()<readingUntil)
+                }
                 Slice().use{slice->
                     var more:Boolean
                     do{
@@ -1024,7 +1040,7 @@ class NexusTranslationQueue(context:Context){
                         if(underPressure())throw InterruptedIOException("Waiting for phone resources")
                         more=processNext(stop,helper.writableDatabase,slice)
                     }while(more && slice.advanced && android.os.SystemClock.elapsedRealtime()<until)
-                    more
+                    more||hasPending()
                 }
             }
         }finally{runLock.unlock()}

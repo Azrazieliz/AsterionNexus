@@ -686,9 +686,9 @@ public final class NexusRegistry {
         String kind="nexus-comic-release";
         if(draft==null||!"nexus-translation".equals(draft.sourceKind)||!"device".equals(draft.accountKey)||
            !mime.equals(draft.mime)||draft.sha256.equals(digest)||identity==null||
-           !identity.matches("comic-release-v1:[0-9a-f]{64}")||title==null||
+           !identity.matches("comic-(?:auto-)?release-v1:[0-9a-f]{64}")||title==null||
            !title.endsWith(".cbz")||!title.equals(label(title,""))||title.contains("/")||title.contains("\\"))
-            throw new IOException("Invalid accepted comic release");
+            throw new IOException("Invalid independently prepared comic release");
         String key=NexusOriginalStore.sourceKey(identity);
         File area=new File(app.getNoBackupFilesDir().getCanonicalFile(),"nexus-comic-releases");
         File staged=new File(new File(area,key),"edition.cbz");
@@ -950,6 +950,9 @@ public final class NexusRegistry {
     }
 
     public List<Item> searchDevicePage(String query,int offset,int limit,String category){
+        return searchDevicePage(query,(long)offset,limit,category);
+    }
+    public List<Item> searchDevicePage(String query,long offset,int limit,String category){
         return searchPage(query,offset,limit,category,true);
     }
 
@@ -1004,10 +1007,13 @@ public final class NexusRegistry {
         return new CreatorPage(rows,next);
     }
 
-    private List<Item> searchPage(String query,int offset,int limit,String category,boolean deviceOnly){
+    private List<Item> searchPage(String query,long offset,int limit,String category,boolean deviceOnly){
         return searchPage(query,offset,limit,category,deviceOnly,"Relevance","",null,null);
     }
     public List<Item> searchDevicePage(String query,int offset,int limit,String category,String order,String literalName,Long minimum,Long maximum){
+        return searchDevicePage(query,(long)offset,limit,category,order,literalName,minimum,maximum);
+    }
+    public List<Item> searchDevicePage(String query,long offset,int limit,String category,String order,String literalName,Long minimum,Long maximum){
         return searchPage(query,offset,limit,category,true,order,literalName,minimum,maximum);
     }
     String searchViewStamp(){
@@ -1028,12 +1034,12 @@ public final class NexusRegistry {
         try{return NexusCollectionRevision.stamp(helper.getReadableDatabase())+":"+String.join(",",connectedHistoryScopes());}
         finally{helper.close();}
     }
-    private List<Item> searchPage(String query,int offset,int limit,String category,boolean deviceOnly,String order,String literalName,Long minimum,Long maximum){
+    private List<Item> searchPage(String query,long offset,int limit,String category,boolean deviceOnly,String order,String literalName,Long minimum,Long maximum){
         if(!order.equals("Relevance")&&(!com.openlocal.office.core.FgDirectoryOrder.ORDERS.contains(order)||order.equals("Folder order")))
             throw new IllegalArgumentException("Unsupported registered-original search order");
         if(literalName==null||literalName.length()>256||literalName.indexOf(0)>=0||minimum!=null&&minimum<0||maximum!=null&&maximum<0||
             minimum!=null&&maximum!=null&&minimum>maximum)throw new IllegalArgumentException("Invalid registered-original search filter");
-        if(limit<1||limit>200||offset<0||offset>1000000)
+        if(limit<1||limit>200||offset<0)
             throw new IllegalArgumentException("Invalid library page");
         String needle=FgFilenameSearch.needle(query);
         FgFilenameSearch.Field name=FgFilenameSearch.Field.REGISTERED;
@@ -1044,7 +1050,7 @@ public final class NexusRegistry {
         if(maximum!=null){search+=" AND o.byte_length<=CAST(? AS INTEGER)";arguments.add(maximum.toString());}
         String ranking=order.equals("Relevance")?name.relevance(needle,arguments):"";
         arguments.add(Integer.toString(limit));
-        arguments.add(Integer.toString(offset));
+        arguments.add(Long.toString(offset));
         String book="(o.mime LIKE '%pdf%' OR o.mime LIKE '%epub%' OR "+
                 "o.mime LIKE '%comic%' OR o.mime='application/x-cbz' OR o.mime='application/x-cbr' OR LOWER(l.display_name) LIKE '%.cbr' OR o.mime LIKE '%wordprocessingml%' OR o.mime='text/plain')";
         String restriction;
@@ -1943,6 +1949,29 @@ public final class NexusRegistry {
             new String[]{account,Long.toString(fsId),path,Long.toString(bytes),md5,sha})){
             return c.moveToFirst();
         }
+    }
+    /** Find an already verified independent copy in the intended destination.
+     * Both content proofs must match their exact registered object revisions;
+     * matching provider MD5 or filenames alone are never SHA-256 evidence.
+     * A caller must still check the candidate against the live cloud object. */
+    RemoteLocation verifiedDuplicateAtDestination(String account,long fsId,String path,long bytes,String md5,String destination){
+        remoteIdentity(account,fsId,path,bytes,md5);
+        if(!md5.matches("[0-9a-f]{32}")||destination==null||!destination.startsWith("/"))return null;
+        String prefix=destination.equals("/")?"/":destination+"/";
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT r.account,r.fs_id,r.path,r.bytes,r.remote_md5,r.sha256,r.pinned,r.verified_at "+
+            "FROM remote_locations src JOIN remote_content_proofs sp ON sp.account=src.account AND sp.fs_id=src.fs_id "+
+            "AND sp.sha256=src.sha256 AND sp.bytes=src.bytes AND sp.md5=src.remote_md5 "+
+            "JOIN remote_locations r ON r.account=src.account AND r.sha256=src.sha256 AND r.bytes=src.bytes AND r.remote_md5=src.remote_md5 "+
+            "JOIN remote_content_proofs rp ON rp.account=r.account AND rp.fs_id=r.fs_id AND rp.sha256=r.sha256 AND rp.bytes=r.bytes AND rp.md5=r.remote_md5 "+
+            "WHERE src.account=? AND src.fs_id=? AND src.path=? AND src.bytes=? AND src.remote_md5=? "+
+            "AND r.fs_id<>src.fs_id AND r.path<>src.path AND substr(r.path,1,length(?))=? "+
+            "AND instr(substr(r.path,length(?)+1),'/')=0 AND length(r.path)>length(?) "+
+            "ORDER BY rp.verified_at DESC,r.fs_id LIMIT 1",
+            new String[]{account,Long.toString(fsId),path,Long.toString(bytes),md5,prefix,prefix,prefix,prefix})){
+            return c.moveToFirst()?new RemoteLocation(c):null;
+        }finally{helper.close();}
     }
     public List<RemoteLocation> verifiedCloudLocations(String sha){
         requireRatingIdentity(sha);

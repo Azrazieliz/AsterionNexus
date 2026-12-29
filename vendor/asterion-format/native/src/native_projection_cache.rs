@@ -183,8 +183,10 @@ pub(super) fn with_allowance<T>(parent:&mut Budget<'_>,action:impl FnOnce(&mut B
     let mut sub=if let Some(reads)=parent.read_meter(){Budget::with_reads(cap,parent.cancellation(),reads)}
         else{Budget::new(cap,parent.cancellation())};
     let result=action(&mut sub);
-    let(work,reads)=(sub.work,sub.read_bytes);drop(sub);
+    let(work,reads,writes)=(sub.work,sub.read_bytes,sub.output_bytes);drop(sub);
     parent.record_observed(work,reads,parent.read_meter().is_some())?;
+    parent.output_bytes=parent.output_bytes.checked_add(writes).filter(|n|*n<=parent.limits.output_bytes)
+        .ok_or("E_RESOURCE_EXHAUSTED: exact projection cache output accounting")?;
     parent.check()?;
     Ok(result.ok().flatten())
 }

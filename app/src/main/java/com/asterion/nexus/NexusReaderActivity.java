@@ -97,6 +97,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private final java.util.concurrent.atomic.AtomicReference<SeekableDocxPreview> wordFlow=
         new java.util.concurrent.atomic.AtomicReference<>();
     private String plainText;
+    private final java.util.concurrent.atomic.AtomicReference<NexusOfficeTextStream> officeTextFlow=new java.util.concurrent.atomic.AtomicReference<>();
     private boolean indexedPlain;
     private long indexedPlainLocation;
     private NexusRegistry.RemoteLocation indexedPlainRemote;
@@ -216,13 +217,16 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             (getPackageName()+".generated-content").equals(source.getAuthority())&&
             source.getPathSegments().size()==3&&"E07".equals(source.getPathSegments().get(0));
         String path=source.toString().toLowerCase(java.util.Locale.ROOT);
+        String title=getIntent().getStringExtra("title");
         if("application/pdf".equals(type)||path.endsWith(".pdf"))mode=1;
         else if("application/vnd.openxmlformats-officedocument.wordprocessingml.document".equals(type)
                 ||path.endsWith(".docx"))mode=3;
-        else if(path.endsWith(".cbz")||path.endsWith(".zip")||NexusFileOpen.zipReader(type))mode=2;
+        else if("application/epub+zip".equals(type))mode=0;
+        else if(NexusSpreadsheet.supported(type,title))mode=7;
+        else if(NexusFileOpen.zipReader(type))mode=2;
+        else if("text/plain".equals(type)||NexusOfficeDocuments.readable(type,title))mode=4;
+        else if(path.endsWith(".cbz")||path.endsWith(".zip"))mode=2;
         else if(NexusRarBook.supported(type)||path.endsWith(".cbr"))mode=6;
-        else if(NexusSpreadsheet.supported(type,getIntent().getStringExtra("title")))mode=7;
-        else if("text/plain".equals(type)||NexusOfficeDocuments.readable(type,getIntent().getStringExtra("title")))mode=4;
         else mode=0;
         originalMode=mode;
         getWindow().setStatusBarColor(NexusViewRoles.CANVAS);
@@ -793,7 +797,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             // Review may require the paired remote edition. An explicitly
             // offline pin must first go through the registered-original choice.
             if(canonicalSha!=null&&!NexusLibraryProvider.retainedPin(this,source)&&current>=0&&(mode==0||mode==1||mode==3||
-                (mode==4&&"text/plain".equals(getIntent().getType()))))
+                (mode==4&&officeTextFlow.get()==null&&"text/plain".equals(getIntent().getType()))))
                 menu.getMenu().add("Review translation").setOnMenuItemClickListener(item->{
                     NexusProseReviewDialog review=new NexusProseReviewDialog(this,source);
                     if(mode==3)review.showWord(current,wordBlocks);
@@ -906,7 +910,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             }
             return found;
         }
-        if(mode==4&&"text/plain".equals(getIntent().getType())){
+        if(mode==4&&officeTextFlow.get()==null&&"text/plain".equals(getIntent().getType())){
             long offset=getIntent().getLongExtra("review_text_start",-1L);
             if(offset<0||offset/NexusBookIndex.PLAIN_PAGE>=count)return -1;
             int estimated=(int)(offset/NexusBookIndex.PLAIN_PAGE);
@@ -1004,16 +1008,9 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             } else if(mode==7){
                 String title=getIntent().getStringExtra("title");
                 boolean csv="text/csv".equals(getIntent().getType())||(title!=null&&title.toLowerCase(java.util.Locale.ROOT).endsWith(".csv"));
-                long expected=-1L;
-                if(canonicalSha!=null){
-                    var original=NexusLibraryProvider.selectedOriginal(this,source);
-                    if(original==null||!canonicalSha.equals(original.sha256))throw new IOException("Selected spreadsheet unavailable");
-                    expected=original.length;
-                }else if(deviceRevision!=null)expected=deviceRevision.size();
-                else if(cloudRevision!=null)expected=com.openlocal.office.core.FgTeraboxDocumentsProvider.scopedFile(source).size;
-                boolean cloud=com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY.equals(source.getAuthority());
-                NexusSpreadsheetStream opened=csv?NexusSpreadsheetStream.csv(this,cloud?openCloudDocument(source):getContentResolver().openInputStream(source),expected):
-                    NexusSpreadsheetStream.workbook(this,getContentResolver().openFileDescriptor(source,"r"),expected,()->cloud?openCloudDocument(source):getContentResolver().openInputStream(source));
+                long expected=selectedDocumentLength();
+                NexusSpreadsheetStream opened=csv?NexusSpreadsheetStream.csv(this,selectedDocumentStream(),expected):
+                    NexusSpreadsheetStream.workbook(this,selectedDocumentDescriptor(),expected,this::selectedDocumentStream);
                 if(readerClosed||Thread.currentThread().isInterrupted()){opened.close();return;}
                 NexusSpreadsheetStream old=spreadsheet.getAndSet(opened);if(old!=null)old.close();
                 if(readerClosed||Thread.currentThread().isInterrupted()){closeSpreadsheet();return;}
@@ -1022,7 +1019,15 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 indexedPlain=false;indexedPlainLocation=0;indexedPlainRemote=null;
                 final int memoryLimit=24*1024*1024;
                 boolean plain="text/plain".equalsIgnoreCase(getIntent().getType());
-                if(canonicalSha!=null&&plain){
+                String officeKind=NexusOfficeDocuments.INSTANCE.kind(getIntent().getType(),getIntent().getStringExtra("title"));
+                if(NexusOfficeTextStream.supported(officeKind)){
+                    long expected=selectedDocumentLength();
+                    NexusOfficeTextStream opened=NexusOfficeTextStream.open(this,selectedDocumentDescriptor(),expected,this::selectedDocumentStream,officeKind);
+                    if(readerClosed||Thread.currentThread().isInterrupted()){opened.close();return;}
+                    NexusOfficeTextStream previous=officeTextFlow.getAndSet(opened);if(previous!=null)previous.close();
+                    if(readerClosed||Thread.currentThread().isInterrupted()){closeOfficeText();return;}
+                    verifyOriginalRevision();verifyPageScope();count=opened.count();plainText=null;
+                }else if(canonicalSha!=null&&plain){
                     var registry=new NexusRegistry(this);
                     var item=NexusLibraryProvider.selectedOriginal(this,source);
                     boolean local=registry.localPresent(item)&&(!"cloud-verified".equals(item.sourceKind)||
@@ -1043,7 +1048,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                         com.openlocal.office.core.FgTeraboxDocumentsProvider.scopedFile(source).size;
                     if(bytes>memoryLimit)throw new PrepareText(bytes,null,false,null);
                 }
-                if(!indexedPlain){
+                if(!indexedPlain&&officeTextFlow.get()==null){
                     byte[] raw=readBounded(source,memoryLimit);
                     plainText=NexusOfficeDocuments.text(raw,getIntent().getType(),getIntent().getStringExtra("title"));
                     count=(plainText.length()+NexusBookIndex.PLAIN_PAGE-1)/NexusBookIndex.PLAIN_PAGE;
@@ -1167,7 +1172,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 }
             });
         }catch(Exception|OutOfMemoryError e){
-            closeWord();closeSpreadsheet();
+            closeWord();closeSpreadsheet();closeOfficeText();
             NexusPdfSession failedPdf=pdfSession.getAndSet(null);
             if(failedPdf!=null)try{failedPdf.close();}catch(Exception ignored){}
             BookArchive failedBook=book;book=null;
@@ -1324,6 +1329,23 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             expected.account.equals(actual.account)&&expected.path.equals(actual.path)&&
             expected.sha256.equals(actual.sha256)&&expected.md5.equals(actual.md5);
     }
+    private long selectedDocumentLength()throws IOException{
+        if(canonicalSha!=null){
+            NexusRegistry.Item original=NexusLibraryProvider.selectedOriginal(this,source);
+            if(original==null||!canonicalSha.equals(original.sha256))throw new IOException("Selected document unavailable");return original.length;
+        }
+        if(deviceRevision!=null)return deviceRevision.size();
+        if(cloudRevision!=null)return com.openlocal.office.core.FgTeraboxDocumentsProvider.scopedFile(source).size;
+        return -1L;
+    }
+    private InputStream selectedDocumentStream()throws IOException{
+        return com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY.equals(source.getAuthority())?openCloudDocument(source):getContentResolver().openInputStream(source);
+    }
+    private android.os.ParcelFileDescriptor selectedDocumentDescriptor()throws IOException{
+        try{return getContentResolver().openFileDescriptor(source,"r");}
+        catch(java.io.FileNotFoundException streamingOnly){return null;}
+    }
+    private void closeOfficeText(){NexusOfficeTextStream opened=officeTextFlow.getAndSet(null);if(opened!=null)try{opened.close();}catch(IOException ignored){}}
     private String spreadsheetLabel(int index){NexusSpreadsheetStream opened=spreadsheet.get();return opened==null?"":opened.label(index);}
     private void closeSpreadsheet(){
         NexusSpreadsheetStream opened=spreadsheet.getAndSet(null);if(opened!=null)try{opened.close();}catch(IOException ignored){}
@@ -1868,8 +1890,9 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     NexusSpreadsheetStream opened=spreadsheet.get();if(opened==null)throw new IOException("Spreadsheet is closed");
                     showHtml(opened.html(index),"https://fg-assets.invalid/",index,generation);
                 } else if(mode==4){
-                    String page;
-                    if(indexedPlain){
+                    String page;NexusOfficeTextStream office=officeTextFlow.get();
+                    if(office!=null){page=office.page(index);verifyOriginalRevision();verifyPageScope();}
+                    else if(indexedPlain){
                         var selected=NexusLibraryProvider.selectedOriginal(this,source);
                         var remote=indexedPlainRemote;
                         if(!canonicalSha.equals(selected.sha256)||(remote==null?
@@ -2054,7 +2077,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         if(web!=null){ReaderWebView previous=web;web=null;disposePreview(previous);}
         NexusPdfSession pdf=pdfSession.getAndSet(null);
         if(pdf!=null)try{pdf.close();}catch(Exception ignored){}
-        closeWord();closeSpreadsheet();
+        closeWord();closeSpreadsheet();closeOfficeText();
         if(book!=null)try{book.close();}catch(Exception ignored){}
         if(rar!=null)try{rar.close();}catch(Exception ignored){}
         super.onDestroy();

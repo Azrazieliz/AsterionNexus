@@ -247,6 +247,21 @@ internal object NexusVisualKnowledge {
         // host-private inference scratch; never alter its memory/rights grant.
         if(!knowledge&&pin.profile in setOf("E01","E02","E03","E04"))NexusNativeHost.configureTrustedCompute(c,options,admission)
         else NexusNativeTaskOptions.applyOpeningGrant(options,admission)
+        if(!knowledge&&pin.profile=="E09"){
+            // Disposable process-attested learned context fragments contain
+            // no raw instruction or media. Native code owns verification;
+            // an interrupted/restarted worker never accepts host vectors.
+            val projection=File(c.cacheDir.canonicalFile,"asterion-disposable-projections")
+            if((projection.isDirectory||projection.mkdirs())&&projection.canonicalFile==projection){
+                val quota=runCatching{
+                    val manager=checkNotNull(c.getSystemService(android.os.storage.StorageManager::class.java))
+                    checkNotNull(c.getSystemService(android.app.usage.StorageStatsManager::class.java))
+                        .getCacheQuotaBytes(manager.getUuidForPath(projection))
+                }.getOrElse{NexusPhoneBudget.spendable(projection)}
+                val available=minOf(quota,NexusPhoneBudget.spendable(projection)).coerceAtLeast(0L)
+                if(available>0)options.put("projectionCache",JSONObject().put("directory",projection.path).put("maximumBytes",available))
+            }
+        }
         if(artist!=null)options.put("artistOriginals",artist.opening(pin))
         if(comparison!=null){
             require(artist==null&&!knowledge)

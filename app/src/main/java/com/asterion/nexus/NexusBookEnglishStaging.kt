@@ -263,6 +263,35 @@ internal object NexusBookEnglishStaging {
         memberHash(zip,entry,stop){buffer,n->buffer.copyInto(data,at,0,n);at+=n}
         return data
     }
+    /** Reopen an independently issued ordinary English EPUB, including its
+     * actual Reader spine, navigation and every supported readable member.
+     * This never invokes the translator or represents owner acceptance. */
+    internal fun verifyEnglishEpub(c:Context,file:File,stop:()->Boolean):Int{
+        val files=NexusZipExtraction.open(file){stop()}.use{it.plan.files}
+        val byName=files.associateBy{it.originalPath}
+        BookArchive(c,Uri.fromFile(file),true).use{reader->
+            val chapters=List(reader.chapterCount()){checkNotNull(reader.chapterMember(it))}
+            if(chapters.isEmpty())throw Incomplete("The English EPUB has no actual reading spine")
+            var readable=0L
+            ZipFile(file).use{zip->
+                for(entry in files){
+                    active(stop)
+                    if(entry.path.substringAfterLast('.').lowercase(Locale.ROOT) !in setOf("html","htm","xhtml","opf","ncx"))continue
+                    val text=strictUtf8(markupBytes(zip,entry,stop))
+                    val result=markup(text,entry.originalPath,"en",null,stop)
+                    if(entry.originalPath in chapters)readable+=result.bodyLatin
+                }
+            }
+            if(readable<=0)throw Incomplete("No readable English body coverage was confirmed")
+            for(i in chapters.indices){
+                active(stop)
+                if(chapters[i] !in byName||NexusTranslationQueue.hasCjk(reader.chapterTitle(i)))throw Incomplete("The actual English reading navigation is unresolved")
+                markup(reader.chapter(i).getString("html"),chapters[i],"en",null,stop)
+            }
+            return chapters.size
+        }
+    }
+
     private data class Edition(val file:File,val units:Int,val maps:JSONArray,val models:Set<String>,val languages:Set<String>,val comparisons:Long,val translated:Long,val changed:Boolean)
     private fun written(c:Context,source:File,work:File,sourceSha:String,declared:String?,terms:NexusLoreStore.Snapshot,stop:()->Boolean):Edition{
         val files=NexusZipExtraction.open(source){stop()}.use{it.plan.files}
@@ -370,7 +399,7 @@ internal object NexusBookEnglishStaging {
             kotlin.math.abs(result.sourceWidth.toLong()*h-result.sourceHeight.toLong()*w)>maxOf(w,h,result.sourceWidth,result.sourceHeight))
             throw Incomplete("Actual page OCR coverage or native page geometry is unresolved")
     }
-    private fun letteringReadback(result:NexusBookOcr.Result,receipt:JSONObject,w:Int,h:Int){
+    internal fun letteringReadback(result:NexusBookOcr.Result,receipt:JSONObject,w:Int,h:Int){
         ocrCoverage(result,w,h)
         if(result.regions.any{NexusTranslationQueue.hasCjk(it.text)})throw Incomplete("Original-language lettering remains on the reopened page")
         fun letters(s:String)=java.text.Normalizer.normalize(s,java.text.Normalizer.Form.NFKC).lowercase(Locale.ROOT).filter(Char::isLetterOrDigit)

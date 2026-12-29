@@ -71,7 +71,7 @@ internal object NexusSignedCreatorTask {
         val extra=when(type){"K05"->setOf("artist");"K06"->setOf("fps");else->emptySet()}
         request.exact(setOf("derivative","instruction","originals")+extra)
         val instruction=request.getString("instruction")
-        require(instruction.isNotBlank()&&instruction.length<=4096&&p.utf8(instruction).size<=16*1024&&'\u0000' !in instruction)
+        require(instruction.isNotBlank()&&instruction==instruction.trim()&&'\u0000' !in instruction)
         val artist=if(type=="K05")request.getString("artist")else ""
         val fps=if(type=="K06")p.integer(request,"fps",1,240).toInt()else 0
         val rows=request.getJSONArray("originals")

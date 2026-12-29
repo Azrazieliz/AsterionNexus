@@ -299,6 +299,25 @@ object NexusAutomaticOrganization {
                             catch(e:Exception){needsReview("Existing destination unavailable",route.destination);continue}
                             client.requireScope(account)
                             if(stop()||!settings.getBoolean(base+":enabled",false)){completed=false;break}
+                            // Nonvisual originals can duplicate an existing destination
+                            // just as artwork can. Reuse only independently verified
+                            // complete SHA proofs and recheck the exact survivor live.
+                            // No new original reads or deletion are authorized here.
+                            if(kind in sourceKinds){
+                                val duplicate=registry.verifiedDuplicateAtDestination(account,current.fsId,
+                                    current.path,current.bytes,current.md5,route.destination)
+                                if(duplicate!=null&&canProceed()){
+                                    val peer=runCatching{NexusCloudOperations.inspect(c,account,duplicate.path)}.getOrNull()
+                                    if(peer!=null&&peer.fsId==duplicate.fsId&&peer.bytes==duplicate.length&&
+                                        peer.md5==duplicate.md5&&registry.hasVerifiedCloudLocation(duplicate)&&
+                                        registry.hasVerifiedCloudLocation(account,current.fsId,current.path,
+                                            current.bytes,current.md5,duplicate.sha256)&&canProceed()){
+                                        needsReview("Exact retained duplicate (SHA-256 ${duplicate.sha256}) at ${duplicate.path} · both originals preserved",
+                                            route.destination)
+                                        continue
+                                    }
+                                }
+                            }
                             var outputName=name
                             if(identityAsset){
                                 val uri=com.openlocal.office.core.FgTeraboxDocumentsProvider.uriForAccount(account,path,current.bytes)

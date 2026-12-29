@@ -23,7 +23,7 @@ internal object NexusKnowledgeIntake {
         if (replacements > 0 && type !in setOf("K02", "K04")) return "This study does not accept replacement dependencies."
         if (type == "K01" && previous == null) return "Select a signed Character, or create one in the full workspace."
         if (purpose.isBlank()) return "Describe what this study should learn."
-        if (purpose.length > 4096) return "Shorten the purpose to 4,096 characters."
+        if ('\u0000' in purpose) return "The intended result contains an invalid text character."
         if (type == "K05" && (artist.isBlank() || artist.length > 256)) return "Enter the artist credited on the recordings."
         if (type == "K06" && fps !in 1..240) return "Enter the original frame rate, from 1 to 240 fps."
         if (originals == 0 && continuation && documents == 0 && shapes == 0 && replacements == 0)

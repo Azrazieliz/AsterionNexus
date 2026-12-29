@@ -8,7 +8,6 @@ const DOMAIN: &str = "nexus-signed-task/1";
 const RECEIVER_DOMAIN: &str = "nexus-receiver-task-approval/1";
 const SCHEMA: &str = "nexus.signed-task/1";
 const CONTRACT: &str = "nexus.signed-task-export/1";
-const MAX_RECORD: u64 = 256 << 10;
 const PIN: &[&str] = &["profile", "namespace", "revision", "sha256", "bytes", "manifestChunk"];
 
 fn exact(value: &Value, fields: &[&str]) -> Result<()> {
@@ -111,9 +110,12 @@ fn creator_originals(q:&Value,sources:&[Value],carrier:NamespaceId)->Result<()>{
         },
         _=>return Err("E_SCOPE: first Character and canonical issuance require their own approval".into()),
     };
-    text(&q["instruction"],16<<10)?;
+    // The full signed instruction is retained and studied in actual
+    // context windows. Native opening/read/work/memory grants constrain its
+    // extent; neither UTF-16 character count nor an arbitrary demo limit
+    // may discard a signed part of the task.
     let instruction=operative::field(q,"instruction")?;
-    if instruction.trim()!=instruction||instruction.encode_utf16().count()>4096{
+    if instruction.is_empty()||instruction.trim()!=instruction||instruction.contains('\0'){
         return Err("E_TYPE: exact compatible Creator instruction required".into());
     }
     let originals=q["originals"].as_array().filter(|a|a.len()>=minimum&&(!paired||a.len()%2==0))
@@ -338,8 +340,9 @@ impl NativeSession {
                 snapshot.reader.verify_semantic_index("objects",&store,maximum,usize::try_from(available/2)?,cancel)?;
                 index.get(&store,&export.object.key())?.ok_or("E_INTEGRITY: task absent from committed semantic index")?
             };
-            if reference.kind!=ChunkKind::CLOSURE||reference.raw_bytes>MAX_RECORD||reference.raw_bytes>available/8||
-                snapshot.reader.reference(hash)?.raw_bytes>MAX_RECORD{
+            let record_reference=snapshot.reader.reference(hash)?;
+            if reference.kind!=ChunkKind::CLOSURE||reference.raw_bytes>available/8||
+                record_reference.kind!=ChunkKind::OBJECT||record_reference.raw_bytes>available/8{
                 return Err("E_RESOURCE_EXHAUSTED: bounded signed task/closure".into());
             }
             b.charge(reference.raw_bytes.saturating_mul(16),reference.raw_bytes)?;

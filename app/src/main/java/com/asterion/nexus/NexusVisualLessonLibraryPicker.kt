@@ -20,7 +20,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 private const val VISUAL_LIBRARY_PAGE = 50
-private const val VISUAL_LIBRARY_MAX_START = 1_000_000
 
 /** Browsing only reads bounded owner-visible local metadata. No bitmap is
  * decoded and no reservation, retained read or lesson is created here. */
@@ -38,7 +37,7 @@ private fun VisualLibraryPicker(close:()->Unit,selected:((Uri,String)->Unit)?,
                                 learningSha:String?,reserved:((List<NexusVisualLessonLibrary.Reserve>)->Unit)?) {
     val context = LocalContext.current.applicationContext
     var query by remember { mutableStateOf("") }
-    var start by remember { mutableIntStateOf(0) }
+    var start by remember { mutableLongStateOf(0L) }
     var shown by remember { mutableStateOf<List<NexusRegistry.Item>>(emptyList()) }
     var more by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(true) }
@@ -47,7 +46,7 @@ private fun VisualLibraryPicker(close:()->Unit,selected:((Uri,String)->Unit)?,
     var choices by remember(learningSha) { mutableStateOf<Map<String,NexusVisualLessonLibrary.Reserve>>(emptyMap()) }
     val reserving=learningSha!=null
 
-    fun reload(offset: Int) {
+    fun reload(offset: Long) {
         shown = emptyList()
         more = false
         loading = true
@@ -70,7 +69,7 @@ private fun VisualLibraryPicker(close:()->Unit,selected:((Uri,String)->Unit)?,
                 }
             }
             if (page == null) failed = true else {
-                more = page.first && offset < VISUAL_LIBRARY_MAX_START
+                more = page.first
                 shown = page.second
             }
         } catch (e: CancellationException) { throw e }
@@ -94,7 +93,7 @@ private fun VisualLibraryPicker(close:()->Unit,selected:((Uri,String)->Unit)?,
                 OutlinedTextField(query, { next ->
                     if (next != query) {
                         query = next.take(256).replace("\u0000", "")
-                        reload(0)
+                        reload(0L)
                     }
                 }, modifier = Modifier.fillMaxWidth(), label = { Text("Search pictures") }, singleLine = true)
                 if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -137,8 +136,8 @@ private fun VisualLibraryPicker(close:()->Unit,selected:((Uri,String)->Unit)?,
                     }
                 }
                 if (!loading && !failed && (start > 0 || more)) Row {
-                    if (start > 0) TextButton(onClick = { reload(start - VISUAL_LIBRARY_PAGE) }) { Text("Previous") }
-                    if (more) TextButton(onClick = { reload(start + VISUAL_LIBRARY_PAGE) }) { Text("More pictures") }
+                    if (start > 0) TextButton(onClick = { reload(maxOf(0L,start-VISUAL_LIBRARY_PAGE)) }) { Text("Previous") }
+                    if (more) TextButton(onClick = { reload(Math.addExact(start,VISUAL_LIBRARY_PAGE.toLong())) }) { Text("More pictures") }
                 }
                 if(reserving)Row(verticalAlignment=Alignment.CenterVertically,
                     horizontalArrangement=Arrangement.spacedBy(8.dp)) {

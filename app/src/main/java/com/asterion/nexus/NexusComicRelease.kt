@@ -75,6 +75,10 @@ internal object NexusComicRelease {
     fun requireCurrent(app:Context,registry:NexusRegistry,item:NexusRegistry.Item):NexusRegistry.Item {
         check(item.sourceKind==KIND && item.accountKey=="device" && item.mime==MIME &&
             item.displayName.endsWith(".cbz") && item.length>0)
+        // The independent technical release is a separate authority with
+        // exact source and current correction fences; it never creates a
+        // personal signature or review decision.
+        NexusTranslationReadingReadiness.readyComic(app,item)?.let{return it}
         val sha=registry.retainedResultIndex().use{h->
             h.readableDatabase.rawQuery("""SELECT c.source_sha FROM locations l
                 JOIN content_relations c ON c.output_sha=l.sha256 AND c.operation=l.origin_key
@@ -162,6 +166,10 @@ internal object NexusComicRelease {
         check(state.accepted && state.current && state.volumeBlock==null &&
             NexusComicAcceptance.inspect(app,s)==state){"Review changed. Open the latest lettering."}
         val registry=NexusRegistry(app)
+        // The owner may personally accept a previously independently
+        // certified clean release. Keep the same edition rather than
+        // generate a second identical archive and Library location.
+        NexusTranslationReadingReadiness.existingComic(app,s.draft)?.let{return it}
         val a=current(app,registry,s.draft)
         check(a.book==s.book && a.sourceLocation==s.originalLocation && a.draftLocation==s.draftLocation &&
             a.sequence==s.sequence && a.event==state.decisionEpoch && a.language==s.language)

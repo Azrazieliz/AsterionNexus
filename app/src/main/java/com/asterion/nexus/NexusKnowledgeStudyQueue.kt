@@ -143,20 +143,66 @@ internal object NexusKnowledgeStudyQueue{
         dir.delete()
     }
     private const val schema="nexus.independent-study-batch/1"
-    @Synchronized fun read(c:Context,id:String):JSONObject?{
-        val file=path(c,id);if(!file.exists()&&!File(file.path+".bak").exists())return null
+    private const val statusSchema="nexus.independent-study-status/1"
+    private fun statusPath(c:Context,id:String):File{
+        require(p.sha.matches(id))
+        return File(root(c),"$id.status").also{require(it.canonicalFile==it)}
+    }
+    private fun readWire(file:File):Pair<String,JSONObject>?{
+        if(!file.exists()&&!File(file.path+".bak").exists())return null
         return try{
             val wire=AtomicFile(file).openRead().use{
-                require(it.channel.size() in 66L..(16L shl 20));it.readBytes().toString(Charsets.UTF_8)
+                val size=it.channel.size()
+                require(size>=66L&&NexusJournalWire.admitLocal(size)){"Insufficient working memory for this exact Knowledge journal"}
+                it.readBytes().toString(Charsets.UTF_8)
             }
-            val json=wire.substringAfter('\n');require(p.digest(json)==wire.substringBefore('\n'))
-            JSONObject(json).also{require(it.getString("schema")==schema&&it.getString("id")==id)}
+            val digest=wire.substringBefore('\n');val body=wire.substringAfter('\n')
+            require(p.sha.matches(digest)&&p.digest(body)==digest)
+            digest to JSONObject(body)
         }catch(e:Exception){throw IllegalStateException("Retained Knowledge evidence batch unavailable",e)}
     }
+    private fun writeWire(file:File,row:JSONObject):String{
+        val body=row.toString()
+        val raw=p.utf8(body)
+        require(NexusJournalWire.admitLocal(raw.size.toLong())&&raw.size.toLong()+65<=NexusPhoneBudget.spendable(checkNotNull(file.parentFile)))
+        val digest=p.digest(body)
+        val atom=AtomicFile(file);val out=atom.startWrite()
+        try{
+            out.write(p.utf8("$digest\n"));out.write(raw)
+            atom.finishWrite(out)
+        }catch(e:Throwable){atom.failWrite(out);throw e}
+        return digest
+    }
+    private fun status(id:String,base:String,row:JSONObject)=JSONObject().put("schema",statusSchema).put("id",id)
+        .put("base",base).put("state",row.getString("state")).put("detail",row.getString("detail"))
+        .put("updated",row.optLong("updated",row.optLong("created"))).apply{
+            if(row.has("resultRevision"))put("resultRevision",row.getString("resultRevision"))
+        }
+    private fun checkedStatus(id:String,row:JSONObject):JSONObject{
+        require(row.getString("schema")==statusSchema&&row.getString("id")==id&&p.sha.matches(row.getString("base")))
+        return row
+    }
+    @Synchronized fun read(c:Context,id:String):JSONObject?{
+        val (digest,row)=readWire(path(c,id))?:return null
+        require(row.getString("schema")==schema&&row.getString("id")==id)
+        // The large input manifest is immutable. Every small lifecycle
+        // advance is bound to the exact original manifest rather than
+        // rewriting its full purpose and source roster on every callback.
+        readWire(statusPath(c,id))?.second?.let{change->
+            checkedStatus(id,change)
+            require(change.getString("base")==digest){"Knowledge input manifest changed"}
+            for(key in listOf("state","detail","updated","resultRevision"))if(change.has(key))row.put(key,change.get(key))
+        }
+        return row
+    }
     @Synchronized private fun save(c:Context,id:String,row:JSONObject){
-        val wire=row.toString();val atom=AtomicFile(path(c,id));val out=atom.startWrite()
-        try{out.write(p.utf8(p.digest(wire)+"\n"+wire));atom.finishWrite(out)}
-        catch(e:Throwable){atom.failWrite(out);throw e}
+        require(readWire(path(c,id))==null)
+        val digest=writeWire(path(c,id),row)
+        // A crash before this optional sidecar write leaves the intact
+        // queued base and is recovered by the existing startup handoff.
+        // The base is the commit boundary. A missing sidecar is equivalent
+        // to its initial status and may be recreated on the first update.
+        runCatching{writeWire(statusPath(c,id),status(id,digest,row))}
     }
     fun active(c:Context,namespace:String):String?{
         var newest:JSONObject?=null
@@ -225,10 +271,15 @@ internal object NexusKnowledgeStudyQueue{
         return id
     }
     @Synchronized fun state(c:Context,id:String,status:String,detail:String,revision:String?=null){
-        val row=read(c,id)?:return
+        val sidecar=statusPath(c,id)
+        val row=readWire(sidecar)?.second?.let{checkedStatus(id,it)}?:run{
+            val (digest,base)=readWire(path(c,id))?:return
+            require(base.getString("schema")==schema&&base.getString("id")==id)
+            this.status(id,digest,base)
+        }
         row.put("state",status).put("detail",detail).put("updated",System.currentTimeMillis())
         if(revision!=null)row.put("resultRevision",revision)
-        save(c,id,row)
+        writeWire(sidecar,row)
     }
 }
 class NexusKnowledgeStudyWorker(c:Context,p:WorkerParameters):Worker(c,p){

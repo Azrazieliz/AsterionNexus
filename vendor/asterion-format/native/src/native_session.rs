@@ -844,6 +844,30 @@ pub struct NativeSession {
     e04_opening_appearance_cache:std::cell::RefCell<Option<canvas::ArtworkContextCache>>,
 }
 impl NativeSession {
+    /// Reuse only an exact locally computed, process-attested E09
+    /// context fragment. The durable source request can resume after
+    /// interruption without repeating these forwards in the same process;
+    /// loss of process attestation is deliberately a cold numerical miss.
+    /// No host input can supply a feature vector or authorize a cache hit.
+    pub(crate) fn visual_purpose_window(&self,operation:&str,fragment:&str,b:&mut Budget<'_>,
+        calculate:impl FnOnce(&mut Budget<'_>)->Result<(Value,bool)>)->Result<(Value,bool)>{
+        if self.output_only||!self.compute||
+            self.source.reader.authority()!=AuthorityState::Authorized||
+            self.source.reader.manifest().manifest.profile!=Some(Profile::Executable(9)){
+            return Err("E_PERMISSION: current signed E09 purpose context required".into());
+        }
+        if self.edit{return calculate(b).map(|(value,_)|(value,false));}
+        let Some(cache)=&self.projection_cache else{return calculate(b).map(|(value,_)|(value,false));};
+        b.charge((fragment.len()as u64).div_ceil(8)+1,0)?;
+        let key=operative::digest("asterion.visual-purpose-fragment/1",&json!({
+            "namespace":self.source.namespace(),"revision":self.source.revision(),"operation":operation,"text":fragment}))?;
+        let hit=projection_execution::with_allowance(b,|meter|cache.purpose_lookup(&key,meter))?;
+        if let Some(value)=hit{return Ok((value,true));}
+        let (actual,pure)=calculate(b)?;
+        if pure{projection_execution::with_allowance(b,|meter|{cache.purpose_retain(&key,&actual,meter)?;Ok(Some(()))})?;}
+        Ok((actual,false))
+    }
+
     pub(super) fn opening_limits(options:&Value)->Result<Limits>{
         if let Some(value)=options.get("budget"){Ok(<Limits as serde::Deserialize>::deserialize(value)?)}
         else{let mut limits=Limits::default();limits.work=100_000_000;Ok(limits)}

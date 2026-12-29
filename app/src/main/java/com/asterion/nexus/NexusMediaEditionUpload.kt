@@ -134,7 +134,7 @@ internal object NexusMediaEditionUpload {
             NexusBookAssembly.KIND->registry.retainedResultIndex().use{
                 check(indexedBookAssembly(it.readableDatabase,item)){"Reopen the completed assembled book."}
             }
-            "nexus-translation"->acceptedBook(context,registry,item)
+            "nexus-translation"->if(!NexusTranslationReadingReadiness.readyProse(context,item))acceptedBook(context,registry,item)else Unit
             "nexus-comic-release"->NexusComicRelease.requireCurrent(context,registry,item)
             else->error("Not an independently issued edition")
         }

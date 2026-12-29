@@ -63,7 +63,7 @@ public final class NexusPreparedSelectionTest extends AndroidTestCase {
         String digest="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         JSONObject asset=new JSONObject().put("assetId","asset").put("sourceRevision","source-a")
             .put("originalSha256",digest).put("ratingStatus","owner-rated").put("ratingScale","asterion.personal-rating.signed/1").put("effectiveOwnerRating",0)
-            .put("ratings",new org.json.JSONArray().put(new JSONObject().put("score",0).put("kind","owner")));
+            .put("ratings",new org.json.JSONArray().put(new JSONObject().put("score",0).put("kind","owner").put("ratingScale","asterion.personal-rating.signed/1")));
         asset.put("metadataRevision",NexusCorpusClient.sha256(asset));
         NexusCorpusClient.validateOwnerMetadata(asset,"asset","source-a",false);
         try{NexusCorpusClient.validateOwnerMetadata(asset,"asset","source-b",false);fail("Metadata retargeted");}

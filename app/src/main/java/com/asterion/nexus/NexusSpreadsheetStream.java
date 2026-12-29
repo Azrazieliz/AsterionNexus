@@ -29,9 +29,8 @@ public final class NexusSpreadsheetStream implements Closeable {
     private static final long XLSX_ROWS=1_048_576L,XLSX_COLS=16_384L;
     private static final String REL="http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     private static final String STRICT_REL="http://purl.oclc.org/ooxml/officeDocument/relationships";
-    private final File directory,leaseFile;
-    private final RandomAccessFile lease;
-    private final FileLock lock;
+    private final File directory;
+    private final Scratch scratch;
     private final SQLiteDatabase db;
     private SQLiteStatement cells,blocks,strings,sheets,pages;
     private boolean closed,transaction;
@@ -41,15 +40,8 @@ public final class NexusSpreadsheetStream implements Closeable {
         @Override protected int sizeOf(Long key,String value){return 48+2*value.length();}
     };
     private NexusSpreadsheetStream(Context c)throws IOException{
-        File base=new File(c.getCacheDir(),"spreadsheet-sessions").getCanonicalFile();
-        if(!base.isDirectory()&&!base.mkdirs())throw new IOException("Cannot create a private spreadsheet workspace");
-        sweep(base);String label="sheet-"+UUID.randomUUID();directory=new File(base,label);leaseFile=new File(base,label+".hold");
-        RandomAccessFile handle=null;FileLock held=null;SQLiteDatabase opened=null;
+        scratch=new Scratch(c,"spreadsheet-sessions");directory=scratch.directory;SQLiteDatabase opened=null;
         try{
-            if(!leaseFile.createNewFile())throw new IOException("Cannot enroll spreadsheet lease");
-            handle=new RandomAccessFile(leaseFile,"rw");held=handle.getChannel().lock();
-            // No directory is visible to recovery until its exclusive lease exists.
-            if(!directory.mkdir())throw new IOException("Cannot create spreadsheet session");
             available(directory);opened=SQLiteDatabase.openOrCreateDatabase(new File(directory,"projection.sqlite"),null);
             opened.execSQL("PRAGMA temp_store=FILE");opened.execSQL("PRAGMA cache_size=-4096");
             opened.execSQL("CREATE TABLE sheet(s INTEGER PRIMARY KEY,name TEXT NOT NULL)");
@@ -62,8 +54,27 @@ public final class NexusSpreadsheetStream implements Closeable {
             strings=opened.compileStatement("INSERT INTO shared(i,txt) VALUES(?,?)");
             sheets=opened.compileStatement("INSERT INTO sheet(s,name) VALUES(?,?)");
             pages=opened.compileStatement("INSERT INTO page(s,r0,r1,c0,c1) VALUES(?,?,?,?,?)");
-        }catch(Exception e){if(opened!=null)opened.close();if(held!=null)held.release();if(handle!=null)handle.close();discard(directory);leaseFile.delete();throw new IOException("Could not open private spreadsheet storage",e);}
-        db=opened;lease=handle;lock=held;
+        }catch(Exception e){if(opened!=null)opened.close();scratch.close();throw new IOException("Could not open private spreadsheet storage",e);}
+        db=opened;
+    }
+    /** Shared private reader scratch lease; the caller owns only the
+     * temporary projection, never a permanent original or Library pin. */
+    static final class Scratch implements Closeable {
+        final File directory;private final File leaseFile;private final RandomAccessFile lease;private final FileLock lock;
+        Scratch(Context c,String family)throws IOException{
+            File base=new File(c.getCacheDir(),family).getCanonicalFile();if(!base.isDirectory()&&!base.mkdirs())throw new IOException("Cannot create a private reader workspace");
+            sweep(base);String label="sheet-"+UUID.randomUUID();directory=new File(base,label);leaseFile=new File(base,label+".hold");
+            RandomAccessFile handle=null;FileLock held=null;
+            try{
+                if(!leaseFile.createNewFile())throw new IOException("Cannot enroll reader lease");handle=new RandomAccessFile(leaseFile,"rw");held=handle.getChannel().lock();
+                // No directory is visible to recovery until its exclusive lease exists.
+                if(!directory.mkdir())throw new IOException("Cannot create reader session");available(directory);
+            }catch(IOException|RuntimeException e){if(held!=null)held.release();if(handle!=null)handle.close();discard(directory);leaseFile.delete();throw e;}
+            lease=handle;lock=held;
+        }
+        @Override public void close()throws IOException{
+            try{discard(directory);if(!directory.exists())leaseFile.delete();}finally{try{lock.release();}finally{lease.close();}}
+        }
     }
     private static void sweep(File base){
         File[] entries=base.listFiles();if(entries==null)return;
@@ -78,10 +89,10 @@ public final class NexusSpreadsheetStream implements Closeable {
         File[] files=d.listFiles();if(files!=null)for(File f:files){if(Files.isRegularFile(f.toPath(),LinkOption.NOFOLLOW_LINKS))f.delete();}
         d.delete();
     }
-    private static void active()throws InterruptedIOException{if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Spreadsheet cancelled");}
-    private static void available(File directory)throws IOException{
+    static void active()throws InterruptedIOException{if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Reader cancelled");}
+    static void available(File directory)throws IOException{
         active();long free=directory.getUsableSpace();long reserve=Math.max(64L<<20,free/20);
-        if(free<=reserve)throw new IOException("Not enough temporary phone space to inspect this spreadsheet; close other work and retry");
+        if(free<=reserve)throw new IOException("Not enough temporary phone space to inspect this document; close other work and retry");
     }
     private void begin(){db.beginTransaction();transaction=true;}
     private void flush()throws IOException{
@@ -109,28 +120,30 @@ public final class NexusSpreadsheetStream implements Closeable {
         NexusSpreadsheetStream result;
         try{result=new NexusSpreadsheetStream(c);}catch(Exception e){if(descriptor!=null)descriptor.close();throw e;}
         boolean ok=false;
-        try{
-            ParcelFileDescriptor selected=descriptor;
-            if(selected!=null){try{android.system.Os.lseek(selected.getFileDescriptor(),0,android.system.OsConstants.SEEK_END);}
-                catch(android.system.ErrnoException nonseekable){selected.close();selected=null;}}
-            if(selected==null){
-                File temporary=new File(result.directory,"source.xlsx");long received=0;
-                try(InputStream input=fallback.open();FileOutputStream output=new FileOutputStream(temporary)){
-                    if(input==null)throw new FileNotFoundException("Selected workbook unavailable");byte[] bytes=new byte[65536];long checked=0;
-                    for(int n;(n=input.read(bytes))!=-1;){active();if(n<=0)throw new EOFException("Incomplete workbook stream");
-                        received=Math.addExact(received,n);if(expected>=0&&received>expected)throw new IOException("Workbook extent changed");
-                        if(received-checked>=(1L<<20)){available(result.directory);checked=received;}output.write(bytes,0,n);}
-                    if(expected>=0&&received!=expected)throw new EOFException("Workbook stream truncated");output.getFD().sync();
-                }
-                selected=ParcelFileDescriptor.open(temporary,ParcelFileDescriptor.MODE_READ_ONLY);
-                try(ParcelFileDescriptor original=selected;SeekableZip zip=new SeekableZip(original)){
-                    if(zip.size()!=received)throw new EOFException("Workbook working extent changed");result.begin();result.load(zip);result.finish();
-                }finally{if(!temporary.delete())throw new IOException("Could not release temporary workbook original");}
-            }else try(ParcelFileDescriptor original=selected;SeekableZip zip=new SeekableZip(original)){
-                if(expected>=0&&zip.size()!=expected)throw new EOFException("Selected workbook extent changed");result.begin();result.load(zip);result.finish();
+        try{withZip(result.scratch,descriptor,expected,fallback,zip->{result.begin();result.load(zip);result.finish();});ok=true;return result;}
+        finally{if(!ok)result.close();}
+    }
+    interface ZipConsumer{void read(SeekableZip zip)throws Exception;}
+    static void withZip(Scratch scratch,ParcelFileDescriptor descriptor,long expected,StreamSource fallback,ZipConsumer consumer)throws Exception{
+        ParcelFileDescriptor selected=descriptor;
+        if(selected!=null){try{android.system.Os.lseek(selected.getFileDescriptor(),0,android.system.OsConstants.SEEK_END);}
+            catch(android.system.ErrnoException nonseekable){selected.close();selected=null;}}
+        if(selected==null){
+            File temporary=new File(scratch.directory,"source.archive");long received=0;
+            try(InputStream input=fallback.open();FileOutputStream output=new FileOutputStream(temporary)){
+                if(input==null)throw new FileNotFoundException("Selected document unavailable");byte[] bytes=new byte[65536];long checked=0;
+                for(int n;(n=input.read(bytes))!=-1;){active();if(n<=0)throw new EOFException("Incomplete archive stream");
+                    received=Math.addExact(received,n);if(expected>=0&&received>expected)throw new IOException("Selected document extent changed");
+                    if(received-checked>=(1L<<20)){available(scratch.directory);checked=received;}output.write(bytes,0,n);}
+                if(expected>=0&&received!=expected)throw new EOFException("Document stream truncated");output.getFD().sync();
             }
-            ok=true;return result;
-        }finally{if(!ok)result.close();}
+            selected=ParcelFileDescriptor.open(temporary,ParcelFileDescriptor.MODE_READ_ONLY);
+            try(ParcelFileDescriptor original=selected;SeekableZip zip=new SeekableZip(original)){
+                if(zip.size()!=received)throw new EOFException("Document working extent changed");consumer.read(zip);
+            }finally{if(!temporary.delete())throw new IOException("Could not release temporary original");}
+        }else try(ParcelFileDescriptor original=selected;SeekableZip zip=new SeekableZip(original)){
+            if(expected>=0&&zip.size()!=expected)throw new EOFException("Selected document extent changed");consumer.read(zip);
+        }
     }
     /** Takes ownership of the selected stream. Strict decoding and byte
      * census complete before a page can be shown as an original. */
@@ -193,8 +206,8 @@ public final class NexusSpreadsheetStream implements Closeable {
         @Override public int read(byte[] b,int off,int len)throws IOException{active();int n=in.read(b,off,len);if(n>0){consumed(n);crc.update(b,off,n);}return n;}
         @Override public long skip(long n)throws IOException{if(n<=0)return 0;byte[] b=new byte[(int)Math.min(n,32768L)];long skipped=0;while(skipped<n){int got=read(b,0,(int)Math.min(b.length,n-skipped));if(got<=0)break;skipped+=got;}return skipped;}
     }
-    private interface Token{void visit(XmlPullParser parser,int event)throws Exception;}
-    private static void parse(SeekableZip zip,String path,Token token)throws Exception{
+    interface Token{void visit(XmlPullParser parser,int event)throws Exception;}
+    static void parse(SeekableZip zip,String path,Token token)throws Exception{
         ZipEntry entry=zip.getEntry(path);if(entry==null||entry.isDirectory()||entry.getSize()<0||entry.getCrc()<0)throw new IOException("Missing workbook part "+path);
         try(Census input=new Census(zip.officeMember(entry),entry.getSize())){
             XmlPullParser parser=Xml.newPullParser();parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES,true);
@@ -215,7 +228,7 @@ public final class NexusSpreadsheetStream implements Closeable {
         if(!path.startsWith("xl/")||!path.endsWith(".xml")||path.contains("\\")||path.contains("%")||path.contains("?")||path.contains("#"))throw new IOException("Unsupported worksheet target");
         for(String part:path.split("/",-1))if(part.isEmpty()||part.equals(".")||part.equals(".."))throw new IOException("Unsafe worksheet target");return path;
     }
-    private static boolean text(int event){return event==XmlPullParser.TEXT||event==XmlPullParser.CDSECT||event==XmlPullParser.ENTITY_REF||event==XmlPullParser.IGNORABLE_WHITESPACE;}
+    static boolean text(int event){return event==XmlPullParser.TEXT||event==XmlPullParser.CDSECT||event==XmlPullParser.ENTITY_REF||event==XmlPullParser.IGNORABLE_WHITESPACE;}
     private static void append(StringBuilder out,String value,long max)throws IOException{
         if(value==null)return;if(out.length()+ (long)value.length()>max)throw new IOException("Cell exceeds its format or available working memory");out.append(value);
     }
@@ -322,6 +335,6 @@ public final class NexusSpreadsheetStream implements Closeable {
     }
     @Override public synchronized void close()throws IOException{
         if(closed)return;closed=true;sharedCache.evictAll();try{if(transaction){db.endTransaction();transaction=false;}cells.close();blocks.close();strings.close();sheets.close();pages.close();db.close();}
-        finally{try{discard(directory);if(!directory.exists())leaseFile.delete();}finally{try{lock.release();}finally{lease.close();}}}
+        finally{scratch.close();}
     }
 }

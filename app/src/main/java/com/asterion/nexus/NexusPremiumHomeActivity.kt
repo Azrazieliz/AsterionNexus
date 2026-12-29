@@ -837,7 +837,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                     // index worker, not in every frame of a scrolling gallery.
                     page.forEach{it.registeredSelectionKey()}
                     found.addAll(page)
-                    cursor+=page.size
+                    cursor=Math.addExact(cursor,page.size)
                     more=page.size==batch
                 }while(more&&found.size<target)
                 runOnUiThread{

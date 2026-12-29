@@ -1,0 +1,351 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.graphics.BitmapFactory
+import org.json.JSONObject
+import java.io.*
+import java.nio.charset.CodingErrorAction
+import java.util.Locale
+import java.util.zip.ZipFile
+import org.jsoup.Jsoup
+import org.jsoup.parser.Parser
+
+/**
+ * Independent ordinary-translation reading readiness. A verified draft
+ * links actual source and output; this second authority rechecks complete
+ * reading text or every rendered page. Personal ratings/signatures/events
+ * remain separate. Existing owner flags and corrections veto publication
+ * of an affected edition even if an earlier technical check succeeded.
+ */
+internal object NexusTranslationReadingReadiness {
+    const val SCHEMA="nexus.native-reading-readiness/1"
+    private const val VERSION="native-reading-v1"
+    private val p=NexusCorpusProtocol
+    fun install(db:SQLiteDatabase){
+        db.execSQL("""CREATE TABLE IF NOT EXISTS reading_readiness(source TEXT NOT NULL,revision TEXT NOT NULL,draft TEXT NOT NULL,
+            source_location INTEGER NOT NULL,draft_location INTEGER NOT NULL,state TEXT NOT NULL,next INTEGER NOT NULL DEFAULT 0,
+            error TEXT,proof TEXT,release_sha TEXT,release_location INTEGER,updated INTEGER NOT NULL,
+            PRIMARY KEY(source,revision,draft,source_location,draft_location))""")
+        db.execSQL("CREATE INDEX IF NOT EXISTS reading_readiness_pending ON reading_readiness(state,updated)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS reading_readiness_released ON reading_readiness(release_sha,release_location)")
+        db.execSQL("""INSERT OR IGNORE INTO reading_readiness(source,revision,draft,source_location,draft_location,state,updated)
+            SELECT t.source_sha,t.revision,t.draft,t.source_location,t.draft_location,'pending',j.updated
+            FROM translation_locations t JOIN jobs j ON j.sha=t.source_sha AND j.output=t.draft AND j.model=t.revision
+            AND j.source_location=t.source_location WHERE j.state='draft_verified' AND j.total>0 AND j.total=j.next""")
+    }
+    fun enqueue(db:SQLiteDatabase,source:String,revision:String,draft:String,locations:NexusTranslationQueue.Locations){
+        require(db.inTransaction())
+        db.execSQL("""INSERT OR IGNORE INTO reading_readiness(source,revision,draft,source_location,draft_location,state,updated)
+            VALUES(?,?,?,?,?,'pending',?)""",arrayOf(source,revision,draft,locations.source,locations.draft,System.currentTimeMillis()))
+    }
+    fun pending(db:SQLiteDatabase)=db.rawQuery("SELECT 1 FROM reading_readiness WHERE state='pending' LIMIT 1",null).use{it.moveToFirst()}
+    private data class Work(val source:String,val revision:String,val draft:String,val sourceLocation:Long,val draftLocation:Long,
+                            val next:Int,val language:String,val mime:String,val total:Int){
+        fun args()=arrayOf(source,revision,draft,sourceLocation.toString(),draftLocation.toString())
+        fun identity(sequence:String)="comic-auto-release-v1:"+p.digest(JSONObject().put("source",source).put("draft",draft)
+            .put("revision",revision).put("sourceLocation",sourceLocation).put("draftLocation",draftLocation).put("sequence",sequence).put("version",VERSION))
+    }
+    private const val CURRENT="""FROM reading_readiness r JOIN jobs j ON j.sha=r.source AND j.model=r.revision AND j.output=r.draft
+            AND j.source_location=r.source_location JOIN translation_locations t ON t.source_sha=r.source AND t.revision=r.revision
+            AND t.draft=r.draft AND t.source_location=r.source_location AND t.draft_location=r.draft_location
+            WHERE j.state='draft_verified' AND j.run_token IS NULL AND j.total=j.next AND j.total>0"""
+    private const val FIELDS="r.source,r.revision,r.draft,r.source_location,r.draft_location,r.next,j.language,j.mime,j.total"
+    private fun work(row:android.database.Cursor)=Work(row.getString(0),row.getString(1),row.getString(2),row.getLong(3),
+        row.getLong(4),row.getInt(5),row.getString(6),row.getString(7),row.getInt(8))
+    private fun live(db:SQLiteDatabase,w:Work)=db.rawQuery("SELECT 1 $CURRENT AND r.source=? AND r.revision=? AND r.draft=? AND r.source_location=? AND r.draft_location=? LIMIT 1",w.args()).use{it.moveToFirst()}
+    private fun flagged(db:SQLiteDatabase,w:Work):Boolean{
+        if(NexusComicEdition.supports(w.mime)){
+            val rejected=db.rawQuery("""SELECT 1 FROM comic_review_events e WHERE e.draft_sha=? AND e.revision=? AND e.source_sha=?
+                AND e.id=(SELECT MAX(x.id) FROM comic_review_events x WHERE x.draft_sha=e.draft_sha AND x.page=e.page AND x.region_key=e.region_key)
+                AND e.decision IN ('needs_revision','correct','abstain') LIMIT 1""",arrayOf(w.draft,w.revision,w.source)).use{it.moveToFirst()}
+            val withdrawn=db.rawQuery("SELECT kind FROM comic_acceptance WHERE draft_sha=? AND page=-1 ORDER BY id DESC LIMIT 1",arrayOf(w.draft)).use{it.moveToFirst()&&it.getString(0)=="reopened"}
+            val epoch=NexusComicDialogueHistory.epoch(db,w.source,w.language)
+            val changed=if(epoch>0)!w.revision.endsWith(":owner-order-v1:$epoch")else w.revision.contains(":owner-order-v1:")
+            return rejected||withdrawn||changed
+        }
+        val run=NexusProseReview.run(w.source,w.revision)
+        return !w.revision.endsWith(":passages-v1:${w.language}:"+NexusProseReview.epoch(db,w.source,w.language))||
+            db.rawQuery("""SELECT 1 FROM prose_decisions d WHERE d.run=? AND d.draft=?
+                AND d.id=(SELECT MAX(x.id) FROM prose_decisions x WHERE x.run=d.run AND x.draft=d.draft AND x.address=d.address)
+                AND d.decision IN ('needs_revision','corrected','reopened') LIMIT 1""",arrayOf(run,w.draft)).use{it.moveToFirst()}
+    }
+    private fun currentPolicy(c:Context,w:Work)=w.revision.contains(":lore-v1:"+NexusLoreStore(c).snapshot(w.source).policy+":")
+    private fun active(stop:()->Boolean){if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Native reading verification paused")}
+    private fun currentDraft(c:Context,w:Work):Pair<NexusRegistry.Item,NexusRegistry.Item>{
+        val registry=NexusRegistry(c);val original=registry.findLocation(w.sourceLocation,w.source)?:throw IOException("Original reading source unavailable")
+        val draft=registry.findLocation(w.draftLocation,w.draft)?:throw IOException("Exact translated draft unavailable")
+        check(original.mime==w.mime&&draft.accountKey=="device"&&draft.sourceKind=="nexus-translation"&&
+            registry.translationSourceMatches(w.draft,w.source,w.revision)&&
+            registry.findSourceIdentity("nexus-translation","device",w.source+":"+w.revision+":draft-v2")?.locationId==draft.locationId)
+        if(!currentPolicy(c,w))throw NexusBookEnglishStaging.Incomplete("Approved terminology changed; regenerate the current edition")
+        return original to draft
+    }
+    private fun update(c:Context,w:Work,next:Int,state:String,error:String?=null,proof:JSONObject?=null,release:NexusRegistry.Item?=null){
+        NexusTranslationQueue.DB(c).use{helper->val db=helper.writableDatabase;db.beginTransactionNonExclusive()
+            try{
+                if(!live(db,w)){db.execSQL("UPDATE reading_readiness SET state='retired',updated=? WHERE source=? AND revision=? AND draft=? AND source_location=? AND draft_location=?",
+                    arrayOf<Any>(System.currentTimeMillis(),w.source,w.revision,w.draft,w.sourceLocation,w.draftLocation));db.setTransactionSuccessful();return}
+                val row=android.content.ContentValues().apply{
+                    put("next",next);put("state",state);put("updated",System.currentTimeMillis());put("error",error)
+                    proof?.let{put("proof",p.canonical(it))}
+                    release?.let{put("release_sha",it.sha256);put("release_location",it.locationId)}
+                }
+                check(db.update("reading_readiness",row,"source=? AND revision=? AND draft=? AND source_location=? AND draft_location=?",w.args())==1)
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
+    }
+    private fun proof(w:Work,readerUnits:Int,extra:JSONObject=JSONObject())=JSONObject().put("schema",SCHEMA).put("version",VERSION)
+        .put("source",w.source).put("revision",w.revision).put("draft",w.draft).put("sourceLocation",w.sourceLocation)
+        .put("draftLocation",w.draftLocation).put("readerUnits",readerUnits).put("parts",w.total)
+        .put("independentTechnicalReadiness",true).put("ownerAccepted",false).put("semanticFidelityIndependentlyProven",false)
+        .put("evidence",extra)
+    private fun verifyProse(c:Context,w:Work,draft:NexusRegistry.Item,stop:()->Boolean):JSONObject{
+        val registry=NexusRegistry(c)
+        val file=registry.original(draft)
+        if(file.length()!=draft.length||file.inputStream().use{NexusTranslationCheckpoint.sha(it,stop)}!=draft.sha256)
+            throw IOException("The exact translated draft changed")
+        val terms=NexusLoreStore(c).snapshot(w.source)
+        var passages=0L
+        NexusTranslationQueue.DB(c).use{helper->
+            val db=helper.readableDatabase;val run=NexusProseReview.run(w.source,w.revision)
+            val expected=db.rawQuery("""SELECT passages FROM prose_editions WHERE run=? AND draft=? AND source_sha=? AND revision=?
+                    AND language=? AND mime=? AND policy=? AND parts=?""",
+                arrayOf(run,w.draft,w.source,w.revision,w.language,w.mime,terms.policy,w.total.toString())).use{r->check(r.moveToFirst());r.getLong(0)}
+            check(expected>0&&db.rawQuery("SELECT COUNT(*),MIN(part),MAX(part),SUM(count) FROM prose_parts WHERE run=?",arrayOf(run)).use{r->
+                r.moveToFirst()&&r.getInt(0)==w.total&&r.getInt(1)==0&&r.getInt(2)==w.total-1&&r.getLong(3)==expected})
+            db.rawQuery("SELECT part,sequence,member,address,original,english FROM prose_segments WHERE run=? ORDER BY part,sequence",arrayOf(run)).use{r->
+                while(r.moveToNext()){
+                    active(stop)
+                    check(r.getString(3)==NexusProseReview.address(w.source,w.language,r.getInt(0),r.getString(2),r.getInt(1),r.getString(4)))
+                    NexusBookEnglishStaging.visibleTarget(r.getString(4),r.getString(5),terms.terms);passages++
+                }
+            }
+            check(passages==expected)
+        }
+        val units=when(draft.mime){
+            "application/epub+zip"->NexusBookEnglishStaging.verifyEnglishEpub(c,file,stop)
+            "text/plain"->{
+                var body=false
+                BufferedReader(InputStreamReader(file.inputStream(),Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT))).use{reader->
+                    val buf=CharArray(8192);var carry=""
+                    while(true){active(stop);val n=reader.read(buf);if(n<0)break
+                        val combined=carry+String(buf,0,n)
+                        val at=if(combined.lastOrNull()?.isHighSurrogate()==true)combined.length-1 else combined.length
+                        carry=combined.substring(at);val text=combined.substring(0,at)
+                        if(NexusTranslationQueue.hasCjk(text)||text.contains('\uFFFD'))throw NexusBookEnglishStaging.Incomplete("Untranslated or invalid text remains in the reading edition")
+                        if(text.codePoints().anyMatch{Character.UnicodeScript.of(it)==Character.UnicodeScript.LATIN})body=true
+                    }
+                    check(carry.isEmpty())
+                }
+                if(!body)throw NexusBookEnglishStaging.Incomplete("No usable English body text was independently observed")
+                w.total
+            }
+            NexusDocxEdition.MIME->{
+                // Independent textual readback of Word's actual body and
+                // textual header/footer parts; no claim about rendered Word geometry.
+                ZipFile(file).use{zip->
+                    val body=zip.getEntry("word/document.xml")?:throw NexusBookEnglishStaging.Incomplete("The English Word body is missing")
+                    val rows=zip.entries().toList().filter{it.name==body.name||it.name.matches(Regex("word/(header|footer)[0-9]+[.]xml"))}
+                    for(entry in rows){
+                        active(stop);val free=Runtime.getRuntime().let{it.maxMemory()-(it.totalMemory()-it.freeMemory())}
+                        if(entry.size !in 0..minOf(Int.MAX_VALUE.toLong(),free/12))throw InterruptedIOException("Waiting for Word markup memory")
+                        val xml=zip.getInputStream(entry).use{it.readBytes().toString(Charsets.UTF_8)}
+                        val doc=Jsoup.parse(xml,"",Parser.xmlParser())
+                        if(doc.getAllElements().filter{it.nodeName().substringAfter(':')=="t"}.any{NexusTranslationQueue.hasCjk(it.text())})
+                            throw NexusBookEnglishStaging.Incomplete("Untranslated Word body or header/footer text remains")
+                    }
+                };w.total
+            }
+            else->throw NexusBookEnglishStaging.Incomplete("No independent English reading adapter exists for the issued format")
+        }
+        return proof(w,units,JSONObject().put("validatedPassages",passages).put("outputBytes",draft.length).put("policy",terms.policy))
+    }
+
+    /** A native page check uses the exact original page, the actual sealed
+     * lettering bitmap, and a second OCR against the encoded result. An
+     * unreviewed region is not an owner approval; it is independently
+     * assessable evidence. Missing or uncertain regions remain unresolved. */
+    private fun comicPage(c:Context,w:Work,original:NexusRegistry.Item,draft:NexusRegistry.Item,stop:()->Boolean):NexusComicPageIndex.Header{
+        val registry=NexusRegistry(c);val raw=registry.original(draft)
+        val header=NexusTranslationQueue.DB(c).use{h->NexusComicPageIndex.selected(h.readableDatabase,w.draft,w.next)}
+            ?:run{
+                if(raw.inputStream().use{NexusTranslationCheckpoint.sha(it,stop)}!=w.draft)throw IOException("The exact lettering draft changed")
+                NexusComicPageIndex.remember(c,raw,w.draft,w.source,w.revision,w.total,stop)
+                NexusTranslationQueue.DB(c).use{h->NexusComicPageIndex.selected(h.readableDatabase,w.draft,w.next)}
+                    ?:throw NexusBookEnglishStaging.Incomplete("No exact page evidence is available for this lettering edition")
+            }
+        val book=header.report;val page=header.row
+        if(book.source!=w.source||book.revision!=w.revision||book.count!=w.total||book.unresolved!=0||book.replaced<=0)
+            throw NexusBookEnglishStaging.Incomplete("Unresolved original-language lettering remains in this volume")
+        val stem=String.format(Locale.ROOT,"%05d",w.next+1)
+        val temp=File.createTempFile("comic-ocr-",".png",c.cacheDir)
+        try{
+            ZipFile(raw).use{zip->
+                val evidence=zip.getEntry("nexus-review/pages/$stem.json")?:throw IOException("Page evidence missing")
+                val image=zip.getEntry("$stem.png")?:throw IOException("Lettered page missing")
+                if(evidence.size !in 1..8L*1024*1024||image.size !in 1..NexusComicResources.PAGE_BYTES)throw IOException("Page proof extent changed")
+                val bytes=zip.getInputStream(evidence).use{it.readBytes()}
+                if(java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString(""){"%02x".format(it.toInt()and 255)}!=page.receipt)
+                    throw IOException("The exact page proof changed")
+                val receipt=JSONObject(String(bytes,Charsets.UTF_8))
+                check(receipt.getString("source")==w.source&&receipt.getString("revision")==w.revision&&receipt.getInt("page")==w.next&&
+                    receipt.getString("sha256")==page.image&&receipt.getInt("width")==page.width&&receipt.getInt("height")==page.height)
+                val entries=NexusComicReviewPolicy.entries(receipt)
+                if(entries.any{!it.replaced||!it.editable||it.dialogueKey==null||(it.fontPx?:0)<=0||(it.changedPixels?:0L)<=0L||
+                        !NexusComicReviewPolicy.validWording(it.english)})throw NexusBookEnglishStaging.Incomplete("Unverified English lettering remains on page ${w.next+1}")
+                val checked=receipt.getJSONObject("pixel_readback")
+                check(checked.getString("type")=="native-png-argb-stripes/1"&&checked.getLong("outside_changes")==0L)
+                temp.outputStream().use{out->zip.getInputStream(image).use{input->
+                    NexusTranslationCheckpoint.verifyAndCopy(w.next,input,out,image.size,page.image,stop)
+                }}
+                NexusRasterEdition.open(c,original,true).use{pages->
+                    check(pages.count==w.total)
+                    val bitmap=pages.page(w.next)
+                    try{NexusComicOutputProof.verify(bitmap,temp,receipt,checked.getString("pixels_sha256"),stop)}
+                    finally{bitmap.recycle()}
+                }
+                val ocr=NexusBookOcr.stagedPage(c,temp,w.language)
+                NexusBookEnglishStaging.letteringReadback(ocr,receipt,page.width,page.height)
+            }
+        }finally{temp.delete()}
+        return header
+    }
+    private fun releaseComic(c:Context,w:Work,original:NexusRegistry.Item,draft:NexusRegistry.Item,stop:()->Boolean):Pair<NexusRegistry.Item,JSONObject>{
+        val registry=NexusRegistry(c)
+        val stored=NexusTranslationQueue.DB(c).use{h->NexusComicPageIndex.selected(h.readableDatabase,w.draft,w.total-1)}
+            ?:throw IOException("Complete exact lettering evidence unavailable")
+        val book=stored.report
+        check(book.count==w.total&&book.replaced>0&&book.unresolved==0&&book.source==w.source&&book.revision==w.revision)
+        NexusEditionReadback.verify(c,original,stop);NexusEditionReadback.verify(c,draft,stop)
+        val identity=w.identity(stored.chain)
+        val work=File(File(c.noBackupFilesDir.canonicalFile,"nexus-comic-releases"),NexusOriginalStore.sourceKey(identity))
+        check(work.canonicalFile==work.absoluteFile&&(work.mkdirs()||work.isDirectory))
+        val output=File(work,"edition.cbz")
+        val raw=registry.original(draft)
+        val seal=ZipFile(raw).use{zip->
+            val result=FileOutputStream(output).use{out->NexusComicRelease.project(zip,book,stored.chain,NexusDraftHandoff.limited(out,work,stop),stop)}
+            check(output.length()==result.bytes)
+            ZipFile(output).use{ready->NexusComicRelease.readback(zip,ready,book,stop)}
+            result
+        }
+        active(stop)
+        NexusTranslationQueue.DB(c).use{h->check(live(h.readableDatabase,w)&&!flagged(h.readableDatabase,w))}
+        check(currentPolicy(c,w)&&seal.sha!=w.draft&&seal.sha!=w.source)
+        val stem=draft.displayName.substringBeforeLast('.').removeSuffix(" — English lettering review draft")
+            .replace('/','_').replace('\\','_').take(220).trim().ifEmpty{"Book"}
+        val sameExisting=registry.retainedResultIndex().use{h->
+            h.readableDatabase.rawQuery("""SELECT l.id,l.sha256 FROM locations l JOIN content_relations x ON x.output_sha=l.sha256
+                WHERE l.sha256=? AND l.source_kind='nexus-comic-release' AND l.account_key='device' AND x.kind='translated_from'
+                AND x.source_sha=? LIMIT 2""",arrayOf(seal.sha,w.draft)).use{r->
+                if(!r.moveToFirst())null else{val candidate=registry.findLocation(r.getLong(0),r.getString(1))
+                    if(r.moveToNext())null else candidate?.takeIf{it.length==seal.bytes&&runCatching{NexusComicRelease.requireCurrent(c,registry,it);true}.getOrDefault(false)}}
+            }
+        }
+        val result=try{sameExisting?:registry.adoptComicRelease(draft,identity,stem+" — English.cbz",seal.bytes,seal.sha){stop()}}
+            finally{output.delete()}
+        check(result.sha256==seal.sha&&result.length==seal.bytes&&
+            (sameExisting!=null||registry.translationSourceMatches(result.sha256,w.draft,identity)))
+        return result to proof(w,w.total,JSONObject().put("independentlyCheckedPages",w.total).put("letteringRegions",book.replaced)
+            .put("pageSequence",stored.chain).put("releaseIdentity",identity).put("cleanReadingSha256",result.sha256).put("cleanReadingBytes",result.length))
+    }
+    /** One exact work unit. A stalled or corrected edition cannot starve
+     * other translations; the caller alternates bounded worker slices. */
+    fun advance(c:Context,stop:()->Boolean):Boolean {
+        active(stop)
+        val w=NexusTranslationQueue.DB(c).use{helper->
+            val db=helper.writableDatabase
+            db.execSQL("""UPDATE reading_readiness SET state='retired' WHERE state='pending' AND NOT EXISTS(
+                SELECT 1 FROM jobs j WHERE j.sha=reading_readiness.source AND j.model=reading_readiness.revision
+                AND j.output=reading_readiness.draft AND j.source_location=reading_readiness.source_location AND j.state='draft_verified'
+                AND EXISTS(SELECT 1 FROM translation_locations t WHERE t.source_sha=reading_readiness.source AND t.revision=reading_readiness.revision
+                    AND t.draft=reading_readiness.draft AND t.source_location=reading_readiness.source_location AND t.draft_location=reading_readiness.draft_location))""")
+            db.rawQuery("SELECT $FIELDS $CURRENT AND r.state='pending' ORDER BY r.updated LIMIT 1",null).use{row->if(row.moveToFirst())work(row)else null}
+        }?:return false
+        try{
+            NexusTranslationQueue.DB(c).use{h->if(flagged(h.readableDatabase,w))throw NexusBookEnglishStaging.Incomplete("Owner correction or review withdrawal affects this exact translation")}
+            val (original,draft)=currentDraft(c,w)
+            if(!NexusComicEdition.supports(w.mime)){
+                val checked=verifyProse(c,w,draft,stop)
+                NexusTranslationQueue.DB(c).use{h->if(flagged(h.readableDatabase,w))throw NexusBookEnglishStaging.Incomplete("Owner correction affects this exact translation")}
+                update(c,w,w.total,"ready",proof=checked)
+                NexusBookIndex(c).enqueue(draft)
+                // Existing authorized prose publication route; technical
+                // readiness now supplies its exact current-edition veto.
+                NexusCloudPublication.enqueueIfConnected(c,draft)
+            }else if(w.next<w.total){
+                comicPage(c,w,original,draft,stop)
+                update(c,w,w.next+1,"pending")
+            }else{
+                val (released,checked)=releaseComic(c,w,original,draft,stop)
+                update(c,w,w.total,"ready",proof=checked,release=released)
+                NexusBookIndex(c).enqueue(released)
+            }
+        }catch(e:NexusBookEnglishStaging.Incomplete){update(c,w,w.next,"blocked",e.message)}
+        catch(e:InterruptedException){throw e}
+        catch(e:InterruptedIOException){throw e}
+        catch(e:NexusCloudRetention.SourceUnavailable){throw e}
+        catch(e:NexusPhoneBudget.NotReady){throw InterruptedIOException(e.reason.explanation)}
+        catch(e:OutOfMemoryError){throw InterruptedIOException("Waiting for native reading verification memory")}
+        catch(e:Exception){if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException();update(c,w,w.next,"blocked",e.message?.take(240))}
+        return true
+    }
+    private fun readyRow(c:Context,item:NexusRegistry.Item,released:Boolean):Pair<Work,JSONObject>?=NexusTranslationQueue.DB(c).use{h->
+        val db=h.readableDatabase
+        val match=if(released)"r.release_sha=? AND r.release_location=?" else "r.draft=? AND r.draft_location=?"
+        db.rawQuery("SELECT $FIELDS,r.proof $CURRENT AND r.state='ready' AND $match LIMIT 2",arrayOf(item.sha256,item.locationId.toString())).use{row->
+            if(!row.moveToFirst())return@use null
+            val w=work(row);val proof=JSONObject(row.getString(9));if(row.moveToNext()||flagged(db,w)||!currentPolicy(c,w))return@use null
+            if(proof.optString("schema")!=SCHEMA||proof.optString("version")!=VERSION||proof.optString("source")!=w.source||
+                proof.optString("revision")!=w.revision||proof.optString("draft")!=w.draft||proof.optLong("sourceLocation")!=w.sourceLocation||
+                proof.optLong("draftLocation")!=w.draftLocation||proof.optInt("parts")!=w.total||proof.optBoolean("ownerAccepted")||
+                !proof.optBoolean("independentTechnicalReadiness"))return@use null
+            w to proof
+        }
+    }
+    fun readyProse(c:Context,item:NexusRegistry.Item):Boolean{
+        if(item.sourceKind!="nexus-translation"||NexusComicEdition.supports(item.mime))return false
+        val (w,proof)=readyRow(c,item,false)?:return false
+        if(proof.getJSONObject("evidence").getLong("outputBytes")!=item.length)return false
+        return runCatching{currentDraft(c,w).second.locationId==item.locationId}.getOrDefault(false)
+    }
+    /** Returns the exact source review draft only for an independently
+     * created and currently admissible clean comic reading release. */
+    fun readyComic(c:Context,item:NexusRegistry.Item):NexusRegistry.Item?{
+        if(item.sourceKind!=NexusComicRelease.KIND||item.mime!=NexusComicRelease.MIME)return null
+        val (w,proof)=readyRow(c,item,true)?:return null
+        val e=proof.getJSONObject("evidence");val identity=e.getString("releaseIdentity")
+        val registry=NexusRegistry(c)
+        if(e.getString("cleanReadingSha256")!=item.sha256||e.getLong("cleanReadingBytes")!=item.length||
+            identity!=w.identity(e.getString("pageSequence"))||registry.findSourceIdentity(NexusComicRelease.KIND,"device",identity)?.locationId!=item.locationId||
+            !registry.translationSourceMatches(item.sha256,w.draft,identity))return null
+        return runCatching{currentDraft(c,w).second}.getOrNull()
+    }
+    fun existingComic(c:Context,draft:String):NexusRegistry.Item?{
+        val candidate=NexusTranslationQueue.DB(c).use{h->
+            h.readableDatabase.rawQuery("SELECT r.release_sha,r.release_location $CURRENT AND r.state='ready' AND r.draft=? LIMIT 2",arrayOf(draft)).use{r->
+                if(!r.moveToFirst()||r.isNull(0)||r.isNull(1))null else{
+                    val result=NexusRegistry(c).findLocation(r.getLong(1),r.getString(0))
+                    if(r.moveToNext())null else result
+                }
+            }
+        }?:return null
+        return candidate.takeIf{readyComic(c,it)!=null}
+    }
+    fun status(c:Context,sha:String):String?=NexusTranslationQueue.DB(c).use{h->
+        val db=h.readableDatabase
+        db.rawQuery("SELECT $FIELDS,r.state,r.error $CURRENT AND r.source=? LIMIT 1",arrayOf(sha)).use{r->
+            if(!r.moveToFirst())return@use null
+            val w=work(r)
+            when(r.getString(9)){
+                "ready"->if(flagged(db,w)||!currentPolicy(c,w))"This edition has subsequent owner corrections or review withdrawal."
+                    else "English reading edition independently checked. Personal review remains optional."
+                "blocked"->"English reading readiness unresolved: "+r.getString(10).orEmpty()
+                "pending"->"Independent reading verification pending (${w.next}/${w.total})."
+                else->null
+            }
+        }
+    }
+}

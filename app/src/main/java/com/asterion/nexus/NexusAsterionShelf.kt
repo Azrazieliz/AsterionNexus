@@ -37,7 +37,7 @@ internal class NexusAsterionShelf(
     private val rows=LinearLayout(host).apply{orientation=VERTICAL}
     private enum class Section { KNOWLEDGE, ORIGINALS, OPERATIONS }
     private var section=Section.KNOWLEDGE
-    private var offset=0
+    private var offset=0L
     private var anchor:NexusResultIndex.Cursor?=null
     private var pending:Job?=null
     private var opening:Job?=null
@@ -66,7 +66,7 @@ internal class NexusAsterionShelf(
                 entry("Reference review"){host.startActivity(Intent(host,NexusNativeReferenceActivity::class.java))}
                 entry("Embedded Library sources"){host.startActivity(Intent(host,NexusEmbeddedDataActivity::class.java))}
                 entry("K07 migration and status"){host.startActivity(Intent(host,NexusNativeMigrationActivity::class.java))}
-                entry("Refresh"){anchor=null;offset=0;refresh()}
+                entry("Refresh"){anchor=null;offset=0L;refresh()}
             }.show()
         }
         addView(UI.row(host).apply{
@@ -87,7 +87,7 @@ internal class NexusAsterionShelf(
             setHintTextColor(UI.secondary)
             minHeight=UI.px(host,52)
             filters=arrayOf(InputFilter.LengthFilter(256))
-            doAfterTextChanged{offset=0;anchor=null;load(true)}
+            doAfterTextChanged{offset=0L;anchor=null;load(true)}
         }
         addView(search)
         addView(notice)
@@ -97,7 +97,7 @@ internal class NexusAsterionShelf(
     private fun show(next:Section){
         if(section!=next){
             section=next
-            offset=0;anchor=null
+            offset=0L;anchor=null
             search.text.clear()
             sections()
         }
@@ -202,8 +202,8 @@ internal class NexusAsterionShelf(
                 result.before?.let{previous->page("Previous page"){anchor=previous}}
                 result.after?.let{next->page("Next page"){anchor=next}}
             }else{
-                if(start>0)page("Previous page"){offset=start-pageSize}
-                if(result.items.size>pageSize&&start<=1_000_000-pageSize)page("Next page"){offset=start+pageSize}
+                if(start>0)page("Previous page"){offset=maxOf(0L,start-pageSize)}
+                if(result.items.size>pageSize)page("Next page"){offset=Math.addExact(start,pageSize.toLong())}
             }
         }
     }
@@ -243,7 +243,7 @@ internal class NexusAsterionShelf(
         }
     }
 
-    private fun originals(term:String,start:Int):List<Row>{
+    private fun originals(term:String,start:Long):List<Row>{
         val app=host.applicationContext
         return NexusRegistry(app).searchDevicePage(term,start,pageSize+1,"Asterion").map{item->
             val uri=NexusLibraryProvider.uriForItem(app,item)
@@ -255,7 +255,7 @@ internal class NexusAsterionShelf(
         }
     }
 
-    private fun journals(term:String,start:Int):List<Row> =
+    private fun journals(term:String,start:Long):List<Row> =
         NexusNativeAcquisitionJobs.records(host.applicationContext).asSequence().mapNotNull{record->
             val id=record.getString("id")
             val target=record.optString("targetNamespace").ifBlank{record.optString("namespace","Unavailable")}
@@ -268,5 +268,5 @@ internal class NexusAsterionShelf(
                 host.startActivity(Intent(host,NexusNativeAcquisitionActivity::class.java)
                     .putExtra(NexusNativeAcquisitionActivity.EXTRA_FOCUS_JOB,id))
             }
-        }.drop(start).take(pageSize+1).toList()
+        }.drop(start.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()).take(pageSize+1).toList()
 }

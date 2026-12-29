@@ -316,7 +316,7 @@ fn image_content(em:&mut Emitter<'_>,profile:&str,brief:&str,rows:&[Study],repor
             json!({"chunks":[chunk],"size":bytes.len(),"mime":"image/png","sha256":hash(&bytes)}),b)?;
         let palette=signature(&row.pixels,"K04",5);
         let id=em.object(&format!("study/{}",row.root),"native:representation",json!({
-            "title":brief,"resource":resource,"sourceSha256":row.root,"projectionSha256":hash(&row.raw),
+            "title":format!("Observed original {}",&row.root[..12]),"resource":resource,"sourceSha256":row.root,"projectionSha256":hash(&row.raw),
             "legend":{"sampleDomain":"sRGB","quantileStep":0.25,"extent":[SIDE,SIDE]},
             "palette":palette,"briefAffinity":if report["independentEvolution"].is_object(){Value::Null}else{json!(row.alignment)},
             "construction":{"method":"whole-frame-projection"}
@@ -578,7 +578,13 @@ impl NativeSession{
         if measurement_only&&!independent{return Err("E_SCOPE: measured-only updates belong to the selected Knowledge file".into())}
         let profile=nonempty(q,"derivative")?;
         if !matches!(profile,"K01"|"K02"|"K03"|"K04"|"K05"|"K06"){return Err("E_UNSUPPORTED: visual construction scope".into())}
-        let brief=nonempty(q,"instruction")?.trim();
+        let brief=operative::field(q,"instruction")?.trim();
+        if brief.is_empty()||brief.contains('\0'){return Err("E_INCOMPLETE: exact Knowledge purpose".into());}
+        let brief_bytes=u64::try_from(brief.len())?;
+        b.charge(brief_bytes,0)?;
+        // Request, canonical purpose, signed content and readback coexist.
+        // Charge actual resident bytes rather than a fixed character limit.
+        let _purpose_memory=self.reserve_external(brief_bytes.checked_mul(8).ok_or("E_LIMIT: exact Knowledge purpose workspace")?)?;
         let target=nonempty(q,"target")?.parse::<NamespaceId>()?;
         let expected_profile=Profile::Knowledge(profile[1..].parse::<u8>()?);
         if q["expected"]!=self.source.revision()||!self.compute||self.output_only||
@@ -744,8 +750,8 @@ impl NativeSession{
         // through merges. Reserve both boundary tokens for every window.
         let limit=if independent{4096}else{form["payload"]["contextCapacity"].as_u64().filter(|n|(7..=65536).contains(n))
             .ok_or("E_CAPACITY: E09 context window")? as usize-2};
-        if brief.is_empty()||brief.len()>16384{return Err("E_LIMIT: missing or excessive Knowledge purpose".into())}
         let purpose=format!("{profile}:{brief}");
+        let mut covered=0usize;let mut replayed=0usize;
         let mut tail=purpose.as_str();
         let mut intent=Vec::<f64>::new();
         let mut coverage=Vec::new();
@@ -759,15 +765,30 @@ impl NativeSession{
                     end=i+ch.len_utf8();
                 }
             }
+            if end==0{return Err("E_CAPACITY: exact Unicode E09 context window".into())}
             let (fragment,next)=tail.split_at(end);
-            let goal=self.invoke_metered(&json!({"operation":context,"inputs":{"text":fragment}}),b,cancel.clone())?;
-            let used=goal["result"]["tokenCount"].as_u64().ok_or("E_INTEGRITY: brief tokens")? as usize;
-            let v=mean_feature(&goal["result"]["context"],Some(used),b)?;
+            let (summary,reused)=self.visual_purpose_window(context,fragment,b,|budget|{
+                let goal=self.invoke_metered(&json!({"operation":context,"inputs":{"text":fragment}}),budget,cancel.clone())?;
+                let used=goal["result"]["tokenCount"].as_u64().ok_or("E_INTEGRITY: brief tokens")? as usize;
+                let v=mean_feature(&goal["result"]["context"],Some(used),budget)?;
+                let pure=goal["validatedPure"]==true&&goal["acquisitionGranted"]==false;
+                Ok((json!({"tokens":used,"featureBits":v.iter().map(|x|x.to_bits()).collect::<Vec<_>>()}),pure))
+            })?;
+            let used=summary["tokens"].as_u64().filter(|x|*x>0).ok_or("E_INTEGRITY: exact purpose fragment tokens")? as usize;
+            let v=summary["featureBits"].as_array().filter(|x|!x.is_empty()).ok_or("E_INTEGRITY: exact purpose features")?.iter()
+                .map(|x|x.as_u64().map(f64::from_bits).filter(|v|v.is_finite()).ok_or("E_INTEGRITY: exact purpose feature bits".into()))
+                .collect::<Result<Vec<_>>>()?;
+            if reused{replayed=replayed.checked_add(1).ok_or("E_LIMIT: exact purpose replayed window count")?;}
             if intent.is_empty(){intent.resize(v.len(),0.);}
             if intent.len()!=v.len(){return Err("E_SHAPE: inconsistent purpose features".into())}
             for (sum,value) in intent.iter_mut().zip(v){*sum+=value*end as f64;}
+            covered=covered.checked_add(end).ok_or("E_LIMIT: exact purpose window coverage")?;
+            coverage.try_reserve(1)?;
+            let retained=u64::try_from(coverage.len()+1)?.checked_mul(96).ok_or("E_LIMIT: purpose window coverage ledger")?;
+            if retained>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: exact purpose window ledger".into())}
             coverage.push([end,used]);tail=next;
         }
+        if covered!=purpose.len(){return Err("E_INTEGRITY: incomplete exact Knowledge purpose".into());}
         let norm=libm::sqrt(intent.iter().map(|x|x*x).sum::<f64>());
         if !norm.is_finite()||norm<=1e-12{return Err("E_INCONCLUSIVE: no coherent instruction direction".into())}
         for v in &mut intent{*v/=norm;}
@@ -1172,6 +1193,10 @@ impl NativeSession{
                 "additionalFrameCount":rows.len()-roots.len(),"additionalFramesAttributedToOriginalClip":false});
         }
         report["contextWindows"]=json!(coverage);
+        report["contextCoverage"]=json!({"bytes":covered,"expectedBytes":purpose.len(),
+            "complete":!independent&&covered==purpose.len(),"orderedContextWindows":true,
+            "crossWindowRelationshipsFullyResolved":false,"independentPurposeReinterpreted":false,
+            "reusedExactContextWindows":replayed,"reuseScope":"actual-process-attested-native-window"});
         if independent{
             if report.get("briefAffinity").is_some(){report["briefAffinity"]=Value::Null;}
             let no_regression=if profile=="K02"{
