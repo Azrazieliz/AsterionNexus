@@ -522,6 +522,25 @@ class LibraryAutomationWorker(
                 }
             }
             if (!StandaloneRuntime.automationRunIsCurrent(generation)||isStopped) return Result.success()
+            // Exact nonvisual copies are independent of the selected
+            // image Analysis model. Bound discovery to the same live Core
+            // account roster and preserve its own continuation.
+            val duplicateProgress=StandaloneRuntime.automationProgress()
+            val libraryCopies=if(!coolingDown&&catalogueHold.isEmpty()&&safeForeground(
+                (duplicateProgress["automation_processed"] as? Number)?.toInt()?:0,
+                (duplicateProgress["automation_total"] as? Number)?.toInt()?:0,
+                "Checking verified exact copies",generation))try{
+                runInterruptible(Dispatchers.IO){
+                    StandaloneRuntime.discoverNexusLibraryDuplicates(generation,checkedAccounts){
+                        isStopped||!StandaloneRuntime.automationRunIsCurrent(generation)
+                    }
+                }
+            }catch(cancelled:CancellationException){throw cancelled}
+            catch(failure:Exception){
+                Log.w("AsterionAutomation","Library exact-copy discovery deferred",failure)
+                StandaloneRuntime.LibraryDuplicateSlice(false,System.currentTimeMillis()+15*60_000L)
+            }else StandaloneRuntime.LibraryDuplicateSlice(false)
+            if (!StandaloneRuntime.automationRunIsCurrent(generation)||isStopped) return Result.success()
             if (!AutomationStartPolicy.allowsImageAnalysis(imageDecision)) {
                 // User-authorized Core can still verify originals and find
                 // exact copies while the native semantic Analysis is absent.
@@ -548,6 +567,9 @@ class LibraryAutomationWorker(
                     return continuePass(generation, forceAll,
                         "Library indexing and retained rating learning will continue. " + afterCatalogue["message"].toString(),
                         delayMs=if(moreRatingHistory)0L else catalogueDelay())
+                }
+                if(libraryCopies.more){
+                    return continuePass(generation,forceAll,"Library exact-copy discovery will continue independently of Analysis.")
                 }
                 return holdForReadiness(afterCatalogue, imageDecision)
             }
@@ -699,6 +721,9 @@ class LibraryAutomationWorker(
                     return continuePass(generation, forceAll,
                         "Retained catalogue and image checkpoints saved; continuing incremental discovery.",
                         delayMs=catalogueDelay())
+                }
+                if(libraryCopies.more){
+                    return continuePass(generation,forceAll,"Continuing verified Library exact-copy discovery.")
                 }
                 if (!cataloguePrepared && checkedAccounts != null) {
                     // The verified subset is exhausted, not the Library.

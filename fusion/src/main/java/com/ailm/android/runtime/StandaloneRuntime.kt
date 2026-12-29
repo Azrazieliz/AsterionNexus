@@ -52,6 +52,18 @@ object StandaloneRuntime {
     @Volatile private var nexusArtworkCategoryEvidence:((NexusRatingSource)->String?)?=null
     @Volatile private var nexusArtworkCategoryPrediction:((NexusRatingSource,CoreOwnerArtworkAnalysis.Ref,String)->String?)?=null
     @Volatile private var nexusCloudArtworkMover: ((NexusCloudArtworkRequest)->Map<String,Any>?)? = null
+    data class LibraryDuplicateSlice(val more:Boolean,val retryAt:Long=0)
+    @Volatile private var nexusLibraryDuplicateDiscovery:((Set<String>?,()->Boolean)->LibraryDuplicateSlice)?=null
+    fun installNexusLibraryDuplicateDiscovery(discovery:(Set<String>?,()->Boolean)->LibraryDuplicateSlice){
+        nexusLibraryDuplicateDiscovery=discovery
+    }
+    fun discoverNexusLibraryDuplicates(expectedGeneration:Long,accounts:Set<String>?,stop:()->Boolean):LibraryDuplicateSlice{
+        fun current()=automationRunIsCurrent(expectedGeneration)&&!stop()&&!Thread.currentThread().isInterrupted
+        if(!current())return LibraryDuplicateSlice(false)
+        val result=nexusLibraryDuplicateDiscovery?.invoke(accounts,::current)?:LibraryDuplicateSlice(false)
+        return if(current())result else LibraryDuplicateSlice(false)
+    }
+
     @Volatile private var nexusArtworkCatalogPreparation: ((() -> Boolean) -> Map<String, Any>)? = null
     @Volatile private var nexusArtworkCatalogReconciliationProbe: ((Boolean, () -> Boolean) -> Boolean)? = null
 

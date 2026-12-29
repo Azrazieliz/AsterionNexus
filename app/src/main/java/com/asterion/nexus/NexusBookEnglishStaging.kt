@@ -721,14 +721,72 @@ internal object NexusBookEnglishStaging {
             return Edition(out,sections,maps,passages.models,passages.languages,passages.comparisons,passages.translations,true)
         }
     }
+    /** A PDF classified as an illustrated book retains every native rendered
+     * source page (300 dpi at original PDF point geometry), not a lossy prose
+     * reflow. The original PDF is still the exact verified acquisition.
+     * Rendered pixel equality is not asserted to preserve editable vectors
+     * or intrinsic resolution of every embedded PDF image. */
+    private fun illustratedPdf(c:Context,source:File,work:File,sourceSha:String,declared:String?,
+                               terms:NexusLoreStore.Snapshot,stop:()->Boolean):Edition{
+        val converted=com.azrael.pixivdumpsync.NexusPdfBookConversion.convert(c,source,"English illustrated source",
+            "ZIP",source.length(),sourceSha,publicationRaster=true,privateRoot=work,stop=stop)
+        converted.use{rendered->
+            if(rendered.sourceSha!=sourceSha||rendered.sourceBytes!=source.length())throw Incomplete("PDF original identity changed")
+            val sourceMap=LinkedHashMap<String,JSONObject>()
+            ZipFile(rendered.file).use{zip->
+                val metadata=zip.getEntry("nexus-pdf-source.json")?:throw Incomplete("Missing exact PDF render coverage")
+                val vm=Runtime.getRuntime();val room=vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())
+                if(metadata.size !in 1..minOf(Int.MAX_VALUE.toLong(),room/8))throw Pending("PDF coverage metadata requires a larger temporary resource budget")
+                val evidence=zip.getInputStream(metadata).use{JSONObject(strictUtf8(it.readBytes()))}
+                if(evidence.getString("sourceSha256")!=sourceSha||evidence.getLong("sourceBytes")!=source.length())
+                    throw Incomplete("PDF page coverage source mismatch")
+                val rows=evidence.getJSONArray("pages")
+                if(rows.length()!=evidence.getInt("pageCount"))throw Incomplete("PDF page coverage incomplete")
+                for(i in 0 until rows.length()){
+                    active(stop);val row=rows.getJSONObject(i);val path=row.getString("image")
+                    if(row.getInt("page")!=i+1||row.getString("renderPolicy")!="complete-300dpi-display-v1"||
+                        !row.getString("renderedPixelSha256").matches(Regex("[0-9a-f]{64}"))||
+                        row.getInt("sourceWidth")<=0||row.getInt("sourceHeight")<=0||
+                        row.getInt("rasterWidth")!=kotlin.math.ceil(row.getInt("sourceWidth")*300.0/72.0).toInt()||
+                        row.getInt("rasterHeight")!=kotlin.math.ceil(row.getInt("sourceHeight")*300.0/72.0).toInt()||
+                        sourceMap.put(path,row)!=null)throw Incomplete("PDF page geometry or lossless readback was not established")
+                }
+            }
+            val edition=comic(c,rendered.file,work,sourceSha,declared,terms,stop)
+            if(edition.units!=sourceMap.size||edition.maps.length()!=sourceMap.size||edition.file==rendered.file)
+                throw Incomplete("The complete clean illustrated PDF reading ZIP was not established")
+            for(i in 0 until edition.maps.length()){
+                active(stop)
+                val output=edition.maps.getJSONObject(i);val row=sourceMap[output.getString("sourcePath")]
+                    ?:throw Incomplete("The rendered PDF page has no exact source position")
+                if(row.getInt("page")!=i+1||row.getString("imageSha256")!=output.getString("sourceSha256")||
+                    row.getLong("imageBytes")!=output.getLong("sourceBytes")||
+                    row.getInt("rasterWidth")!=output.getInt("width")||row.getInt("rasterHeight")!=output.getInt("height"))
+                    throw Incomplete("The PDF raster/lettering source coverage is incomplete")
+                output.put("pdfPage",row.getInt("page")).put("pdfWidthPoints",row.getInt("sourceWidth"))
+                    .put("pdfHeightPoints",row.getInt("sourceHeight")).put("renderDpi",300)
+                    .put("sourceRenderedPixelSha256",row.getString("renderedPixelSha256"))
+            }
+            // The private render journal is retained through final local
+            // receipt sealing; the Download job releases the entire stage
+            // only after its verified remote publication.
+            return edition
+        }
+    }
+
     /** Only callers with an already verified job-owned staging original use
      * this path. Completed output stays in that workspace until the caller
      * verifies and reopens its final TeraBox publication. */
-    fun prepare(c:Context,original:File,mime:String,declaredLanguage:String,stage:File,stop:()->Boolean):Certified{
+    fun prepare(c:Context,original:File,mime:String,declaredLanguage:String,stage:File,stop:()->Boolean):Certified=
+        prepareImpl(c,original,mime,declaredLanguage,stage,false,stop)
+    fun prepareIllustratedPdf(c:Context,original:File,declaredLanguage:String,stage:File,stop:()->Boolean):Certified=
+        prepareImpl(c,original,"application/pdf",declaredLanguage,stage,true,stop)
+    private fun prepareImpl(c:Context,original:File,mime:String,declaredLanguage:String,stage:File,
+                            pdfAdmission:Boolean,stop:()->Boolean):Certified{
         active(stop)
         val source=original.canonicalFile;val root=stage.canonicalFile
         require(source==original.absoluteFile&&source.isFile&&source.length()>0&&root==stage.absoluteFile&&(root.isDirectory||root.mkdirs()||root.isDirectory))
-        require(source!=root&&mime in setOf(epub,"text/plain",zipMime,"application/vnd.comicbook+zip","application/x-cbz","application/x-zip-compressed"))
+        require(source!=root&&(mime in setOf(epub,"text/plain",zipMime,"application/vnd.comicbook+zip","application/x-cbz","application/x-zip-compressed")||mime=="application/pdf"&&pdfAdmission))
         val sourceLength=source.length();val sourceSha=hash(source,stop)
         val declared=language(declaredLanguage)
         val terms=NexusLoreStore(c).snapshot(sourceSha)
@@ -753,6 +811,7 @@ internal object NexusBookEnglishStaging {
             retained()?.let{return@nativeSlice it}
             val edition=when(mime){epub->written(c,source,work,sourceSha,declared,terms,stop)
                 "text/plain"->plainText(c,source,work,sourceSha,declared,terms,stop)
+                "application/pdf"->illustratedPdf(c,source,work,sourceSha,declared,terms,stop)
                 else->comic(c,source,work,sourceSha,declared,terms,stop)}
             active(stop)
             if(source.length()!=sourceLength||hash(source,stop)!=sourceSha||NexusLoreStore(c).snapshot(sourceSha).policy!=terms.policy)
@@ -762,11 +821,12 @@ internal object NexusBookEnglishStaging {
             val outputLength=edition.file.length()
             val row=JSONObject().put("schema",SCHEMA).put("policy",POLICY).put("sourceSha256",sourceSha).put("sourceBytes",sourceLength)
                 .put("terms",terms.policy).put("outputSha256",outputHash).put("outputBytes",outputLength).put("mime",certifiedMime)
-                .put("readerUnits",edition.units).put("sourceMappingKind",if(mime=="text/plain")"decoded-text-sections" else "exact-archive-members").put("memberMap",edition.maps).put("language","en").put("changed",edition.changed)
+                .put("readerUnits",edition.units).put("sourceMappingKind",when(mime){"text/plain"->"decoded-text-sections";"application/pdf"->"rendered-pdf-pages";else->"exact-archive-members"}).put("memberMap",edition.maps).put("language","en").put("changed",edition.changed)
                 .put("actualSourceLanguages",JSONArray((edition.languages+listOfNotNull(declared)).sorted()))
                 .put("models",JSONArray(edition.models.sorted())).put("contextualComparisons",edition.comparisons).put("translatedPassages",edition.translated)
                 .put("ownerAccepted",false).put("completeReadingCoverage",true).put("independentTechnicalReadiness",true)
                 .put("semanticFidelityIndependentlyProven",false)
+            if(mime=="application/pdf")row.put("pdfRenderPolicy","complete-300dpi-display-v1").put("intrinsicPdfObjectFidelityProven",false)
             save(receipt,row)
             // Intermediate payload belongs to this job and is no longer
             // needed after the exact final local output is independently

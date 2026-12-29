@@ -1815,6 +1815,61 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         }
         cloud.requireScope(scope);return result;
     }
+    public static final class DuplicateMetadata {
+        public final PreviewItem source;
+        public final String peerPath;
+        public final long peerId,peerModified;
+        DuplicateMetadata(String scope,Cursor c){
+            source=new PreviewItem(scope,c);
+            peerPath=c.isNull(10)?null:c.getString(10);
+            peerId=c.isNull(11)?0:c.getLong(11);
+            peerModified=c.isNull(12)?0:c.getLong(12);
+        }
+    }
+    /** Page before joining candidates, so a large ordinary Library does not
+     * trigger a whole-population scan at every wake. The existing scoped
+     * checksum/size index supports the local exact candidate lookup; neither
+     * an original nor a preview is downloaded here. */
+    public java.util.List<DuplicateMetadata> duplicateMetadataPage(int generation,long afterRevision,String afterPath,int limit)throws java.io.IOException{
+        String scope=connectedScope();cloud.requireScope(scope);
+        if(!readableArtworkGeneration(scope,generation,true))throw new java.io.IOException("Duplicate catalogue changed");
+        java.util.ArrayList<DuplicateMetadata> result=new java.util.ArrayList<>();
+        String seq=Long.toString(afterRevision);
+        try(Cursor row=getReadableDatabase().rawQuery(
+            "WITH source_page AS (SELECT o.* FROM objects o WHERE o.scope=? AND o.generation=? AND o.folder=0 AND o.fs_id>0 AND o.size>0 "+
+            "AND length(o.checksum)=32 AND o.checksum NOT GLOB '*[^0-9a-f]*' "+
+            "AND (o.intake_revision>? OR (o.intake_revision=? AND o.path>?)) "+
+            "AND NOT EXISTS(SELECT 1 FROM suspect_locations x WHERE x.scope=o.scope AND x.generation=o.generation AND x.path=o.path) "+
+            "ORDER BY o.intake_revision,o.path COLLATE BINARY LIMIT ?) "+
+            "SELECT s.path,s.name,s.kind,s.size,s.modified,s.fs_id,s.parent,s.listing_page,s.intake_revision,s.checksum,p.path,p.fs_id,p.modified "+
+            "FROM source_page s LEFT JOIN objects p ON p.scope=s.scope AND p.generation=s.generation AND p.path=("+
+            "SELECT peer.path FROM objects peer WHERE peer.scope=s.scope AND peer.generation=s.generation AND peer.checksum=s.checksum AND peer.size=s.size "+
+            "AND peer.folder=0 AND peer.fs_id>0 AND peer.fs_id<>s.fs_id AND peer.path<>s.path AND (peer.kind<>'image' OR s.kind<>'image') "+
+            "AND NOT EXISTS(SELECT 1 FROM suspect_locations x WHERE x.scope=peer.scope AND x.generation=peer.generation AND x.path=peer.path) "+
+            "ORDER BY peer.fs_id,peer.path COLLATE BINARY LIMIT 1) "+
+            "ORDER BY s.intake_revision,s.path COLLATE BINARY",
+            new String[]{scope,Integer.toString(generation),seq,seq,afterPath,Integer.toString(Math.max(1,Math.min(1024,limit)))})){
+            while(row.moveToNext())result.add(new DuplicateMetadata(scope,row));
+        }
+        cloud.requireScope(scope);
+        if(!readableArtworkGeneration(scope,generation,true))throw new java.io.IOException("Duplicate catalogue changed");
+        return result;
+    }
+    /** Candidate eligibility only: no absence judgement about an original. */
+    public boolean duplicateMemberCurrent(int generation,String path,long id,long size,long modified,String checksum)throws java.io.IOException{
+        String scope=connectedScope();cloud.requireScope(scope);
+        if(!readableArtworkGeneration(scope,generation,true))throw new java.io.IOException("Duplicate catalogue changed");
+        boolean current;
+        try(Cursor row=getReadableDatabase().rawQuery(
+            "SELECT 1 FROM objects o WHERE scope=? AND generation=? AND path=? AND fs_id=? AND size=? AND modified=? AND checksum=? AND folder=0 "+
+            "AND NOT EXISTS(SELECT 1 FROM suspect_locations s WHERE s.scope=o.scope AND s.generation=o.generation AND s.path=o.path)",
+            new String[]{scope,Integer.toString(generation),path,Long.toString(id),Long.toString(size),Long.toString(modified),checksum})){
+            current=row.moveToFirst();
+        }
+        cloud.requireScope(scope);
+        if(!readableArtworkGeneration(scope,generation,true))throw new java.io.IOException("Duplicate catalogue changed");
+        return current;
+    }
     /** Exact provider checksum + byte length candidates. This is not a
      * claim of SHA-256 equality or permission to delete either original. */
     public java.util.List<HomeMedia> exactImageCandidates(String path,String checksum,long size)throws java.io.IOException{

@@ -128,6 +128,12 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
         } == true
     }
 
+    /** Same explicit folder exclusions for cross-media Core maintenance.
+     * Return a stable path policy rather than an account-wide blank grant. */
+    fun duplicateExcludedPaths(account:String):List<String> =
+        disabledFolders().mapNotNull{root->scopedPath(root)?.takeIf{it.first==account}?.second}
+            .distinct().sorted()
+
     /** Read the exact applied directory without changing retained bindings.
      * A checked absence is different from a directory that could not be read. */
     fun matchesConnectedAccounts(accounts: Set<String>): Boolean =

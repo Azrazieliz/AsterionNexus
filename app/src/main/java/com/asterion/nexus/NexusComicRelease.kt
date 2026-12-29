@@ -78,7 +78,8 @@ internal object NexusComicRelease {
         // exact source and current correction fences; it never creates a
         // personal signature or review decision.
         NexusTranslationReadingReadiness.readyComic(app,item)?.let{return it}
-        check(item.mime==MIME && item.displayName.endsWith(".cbz"))
+        check((item.mime==MIME && item.displayName.endsWith(".cbz"))||
+            (item.mime=="application/zip"&&item.displayName.endsWith(".zip")))
         val sha=registry.retainedResultIndex().use{h->
             h.readableDatabase.rawQuery("""SELECT c.source_sha FROM locations l
                 JOIN content_relations c ON c.output_sha=l.sha256 AND c.operation=l.origin_key
@@ -177,7 +178,11 @@ internal object NexusComicRelease {
         val area=File(app.noBackupFilesDir.canonicalFile,"nexus-comic-releases")
         val work=File(area,NexusOriginalStore.sourceKey(a.identity))
         check(work.canonicalFile==work.absoluteFile && (work.mkdirs()||work.isDirectory))
-        val output=File(work,"edition.cbz")
+        // Preserve the exact encoding/name of a historical release during
+        // repair; every newly issued reading edition is an ordinary ZIP.
+        val known=registry.findSourceIdentity(KIND,"device",a.identity)
+        val extension=if(known?.mime==MIME)".cbz" else ".zip"
+        val output=File(work,"edition"+extension)
         val marker=File(work,"checked")
         val lock=File(work,"release.lock")
         check(listOf(output,marker,lock).all{it.canonicalFile==it.absoluteFile})
@@ -214,7 +219,7 @@ internal object NexusComicRelease {
                     val stem=draft.displayName.substringBeforeLast('.').removeSuffix(" — English lettering review draft")
                         .replace('/','_').replace('\\','_').take(220).trim().ifEmpty{"Book"}
                     if(!recovering)check(marker.createNewFile())
-                    val released=registry.adoptComicRelease(draft,a.identity,stem+" — English.cbz",seal.bytes,seal.sha){stop()}
+                    val released=registry.adoptComicRelease(draft,a.identity,stem+" — English"+extension,seal.bytes,seal.sha){stop()}
                     check(released.sha256==seal.sha && released.length==seal.bytes)
                     requireCurrent(app,registry,released)
                     marker.delete()

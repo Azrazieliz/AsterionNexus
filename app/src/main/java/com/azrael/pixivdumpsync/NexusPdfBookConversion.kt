@@ -68,24 +68,24 @@ internal object NexusPdfBookConversion {
         return actual
     }
     fun convert(c:Context,source:File,rawTitle:String,format:String,extent:Long,expectedSha:String?,
-                stop:()->Boolean):Edition{
-        require(format in setOf("EPUB","ZIP"))
+                publicationRaster:Boolean=false,privateRoot:File?=null,stop:()->Boolean):Edition{
+        require(format in setOf("EPUB","ZIP")&&(!publicationRaster||format=="ZIP"&&privateRoot!=null))
         fun checkActive(){if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("PDF conversion interrupted")}
         checkActive()
         // Validation, rendering and final readback must open the same inode,
         // not look up a mutable stage pathname a second time. PdfRenderer
         // takes ownership of a duplicate, not our pinned descriptor.
         return ParcelFileDescriptor.open(source,ParcelFileDescriptor.MODE_READ_ONLY).use{held->
-            convertHeld(c,File("/proc/self/fd/"+held.fd),held,rawTitle,format,extent,expectedSha,::checkActive)
+            convertHeld(c,File("/proc/self/fd/"+held.fd),held,rawTitle,format,extent,expectedSha,publicationRaster,privateRoot,::checkActive)
         }
     }
     private fun convertHeld(c:Context,source:File,held:ParcelFileDescriptor,rawTitle:String,format:String,
-                            extent:Long,expectedSha:String?,checkActive:()->Unit):Edition{
+                            extent:Long,expectedSha:String?,publicationRaster:Boolean,privateRoot:File?,checkActive:()->Unit):Edition{
         val sourceSha=proveInput(source,extent,expectedSha,checkActive)
         AdaptiveFileFormat.PDF.verifyFile(source)
         val title=rawTitle.trim().ifBlank{"PDF book"}
         val name=NduTeraboxClient.safeFileName(title).take(100).ifBlank{"PDF book"}+if(format=="EPUB")".epub" else ".zip"
-        val working=NexusPdfEditionJournal.open(c,sourceSha,extent,format,title)
+        val working=NexusPdfEditionJournal.open(c,sourceSha,extent,format,title,privateRoot,publicationRaster)
         fun result(hash:String)=Edition(working.edition,name,if(format=="EPUB")"application/epub+zip" else "application/vnd.comicbook+zip",
             format,hash,sourceSha,extent,working::accepted,working::close)
         try{
@@ -103,7 +103,15 @@ internal object NexusPdfBookConversion {
                     if(working.recoverPage(number,count,checkActive)!=null)continue
                     if(working.dir.usableSpace<512L*1024*1024)throw IOException("Insufficient PDF conversion space")
                     pdf.openPage(index).use{page->
-                        val (width,height)=rasterSize(page.width,page.height)
+                        val (width,height)=if(publicationRaster){
+                            // A PDF is not itself a raster; materialize its complete
+                            // page at a declared 300 dpi without silently reducing
+                            // resolution to fit old preview-size caps.
+                            val w=ceil(page.width*300.0/72.0);val h=ceil(page.height*300.0/72.0)
+                            require(w in 1.0..Int.MAX_VALUE.toDouble()&&h in 1.0..Int.MAX_VALUE.toDouble())
+                            com.asterion.nexus.NexusComicResources.page(c,w.toInt(),h.toInt())
+                            w.toInt() to h.toInt()
+                        }else rasterSize(page.width,page.height)
                         val reading=if(format=="EPUB"&&Build.VERSION.SDK_INT>=35){
                             val blocks=page.textContents.map{content->NexusPdfReadingOrder.Block(content.text,
                                 content.bounds.map{b->NexusPdfReadingOrder.Rect(b.left.toDouble(),b.top.toDouble(),b.right.toDouble(),b.bottom.toDouble())})}
@@ -123,6 +131,18 @@ internal object NexusPdfBookConversion {
                                     throw IOException("PDF page raster could not be encoded")
                                 raw.fd.sync()
                             }
+                            val pixelSha=if(publicationRaster){
+                                val expected=com.asterion.nexus.NexusComicOutputProof.planned(bitmap){checkActive();false}
+                                val actual=android.graphics.BitmapFactory.decodeFile(part.path,android.graphics.BitmapFactory.Options().apply{
+                                    inScaled=false;inPreferredConfig=Bitmap.Config.ARGB_8888
+                                })?:throw IOException("The rendered PDF page could not be reopened")
+                                try{
+                                    check(actual.width==width&&actual.height==height&&com.asterion.nexus.NexusComicOutputProof.planned(actual){checkActive();false}==expected){
+                                        "The lossless PDF page did not preserve the complete native rendered pixels"
+                                    }
+                                }finally{actual.recycle()}
+                                expected
+                            }else ""
                             if(!part.renameTo(image))throw IOException("Cannot retain converted PDF page")
                             val layer=if(format!="EPUB"||reading.text.isNotEmpty())NexusPdfTextEvidence.native(reading)
                             else if(ocrUnavailable)NexusPdfTextEvidence.unavailable("compatible-offline-engine-unavailable")
@@ -142,6 +162,8 @@ internal object NexusPdfBookConversion {
                             working.retainPage(number,count,org.json.JSONObject()
                                 .put("sourceWidth",page.width).put("sourceHeight",page.height)
                                 .put("rasterWidth",width).put("rasterHeight",height)
+                                .put("renderPolicy",if(publicationRaster)"complete-300dpi-display-v1" else "legacy-preview")
+                                .put("renderedPixelSha256",pixelSha)
                                 .put("text",org.json.JSONArray(layer.text)).put("readingOrder",layer.method)
                                 .put("reflow",layer.reflow).put("textEvidence",layer.evidence),checkActive)
                         }finally{bitmap.recycle();part.delete()}

@@ -79,14 +79,14 @@ internal class NexusPdfEditionJournal private constructor(
             }
             return digest.digest().joinToString(""){"%02x".format(Locale.ROOT,it)}
         }
-        fun open(c:Context,sourceSha:String,extent:Long,format:String,title:String):NexusPdfEditionJournal{
+        fun open(c:Context,sourceSha:String,extent:Long,format:String,title:String,privateRoot:File?=null,publicationRaster:Boolean=false):NexusPdfEditionJournal{
             require(sourceSha.matches(Regex("[0-9a-f]{64}"))&&extent>0&&format in setOf("EPUB","ZIP"))
-            val root=File(c.noBackupFilesDir,"nexus-pdf-edition-checkpoints")
+            val root=privateRoot?.let{File(it,"pdf-render-checkpoint")}?:File(c.noBackupFilesDir,"nexus-pdf-edition-checkpoints")
             val locks=File(root,"locks")
             require(locks.isDirectory||locks.mkdirs()){"PDF checkpoint storage unavailable"}
             val key=MessageDigest.getInstance("SHA-256").digest(
-                (sourceSha+"|"+extent+"|"+format+"|"+title).toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(Locale.ROOT,it)}
-            val binding=(if(format=="EPUB")"pdf-pages-v3-ocr-secondary:" else "pdf-pages-v2:")+Build.VERSION.SDK_INT+":"+key
+                (sourceSha+"|"+extent+"|"+format+"|"+title+(if(publicationRaster)"|english-render-300dpi-v1" else "")).toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(Locale.ROOT,it)}
+            val binding=(if(publicationRaster)"english-render-300dpi-v1:" else if(format=="EPUB")"pdf-pages-v3-ocr-secondary:" else "pdf-pages-v2:")+Build.VERSION.SDK_INT+":"+key
             val handle=RandomAccessFile(File(locks,key.take(4)+".lock"),"rw")
             try{
                 val lock=try{handle.channel.tryLock()}catch(_:OverlappingFileLockException){null}

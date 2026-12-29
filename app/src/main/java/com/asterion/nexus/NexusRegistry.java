@@ -683,12 +683,13 @@ public final class NexusRegistry {
     Item adoptComicRelease(Item draft,String identity,String title,long length,String digest,
                            java.util.function.BooleanSupplier stopped) throws IOException {
         boolean automatic=identity!=null&&identity.startsWith("comic-auto-release-v1:");
-        String extension=automatic?".zip":".cbz";
-        String mime=automatic?"application/zip":"application/vnd.comicbook+zip";
+        boolean ordinary=title!=null&&title.endsWith(".zip");
+        String extension=ordinary?".zip":".cbz";
+        String mime=ordinary?"application/zip":"application/vnd.comicbook+zip";
         String kind="nexus-comic-release";
         if(draft==null||!"nexus-translation".equals(draft.sourceKind)||!"device".equals(draft.accountKey)||
            !"application/vnd.comicbook+zip".equals(draft.mime)||draft.sha256.equals(digest)||identity==null||
-           !identity.matches("comic-(?:auto-)?release-v1:[0-9a-f]{64}")||title==null||
+           !identity.matches("comic-(?:auto-)?release-v1:[0-9a-f]{64}")||title==null||automatic&&!ordinary||
            !title.endsWith(extension)||!title.equals(label(title,""))||title.contains("/")||title.contains("\\"))
             throw new IOException("Invalid independently prepared comic release");
         String key=NexusOriginalStore.sourceKey(identity);
@@ -4339,6 +4340,32 @@ public final class NexusRegistry {
                 }
                 if(!same)db.insertWithOnConflict("organization_review",null,row,SQLiteDatabase.CONFLICT_REPLACE);
                 db.setTransactionSuccessful();
+            }finally{db.endTransaction();}
+        }finally{helper.close();}
+    }
+    /** Duplicate evidence does not displace a different active or dismissed
+     * organization case. A dismissal is retained for the exact same pair. */
+    boolean noteVerifiedDuplicateReview(String account,String path,long fsId,long bytes,String md5,String sha,
+            String peerPath,long peerId,String peerMd5,String reason,java.util.function.BooleanSupplier current){
+        if(reason==null||!reason.startsWith("Verified exact duplicate:"))throw new IllegalArgumentException("Invalid duplicate evidence");
+        Database helper=new Database(app);
+        try{
+            SQLiteDatabase db=helper.getWritableDatabase();db.beginTransaction();
+            try{
+                if(fsId==peerId||path.equals(peerPath)||!current.getAsBoolean()||
+                    !verifiedLocation(db,account,fsId,path,bytes,md5,sha,false)||
+                    !verifiedLocation(db,account,peerId,peerPath,bytes,peerMd5,sha,false))return false;
+                try(Cursor c=db.rawQuery("SELECT fs_id,bytes,reason FROM organization_review WHERE account=? AND path=?",new String[]{account,path})){
+                    if(c.moveToFirst()){
+                        boolean same=c.getLong(0)==fsId&&c.getLong(1)==bytes&&reason.equals(c.getString(2));
+                        db.setTransactionSuccessful();return same;
+                    }
+                }
+                ContentValues row=new ContentValues();
+                row.put("account",account);row.put("path",path);row.put("fs_id",fsId);row.put("bytes",bytes);
+                row.put("reason",reason);row.put("proposed_folder","");row.put("updated_at",System.currentTimeMillis());row.put("state","pending");
+                boolean stored=db.insertOrThrow("organization_review",null,row)>0;
+                db.setTransactionSuccessful();return stored;
             }finally{db.endTransaction();}
         }finally{helper.close();}
     }

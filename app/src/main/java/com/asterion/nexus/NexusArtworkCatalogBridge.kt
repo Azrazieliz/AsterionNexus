@@ -40,6 +40,14 @@ object NexusArtworkCatalogBridge {
                 FgTeraboxDocumentsProvider.sizeHint(uri) <= 0L) null
             else NexusCloudIdentity.openForAnalysis(app,imageId,uri,parts=true)
         }
+        StandaloneRuntime.installNexusLibraryDuplicateDiscovery { checked, keepGoing ->
+            val scopes=StandaloneRuntime.nexusArtworkCatalogStore().retainedReadableAccounts(
+                FgTeraboxClient.independentlyReadableScopes(app)).filter{checked==null||it in checked}
+            val slice=NexusLibraryDuplicateDiscovery.run(app,scopes,keepGoing){account->
+                StandaloneRuntime.nexusArtworkCatalogStore().duplicateExcludedPaths(account)
+            }
+            StandaloneRuntime.LibraryDuplicateSlice(slice.more,slice.retryAt)
+        }
         StandaloneRuntime.installNexusArtworkCatalogPreparation { keepGoing -> prepare(app, keepGoing) }
         StandaloneRuntime.installNexusArtworkCatalogReconciliationProbe { checkFrontier, keepGoing ->
             needsReconciliation(app, checkFrontier, keepGoing)
