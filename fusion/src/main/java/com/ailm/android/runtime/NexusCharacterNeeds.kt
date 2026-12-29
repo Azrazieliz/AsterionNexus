@@ -194,6 +194,20 @@ class NexusCharacterNeeds(private val store:LocalDatabase){
     fun sources(need:Need,after:Int,limit:Int,s:CancellationSignal)=read(
         "$sourceSql AND n.series_code=? AND n.character_id=? AND n.image_id>? ORDER BY n.image_id LIMIT ?",
         arrayOf(need.series,need.character,after.toString(),limit.toString()),s)
+    /** New appearance teaching/controls require actual independent owner
+     * confirmation. The native recognizer's inferred membership alone is
+     * useful for filing, not a new identity teaching label. */
+    fun confirmedSources(need:Need,after:Int,limit:Int,s:CancellationSignal)=read(
+        "$sourceSql AND n.owner_confirmed=1 AND n.series_code=? AND n.character_id=? AND n.image_id>? ORDER BY n.image_id LIMIT ?",
+        arrayOf(need.series,need.character,after.toString(),limit.toString()),s)
+    /** Same-series distinct canonical Character is a challenging negative,
+     * not a different alias/form of the same Character. Do not fetch any new
+     * media or use unresolved/multi-subject works as negative examples. */
+    fun confirmedAlternativeSources(need:Need,after:Int,limit:Int,s:CancellationSignal):List<Source>{
+        val family=need.character.substringBefore('-')
+        return read("$sourceSql AND n.owner_confirmed=1 AND n.series_code=? AND n.character_id<>? AND n.character_id NOT LIKE ? AND n.image_id>? ORDER BY n.image_id LIMIT ?",
+            arrayOf(need.series,family,"$family-%",after.toString(),limit.toString()),s)
+    }
     fun current(image:Int,s:CancellationSignal)=read("$sourceSql AND n.image_id=?",arrayOf(image.toString()),s).singleOrNull()
     fun correctionWitness(sha:String,character:String,s:CancellationSignal):JSONObject?{
         val sql="""SELECT i.image_id,u.subject_index,u.updated_at_ms,u.status,u.resolved_character_id,e.source_revision,e.proof,e.evidence

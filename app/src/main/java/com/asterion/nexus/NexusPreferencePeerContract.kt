@@ -26,8 +26,9 @@ internal object NexusPreferencePeerContract {
     const val WORK_FEATURE_RATING="asterion.control.preference.v1.work_feature_rating"
     const val PROPOSITION="asterion.control.preference.v1.proposition"
     const val CONSUMPTION="asterion.control.preference.v1.consumption_purpose"
+    const val CREATIVE_AMBITION="asterion.control.preference.v1.creative_ambition"
     const val IMPROVEMENT_RECEIPT="asterion.control.preference.v1.improvement_receipt"
-    val operations=setOf(SNAPSHOT,EVIDENCE,STATEMENT,RETRACT,CALIBRATION,CALIBRATION_RECEIPT,OBJECTIVE_QUERY,OBJECTIVE_MUTATE,MAINTENANCE_QUERY,UNKNOWN_SUBJECT_QUERY,IMPROVEMENT_QUERY,COMPARISON,WORK_COMPARISON,WORK_ASSESSMENT,WORK_FEATURE_RATING,PROPOSITION,CONSUMPTION,IMPROVEMENT_RECEIPT)
+    val operations=setOf(SNAPSHOT,EVIDENCE,STATEMENT,RETRACT,CALIBRATION,CALIBRATION_RECEIPT,OBJECTIVE_QUERY,OBJECTIVE_MUTATE,MAINTENANCE_QUERY,UNKNOWN_SUBJECT_QUERY,IMPROVEMENT_QUERY,COMPARISON,WORK_COMPARISON,WORK_ASSESSMENT,WORK_FEATURE_RATING,PROPOSITION,CONSUMPTION,CREATIVE_AMBITION,IMPROVEMENT_RECEIPT)
     private const val REQUEST_BYTES=32*1024
     const val RESPONSE_BYTES=96*1024
     private fun keys(row:JSONObject)=row.keys().asSequence().toSet()
@@ -52,6 +53,7 @@ internal object NexusPreferencePeerContract {
     data class Statement(val eventId:String,val scope:Scope,val role:String,val key:String,val value:String,val score:Int,val observedAt:Long,val expected:Long,val expectedAuthority:String?=null)
     data class Proposition(val eventId:String,val scope:Scope,val role:String,val key:String,val value:String,val affirmed:Boolean,val observedAt:Long,val expected:Long,val expectedAuthority:String)
     data class Consumption(val eventId:String,val scope:Scope,val sha:String,val action:String,val purpose:String,val reason:String?,val observedAt:Long,val expected:Long,val authority:String)
+    data class CreativeAmbition(val eventId:String,val occasion:String,val spec:NexusAmbitionInterests.Spec,val affirmed:Boolean,val observedAt:Long,val expected:Long,val authority:String)
     data class Retraction(val eventId:String,val expected:Long,val expectedAuthority:String?=null)
     data class Comparison(val eventId:String,val scope:Scope,val preferred:String,val other:String,val observedAt:Long,val expected:Long,val expectedAuthority:String?=null)
     data class WorkAssessment(val scope:Scope,val shas:List<String>)
@@ -150,6 +152,14 @@ internal object NexusPreferencePeerContract {
         val purpose=text(row,"purpose",32).also{require(it in NexusConsumptionPreference.purposes)}
         return Consumption(id(row),scope(row,false),sha,action,purpose,if(row.has("reason"))text(row,"reason",512)else null,
             integer(row,"observedAt",1,Math.addExact(now,300_000)),integer(row,"expectedRevision",0,Long.MAX_VALUE),checkNotNull(authority(row)))
+    }
+    fun creativeAmbition(row:JSONObject,now:Long):CreativeAmbition {
+        expect(row,setOf("schema","eventId","occasionId","ownerConfirmed","profile","direction","affirmed","context","observedAt","expectedRevision","expectedAuthority"),setOf("project"))
+        owner(row);val occasion=text(row,"occasionId",36).also{require(UUID.fromString(it).toString()==it)}
+        require(id(row)!=occasion&&context(row)==mapOf("recipient" to "nexus","purpose" to "creation","horizon" to "ongoing"))
+        val spec=NexusAmbitionInterests.Spec(text(row,"profile",3),text(row,"direction",512).trim(),if(row.has("project"))text(row,"project",36)else null)
+        val affirmed=row.get("affirmed");require(affirmed is Boolean)
+        return CreativeAmbition(id(row),occasion,spec,affirmed,integer(row,"observedAt",1,Math.addExact(now,300_000)),integer(row,"expectedRevision",0,Long.MAX_VALUE),checkNotNull(authority(row)))
     }
     fun retract(row:JSONObject):Retraction{
         expect(row,setOf("schema","eventId","ownerConfirmed","expectedRevision"),setOf("expectedAuthority"));owner(row)

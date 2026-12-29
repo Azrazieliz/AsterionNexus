@@ -99,6 +99,14 @@ internal object NexusKnowledgeAutonomy {
                 val row=proof.getJSONObject(i);val live=source.current(row.getInt("image"),signal)
                 require(live!=null&&live.sha==row.getString("sha")&&live.character==row.getString("character")&&
                     live.series==row.getString("series")&&original(c,live)!=null){"Autonomous study source identity or original changed"}
+                if(row.has("characterStudyRole")){
+                    require(live.confirmed&&row.optBoolean("ownerConfirmed")&&live.proof==row.getString("receiptProof")){
+                        "The independently confirmed Character observation changed; inferred membership cannot teach a new appearance"}
+                    if(row.getString("characterStudyRole")==NexusCharacterVariationStudy.POSITIVE){
+                        val pinned=row.getJSONObject("downstreamK01")
+                        require(source.observeDownstream(live,pinned.getString("namespace"),pinned.getString("revision"),pinned.getString("sha256"))){"Actual withheld E08 recognition evidence changed"}
+                    }
+                }
             }
         }
     }
@@ -124,7 +132,7 @@ internal object NexusKnowledgeAutonomy {
             val query=NexusCharacterNeeds(db)
             val studied=runCatching{query.evidenceForNamespace(row.getString("namespace"))}.getOrDefault(emptyList())
                 .flatMap{raw->val array=if(raw.isBlank())JSONArray()else JSONArray(raw)
-                    (0 until array.length()).map(array::getJSONObject).filter{it.optString("studyOutcome")=="evolved"}.map{it.getString("sha")}}
+                    (0 until array.length()).map(array::getJSONObject).filter{it.optString("studyOutcome")=="evolved"&&it.optString("characterStudyRole")!="heldout-negative"}.map{it.getString("sha")}}
             ((0 until roots.length()).map(roots::getString)+studied).distinct().any{
                 query.contradiction(it,row.getString("directReferenceIdentity"),signal)
             }
@@ -336,15 +344,15 @@ internal object NexusKnowledgeAutonomy {
                         // Do not infer new native facts from a selected
                         // Character: the existing file-owned study performs
                         // independently measured updates, never E09 replacement.
-                        if(selected.size>=2&&NexusKnowledgeFiles.canEvolveLocally(c,retained)){
-                            val proof=JSONArray(selected.values.map{JSONObject().put("image",it.image).put("sha",it.sha)
-                                .put("character",it.character).put("series",it.series)
-                                .put("fingerprint",it.fingerprint).put("width",it.width).put("height",it.height)})
-                            val id=NexusKnowledgeStudyQueue.enqueue(c,retained,"Previously unresolved exact Library observations",
-                                selected.keys.toList(),emptyList(),emptyList(),0,"",null,signal,proof)
+                        val independent=if(NexusKnowledgeFiles.canEvolveLocally(c,retained)&&NexusCharacterVariationStudy.eligible(retained))NexusCharacterVariationStudy.select(
+                            needs,need,retained,prior,signal){source->original(c,source)} else null
+                        if(independent!=null){
+                            val proof=independent.proof
+                            val id=NexusKnowledgeStudyQueue.enqueue(c,retained,"Independently confirmed Character appearance variation study",
+                                independent.originals,emptyList(),emptyList(),0,"",null,signal,proof)
                             for(i in 0 until proof.length())prior.put(proof.getJSONObject(i).put("study",id))
                             needs.finish(need,"study-submitted",ns,prior.toString(),"File-owned study queued: $id",15L*60*1000)
-                        }else needs.finish(need,"existing",ns,history,"Existing signed Character; no qualified new study",null)
+                        }else needs.finish(need,"existing",ns,history,"Existing signed Character; independent teaching and distinct held-out recognition controls not yet available",null)
                         return@use true
                     }
                     if(selected.size<2){

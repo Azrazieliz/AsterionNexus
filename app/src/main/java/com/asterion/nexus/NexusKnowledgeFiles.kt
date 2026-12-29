@@ -1166,7 +1166,10 @@ internal object NexusKnowledgeFiles {
                 candidate.getJSONObject("comparison").getJSONObject("independentEvolution").getString("parent")==producer.revision)
         }else require(namespace!=producer.namespace)
         val advanceIndependent=independent&&candidate.getJSONObject("comparison").getJSONObject("independentEvolution")
-            .optBoolean("selectedByMeasuredComparison")
+            .optBoolean("selectedByMeasuredComparison")&&(profile!="K01"||candidate.getJSONObject("comparison").optJSONObject("characterVariationComparison")?.let{
+                it.optString("schema")=="asterion.k01-confirmed-appearance-comparison/1"&&it.optBoolean("selectedByMeasuredComparison")&&
+                    it.optBoolean("noRegression")&&it.optBoolean("independentPositiveGain")&&it.optBoolean("retainedPrimaryGraph")
+            }==true)
         val route=delivery.reviewedStudy
         if(signedCreator!=null){
             val exact=signedCreator.task

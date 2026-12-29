@@ -94,7 +94,7 @@ internal object NexusObservedTaxonomyDiscovery {
                 if(!p.sha.matches(proof)||evidence.optJSONObject("original")?.optString("sha256")!=sha||
                     evidence.getJSONObject("original").getLong("size")!=source.bytes)continue
                 val witness=try{
-                    NexusCoreRecognitionNative(c).verifyTaxonomyStudySource(ref,proof,evidence,family.code,family.scope,signal){
+                    NexusCoreRecognitionNative(c).verifyTaxonomyFamilyStudySource(ref,proof,evidence,family.code,family.scope,signal){
                         require(currentLabel(db,t)&&StandaloneRuntime.e08SemanticOriginalCurrent(source)&&
                             location.matchesRevision(StandaloneRuntime.nexusRatingSource(source.imageId)))
                     }

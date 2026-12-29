@@ -105,17 +105,25 @@ internal object NexusPersistentIntent {
                         require(desired!="cancelled")
                         val next=checkNotNull(request.definition)
                         if(r.getString("origin")!="explicit"||!NexusCorpusProtocol.same(r.getJSONObject("definition"),next.wire())||r.optString("phase") in setOf("producer-incomplete","awaiting-replacement")){
-                            retire(db,r);r.remove("workId");r.remove("receipt");r.remove("evidence");r.remove("observed");r.remove("ownerAdoptedInference");r.remove("expectedReplacement");r.remove("automaticRetry");r.remove("avoidRejected");r.remove("blockedReason");r.remove("restoredInference")
+                            retire(db,r);r.remove("workId");r.remove("receipt");r.remove("evidence");r.remove("observed");r.remove("ownerAdoptedInference");r.remove("expectedReplacement");r.remove("automaticRetry");r.remove("avoidRejected");r.remove("blockedReason");r.remove("restoredInference");r.remove("waitingSince")
                             r.put("origin","explicit").put("generation",Math.addExact(r.getLong("generation"),1L))
                                 .put("desired",if(desired=="paused")"paused" else "active").put("phase","pending").put("due",0L)
                             definition(r,next)
                         }
                     }
                     "pause"->{require(!terminal);r.put("desired","paused").put("due",0L)
-                        if(r.getString("kind")=="creative")r.put("phase","pause-pending")}
-                    "resume"->{require(desired in setOf("paused","inferred-hold"));r.put("desired","active").put("due",0L)
-                        if(r.getString("origin")=="inferred")r.put("origin","explicit").put("ownerAdoptedInference",true)
-                        if(r.getString("kind")=="creative")r.put("phase","paused")}
+                        if(desired=="waiting-evidence"&&r.getString("mode")==NexusAmbitionInterests.MODE)r.put("phase","waiting-evidence-paused")
+                        else if(r.getString("kind")=="creative")r.put("phase","pause-pending")}
+                    "resume"->{require(desired in setOf("paused","inferred-hold"));r.put("due",0L)
+                        if(r.optString("phase")=="waiting-evidence-paused"&&r.getString("mode")==NexusAmbitionInterests.MODE){
+                            // Resuming a dormant interest does not rerun its
+                            // already completed generation or invent evidence.
+                            r.put("desired","waiting-evidence").put("phase","verified")
+                        }else{
+                            r.put("desired","active")
+                            if(r.getString("origin")=="inferred")r.put("origin","explicit").put("ownerAdoptedInference",true)
+                            if(r.getString("kind")=="creative")r.put("phase","paused")
+                        }}
 
                     "cancel"->{require(!terminal);retire(db,r);r.put("desired","cancelled").put("due",0L)}
                     else->error("Unknown mutation")
@@ -123,6 +131,10 @@ internal object NexusPersistentIntent {
                 r.put("revision",Math.addExact(r.getLong("revision"),1L));r
             }
             save(db,row)
+            // A deliberate owner pause/resume/correction changes eligibility
+            // even without another preference observation. Revisit only the
+            // ambition frontier; its exact state/denial checks still govern.
+            db.delete("interest_scan","profile LIKE ?",arrayOf("%:ambitions:%"))
             db.insertOrThrow("event",null,ContentValues().apply{
                 put("id",request.event);put("objective",request.id);put("body",command.toString());put("revision",row.getLong("revision"))
             })
@@ -195,7 +207,7 @@ internal object NexusPersistentIntent {
             Support.RETRY->return false
             Support.CURRENT->Unit
         }
-        return read(c){db->load(db,id)?.let{executionBound(it,revision)}==true}
+        return read(c){db->load(db,id)?.let{executionBound(it,revision)&&explicitAmbitionConflict(db,it)==null}==true}
     }
     /** A visual producer can be replaced between objective enrollment and
      * its ordinary job's own admission. Revalidate the actual admitted pair
@@ -223,7 +235,7 @@ internal object NexusPersistentIntent {
     /** Existing recurring rows may already have completed a generation
      * before this implementation. A real verified prior output is sufficient
      * to recognize such a continuation without manufacturing a new event. */
-    internal fun avoidsRecurringRejected(row:JSONObject):Boolean=row.optString("kind")=="creative"&&row.optString("mode")=="recurring"&&
+    internal fun avoidsRecurringRejected(row:JSONObject):Boolean=row.optString("kind")=="creative"&&row.optString("mode") in setOf("recurring",NexusAmbitionInterests.MODE)&&
         (row.optBoolean("avoidRejected")||row.optJSONObject("receipt")?.let{
             it.optString("phase")=="finished"&&it.optBoolean("verifiedRetained")&&it.optBoolean("verifiedCloud")
         }==true)
@@ -329,6 +341,14 @@ internal object NexusPersistentIntent {
         live.put("receipt",verified).put("phase","verified");live.remove("observed");live.remove("expectedReplacement");live.remove("automaticRetry")
         when(live.getString("mode")){
             "once"->live.put("desired","complete").put("due",0L)
+            NexusAmbitionInterests.MODE->{
+                // No scheduled interval or production count is inferred.
+                // Even a verified native original supplies no new taste or
+                // ambition evidence. Another generation needs genuinely new
+                // applicable confirmation after this actual completion.
+                if(live.getString("origin")=="inferred")live.put("desired","waiting-evidence").put("waitingSince",System.currentTimeMillis()).put("due",0L)
+                else live.put("desired","complete").put("due",0L)
+            }
             "recurring"->{
                 val interval=live.getJSONObject("definition").getLong("intervalMs")
                 live.put("generation",Math.addExact(generation,1L)).put("phase","pending")
@@ -476,6 +496,8 @@ internal object NexusPersistentIntent {
         signal.throwIfCanceled()
         // Opportunity discovery runs even when another objective remains
         // active; the scanner already excludes each continuously busy profile.
+        changed=try{discoverAmbitions(c,signal)||changed}
+        catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();changed}
         val found=try{discoverInferred(c,signal)}
         catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();false}
         return changed||found||next(c,"creative")!=null
@@ -517,7 +539,7 @@ internal object NexusPersistentIntent {
                     deferRecurringProducer(c,row,pair.first,pair.second);return false
                 }
             }
-            val started=try{if(row.has("evidence")&&(row.optString("origin")=="inferred"||row.optBoolean("ownerAdoptedInference")))NexusOriginalInitiative.enqueueInferredObjective(c,id,generation,scope.getString("profile"),scope.getString("brief"),signal,row.getJSONObject("evidence").toString())
+            val started=try{if(row.has("evidence")&&(row.optString("origin")=="inferred"||row.optBoolean("ownerAdoptedInference")))NexusOriginalInitiative.enqueueInferredObjective(c,id,generation,scope.getString("profile"),scope.getString("brief"),signal,row.getJSONObject("evidence").toString(),scope.optString("project").takeIf{it.isNotBlank()})
                 else NexusOriginalInitiative.enqueueObjective(c,id,generation,scope.getString("profile"),scope.getString("brief"),scope.optString("project").takeIf{it.isNotEmpty()},signal,scope.optString("writingKind").takeIf{it.isNotEmpty()},scope.optJSONObject("requiredOriginal"))
             }catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){deferred(c,row,"producer-unavailable",15);return false}
             require(started==deterministicWork(row))
@@ -618,16 +640,32 @@ internal object NexusPersistentIntent {
             .put("knowledgeAuthority",evidence.getString("knowledgeAuthority")).put("references",JSONArray(exact))
     }
     private enum class Support { CURRENT, CHANGED, RETRY }
+    private fun explicitAmbitionConflict(db:SQLiteDatabase,row:JSONObject):Support? {
+        val evidence=row.optJSONObject("evidence")?:return null
+        if(row.optString("origin")!="inferred"||evidence.optString("kind")!="ongoing-ambition")return null
+        val spec=NexusAmbitionInterests.parse(evidence.getJSONObject("definition"))
+        return db.rawQuery("SELECT body FROM objective WHERE kind='creative' AND origin='explicit' AND id<>?",arrayOf(row.getString("id"))).use{q->
+            var active=false
+            while(q.moveToNext()){
+                val other=JSONObject(q.getString(0));if(!NexusAmbitionInterests.blocks(spec,other))continue
+                if(other.getJSONObject("definition").getJSONObject("scope").optString("brief").trim()==spec.direction.trim())return@use Support.CHANGED
+                active=true
+            }
+            if(active)Support.RETRY else null
+        }
+    }
     private fun stillSupported(c:Context,row:JSONObject,forceRecheck:Boolean=false):Support{
         val old=row.getJSONObject("evidence");val conclusion=old.getJSONObject("conclusion")
+        read(c){db->explicitAmbitionConflict(db,row)}?.let{return it}
         val state=NexusPersonalUnderstanding.authorityState(c)
         val authority=state.getString("knowledgeAuthority");val revision=state.getLong("revision")
         val originalAuthority=old.optString("knowledgeAuthority").ifBlank{row.optString("checkedEvidenceAuthority")}
         if(originalAuthority.isNotBlank()&&originalAuthority!=authority)return Support.CHANGED
         if(!forceRecheck&&row.optString("checkedEvidenceAuthority",originalAuthority)==authority&&
             row.optLong("checkedEvidenceRevision",old.getLong("revision"))==revision)return Support.CURRENT
-        val revised=NexusPersonalUnderstanding.conclusion(c,old.getString("domain"),scope(conclusion),facet(conclusion))
-        val verified=revised?.let{proof(c,old.getString("domain"),it)}
+        val verified=if(old.optString("kind")=="ongoing-ambition")NexusPersonalUnderstanding.creativeAmbitionProof(c,NexusAmbitionInterests.parse(old.getJSONObject("definition")))
+            else NexusPersonalUnderstanding.conclusion(c,old.getString("domain"),scope(conclusion),facet(conclusion))?.let{proof(c,old.getString("domain"),it)}
+        val revised=verified?.optJSONObject("conclusion")
         // If a concurrent unrelated judgement moved the revision during this
         // comparison, retry rather than withdraw on an inconsistent read.
         val current=NexusPersonalUnderstanding.authorityState(c)
@@ -687,6 +725,80 @@ internal object NexusPersistentIntent {
             }else live.put("due",System.currentTimeMillis()+if(support==Support.RETRY)60_000L else 900_000L)
             save(db,live);true
         }
+    }
+    /** Independent owner-confirmed ambition occasions, not inferred dates
+     * or the completion of a previous task. Select only within the exact
+     * declared creative/project scope. The native producer still decides
+     * how to develop an original and checks current support before execution. */
+    private fun discoverAmbitions(c:Context,signal:CancellationSignal):Boolean {
+        signal.throwIfCanceled()
+        val state=NexusPersonalUnderstanding.authorityState(c)
+        val authority=state.getString("knowledgeAuthority");val revision=state.getLong("revision")
+        if(revision<=0)return false
+        val active=read(c){db->db.rawQuery("SELECT body FROM objective WHERE kind='creative' AND desired='active'",null).use{q->
+            buildList{while(q.moveToNext())add(JSONObject(q.getString(0)))}}}
+        // Reconsider when an existing specialist scope becomes idle even if
+        // no owner evidence changed. Keep a bounded existing interest cursor.
+        val busy=active.map{it.getJSONObject("definition").getJSONObject("scope").let{s->s.getString("profile")+":"+s.optString("project")}}.distinct().sorted()
+        val key=authority+":ambitions:"+NexusCorpusProtocol.digest(JSONArray(busy).toString())
+        val cursor=read(c){db->db.rawQuery("SELECT revision,offset,complete FROM interest_scan WHERE profile=?",arrayOf(key)).use{q->
+            if(q.moveToFirst())longArrayOf(q.getLong(0),q.getLong(1),q.getLong(2))else longArrayOf(-1L,0L,0L)}}
+        if(cursor[0]==revision&&cursor[2]==1L)return false
+        val proceeding=cursor[0]>=0&&cursor[2]==0L
+        val start=if(proceeding)cursor[0]else revision
+        val offset=if(proceeding)cursor[1].toInt()else 0
+        val page=NexusPersonalUnderstanding.creativeAmbitions(c,authority,revision,offset,8)
+        val proofs=page.getJSONArray("ambitions")
+        val proposed=(0 until proofs.length()).map(proofs::getJSONObject).firstOrNull{evidence->
+            signal.throwIfCanceled()
+            val spec=NexusAmbitionInterests.parse(evidence.getJSONObject("definition"))
+            val id=UUID.nameUUIDFromBytes(NexusCorpusProtocol.utf8("creative-ambition:$authority:${spec.id()}" )).toString()
+            read(c){db->
+                val old=load(db,id)
+                val eligible=old==null||NexusAmbitionInterests.mayContinue(old,evidence)
+                eligible&&!db.rawQuery("SELECT body FROM objective WHERE kind='creative' AND (origin='explicit' OR desired='active') AND id<>?",arrayOf(id)).use{q->
+                    var duplicate=false;while(!duplicate&&q.moveToNext()){
+                        val other=JSONObject(q.getString(0));duplicate=NexusAmbitionInterests.blocks(spec,other)||
+                            other.optString("desired")=="active"&&other.optString("origin")=="inferred"&&other.getJSONObject("definition").getJSONObject("scope").optString("profile")==spec.profile
+                    };duplicate}
+            }
+        }
+        signal.throwIfCanceled()
+        val after=NexusPersonalUnderstanding.authorityState(c)
+        if(after.getString("knowledgeAuthority")!=authority||after.getLong("revision")!=revision)return false
+        var created=false
+        write(c){db->
+            proposed?.let{evidence->
+                val spec=NexusAmbitionInterests.parse(evidence.getJSONObject("definition"))
+                val id=UUID.nameUUIDFromBytes(NexusCorpusProtocol.utf8("creative-ambition:$authority:${spec.id()}" )).toString()
+                // Recheck local intent conflicts within the same transaction;
+                // explicit owner pause/cancel and concurrent work win.
+                val blocked=db.rawQuery("SELECT body FROM objective WHERE kind='creative' AND (origin='explicit' OR desired='active') AND id<>?",arrayOf(id)).use{q->
+                    var found=false;while(!found&&q.moveToNext()){
+                        val other=JSONObject(q.getString(0));found=NexusAmbitionInterests.blocks(spec,other)||
+                            other.optString("desired")=="active"&&other.optString("origin")=="inferred"&&other.getJSONObject("definition").getJSONObject("scope").optString("profile")==spec.profile
+                    };found}
+                if(!blocked){
+                    val old=load(db,id)
+                    val row=if(old==null){
+                        val scope=JSONObject().put("profile",spec.profile).put("brief",spec.direction).apply{spec.project?.let{put("project",it)}}
+                        JSONObject().put("id",id).put("origin","inferred").put("revision",1L).put("generation",1L)
+                            .put("desired","active").put("phase","pending").put("due",0L).apply{definition(this,NexusIntentContract.Definition("creative",NexusAmbitionInterests.MODE,scope,null))}
+                    }else if(NexusAmbitionInterests.mayContinue(old,evidence)){
+                        old.put("generation",Math.addExact(old.getLong("generation"),1L)).put("desired","active").put("phase","pending").put("due",0L).put("avoidRejected",true)
+                        listOf("workId","receipt","observed","latestConfirmation","restoredInference","waitingSince","automaticRetry","expectedReplacement","blockedReason").forEach{old.remove(it)}
+                        old
+                    }else null
+                    if(row!=null){row.put("evidence",evidence).put("checkedEvidenceRevision",revision).put("checkedEvidenceAuthority",authority);save(db,row);created=true}
+                }
+            }
+            val finished=proposed==null&&page.isNull("nextOffset")
+            db.insertWithOnConflict("interest_scan",null,ContentValues().apply{
+                put("profile",key);put("revision",if(finished)revision else start);put("offset",if(proposed!=null)offset else if(finished)0 else page.getInt("nextOffset"))
+                put("checked",System.currentTimeMillis());put("complete",if(finished&&start==revision)1 else 0)
+            },SQLiteDatabase.CONFLICT_REPLACE)
+        }
+        return created||proposed==null&&!page.isNull("nextOffset")
     }
     /** A bounded incremental pass over genuine owner-supported conclusions,
      * not the number of owned or downloaded works. A semantic interest may

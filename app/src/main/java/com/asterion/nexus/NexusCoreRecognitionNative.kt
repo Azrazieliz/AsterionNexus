@@ -424,7 +424,18 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
     /** Reopen exact retained native recognition custody without refitting or
      * executing E08 again. Owner taxonomy observations can reuse this witness. */
     fun verifyTaxonomyStudySource(ref:CoreOwnerArtworkAnalysis.Ref,proof:String,evidence:JSONObject,
-                                  family:String,scope:String,signal:CancellationSignal,current:()->Unit):JSONObject =
+                                  signal:CancellationSignal,current:()->Unit):JSONObject =
+        verifyRetainedStudySource(ref,proof,evidence,null,null,signal,current)
+
+    /** Local term construction additionally needs the owner's exact family
+     * scope. Unknown-identity cohorts do not have a family or sole-subject
+     * correction and must retain the original independent source witness. */
+    fun verifyTaxonomyFamilyStudySource(ref:CoreOwnerArtworkAnalysis.Ref,proof:String,evidence:JSONObject,
+                                        family:String,scope:String,signal:CancellationSignal,current:()->Unit):JSONObject =
+        verifyRetainedStudySource(ref,proof,evidence,family,scope,signal,current)
+
+    private fun verifyRetainedStudySource(ref:CoreOwnerArtworkAnalysis.Ref,proof:String,evidence:JSONObject,
+                                        family:String?,scope:String?,signal:CancellationSignal,current:()->Unit):JSONObject =
         open(ref,signal,current){native,pin,_,_,_->
             require(p.digest(evidence)==proof&&evidence.getString("schema")=="nexus.core-native-recognition/1")
             val original=evidence.getJSONObject("original")
@@ -444,6 +455,10 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
             val raster=query(native,pin,id,"/payload/measurements/decodedRasterWitness") as? JSONObject
             val key=checkNotNull(com.ailm.android.runtime.CoreE08RasterWitness.key(raster,original.getString("sha256")))
             require(key==com.ailm.android.runtime.CoreE08RasterWitness.key(evidence.optJSONObject("decodedRasterWitness"),original.getString("sha256")))
+            val retained=JSONObject().put("source",original).put("proof",proof).put("nativeCheckpoint",witness)
+                .put("producer",pin.namespace).put("producerRevision",pin.revision).put("producerSha256",pin.sha)
+                .put("object",id).put("raster",key)
+            if(family==null||scope==null){require(family==null&&scope==null);current();return@open retained}
             val state=query(native,pin,id,"/payload/interpretationState") as String
             val taxonomy=query(native,pin,id,"/payload/taxonomy") as JSONObject
             require(state==evidence.getString("interpretation")&&p.same(taxonomy,evidence.getJSONObject("taxonomy")))
@@ -482,9 +497,7 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                 context.put("wholeSubjectRegionMeasures",measures)
             }
             current()
-            JSONObject().put("source",original).put("proof",proof).put("nativeCheckpoint",witness).put("nativeFamilyContext",context)
-                .put("producer",pin.namespace).put("producerRevision",pin.revision).put("producerSha256",pin.sha)
-                .put("object",id).put("raster",key)
+            retained.put("nativeFamilyContext",context)
         }
 
     fun recoverLearning(ref:CoreOwnerArtworkAnalysis.Ref,retained:CoreOwnerArtworkAnalysis.RetainedLearning,

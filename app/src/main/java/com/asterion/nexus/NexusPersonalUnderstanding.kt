@@ -932,6 +932,44 @@ internal object NexusPersonalUnderstanding {
             changedFacet(db,d,f,r)
         }
     }
+    /** Same native qualitative conclusion authority; a separate stable
+     * occasion slot preserves independent current confirmations without
+     * mistaking retracted/superseded generic assertions for new evidence. */
+    fun recordCreativeAmbition(c:Context,spec:NexusAmbitionInterests.Spec,occasion:String,affirmed:Boolean,eventId:String,
+        observedAt:Long,expectedRevision:Long,authority:String):Long {
+        require(eventId.startsWith("control:")&&java.util.UUID.fromString(occasion).toString()==occasion&&eventId!="control:$occasion"&&observedAt>0)
+        val original=Facet("ambition","original-creative-interest",spec.direction)
+        val f=propositionFacet(original);val scope=spec.context();val key=spec.id()
+        return submit(c,eventId,observedAt,"proposition",NexusAmbitionInterests.PREFIX+key+":"+occasion,
+            NexusAmbitionInterests.DOMAIN,"",null,JSONObject().put("facet",facetJson(original)).put("context",JSONObject(scope))
+                .put("affirmed",affirmed).put("provenance","owner-confirmed-control").put("ambition",spec.wire())
+                .put("ambitionId",key).put("occasionId",occasion),expectedRevision,expectedAuthority=authority){db,r,_->
+            changedFacet(db,NexusAmbitionInterests.DOMAIN,f,r)
+        }
+    }
+    private fun ambitionProof(db:SQLiteDatabase,spec:NexusAmbitionInterests.Spec):JSONObject? {
+        val k=term(propositionFacet(Facet("ambition","original-creative-interest",spec.direction)));val scope=spec.context()
+        val rows=db.rawQuery("""SELECT e.id,e.stamp,e.payload FROM event_facts f JOIN events e ON e.id=f.event
+            WHERE f.term=? AND e.domain='ambitions' AND e.kind='proposition' AND e.active=1""",arrayOf(k)).use{q->buildList{while(q.moveToNext()){
+                val p=JSONObject(q.getString(2));val declared=p.getJSONObject("context").let{a->canonicalContext(a.keys().asSequence().associateWith{a.getString(it)})}
+                if(!contextApplies(declared,scope))continue
+                val typed=p.optString("ambitionId")==spec.id()&&declared==scope&&p.optJSONObject("ambition")?.let{NexusAmbitionInterests.parse(it)==spec}==true
+                add(NexusAmbitionInterests.Confirmation(q.getString(0),p.optString("occasionId").takeIf{typed&&it.isNotBlank()},q.getLong(1),p.getBoolean("affirmed"),typed))
+            }}}
+        return NexusAmbitionInterests.support(spec,rows)?.put("knowledgeAuthority",evidenceIdentity(db))?.put("revision",revision(db))
+    }
+    fun creativeAmbitionProof(c:Context,spec:NexusAmbitionInterests.Spec):JSONObject?=read(c){db->ambitionProof(db,spec)}
+    fun creativeAmbitions(c:Context,authority:String,expectedRevision:Long,offset:Int,limit:Int):JSONObject=read(c){db->
+        verifyAuthority(db,authority);check(revision(db)==expectedRevision){"PREFERENCE_REVISION_CONFLICT"}
+        val n=limit.coerceIn(1,32)
+        val prefix=NexusAmbitionInterests.PREFIX
+        val rows=db.rawQuery("""SELECT payload,MAX(revision) FROM events WHERE domain='ambitions' AND kind='proposition' AND active=1 AND slot LIKE ?
+            GROUP BY substr(slot,?,64) ORDER BY substr(slot,?,64) LIMIT ? OFFSET ?""",
+            arrayOf(prefix+"%",(prefix.length+1).toString(),(prefix.length+1).toString(),(n+1).toString(),offset.coerceAtLeast(0).toString())).use{q->
+            buildList{while(q.moveToNext())add(NexusAmbitionInterests.parse(JSONObject(q.getString(0)).getJSONObject("ambition")))}}
+        JSONObject().put("knowledgeAuthority",authority).put("revision",expectedRevision)
+            .put("ambitions",JSONArray(rows.take(n).mapNotNull{ambitionProof(db,it)})).put("nextOffset",if(rows.size>n)offset+n else JSONObject.NULL)
+    }
     /** Owner report about deliberate consumption of an already retained,
      * exact original. The reader's mutable offsets can be copied to revised
      * editions, so they are not reliable intent or consumption receipts.
@@ -2147,6 +2185,8 @@ internal object NexusPersonalUnderstanding {
         .put("consumption",if(e.kind=="consumption-purpose")JSONObject().put("action",e.payload.getString("action"))
             .put("purpose",e.payload.getString("purpose")).put("reason",e.payload.optString("reason"))
             .put("sourceReceipt",e.payload.getString("sourceReceipt")).put("corroboration",e.payload.getString("consumptionCorroboration"))else JSONObject.NULL)
+        .put("ambitionConfirmation",if(e.kind=="proposition"&&e.payload.has("ambitionId"))JSONObject().put("id",e.payload.getString("ambitionId"))
+            .put("occasionId",e.payload.getString("occasionId"))else JSONObject.NULL)
         .put("facet",e.payload.optJSONObject("facet")?:JSONObject.NULL).put("context",e.payload.optJSONObject("context")?:JSONObject(e.work?.context.orEmpty()))
         .put("featureSource",e.payload.optString("featureSource").takeIf{it.isNotBlank()}?:JSONObject.NULL)
         .put("featureReceipt",e.payload.optString("featureReceipt").takeIf{it.isNotBlank()}?:JSONObject.NULL)

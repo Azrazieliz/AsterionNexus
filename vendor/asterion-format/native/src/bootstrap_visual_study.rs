@@ -461,6 +461,9 @@ impl NativeSession{
             if profile=="K01"{
                 let identity=&root["payload"]["data"]["character"]["identity"]["canonicalForm"];
                 if !identity.is_string()||q["identity"]!=*identity{return Err("E_IDENTITY: retained Character identity required".into())}
+                if !measurement_only&&manifest.exports.contains_key("knowledge.reconcile"){
+                    return Err("E_SCOPE: complete Character uses its own acquired signed reconciliation law".into())
+                }
                 if !measurement_only&&manifest.exports.contains_key("character.observations"){
                     previous_study=self.invoke_metered(&json!({"operation":"character.observations","inputs":{}}),b,cancel.clone())?["result"]["observations"].clone();
                 }
@@ -956,7 +959,7 @@ impl NativeSession{
                 let z=report["composedChannelMAE"].as_array();
                 a.zip(z).is_none_or(|(a,z)|a.iter().zip(z).all(|(a,z)|z.as_f64().zip(a.as_f64())
                     .is_some_and(|(z,a)|z<=a+1./255.)))
-            }else{true};
+            }else{profile!="K01"};
             report["independentEvolution"]=json!({"domain":profile,"parent":self.source.revision(),
                 "scope":"measured-domain-refit","purposeAffinity":"not-remeasured",
                 "priorSemanticObservationsRetainedInParent":true,"independentlyAccepted":false,
@@ -1000,6 +1003,33 @@ impl NativeSession{
                 let (model,assessment)=crate::knowledge_appearance::learn_regions(bank,b)?;
                 rule["fields"]["regional"]=json!({"op":"const","value":model});
                 report["survey"]=assessment;
+            }
+        }
+        if character&&independent&&!measurement_only&&q["characterStudyEvidence"].is_array(){
+            if previous_study.is_null(){return Err("E_EVIDENCE: exact retained Character observations".into())}
+            let incumbent=self.invoke_metered(&json!({"operation":"character.appearance","inputs":{"strength":1}}),b,cancel.clone())?["result"]["condition"].clone();
+            let mut candidate=json!({"model":rule["fields"]["model"]["value"],"strength":1});
+            if rule["fields"]["regional"]["value"].is_object(){candidate["regional"]=rule["fields"]["regional"]["value"].clone();}
+            let source_sha=self.source.reader.preserved_sha256().ok_or("E_PERMISSION: preserved Character predecessor")?.to_string();
+            if crate::knowledge_appearance::preserve_confirmed_variation(&incumbent,&mut candidate,b)?{
+                let comparison=crate::knowledge_appearance::evaluate_confirmed_variation(&incumbent,&candidate,&previous_study,q,
+                    self.source.namespace(),self.source.revision(),&source_sha,b)?;
+                rule["fields"]["model"]["value"]=candidate["model"].clone();
+                if candidate["regional"].is_object(){rule["fields"]["regional"]=json!({"op":"const","value":candidate["regional"]});}
+                else if let Some(fields)=rule["fields"].as_object_mut(){fields.remove("regional");}
+                report["appearance"]["supported"]=json!(candidate["model"]["stable"].as_array().ok_or("E_INTEGRITY: stable region roster")?.iter().filter(|v|**v==true).count());
+                report["independentEvolution"]["selectedByMeasuredComparison"]=comparison["selectedByMeasuredComparison"].clone();
+                report["characterVariationComparison"]=comparison;
+                let mut retained=Vec::new();
+                for record in previous_study["evaluation"]["characterVariationControls"].as_array().into_iter().flatten().chain(q["characterStudyControls"].as_array().into_iter().flatten()){
+                    b.charge(crate::native_program::value_bytes(record,b.limits.memory_bytes,0)?,0)?;
+                    retained.push(record.clone());
+                }
+                report["characterVariationControls"]=json!(retained);
+                report["survey"]["geometryAtlasRetained"]=json!(true);
+            }else{
+                report["characterVariationComparison"]=json!({"schema":"asterion.k01-confirmed-appearance-comparison/1",
+                    "selectedByMeasuredComparison":false,"reason":"canonical appearance graph or retained regional source roster changed"});
             }
         }
         if profile=="K03"&&!spatial.is_null(){

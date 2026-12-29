@@ -371,17 +371,18 @@ internal object NexusOriginalInitiative {
      * proposed direction remain attached, while native ideation can choose a
      * different coherent original. */
     fun enqueueInferredObjective(c:Context,objectiveId:String,revision:String,profile:String,direction:String,
-                                 signal:CancellationSignal,evidenceReceipt:String):String{
+                                 signal:CancellationSignal,evidenceReceipt:String,project:String?=null):String{
         require(objectiveId.isNotBlank()&&revision.isNotBlank()&&profile in profiles&&direction.isNotBlank()&&evidenceReceipt.isNotBlank())
         val id=UUID.nameUUIDFromBytes(p.utf8(p.canonical(JSONObject().put("objective",objectiveId).put("revision",revision)))).toString()
         load(c,id)?.let{work->
             require(!work.has("explicitBrief")&&work.getString("objective")==objectiveId&&work.getString("objectiveRevision")==revision&&
-                work.getString("profile")==profile&&work.getString("inferredDirection")==direction&&work.getString("objectiveEvidence")==evidenceReceipt)
+                work.getString("profile")==profile&&work.getString("inferredDirection")==direction&&work.getString("objectiveEvidence")==evidenceReceipt&&work.optString("requestedProject")==project.orEmpty())
             return id
         }
         signal.throwIfCanceled()
         val native=producer(c,profile,signal);val ideation=producer(c,"E07",signal)
-        val work=JSONObject().put("id",id).put("profile",profile).put("objective",objectiveId).put("objectiveRevision",revision)
+        if(project!=null)require(DurableWorkspace(File(c.filesDir,"art-reconstruction-v1")).projects().any{it.id==project})
+        val work=JSONObject().put("id",id).put("profile",profile).put("objective",objectiveId).put("objectiveRevision",revision).put("requestedProject",project.orEmpty())
             .put("inferredDirection",direction).put("objectiveEvidence",evidenceReceipt).put("phase","idea").put("due",0L)
             .put("producer",NexusPrivateReviewSource.uri(c,native).toString()).put("ideation",NexusPrivateReviewSource.uri(c,ideation).toString())
             .put("preference",preference(c,profile)).put("ideas",JSONArray()).put("explore",true).put("ownerAccepted",false)

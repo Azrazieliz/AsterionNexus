@@ -1090,3 +1090,11 @@ mod affine_regional_tests{
     }
 
 }
+
+#[path="knowledge_character_variation.rs"]mod character_variation;
+pub(crate) fn preserve_confirmed_variation(incumbent:&Value,candidate:&mut Value,b:&mut Budget<'_>)->Result<bool>{
+    character_variation::preserve_variation(incumbent,candidate,b)
+}
+pub(crate) fn evaluate_confirmed_variation(incumbent:&Value,candidate:&Value,previous:&Value,input:&Value,authority:&str,revision:&str,source_sha:&str,b:&mut Budget<'_>)->Result<Value>{
+    character_variation::evaluate(incumbent,candidate,previous,input,authority,revision,source_sha,b)
+}

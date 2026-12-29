@@ -925,8 +925,17 @@ internal object NexusVisualKnowledge {
     fun create(c:Context,type:String,brief:String,uris:List<Uri>,prior:JSONObject?,reuse:List<JSONObject>,signal:CancellationSignal,fps:Int,artist:String,documents:List<Uri>,shapes:List<Uri>,
                producer:NexusPrivateReviewSource.Binding,project:String?=null,reviewed:NexusMeasuredProduction.Route?=null,
                motion:NexusMotionAreas?=null,signedCreator:NexusSignedCreatorTask.Authority?=null,
-               intakeBatch:String?=null,beforeCommit:()->Unit={},autonomousStudy:JSONObject?=null,exactOriginals:List<String>?=null,progress:(String)->Unit):JSONObject{
+               intakeBatch:String?=null,beforeCommit:()->Unit={},autonomousStudy:JSONObject?=null,exactOriginals:List<String>?=null,characterStudyEvidence:JSONArray?=null,progress:(String)->Unit):JSONObject{
         if(exactOriginals!=null)require(exactOriginals.size==uris.size&&exactOriginals.all(p.sha::matches))
+        val independentCharacter=characterStudyEvidence?.let{proof->
+            require(type=="K01"&&prior!=null&&producer.kind=="knowledge"&&NexusCharacterVariationStudy.eligible(prior)&&proof.length()==uris.size)
+            val items=(0 until proof.length()).map(proof::getJSONObject);require(items.all{it.optBoolean("ownerConfirmed")&&p.sha.matches(it.getString("receiptProof"))})
+            require(items.map{it.getString("sha")}==exactOriginals&&items.map{it.getString("sha")}.distinct().size==items.size&&
+                items.count{it.getString("characterStudyRole")==NexusCharacterVariationStudy.TEACHING}>=2&&items.count{it.getString("characterStudyRole")==NexusCharacterVariationStudy.POSITIVE}>=1&&
+                items.count{it.getString("characterStudyRole")==NexusCharacterVariationStudy.NEGATIVE}>=2)
+            items
+        }
+
         if(autonomousStudy!=null){
             require(type in setOf("K02","K04","K06")&&prior==null&&signedCreator==null&&reviewed==null&&
                 p.uuid.matches(autonomousStudy.getString("namespace"))&&autonomousStudy.optString("profile")==type)
@@ -1054,7 +1063,25 @@ internal object NexusVisualKnowledge {
         if(rebind)require(parents.length()==inherited.length()){"The replacement introduces additional dependencies"}
         val oldCount=originals.length()
         val heldCount=if(independent&&previous!=null)when(type){"K02"->2;"K03","K04"->1;else->0}else 0
-        if(scalable&&uris.isNotEmpty()){
+        val characterControls=JSONArray()
+        if(independentCharacter!=null){
+            // Withheld sources never enter the appearance fit nor its full
+            // regional bank. Preserve their exact derived observations in the
+            // separately verified comparison for later predecessor checks.
+            val teach=independentCharacter.indices.filter{independentCharacter[it].getString("characterStudyRole")==NexusCharacterVariationStudy.TEACHING}
+            surveyInputs(c,creator.binding,type,originals,bank,teach.map(uris::get),signal,false,teach.map{independentCharacter[it].getString("sha")},progress)
+            val controls=independentCharacter.indices.filter{it !in teach}
+            NexusSurveyCapacity.check(c,type,creator.admission,controls.size.toLong(),signal)
+            readStudy(c,creator.binding,signal){session->for(i in controls){
+                signal.throwIfCanceled();val proof=independentCharacter[i];val sha=proof.getString("sha")
+                progress("Withheld independently confirmed Character source")
+                val file=NexusRasterSurvey.capture(c,uris[i],signal,review=true,expectedOriginalSha=sha)
+                val survey=NexusRasterSurvey.collect(c,file,session,creator.binding.revision,signal,true,true){step->progress("Held-out original · $step")}
+                survey.remove("lift")
+                val view=projection(c,Uri.fromFile(file),signal,true,isolated=true);require(view.getString("sha256")==sha&&survey.getString("sha256")==sha)
+                characterControls.put(JSONObject().put("proof",proof).put("original",view).put("survey",survey))
+            }}
+        }else if(scalable&&uris.isNotEmpty()){
             surveyInputs(c,creator.binding,type,originals,bank,uris,signal,false,
                 exactOriginals?:signedCreator?.task?.originals?.map{it.sha},progress)
         }else for((i,uri) in uris.withIndex()){
@@ -1119,6 +1146,8 @@ internal object NexusVisualKnowledge {
             request.put("motionRegions",regions).put("motionTransport","exact-hex/1")
         }
         if(bank.length()>0)request.put("surveys",bank)
+        if(independentCharacter!=null)request.put("characterStudyEvidence",JSONArray(independentCharacter)).put("characterStudyControls",characterControls)
+
         if(meshes.length()>0)request.put("meshes",meshes)
         if(selector!=null)request.put("meshSelectorOrdinal",selector)
         if(written.length()>0)request.put("written",written)
@@ -1128,7 +1157,7 @@ internal object NexusVisualKnowledge {
         }
         if(type=="K01"){
             val original=checkNotNull(prior)
-            request.put("identity",original.getString("title")).put("predecessor",JSONObject()
+            request.put("identity",original.optString("canonicalIdentity",original.getString("title"))).put("predecessor",JSONObject()
                 .put("profile","K01").put("namespace",namespace).put("revision",original.getString("revision")))
         }else predecessor?.let{request.put("predecessor",it.rule)}
         if(measurementOnly)request.put("measurementOnly",true).put("predecessor",measurementPredecessor(creator.binding))

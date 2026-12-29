@@ -117,6 +117,16 @@ internal object NexusPreferencePeer {
                     command.scope.context,"control:"+command.eventId,command.observedAt,command.expected,command.expectedAuthority)
                 JSONObject().put("revision",revision).put("eventId",command.eventId)
             }
+            p.CREATIVE_AMBITION->{
+                val command=p.creativeAmbition(request,System.currentTimeMillis())
+                val revision=model.recordCreativeAmbition(c,command.spec,command.occasion,command.affirmed,"control:"+command.eventId,
+                    command.observedAt,command.expected,command.authority)
+                // The ordinary creative worker independently studies current
+                // confirmed evidence; the receipt itself launches no work.
+                runCatching{NexusInitiativeWorker.nudge(c,"creative")}
+                JSONObject().put("revision",revision).put("knowledgeAuthority",command.authority).put("eventId",command.eventId)
+                    .put("kind","creative-ambition-confirmation").put("ambition",command.spec.id()).put("affirmed",command.affirmed)
+            }
             p.CONSUMPTION->{
                 val command=p.consumption(request,System.currentTimeMillis())
                 val revision=model.recordExactConsumption(c,command.scope.domain,command.scope.context,command.sha,command.action,command.purpose,command.reason,

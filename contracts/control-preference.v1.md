@@ -48,6 +48,36 @@ JSON request. Methods have prefix `asterion.control.preference.v1.`.
   applies. Contradictory incomparable scopes return uncertainty rather than
   an arbitrarily selected assertion. Reply includes `kind: "proposition"`,
   `eventId`, `revision`, `knowledgeAuthority`, and `affirmed`.
+- `creative_ambition`: `eventId`, independently allocated `occasionId` (a
+  canonical UUID for a genuinely distinct owner deliberation, not another
+  record of the same exchange), `profile` E01–E07, exact owner-confirmed
+  `direction`, `affirmed` Boolean, optional exact existing `project` UUID,
+  `context: {recipient: "nexus", purpose: "creation", horizon: "ongoing"}`,
+  `ownerConfirmed: true`, original `observedAt`, `expectedAuthority`, and
+  `expectedRevision`. This records a qualitative ongoing creative interest,
+  not an explicit job, rating, requested interval, acquisition, or a
+  statement about a temporary assistant. Keep the same direction/project
+  identity for the same interest; reuse an occasion ID for a correction of
+  that occasion, never for a new independent confirmation. Exact replay
+  returns the existing event; another record on the same occasion does not
+  add support. `retract` withdraws a prior owner report. Generic statements,
+  copied quotations, agent suggestions, taste scores and hypothetical goals
+  do not satisfy this contract. The reply acknowledges `eventId`, `revision`,
+  `knowledgeAuthority`, `kind: "creative-ambition-confirmation"`, exact
+  `ambition` identity and `affirmed`; no producer operation occurs on Binder.
+  The ordinary creative worker may establish an inferred `ongoing-interest`
+  objective only on at least two active, distinct confirmed occasions in
+  this exact scope. Applicable active denials prevent autonomous pursuit;
+  explicit active/same-direction owner objectives take precedence. One
+  independently originated interpretation progresses under ordinary exact
+  producer and verified-retention/publication fences. After a successful
+  generation this interest is dormant (`waiting-evidence`), with no inferred
+  interval or production quota. A later genuinely distinct active owner
+  confirmation observed after that completion may justify the next
+  generation; completing work or changing unrelated preferences never does.
+  Manual pause/cancellation, authority replacement and withdrawn support
+  cannot silently reactivate the interest. This is separate from spontaneous
+  creative initiative and from an explicit `objective_mutate` request.
 - `consumption_purpose`: `domain`, optional scoped `context`, `eventId`,
   exact registered original `sha256`, `action` (`read`, `replay`, `return`,
   `choose`, or `finish`), `purpose` (`personal-appreciation`, `inspection`,
