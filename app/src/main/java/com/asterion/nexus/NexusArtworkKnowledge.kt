@@ -299,7 +299,7 @@ internal object NexusArtworkKnowledge {
         return Prepared(rules,context,JSONArray(sources.map{it.pin}))
     }
     fun prepare(c:Context,selected:List<JSONObject>,seed:String,plan:NexusArtworkPlan,signal:CancellationSignal,profile:String="E01",
-                referenceGrid:NexusCanvasCapacity.Grid?=null,referenceWireBytes:Long=0):Prepared{
+                referenceGrid:NexusCanvasCapacity.Grid?=null,referenceWireBytes:Long=0,subordinateStylePin:JSONObject?=null):Prepared{
         require(profile in setOf("E01","E02","E03","E04"))
         require(selected.map{it.getString("namespace")}.distinct().size==selected.size)
         for(role in setOf("K02","K03","K04"))require(selected.count{it.getString("profile")==role}<=1)
@@ -540,11 +540,14 @@ internal object NexusArtworkKnowledge {
                 reference?.let{visualReferences.put(it)}
             }
         }
-        val subordinateStyle=if(plan.coarseMatchedStyleDetail&&plan.renderingProtocol=="coverage-native/2"&&style!=null&&profile in setOf("E01","E02")&&
-            context.optJSONObject("styleAuthority")?.let{p.same(it,style.pin)}==true)
-            try{NexusProjectStyleDetail.selected(c,style.row,sources.filter{it.pin.getString("profile")=="K01"}.map{it.row},profile,signal)}
-            catch(cancel:android.os.OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();null}
-            else null
+        val subordinateStyle=subordinateStylePin?.let{exact->
+            val selectedStyle=checkNotNull(style)
+            require(plan.coarseMatchedStyleDetail&&plan.renderingProtocol=="coverage-native/2"&&profile in setOf("E01","E02")&&
+                context.optJSONObject("styleAuthority")?.let{p.same(it,selectedStyle.pin)}==true)
+            checkNotNull(NexusProjectStyleDetail.selected(c,selectedStyle.row,sources.filter{it.pin.getString("profile")=="K01"}.map{it.row},profile,exact,signal)){
+                "The exact admitted subordinate style detail law is unavailable"
+            }
+        }
         subordinateStyle?.let{detail->
             // The authored style still controls its normal scene grammar.
             // This measured subset only supplies local coarse residuals.

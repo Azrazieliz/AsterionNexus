@@ -63,7 +63,7 @@ internal object NexusArtworkJobs {
                 q.optString("originalInitiative")==initiative&&q.optString("originalRepairOf")==repairOf.orEmpty()}}.singleOrNull()
     }
     data class Variation(val producer:NexusPrivateReviewSource.Binding,val knowledge:List<JSONObject>,val plan:NexusArtworkPlan,
-                         val grid:NexusCanvasCapacity.Grid,val width:Int,val height:Int,val seed:String,val localizerDigest:String?=null)
+                         val grid:NexusCanvasCapacity.Grid,val width:Int,val height:Int,val seed:String,val localizerDigest:String?=null,val subordinateStylePin:JSONObject?=null)
     /** Recover the exact authored run rather than guess which selections or
      * noise produced its PNG. A variation may retain the historical signed
      * edition even when a new edition is active; current authority is checked. */
@@ -86,7 +86,7 @@ internal object NexusArtworkJobs {
         }
         val grid=NexusCanvasCapacity.Grid(producer.revision,request.getInt("gridWidth"),request.getInt("gridHeight"),request.getString("head"),request.optBoolean("packedTexture"))
         return Variation(producer,knowledge,plan(request.getJSONObject("plan")),grid,request.getInt("width"),request.getInt("height"),request.getString("seed"),
-            request.optString("subjectLocalizerDigest").takeIf(p.sha::matches))
+            request.optString("subjectLocalizerDigest").takeIf(p.sha::matches),request.optJSONObject("subordinateStylePin"))
     }
     @Synchronized fun enqueue(c:Context,pin:NexusPrivateReviewSource.Binding,selected:List<JSONObject>,w:Int,h:Int,seed:String,
                               project:String?,plan:NexusArtworkPlan,signal:CancellationSignal,variation:Variation?=null,privateReview:NexusArtworkPrivateReview.Opening?=null,
@@ -137,6 +137,17 @@ internal object NexusArtworkJobs {
                 NexusArtworkSubjectLocalization.forCharacters(c,pin,selected.filter{it.optString("profile")=="K01"}.map{NexusCharacterReceipt.identity(it)?:it.getString("title")}.toSet())
             }catch(error:Exception){signal.throwIfCanceled();null}
             localizer?.let{request.put("subjectLocalizerDigest",it)}
+        }
+        if(privateReview==null&&requestedPlan.coarseMatchedStyleDetail){
+            val frozen=when{
+                originalRepairOf!=null->checkNotNull(read(c,originalRepairOf)).getJSONObject("request").optJSONObject("subordinateStylePin")
+                variation!=null->variation.subordinateStylePin?.takeIf{old->
+                    selected.singleOrNull{it.optString("profile")=="K04"}?.getString("sha256")==old.getJSONObject("authority").getString("sha256")&&
+                    selected.singleOrNull{it.optString("profile")=="K01"}?.getString("sha256")==old.getJSONObject("subject").getString("sha256")
+                }
+                else->NexusProjectStyleDetail.pinForJob(c,selected,requestedPlan)
+            }
+            frozen?.let{request.put("subordinateStylePin",it)}
         }
         val id=p.digest(request);val old=read(c,id)
         if(old!=null&&old.getString("state") in setOf("queued","running","complete"))return id
@@ -322,7 +333,7 @@ class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){
             production.use{NexusIntegratedExecutables.learningLease(c,pin.profile){
                 NexusProgressiveCanvas.run(c,pin,q.optString("originalBrief").takeIf{it.isNotBlank()} ?: if(pin.profile=="E02")"Original realistic photograph" else "Original anime illustration",width,height,q.getString("seed"),knowledge,null,null,signal,
                     approved=frame,project=if(privateReview==null)project else null,artwork=plan,
-                    subjectLocalizerDigest=q.optString("subjectLocalizerDigest").takeIf(p.sha::matches),
+                    subjectLocalizerDigest=q.optString("subjectLocalizerDigest").takeIf(p.sha::matches),subordinateStylePin=q.optJSONObject("subordinateStylePin"),
                     originalInitiative=initiative,originalSelection=q.optString("originalSelection").takeIf{it.isNotBlank()},onTechnicalFailure=initiative?.let{{evidence:JSONObject->NexusArtworkJobs.technicalFailure(c,id,generation,evidence)}},
                     onSaved=if(privateReview==null)({saved=it})else null,privateReview=privateReview,
                     onPrivateSaved=if(privateReview!=null)({privateSaved=it})else null){message->

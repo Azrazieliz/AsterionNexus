@@ -1364,6 +1364,100 @@ internal object NexusOriginalInitiative {
             .put("revision",row.getString("revision")).put("sha",row.getString("sha256"));put(c,w)
         return NexusOriginalArtistVoice.selection(c,definition,row,signal)
     }
+    /** Construct a distinct native working K05 only when a real paired
+     * rejected/unproven use and new independent original speech coexist.
+     * Held-out words/audio, including the current trial, never teach it. */
+    private fun originalVoiceCorrectiveSelection(c:Context,w:JSONObject,definition:JSONObject,incumbent:JSONObject,literal:String,
+                                                 signal:CancellationSignal):JSONObject?{
+        val project=w.getString("project")
+        val incumbentPin=NexusKnowledgeFiles.binding(incumbent)
+        val oldProof=incumbent.getJSONObject("originalArtistIdentity")
+        val old=oldProof.getJSONArray("sources").let{a->(0 until a.length()).map(a::getJSONObject)}
+        if(old.any{it.getString("literalSha256")==literal})return null
+        val previous=w.optJSONObject("originalVoiceCorrectiveConstruction")
+        if(previous?.optBoolean("retained")==true){
+            val pin=NexusPrivateReviewSource.parse(c,Uri.parse(previous.getString("uri")))
+            val row=NexusKnowledgeFiles.metadata(c,pin)
+            val proof=row.getJSONObject("originalArtistIdentity");val lineage=proof.getJSONObject("correctiveLineage")
+            require(row.getString("manifestChunk")==previous.getString("manifest")&&p.same(proof,previous.getJSONObject("proof"))&&
+                NexusCreatorDownstreamFeedback.exactVoiceRepairTrigger(c,incumbentPin,lineage)&&
+                (0 until proof.getJSONArray("sources").length()).none{proof.getJSONArray("sources").getJSONObject(it).getString("literalSha256")==literal})
+            return NexusOriginalArtistVoice.selection(c,definition,row,signal)
+        }
+        val evidence=NexusCreatorDownstreamFeedback.voiceRepairEvidence(c,incumbentPin)?:return null
+        val prior=read(c){rows(it,"project=? AND profile='E06' AND phase='finished'",arrayOf(project),"updated DESC,id DESC")}
+        // Even when a signed paired proof could not be retained, don't
+        // recycle words from an already attempted held-out project work.
+        val tested=prior.filter{work->work.optJSONObject("originalVoiceIdentity")?.let{p.same(it,definition)}==true&&
+            (work.has("originalVoiceUse")||work.has("originalVoiceIncumbentUse"))}
+        val testedWorks=tested.map{it.getString("id")}.toSet()
+        val excludedLiterals=evidence.excludedLiterals+tested.map{p.digest(authoredBrief(it))}
+        val excludedAudio=evidence.excludedAudio+tested.flatMap{work->listOfNotNull(work.optJSONObject("originalVoiceUse"),work.optJSONObject("originalVoiceIncumbentUse"))
+            .flatMap{decision->listOf(decision.optString("baseline"),decision.optString("candidate"))}.filter(p.sha::matches)}
+        fun permissible(source:JSONObject)=source.optString("work") !in testedWorks&&
+            source.optJSONObject("definition")?.let{p.same(it,definition)}==true&&
+            NexusOriginalVoiceRepairComparison.sourceAllowed(source,literal,excludedLiterals,excludedAudio,old.first().getString("route"))
+        val originals=prior.mapNotNull{it.optJSONObject("originalVoiceObservation")}.filter(::permissible)
+        val different=originals.filter{NexusOriginalVoiceRepairComparison.newSource(it,old)}
+        if(different.isEmpty()){
+            // A failed held-out monologue must never be recycled as teaching.
+            // If no genuinely new source is available and this incumbent has
+            // never delivered verified positive paired use, the next already
+            // authored original may itself become an independent ordinary
+            // source (no conditioned held-out trial of this text).
+            val status=NexusCreatorDownstreamFeedback.summary(c,incumbentPin,pairedVoiceOnly=true)
+            if(previous==null&&!status.optBoolean("verifiedPositiveUse")&&
+                literal !in excludedLiterals&&!w.has("explicitBrief")&&!w.has("originalVoiceUse")&&!w.has("originalVoiceIncumbentUse")){
+                w.put("originalVoiceIndependentSourceDuty",JSONObject().put("schema","nexus.original-voice-independent-source-duty/1")
+                    .put("incumbent",incumbentPin.sha).put("literal",literal)
+                    .put("triggerOutput",evidence.trigger.getString("outputSha256")).put("triggerEvidence",p.digest(evidence.trigger))
+                    .put("conditionedVoiceClaimed",false));put(c,w)
+            }
+            return null
+        }
+        // New evidence first, then the still-eligible prior source roster,
+        // keeping a shared vocal foundation wherever possible. Native K05
+        // admission still demands its existing three distinct originals.
+        val cohort=if(previous!=null){
+            previous.getJSONObject("proof").getJSONArray("sources").let{a->(0 until a.length()).map(a::getJSONObject)}
+        }else NexusOriginalArtistVoice.cohort(definition,listOf(different.first())+old.filter(::permissible)+different+originals)
+        if(cohort.size!=3||cohort.none{NexusOriginalVoiceRepairComparison.newSource(it,old)}||!cohort.all(::permissible))return null
+        val creator=NexusApprovedCreateEdition.open(c,"E09",null,signal)
+        val attempt=p.digest(JSONObject().put("incumbent",incumbentPin.sha).put("creator",creator.sha)
+            .put("roots",JSONArray(cohort.map{it.getJSONObject("source").getString("sha")}.sorted())))
+        if(previous==null&&prior.any{it.optJSONObject("originalVoiceCorrectiveConstruction")?.optString("attempt")==attempt})return null
+        val lineage=previous?.getJSONObject("proof")?.getJSONObject("correctiveLineage")
+            ?:NexusOriginalVoiceRepairComparison.lineage(incumbent,evidence.trigger,attempt)
+        require(lineage.getString("attempt")==attempt&&NexusCreatorDownstreamFeedback.exactVoiceRepairTrigger(c,incumbentPin,lineage))
+        val proof=NexusOriginalArtistVoice.proof(definition,cohort,lineage)
+        if(previous==null){
+            w.put("originalVoiceCorrectiveConstruction",JSONObject().put("attempt",attempt).put("proof",proof).put("retained",false));put(c,w)
+        }else require(p.same(previous.getJSONObject("proof"),proof))
+        fun current(){
+            checkInitiative(c,w.getString("id"),signal)
+            require(NexusKnowledgeFiles.requireStudySelection(c,incumbent)==incumbentPin&&
+                NexusCreatorDownstreamFeedback.exactVoiceRepairTrigger(c,incumbentPin,lineage))
+            val currentEvidence=checkNotNull(NexusCreatorDownstreamFeedback.voiceRepairEvidence(c,incumbentPin))
+            for(observation in cohort){
+                require(observation.getString("literalSha256") !in currentEvidence.excludedLiterals&&
+                    observation.getJSONObject("source").getString("sha") !in currentEvidence.excludedAudio)
+                val exact=checkNotNull(load(c,observation.getString("work")))
+                require(exact.getString("phase")=="finished"&&p.same(exact.getJSONObject("originalVoiceObservation"),observation)&&
+                    p.same(exact.getJSONObject("result"),observation.getJSONObject("source"))&&
+                    p.same(exact.getJSONObject("originalVoiceIdentity"),definition))
+            }
+        }
+        current()
+        for(observation in cohort){
+            val exact=checkNotNull(load(c,observation.getString("work")))
+            require(p.same(exactOriginalVoiceWork(c,exact,definition,signal),observation.getJSONObject("source")))
+        }
+        val row=NexusOriginalArtistVoice.construct(c,creator,definition,cohort,signal,::current,corrective=lineage)
+        val pin=NexusKnowledgeFiles.requireStudySelection(c,row)
+        w.getJSONObject("originalVoiceCorrectiveConstruction").put("retained",true).put("uri",NexusPrivateReviewSource.uri(c,pin).toString())
+            .put("manifest",row.getString("manifestChunk")).put("sha",pin.sha);put(c,w)
+        return NexusOriginalArtistVoice.selection(c,definition,row,signal)
+    }
     private fun sound(c:Context,w:JSONObject,signal:CancellationSignal){
         val pin=binding(c,w,"producer");val project=w.getString("project");val idea=authoredBrief(w)
         if(w.getString("profile")=="E06"){
@@ -1403,7 +1497,23 @@ internal object NexusOriginalInitiative {
             val seed=if(definition?.has("character")==true)checkNotNull(definition).getString("identity")else w.getString("id")
             val result=NexusVoicePhrases.produce(c,pin,idea,seed,180,null,false,signal,project=project,literalText=true,
                 originalInitiative=w.getString("id"),progress={})
-            if(knowledge!=null){
+            var repair:JSONObject?=null
+            if(knowledge!=null&&definition!=null&&!w.has("originalVoiceIndependentSourceDuty")){
+                try{repair=originalVoiceCorrectiveSelection(c,w,definition,knowledge,p.digest(idea),signal)}
+                catch(cancel:OperationCanceledException){throw cancel}
+                catch(e:Exception){
+                    signal.throwIfCanceled()
+                    if(NexusResidentBudget.retryablePressure(e))throw e
+                    w.put("originalVoiceCorrectionUnavailable",e.javaClass.simpleName);put(c,w)
+                }
+            }
+            val sourceDuty=w.optJSONObject("originalVoiceIndependentSourceDuty")
+            if(sourceDuty!=null){
+                require(sourceDuty.getString("schema")=="nexus.original-voice-independent-source-duty/1"&&
+                    (knowledge==null||sourceDuty.getString("incumbent")==knowledge.getString("sha256"))&&sourceDuty.getString("literal")==p.digest(idea)&&
+                    !sourceDuty.getBoolean("conditionedVoiceClaimed"))
+            }
+            if(knowledge!=null&&sourceDuty==null){
                 // The exact same original script is actually rendered both
                 // with and without the selected native K05. Only the
                 // delivered source-envelope witness and non-regressed PCM
@@ -1412,24 +1522,51 @@ internal object NexusOriginalInitiative {
                     val candidate=NexusVoicePhrases.produce(c,pin,idea,seed,180,knowledge,false,signal,
                         project=project,literalText=true,originalInitiative=w.getString("id"),progress={})
                     val measurement=NexusOriginalArtistVoice.compare(c,knowledge,result,candidate,p.digest(idea),w.getString("id"),signal)
-                    w.put("originalVoiceUse",measurement);put(c,w)
-                    fun retainPair(){
-                        try{NexusCreatorDownstreamFeedback.retainPairedOriginalVoice(c,knowledge,result,candidate,measurement,signal)}
+                    w.put("originalVoiceIncumbentUse",p.copy(measurement));put(c,w)
+                    fun retainPair(row:JSONObject,output:NexusIntegratedResults.Saved,decision:JSONObject){
+                        try{NexusCreatorDownstreamFeedback.retainPairedOriginalVoice(c,row,result,output,decision,signal)}
                         catch(cancel:OperationCanceledException){throw cancel}
                         catch(e:Exception){signal.throwIfCanceled();w.put("originalVoicePairEvidenceUnavailable",e.javaClass.simpleName);put(c,w)}
                     }
-                    if(!measurement.getBoolean("selected"))retainPair()
-                    if(measurement.getBoolean("selected")){
+                    var selectedKnowledge=knowledge
+                    var selectedOutput=candidate
+                    var selectedMeasurement=measurement
+                    val corrective=repair
+                    if(definition!=null&&corrective!=null){
+                        try{
+                                val alternative=NexusVoicePhrases.produce(c,pin,idea,seed,180,corrective,false,signal,
+                                    project=project,literalText=true,originalInitiative=w.getString("id"),progress={})
+                                val observed=NexusOriginalArtistVoice.compare(c,corrective,result,alternative,p.digest(idea),w.getString("id"),signal)
+                                val comparison=NexusOriginalVoiceRepair.compare(c,candidate,alternative,knowledge,corrective,
+                                    p.digest(idea),w.getString("id"),observed,signal)
+                                val qualified=comparison.getBoolean("selected")&&NexusOriginalVoiceRepair.select(c,definition,knowledge,corrective,comparison,signal)
+                                w.put("originalVoiceCorrectiveComparison",p.copy(comparison).put("activated",qualified));put(c,w)
+                                observed.put("correctiveComparison",comparison).put("selected",qualified)
+                                if(qualified){
+                                    measurement.put("selected",false).put("supersededByMeasuredCorrection",true)
+                                    retainPair(knowledge,candidate,measurement)
+                                    selectedKnowledge=corrective;selectedOutput=alternative;selectedMeasurement=observed
+                                }else retainPair(corrective,alternative,observed)
+                        }catch(cancel:OperationCanceledException){throw cancel}
+                        catch(e:Exception){
+                            signal.throwIfCanceled()
+                            if(NexusResidentBudget.retryablePressure(e))throw e
+                            w.put("originalVoiceCorrectionUnavailable",e.javaClass.simpleName);put(c,w)
+                        }
+                    }
+                    w.put("originalVoiceUse",selectedMeasurement);put(c,w)
+                    if(!selectedMeasurement.getBoolean("selected"))retainPair(selectedKnowledge,selectedOutput,selectedMeasurement)
+                    if(selectedMeasurement.getBoolean("selected")){
                         checkInitiative(c,w.getString("id"),signal)
-                        NexusKnowledgeFiles.requireStudySelection(c,knowledge)
+                        NexusKnowledgeFiles.requireStudySelection(c,selectedKnowledge)
                         w.optJSONObject("projectNarrativeSpeaker")?.let{narrative->w.put("characterVoiceDelivered",JSONObject()
                             .put("utterance",narrative.getString("utteranceKey")).put("character",narrative.getJSONObject("character"))
-                            .put("voiceDefinition",checkNotNull(definition).getString("identity")).put("sha256",candidate.sha)
+                            .put("voiceDefinition",checkNotNull(definition).getString("identity")).put("sha256",selectedOutput.sha)
                             .put("measuredEnvelopeUse",true).put("independentIdentityAccepted",false))}
-                        w.put("audioCandidate",candidate.sha).put("unresolvedClipping",false).put("unresolvedSilentPhrase",false);put(c,w)
-                        val delivered=NexusSoundLibrary.publish(c,candidate,signal).item
-                        retainPair()
-                        finish(c,w,output(candidate),delivered);return
+                        w.put("audioCandidate",selectedOutput.sha).put("unresolvedClipping",false).put("unresolvedSilentPhrase",false);put(c,w)
+                        val delivered=NexusSoundLibrary.publish(c,selectedOutput,signal).item
+                        retainPair(selectedKnowledge,selectedOutput,selectedMeasurement)
+                        finish(c,w,output(selectedOutput),delivered);return
                     }
                 }catch(e:OperationCanceledException){throw e}catch(e:Exception){
                     if(NexusResidentBudget.retryablePressure(e))throw e

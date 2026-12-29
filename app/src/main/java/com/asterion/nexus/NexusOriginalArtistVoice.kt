@@ -129,23 +129,28 @@ internal object NexusOriginalArtistVoice {
             }.take(3)
         }.firstOrNull{it.size==3}?:emptyList()
     }
-    fun proof(definition:JSONObject,rows:List<JSONObject>):JSONObject{
+    fun proof(definition:JSONObject,rows:List<JSONObject>,corrective:JSONObject?=null):JSONObject{
         require(rows.size==3&&cohort(definition,rows).size==3)
         return JSONObject().put("schema","nexus.authored-original-artist-reference/1").put("definition",definition)
             .put("sources",JSONArray(rows.map{p.copy(it)})).put("ownerAccepted",false)
             .put("independentIdentityAccepted",false).put("externalPerformer",false)
+            .apply{corrective?.let{require(NexusOriginalVoiceRepairComparison.validLineage(it));put("correctiveLineage",it)}}
     }
     fun validateProof(value:JSONObject){
         require(value.getString("schema")=="nexus.authored-original-artist-reference/1"&&value.get("ownerAccepted")==false&&
             value.get("independentIdentityAccepted")==false&&value.get("externalPerformer")==false)
         val rows=value.getJSONArray("sources")
         require(rows.length()==3&&cohort(value.getJSONObject("definition"),(0 until rows.length()).map(rows::getJSONObject)).size==3)
+        value.optJSONObject("correctiveLineage")?.let{lineage->
+            require(NexusOriginalVoiceRepairComparison.validLineage(lineage)&&
+                (0 until rows.length()).none{rows.getJSONObject(it).getString("literalSha256")==lineage.getString("triggerLiteral")})
+        }
     }
     /** Reopen exact selected outputs before constructing and at every
      * materialization custody fence. The source callback binds to current
      * finished work, not arbitrary generated-content locators. */
-    fun construct(c:Context,creator:NexusPrivateReviewSource.Binding,definition:JSONObject,rows:List<JSONObject>,signal:CancellationSignal,recheck:()->Unit):JSONObject{
-        val proof=proof(definition,rows);val project=definition.getString("project")
+    fun construct(c:Context,creator:NexusPrivateReviewSource.Binding,definition:JSONObject,rows:List<JSONObject>,signal:CancellationSignal,recheck:()->Unit,corrective:JSONObject?=null):JSONObject{
+        val proof=proof(definition,rows,corrective);val project=definition.getString("project")
         fun current(){
             recheck();signal.throwIfCanceled()
             for(row in rows)saved(c,row.getJSONObject("source"))
@@ -208,6 +213,9 @@ internal object NexusOriginalArtistVoice {
     }
     fun projectSelection(c:Context,definition:JSONObject,signal:CancellationSignal):JSONObject?{
         validateIdentity(definition)
+        try{NexusOriginalVoiceRepair.active(c,definition,signal)?.let{return it}}
+        catch(cancel:android.os.OperationCanceledException){throw cancel}
+        catch(_:Exception){signal.throwIfCanceled()} // retain prior independent working voice
         val project=definition.getString("project");var cursor:NexusResultIndex.Cursor?=null
         var best:JSONObject?=null;var bestRank=Int.MIN_VALUE
         do{
@@ -215,6 +223,7 @@ internal object NexusOriginalArtistVoice {
             val page=NexusResultIndex.page(c,NexusResultIndex.Filter(project=project,profile="K05",knowledgeOnly=true),cursor,16)
             for(item in page.items){
                 val row=NexusKnowledgeFiles.current(c,item.ref.id)?:continue
+                if(row.optJSONObject("originalArtistIdentity")?.has("correctiveLineage")==true)continue
                 val known=try{selection(c,definition,row,signal)}catch(e:android.os.OperationCanceledException){throw e}
                 catch(_:Exception){signal.throwIfCanceled();null}
                 if(known!=null){

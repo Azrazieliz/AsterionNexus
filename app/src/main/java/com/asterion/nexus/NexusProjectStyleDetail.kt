@@ -164,14 +164,35 @@ internal object NexusProjectStyleDetail {
             .put("sourceAuthority",authority).put("scope","native-coarse-residual-detail-only")
     }
     data class Detail(val rule:JSONObject,val attachment:JSONObject,val proof:JSONObject)
-    fun selected(c:Context,style:JSONObject,characters:List<JSONObject>,profile:String,signal:CancellationSignal):Detail?{
+    /** Job admission pins a retained subordinate, never picks one while
+     * resuming an existing image. Only the exact same style/subject contract
+     * may keep a pinned measured representation in a controlled variation. */
+    fun pinForJob(c:Context,selected:List<JSONObject>,plan:NexusArtworkPlan):JSONObject?{
+        if(!plan.coarseMatchedStyleDetail||plan.renderingProtocol!="coverage-native/2")return null
+        val style=selected.singleOrNull{it.optString("profile")=="K04"}?:return null
+        val subject=selected.singleOrNull{it.optString("profile")=="K01"}?:return null
+        if(style.optBoolean("visual"))return null
+        val authority=pin(style);val row=NexusKnowledgeFiles.current(c,NexusSubordinateStyleLaw.namespace(authority))?:return null
+        if(!row.optBoolean("subordinateStyleStudy")||!row.optBoolean("visual"))return null
+        val proof=row.getJSONObject("autonomousStudy").getJSONObject("subordinateStyle")
+        val identity=NexusCharacterReceipt.identity(subject)?:return null
+        if(!p.same(authority,proof.getJSONObject("authority"))||
+            !NexusSubordinateStyleLaw.distinctSubject(proof,subject.getString("namespace"),identity))return null
+        return JSONObject().put("authority",authority).put("subordinate",pin(row))
+            .put("subject",pin(subject)).put("subjectIdentity",identity)
+    }
+    fun selected(c:Context,style:JSONObject,characters:List<JSONObject>,profile:String,expected:JSONObject,signal:CancellationSignal):Detail?{
         if(profile !in setOf("E01","E02")||style.optBoolean("visual")||characters.size!=1)return null
         val authority=pin(style);val subject=characters.single()
-        val row=NexusKnowledgeFiles.current(c,NexusSubordinateStyleLaw.namespace(authority))?:return null
+        require(p.same(authority,expected.getJSONObject("authority"))&&p.same(pin(subject),expected.getJSONObject("subject")))
+        val subordinatePin=expected.getJSONObject("subordinate")
+        val row=NexusKnowledgeFiles.resolve(c,subordinatePin.getString("namespace"),subordinatePin.getString("sha256"))
+        require(p.same(pin(row),subordinatePin)&&row.getString("namespace")==NexusSubordinateStyleLaw.namespace(authority))
         if(!row.optBoolean("subordinateStyleStudy")||!row.optBoolean("visual"))return null
         val study=row.getJSONObject("autonomousStudy");val proof=study.getJSONObject("subordinateStyle")
         if(!p.same(authority,proof.getJSONObject("authority")))return null
         val identity=NexusCharacterReceipt.identity(subject)?:return null
+        require(identity==expected.getString("subjectIdentity"))
         if(!NexusSubordinateStyleLaw.distinctSubject(proof,subject.getString("namespace"),identity))return null
         NexusKnowledgeFiles.requireStudySelection(c,style);NexusKnowledgeFiles.requireStudySelection(c,row)
         val fit=signedFit(c,row,proof,signal)?:return null

@@ -65,7 +65,8 @@ internal object NexusCreatorPairedVoiceUseCore {
         val baselineMeasured=decision.optLong("baselineClipped",-1L)>=0
         val qualified=accepted&&old!=next&&baselineMeasured
         val diagnostic=!accepted&&(nativeMeasurement.optBoolean("diagnosticFailure")||clipping>0L||
-            (notes?.optLong("regressedNotes",0L)?:0L)>0L||additional?.optBoolean("selected")==false)
+            (notes?.optLong("regressedNotes",0L)?:0L)>0L||additional?.optBoolean("selected")==false||
+                decision.optJSONObject("correctiveComparison")?.optBoolean("actualRegression")==true)
         val pair=JSONObject().put("schema",SCHEMA).put("baselineId",baseline.getString("id")).put("baselineReceiptSha256",baselineReceiptSha)
             .put("baselineSha256",old).put("candidateId",candidate.getString("id")).put("candidateReceiptSha256",candidateReceiptSha)
             .put("candidateSha256",next).put("literalSha256",literal).put("singing",singing).put("sameAuthoredScore",singing)

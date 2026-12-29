@@ -119,6 +119,14 @@ internal object NexusCreatorDownstreamFeedback {
                 put("failure",if(value.optBoolean("diagnosticFailure"))1 else 0)
             },SQLiteDatabase.CONFLICT_REPLACE)
         }
+        fun paired(c:Context,pin:NexusPrivateReviewSource.Binding,visit:(JSONObject)->Unit){
+            readableDatabase.rawQuery("SELECT output FROM uses WHERE knowledge=? ORDER BY output",arrayOf(pin.sha)).use{r->
+                while(r.moveToNext()){
+                    val actual=runCatching{checked(c,pin,r.getString(0))}.getOrNull()
+                    if(actual?.has("pairedOriginalVoice")==true)visit(actual)
+                }
+            }
+        }
         fun example(c:Context,pin:NexusPrivateReviewSource.Binding,positive:Boolean,pairedVoiceOnly:Boolean=false):JSONObject?{
             val field=if(positive)"positive"else "failure";val flag=if(positive)"verifiedPositiveUse"else "diagnosticFailure"
             for(table in if(pin.profile=="K04")listOf("uses","regional_uses") else listOf("uses"))
@@ -143,6 +151,31 @@ internal object NexusCreatorDownstreamFeedback {
                     if(failure!=null)put("diagnosticEvidenceSha256",p.digest(failure)).put("diagnosticOutputSha256",failure.getString("outputSha256"))
                 }.put("productionQualityAccepted",false).put("causalUtilityEstablished",false)
         }
+    }
+    data class VoiceRepairEvidence(val trigger:JSONObject,val excludedLiterals:Set<String>,val excludedAudio:Set<String>)
+    private fun actualVoiceRepairTrigger(value:JSONObject):Boolean{
+        val pair=value.optJSONObject("pairedOriginalVoice")?:return false
+        return !pair.getBoolean("selected")&&(pair.getBoolean("diagnosticFailure")||
+            pair.optBoolean("sameOutputBytes")&&pair.optBoolean("baselinePcmMeasured"))
+    }
+    fun voiceRepairEvidence(c:Context,pin:NexusPrivateReviewSource.Binding):VoiceRepairEvidence?{
+        require(pin.profile=="K05")
+        var trigger:JSONObject?=null
+        val literals=hashSetOf<String>();val audio=hashSetOf<String>()
+        Index(c).use{index->index.paired(c,pin){value->
+            val pair=value.getJSONObject("pairedOriginalVoice")
+            literals.add(pair.getString("literalSha256"));audio.add(pair.getString("baselineSha256"));audio.add(pair.getString("candidateSha256"))
+            if(actualVoiceRepairTrigger(value)&&(trigger==null||
+                value.getBoolean("diagnosticFailure")&&!checkNotNull(trigger).getBoolean("diagnosticFailure")))trigger=value
+        }}
+        return trigger?.let{VoiceRepairEvidence(it,literals,audio)}
+    }
+    fun exactVoiceRepairTrigger(c:Context,pin:NexusPrivateReviewSource.Binding,lineage:JSONObject):Boolean{
+        if(!NexusOriginalVoiceRepairComparison.validLineage(lineage)||lineage.getString("sha256")!=pin.sha||
+            lineage.getString("revision")!=pin.revision||lineage.getString("namespace")!=pin.namespace)return false
+        val value=checked(c,pin,lineage.getString("triggerOutput"))?:return false
+        return actualVoiceRepairTrigger(value)&&p.digest(value)==lineage.getString("triggerEvidence")&&
+            value.getJSONObject("pairedOriginalVoice").getString("literalSha256")==lineage.getString("triggerLiteral")
     }
     fun priority(summary:JSONObject?):Int=when{
         summary?.optBoolean("verifiedPositiveUse")!=true->0

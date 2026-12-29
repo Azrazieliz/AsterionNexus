@@ -427,7 +427,7 @@ internal object NexusProgressiveCanvas {
             checkSignedConditioning:((JSONArray)->Unit)?=null,artwork:NexusArtworkPlan?=null,
             privateReview:NexusArtworkPrivateReview.Opening?=null,onPrivateSaved:((NexusArtworkPrivateReview.Result)->Unit)?=null,
             subjectLocalizerDigest:String?=null,originalInitiative:String?=null,originalSelection:String?=null,
-            onTechnicalFailure:((JSONObject)->Unit)?=null,progress:(String)->Unit){
+            onTechnicalFailure:((JSONObject)->Unit)?=null,subordinateStylePin:JSONObject?=null,progress:(String)->Unit){
         require((signedTask==null)==(checkSignedTask==null)&&(signedTask==null)==(checkSignedConditioning==null))
         originalInitiative?.let{require(p.uuid.matches(it)&&project!=null&&artwork!=null&&privateReview==null&&signedTask==null&&measurement==null&&pin.kind=="integrated")}
         require(onTechnicalFailure==null||originalInitiative!=null)
@@ -474,7 +474,7 @@ internal object NexusProgressiveCanvas {
             ?:uri?.let{NexusRasterSurvey.capture(c,it,signal,approved?.original?:Long.MAX_VALUE)}
         require((source==null)==(rect==null))
         if(rect!=null)require(!rect.isEmpty&&Rect(0,0,width,height).contains(rect))
-        val nativeArtwork=if(artworkCorrection)NexusArtworkKnowledge.prepareCorrection(c,selected,signal,pin.profile)else artwork?.let{NexusArtworkKnowledge.prepare(c,selected,seed,it,signal,pin.profile,approved?.grid,JNI_REQUEST_BYTES)}
+        val nativeArtwork=if(artworkCorrection)NexusArtworkKnowledge.prepareCorrection(c,selected,signal,pin.profile)else artwork?.let{NexusArtworkKnowledge.prepare(c,selected,seed,it,signal,pin.profile,approved?.grid,JNI_REQUEST_BYTES,subordinateStylePin)}
         val localizer=subjectLocalizerDigest?.let{digest->
             require(privateReview==null&&measurement==null&&route==null&&artwork!=null&&pin.kind=="integrated")
             NexusArtworkSubjectLocalization.read(c,pin,digest)

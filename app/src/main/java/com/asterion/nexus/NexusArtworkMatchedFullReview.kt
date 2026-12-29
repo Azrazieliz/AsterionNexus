@@ -190,7 +190,8 @@ internal object NexusArtworkMatchedFullReview {
         if(candidate==null){
             progress("Replaying one exact retained full-resolution Artwork in private")
             NexusProgressiveCanvas.run(c,opening.pin,before.getString("brief"),variation.width,variation.height,variation.seed,variation.knowledge,
-                null,null,signal,approved=frame,artwork=variation.plan,privateReview=opening,onPrivateSaved={candidate=it},progress=progress)
+                null,null,signal,approved=frame,artwork=variation.plan,privateReview=opening,onPrivateSaved={candidate=it},
+                subordinateStylePin=variation.subordinateStylePin,progress=progress)
             val actual=checkNotNull(candidate)
             NexusPhoneReview.save(resultFile,JSONObject().put("candidate",opening.pin.sha).put("baseline",selected.saved.sha).put("work",actual.work))
         }
