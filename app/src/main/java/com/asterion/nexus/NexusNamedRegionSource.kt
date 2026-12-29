@@ -51,6 +51,16 @@ internal object NexusNamedRegionSource {
         val key get()=p.digest(concept)
         // An internal opaque key never goes into the canonical K07 namespace.
         val term get()="OPEN0"+key
+        // Independent signatures/publications are provenance, not extra
+        // examples. Compare the exact interpretation of one original.
+        // Distinct bounds or polarity stay inconclusive, never a vote.
+        fun agreesWith(other:Claim):Boolean =
+            sha==other.sha&&bytes==other.bytes&&concept==other.concept&&name==other.name&&
+                definition==other.definition&&positive==other.positive&&
+                extent.length()==other.extent.length()&&
+                (0 until extent.length()).all{extent.getLong(it)==other.extent.getLong(it)}&&
+                bounds.length()==other.bounds.length()&&
+                (0 until bounds.length()).all{bounds.getLong(it)==other.bounds.getLong(it)}
     }
 
     /** Retain only source-attached envelopes from one selected image. No

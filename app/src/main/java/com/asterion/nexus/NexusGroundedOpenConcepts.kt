@@ -75,10 +75,22 @@ internal object NexusGroundedOpenConcepts {
             .put("partition",if(held)"held" else "study").put("independentAssertion",claim.assertion)
             .put("attestationSha256",claim.receipt).put("annotationPublicKey",claim.publicKey).put("publisher",publication.publisher)
     }
+    private fun agreeing(candidates:List<NexusDownloadV11Store.NamedRegionClaim>):Boolean =
+        candidates.firstOrNull()?.claim?.let{first->candidates.all{first.agreesWith(it.claim)}}==true
+
+    private fun matchesPin(row:NexusDownloadV11Store.NamedRegionClaim,pin:JSONObject):Boolean =
+        row.claim.receipt==pin.getString("claimReceipt")&&row.publisher==pin.getString("publisher")&&
+            row.publication==pin.getString("publication")&&row.claim.publicKey==pin.getString("publicKey")&&
+            p.same(row.lineage.wire(),pin.getJSONObject("lineage"))&&
+            row.claim.positive==pin.getBoolean("positive")&&p.canonical(row.claim.bounds)==p.canonical(pin.getJSONArray("bounds"))&&
+            p.canonical(row.claim.extent)==p.canonical(pin.getJSONArray("extent"))
+
     private fun memberCurrent(c:Context,db:SQLiteDatabase,m:Member,auth:Authority,ref:CoreOwnerArtworkAnalysis.Ref):Boolean{
         return StandaloneRuntime.e08SemanticOriginalCurrent(m.source)&&m.location.matchesRevision(StandaloneRuntime.nexusRatingSource(m.source.imageId))&&
-            group(m.source.sha)==m.group&&NexusDownloadV11Store(c).use{it.namedRegionClaims(m.source.sha,m.source.bytes,auth.trust)
-                .any{r->r.claim.receipt==m.claim.receipt&&r.publication==m.publication.publication&&r.lineage==m.publication.lineage}}&&
+            group(m.source.sha)==m.group&&NexusDownloadV11Store(c).use{store->
+                val current=store.namedRegionClaims(m.source.sha,m.source.bytes,auth.trust).filter{it.claim.key==m.claim.key}
+                agreeing(current)&&current.any{row->matchesPin(row,m.pin())}
+            }&&
             db.rawQuery("""SELECT 1 FROM fusion_native_recognition_evidence WHERE image_id=? AND source_revision=?
                 AND edition=? AND authority=? AND proof=?""",arrayOf(m.source.imageId.toString(),m.revision,ref.edition,ref.authority.toString(),m.proof)).use{it.moveToFirst()}
     }
@@ -119,7 +131,8 @@ internal object NexusGroundedOpenConcepts {
             changed
         }
     }
-    private fun cohort(c:Context,db:SQLiteDatabase,key:String,auth:Authority,ref:CoreOwnerArtworkAnalysis.Ref,signal:CancellationSignal):List<Member>{
+    private fun cohort(c:Context,db:SQLiteDatabase,key:String,auth:Authority,ref:CoreOwnerArtworkAnalysis.Ref,signal:CancellationSignal,incumbent:JSONObject?):List<Member>{
+        val retainedPins=incumbent?.getJSONArray("sourcePins")?.let(::array)?.associateBy{it.getString("sha")}.orEmpty()
         val members=mutableListOf<Member>()
         val definition=mutableSetOf<Triple<String,String,String>>()
         NexusDownloadV11Store(c).use{store->
@@ -129,10 +142,13 @@ internal object NexusGroundedOpenConcepts {
                     val sha=r.getString(0);val bytes=r.getLong(1)
                     val candidates=store.namedRegionClaims(sha,bytes,auth.trust).filter{it.claim.key==key}
                     candidates.forEach{definition.add(Triple(it.claim.concept,it.claim.name,it.claim.definition))}
-                    // Conflicting/inconclusive assertions about this exact
-                    // original cannot be turned into a clean example.
-                    if(candidates.size!=1)continue
-                    val publication=candidates.single()
+                    // Agreements count once; a conflicting definition,
+                    // polarity or pixel region remains inconclusive. Preserve
+                    // the exact already-qualified receipt and partition.
+                    if(!agreeing(candidates))continue
+                    val pin=retainedPins[sha]
+                    val publication=if(pin!=null)candidates.singleOrNull{matchesPin(it,pin)}?:continue
+                        else candidates.minWithOrNull(compareBy({it.claim.receipt},{it.publication}))?:continue
                     val source=StandaloneRuntime.e08SemanticOriginal(sha,Long.MAX_VALUE)?.takeIf{it.bytes==bytes}?:continue
                     val location=StandaloneRuntime.nexusRatingSource(source.imageId)?:continue
                     val revision=com.ailm.android.runtime.exactReviewSourceRevision(source.imageId,location)?:continue
@@ -196,10 +212,10 @@ internal object NexusGroundedOpenConcepts {
                     arrayOf<Any?>(System.currentTimeMillis()+wait,state,attempt,retained?.toString(),retained?.toString(),key))
             }
             try{
-                val source=cohort(c,db,key,auth,ref,signal)
+                val incumbent=due.third?.takeIf{current(c,db,key,it,head,auth,ref)}
+                val source=cohort(c,db,key,auth,ref,signal,incumbent)
                 if(!sufficient(source)){finish("insufficient-independent-named-polarities",null);return@use added}
                 val first=source.first().claim
-                val incumbent=due.third?.takeIf{current(c,db,key,it,head,auth,ref)}
                 val pins=JSONArray(source.map{it.pin()})
                 if(incumbent!=null){
                     val candidatePins=array(pins).map(p::digest).toSet()
@@ -283,11 +299,7 @@ internal object NexusGroundedOpenConcepts {
         if(!StandaloneRuntime.e08SemanticOriginalCurrent(source)||group(source.sha)!=pin.getString("group")||
             com.ailm.android.runtime.exactReviewSourceRevision(source.imageId,location)!=pin.getString("sourceRevision"))return false
         val current=NexusDownloadV11Store(c).use{it.namedRegionClaims(source.sha,source.bytes,auth.trust).filter{m->m.claim.key==key}}
-        return current.size==1&&current.single().let{row->
-            row.claim.receipt==pin.getString("claimReceipt")&&row.publisher==pin.getString("publisher")&&
-                row.publication==pin.getString("publication")&&row.claim.publicKey==pin.getString("publicKey")&&
-                p.same(row.lineage.wire(),pin.getJSONObject("lineage"))
-        }&&db.rawQuery("""SELECT 1 FROM fusion_native_recognition_evidence WHERE image_id=? AND source_revision=? AND edition=? AND authority=? AND proof=?""",
+        return agreeing(current)&&current.any{row->matchesPin(row,pin)}&&db.rawQuery("""SELECT 1 FROM fusion_native_recognition_evidence WHERE image_id=? AND source_revision=? AND edition=? AND authority=? AND proof=?""",
             arrayOf(source.imageId.toString(),pin.getString("sourceRevision"),ref.edition,ref.authority.toString(),pin.getString("proof"))).use{it.moveToFirst()}
     }
     private fun current(c:Context,db:SQLiteDatabase,key:String,record:JSONObject,head:JSONObject,auth:Authority,ref:CoreOwnerArtworkAnalysis.Ref):Boolean{

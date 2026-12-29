@@ -30,6 +30,19 @@ class NexusNamedRegionSourceTest {
         val accepted=assertNotNullClaim(actual,trust)
         assertFalse(accepted.positive)
         assertEquals("https://ontology.org/concept/7",accepted.concept)
+        val duplicate=assertNotNullClaim(sign(p.copy(assertion).put("annotation","https://publisher.org/annotation/2")),trust)
+        assertNotEquals(accepted.receipt,duplicate.receipt)
+        assertTrue(accepted.agreesWith(duplicate))
+        assertTrue(duplicate.agreesWith(accepted))
+        for(conflict in listOf(p.copy(assertion).put("positive",true),
+            p.copy(assertion).put("bounds",JSONArray(listOf(2,2,10,20))),
+            p.copy(assertion).put("extent",JSONArray(listOf(41,50))),
+            p.copy(assertion).put("name","Different name"),
+            p.copy(assertion).put("definition","Different definition"))){
+            val different=assertNotNullClaim(sign(conflict),trust)
+            assertFalse(accepted.agreesWith(different))
+            assertFalse(different.agreesWith(accepted))
+        }
         assertNull(NexusNamedRegionSource.verify(actual,trust,"other.org",sha,1234))
         assertNull(NexusNamedRegionSource.verify(actual,trust,"publisher.org","b".repeat(64),1234))
         assertNull(NexusNamedRegionSource.verify(actual,trust,"publisher.org",sha,1235))
