@@ -13,6 +13,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.ailm.android.runtime.FusionDuplicateConsolidation
+import com.ailm.android.runtime.PersonalRating
 import com.ailm.android.runtime.StandaloneRuntime
 import kotlinx.coroutines.*
 
@@ -106,7 +107,7 @@ internal fun DuplicateComparisonSheet(
                                 RadioButton(selected=keeper==item.id,enabled=!saving&&!opening,onClick={keeper=item.id})
                                 Column(Modifier.weight(1f)) {
                                     Text(item.name,style=MaterialTheme.typography.titleSmall)
-                                    Text("$origin · "+if(item.rating<0)"Unrated" else "${item.rating}/100")
+                                    Text("$origin · "+if(!PersonalRating.isScore(item.rating))"Unrated" else "${item.rating}/100")
                                     item.source.path?.let{Text(it,style=MaterialTheme.typography.bodySmall)}
                                     if(item.personalTags.isNotBlank())Text(item.personalTags.replace("|",", "),style=MaterialTheme.typography.bodySmall)
                                     TextButton(enabled=!saving&&!opening,onClick={

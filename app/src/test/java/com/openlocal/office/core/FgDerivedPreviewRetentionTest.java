@@ -22,8 +22,8 @@ public class FgDerivedPreviewRetentionTest {
         File temporary=entry(new File(root,"temporary"),'d',now+60000,now,20);
         File original=new File(root,"source-original.mp4");Files.write(original.toPath(),new byte[200]);
         File staging=new File(root,"unfinished-download.part");Files.write(staging.toPath(),new byte[20]);
-        assertEquals(2,FgDerivedPreviewRetention.prune(root,recent,40,now));
-        assertFalse(cold.exists());assertFalse(temporary.exists());
+        assertEquals(1,FgDerivedPreviewRetention.prune(root,recent,40,now));
+        assertTrue(cold.exists());assertFalse(temporary.exists());
         assertTrue(warm.exists());assertTrue(recent.exists());assertTrue(original.exists());assertTrue(staging.exists());
     }
     @Test public void noAgeExpirationForDurableAndNeverEvictKeep()throws Exception{
@@ -39,8 +39,8 @@ public class FgDerivedPreviewRetentionTest {
     @Test public void visibleMemoryEntryOutranksOldDiskTimestamp()throws Exception{
         File root=Files.createTempDirectory("preview-memory-recency").toFile();
         long now=System.currentTimeMillis();
-        File visible=entry(new File(root,"webp-aa"),'a',0,now-30000,20);
-        File old=entry(new File(root,"webp-bb"),'b',0,now-10000,20);
+        File visible=entry(new File(root,"temporary"),'a',now+60000,now-30000,20);
+        File old=entry(new File(root,"temporary"),'b',now+60000,now-10000,20);
         assertEquals(1,FgDerivedPreviewRetention.prune(root,null,20,now,
             file->file.equals(visible)?now:file.lastModified()));
         assertTrue(visible.exists());assertFalse(old.exists());

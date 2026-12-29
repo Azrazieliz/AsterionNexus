@@ -5,7 +5,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Real, local preference supervision from the user's explicit 0..100 scores.
+ * Real, local preference supervision from the user's explicit signed -100..100 scores.
  *
  * Two complementary learners:
  * - Retractable per-Fusion-feature residuals (subject/theme preferences).
@@ -32,7 +32,7 @@ internal class ArtworkPreferenceLearning(private val prefs: SharedPreferences) {
     )
 
     fun evidence(features: Collection<String>,maximumAdjustment:Double=15.0): Evidence {
-        require(maximumAdjustment in 0.0..50.0)
+        require(maximumAdjustment in 0.0..100.0)
         val votes = features.asSequence().filter(canonical::matches)
             .distinct().mapNotNull { id ->
                 val count = prefs.getInt("count_" + id, 0)
@@ -118,13 +118,13 @@ internal class ArtworkPreferenceLearning(private val prefs: SharedPreferences) {
      * even if another model is selected or current observations are absent.
      * An unchanged historical sample is not deleted merely for being old. */
     fun retractSupersededEdit(imageId:Int,newScore:Int,sourceReplaced:Boolean,currentRevision:String?)=synchronized(prefs){
-        require(imageId>0&&newScore in -1..100)
+        require(imageId>0&&PersonalRating.isInput(newScore))
         val old=prefs.getString("image_$imageId",null)?.let{runCatching{JSONObject(it)}.getOrNull()}
             ?:return@synchronized
         val revision=old.optString("sourceRevision").takeIf{it.isNotBlank()}
-        if(newScore<0||sourceReplaced||old.optInt("stars",-1)!=newScore||
+        if(newScore==PersonalRating.UNRATED||sourceReplaced||old.optInt("stars",PersonalRating.UNRATED)!=newScore||
             (revision!=null&&currentRevision!=null&&revision!=currentRevision)){
-            revise(imageId,-1,null,emptyList(),reusePriorVisual=false)
+            revise(imageId,PersonalRating.UNRATED,null,emptyList(),reusePriorVisual=false)
         }
     }
 
@@ -142,7 +142,7 @@ internal class ArtworkPreferenceLearning(private val prefs: SharedPreferences) {
         reusePriorVisual:Boolean = true,
         sourceRevision:String?=null,
     ) = synchronized(prefs) {
-        require(imageId > 0 && stars in -1..100 &&
+        require(imageId > 0 && PersonalRating.isInput(stars) &&
             (sourceRevision==null||sourceRevision.matches(Regex("[a-f0-9]{64}"))))
         val key = "image_$imageId"
         val old = prefs.getString(key, null)?.let {
@@ -157,17 +157,17 @@ internal class ArtworkPreferenceLearning(private val prefs: SharedPreferences) {
             }
         }
 
-        val oldManual = old?.optInt("stars", -1) ?: -1
-        val oldBase = old?.optInt("baseline", -1) ?: -1
+        val oldManual = old?.optInt("stars", PersonalRating.UNRATED) ?: PersonalRating.UNRATED
+        val oldBase = old?.optInt("baseline", PersonalRating.UNRATED) ?: PersonalRating.UNRATED
         val oldDifference = (oldManual - oldBase).toDouble()
         val oldTags = old?.optJSONArray("features")?.let { list ->
             (0 until list.length()).map(list::optString)
         }.orEmpty()
         val oldVisual = readJsonList(old?.optJSONArray("visual"))
-        val oldLabelValid = oldManual in 0..100 && oldBase in 0..100
+        val oldLabelValid = PersonalRating.isScore(oldManual) && PersonalRating.isScore(oldBase)
         if (oldLabelValid && oldTags.isNotEmpty()) change(oldTags, -1, oldDifference)
 
-        val validLabel = stars in 0..100 && baseline != null && baseline in 0..100
+        val validLabel = PersonalRating.isScore(stars) && baseline != null && PersonalRating.isScore(baseline)
         val currentTags = features.filter(canonical::matches).distinct().sorted()
         val currentVisual = when {
             ArtworkVisualPreferenceModel.valid(visualFeatures) -> visualFeatures

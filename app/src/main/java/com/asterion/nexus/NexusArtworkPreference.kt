@@ -1,5 +1,6 @@
 package com.asterion.nexus
 
+import com.ailm.android.runtime.PersonalRating
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
@@ -15,11 +16,11 @@ import java.io.File
  * unavailable or poorly calibrated learner never substitutes a magic score,
  * writes a rating, rejects a request or declares artistic acceptance. */
 internal object NexusArtworkPreference {
-    private const val VERSION="nexus.e01-owner-preference/1"
+    private const val VERSION="nexus.e01-owner-preference/signed-rating-1"
     private const val DIM=12
-    private const val LATENT="nexus.e01-learned-visual-preference/1"
-    private const val LATENT_BANK="nexus.e01-learned-visual-preference-bank/1"
-    private class Database(c:Context):SQLiteOpenHelper(c,"nexus-e01-preference.sqlite",null,5){
+    private const val LATENT="nexus.e01-learned-visual-preference/signed-rating-1"
+    private const val LATENT_BANK="nexus.e01-learned-visual-preference-bank/signed-rating-1"
+    private class Database(c:Context):SQLiteOpenHelper(c,"nexus-e01-preference.sqlite",null,6){
         private fun library(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE library_observations(id TEXT PRIMARY KEY, sha TEXT NOT NULL, source TEXT NOT NULL, cohort TEXT NOT NULL, embedding TEXT NOT NULL)")
         }
@@ -31,22 +32,26 @@ internal object NexusArtworkPreference {
             db.execSQL("CREATE INDEX personal_vectors_revocation ON personal_vectors(revoked,k)")
         }
         override fun onCreate(db:SQLiteDatabase){
-            db.execSQL("CREATE TABLE observations(sha TEXT PRIMARY KEY, rating_sha TEXT NOT NULL, cohort TEXT NOT NULL, score INTEGER NOT NULL CHECK(score BETWEEN 0 AND 100), features TEXT NOT NULL,embedding TEXT)")
+            db.execSQL("CREATE TABLE observations(sha TEXT PRIMARY KEY, rating_sha TEXT NOT NULL, cohort TEXT NOT NULL, score INTEGER CHECK(score IS NULL OR score BETWEEN -100 AND 100), features TEXT NOT NULL,embedding TEXT)")
             library(db);shared(db)
         }
         override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){
-            require(old in 1..4&&new==5)
+            require(old in 1..5&&new==6)
             if(old==1){
                 db.execSQL("ALTER TABLE observations ADD COLUMN rating_sha TEXT NOT NULL DEFAULT ''")
                 db.execSQL("UPDATE observations SET rating_sha=sha")
             }
             if(old<3)db.execSQL("ALTER TABLE observations ADD COLUMN embedding TEXT")
             if(old<4)library(db)
-            shared(db)
+            if(old<5)shared(db)
+            db.execSQL("CREATE TABLE signed_observations(sha TEXT PRIMARY KEY, rating_sha TEXT NOT NULL, cohort TEXT NOT NULL, score INTEGER CHECK(score IS NULL OR score BETWEEN -100 AND 100), features TEXT NOT NULL,embedding TEXT)")
+            db.execSQL("INSERT INTO signed_observations SELECT sha,rating_sha,cohort,NULL,features,embedding FROM observations")
+            db.execSQL("DROP TABLE observations")
+            db.execSQL("ALTER TABLE signed_observations RENAME TO observations")
         }
     }
-    private fun file(c:Context)=AtomicFile(File(c.noBackupFilesDir,"e01-preference-model.json"))
-    private fun latentFile(c:Context)=AtomicFile(File(c.noBackupFilesDir,"e01-learned-preference-models.json"))
+    private fun file(c:Context)=AtomicFile(File(c.noBackupFilesDir,"e01-signed-preference-model.json"))
+    private fun latentFile(c:Context)=AtomicFile(File(c.noBackupFilesDir,"e01-signed-learned-preference-models.json"))
     internal fun wantsLatent(model:JSONObject?,revision:String,head:String?):Boolean=
         model?.optString("schema")==LATENT&&model.optString("revision")==revision&&model.optString("head")==head
     private fun latent(full:JSONObject):JSONObject?{
@@ -119,7 +124,7 @@ internal object NexusArtworkPreference {
     }
     private fun prediction(coefficients:DoubleArray,x:DoubleArray):Double{
         require(coefficients.size==x.size)
-        return x.indices.sumOf{coefficients[it]*x[it]}.coerceIn(0.0,100.0)
+        return x.indices.sumOf{coefficients[it]*x[it]}.coerceIn(-100.0,100.0)
     }
     /** Record a rating only after it has actually been committed to Library. */
     @Synchronized fun record(c:Context,saved:NexusIntegratedResults.Saved,native:JSONObject){
@@ -130,7 +135,7 @@ internal object NexusArtworkPreference {
         val ratingIdentity=NexusArtworkLibrary.ratingIdentity(c,saved,native)
         val actual=NexusRegistry(c).fileRating(ratingIdentity)
         Database(c).use{db->
-            if(actual<0)db.writableDatabase.delete("observations","sha=?",arrayOf(saved.sha))else{
+            if(!PersonalRating.isScore(actual))db.writableDatabase.execSQL("UPDATE observations SET score=NULL WHERE sha=?",arrayOf(saved.sha))else{
                 val full=native.optJSONObject("artworkFullRaster")?:return
                 val observation=native.optJSONObject("review")?:return
                 require(native.getString("encodedSha256")==saved.sha)
@@ -144,15 +149,15 @@ internal object NexusArtworkPreference {
         }
     }
     internal fun libraryRating(c:Context,asset:JSONObject):Int{
-        val rights=asset.optJSONObject("memoryRights")?:return -1
-        if(rights.opt("remember")!=true||rights.opt("learn")!=true||rights.optString("rightsReceipt").isBlank())return -1
+        val rights=asset.optJSONObject("memoryRights")?:return PersonalRating.UNRATED
+        if(rights.opt("remember")!=true||rights.opt("learn")!=true||rights.optString("rightsReceipt").isBlank())return PersonalRating.UNRATED
         val metadata=asset.getJSONObject("metadata")
-        if(metadata.optString("ratingStatus")!="owner-rated")return -1
-        val declared=metadata.opt("effectiveOwnerRating") as? Number?:return -1
+        if(metadata.optString("ratingStatus")!="owner-rated"||metadata.optString("ratingScale")!=PersonalRating.SCHEMA)return PersonalRating.UNRATED
+        val declared=metadata.opt("effectiveOwnerRating") as? Number?:return PersonalRating.UNRATED
         val actual=NexusRegistry(c).fileRating(asset.getString("originalSha256"))
         // Do not infer a rating from predictions, old suggestions or a
         // different Core/Registry owner rating. Use current exact agreement.
-        return actual.takeIf{it in 0..100&&declared.toInt()==it}?:-1
+        return actual.takeIf{PersonalRating.isScore(it)&&declared.toInt()==it}?:PersonalRating.UNRATED
     }
     private fun originalEvidence(asset:JSONObject)=JSONObject().also{row->
         for(field in listOf("assetId","assetRevision","originalSha256","provenance","groups","memoryRights"))row.put(field,asset.get(field))
@@ -164,7 +169,7 @@ internal object NexusArtworkPreference {
         return Database(c).use{helper->helper.readableDatabase.rawQuery("SELECT 1 FROM library_observations WHERE id=?",arrayOf(id)).use{it.moveToFirst()}}
     }
     @Synchronized internal fun retainLibraryObservation(c:Context,asset:JSONObject,embedding:JSONObject){
-        require(libraryRating(c,asset)>=0)
+        require(PersonalRating.isScore(libraryRating(c,asset)))
         NexusCorpusEvidence.checkPinned(c,asset)
         val evidence=originalEvidence(asset)
         val sha=asset.getString("originalSha256")
@@ -367,20 +372,20 @@ internal object NexusArtworkPreference {
      * equivalent feature rows. */
     @Synchronized fun refresh(c:Context,signal:android.os.CancellationSignal){
         val filter=NexusResultIndex.Filter(profile="E01",mediaOnly=true,mime="image/png")
-        val prefs=c.getSharedPreferences("e01-preference-observation",Context.MODE_PRIVATE)
+        val prefs=c.getSharedPreferences("e01-signed-preference-observation",Context.MODE_PRIVATE)
         val cursor=prefs.getString("cursor",null)?.let{NexusResultIndex.Cursor.decode(filter.scope(),it)}
         val page=NexusResultIndex.page(c,filter,cursor,16)
         val registry=NexusRegistry(c)
         var changed=false
         val known=Database(c).use{db->db.readableDatabase.rawQuery("SELECT sha,rating_sha,score FROM observations",null).use{rows->
-            buildMap{while(rows.moveToNext())put(rows.getString(0),rows.getString(1) to rows.getInt(2))}
+            buildMap{while(rows.moveToNext())put(rows.getString(0),rows.getString(1) to (if(rows.isNull(2))PersonalRating.UNRATED else rows.getInt(2)))}
         }}
         for(item in page.items){
             signal.throwIfCanceled()
             val saved=item.media?:continue
             val identity=runCatching{NexusArtworkLibrary.ratingIdentity(c,saved)}.getOrNull()?:continue
             val rating=registry.fileRating(identity)
-            if(rating<0||known[saved.sha]==(identity to rating))continue
+            if(!PersonalRating.isScore(rating)||known[saved.sha]==(identity to rating))continue
             val review=runCatching{NexusArtworkLibrary.review(c,saved,signal)}.getOrNull()?:continue
             signal.throwIfCanceled();upsert(c,saved,review.native);changed=true
         }
@@ -389,9 +394,9 @@ internal object NexusArtworkPreference {
         prefs.edit().putString("cursor",page.next?.encode(filter.scope())).commit()
     }
     internal fun collectionStatus(c:Context,message:String){
-        c.getSharedPreferences("e01-preference-observation",Context.MODE_PRIVATE).edit().putString("libraryStatus",message.take(300)).apply()
+        c.getSharedPreferences("e01-signed-preference-observation",Context.MODE_PRIVATE).edit().putString("libraryStatus",message.take(300)).apply()
     }
-    fun collectionStatus(c:Context):String?=c.getSharedPreferences("e01-preference-observation",Context.MODE_PRIVATE).getString("libraryStatus",null)
+    fun collectionStatus(c:Context):String?=c.getSharedPreferences("e01-signed-preference-observation",Context.MODE_PRIVATE).getString("libraryStatus",null)
     fun summary(c:Context):String=runCatching{
         val model=JSONObject(file(c).readFully().toString(Charsets.UTF_8));val n=model.getInt("samples")
         val bank=runCatching{JSONObject(latentFile(c).readFully().toString(Charsets.UTF_8))}.getOrNull()
@@ -402,9 +407,9 @@ internal object NexusArtworkPreference {
             .filter{it.optString("state")=="held-out-owner-preference-prediction"&&(it.optString("cohortSource")!="library"||libraryCurrent)}
         if(qualified.isNotEmpty()){
             val best=qualified.minBy{it.getDouble("heldOutMae")}
-            "$n rated Artwork results + $library rated Library examples · learned visual preference qualified (${qualified.size} source-bound models) · held-out error ${String.format(java.util.Locale.ROOT,"%.1f",best.getDouble("heldOutMae"))}/100"
+            "$n rated Artwork results + $library rated Library examples · learned visual preference qualified (${qualified.size} source-bound models) · held-out error ${String.format(java.util.Locale.ROOT,"%.1f",best.getDouble("heldOutMae"))} points"
         }else if(model.optString("state")=="held-out-owner-preference-prediction")
-            "$n owner-rated works · held-out error ${String.format(java.util.Locale.ROOT,"%.1f",model.getDouble("heldOutMae"))}/100"
+            "$n owner-rated works · held-out error ${String.format(java.util.Locale.ROOT,"%.1f",model.getDouble("heldOutMae"))} points"
         else "$n owner-rated works · preference still unqualified"
     }.getOrDefault("No learned owner preference yet")
     @Synchronized private fun rebuild(c:Context){
@@ -418,8 +423,8 @@ internal object NexusArtworkPreference {
             db.rawQuery("SELECT sha,cohort,score,features,rating_sha,embedding FROM observations",null).use{rows->
                 while(rows.moveToNext()){
                     val sha=rows.getString(0);val actual=registry.fileRating(rows.getString(4))
-                    if(actual!=rows.getInt(2))changed.add(sha to actual)
-                    if(actual<0)continue
+                    if(actual!=(if(rows.isNull(2))PersonalRating.UNRATED else rows.getInt(2)))changed.add(sha to actual)
+                    if(!PersonalRating.isScore(actual))continue
                     generatedRatings.add(rows.getString(4))
                     val a=JSONArray(rows.getString(3));require(a.length()==DIM)
                     examples.add(Example(rows.getString(1),actual.toDouble(),DoubleArray(DIM){a.getDouble(it)}))
@@ -430,14 +435,14 @@ internal object NexusArtworkPreference {
                     }
                 }
             }
-            for((sha,score) in changed)if(score<0)db.delete("observations","sha=?",arrayOf(sha))else db.execSQL("UPDATE observations SET score=? WHERE sha=?",arrayOf(score,sha))
+            for((sha,score) in changed)if(!PersonalRating.isScore(score))db.execSQL("UPDATE observations SET score=NULL WHERE sha=?",arrayOf(sha))else db.execSQL("UPDATE observations SET score=? WHERE sha=?",arrayOf(score,sha))
             val invalid=mutableListOf<String>()
             val externalSeen=mutableSetOf<String>()
             NexusCorpusEvidence.Reader(c).use{reader->
                 db.rawQuery("SELECT id,sha,source,cohort,embedding FROM library_observations",null).use{rows->
                     while(rows.moveToNext()){
                         val sha=rows.getString(1);val actual=registry.fileRating(sha)
-                        if(actual<0||sha in generatedRatings)continue
+                        if(!PersonalRating.isScore(actual)||sha in generatedRatings)continue
                         val source=JSONObject(rows.getString(2))
                         val current=runCatching{NexusCorpusEvidence.checkPinned(reader,source)}.isSuccess
                         if(!current){invalid.add(rows.getString(0));continue}

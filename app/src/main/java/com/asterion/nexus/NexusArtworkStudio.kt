@@ -1,5 +1,7 @@
 package com.asterion.nexus
 
+import com.ailm.android.runtime.PersonalRating
+
 import android.app.Activity
 import android.os.CancellationSignal
 import androidx.compose.foundation.clickable
@@ -322,17 +324,28 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
                     }
                 }
             }
-            var rating by remember(result.work){mutableFloatStateOf(-1f)}
-            LaunchedEffect(result.work){try{rating=withContext(Dispatchers.IO){NexusArtworkPrivateReview.ownerRating(app,result)?.toFloat()?:-1f}}
+            var rating by remember(result.work){mutableFloatStateOf(PersonalRating.UNRATED.toFloat())}
+            LaunchedEffect(result.work){try{rating=withContext(Dispatchers.IO){NexusArtworkPrivateReview.ownerRating(app,result)?.toFloat()?:PersonalRating.UNRATED.toFloat()}}
                 catch(cancel:CancellationException){throw cancel}catch(e:Exception){status=e.message?:"Private review score unavailable"}}
-            Text(if(rating<0)"Owner artistic review: not rated" else "Your rating: ${rating.toInt()}/100",style=MaterialTheme.typography.bodyMedium)
-            Slider(value=if(rating<0)50f else rating,onValueChange={rating=it},valueRange=0f..100f,enabled=idle)
-            OutlinedButton(enabled=idle&&rating>=0,onClick={
+            Text(if(!PersonalRating.isScore(rating.toInt()))"Owner artistic review: not rated" else "Your rating: ${rating.toInt()}/100",style=MaterialTheme.typography.bodyMedium)
+            Slider(value=if(!PersonalRating.isScore(rating.toInt()))0f else rating,onValueChange={rating=it},valueRange=PersonalRating.MIN.toFloat()..PersonalRating.MAX.toFloat(),enabled=idle)
+            OutlinedButton(enabled=idle&&PersonalRating.isScore(rating.toInt()),onClick={
                 val score=rating.toInt();val signal=CancellationSignal();busy=signal
                 scope.launch{try{withContext(Dispatchers.IO){NexusArtworkPrivateReview.saveOwnerRating(app,job,result,score,signal)};status="Your artistic review was saved privately."}
                     catch(cancel:CancellationException){signal.cancel();throw cancel}catch(e:Exception){status=e.message?:"Private review could not be saved"}
                     finally{if(busy===signal)busy=null}}
             }){Text("Save artistic review")}
+            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                TextButton(enabled=idle,onClick={rating=0f}){Text("Neutral 0")}
+                TextButton(enabled=idle&&PersonalRating.isScore(rating.toInt()),onClick={
+                    val signal=CancellationSignal();busy=signal
+                    scope.launch{try{withContext(Dispatchers.IO){NexusArtworkPrivateReview.saveOwnerRating(app,job,result,PersonalRating.UNRATED,signal)}
+                        rating=PersonalRating.UNRATED.toFloat();status="Your artistic review was cleared."}
+                        catch(cancel:CancellationException){signal.cancel();throw cancel}
+                        catch(e:Exception){status=e.message?:"Private review could not be cleared"}
+                        finally{if(busy===signal)busy=null}}
+                }){Text("Clear rating")}
+            }
         }
         output?.let{result->
             val uri=NexusIntegratedResults.uri(app,result)

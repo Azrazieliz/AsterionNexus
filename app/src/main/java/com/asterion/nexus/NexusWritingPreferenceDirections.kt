@@ -75,7 +75,7 @@ internal object NexusWritingPreferenceDirections {
         // A single sealed cohort split across ALL candidate axes/spaces.
         // Choose one challenger on calibration only; if it fails the sealed
         // comparison, do not hunt through the sealed set for another winner.
-        val all=rows.filter{it.rating in 0..100&&it.values.all(Double::isFinite)}
+        val all=rows.filter{it.rating in -100..100&&it.values.all(Double::isFinite)}
         val sealed=all.map{it.cohort}.distinct().sortedBy(::hash).filterIndexed{i,_->i%3==0}.toSet()
         val candidates=mutableListOf<Candidate>()
         for(axis in axes){check()

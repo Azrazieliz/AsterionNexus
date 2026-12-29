@@ -829,17 +829,11 @@ internal fun searchPreview(match:FolderMatch):Bitmap?{
     val restored=NexusPreviewRestoration.version(match.uri)
     val warm=remember(match.version,restored){
         NexusMediaPreviews.cachedCloud(context,match.account.scope,match.path,match.size,
-            match.modified,match.objectId,match.book)
+            match.modified,match.objectId,match.book,match.checksum)
     }
     val preview by key(match.version,restored){produceState<Bitmap?>(warm,match.version,restored){
         if(match.book){
-            if(warm==null)value=try{
-                runInterruptible(Dispatchers.IO){
-                    NexusBookCovers.load(context,match.uri,match.name,match.size,match.modified,match.objectId)
-                }
-            }catch(cancelled:CancellationException){throw cancelled}
-            catch(_:Exception){null}
-            catch(_:OutOfMemoryError){null}
+            if(warm==null)NexusMediaPreviews.awaitPrepared(context,match.uri,true,match.size,match.modified,match.objectId){value=it}
         }else{
             NexusMediaPreviews.progressive(context,match.uri,match.version,match.size,match.modified,
                 match.parent,match.page,match.objectId,warm){value=it}

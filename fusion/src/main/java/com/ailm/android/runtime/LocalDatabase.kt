@@ -84,6 +84,38 @@ class LocalDatabase @JvmOverloads constructor(
         if (oldVersion < 18) migrateSearchTriggers(db)
         if (oldVersion < 19) NexusArtworkCatalogStore.createSchema(db)
         if (oldVersion < 20) migrateDuplicateComparisons(db)
+        if (oldVersion < 21) resetObsoletePersonalRatings(db)
+    }
+
+    /** Owner-requested one-time signed-scale migration. Retain the actual
+     * source, technical measurements/dimensions, tags, recognition and all
+     * other history. Do not synthesize a neutral rating from an old row. */
+    private fun resetObsoletePersonalRatings(db:SQLiteDatabase){
+        FusionDatabaseSchema.ensureArtifacts(db)
+        CorePreferenceEvidence.install(db)
+        val rows=db.rawQuery("""SELECT image_id,metadata_json FROM fusion_image_profiles
+            WHERE metadata_json LIKE '%precision_overall%' OR metadata_json LIKE '%precision_rating_reapproval_required%'""",null).use{q->
+            buildList{while(q.moveToNext())add(q.getInt(0) to q.getString(1))}
+        }
+        for((image,raw) in rows){
+            val data=org.json.JSONObject(raw.ifBlank{"{}"})
+            for(key in listOf("precision_overall_set","precision_overall_score","precision_overall_updated_at_ms",
+                "precision_overall_scale","precision_rating_reapproval_required"))data.remove(key)
+            db.execSQL("UPDATE fusion_image_profiles SET rating=?,metadata_json=? WHERE image_id=?",
+                arrayOf(PersonalRating.UNRATED,data.toString(),image))
+        }
+        // Raw rating columns are legacy display projections; presence is
+        // still determined by explicit metadata. Set all obsolete values to
+        // the non-rating sentinel, including older profiles without a flag.
+        db.execSQL("UPDATE images SET rating=? WHERE rating<>?",arrayOf(PersonalRating.UNRATED,PersonalRating.UNRATED))
+        db.execSQL("UPDATE fusion_image_profiles SET rating=? WHERE rating<>?",arrayOf(PersonalRating.UNRATED,PersonalRating.UNRATED))
+        db.execSQL("DELETE FROM core_preference_events WHERE dimension=''")
+        db.execSQL("UPDATE core_preference_candidates SET score=NULL,owner_score=NULL,confidence=0")
+        db.execSQL("DELETE FROM core_preference_model_refresh")
+        db.execSQL("DROP TABLE IF EXISTS fusion_low_rating_kept")
+        db.execSQL("""CREATE TABLE fusion_low_rating_kept(image_id INTEGER PRIMARY KEY REFERENCES images(image_id) ON DELETE CASCADE,
+            rating_source TEXT NOT NULL,score INTEGER NOT NULL CHECK(score BETWEEN -100 AND 100),source_key TEXT)""")
+        FusionDatabaseSchema.recordSchemaHistory(db,schemaVersion=21,notes="Reset obsolete personal ratings only; signed appreciation scale, neutral zero and absent distinct")
     }
 
     /** One image can participate in several independent exact comparisons.
@@ -329,7 +361,7 @@ class LocalDatabase @JvmOverloads constructor(
                 relative_path TEXT NOT NULL DEFAULT '',
                 imported_order INTEGER NOT NULL,
                 favorite INTEGER NOT NULL DEFAULT 0,
-                rating INTEGER NOT NULL DEFAULT 0,
+                rating INTEGER NOT NULL DEFAULT -101,
                 tags_text TEXT NOT NULL DEFAULT '',
                 taxonomy_text TEXT NOT NULL DEFAULT '',
                 metadata_text TEXT NOT NULL DEFAULT '',
@@ -857,6 +889,6 @@ class LocalDatabase @JvmOverloads constructor(
     companion object {
         private const val DB_TAG = "AilmLocalDatabase"
         private const val DB_NAME = "ailm_android.sqlite"
-        private const val DB_VERSION = 20
+        private const val DB_VERSION = 21
     }
 }

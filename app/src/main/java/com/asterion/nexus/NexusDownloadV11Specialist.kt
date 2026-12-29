@@ -283,7 +283,8 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         if(mode !in setOf("written","illustrated"))return normalized.copy(completeInventory=false)
         val stable=stableBookTitle(normalized,source,address,mode)
         return try{
-            val entries=if(mode=="illustrated")comic(c,stable,address,stop) else novel(c,stable,address,m.optString("language",site.optString("language")),stop)
+            val entries=if(mode=="illustrated")comic(c,stable,address,stop) else if(NovelEpubParser.supportedSeries(address))novel(c,stable,address,m.optString("language",site.optString("language")),stop)
+                else NexusDownloadV11AdaptiveBook.inventory(c,source,stable,address,m.optString("language",site.optString("language")),stop)
             val facts=metadata(stable.metadata).put("bookFormat",mode).put("bookKind",publicationKind).put("seriesUrl",address)
                 .put("inventorySource","exact-publisher-title")
             completeBookRoster(stable.copy(members=entries,completeInventory=true,metadata=facts.toString(),kind=mode))
@@ -507,6 +508,11 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         if(member.method !in setOf("novel-text","novel-chapter"))return NexusDownloadV11Web.retrieve(context,source,work,member,destination,stop)
         require(source.module=="Books")
         val m=metadata(member.metadata);val address=m.getString("seriesUrl")
+        if(member.method=="novel-chapter"&&m.optString("chapterReader")=="adaptive-v1"){
+            val page=NexusDownloadV11AdaptiveBook.reader(context,source,work,member,stop)
+            return NexusDownloadV11WrittenChapter.materialize(context,source,work,member,page,
+                m.getString("chapterTitle"),m.getString("language"),destination,stop)
+        }
         require(NovelEpubParser.chapterAddress(address,member.url))
         val reader=NovelChapterTransport(context,address,stop)
         val listed=NovelChapter(m.getDouble("number"),m.getString("chapterTitle"),member.url)

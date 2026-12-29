@@ -44,6 +44,7 @@ object NexusCloudPublication {
         com.azrael.pixivdumpsync.DownloadStateSignals.previewAccessChanged(app)
         com.azrael.pixivdumpsync.DownloadStateSignals.changed(app)
         runCatching{NexusFilesystemCatalogueJob.configure(app);NexusFilesystemCatalogueJob.request(app,replaceDelayed=true)}
+        runCatching{NexusPreviewPreparation.onCatalogueChanged(app)}
         restoreAsync(app)
         return account
     }

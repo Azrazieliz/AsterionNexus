@@ -3005,9 +3005,13 @@ private fun NexusCloudContentTile(
     val state=if(!entry.folder&&visual&&uri!=null){
         homePreview("$uri:$book:$revisionKey",warm){publish,onFailure->
             if(book){
-                if(warm==null)publish(kotlinx.coroutines.runInterruptible(Dispatchers.IO){
-                    NexusBookCovers.load(ctx,uri,entry.title,entry.size,entry.modified,entry.objectId)
-                })
+                if(warm==null){
+                    if(uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY)
+                        NexusMediaPreviews.awaitPrepared(ctx,uri,true,entry.size,entry.modified,entry.objectId,publish)
+                    else publish(kotlinx.coroutines.runInterruptible(Dispatchers.IO){
+                        NexusBookCovers.load(ctx,uri,entry.title,entry.size,entry.modified,entry.objectId)
+                    })
+                }
             }else NexusMediaPreviews.observePreview(ctx,uri,revisionKey,entry.size,entry.modified,
                 folder,entry.listingPage.takeIf{it>0}?:page,entry.objectId,warm,true,onFailure,publish)
         }

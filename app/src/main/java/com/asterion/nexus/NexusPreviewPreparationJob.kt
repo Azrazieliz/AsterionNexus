@@ -19,7 +19,7 @@ import java.io.IOException
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 
-/** Opt-in preparation of disposable previews, not acquisition/training.
+/** Automatic preparation of persistent indexed Library previews, not acquisition/training.
  * One retained delta cursor per authorized account + folder. A restart
  * resumes the exact cursor; a later metadata revision becomes new work.
  * Temporary failures are separate persistent retries, never a full rescan. */
@@ -30,14 +30,21 @@ internal object NexusPreviewPreparation {
     private val catalogueChanged=java.util.concurrent.atomic.AtomicBoolean(false)
     private var running=false
     private var followup=false
-    private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-preview-preparation-v1.db",null,1){
+    private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-preview-preparation-v1.db",null,2){
         override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE jobs(scope TEXT NOT NULL,folder TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,generation INTEGER NOT NULL DEFAULT 0,revision INTEGER NOT NULL DEFAULT -1,path TEXT NOT NULL DEFAULT '',ready INTEGER NOT NULL DEFAULT 0,visited INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'queued',next_at INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(scope,folder))")
             db.execSQL("CREATE TABLE retries(scope TEXT NOT NULL,folder TEXT NOT NULL,path TEXT NOT NULL,revision INTEGER NOT NULL,attempt INTEGER NOT NULL,retry_at INTEGER NOT NULL,reason TEXT NOT NULL,PRIMARY KEY(scope,folder,path),FOREIGN KEY(scope,folder) REFERENCES jobs(scope,folder) ON DELETE CASCADE)")
             db.execSQL("CREATE INDEX retry_due ON retries(scope,folder,retry_at,path)")
+            createRegistryTables(db)
         }
-        override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){}
+        private fun createRegistryTables(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE IF NOT EXISTS registry_frontier(id INTEGER PRIMARY KEY CHECK(id=1),cursor INTEGER NOT NULL)")
+            db.execSQL("INSERT OR IGNORE INTO registry_frontier VALUES(1,0)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS registry_retries(location INTEGER PRIMARY KEY,sha TEXT NOT NULL,attempt INTEGER NOT NULL,retry_at INTEGER NOT NULL)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS registry_preview_due ON registry_retries(retry_at,location)")
+        }
+        override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){if(old<2)createRegistryTables(db)}
     }
     private data class Job(val scope:String,val folder:String,val generation:Int,val revision:Long,val path:String)
     private data class Retry(val path:String,val revision:Long,val attempt:Int)
@@ -50,36 +57,35 @@ internal object NexusPreviewPreparation {
             }
         }
     }
-    fun setEnabled(c:Context,scopes:List<String>,folder:String,enabled:Boolean){
-        require(folder.startsWith("/")&&!folder.contains("//")&&folder.split('/').none{it==".."||it=="."})
-        val connected=FgTeraboxClient.accounts(c).map{it.scope}.toSet()
-        require(scopes.isNotEmpty()&&scopes.all{it in connected}){"Connect the selected accounts"}
-        Db(c).use{h->
-            val db=h.writableDatabase;db.beginTransactionNonExclusive()
+    fun configure(c:Context){
+        // One authoritative filesystem identity. Preserve old account journals
+        // and legacy folder frontiers, but do not run duplicate folder scans.
+        val scope=com.openlocal.office.core.FgPermanentStorage.current(c)?.browser
+        val enabled=Db(c).use{h->
+            val db=h.writableDatabase
+            db.beginTransactionNonExclusive()
             try{
-                for(scope in scopes){
-                    if(enabled)db.execSQL("INSERT OR IGNORE INTO jobs(scope,folder) VALUES(?,?)",arrayOf(scope,folder))
-                    db.execSQL("UPDATE jobs SET enabled=?,state=?,next_at=0 WHERE scope=? AND folder=?",arrayOf(if(enabled)1 else 0,if(enabled)"queued" else "paused",scope,folder))
-                }
+                if(scope!=null){
+                    db.execSQL("INSERT OR IGNORE INTO jobs(scope,folder) VALUES(?,'/')",arrayOf(scope))
+                    db.execSQL("UPDATE jobs SET enabled=1,state=CASE WHEN enabled=0 THEN 'queued' ELSE state END,next_at=CASE WHEN enabled=0 THEN 0 ELSE next_at END WHERE scope=? AND folder='/'",arrayOf(scope))
+                    db.execSQL("UPDATE jobs SET enabled=0 WHERE scope<>? OR folder<>'/'",arrayOf(scope))
+                }else db.execSQL("UPDATE jobs SET enabled=0")
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
+            true
         }
-        configure(c)
-        if(enabled)request(c,1000L)
-    }
-    fun configure(c:Context){
-        val enabled=Db(c).use{h->h.readableDatabase.rawQuery("SELECT 1 FROM jobs WHERE enabled=1 LIMIT 1",null).use{it.moveToFirst()}}
         val scheduler=c.getSystemService(JobScheduler::class.java)
         if(!enabled){scheduler.cancel(PERIODIC);scheduler.cancel(NOW);scheduler.cancel(RETRY);return}
         if(scheduler.getPendingJob(PERIODIC)!=null)return
         scheduler.schedule(JobInfo.Builder(PERIODIC,ComponentName(c,NexusPreviewPreparationJob::class.java))
-            .setPersisted(true).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+            .setPersisted(true)
             .setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true).setPeriodic(15*60_000L).build())
+        request(c,1000L)
     }
     private fun schedule(c:Context,id:Int,delay:Long){
         val scheduler=c.getSystemService(JobScheduler::class.java)
         check(scheduler.schedule(JobInfo.Builder(id,ComponentName(c,NexusPreviewPreparationJob::class.java))
-            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true)
+            .setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true)
             .setPersisted(true).setMinimumLatency(delay.coerceAtLeast(1000L)).build())==JobScheduler.RESULT_SUCCESS){
             "Preview preparation wake could not be queued"
         }
@@ -90,6 +96,7 @@ internal object NexusPreviewPreparation {
         if(scheduler.getPendingJob(NOW)==null)schedule(c,NOW,delay)
     }
     @Synchronized fun onCatalogueChanged(c:Context){
+        configure(c)
         if(c.getSystemService(JobScheduler::class.java).getPendingJob(PERIODIC)==null)return
         catalogueChanged.set(true)
         request(c,1000L)
@@ -108,7 +115,7 @@ internal object NexusPreviewPreparation {
         if(again)schedule(c,NOW,1000L)
         else{
             val next=Db(c).use{h->h.readableDatabase.rawQuery(
-                "SELECT MIN(next_at) FROM jobs WHERE enabled=1 AND state IN ('queued','preparing','previews awaiting retry','waiting for source','storage pressure')",null
+                "SELECT MIN(wake) FROM (SELECT next_at AS wake FROM jobs WHERE enabled=1 AND state IN ('queued','preparing','previews awaiting retry','waiting for source','storage pressure') UNION ALL SELECT retry_at FROM registry_retries)",null
             ).use{if(it.moveToFirst()&&!it.isNull(0))it.getLong(0)else null}}
             if(next==null)scheduler.cancel(RETRY)
             else schedule(c,RETRY,next-System.currentTimeMillis())
@@ -137,11 +144,13 @@ internal object NexusPreviewPreparation {
         val current=index.previewExact(j.generation,m.path)
         if(current==null||current.revision!=item.revision||current.media.objectId!=m.objectId)
             throw IOException("Preview revision changed before preparation")
-        val key=FgDerivedPreviewCache.cloudIdentity(j.scope,m.path,m.objectId,m.size,m.modified,
-            if(book)"book-cover" else if(m.kind=="image")"original-still" else "visible")
-        if(!FgDerivedPreviewCache.hasVerifiedDurable(c,key)){
+        val kind=if(book)"book-cover" else if(m.kind=="image")"original-still" else "visible"
+        val checksum=m.checksum?.takeIf{it.matches(Regex("[0-9a-f]{32}"))}
+        val key=FgDerivedPreviewCache.cloudPreparedIdentity(j.scope,m.path,m.objectId,m.size,m.modified,kind,checksum)
+        val oldKey=FgDerivedPreviewCache.cloudIdentity(j.scope,m.path,m.objectId,m.size,m.modified,kind)
+        if(!FgDerivedPreviewCache.hasVerifiedDurable(c,key)&&!FgDerivedPreviewCache.hasVerifiedDurable(c,oldKey)){
             if(book)NexusBookCovers.load(c,m.uri(),m.name,m.size,m.modified,m.objectId)
-            else FgRounderOriginalPreviews(c,client).loadPreview(m.path,m.size,m.modified,m.objectId,m.parent,m.page,true)
+            else FgRounderOriginalPreviews(c,client).prepareOriginalPreview(m.path,m.size,m.modified,m.objectId,checksum)
             if(!FgDerivedPreviewCache.hasVerifiedDurable(c,key))throw IOException("Durable original-quality preview not available yet")
         }
         client.requireScope(j.scope)
@@ -149,6 +158,54 @@ internal object NexusPreviewPreparation {
         if(confirmed==null||confirmed.revision!=item.revision||confirmed.media.objectId!=m.objectId)
             throw IOException("Preview revision changed")
         return true
+    }
+    private fun registrySlice(c:Context,db:SQLiteDatabase,stop:()->Boolean,online:Boolean):Boolean{
+        val registry=NexusRegistry(c)
+        val deadline=SystemClock.elapsedRealtime()+10_000L
+        fun retry(item:NexusRegistry.Item,attempt:Int){
+            val wait=minOf(24*60*60_000L,60_000L*(1L shl minOf(attempt,10)))
+            db.execSQL("INSERT OR REPLACE INTO registry_retries VALUES(?,?,?,?)",arrayOf(
+                item.locationId,item.sha256,attempt+1,System.currentTimeMillis()+wait))
+        }
+        fun prepare(item:NexusRegistry.Item,attempt:Int){
+            try{
+                if(item.sourceKind=="cloud-verified"&&(!online||
+                    !FgTeraboxClient.scopeActive(c,item.accountKey)))throw IOException("Cloud source unavailable")
+                val key=NexusContentThumbnail.identity(item)
+                if(!FgDerivedPreviewCache.hasVerifiedDurable(c,key)){
+                    val cover=NexusContentThumbnail.loadChecked(c,item)
+                    // Audio with genuinely absent embedded artwork is a valid
+                    // terminal observation, not an unsuccessful acquisition.
+                    if(cover!=null&&!FgDerivedPreviewCache.hasVerifiedDurable(c,key))
+                        throw IOException("Persistent registered preview unavailable")
+                }
+                db.execSQL("DELETE FROM registry_retries WHERE location=?",arrayOf(item.locationId))
+            }catch(e:InterruptedException){throw e}
+            catch(e:InterruptedIOException){throw e}
+            catch(e:Exception){retry(item,attempt)}
+        }
+        val due=db.rawQuery("SELECT location,sha,attempt FROM registry_retries WHERE retry_at<=? ORDER BY retry_at,location LIMIT 4",
+            arrayOf(System.currentTimeMillis().toString())).use{rows->
+            buildList{while(rows.moveToNext())add(Triple(rows.getLong(0),rows.getString(1),rows.getInt(2)))}
+        }
+        for(r in due){
+            if(stop()||Thread.currentThread().isInterrupted)return false
+            if(SystemClock.elapsedRealtime()>=deadline)return true
+            val item=registry.findLocation(r.first,r.second)
+            if(item==null)db.execSQL("DELETE FROM registry_retries WHERE location=?",arrayOf(r.first))
+            else prepare(item,r.third)
+        }
+        val cursor=db.rawQuery("SELECT cursor FROM registry_frontier WHERE id=1",null).use{it.moveToFirst();it.getLong(0)}
+        val page=registry.previewCandidatesAfter(cursor,16)
+        for(item in page.items){
+            if(stop()||Thread.currentThread().isInterrupted)return false
+            if(SystemClock.elapsedRealtime()>=deadline)return true
+            // A crash between prepare and frontier update reuses the cache.
+            prepare(item,0)
+            db.execSQL("UPDATE registry_frontier SET cursor=? WHERE id=1",arrayOf(item.locationId))
+        }
+        db.execSQL("UPDATE registry_frontier SET cursor=? WHERE id=1",arrayOf(page.cursor))
+        return page.more
     }
     /** Return true only if there is immediately runnable work. Provider and
      * disk backoff never restart the catalogue or a completed cursor. */
@@ -159,11 +216,20 @@ internal object NexusPreviewPreparation {
             // provider/storage backoff are not bypassed by metadata changes.
             db.execSQL("UPDATE jobs SET next_at=0 WHERE enabled=1 AND state IN ('indexed previews prepared','waiting for catalogue','previews awaiting retry')")
         }
+        val manager=c.getSystemService(android.net.ConnectivityManager::class.java)
+        val online=manager?.activeNetwork!=null
+        val registryMore=registrySlice(c,db,stop,online)
+        val owner=com.openlocal.office.core.FgPermanentStorage.current(c)
+        if(!online||owner==null||owner.expired){
+            db.execSQL("UPDATE jobs SET state='waiting for source',next_at=? WHERE enabled=1 AND next_at<=?",
+                arrayOf(System.currentTimeMillis()+15*60_000L,System.currentTimeMillis()))
+            return@use registryMore
+        }
         val deadline=SystemClock.elapsedRealtime()+25_000L
         val jobs=db.rawQuery("SELECT scope,folder,generation,revision,path FROM jobs WHERE enabled=1 AND next_at<=? ORDER BY next_at,scope,folder LIMIT 16",arrayOf(System.currentTimeMillis().toString())).use{rows->
             buildList{while(rows.moveToNext())add(Job(rows.getString(0),rows.getString(1),rows.getInt(2),rows.getLong(3),rows.getString(4)))}
         }
-        var more=false
+        var more=registryMore
         for(saved in jobs){
             if(stop()||Thread.currentThread().isInterrupted)return@use false
             if(SystemClock.elapsedRealtime()>=deadline){more=true;break}

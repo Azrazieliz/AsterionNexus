@@ -95,6 +95,21 @@ public final class FgDerivedPreviewCache {
         return identity("cloud-object",scope,objectId,Long.toString(size),Long.toString(revision),versionedKind)
             +LEGACY_ALIAS+legacy;
     }
+    /** A new prepared original binds the actual provider checksum as well
+     * as the account and object. Unlike clock-only historical previews,
+     * this key survives a metadata-only modification across rename/move. */
+    public static String cloudPreparedIdentity(String scope,String path,String objectId,long size,long modified,String kind,String md5){
+        if(scope==null||scope.isEmpty()||objectId==null||!objectId.matches("[1-9][0-9]*")||
+            size<0||md5==null||!md5.matches("[0-9a-f]{32}"))
+            return cloudIdentity(scope,path,objectId,size,modified,kind);
+        return identity("cloud-prepared-content-v1",scope,objectId,Long.toString(size),md5,kind);
+    }
+    /** The caller supplies equivalent verified content identities. The legacy
+     * key is canonicalized so nested aliases cannot create another hash. */
+    public static String withLegacyAlias(String primary,String legacy){
+        int split=legacy.indexOf(LEGACY_ALIAS);
+        return primary+LEGACY_ALIAS+(split<0?legacy:legacy.substring(0,split));
+    }
     private static String hex(byte[] bytes){
         StringBuilder out=new StringBuilder(bytes.length*2);
         for(byte b:bytes)out.append(String.format(Locale.ROOT,"%02x",b&255));
@@ -252,11 +267,11 @@ public final class FgDerivedPreviewCache {
         saveAccounted(dir,actual);return actual;
     }
     private static void reservePayload(Context context,File dir,long bytes,File keep)throws IOException{
-        long max=budget(context),used=accounted(dir);
-        if(bytes>max)throw new StoragePressure();
-        if(used>max-bytes)
-            used=reclaim(context,dir,keep,FgDerivedPreviewRetention.reclamationTarget(max,bytes));
-        if(used>max-bytes)throw new StoragePressure();
+        // A persistent preview is not an optional LRU cache allocation.
+        // Physical capacity (including Android's safety reserve) is the
+        // admission boundary; old durable entries are never sacrificed.
+        long used=accounted(dir);
+        if(dir.getUsableSpace()<freeReserve(dir)+bytes)throw new StoragePressure();
         saveAccounted(dir,Math.addExact(used,bytes));
     }
     private static void reclaimFreeSpace(Context context,int preferred)throws Exception{
@@ -269,7 +284,7 @@ public final class FgDerivedPreviewCache {
                 long shortage=Math.max(0L,reserve-dir.getUsableSpace());
                 if(shortage>0){
                     long used=accounted(dir);
-                    reclaim(context,dir,null,Math.max(0L,Math.min(used,budget(context))-shortage));
+                    reclaim(context,dir,null,Math.max(0L,used-shortage));
                 }
                 return null;
             });
@@ -520,6 +535,12 @@ public final class FgDerivedPreviewCache {
                 if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Preview restoration cancelled");
                 return underFileLock(locks[shard],new File(directory,"cache.lock"),()->{
                     Entry prior=findOrMigrate(context,directory,hash);
+                    if(prior!=null&&prior.expires==0&&!produced.durable){
+                        Bitmap retained=BitmapFactory.decodeFile(prior.file.getAbsolutePath());
+                        if(retained==null)throw new IOException("Retained durable preview cannot be reopened");
+                        memory.put(memoryKey,new Memory(retained,0));
+                        return retained;
+                    }
                     long expiry=produced.durable?0:System.currentTimeMillis()+TEMPORARY_MS;
                     Entry replacement=writeWebp(context,directory,hash,pixels,expiry,prior==null?null:prior.file);
                     Bitmap verified=BitmapFactory.decodeFile(replacement.file.getAbsolutePath());

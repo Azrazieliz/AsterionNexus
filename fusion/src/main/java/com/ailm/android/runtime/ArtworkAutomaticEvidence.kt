@@ -17,7 +17,7 @@ internal object ArtworkAutomaticEvidence {
     /** A preserved owner score is still displayed, but it does not endorse
      * the replacement's visual evidence until the owner rates it again. */
     fun currentOwnerScore(metadata:JSONObject,stored:Int):Int? {
-        if(stored !in 0..100||!metadata.optBoolean("precision_overall_set",false)||
+        if(!PersonalRating.isScore(stored)||!metadata.optBoolean("precision_overall_set",false)||metadata.optString("precision_overall_scale")!=PersonalRating.SCHEMA||
             metadata.optBoolean(REAPPROVAL,false))return null
         if(metadata.has("precision_overall_score")){
             val declared=metadata.opt("precision_overall_score") as? Number?:return null

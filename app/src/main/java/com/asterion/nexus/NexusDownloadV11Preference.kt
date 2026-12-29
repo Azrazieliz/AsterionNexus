@@ -14,7 +14,7 @@ import com.asterion.nexus.NexusPersonalUnderstanding as Understanding
  * Catalogue facts are query descriptors, not ratings. No external likes,
  * ownership, automatic acquisition or model predictions train this layer. */
 internal object NexusDownloadV11Preference {
-    const val SCHEMA="asterion.nexus.acquisition-preference/1"
+    const val SCHEMA="asterion.nexus.acquisition-preference/signed-rating-1"
     data class Topics(val prefer:List<String>,val avoid:List<String>,val established:List<String> = emptyList())
     private fun json(raw:String)=runCatching{JSONObject(raw)}.getOrDefault(JSONObject())
     private fun hash(raw:String)=MessageDigest.getInstance("SHA-256").digest(raw.toByteArray()).joinToString(""){"%02x".format(it)}
@@ -111,7 +111,7 @@ internal object NexusDownloadV11Preference {
             metadata.has("suggestedRatingRawConfidence")&&metadata.has("suggestedRatingFamily")&&metadata.has("suggestedRatingEvidenceReferences"))
         val dependencies=if(reusable)metadata.getJSONArray("preferenceDependencies").let{a->List(a.length()){a.getString(it)}}
             else Understanding.dependencyTerms(c,d,exploration||explorationSelected).sorted()
-        val actual=if(reusable)metadata.optInt("personalRating",-1).takeIf{it in 0..100}else Understanding.ownerRating(c,d)
+        val actual=if(reusable)metadata.optInt("personalRating",-101).takeIf{it in -100..100}else Understanding.ownerRating(c,d)
         val estimate=if(actual!=null)null else if(reusable)storedEstimate(metadata)else Understanding.predict(c,d)
         val adjustment=estimate?.takeIf{it.family!=null&&it.familiarSubject!=null}?.let{
             runCatching{NexusPreferencePredictionJournal.attenuation(c,d.domain,it,calibrationRevision(d.domain))}.getOrNull()

@@ -198,6 +198,12 @@ internal object NexusDownloadV11Web : Adapter {
         }
         return static
     }
+    /** The Written specialist uses the same actual authorized page route,
+     * scope verification, pacing and connected-browser fallback as other
+     * media. This is not a new account/session or provider worker. */
+    internal fun writtenPage(c:Context,source:Source,address:String,stop:()->Boolean,
+                             ready:(Document)->Boolean)=page(c,source,address,stop,ready)
+    internal fun writtenContinuation(doc:Document,source:Source)=observedContinuation(doc,source,false)
     // A weak unchanged static shell should not trigger a second browser
     // observation on every wake. This is only a temporary negative hint,
     // never an admission, a permanent skip or a completion witness.
@@ -588,9 +594,11 @@ internal object NexusDownloadV11Web : Adapter {
             members(doc,r,subjects(doc)).isNotEmpty()||subjects(doc).isNotEmpty()||
                 NexusDownloadV11Rendered.positiveEvidence(doc)
         }
-        val first=if(opt(r,"memberNextSelector")==null)improvePagination(context,source,firstObserved,r,false,stop) else firstObserved
+        val observedBook=source.module=="Books"&&NexusDownloadV11AdaptiveBook.hasRoster(firstObserved,subjects(firstObserved))
+        val first=if(!observedBook&&opt(r,"memberNextSelector")==null)improvePagination(context,source,firstObserved,r,false,stop) else firstObserved
         val entities=subjects(first)
         val data=info(first,entities)
+        if(source.module=="Books")NexusDownloadV11AdaptiveBook.format(first,entities)?.let{data.put("bookFormat",it)}
         val title=entities.firstNotNullOfOrNull{opt(it,"name")}?:first.selectFirst("h1")?.text()?.takeIf(String::isNotBlank)
             ?:first.title().ifBlank{card.title}
         // The landing selection stays stable across recovery. Publisher
@@ -607,6 +615,14 @@ internal object NexusDownloadV11Web : Adapter {
             data.put("publisherMediaEdition",JSONObject().put("schema","nexus.publisher-media-edition/1").put("sourceId",source.id)
                 .put("landingUrl",declared).put("publisherIdentity",publisherWitness).put("version",publisherVersion))
         val id=digest(source.id+"\n"+declared+"\n"+edition)
+        // The title page is an independently observed chapter roster,
+        // not an image/album. Do not retry a media extractor on its TOC
+        // or declare completeness from a cover. The specialist resolves
+        // its exact chapter census through the same shared transport.
+        if(observedBook&&(data.optString("bookFormat")=="written"||meta(source).optString("bookFormat")=="written")&&
+            members(first,r,entities).none{it.mime in setOf("application/epub+zip","application/zip","application/pdf")})
+            return Work(id,source.id,source.module,title,source.id+":"+declared,edition,emptyList(),false,
+                data.put("bookFormat","written").put("inventoryState","chapter-roster-observed").toString(),"written")
         val observed=linkedMapOf<String,Candidate>();val visited=hashSetOf<String>();val locators=hashSetOf<String>()
         val pageMembership=hashSetOf<String>()
         var current:Document?=first
@@ -1215,6 +1231,53 @@ internal object NexusDownloadV11Web : Adapter {
             (member.sha256==null||ready.optString("sha256").equals(member.sha256,true))){
             verifySelected(part);atomically(part,destination);journal.delete();return destination
         }
+        // A successful HTTP EOF/extent is a distinct durable custody
+        // checkpoint, not a finished or published original. Retain it before
+        // asset/archive verification so an interruption there never repeats
+        // a complete non-range transfer. Bind the exact catalogue revision.
+        val receivedJournal=File(destination.parentFile,destination.name+".received")
+        val binding=digest(JSONObject().put("source",source.id).put("work",work.id)
+            .put("edition",work.edition).put("member",member.id).put("url",member.url)
+            .put("metadata",member.metadata).put("method",member.method).put("mime",member.mime)
+            .put("relativePath",member.relativePath).put("bytes",member.bytes?:JSONObject.NULL)
+            .put("sha256",member.sha256?:JSONObject.NULL).toString())
+        fun finishReceived(sha:String):File{
+            if(member.sha256!=null&&!member.sha256.equals(sha,true)){
+                android.util.AtomicFile(receivedJournal).delete();journal.delete();part.delete();throw IOException("Publisher source digest mismatch")
+            }
+            verifySelected(part)
+            val publisherMd5=resolution?.expectedMd5?.let{expectedMd5->
+                val observed=MessageDigest.getInstance("MD5")
+                part.inputStream().buffered().use{input->
+                    val buffer=ByteArray(256*1024)
+                    while(true){active(stop);val n=input.read(buffer);if(n<0)break;if(n>0)observed.update(buffer,0,n)}
+                }
+                hex(observed.digest()).also{
+                    if(!it.equals(expectedMd5,true)){
+                        android.util.AtomicFile(receivedJournal).delete();journal.delete();part.delete()
+                        throw IOException("Selected share original digest mismatch")
+                    }
+                }
+            }
+            writeReceipt(File(destination.parentFile,destination.name+".verified"),JSONObject().put("member",member.id)
+                .put("bytes",part.length()).put("sha256",sha).put("observedTag",probed?.observedTag).put("publisherMd5",publisherMd5))
+            atomically(part,destination)
+            journal.delete();android.util.AtomicFile(receivedJournal).delete()
+            return destination
+        }
+        val completed=readReceipt(receivedJournal)
+        if(part.isFile&&completed!=null&&completed.optString("binding")==binding&&
+            completed.optLong("bytes")==part.length()&&part.length()>0&&
+            completed.optString("sha256").matches(extentPattern)&&
+            (expected==null||expected==part.length())&&
+            (probed?.observedTag==null||completed.optString("observedTag")==probed.observedTag)&&
+            completed.optString("publisherMd5")==resolution?.expectedMd5.orEmpty()){
+            val sha=hash(part,stop)
+            if(sha==completed.optString("sha256"))return finishReceived(sha)
+        }
+        // Never allow an older completed-body receipt to describe bytes from
+        // a new attempt, including a newly resumed valid prefix.
+        android.util.AtomicFile(receivedJournal).delete()
         val retained=readReceipt(journal)
         var prefixDigest:MessageDigest?=null
         val pin=retained?.takeIf{part.isFile&&it.optString("member")==member.id&&it.optLong("offset") in 1L..part.length()}
@@ -1237,6 +1300,7 @@ internal object NexusDownloadV11Web : Adapter {
                 }
             }
         var resumePin:GalleryRangePin?=null
+        var receivedSha:String?=null
         try{
             worker.open(media,pin).use{response->
                 active(stop)
@@ -1277,28 +1341,19 @@ internal object NexusDownloadV11Web : Adapter {
                         }
                         out.fd.sync()
                         require(bytes>0&&(total==null||bytes==total)){"Original ended before its proven extent"}
+                        val sha=hex(running.digest())
+                        writeReceipt(receivedJournal,JSONObject().put("binding",binding).put("bytes",bytes)
+                            .put("sha256",sha).put("observedTag",probed?.observedTag).put("publisherMd5",resolution?.expectedMd5.orEmpty()))
+                        receivedSha=sha
+                        // No need to seal a prefix after complete EOF.
+                        sealed=bytes
                     }finally{checkpoint()}
                 }
             }
-            val sha=hash(part,stop)
-            if(member.sha256!=null&&!member.sha256.equals(sha,true)){
-                // A sealed prefix of a now-disproved complete original is
-                // not useful resume evidence. Discard only private staging.
-                journal.delete();part.delete();throw IOException("Publisher source digest mismatch")
-            }
-            verifySelected(part)
-            val publisherMd5=resolution?.expectedMd5?.let{expectedMd5->
-                val observed=MessageDigest.getInstance("MD5")
-                part.inputStream().buffered().use{input->
-                    val buffer=ByteArray(256*1024)
-                    while(true){active(stop);val n=input.read(buffer);if(n<0)break;if(n>0)observed.update(buffer,0,n)}
-                }
-                hex(observed.digest()).also{require(it.equals(expectedMd5,true)){"Selected share original digest mismatch"}}
-            }
-            writeReceipt(File(destination.parentFile,destination.name+".verified"),JSONObject().put("member",member.id).put("bytes",part.length()).put("sha256",sha).put("observedTag",probed?.observedTag).put("publisherMd5",publisherMd5))
-            atomically(part,destination)
-            journal.delete()
-            return destination
+            // The streamed SHA already covered every original byte,
+            // including the independently rehashed sealed resume prefix.
+            // Ordinary staging still re-verifies payload and custody.
+            return finishReceived(checkNotNull(receivedSha))
         }catch(e:Exception){
             // Exact durable checkpoints were sealed while the output was
             // open. Never reinterpret an unsealed tail after a failure.

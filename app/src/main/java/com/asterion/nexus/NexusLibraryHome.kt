@@ -1235,13 +1235,11 @@ private fun HomeCloudMediaTile(entry:FgTeraboxSearchIndex.HomeMedia,onRead:(Uri,
     val restored=NexusPreviewRestoration.version(uri)
     val warm=remember(homeMediaKey(entry),restored){
         NexusMediaPreviews.cachedCloud(context,entry.scope,entry.path,entry.size,entry.modified,
-            entry.objectId,entry.kind in setOf("book","comic","pdf"))
+            entry.objectId,entry.kind in setOf("book","comic","pdf"),entry.checksum)
     }
     val state=homePreview(homeMediaKey(entry)+":$restored",warm){publish,onFailure->
         if(entry.kind in setOf("book","comic","pdf")){
-            if(warm==null)publish(kotlinx.coroutines.runInterruptible(Dispatchers.IO){
-                NexusBookCovers.load(context,uri,entry.name,entry.size,entry.modified,entry.objectId)
-            })
+            if(warm==null)NexusMediaPreviews.awaitPrepared(context,uri,true,entry.size,entry.modified,entry.objectId,publish)
         }else NexusMediaPreviews.observePreview(context,uri,homeMediaKey(entry),entry.size,entry.modified,
             entry.parent,entry.page,entry.objectId,warm,true,onFailure,publish)
     }
@@ -1275,7 +1273,11 @@ internal fun registeredPreview(entry:NexusRegistry.Item):HomePreview{
     val uri=remember(entry.locationId,entry.sha256){NexusLibraryProvider.uriForItem(context,entry)}
     val revision=NexusPreviewRestoration.version(uri)
     return homePreview(NexusContentThumbnail.identity(entry)+":restore:"+revision,null){publish,_->
-        kotlinx.coroutines.runInterruptible(Dispatchers.IO){NexusContentThumbnail.loadChecked(context,entry)}?.let(publish)
+        while(true){
+            val image=kotlinx.coroutines.runInterruptible(Dispatchers.IO){NexusContentThumbnail.loadChecked(context,entry,cachedOnly=true)}
+            if(image!=null){publish(image);break}
+            kotlinx.coroutines.delay(3_000L)
+        }
     }
 }
 
@@ -1394,10 +1396,11 @@ private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,e
         if(cloudFile!=null&&video){
             NexusMediaPreviews.observePreview(context,uri,entry.identity(),cloudFile.size,modified,
                 cloudFile.path.substringBeforeLast('/').ifEmpty{"/"},-1,objectId,warm,true,onFailure,publish)
+        }else if(warm==null&&cloudFile!=null){
+            NexusMediaPreviews.awaitPrepared(context,uri,true,cloudFile.size,modified,objectId,publish)
         }else if(warm==null){
             kotlinx.coroutines.runInterruptible(Dispatchers.IO){
-                if(cloudFile!=null)NexusBookCovers.load(context,uri,entry.name(),cloudFile.size,modified,objectId)
-                else if(uri.authority==context.packageName+".library"){
+                if(uri.authority==context.packageName+".library"){
                     NexusContentThumbnail.loadChecked(context,NexusLibraryProvider.selectedOriginal(context,uri),
                         retainedPin=NexusLibraryProvider.retainedPin(context,uri))
                 }else{

@@ -120,8 +120,8 @@ internal object NexusCorpusSnapshots {
         if(query.has("baselineSnapshotId"))P.require(P.uuid.matches(P.text(query,"baselineSnapshotId",64)),"SCHEMA","Invalid historical baseline")
         if(query.has("mime"))P.require(P.text(query,"mime",128).matches(Regex("^[a-zA-Z0-9.+-]+/([a-zA-Z0-9.+-]+|\\*)$")),
             "SCHEMA","Invalid MIME filter")
-        val min=if(query.has("minimumRating"))P.integer(query,"minimumRating",0,100) else 0
-        val max=if(query.has("maximumRating"))P.integer(query,"maximumRating",0,100) else 100
+        val min=if(query.has("minimumRating"))P.integer(query,"minimumRating",-100,100) else -100
+        val max=if(query.has("maximumRating"))P.integer(query,"maximumRating",-100,100) else 100
         P.require(min<=max,"SCHEMA","Invalid rating range")
         for(key in listOf("canonicalId","tagId"))if(query.has(key)){
             P.require(scope.allowsCanonicalRead(),"PERMISSION","Knowledge filters require explicit knowledge access")
@@ -410,19 +410,19 @@ internal object NexusCorpusSnapshots {
                         val requestedMime=query.optString("mime")
                         if(requestedMime.isNotEmpty()&&requestedMime!=mime&&
                             !(requestedMime.endsWith("/*")&&mime.startsWith(requestedMime.substringBefore('/')+"/")))continue
-                        val rating=if(cursor.isNull(7))null else cursor.getInt(7)
+                        val rating=if(!NexusRegistry.signedRatings(reg)||cursor.isNull(7))null else cursor.getInt(7).takeIf{it in -100..100}
                         val assetId=if(cloud)"terabox:"+P.digest(scope.account)+":"+fsId else if(device)NexusCorpusDevice.assetId(scope.root,path) else NexusRegisteredSource.id(location)
                         val revision=if(!cloud&&!device)NexusRegisteredSource.revision(location,sha,bytes)
                             else P.digest(assetId+":"+sha+":"+bytes+":"+md5+(if(device)":"+cursor.getLong(9) else ""))
                         val meta=JSONObject().put("displayName",label).put("sourceKind",if(cloud)"terabox" else if(device)"device-tree" else cursor.getString(2))
                             .put("verifiedAtEpochMs",cursor.getLong(6)).put("verificationStatus","registered-byte-verified")
-                            .put("ratingStatus",if(rating==null)"unrated" else "owner-rated")
+                            .put("ratingStatus",if(rating==null)"unrated" else "owner-rated").put("ratingScale",com.ailm.android.runtime.PersonalRating.SCHEMA)
                             .put("locationIdentity",if(cloud)fsId.toString() else if(device)path else location.toString())
                         if(device)meta.put("sourceModifiedEpochMs",cursor.getLong(9))
                         if(cloud)meta.put("relativePath",path.removePrefix(scope.root).trimStart('/'))
                         val ratings=JSONArray()
                         if(rating!=null)ratings.put(JSONObject().put("score",rating).put("source","NexusRegistry.file_ratings")
-                            .put("kind","owner").put("updatedAtEpochMs",cursor.getLong(8)))
+                            .put("kind","owner").put("ratingScale",com.ailm.android.runtime.PersonalRating.SCHEMA).put("updatedAtEpochMs",cursor.getLong(8)))
                         val evidence=if(knowledge!=null&&mime.startsWith("image/"))knowledge.imageEvidence(
                             if(cloud)scope.account else "",fsId,path,md5,
                             if(cloud)"" else if(device)NexusCorpusDevice.document(c,scope.root,path).toString() else NexusLibraryProvider.uriFor(c,sha).buildUpon()
@@ -440,10 +440,10 @@ internal object NexusCorpusSnapshots {
                         // Match the opened-file UI: explicitly recorded Core
                         // rating wins for exact artwork, including real zero.
                         // Preserve any pending generic score separately.
-                        if(evidence.optBoolean("artworkRatingAuthority")&&ratings.length()>0)
+                        if(coreRating!=null&&ratings.length()>0)
                             ratings.getJSONObject(0).put("kind","saved-content-rating")
                         if(coreRating!=null)ratings.put(coreRating)
-                        val effective=if(evidence.optBoolean("artworkRatingAuthority"))coreRating?.getInt("score") else rating
+                        val effective=coreRating?.getInt("score") ?: rating
                         meta.put("ratingStatus",when{effective!=null->"owner-rated";evidence.optBoolean("artworkRatingAuthority")->"unrated";knowledge==null&&mime.startsWith("image/")->"legacy-rating-unavailable";else->"unrated"})
                         meta.put("effectiveOwnerRating",effective?:JSONObject.NULL)
                         if(query.has("minimumRating")&&(effective==null||effective<query.getInt("minimumRating")))continue

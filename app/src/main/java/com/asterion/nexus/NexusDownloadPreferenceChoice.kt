@@ -6,15 +6,15 @@ package com.asterion.nexus
  * independently by the ordinary acquisition rules. */
 internal object NexusDownloadPreferenceChoice {
     data class Value(val rating:Int,val confidence:Double,val confirmed:Boolean=false){
-        init {require(rating in 0..100 && confidence.isFinite()&&confidence in 0.0..1.0)}
+        init {require(rating in -100..100 && confidence.isFinite()&&confidence in 0.0..1.0)}
     }
     data class Opportunity(val value:Value?,val memberBytes:Long?,val typicalBytes:Long?,val followedArtist:Boolean=false)
     enum class Result { ACQUIRE, EXPLORE, DEFER }
     fun evaluate(o:Opportunity):Result{
         val value=o.value?:return Result.EXPLORE
-        if(value.confirmed&&value.rating<50)return Result.DEFER
+        if(value.confirmed&&value.rating<0)return Result.DEFER
         val confidence=if(value.confirmed)1.0 else value.confidence
-        val benefit=(value.rating-50.0)*confidence
+        val benefit=value.rating*confidence
         if(benefit<=0.0)return if(confidence<0.5&&!value.confirmed)Result.EXPLORE else Result.DEFER
         // Unknown transfer cost contributes uncertainty, never a false
         // zero-cost acquisition. Relative cost adjusts opportunity cost;
@@ -45,7 +45,7 @@ internal object NexusDownloadPreferenceChoice {
         val relative=cost.toDouble()/typical.toDouble()
         if(!relative.isFinite()||relative<=0)return null
         val confidence=o.value?.confidence?:0.0
-        val benefit=o.value?.let{(it.rating-50.0)*confidence}?:0.0
+        val benefit=o.value?.let{it.rating*confidence}?:0.0
         // The second term is value of an unfamiliar, low-evidence
         // opportunity, not a fictional positive score. Cost is relative to
         // verified ordinary originals, never a permanent file-size ceiling.
@@ -56,7 +56,7 @@ internal object NexusDownloadPreferenceChoice {
         // options. Historical surprise can strengthen an evidence-sensitive
         // choice, not create a predicted rating, permit a costly transfer or
         // substitute for an informative comparison.
-        val information=contrast?.let{8.0*(it.magnitude/100.0).coerceIn(0.0,1.0)*(1.0-confidence)}?:0.0
+        val information=contrast?.let{8.0*(it.magnitude/200.0).coerceIn(0.0,1.0)*(1.0-confidence)}?:0.0
         val historical=history?.conservativeSurprise?.coerceIn(0.0,1.0)?:0.0
         return opportunity+information*(1.0+historical)
     }

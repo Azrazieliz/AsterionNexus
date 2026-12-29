@@ -123,7 +123,7 @@ internal object ArtworkVisualPreferenceModel {
             .coerceIn(0.25, 1.0)
         val confidence = sampleConfidence * similarityConfidence
         return Prediction(
-            adjustment = (raw * confidence).coerceIn(-50.0, 50.0),
+            adjustment = (raw * confidence).coerceIn(-100.0, 100.0),
             confidence = confidence,
             trainingExamples = model.examples,
         )

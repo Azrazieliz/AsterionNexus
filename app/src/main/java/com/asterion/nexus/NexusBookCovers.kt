@@ -47,9 +47,10 @@ internal object NexusBookCovers{
         val actualRevision=if(revision>0)revision else match?.modified?:0L
         val actualId=id.ifEmpty{match?.objectId.orEmpty()}
         val length=if(size>=0)size else file.size
-        val key=FgDerivedPreviewCache.cloudIdentity(file.scope,file.path,actualId,length,actualRevision,"book-cover")
+        val checksum=FgTeraboxDocumentsProvider.revisionForUri(uri)?.md5
+        val key=FgDerivedPreviewCache.cloudPreparedIdentity(file.scope,file.path,actualId,length,actualRevision,"book-cover",checksum)
         val generator=FgDerivedPreviewCache.Generator{
-            val pin=com.openlocal.office.core.FgCloudPreviewRevision.observe(client,file.scope,file.path,actualId,length,actualRevision)
+            val pin=com.openlocal.office.core.FgCloudPreviewRevision.observe(client,file.scope,file.path,actualId,length,actualRevision,checksum)
             val image=NexusRarBook.scopedCloudCover(context,uri).use(::raster)
             try{
                 pin.verify(client)

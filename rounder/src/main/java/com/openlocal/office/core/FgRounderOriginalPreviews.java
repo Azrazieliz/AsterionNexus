@@ -195,7 +195,7 @@ public final class FgRounderOriginalPreviews {
             try{
                 Bitmap result=decodePreviewSource(ImageDecoder.createSource(context.getContentResolver(),
                     FgTeraboxDocumentsProvider.uriForAccountVersion(scope,path,size,
-                        Long.toString(selected.objectId),selected.modified)));
+                        Long.toString(selected.objectId),selected.modified,selected.md5)));
                 try{cloud.requireScope(scope);return result;}catch(Exception changed){result.recycle();throw changed;}
             }catch(InterruptedIOException interrupted){throw interrupted;}
             catch(Exception unavailable){cloud.requireScope(scope);}
@@ -207,7 +207,11 @@ public final class FgRounderOriginalPreviews {
     }
     private FgDerivedPreviewCache.Produced produceOriginal(String scope,String path,String objectId,
             long size,long modified,boolean video)throws Exception{
-        FgCloudPreviewRevision pin=FgCloudPreviewRevision.observe(cloud,scope,path,objectId,size,modified);
+        return produceOriginal(scope,path,objectId,size,modified,video,null);
+    }
+    private FgDerivedPreviewCache.Produced produceOriginal(String scope,String path,String objectId,
+            long size,long modified,boolean video,String md5)throws Exception{
+        FgCloudPreviewRevision pin=FgCloudPreviewRevision.observe(cloud,scope,path,objectId,size,modified,md5);
         FgCloudRevision.Selection selected=pin.selection();
         long[] duration={-1L};
         Bitmap bitmap=video?FgRounderVideoPreviews.cloudFrame(cloud,path,pin.observedSize(),selected,ms->duration[0]=ms):
@@ -372,6 +376,21 @@ public final class FgRounderOriginalPreviews {
         clearUpgrade(identity);
         cloud.requireScope(scope);
         return result;
+    }
+
+    /** Background-only preparation uses actual original pixels and an
+     * exact checksum-qualified revision. Provider thumbnails never enter
+     * the stable prepared namespace. */
+    public Bitmap prepareOriginalPreview(String path,long size,long modified,String objectId,String md5)throws Exception{
+        String scope=cloud.metadataScope();cloud.requireScope(scope);
+        boolean video=FgRounderVideoPreviews.isVideo(path);
+        String kind=video?"visible":"original-still";
+        String identity=FgDerivedPreviewCache.cloudPreparedIdentity(scope,path,objectId,size,modified,kind,md5);
+        Bitmap result=FgDerivedPreviewCache.loadValidated(context,identity,
+            ()->produceOriginal(scope,path,objectId,size,modified,video,md5),false,
+            video?FgRounderVideoPreviews::usableFrame:null);
+        if(result==null)throw new NoPoster();
+        cloud.requireScope(scope);return result;
     }
 
     public Bitmap loadPreview(String path,long size,long modified,String objectId,String parent,int page,boolean allowOriginal)throws Exception{

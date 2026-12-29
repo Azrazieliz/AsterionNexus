@@ -177,8 +177,8 @@ internal object NexusObservedLibrary{
         val ratings=JSONArray();var generic:JSONObject?=null
         registry.corpusReadDatabase().use{h->
             h.rawQuery("SELECT score,updated_at FROM file_ratings WHERE sha256=?",arrayOf(sha)).use{
-                if(it.moveToFirst())generic=JSONObject().put("score",it.getInt(0)).put("updatedAtEpochMs",it.getLong(1))
-                    .put("source","NexusRegistry.file_ratings").put("kind","owner")
+                if(NexusRegistry.signedRatings(h)&&it.moveToFirst())generic=JSONObject().put("score",it.getInt(0)).put("updatedAtEpochMs",it.getLong(1))
+                    .put("source","NexusRegistry.file_ratings").put("kind","owner").put("ratingScale",com.ailm.android.runtime.PersonalRating.SCHEMA)
             }
         }
         var evidence:JSONObject?=null
@@ -194,12 +194,12 @@ internal object NexusObservedLibrary{
         }
         val artwork=evidence?.optBoolean("artworkRatingAuthority")==true
         val core=evidence?.optJSONObject("ownerRating")
-        generic?.let{ratings.put(if(artwork)it.put("kind","saved-content-rating")else it)}
+        generic?.let{ratings.put(if(core!=null)it.put("kind","saved-content-rating")else it)}
         if(core!=null)ratings.put(core)
-        val effective=if(artwork)core?.getInt("score")else generic?.getInt("score")
+        val effective=core?.getInt("score")?:generic?.getInt("score")
         val out=NexusRegisteredSource.pin(collection,item.locationId,sha,item.length,item.displayName,item.mime,item.sourceKind,legacy)
             .put("verificationStatus","registered-byte-verified")
-            .put("ratings",ratings).put("effectiveOwnerRating",effective?:JSONObject.NULL)
+            .put("ratings",ratings).put("effectiveOwnerRating",effective?:JSONObject.NULL).put("ratingScale",com.ailm.android.runtime.PersonalRating.SCHEMA)
             .put("ratingStatus",when{effective!=null->"owner-rated";artwork||!item.mime.startsWith("image/")->"unrated";!dbFile.isFile->"legacy-rating-unavailable";else->"no-bound-artwork-rating"})
             .put("canonicalAssociations",evidence?.optJSONArray("canonicalAssociations")?:JSONArray())
             .put("observations",evidence?.optJSONArray("observations")?:JSONArray())
@@ -262,19 +262,19 @@ internal object NexusObservedLibrary{
         val ratings=JSONArray()
         val generic=sha?.let{hash->NexusRegistry(c).corpusReadDatabase().use{h->
             h.rawQuery("SELECT score,updated_at FROM file_ratings WHERE sha256=?",arrayOf(hash)).use{
-                if(it.moveToFirst())JSONObject().put("score",it.getInt(0)).put("updatedAtEpochMs",it.getLong(1))
-                    .put("source","NexusRegistry.file_ratings").put("kind","owner") else null
+                if(NexusRegistry.signedRatings(h)&&it.moveToFirst())JSONObject().put("score",it.getInt(0)).put("updatedAtEpochMs",it.getLong(1))
+                    .put("source","NexusRegistry.file_ratings").put("kind","owner").put("ratingScale",com.ailm.android.runtime.PersonalRating.SCHEMA) else null
             }
         }}
         val core=evidence?.optJSONObject("ownerRating")
         val artwork=evidence?.optBoolean("artworkRatingAuthority")==true
-        if(generic!=null)ratings.put(if(artwork)generic.put("kind","saved-content-rating")else generic)
+        if(generic!=null)ratings.put(if(core!=null)generic.put("kind","saved-content-rating")else generic)
         if(core!=null)ratings.put(core)
-        val effective=if(artwork)core?.getInt("score") else generic?.getInt("score")
+        val effective=core?.getInt("score")?:generic?.getInt("score")
         val out=NexusCorpusInventory.asset(e,s)
             .put("originalSha256",sha?:JSONObject.NULL)
             .put("verificationStatus",if(sha==null)"observed-not-byte-verified" else if(action==NexusObservedProofPolicy.Action.RESOLVE_EPHEMERAL)"content-identity-resolved" else "retained-source-bound-digest")
-            .put("ratings",ratings).put("effectiveOwnerRating",effective?:JSONObject.NULL)
+            .put("ratings",ratings).put("effectiveOwnerRating",effective?:JSONObject.NULL).put("ratingScale",com.ailm.android.runtime.PersonalRating.SCHEMA)
             .put("ratingStatus",when{effective!=null->"owner-rated";sha==null->"content-identity-unresolved";artwork||!e.mime.startsWith("image/")->"unrated";!file.isFile->"legacy-rating-unavailable";else->"no-bound-artwork-rating"})
             .put("canonicalAssociations",evidence?.optJSONArray("canonicalAssociations")?:JSONArray())
             .put("observations",evidence?.optJSONArray("observations")?:JSONArray())

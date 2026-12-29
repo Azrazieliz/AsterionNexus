@@ -27,11 +27,12 @@ internal object NexusKnowledgeQuestionSearch {
         "base64","bytes","rgba","raster","pixels","tensor","optimizer","encoded","embedding",
         "embeddings","samples","indices","vertices","triangles","normals","uvs","bytecode","closure","program","signature")
     private val tokensRegex=Regex("[\\p{L}\\p{N}]+")
-    fun tokens(text:String):List<String>{
+    private fun tokenStream(text:String):Sequence<String>{
         val split=text.replace(Regex("([a-z0-9])([A-Z])"),"$1 $2")
         val normalized=Normalizer.normalize(split,Normalizer.Form.NFKD).replace(Regex("\\p{M}+"),"").lowercase(Locale.ROOT)
-        return tokensRegex.findAll(normalized).map{it.value}.filter{it.length>1}.toList()
+        return tokensRegex.findAll(normalized).map{it.value}.filter{it.length>1}
     }
+    fun tokens(text:String):List<String> = tokenStream(text).toList()
     fun terms(question:String):List<String>{
         val all=tokens(question).filterNot{it in stop}.distinct()
         val specific=all.filterNot{it in setOf("character","knowledge","file","theme","artist","methodology","style","motion")}
@@ -42,20 +43,39 @@ internal object NexusKnowledgeQuestionSearch {
         val stem=if(term.length>4&&term.endsWith("s"))term.dropLast(1) else term
         return synonyms+term+stem
     }
-    fun match(query:List<String>,field:String,value:String):Int{
-        if(query.isEmpty())return 0
-        val names=tokens(field).toSet();val body=tokens(value).take(10000).toSet()
-        var hits=0;var score=0
-        for(term in query){
-            val related=expansion(term)
-            fun has(words:Set<String>)=words.any{w->w in related||(w.length>4&&w.endsWith("s")&&w.dropLast(1) in related)}
-            val inName=has(names);val inValue=has(body)
-            if(inName||inValue){hits++;score+=(if(inName)4 else 0)+(if(inValue)2 else 0)}
+    /** Retain only the query vocabulary and matching bits; even a very
+     * long field is read in its entirety, without allocating its token set. */
+    private class Matcher(query:List<String>){
+        private val count=query.size
+        private val terms=HashMap<String,MutableList<Int>>().apply{
+            for((i,term)in query.withIndex())for(word in expansion(term))getOrPut(word){ArrayList()}.add(i)
         }
-        // A multiword question should prefer evidence matching several terms.
-        // Partial results remain labelled as related evidence in the UI.
-        return if(hits==0)0 else hits*100+score
+        private fun hits(text:String,check:()->Unit):BooleanArray{
+            val found=BooleanArray(count)
+            if(count==0)return found
+            var remaining=count
+            for(word in tokenStream(text)){
+                check()
+                fun mark(key:String){
+                    terms[key]?.forEach{i->if(!found[i]){found[i]=true;remaining--}}
+                }
+                mark(word)
+                if(word.length>4&&word.endsWith("s"))mark(word.dropLast(1))
+                if(remaining==0)break // all requested terms are known present
+            }
+            return found
+        }
+        fun match(field:String,value:String,check:()->Unit):Int{
+            if(count==0)return 0
+            val names=hits(field,check);val body=hits(value,check)
+            var hits=0;var score=0
+            for(i in names.indices)if(names[i]||body[i]){
+                hits++;score+=(if(names[i])4 else 0)+(if(body[i])2 else 0)
+            }
+            return if(hits==0)0 else hits*100+score
+        }
     }
+    fun match(query:List<String>,field:String,value:String):Int = Matcher(query).match(field,value){}
     private fun title(key:String)=key.replace(Regex("([a-z0-9])([A-Z])"),"$1 $2").replace('_',' ').replace('-',' ')
     private fun keyPath(key:String)=key.replace("~","~0").replace("/","~1")
     private fun descriptiveKey(key:String)=key.lowercase(Locale.ROOT) !in technical
@@ -69,14 +89,16 @@ internal object NexusKnowledgeQuestionSearch {
     }
     /** Keep the best visible passages while scanning any number of pages;
      * long numerical media arrays are not turned into fictitious answers. */
-    class Collector(question:String,private val capacity:Int=25){
-        private val query=terms(question)
+    class Collector(question:String,private val capacity:Int=25,private val check:()->Unit={}){
+        init{require(capacity>0)}
+        private val matcher=Matcher(terms(question))
         private val order=compareBy<Fact>{it.score}.thenByDescending{it.source}.thenByDescending{it.path}
         private val best=PriorityQueue(order)
         private val seen=hashSetOf<String>()
         var matched=0;private set
         private fun offer(label:String,value:String,source:String,path:String){
-            val score=match(query,label,value)
+            check()
+            val score=matcher.match(label,value,check)
             if(score==0)return
             val key=source+"#"+path
             if(key in seen)return
@@ -87,7 +109,7 @@ internal object NexusKnowledgeQuestionSearch {
             best.add(entry);seen.add(key)
         }
         fun fact(label:String,value:String,source:String,path:String)=offer(label,value,source,path)
-        fun field(source:String,path:String,label:String,value:Any?)=walk(value,label,path,source,0)
+        fun field(source:String,path:String,label:String,value:Any?)=walk(value,label,path,source)
         fun record(record:JSONObject,kind:String="objects"){
             val id=record.optString("id",record.optString("object",record.optString("canonicalId")))
             if(id.isBlank())return
@@ -96,34 +118,56 @@ internal object NexusKnowledgeQuestionSearch {
             val head=name(record)?:kind.trimEnd('s')
             val payload=record.opt("payload")?:record
             val path=if(payload===record)"" else "/payload"
-            walk(payload,head,path,id,0)
+            walk(payload,head,path,id)
         }
-        private fun walk(value:Any?,label:String,path:String,id:String,depth:Int){
-            if(depth>32||value==null||value==JSONObject.NULL)return
-            when(value){
-                is JSONObject->{
-                    val own=name(value)
-                    val context=if(own!=null&&!label.endsWith(own))"$label · $own" else label
-                    for(key in value.keys()){
-                        if(!descriptiveKey(key))continue
-                        val field=value.opt(key)
-                        val heading=if(key in setOf("data","value","content","payload"))context else "$context · "+title(key)
-                        walk(field,heading,path+"/"+keyPath(key),id,depth+1)
+        private data class Visit(val value:Any?,val label:String,val path:String)
+        private fun walk(value:Any?,label:String,path:String,id:String){
+            // Lazy DFS retains a single iterator per active ancestor, not a
+            // queue of all children or an arbitrary nesting-depth cutoff.
+            val pending=java.util.ArrayDeque<Iterator<Visit>>()
+            pending.addLast(listOf(Visit(value,label,path)).iterator())
+            while(pending.isNotEmpty()){
+                check()
+                val next=pending.peekLast()
+                if(!next.hasNext()){pending.removeLast();continue}
+                val item=next.next()
+                when(val node=item.value){
+                    null,JSONObject.NULL->Unit
+                    is JSONObject->{
+                        val own=name(node)
+                        val context=if(own!=null&&!item.label.endsWith(own))"${item.label} · $own" else item.label
+                        val children=sequence{
+                            for(key in node.keys()){
+                                check()
+                                if(!descriptiveKey(key))continue
+                                val heading=if(key in setOf("data","value","content","payload"))context else "$context · "+title(key)
+                                yield(Visit(node.opt(key),heading,item.path+"/"+keyPath(key)))
+                            }
+                        }
+                        pending.addLast(children.iterator())
                     }
+                    is JSONArray->{
+                        val size=node.length()
+                        if(size==0)continue
+                        // A presentation grouping of short string lists is
+                        // not a functional search ceiling. Larger lists
+                        // are searched item by item at their exact address.
+                        if(size<=64&&(0 until size).all{check();node.opt(it) is String}){
+                            val text=(0 until size).mapNotNull{plain(node.opt(it))}.joinToString(", ")
+                            if(text.isNotBlank())offer(item.label,text,id,item.path)
+                        }else if(size>8&&(0 until size).all{check();node.opt(it) is Number}){
+                            // Pure numerical media vectors are intentionally
+                            // not prose; a mixed array must never be skipped
+                            // based on an initial sample of its children.
+                            continue
+                        }else{
+                            pending.addLast((0 until size).asSequence().map{i->
+                                Visit(node.opt(i),item.label,item.path+"/"+i)
+                            }.iterator())
+                        }
+                    }
+                    else->plain(node)?.let{offer(item.label,it,id,item.path)}
                 }
-                is JSONArray->{
-                    // Lists of words are useful as a single answer (e.g.
-                    // abilities). Numeric arrays are usually raw measurements;
-                    // named scalar measurements remain available individually.
-                    if(value.length()==0)return
-                    val literals=(0 until value.length()).take(65).map{value.opt(it)}
-                    if(value.length()<=64&&literals.all{it is String}){
-                        val text=literals.mapNotNull(::plain).joinToString(", ")
-                        if(text.isNotBlank())offer(label,text,id,path)
-                    }else if(literals.all{it is Number}&&value.length()>8)return
-                    else for(i in 0 until value.length())walk(value.opt(i),label,path+"/"+i,id,depth+1)
-                }
-                else->plain(value)?.let{offer(label,it,id,path)}
             }
         }
         fun facts():List<Fact> =best.toList().sortedWith(order.reversed())

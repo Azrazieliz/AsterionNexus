@@ -26,32 +26,37 @@ class FusionSmartCollections(private val database:LocalDatabase){
         }
         internal fun explicitRating(metadata:String?):Boolean{
             if(metadata.isNullOrBlank())return false
-            return try{JSONObject(metadata).optBoolean("precision_overall_set",false)}
+            return try{JSONObject(metadata).let{it.optBoolean("precision_overall_set",false)&&it.optString("precision_overall_scale")==PersonalRating.SCHEMA}}
                 catch(_:org.json.JSONException){false}
         }
     }
     fun viewStamp():String=FusionCollectionRevision.stamp(database.readableDatabase)
     fun definition(id:String):Collection=get(database.readableDatabase,id)
     fun isCurrent(expected:Collection):Boolean=definition(expected.id)==expected
-    data class Rule(val kind:String,val value:String,val minRating:Int=-1){
+    data class Rule(val kind:String,val value:String,val minRating:Int=PersonalRating.UNRATED){
         init{
             require(kind in setOf("character","series","tag","artist","manual_rating","media_type","local_rating","offline_pin","continue_reading","continue_watching","related_output"))
             require(value.length<=128&&!value.any{it.isISOControl()})
             when(kind){
-                "manual_rating","local_rating"->require(value.isEmpty()&&minRating in 0..100)
-                "media_type"->require(value in setOf("image","video","audio","books","assets")&&minRating==-1)
-                "offline_pin","continue_reading","continue_watching","related_output"->require(value.isEmpty()&&minRating==-1)
-                else->require(value.isNotBlank()&&minRating in -1..100)
+                "manual_rating","local_rating"->require(value.isEmpty()&&PersonalRating.isScore(minRating))
+                "media_type"->require(value in setOf("image","video","audio","books","assets")&&minRating==PersonalRating.UNRATED)
+                "offline_pin","continue_reading","continue_watching","related_output"->require(value.isEmpty()&&minRating==PersonalRating.UNRATED)
+                else->require(value.isNotBlank()&&PersonalRating.isInput(minRating))
             }
         }
         val coreRule:Boolean get()=kind in setOf("character","series","tag","artist","manual_rating")
-        fun json()=JSONObject().put("version","nexus.smart.v1").put("kind",kind).put("value",value)
+        fun json()=JSONObject().put("version","nexus.smart.signed.v2").put("kind",kind).put("value",value)
             .put("minimum_manual_rating",minRating).toString()
         companion object{
             fun parse(raw:String):Rule?=runCatching{
                 val j=JSONObject(raw)
-                require(j.getString("version")=="nexus.smart.v1")
-                Rule(j.getString("kind"),j.getString("value"),j.getInt("minimum_manual_rating"))
+                val version=j.getString("version");require(version in setOf("nexus.smart.v1","nexus.smart.signed.v2"))
+                val old=j.getInt("minimum_manual_rating")
+                // A saved filter threshold is a control, never a rating.
+                val threshold=if(version=="nexus.smart.v1"){
+                    require(old in -1..100);if(old==-1)PersonalRating.UNRATED else old*2-100
+                }else old
+                Rule(j.getString("kind"),j.getString("value"),threshold)
             }.getOrNull()
         }
     }
@@ -259,7 +264,7 @@ class FusionSmartCollections(private val database:LocalDatabase){
                 args.add(rule.value)
             }
         }
-        if(rule.minRating>=0){
+        if(PersonalRating.isScore(rule.minRating)){
             // Distinguish an explicitly saved zero from the default zero.
             clauses.add("i.image_id IN (SELECT image_id FROM fusion_image_profiles WHERE rating BETWEEN CAST(? AS INTEGER) AND 100 AND nexus_explicit_rating(COALESCE(metadata_json,''))='1')")
             args.add(rule.minRating.toString())

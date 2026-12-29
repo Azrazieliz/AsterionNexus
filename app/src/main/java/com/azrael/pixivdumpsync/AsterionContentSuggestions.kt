@@ -151,7 +151,7 @@ object AsterionContentSuggestions {
         val title=choice.title.takeIf(String::isNotBlank)?:"candidate"
         NexusPersonalUnderstanding.recordStatement(context,"Recommendations",
             NexusPersonalUnderstanding.Facet("recommendation-relevance","candidate",title),
-            if(choice.accepted)100 else 0,mapOf("purpose" to "local suggestions","candidate" to key),
+            if(choice.accepted)100 else -100,mapOf("purpose" to "local suggestions","candidate" to key),
             event,choice.updatedAt)
         return event
     }
@@ -492,7 +492,7 @@ object AsterionContentSuggestions {
         // A cold startup can use the labels retained by the last rating
         // change without starting Core, touching the image catalogue, or
         // waiting for an unrelated donor read.
-        val disk=a.getSharedPreferences("asterion_personal_topics_v1",Context.MODE_PRIVATE).all
+        val disk=a.getSharedPreferences("asterion_personal_topics_signed_v1",Context.MODE_PRIVATE).all
         val revision=disk["revision"] as? Long?:-1L
         if(revision>learnedSnapshot.revision){
             fun labels(key:String)=runCatching{

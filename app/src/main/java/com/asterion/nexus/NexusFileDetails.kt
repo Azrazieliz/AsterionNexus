@@ -1,5 +1,7 @@
 package com.asterion.nexus
 
+import com.ailm.android.runtime.PersonalRating
+
 import android.app.Activity
 import android.app.AlertDialog
 import android.graphics.BitmapFactory
@@ -186,11 +188,11 @@ object NexusFileDetails {
     private fun read(activity:Activity,target:Target):Scores{
         val registry=NexusRegistry(activity)
         val objectRating=target.remote?.let{registry.cloudObjectRating(it.account,it.fsId,it.bytes,target.cloudModified,it.md5)}
-        val local=objectRating?:target.sha?.let{registry.fileRating(it)}?:-1
+        val local=objectRating?:target.sha?.let{registry.fileRating(it)}?:PersonalRating.UNRATED
         val core=target.coreId?:return Scores(local,null)
         val rating=target.retainedManual?:StandaloneRuntime.manualArtworkRating(core)
         target.localSource?.let{check(StandaloneRuntime.nexusRatingSource(core)==it){"Rating source changed."}}
-        return Scores(rating,local.takeIf{it>=0})
+        return Scores(rating,local.takeIf(PersonalRating::isScore))
     }
     /** Always bind a suggestion to the same selection as the manual score.
      * A remote alias is accepted only with its current authorized binding.
@@ -231,7 +233,7 @@ object NexusFileDetails {
         val rating=if(identity.sha==null&&identity.coreId==null&&identity.remote==null)"Personal rating: unavailable"
         else {
             val scores=read(activity,identity)
-            val manual=if(scores.manual>=0)"${scores.manual}/100" else "Unrated"
+            val manual=if(PersonalRating.isScore(scores.manual))"${scores.manual}/100" else "Unrated"
             if(scores.pending!=null)"Personal rating: $manual · saved content rating ${scores.pending}/100"
             else "Personal rating: $manual"
         }
@@ -265,10 +267,10 @@ object NexusFileDetails {
         }
     }
     private fun write(activity:Activity,uri:Uri,target:Target,score:Int){
-        check(score in -1..100)
+        check(PersonalRating.isInput(score))
         val registry=NexusRegistry(activity)
         if(target.coreId!=null){
-            val previous=target.sha?.let{registry.fileRating(it)}?:-1
+            val previous=target.sha?.let{registry.fileRating(it)}?:PersonalRating.UNRATED
             StandaloneRuntime.initialize(activity.applicationContext)
             val remote=target.remote
             val saved=when{
@@ -289,7 +291,7 @@ object NexusFileDetails {
                 "Rating could not be confirmed. Reopen to check."
             }
             // Do not clear a different generic score saved during a Core edit.
-            if(previous>=0)target.sha?.let{registry.clearFileRatingIf(it,previous)}
+            if(PersonalRating.isScore(previous))target.sha?.let{registry.clearFileRatingIf(it,previous)}
         }else{
             val sha=target.sha
             if(sha!=null){
@@ -300,7 +302,7 @@ object NexusFileDetails {
                 val remote=checkNotNull(target.remote){"Stable file identity unavailable"}
                 com.openlocal.office.core.FgTeraboxClient.forScope(activity,remote.account).requireScope(remote.account)
                 registry.setCloudObjectRating(remote.account,remote.fsId,remote.bytes,target.cloudModified,remote.md5,score)
-                check(registry.cloudObjectRating(remote.account,remote.fsId,remote.bytes,target.cloudModified,remote.md5)==score){"Rating could not be saved"}
+                check((registry.cloudObjectRating(remote.account,remote.fsId,remote.bytes,target.cloudModified,remote.md5)?:PersonalRating.UNRATED)==score){"Rating could not be saved"}
             }
         }
     }
@@ -402,8 +404,8 @@ object NexusFileDetails {
                 maxLines=6
             } else null
         val slider=SeekBar(activity).apply{
-            max=100;progress=50;isEnabled=false;minHeight=design.px(activity,48)
-            contentDescription="Personal rating from zero to one hundred"
+            max=PersonalRating.MAX-PersonalRating.MIN;progress=-PersonalRating.MIN;isEnabled=false;minHeight=design.px(activity,48)
+            contentDescription="Personal rating from minus one hundred through neutral zero to plus one hundred"
             progressTintList=android.content.res.ColorStateList.valueOf(design.primary)
             thumbTintList=android.content.res.ColorStateList.valueOf(design.primary)
             progressBackgroundTintList=android.content.res.ColorStateList.valueOf(design.border)
@@ -423,6 +425,7 @@ object NexusFileDetails {
         }
         val decrease=adjustButton("−","Decrease personal rating by one")
         val increase=adjustButton("+","Increase personal rating by one")
+        val neutralScore=adjustButton("0 · Neutral","Select neutral personal rating, distinct from clear")
         if(panel==null||ratingOnly){
             ratingContent.addView(design.text(activity,"Your rating",14f,design.secondary,true))
             ratingContent.addView(LinearLayout(activity).apply{
@@ -436,9 +439,11 @@ object NexusFileDetails {
             ratingContent.addView(precisionRow)
             ratingContent.addView(LinearLayout(activity).apply{
                 orientation=LinearLayout.HORIZONTAL
-                addView(design.text(activity,"0",12f,design.secondary),LinearLayout.LayoutParams(0,-2,1f))
-                addView(design.text(activity,"100",12f,design.secondary))
+                addView(design.text(activity,"−100",12f,design.secondary),LinearLayout.LayoutParams(0,-2,1f))
+                addView(design.text(activity,"0",12f,design.secondary),LinearLayout.LayoutParams(0,-2,1f).apply{gravity=android.view.Gravity.CENTER})
+                addView(design.text(activity,"+100",12f,design.secondary))
             })
+            ratingContent.addView(neutralScore,design.lp(activity))
             suggestionText?.let{
                 it.setPadding(0,design.px(activity,12),0,design.px(activity,4))
                 it.setTextColor(design.primary)
@@ -446,7 +451,7 @@ object NexusFileDetails {
             }
         }
         fun ratingControls(enabled:Boolean){
-            slider.isEnabled=enabled;decrease.isEnabled=enabled;increase.isEnabled=enabled
+            slider.isEnabled=enabled;decrease.isEnabled=enabled;increase.isEnabled=enabled;neutralScore.isEnabled=enabled
         }
         if(panel==null||ratingOnly)body.addView(ratingContent,design.lp(activity))
         var uploadButton:android.widget.Button?=null
@@ -914,11 +919,11 @@ object NexusFileDetails {
                         result.onSuccess{resolved->
                             target=resolved
                             showSuggestion(resolved)
-                            selected=null;scoreNumber.text=if(value<0)"—" else value.toString()
-                            status.text=if(value<0)"Not rated" else "Saved"
+                            selected=null;scoreNumber.text=if(!PersonalRating.isScore(value))"—" else value.toString()
+                            status.text=if(!PersonalRating.isScore(value))"Not rated" else "Saved"
                         }.onFailure{
                             suggestionText?.text="Suggested rating unavailable · reopen to verify the original"
-                            status.text="Save not confirmed ("+(if(value<0)"clear" else "$value/100")+"): "+it.message.orEmpty().take(120)
+                            status.text="Save not confirmed ("+(if(!PersonalRating.isScore(value))"clear" else "$value/100")+"): "+it.message.orEmpty().take(120)
                             save.isEnabled=selected!=null
                         }
                     }
@@ -929,20 +934,21 @@ object NexusFileDetails {
                 override fun onStopTrackingTouch(bar:SeekBar){}
                 override fun onProgressChanged(bar:SeekBar,value:Int,fromUser:Boolean){
                     if(fromUser&&!saving){
-                        selected=value;scoreNumber.text=value.toString();status.text="Unsaved";save.isEnabled=target!=null
+                        val score=value+PersonalRating.MIN;selected=score;scoreNumber.text=score.toString();status.text="Unsaved";save.isEnabled=target!=null
                     }
                 }
             })
             fun selectScore(value:Int){
                 if(saving||target==null)return
-                val bounded=value.coerceIn(0,100)
-                slider.progress=bounded
+                val bounded=value.coerceIn(PersonalRating.MIN,PersonalRating.MAX)
+                slider.progress=bounded-PersonalRating.MIN
                 selected=bounded;scoreNumber.text=bounded.toString();status.text="Unsaved";save.isEnabled=true
             }
-            decrease.setOnClickListener{selectScore(slider.progress-1)}
-            increase.setOnClickListener{selectScore(slider.progress+1)}
+            decrease.setOnClickListener{selectScore(slider.progress+PersonalRating.MIN-1)}
+            increase.setOnClickListener{selectScore(slider.progress+PersonalRating.MIN+1)}
+            neutralScore.setOnClickListener{selectScore(0)}
             save.setOnClickListener{selected?.let(::commit)}
-            neutral.setOnClickListener{if(open!=null){closeSheet();open.run()}else commit(-1)}
+            neutral.setOnClickListener{if(open!=null){closeSheet();open.run()}else commit(PersonalRating.UNRATED)}
             fun loadRating(){
                 status.setOnClickListener(null)
                 status.text="Reading personal rating…"
@@ -956,12 +962,12 @@ object NexusFileDetails {
                         if(!visible()||activity.isFinishing||activity.isDestroyed)return@launch
                         target=identity
                         showSuggestion(identity)
-                        val displayed=if(scores.manual>=0)scores.manual else scores.pending
-                        slider.progress=displayed?:50
+                        val displayed=if(PersonalRating.isScore(scores.manual))scores.manual else scores.pending
+                        slider.progress=(displayed?:0)-PersonalRating.MIN
                         scoreNumber.text=displayed?.toString()?:"—"
                         ratingControls(true);neutral.isEnabled=true
                         status.text=when{
-                            scores.pending!=null&&scores.manual>=0&&scores.pending!=scores.manual->
+                            scores.pending!=null&&PersonalRating.isScore(scores.manual)&&scores.pending!=scores.manual->
                                 "Another saved rating: ${scores.pending}/100. Save your choice."
                             displayed!=null->"Saved"
                             else->"Not rated"

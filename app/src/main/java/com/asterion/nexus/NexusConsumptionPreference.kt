@@ -32,7 +32,7 @@ internal object NexusConsumptionPreference {
     }
     fun fit(rows:List<Trial>,family:String,confidence:Double):Fit? {
         val groups=rows.filter{it.family==family&&it.confidence.isFinite()&&band(it.confidence)==band(confidence)&&
-            it.actual in 0..100&&it.prediction in 0..100}.distinctBy{it.feedback}.groupBy{it.cohort}.toSortedMap()
+            it.actual in -100..100&&it.prediction in -100..100}.distinctBy{it.feedback}.groupBy{it.cohort}.toSortedMap()
         val ordered=groups.keys.sortedBy(::hash)
         val held=ordered.filterIndexed{i,_->i%3==0}.toSet()
         val calibration=groups.filterKeys{it !in held}.values
@@ -43,7 +43,7 @@ internal object NexusConsumptionPreference {
         if(offset<1.0)return null
         val errors=held.map{cohort->val items=groups.getValue(cohort)
             items.map{abs(it.actual-it.prediction).toDouble()}.average() to
-                items.map{abs(it.actual-(it.prediction+offset).roundToInt().coerceIn(0,100)).toDouble()}.average()
+                items.map{abs(it.actual-(it.prediction+offset).roundToInt().coerceIn(-100,100)).toDouble()}.average()
         }
         val nonTies=errors.filter{abs(it.first-it.second)>1e-8};val wins=nonTies.count{it.second<it.first}
         if(nonTies.size*2<held.size||chance(wins,nonTies.size)>0.05||errors.sumOf{it.second}>=0.95*errors.sumOf{it.first})return null

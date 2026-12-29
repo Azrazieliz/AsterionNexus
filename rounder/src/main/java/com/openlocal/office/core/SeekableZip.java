@@ -59,7 +59,7 @@ public final class SeekableZip implements Closeable {
     }
     /** Word projections and the full editable package must address the same
      * named member, even when a document has contradictory ZIP headers. */
-    synchronized InputStream officeMember(ZipEntry entry)throws IOException{
+    public synchronized InputStream officeMember(ZipEntry entry)throws IOException{
         return member(entry,true);
     }
     private InputStream member(ZipEntry entry,boolean office) throws IOException {

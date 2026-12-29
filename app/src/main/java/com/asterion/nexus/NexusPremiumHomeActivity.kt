@@ -2403,9 +2403,11 @@ internal object NexusContentThumbnail {
             return open()?.use{com.openlocal.office.core.FgRounderOriginalPreviews.decodeOriginalPreview(context,it,-1L)}
         }
     }
-    internal fun identity(item:NexusRegistry.Item)=com.openlocal.office.core.FgDerivedPreviewCache.identity(
-        if(item.mime.startsWith("video/"))"registry-location-video-quality-v2" else "registry-location-v1",
-        item.accountKey,item.locationId.toString(),item.sha256,item.mime)
+    internal fun identity(item:NexusRegistry.Item)=com.openlocal.office.core.FgDerivedPreviewCache.withLegacyAlias(
+        com.openlocal.office.core.FgDerivedPreviewCache.identity("registry-content-v3",item.accountKey,item.sha256,item.mime),
+        com.openlocal.office.core.FgDerivedPreviewCache.identity(
+            if(item.mime.startsWith("video/"))"registry-location-video-quality-v2" else "registry-location-v1",
+            item.accountKey,item.locationId.toString(),item.sha256,item.mime))
 
     fun load(context:android.content.Context,item:NexusRegistry.Item):Bitmap?=
         runCatching{loadChecked(context,item)}.getOrNull()
@@ -2413,13 +2415,17 @@ internal object NexusContentThumbnail {
     private class AbsentArtwork:java.io.IOException()
 
     /** Return null for absent artwork. A failed authorization or decode is not an empty cover. */
-    internal fun loadChecked(context:android.content.Context,item:NexusRegistry.Item,regenerate:Boolean=false,retainedPin:Boolean=false):Bitmap?{
+    internal fun loadChecked(context:android.content.Context,item:NexusRegistry.Item,regenerate:Boolean=false,retainedPin:Boolean=false,cachedOnly:Boolean=false):Bitmap?{
         if(!item.mime.startsWith("image/")&&!item.mime.startsWith("video/")&&!item.mime.startsWith("audio/")&&
             !item.mime.contains("pdf")&&!item.mime.contains("comic")&&!item.mime.contains("epub")&&!NexusRarBook.supported(item.mime))return null
         return try{
             val selected=NexusRegistry(context).findLocation(item.locationId,item.sha256)
                 ?:throw java.io.IOException("Selected catalogue location no longer exists")
             check(selected.accountKey==item.accountKey&&selected.sourceKind==item.sourceKind)
+            if(cachedOnly){
+                if(item.sourceKind=="cloud-verified"&&!com.openlocal.office.core.FgTeraboxClient.scopeActive(context,item.accountKey))return null
+                return com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,identity(item))
+            }
             // Authorization must precede even a decoded memory hit.
             val uri=NexusLibraryProvider.uriForCollection(context,item.sha256,item.locationId,retainedPin)
             if(retainedPin)NexusLibraryProvider.selectedOriginal(context,uri)

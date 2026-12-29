@@ -153,7 +153,7 @@ internal object NexusPreferenceEvidence {
         // recognition correction changed its descriptors while the process
         // was offline. Facts are revised separately.
         val work=authorityWork(sha)
-        val id="${if(time==0L)"legacy-owner-rating" else "owner-rating"}:$sha:$time:${dimension.orEmpty()}:${score?:-1}"
+        val id="${if(time==0L)"legacy-owner-rating" else "owner-rating"}:$sha:$time:${dimension.orEmpty()}:${score?:-101}"
         if(dimension==null){
             NexusPreferencePredictionJournal.feedback(c,actual?:descriptor(c,sha),score,id,time)
             NexusPersonalUnderstanding.recordRating(c,work,score,id,time)
@@ -213,7 +213,7 @@ internal object NexusPreferenceEvidence {
                         AND NOT EXISTS(SELECT 1 FROM content_relations x WHERE x.output_sha=r.sha256 AND x.kind IN ('book_append_supersedes','media_edition_supersedes'))
                         AND NOT EXISTS(SELECT 1 FROM preference_nonmedia_ratings n WHERE n.sha256=r.sha256)
                         ORDER BY 2 DESC LIMIT 1""",arrayOf(sha,sha)).use{r->
-                        if(r.moveToFirst())CorePreferenceEvidence.OwnerJudgement(r.getInt(0).takeIf{it>=0},r.getLong(1)) else null
+                        if(r.moveToFirst())CorePreferenceEvidence.OwnerJudgement(r.getInt(0).takeIf{it in -100..100},r.getLong(1)) else null
                     }
                 }
                 return if(local!=null&&(authority==null||local.observedAt>authority.observedAt))local else authority
@@ -230,13 +230,13 @@ internal object NexusPreferenceEvidence {
     }
     private fun bindRatedDescriptor(c:Context,db:android.database.sqlite.SQLiteDatabase,sha:String,score:Int,time:Long,work:NexusPersonalUnderstanding.Work){
         if(work.domain!="Library")reconcile(c,descriptorObservation(c,sha))
-        if(work.domain=="Books"&&score>=0)NexusLiteraryStudy.request(c,sha)
-        if(score>=0)NexusLocalMediaPreference.queue(c,sha,work.domain)
+        if(work.domain=="Books"&&score in -100..100)NexusLiteraryStudy.request(c,sha)
+        if(score in -100..100)NexusLocalMediaPreference.queue(c,sha,work.domain)
         if(work.domain=="Audio"){
-            if(score>=0)queueAcoustic(db,sha,time)
+            if(score in -100..100)queueAcoustic(db,sha,time)
             else db.delete("preference_acoustic_pending","sha=? AND observed_at<=?",arrayOf(sha,time.toString()))
         }
-        if(work.domain=="Library"&&score>=0){
+        if(work.domain=="Library"&&score in -100..100){
             db.execSQL("INSERT OR IGNORE INTO preference_unresolved_ratings(sha256,score,observed_at,retry_after) VALUES(?,?,?,?)",
                 arrayOf(sha,score,time,System.currentTimeMillis()+3600000))
             db.execSQL("UPDATE preference_unresolved_ratings SET score=?,observed_at=? WHERE sha256=? AND observed_at<=?",
@@ -265,7 +265,7 @@ internal object NexusPreferenceEvidence {
                     val alias=NexusPersonalUnderstanding.Work("Library","cloud:${e.key}","unresolved:cloud-revision")
                     val exact=authorityWork(sha)
                     val exactEvent="cloud-alias-migration:${e.key}:$sha:${e.time}:${e.score}"
-                    val value=e.score.takeIf{it>=0}
+                    val value=e.score.takeIf{it in -100..100}
                     val bound=NexusPersonalUnderstanding.boundCloudAlias(c,alias)
                     if(bound==null){
                         val active=NexusPersonalUnderstanding.activeRatingEvent(c,alias)
@@ -278,7 +278,7 @@ internal object NexusPreferenceEvidence {
                     }else require(bound=="sha:$sha"){"Conflicting bound preference revision"}
                     NexusPersonalUnderstanding.migrateCloudRating(c,alias,exact,value,exactEvent,e.time)
                     val work=descriptor(c,sha)
-                    NexusPreferencePredictionJournal.feedback(c,work,e.score.takeIf{it>=0},exactEvent,e.time)
+                    NexusPreferencePredictionJournal.feedback(c,work,e.score.takeIf{it in -100..100},exactEvent,e.time)
                     bindRatedDescriptor(c,db,sha,e.score,e.time,work)
                     db.execSQL("INSERT OR IGNORE INTO preference_migrated_exact_events(sha,score,observed_at) VALUES(?,?,?)",
                         arrayOf(sha,e.score,e.time))
@@ -286,7 +286,7 @@ internal object NexusPreferenceEvidence {
                 }else {
                     val id="cloud-owner-rating:${e.key}:${e.time}:${e.score}"
                     val work=NexusPersonalUnderstanding.Work("Library","cloud:${e.key}","unresolved:cloud-revision")
-                    NexusPersonalUnderstanding.recordRating(c,work,e.score.takeIf{it>=0},id,e.time)
+                    NexusPersonalUnderstanding.recordRating(c,work,e.score.takeIf{it in -100..100},id,e.time)
                     db.execSQL("INSERT OR IGNORE INTO preference_cloud_aliases(source_key,event_id,observed_at) VALUES(?,?,?)",arrayOf(e.key,id,e.time))
                     db.execSQL("UPDATE preference_cloud_aliases SET event_id=?,observed_at=? WHERE source_key=? AND observed_at<=?",
                         arrayOf(id,e.time,e.key,e.time))
@@ -336,7 +336,7 @@ internal object NexusPreferenceEvidence {
                 if(stop())return progress
                 try {
                 val work=descriptor(c,e.sha)
-                record(c,e.sha,e.score.takeIf{it>=0},e.time,actual=work)
+                record(c,e.sha,e.score.takeIf{it in -100..100},e.time,actual=work)
                 bindRatedDescriptor(c,db,e.sha,e.score,e.time,work)
                 db.delete("preference_owner_events","id=?",arrayOf(e.id.toString()))
                 progress=true

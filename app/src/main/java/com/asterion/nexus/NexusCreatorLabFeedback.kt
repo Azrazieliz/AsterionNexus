@@ -1,5 +1,6 @@
 package com.asterion.nexus
 
+import com.ailm.android.runtime.PersonalRating
 import android.content.Context
 import android.os.CancellationSignal
 import android.util.AtomicFile
@@ -243,7 +244,7 @@ internal object NexusCreatorLabFeedback {
             .map{row->NexusKnowledgeFiles.binding(row)}.filterNot{excluded(it.sha)}
             .map{pin->Triple(pin,NexusKnowledgeRatings.get(c,pin),runCatching{NexusCreatorDownstreamFeedback.summary(c,pin)}.getOrDefault(JSONObject()))}
             .sortedWith(compareBy<Triple<NexusPrivateReviewSource.Binding,Int,JSONObject>>{it.first.sha in learned}
-                .thenByDescending{NexusCreatorDownstreamFeedback.priority(it.third)}.thenByDescending{it.second}.thenBy{it.first.sha})
+                .thenByDescending{NexusCreatorDownstreamFeedback.priority(it.third)}.thenByDescending{PersonalRating.value(it.second)?:0}.thenBy{it.first.sha})
             .mapNotNull{(pin,rating,downstream)->testedRow(c,pin,rating,downstream,s)}
             .distinctBy{it.getString("namespace")}
     }
@@ -255,7 +256,7 @@ internal object NexusCreatorLabFeedback {
     }
     internal fun exactTeachingRow(c:Context,pin:NexusPrivateReviewSource.Binding,s:CancellationSignal):JSONObject?{
         if(pin.kind!="knowledge"||pin.profile !in setOf("K01","K02","K03","K04","K05","K06"))return null
-        val row=testedRow(c,pin,0,JSONObject(),s)?:return null
+        val row=testedRow(c,pin,NexusKnowledgeRatings.get(c,pin),JSONObject(),s)?:return null
         return row.takeIf{it.optBoolean("operationalTestPassed")&&
             (it.optString("trainingPair").isNotBlank()||it.optString("scopedTrainingPair").isNotBlank())||
             it.optString("sourceScopedTrainingPair").isNotBlank()}
@@ -277,7 +278,8 @@ internal object NexusCreatorLabFeedback {
                     (operationalTotal==0||operational?.optInt("passed")==operationalTotal)&&
                     (writtenTotal==0||written?.optInt("matched")==writtenTotal)
                 return JSONObject().put("namespace",pin.namespace).put("revision",pin.revision).put("fileSha256",pin.sha).put("profile",pin.profile)
-                    .put("structure",output).put("observationSha256",p.digest(test)).put("ownerRating",rating)
+                    .put("structure",output).put("observationSha256",p.digest(test)).put("ownerRating",PersonalRating.value(rating)?:JSONObject.NULL).put("ratingScale",PersonalRating.SCHEMA)
+                    .put("studyPriority",PersonalRating.value(rating)?.let{(it+100)/2.0}?:50.0)
                     .put("operationalTestPassed",checkedDomain).put("downstreamEvidence",downstream)
                     .apply{(try{retainedConstruction(c,pin,s)}catch(stop:android.os.OperationCanceledException){throw stop}
                         catch(_:Exception){s.throwIfCanceled();null})?.let{full->
@@ -331,7 +333,7 @@ internal object NexusCreatorLabFeedback {
             s.throwIfCanceled()
             val test=NexusPhoneReview.load(record(c,rated.pin.sha))?:return@mapNotNull null
             require(test.getString("namespace")==rated.pin.namespace&&test.getString("revision")==rated.pin.revision)
-            p.copy(test).put("ownerRating",rated.score)
+            p.copy(test).put("ownerRating",rated.score).put("ratingScale",PersonalRating.SCHEMA).put("studyPriority",(rated.score+100)/2.0)
         }
     }
 }

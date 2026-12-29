@@ -3,7 +3,7 @@ package com.ailm.android.runtime
 import org.json.JSONObject
 import kotlin.math.roundToInt
 
-/** Independent 0..100 quality scale; -1 clears user rating, 0 is valid. */
+/** Independent technical 0..100 quality scale; signed owner appreciation at separate boundary. */
 internal object ArtworkPrecisionRatingPolicy {
     val dimensions = linkedMapOf(
         "artstyle" to "Art style",
@@ -57,42 +57,16 @@ internal object ArtworkPrecisionRatingPolicy {
     fun suggestionLabel(scores: Map<String, Any>): String {
         if (scores["read_state"] == "unavailable") return "Suggested rating unavailable. Retry the lookup."
         if (scores["read_state"] == "checking") return "Checking the suggested rating…"
-        if(scores["owner_analysis_status"]=="SCORED"&&
-            ((scores["preference_matching_tags"] as? Number)?.toInt()?:0)>0){
-            val predicted=(scores["automatic_score"] as? Number)?.toInt()
-            if(predicted!=null&&predicted in 0..100)return "Learned suggestion: $predicted/100 · confirmed tag preferences"
-        }
-        CoreOwnerArtworkRating.retainedCaption(scores["owner_analysis_status"],scores["automatic_score"])?.let{return it}
-        fun number(key: String) = (scores[key] as? Number)?.toInt() ?: -1
-        val prediction = number("automatic_score")
-        val base = number("automatic_base_score")
-        val origin = scores["automatic_model"] as? String
-        if (prediction !in 0..100 || base !in 0..100 || origin.isNullOrBlank()) {
-            return "Suggested rating unavailable · awaiting automatic analysis."
-        }
-        if(origin!=ORIGINAL_TECHNICAL||scores["automatic_reviewed_original"]!=true)
-            return RetainedBasis(base,origin,false).fallbackLabel()
-        val tags = number("preference_matching_tags") > 0
-        val pixels = ((scores["visual_model_confidence"] as? Number)?.toDouble() ?: 0.0) > 0.0
-        val evidence = when {
-            pixels && tags -> "visual + tag preferences"
-            pixels -> "visual preferences"
-            tags -> "tag preferences"
-            else -> null
-        }
-        if (evidence != null) return "Learned suggestion: $prediction/100 · $evidence"
-        val examples = number("visual_training_examples").coerceAtLeast(0)
-        val need = ArtworkVisualPreferenceModel.MIN_EXAMPLES
-        val reason = when {
-            scores["visual_evidence_available"] != true -> "no matching personal evidence"
-            examples < need -> "$examples/$need visual examples · no matching tags"
-            else -> "no matching personal evidence"
-        }
-        return "Automatic base: $base/100 · $reason"
+        (scores["suggestion_label"] as? String)?.let{return it}
+        val prediction=(scores["automatic_score"] as? Number)?.toInt()?.takeIf(PersonalRating::isScore)
+        return if(prediction!=null&&scores["rating_scale"]==PersonalRating.SCHEMA)
+            "Suggested personal rating: $prediction/100"
+        else "Suggested personal rating unavailable · awaiting owner evidence."
     }
 
     fun displayedScore(manual: Int?, automatic: Int?): Int? =
-        manual?.takeIf { it in 0..100 } ?: automatic?.takeIf { it in 0..100 }
-    fun validManual(score: Int): Boolean = score in -1..100
+        manual?.takeIf(PersonalRating::isScore) ?: automatic?.takeIf(PersonalRating::isScore)
+    fun validManual(score: Int): Boolean = PersonalRating.isInput(score)
+    fun validQualityDimension(score:Int):Boolean=score in -1..100
     fun validDimension(code: String): Boolean = code in dimensions.keys
 }

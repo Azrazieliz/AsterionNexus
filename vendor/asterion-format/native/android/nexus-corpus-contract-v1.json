@@ -440,7 +440,7 @@
           "limit"
         ]
       },
-      "ownerRatingProof": "Metadata preserves Nexus's actual effective owner score, including zero, with exact content/source and the canonical provider metadata digest. Missing content identity remains unresolved; an ordinary embedded read never hashes originals or substitutes saved-content ratings.",
+      "ownerRatingProof": "Metadata preserves Nexus's actual effective signed owner score (-100 to +100), including neutral zero; ratingScale identifies the explicit signed contract, with exact content/source and the canonical provider metadata digest. Missing content identity remains unresolved; an ordinary embedded read never hashes originals or substitutes saved-content ratings.",
       "metadataPin": "assetId and contentPin are optional as a pair for browsing; an exact re-observation verifies both and the returned metadataRevision. Reading metadata does not implicitly hash the original.",
       "metadataTransportBudget": "The native admitted metadata reply extent is forwarded to the existing Nexus Binder provider for collections, children and metadata. Provider page continuations are preserved.",
       "maximumReadBlockBytes": 32768,

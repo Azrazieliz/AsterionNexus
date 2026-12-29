@@ -1,5 +1,7 @@
 package com.ailm.android.ui.viewmodel
 
+import com.ailm.android.runtime.PersonalRating
+
 import android.content.Context
 import android.net.Uri
 import android.os.SystemClock
@@ -74,7 +76,7 @@ data class AppUiState(
     val lowRatingKept: Boolean = false,
     val lowRatingHasMore: Boolean = false,
     val lowRatingNextCursor: Int = 0,
-    val lowRatingAppliedThreshold: Int = 25,
+    val lowRatingAppliedThreshold: Int = PersonalRating.DEFAULT_LOW,
     val lowRatingStatus: String = "",
     val lowRatingExamples: Pair<Int, Int>? = null,
     val reviewCanonicalFamily: String = "",
@@ -278,7 +280,7 @@ class AppViewModel : ViewModel() {
 
     fun findLowRatedArtwork(threshold: Int, reset: Boolean, kept:Boolean) {
         val state=_uiState.value
-        if(threshold !in 1..100 || state.lowRatingLoading)return
+        if(!PersonalRating.isScore(threshold) || state.lowRatingLoading)return
         if(!reset && (!state.lowRatingHasMore || threshold!=state.lowRatingAppliedThreshold ||
             kept!=state.lowRatingKept))return
         val cursor=if(reset)0 else state.lowRatingNextCursor
@@ -2426,9 +2428,9 @@ class AppViewModel : ViewModel() {
         }
     }
 
-    /** Precision overall score: 0..100; -1 clears the manual score. */
+    /** Signed personal appreciation; neutral zero is distinct from clearing. */
     fun rateArtwork(imageId: Int, stars: Int) {
-        if (imageId <= 0 || stars !in -1..100) return
+        if (imageId <= 0 || !PersonalRating.isInput(stars)) return
         val selected=_uiState.value.selectedImage?:return
         if(selected["image_id"]?.toString()?.toIntOrNull()!=imageId||
             _uiState.value.artworkRating["write_state"]=="saving")return

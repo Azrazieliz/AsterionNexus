@@ -11,7 +11,7 @@ import java.util.Locale
  * evidence by the personal authority. A prediction made after genuine
  * judgement cannot become a pre-feedback forecast. */
 internal object NexusPreferencePredictionJournal {
-    private class Index(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-preference-predictions.db",null,4){
+    private class Index(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-preference-predictions.db",null,5){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("""CREATE TABLE forecasts(domain TEXT NOT NULL,identity TEXT NOT NULL,cohort TEXT NOT NULL,
                 predicted INTEGER NOT NULL,confidence REAL NOT NULL,model_revision INTEGER NOT NULL,support INTEGER NOT NULL,
@@ -51,10 +51,11 @@ internal object NexusPreferencePredictionJournal {
             db.execSQL("CREATE TABLE withdrawal_recovery(singleton INTEGER PRIMARY KEY CHECK(singleton=1),revision INTEGER NOT NULL)")
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            require(oldVersion in 1..3&&newVersion==4)
+            require(oldVersion in 1..4&&newVersion==5)
             if(oldVersion==1)upgradeV2(db)
             if(oldVersion<3)upgradeV3(db)
-            upgradeV4(db)
+            if(oldVersion<4)upgradeV4(db)
+            for(table in listOf("forecasts","known_feedback","withdrawals","withdrawal_recovery","calibration_revisions"))db.execSQL("DELETE FROM $table")
         }
     }
     private fun domain(w:NexusPersonalUnderstanding.Work)=w.domain.trim().lowercase(Locale.ROOT)
@@ -90,7 +91,7 @@ internal object NexusPreferencePredictionJournal {
         }
     }
     fun remember(c:Context,work:NexusPersonalUnderstanding.Work,estimate:NexusPersonalUnderstanding.Estimate,at:Long=System.currentTimeMillis()){
-        require(at>0&&estimate.rating in 0..100&&estimate.confidence.isFinite()&&estimate.confidence in 0.0..1.0)
+        require(at>0&&estimate.rating in -100..100&&estimate.confidence.isFinite()&&estimate.confidence in 0.0..1.0)
         if(NexusPersonalUnderstanding.ownerRating(c,work)!=null)return
         repairExactWithdrawal(c,work)
         Index(c).use{h->val db=h.writableDatabase;db.beginTransaction()
@@ -162,7 +163,7 @@ internal object NexusPreferencePredictionJournal {
         // Zero means the source has genuine owner judgement but no date.
         // Never time-travel it into a forecast outcome; its presence rules
         // out any claim of independently pre-feedback calibration.
-        require(eventId.isNotBlank()&&observedAt>=0&&(score==null||score in 0..100))
+        require(eventId.isNotBlank()&&observedAt>=0&&(score==null||score in -100..100))
         val d=domain(work);val id=content(work)
         if(score!=null)repairExactWithdrawal(c,work)
         Index(c).use{h->val db=h.writableDatabase;db.beginTransaction()
@@ -234,7 +235,7 @@ internal object NexusPreferencePredictionJournal {
             val args=arrayOf(d,family,if(familiar)"1"else "0")
             val count=db.rawQuery("SELECT COUNT(DISTINCT cohort) FROM forecasts WHERE $where",args).use{q->q.moveToFirst();q.getInt(0)}
             val all=NexusPreferenceCalibration.Population();val recent=NexusPreferenceCalibration.Population()
-            db.rawQuery("""SELECT AVG(ABS(predicted-feedback)),AVG(ABS(50-feedback)) FROM forecasts WHERE $where
+            db.rawQuery("""SELECT AVG(ABS(predicted-feedback)),AVG(ABS(feedback)) FROM forecasts WHERE $where
                 GROUP BY cohort ORDER BY MAX(feedback_at) DESC,cohort""",args).use{q->
                 var n=0
                 while(q.moveToNext()){
@@ -269,7 +270,7 @@ internal object NexusPreferencePredictionJournal {
             val args=arrayOf(d,family,if(familiar)"1"else "0")
             val count=db.rawQuery("SELECT COUNT(DISTINCT cohort) FROM forecasts WHERE $where",args).use{q->q.moveToFirst();q.getInt(0)}
             val all=NexusPreferenceExplorationEvidence.Population();val recent=NexusPreferenceExplorationEvidence.Population()
-            db.rawQuery("""SELECT AVG(MAX(0,feedback-predicted))/100.0 FROM forecasts WHERE $where
+            db.rawQuery("""SELECT AVG(MAX(0,feedback-predicted))/200.0 FROM forecasts WHERE $where
                 GROUP BY cohort ORDER BY MAX(feedback_at) DESC,cohort""",args).use{q->
                 var n=0
                 while(q.moveToNext()){
@@ -296,7 +297,7 @@ internal object NexusPreferencePredictionJournal {
         // in-memory forecast population or repeated full-domain rescans.
         val fields=filters.joinToString(","){f->
             "COUNT(CASE WHEN $f THEN 1 END),AVG(CASE WHEN $f THEN ABS(predicted-feedback) END),"+
-                "AVG(CASE WHEN $f THEN ABS(50-feedback) END)"}
+                "AVG(CASE WHEN $f THEN ABS(feedback) END)"}
         h.readableDatabase.rawQuery("SELECT $fields FROM forecasts WHERE domain=? AND feedback IS NOT NULL GROUP BY cohort",
             arrayOf(domain.trim().lowercase(Locale.ROOT))).use{q->
             while(q.moveToNext())for(i in summaries.indices){

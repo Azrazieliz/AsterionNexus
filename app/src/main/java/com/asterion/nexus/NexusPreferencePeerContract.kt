@@ -130,10 +130,10 @@ internal object NexusPreferencePeerContract {
     private fun id(row:JSONObject):String=text(row,"eventId",36).also{require(UUID.fromString(it).toString()==it)}
     private fun owner(row:JSONObject){require(row.get("ownerConfirmed")==true)}
     fun statement(row:JSONObject,now:Long):Statement{
-        expect(row,setOf("schema","domain","eventId","ownerConfirmed","facet","score","observedAt","expectedRevision"),setOf("context","expectedAuthority"))
-        owner(row);val f=row.getJSONObject("facet");expect(f,setOf("role","key","value"))
+        expect(row,setOf("schema","domain","eventId","ownerConfirmed","facet","score","ratingScale","observedAt","expectedRevision"),setOf("context","expectedAuthority"))
+        owner(row);require(row.getString("ratingScale")==com.ailm.android.runtime.PersonalRating.SCHEMA);val f=row.getJSONObject("facet");expect(f,setOf("role","key","value"))
         return Statement(id(row),scope(row,false),text(f,"role",100),text(f,"key",150),text(f,"value",512),
-            integer(row,"score",0,100).toInt(),integer(row,"observedAt",1,Math.addExact(now,300_000)),integer(row,"expectedRevision",0,Long.MAX_VALUE),authority(row))
+            integer(row,"score",-100,100).toInt(),integer(row,"observedAt",1,Math.addExact(now,300_000)),integer(row,"expectedRevision",0,Long.MAX_VALUE),authority(row))
     }
     /** Qualitative owner-confirmed fact or stance, never a taste score,
      * an inferred behaviour, a raw transcript or a request to execute. The
@@ -186,7 +186,7 @@ internal object NexusPreferencePeerContract {
      * companion confirms the owner's actual judgement, including whether
      * the feature was explicitly described by the owner rather than inferred. */
     fun workFeatureRating(row:JSONObject,now:Long):WorkFeatureRating{
-        expect(row,setOf("schema","domain","eventId","ownerConfirmed","judgement","sha256","facet","featureSource","score","observedAt","expectedRevision","expectedAuthority"),setOf("context"))
+        expect(row,setOf("schema","domain","eventId","ownerConfirmed","judgement","sha256","facet","featureSource","score","ratingScale","observedAt","expectedRevision","expectedAuthority"),setOf("context"))
         owner(row);require(row.getString("judgement")=="personal-appreciation")
         val sha=text(row,"sha256",64).also{require(it.matches(Regex("[0-9a-f]{64}")))}
         val f=row.getJSONObject("facet");expect(f,setOf("role","key","value"))
@@ -194,7 +194,8 @@ internal object NexusPreferencePeerContract {
         val featureSource=text(row,"featureSource",32).also{require(it in setOf("verified-facet","owner-described"))}
         require(role.trim().lowercase(java.util.Locale.ROOT) in setOf("observed","subject","narrative","treatment","composition","material","motion","acoustic"))
         require(key.trim().lowercase(java.util.Locale.ROOT) !in setOf("rating","score","technical-quality","classification","content-rating","identification-confidence","reference-usefulness","methodology-compliance"))
-        val score=if(row.isNull("score"))null else integer(row,"score",0,100).toInt()
+        require(row.getString("ratingScale")==com.ailm.android.runtime.PersonalRating.SCHEMA)
+        val score=if(row.isNull("score"))null else integer(row,"score",-100,100).toInt()
         return WorkFeatureRating(id(row),scope(row,false),sha,role,key,value,featureSource,score,
             integer(row,"observedAt",1,Math.addExact(now,300_000)),integer(row,"expectedRevision",0,Long.MAX_VALUE),checkNotNull(authority(row)))
     }

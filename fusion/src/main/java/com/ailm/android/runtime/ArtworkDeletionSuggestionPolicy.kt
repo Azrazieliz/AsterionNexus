@@ -7,7 +7,7 @@ import org.json.JSONObject
  * Ratings reflect subjective taste, not file corruption or RT classification.
  */
 internal object ArtworkDeletionSuggestionPolicy {
-    const val DEFAULT_THRESHOLD = 25
+    const val DEFAULT_THRESHOLD = PersonalRating.DEFAULT_LOW
     const val MIN_TRAINING_EXAMPLES = 30
     const val MIN_MATCHED_FEATURE_VOTES = 3
 
@@ -26,8 +26,8 @@ internal object ArtworkDeletionSuggestionPolicy {
         manuallyRated: Boolean,
         personalVisualConfidence: Double = 0.0,
     ): Boolean =
-        threshold in 1..100 &&
-            predicted in 0..100 &&
+        threshold in PersonalRating.MIN..PersonalRating.MAX &&
+            PersonalRating.isScore(predicted) &&
             predicted < threshold &&
             (manuallyRated || trainingExamples >= MIN_TRAINING_EXAMPLES &&
             ((establishedTags > 0 && maxTagVotes >= MIN_MATCHED_FEATURE_VOTES) ||

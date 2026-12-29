@@ -374,7 +374,7 @@ object FusionDatabaseSchema {
             CREATE TABLE ${ifNotExistsSql}fusion_low_rating_kept (
                 image_id INTEGER PRIMARY KEY REFERENCES images(image_id) ON DELETE CASCADE,
                 rating_source TEXT NOT NULL,
-                score INTEGER NOT NULL CHECK(score BETWEEN 0 AND 100),
+                score INTEGER NOT NULL CHECK(score BETWEEN -100 AND 100),
                 source_key TEXT
             )
             """.trimIndent(),

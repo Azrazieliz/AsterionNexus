@@ -1,5 +1,7 @@
 package com.asterion.nexus
 
+import com.ailm.android.runtime.PersonalRating
+
 import android.app.Activity
 import android.app.AlertDialog
 import android.net.Uri
@@ -83,7 +85,7 @@ internal object NexusArtworkAnalysis {
         // catalogue score. An absent binding is not an unrated artwork.
         if(remote!=null&&onCloudRating!=null&&stored!=null){
             FgTeraboxClient.forScope(context,remote.account).requireScope(remote.account)
-            onCloudRating(if(stored.manual in 0..100)"Personal rating: ${stored.manual}/100"
+            onCloudRating(if(PersonalRating.isScore(stored.manual))"Personal rating: ${stored.manual}/100"
                 else "Personal rating: Unrated")
         }
         StandaloneRuntime.initialize(context)
@@ -157,15 +159,15 @@ internal object NexusArtworkAnalysis {
         if(sha!=null){
             val registry=NexusRegistry(context)
             val saved=registry.fileRating(sha)
-            if(saved>=0){
+            if(PersonalRating.isScore(saved)){
                 if(remote!=null&&onCloudRating!=null){
                     ensureActive()
                     FgTeraboxClient.forScope(context,remote.account).requireScope(remote.account)
-                    val label=stored?.manual?.takeIf{it in 0..100}?.let{"Personal rating: $it/100"}
+                    val label=stored?.manual?.takeIf(PersonalRating::isScore)?.let{"Personal rating: $it/100"}
                     onCloudRating((label?.plus(" · ") ?: "")+"Saved content rating: $saved/100")
                 }
                 val native=StandaloneRuntime.manualArtworkRating(id)
-                if(native<0){
+                if(!PersonalRating.isScore(native)){
                     ensureActive()
                     val adopted=StandaloneRuntime.adoptNexusRatingIfUnset(id,saved,registry.fileRatingObservedAt(sha,saved)){
                         when{

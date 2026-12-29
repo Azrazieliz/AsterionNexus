@@ -1269,7 +1269,7 @@ internal fun NexusCloudMediaPane(
                                     folderMenu=false
                                 }
                             }
-                            DropdownMenuItem(text={Text("Prepare previews")},enabled=selected.isNotEmpty(),onClick={folderMenu=false;previewPreparation=true})
+                            DropdownMenuItem(text={Text("Preview preparation")},enabled=selected.isNotEmpty(),onClick={folderMenu=false;previewPreparation=true})
                         }
                     }
                     if(browse.available&&selected.isNotEmpty())Box{
@@ -1485,13 +1485,11 @@ private fun cloudPreviewState(
     val context = LocalContext.current
     val restored=NexusPreviewRestoration.version(item.uri)
     val warm=remember(item.version,book,restored){
-        NexusMediaPreviews.cachedCloud(context,item.scope,item.path,item.size,item.modified,item.objectId,book)
+        NexusMediaPreviews.cachedCloud(context,item.scope,item.path,item.size,item.modified,item.objectId,book,item.checksum)
     }
     val state=homePreview("cloud:$book:$allowOriginal:${item.version}:$restored",warm){publish,onFailure->
         if(book){
-            if(warm==null)publish(runInterruptible(dispatcher){
-                NexusBookCovers.load(context,item.uri,item.name,item.size,item.modified,item.objectId)
-            })
+            if(warm==null)NexusMediaPreviews.awaitPrepared(context,item.uri,true,item.size,item.modified,item.objectId,publish)
         }else{
             // The same bounded quick/original workers deliver pixels first.
             // A later upgrade failure must not discard an existing preview.

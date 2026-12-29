@@ -1,5 +1,6 @@
 package com.asterion.nexus
 
+import com.ailm.android.runtime.PersonalRating
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
@@ -20,7 +21,7 @@ internal object NexusPersonalUnderstanding {
     // Not an owner evidence revision. A new qualifying implementation
     // changes derivative estimates even if the owner has not judged another
     // original; ordinary caches must recognize that change independently.
-    const val PREDICTION_GENERATION="preference-model-20261229-local-representation-crossfit-v4"
+    const val PREDICTION_GENERATION="preference-model-signed-owner-rating-v1"
     const val PROVISIONAL_FAMILY="native-small-cohort-provisional"
     data class Facet(val role:String,val key:String,val value:String)
     data class Representation(val space:String,val revision:String,val sourceSha256:String,
@@ -125,7 +126,7 @@ internal object NexusPersonalUnderstanding {
         val path=app.getDatabasePath(DATABASE_NAME).absolutePath
         return databases.computeIfAbsent(path){Db(app)}
     }
-    private class Db(c:Context):SQLiteOpenHelper(c,DATABASE_NAME,null,5) {
+    private class Db(c:Context):SQLiteOpenHelper(c,DATABASE_NAME,null,6) {
         init {setWriteAheadLoggingEnabled(true)}
         override fun onCreate(db:SQLiteDatabase) {
             db.execSQL("CREATE TABLE state(revision INTEGER NOT NULL)")
@@ -178,9 +179,9 @@ internal object NexusPersonalUnderstanding {
             db.execSQL("UPDATE state SET revision=?",arrayOf(rev))
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int) {
-            require(oldVersion in 1..4&&newVersion==5){"Unsupported preference evidence migration"}
+            require(oldVersion in 1..5&&newVersion==6){"Unsupported preference evidence migration"}
             ensureWithdrawalIndex(db)
-            if(oldVersion>=3){ensureContrastIndex(db);refreshContrastDependencies(db);return}
+            if(oldVersion>=3){ensureContrastIndex(db);refreshContrastDependencies(db);resetOldRatingEvidence(db);return}
             // Published v1 editions evolved before the schema version
             // advanced. Add only missing structures; never erase events,
             // source descriptors, learned observations or owner ratings.
@@ -240,6 +241,39 @@ internal object NexusPersonalUnderstanding {
             refreshContrastDependencies(db)
             // The old concluded projection, if present, migrates separately
             // in prepareKnowledge only after the new file commits.
+            resetOldRatingEvidence(db)
+        }
+        /** One intentional scale transition. Never convert an old overall
+         * score, feature appreciation score or numeric owner opinion into
+         * signed ratings. Keep qualitative assertions, ordinal choices,
+         * consumption observations, observed facts and technical quality. */
+        private fun resetOldRatingEvidence(db:SQLiteDatabase){
+            val rev=Math.addExact(db.rawQuery("SELECT revision FROM state",null).use{q->q.moveToFirst();q.getLong(0)},1L)
+            // Preserve explicit recommendation/presentation actions: these
+            // are documented binary relevance statements, not media scores.
+            // Their prior zero encoded the actual Dismiss action, not neutral.
+            db.execSQL("UPDATE events SET score=-100 WHERE kind='statement' AND domain='recommendations' AND id LIKE 'suggestion-relevance:%' AND score=0")
+            db.execSQL("CREATE TEMP TABLE rating_reset_event(id TEXT PRIMARY KEY,slot TEXT NOT NULL)")
+            db.execSQL("""INSERT INTO rating_reset_event SELECT id,slot FROM events WHERE kind='rating' OR
+                (kind='statement' AND NOT (domain='recommendations' AND (id LIKE 'suggestion-relevance:%' OR id LIKE 'local-interest:%' OR id LIKE 'legacy:local-interest:%')))""")
+            db.rawQuery("SELECT id,slot,payload FROM events WHERE kind='feature'",null).use{q->
+                while(q.moveToNext()){
+                    val technical=runCatching{JSONObject(q.getString(2)).getJSONObject("facet").getString("role")=="owner-quality-dimension"}.getOrDefault(false)
+                    if(!technical)db.execSQL("INSERT OR IGNORE INTO rating_reset_event VALUES(?,?)",arrayOf(q.getString(0),q.getString(1)))
+                }
+            }
+            db.execSQL("DELETE FROM event_facts WHERE event IN (SELECT id FROM rating_reset_event)")
+            db.execSQL("DELETE FROM comparison_works WHERE event IN (SELECT id FROM rating_reset_event)")
+            db.execSQL("DELETE FROM events WHERE id IN (SELECT id FROM rating_reset_event)")
+            db.execSQL("DELETE FROM slot_state WHERE slot IN (SELECT slot FROM rating_reset_event)")
+            db.execSQL("DROP TABLE rating_reset_event")
+            db.execSQL("DELETE FROM rating_aliases")
+            // Reissue all concluded dependencies against the surviving
+            // evidence. A native/SQLite Knowledge predecessor cannot serve
+            // old numerical conclusions under the new evidence revision.
+            db.execSQL("UPDATE changed SET revision=?",arrayOf(rev))
+            db.execSQL("UPDATE knowledge_terms SET revision=?",arrayOf(rev))
+            db.execSQL("UPDATE state SET revision=?",arrayOf(rev))
         }
         private fun createEvidenceIdentity(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE IF NOT EXISTS evidence_identity(id TEXT PRIMARY KEY NOT NULL)")
@@ -340,7 +374,7 @@ internal object NexusPersonalUnderstanding {
     private fun authorityState(c:Context,db:SQLiteDatabase):JSONObject {
         val id=evidenceIdentity(db);val mode=storage(c.knowledgeDb(),id)
         return JSONObject().put("knowledgeAuthority",id).put("knowledgeSchema",if(mode.native)NexusOwnerKnowledgeNative.SCHEMA else KNOWLEDGE_SCHEMA)
-            .put("nativeKnowledgeRevision",if(mode.native)mode.nativeRevision else JSONObject.NULL).put("revision",revision(db))
+            .put("nativeKnowledgeRevision",if(mode.native)mode.nativeRevision else JSONObject.NULL).put("ratingScale",PersonalRating.SCHEMA).put("revision",revision(db))
     }
     fun authorityState(c:Context):JSONObject=read(c){authorityState(c,it)}
     private fun verifyAuthority(db:SQLiteDatabase,expected:String?){
@@ -513,7 +547,7 @@ internal object NexusPersonalUnderstanding {
     private fun <T,K> List<T>.distinctByLatest(key:(T)->K)=asReversed().distinctBy(key).asReversed()
     private fun submit(c:Context,eventId:String,stamp:Long,kind:String,slot:String,domain:String,key:String,score:Int?,
         payload:JSONObject,expectedRevision:Long?=null,preferExistingOnTie:Boolean=false,expectedAuthority:String?=null,apply:(SQLiteDatabase,Long,Boolean)->Unit):Long {
-        require(eventId.isNotBlank()&&(stamp>0||stamp==0L&&score!=null&&(kind in setOf("rating","feature")||kind=="statement"&&eventId.startsWith("legacy:")))&&(score==null||score in 0..100))
+        require(eventId.isNotBlank()&&(stamp>0||stamp==0L&&score!=null&&(kind in setOf("rating","feature")||kind=="statement"&&eventId.startsWith("legacy:")))&&(score==null||PersonalRating.isScore(score)))
         val encoded=payload.toString()
         return write(c){db->
             verifyAuthority(db,expectedAuthority)
@@ -794,7 +828,7 @@ internal object NexusPersonalUnderstanding {
      * factual classifier result. A verified facet retains its source context. */
     fun recordExactLibraryFeatureRating(c:Context,domain:String,context:Map<String,String>,sourceSha:String,feature:Facet,
         featureSource:String,score:Int?,eventId:String,observedAt:Long,expectedRevision:Long,authority:String,resolve:(String)->Work?):Long {
-        require(eventId.startsWith("control:")&&rawSha.matches(sourceSha)&&observedAt>0&&(score==null||score in 0..100))
+        require(eventId.startsWith("control:")&&rawSha.matches(sourceSha)&&observedAt>0&&(score==null||PersonalRating.isScore(score)))
         val f=canonical(feature);val d=norm(domain);val scope=canonicalContext(context);val id="sha:$sourceSha"
         require(featureSource in setOf("verified-facet","owner-described")&&d!="library")
         require(f.role in setOf("observed","subject","narrative","treatment","composition","material","motion","acoustic")&&
@@ -1608,11 +1642,11 @@ internal object NexusPersonalUnderstanding {
                 if(maximal.map{it.score}.distinct().size>1&&maximal.map{it.context}.distinct().size>1)return@forEach
                 val statement=maximal.maxWithOrNull(compareBy({it.context.size},{it.observedAt}))
                 if(statement!=null){
-                    values+=(statement.score-50)/50.0;refs+=statement.event;explicit=true
+                    values+=statement.score/100.0;refs+=statement.event;explicit=true
                 }else {
                     val cohorts=group.filter{it.cohort!=null}.groupBy{it.cohort}.values
                     if(cohorts.size>=2){
-                        values+=cohorts.map{items->items.map{(it.score-50)/50.0}.average()}.average()
+                        values+=cohorts.map{items->items.map{it.score/100.0}.average()}.average()
                         refs+=cohorts.map{it.maxBy{f->f.observedAt}.event}
                     }
                 }
@@ -1654,7 +1688,7 @@ internal object NexusPersonalUnderstanding {
                     val values=groups.getValue(group).mapNotNull{item->
                         val base=predictionFit(item.work,calibration,q.mode,metric)?:return@mapNotNull null
                         val signal=signalFor(item.work,metric,held)?:return@mapNotNull null
-                        abs((base.rating+coefficient*signal.direction).coerceIn(0.0,100.0)-item.score) to abs(base.rating-item.score)
+                        abs((base.rating+coefficient*signal.direction).coerceIn(-100.0,100.0)-item.score) to abs(base.rating-item.score)
                     }
                     if(values.isEmpty())null else values.map{it.first}.average() to values.map{it.second}.average()
                 }
@@ -1690,7 +1724,7 @@ internal object NexusPersonalUnderstanding {
                 common.forEach{positive.remove(it);alternate.remove(it)}
                 if(positive.size<2||alternate.size<2)continue
                 fun mean(cell:Map<String,List<Example>>)=cell.values.map{items->items.map{it.score}.average()}.average()
-                effects+=(mean(positive)-mean(alternate))/100.0
+                effects+=(mean(positive)-mean(alternate))/200.0
                 refs+=(positive.values+alternate.values).map{it.maxBy{row->row.observedAt}.event}
             }
             return if(effects.isEmpty())null else OrdinalSignal(effects.average(),effects.size,refs.distinct().take(12))
@@ -1923,9 +1957,9 @@ internal object NexusPersonalUnderstanding {
             // forecast, but cannot independently justify a discard
             // suggestion or a confident discretionary exclusion.
             val confidence=(fit.evaluated.toDouble()/(fit.evaluated+8.0)*
-                min(1.0,predicted.weight/3.0)*(1.0-fit.error/50.0).coerceIn(0.0,1.0)*
+                min(1.0,predicted.weight/3.0)*(1.0-fit.error/100.0).coerceIn(0.0,1.0)*
                 (if(scope==query.context)1.0 else 0.75)).coerceIn(0.0,0.49)
-            return Estimate(predicted.rating.roundToInt().coerceIn(0,100),confidence,revision,predicted.support,
+            return Estimate(predicted.rating.roundToInt().coerceIn(-100,100),confidence,revision,predicted.support,
                 "Provisional exact native representation regression: %d independent cross-fitted cohorts, mean error %.1f (neutral %.1f); not yet sealed qualification".format(
                     Locale.ROOT,fit.evaluated,fit.error,fit.baseline),predicted.references,family=PROVISIONAL_FAMILY)
         }
@@ -1973,8 +2007,8 @@ internal object NexusPersonalUnderstanding {
                     val qualified=qualifyObserved(scoped,key)?:continue
                     val result=qualified.model.predict(r.values)?:continue
                     val confidence=(min(1.0,result.weight/4)*min(1.0,qualified.groups/12.0)*
-                        (1.0-qualified.error/50).coerceIn(0.0,1.0)*(if(scope==query.context)1.0 else 0.75)).coerceIn(0.0,0.99)
-                    return Estimate(result.rating.roundToInt().coerceIn(0,100),confidence,revision,result.support,
+                        (1.0-qualified.error/100).coerceIn(0.0,1.0)*(if(scope==query.context)1.0 else 0.75)).coerceIn(0.0,0.99)
+                    return Estimate(result.rating.roundToInt().coerceIn(-100,100),confidence,revision,result.support,
                         "Independent held-out native representation regression: mean error %.1f (neutral %.1f; competing family %.1f); learned continuous effects and interactions".format(
                             Locale.ROOT,qualified.error,qualified.neutral,qualified.incumbent),result.references,
                         family="native-signed-interaction-regression")
@@ -1994,9 +2028,9 @@ internal object NexusPersonalUnderstanding {
             val q=if(selected.mode==CONDITIONAL_MODE&&conditional==null)selected.fallback?:return independentlyObserved() else selected
             val metric=if(q.mode in 5..6)metrics(eligible)else emptyMap()
             val fit=conditional?:predictionFit(query,eligible,q.mode,metric)?:return independentlyObserved()
-            val concordance=(1.0-sqrt(fit.variance)/50).coerceIn(0.0,1.0)
+            val concordance=(1.0-sqrt(fit.variance)/100).coerceIn(0.0,1.0)
             val confidence=(min(1.0,fit.weight/4)*min(1.0,q.groups/12.0)*
-                (1.0-q.error/50).coerceIn(0.0,1.0)*(0.5+0.5*concordance)).coerceIn(0.0,0.99)
+                (1.0-q.error/100).coerceIn(0.0,1.0)*(0.5+0.5*concordance)).coerceIn(0.0,0.99)
             val names=listOf("contextual facets","treatment transfer","native observed representation","joint treatment/representation","interaction",
                 "variance-normalized native representation","learned feature relevance in native representation","independent factorial conditional contrasts")
             val families=listOf("contextual-facets","treatment-transfer","native-cosine","joint-treatment-native","interaction","native-normalized","native-learned-relevance","factorial-conditional")
@@ -2038,8 +2072,8 @@ internal object NexusPersonalUnderstanding {
             val finalFit=temporal?:fit
             val refs=(finalFit.refs+signal?.refs.orEmpty()).distinct().take(24)
             val effectiveConfidence=if(temporal!=null&&chronology!=null)min(confidence,min(1.0,temporal.weight/4)*
-                min(1.0,chronology.tested/6.0)*(1.0-chronology.error/50).coerceIn(0.0,1.0))else confidence
-            return Estimate(score.roundToInt().coerceIn(0,100),effectiveConfidence,revision,finalFit.support,reason,refs,
+                min(1.0,chronology.tested/6.0)*(1.0-chronology.error/100).coerceIn(0.0,1.0))else confidence
+            return Estimate(score.roundToInt().coerceIn(-100,100),effectiveConfidence,revision,finalFit.support,reason,refs,
                 family=families[q.mode]+if(selectedFeature)"+feature-calibrated"else if(useOrdinal)"+ordinal-calibrated"else if(useCross)"+cross-medium-calibrated"else if(temporal!=null)"+chronological-adaptation"else "")
         }
     }
@@ -2274,7 +2308,7 @@ internal object NexusPersonalUnderstanding {
         val study=data.consumption?:return base
         val family=base.family?:return base
         val fit=NexusConsumptionPreference.fit(study.trials,family,base.confidence)?:return base
-        return base.copy(rating=(base.rating+fit.offset).roundToInt().coerceIn(0,100),family=family+"+consumption-calibrated",
+        return base.copy(rating=(base.rating+fit.offset).roundToInt().coerceIn(-100,100),family=family+"+consumption-calibrated",
             reason=base.reason+"; owner-confirmed deliberate appreciation qualified against ${fit.cohorts} independent later judgements",
             evidenceReferences=(listOf(study.report.event)+fit.references+base.evidenceReferences).distinct().take(24))
     }
@@ -2802,8 +2836,8 @@ internal object NexusPersonalUnderstanding {
                     .put("evidenceReferences",JSONArray(maximal.map{it.id}.take(12)))
                     .put("conflictingScopes",JSONArray(maximal.take(12).map{v->JSONObject().put("id",v.id).put("scope",JSONObject(v.scope)).put("score",v.score)})))
             val explicit=maximal.maxWithOrNull(compareBy({it.scope.size},{it.stamp}))
-            if(explicit!=null)return annotate(conclusion(f,(explicit.score-50)/50.0,1.0,
-                if(explicit.score>=50)1 else 0,if(explicit.score<50)1 else 0,listOf(explicit.id),
+            if(explicit!=null)return annotate(conclusion(f,explicit.score/100.0,1.0,
+                if(explicit.score>0)1 else 0,if(explicit.score<0)1 else 0,listOf(explicit.id),
                 explicit.scope,explicit.stamp,"owner-statement").put("temporalEvolution",statementEvolution(explicit,statementHistory)))
             // Feature-specific judgements are not whole-work votes. Preserve
             // distinct work contexts and group copies. Never infer that a 94
@@ -2825,13 +2859,13 @@ internal object NexusPersonalUnderstanding {
             }
             val groups=direct.groupBy{it.first}.values.map{a->a.map{it.second}.average() to a.maxBy{it.third.second}.third}
             if(groups.isNotEmpty()){
-                val mean=groups.map{it.first}.average();val positive=groups.count{it.first>=50};val negative=groups.count{it.first<50}
-                return annotate(conclusion(f,(mean-50)/50.0,min(0.95,groups.size/4.0),positive,negative,
+                val mean=groups.map{it.first}.average();val positive=groups.count{it.first>0};val negative=groups.count{it.first<0}
+                return annotate(conclusion(f,mean/100.0,min(0.95,groups.size/4.0),positive,negative,
                     groups.map{it.second.first},ctx,groups.maxOf{it.second.second},
                     if(f.role=="owner-quality-dimension")"owner-quality-dimension" else "owner-feature")
                     .put("temporalEvolution",temporalTrend(direct.groupBy{it.first}.values.map{items->
                         val point=items.maxBy{it.third.second}
-                        DatedEffect(point.second-50.0,point.third.second,point.third.second,listOf(point.third.first),setOf(point.first))
+                        DatedEffect(point.second,point.third.second,point.third.second,listOf(point.third.first),setOf(point.first))
                     },10.0).put("revisedJudgments",featureRevisions(db,d,k,ctx))))
             }
             // Owner comparisons are ordinal, never converted into absolute
@@ -2878,7 +2912,7 @@ internal object NexusPersonalUnderstanding {
             val effect=candidates.map{it.effect}.average()
             val agreement=candidates.count{it.effect*effect>0}.toDouble()/candidates.size
             if(abs(effect)<5||agreement<0.6)return null
-            return annotate(conclusion(f,effect/100.0,min(0.9,candidates.size/10.0)*agreement,candidates.count{it.effect>0},
+            return annotate(conclusion(f,effect/200.0,min(0.9,candidates.size/10.0)*agreement,candidates.count{it.effect>0},
                 candidates.count{it.effect<0},candidates.flatMap{it.refs},ctx,candidates.maxOf{it.stamp},
                 "matched-context-contrast",candidates.flatMap{it.shared}.groupingBy{it}.eachCount().entries.sortedByDescending{it.value}.take(3).map{it.key})
                 .put("temporalEvolution",temporalTrend(candidates.map{DatedEffect(it.effect,it.firstStamp,it.stamp,it.refs,it.cohorts)},10.0)))

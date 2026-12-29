@@ -428,7 +428,7 @@ public final class NexusCorpusClient implements Closeable {
         if(rated){
             Object score=asset.get("effectiveOwnerRating");
             require(score instanceof Number&&((Number)score).doubleValue()==((Number)score).intValue()&&
-                ((Number)score).intValue()>=0&&((Number)score).intValue()<=100,"E_SCHEMA: exact owner rating");
+                ((Number)score).intValue()>=-100&&((Number)score).intValue()<=100&&"asterion.personal-rating.signed/1".equals(asset.optString("ratingScale")),"E_SCHEMA: exact owner rating");
             boolean witnessed=false;
             for(int i=0;i<ratings.length();i++){
                 JSONObject rating=ratings.getJSONObject(i);

@@ -201,8 +201,8 @@ internal object NexusLiveLibrary{
                     val token=registeredToken(c,s,id,sha,bytes)
                     val row=NexusRegisteredSource.pin(s.id,id,sha,bytes,name,mime,r.getString(3))
                         .put("kind","file").put("assetToken",token).put("verifiedAtEpochMs",r.getLong(8))
-                        .put("ratingStatus",if(r.isNull(6))"unrated-or-artwork-rating-not-yet-resolved" else "saved-content-rating")
-                        .put("savedContentRating",if(r.isNull(6))JSONObject.NULL else r.getInt(6))
+                        .put("ratingStatus",if(!NexusRegistry.signedRatings(db)||r.isNull(6))"unrated-or-artwork-rating-not-yet-resolved" else "saved-content-rating")
+                        .put("ratingScale",com.ailm.android.runtime.PersonalRating.SCHEMA).put("savedContentRating",if(!NexusRegistry.signedRatings(db)||r.isNull(6))JSONObject.NULL else r.getInt(6))
                     val continuation=if(r.isLast)null else cursor(c,s,path,1,0,"",ceiling,id)
                     rows.put(row)
                     if(!fitsPage(s.id,rows,continuation,consistency,budget)){

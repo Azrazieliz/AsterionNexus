@@ -63,7 +63,7 @@ internal object NexusArtworkLibraryPreferenceCollector {
                         val asset=rows.getJSONObject(i)
                         val ordinal=cursor
                         val mime=asset.getString("mime")
-                        if(mime in setOf("image/png","image/jpeg","image/webp")&&NexusArtworkPreference.libraryRating(c,asset)>=0&&
+                        if(mime in setOf("image/png","image/jpeg","image/webp")&&com.ailm.android.runtime.PersonalRating.isScore(NexusArtworkPreference.libraryRating(c,asset))&&
                             !NexusArtworkPreference.libraryObserved(c,asset,pin.revision,head)){
                             // Reopen the current owner assertion before accessing
                             // the original. The provider also binds its exact

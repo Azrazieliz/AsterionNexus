@@ -10,7 +10,7 @@ internal object ArtworkPreferenceTraining {
         JOIN fusion_automation_state s ON s.image_id=i.image_id
         JOIN fusion_image_fingerprints f ON f.image_id=i.image_id
         WHERE i.image_id=? AND i.active=1 AND typeof(p.rating)='integer'
-            AND p.rating BETWEEN 0 AND 100
+            AND p.rating BETWEEN -100 AND 100
             AND f.source_modified_ms IS NOT NULL
             AND ${FusionArtworkOrder.reviewedOriginal}=1
             AND ${NexusArtworkCatalogStore.VISUAL_BINDING}
@@ -22,7 +22,7 @@ internal object ArtworkPreferenceTraining {
         val score=ArtworkAutomaticEvidence.currentOwnerScore(metadata,saved)?:return null
         val base=ArtworkPrecisionRatingPolicy.retainedBasis(metadata,reviewedOriginal)
             ?.takeIf{it.learnedInput}?.base?:return null
-        return Label(score,base)
+        return Label(score,0)
     }
 
     /** Replace a sample with current inputs. A missing pixel vector is

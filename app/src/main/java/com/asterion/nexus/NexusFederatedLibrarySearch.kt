@@ -163,7 +163,7 @@ private fun currentRegistered(context:Context,item:NexusRegistry.Item):NexusRegi
 private fun registeredPreview(context:Context,item:NexusRegistry.Item):Bitmap?{
     if(item.sourceKind=="cloud-verified")return null
     val current=currentRegistered(context,item)?:return null
-    val bitmap=NexusContentThumbnail.load(context,current)?:return null
+    val bitmap=NexusContentThumbnail.loadChecked(context,current,cachedOnly=true)?:return null
     return bitmap.takeIf{currentRegistered(context,item)!=null}
 }
 

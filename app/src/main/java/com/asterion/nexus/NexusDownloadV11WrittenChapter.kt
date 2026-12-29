@@ -23,7 +23,7 @@ import java.util.zip.ZipOutputStream
  * through its ordinary EPUB spine and keeps local relative resource paths. */
 internal object NexusDownloadV11WrittenChapter {
     private val p=NexusCorpusProtocol
-    private val readerSelector="#article,#chapter-content,.chapter-content,#chapterContent,.reading-content,.read-content,.novel-content,#chapter-body,#chapter-body-content,.txtnav,.text-left"
+    private val readerSelector="#article,#chapter-content,.chapter-content,#chapterContent,.reading-content,.read-content,.novel-content,#chapter-body,#chapter-body-content,.txtnav,.text-left,[itemprop=articleBody]"
     private val excluded="script,style,form,aside,nav,.ads,.ad,.advertisement,.chapter-nav,.chapter-controls,.reading-settings,.related-posts"
     private val tags=setOf("p","div","span","section","article","h1","h2","h3","h4","h5","h6","blockquote",
         "ul","ol","li","dl","dt","dd","em","strong","b","i","u","s","sup","sub","ruby","rt","rp","pre","code",
@@ -117,7 +117,11 @@ internal object NexusDownloadV11WrittenChapter {
                         extensionTypes[suffix]?:"application/octet-stream",sha256=expectedSha,method="direct",
                         metadata=JSONObject().put("referer",member.url).put("sourcePage",member.url).put("role","book-illustration").toString())
                     val input=File(imageDir,p.digest(address)+"."+name.substringAfterLast('.'))
-                    val obtained=NexusDownloadV11Web.retrieve(context,source,work,exact,input,stop)
+                    val obtained=// Exact inline illustration was observed inside this
+                    // admitted chapter. The shared transport's membership
+                    // fence must receive the actual new leaf, not falsely
+                    // require it to be an independent title-roster chapter.
+                    NexusDownloadV11Web.retrieve(context,source,work.copy(members=listOf(exact)),exact,input,stop)
                     val file=obtained.canonicalFile
                     require(file.parentFile==imageDir.canonicalFile&&file.isFile&&file.length()>0){"Illustration retrieval escaped its exact chapter stage"}
                     try{

@@ -35,7 +35,7 @@ internal object NexusCreatorStructureLab {
         if(full!=null)require(NexusCreatorIntake.hash(p.utf8(full))==item.getString("proposalSha256"))
         return sample(item.getString("namespace"),structure,if(full!=null)"reopened-complete-native-proposal" else "native-tested-output")
             .put("fileSha256",item.getString("fileSha256")).put("revision",item.getString("revision"))
-            .put("observationSha256",item.getString("observationSha256")).put("ownerRating",item.getInt("ownerRating"))
+            .put("observationSha256",item.getString("observationSha256")).put("ownerRating",item.opt("ownerRating")?:JSONObject.NULL).put("ratingScale",com.ailm.android.runtime.PersonalRating.SCHEMA)
     }
     fun population(c:Context,s:CancellationSignal,learned:Set<String> = emptySet()):JSONObject{
         val training=fixtures(false).toMutableList()

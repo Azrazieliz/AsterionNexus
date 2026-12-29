@@ -214,7 +214,7 @@ internal object NexusCreatorFullPair {
             // usable fifth, eighth, or later Library entry.
             val priority=compareBy<JSONObject>{it.getString("fileSha256") in learned}
                 .thenByDescending{it.optBoolean("operationalTestPassed")}
-                .thenByDescending{NexusCreatorDownstreamFeedback.priority(it.optJSONObject("downstreamEvidence"))}.thenByDescending{it.getInt("ownerRating")}
+                .thenByDescending{NexusCreatorDownstreamFeedback.priority(it.optJSONObject("downstreamEvidence"))}.thenByDescending{it.optDouble("studyPriority",50.0)}
                 .thenBy{it.getString("fileSha256")}
             var offered=0
             val candidates=NexusCreatorLabFeedback.testedConstructionSequence(c,s,learned,profile=kind,

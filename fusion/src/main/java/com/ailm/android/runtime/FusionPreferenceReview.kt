@@ -28,11 +28,11 @@ internal class FusionPreferenceReview(
      * to an older, conflicting low prediction. */
     data class Suggested(val score:Int,val label:String,val base:Int,val examples:Int,
                          val establishedTags:Int,val visualConfidence:Double,val evidence:String) {
-        init { require(score in 0..100 && base in 0..100) }
+        init { require(PersonalRating.isScore(score) && PersonalRating.isScore(base)) }
     }
 
     private data class Prior(val source:String, val score:Int, val key:String?) {
-        val valid get() = source in setOf("manual","automatic") && score in 0..100
+        val valid get() = source in setOf("manual","automatic") && PersonalRating.isScore(score)
     }
     private data class Choice(
         val id:Int, val uri:String, val binding:String, val threshold:Int, val prior:Prior?,
@@ -86,13 +86,11 @@ internal class FusionPreferenceReview(
 
     private fun scan(db:SQLiteDatabase,threshold:Int,after:Int,limit:Int,kept:Boolean,signal:CancellationSignal?,
                      exact:Int?=null):Page {
-        require(threshold in 1..100 && after>=0 && limit in 1..25)
+        require(threshold in PersonalRating.MIN..PersonalRating.MAX && after>=0 && limit in 1..25)
         val rows=mutableListOf<Map<String,Any>>()
         val edition=if(kept)null else selectedEdition()
-        val legacyAutomatic=edition==CoreOwnerArtworkAnalysis.Selection.Unselected
         val revision=if(kept)"" else suggestionRevision()
         val samples=learning.examples()
-        val predict by lazy { learning.visualPredictor() }
         var cursor=after
         var scanned=0
         var more=false
@@ -105,13 +103,13 @@ internal class FusionPreferenceReview(
         // explicit low owner ratings, supported low estimates, and dirty
         // originals awaiting recomputation. Exact current eligibility and
         // source binding below remain authoritative.
-        val projected=!kept&&exact==null&&useIndexedSuggestions&&(!legacyAutomatic||samples==0)&&
+        val projected=!kept&&exact==null&&useIndexedSuggestions&&
             db.rawQuery("SELECT last_id FROM core_preference_candidate_cursor WHERE singleton=1",null).use{it.moveToFirst()&&it.getLong(0)<0}
         val indexed=if(projected)"""AND i.image_id IN (
-            SELECT image_id FROM fusion_image_profiles WHERE rating BETWEEN 0 AND ${threshold-1}
+            SELECT image_id FROM fusion_image_profiles WHERE rating BETWEEN -100 AND ${threshold-1}
                 AND replace(replace(replace(replace(metadata_json,' ',''),char(9),''),char(10),''),char(13),'') LIKE '%"precision_overall_set":true%'
-            UNION SELECT image_id FROM core_preference_candidates WHERE score BETWEEN 0 AND ${threshold-1}
-            UNION SELECT image_id FROM core_preference_candidates WHERE owner_score BETWEEN 0 AND ${threshold-1}
+            UNION SELECT image_id FROM core_preference_candidates WHERE score BETWEEN -100 AND ${threshold-1}
+            UNION SELECT image_id FROM core_preference_candidates WHERE owner_score BETWEEN -100 AND ${threshold-1}
             UNION SELECT image_id FROM core_preference_recompute)""" else ""
         db.rawQuery("""SELECT i.image_id,i.uri,i.filename,p.metadata_json,p.rating,k.rating_source,k.score,k.source_key,
                 i.size_bytes,COALESCE(i.modified_at_ms,i.last_modified_ms),f.sha256,b.account,b.path,b.remote_id,b.checksum,
@@ -134,7 +132,7 @@ internal class FusionPreferenceReview(
                 scanned++
                 val prior=if(row.isNull(5))null else Prior(row.getString(5),row.getInt(6),row.getString(7))
                 if(prior!=null && (!prior.valid || row.getType(6)!=Cursor.FIELD_TYPE_INTEGER ||
-                        row.getLong(6) !in 0L..100L))continue
+                        row.getLong(6) !in -100L..100L))continue
                 val previous=prior?.key?.let(::bound)
                 if(prior?.key!=null && previous==null)continue
                 val item=mutableMapOf<String,Any>("image_id" to cursor,"filename" to row.getString(2).orEmpty(),
@@ -150,7 +148,7 @@ internal class FusionPreferenceReview(
                     val metadata=runCatching { JSONObject(row.getString(3).orEmpty()) }.getOrNull() ?: continue
                     val hasLocal=metadata.optBoolean("precision_overall_set",false)
                     val reapproval=metadata.optBoolean(ArtworkAutomaticEvidence.REAPPROVAL,false)
-                    val localScore=if(hasLocal&&row.getType(4)==Cursor.FIELD_TYPE_INTEGER&&row.getLong(4) in 0L..100L)
+                    val localScore=if(hasLocal&&row.getType(4)==Cursor.FIELD_TYPE_INTEGER&&row.getLong(4) in -100L..100L)
                         ArtworkAutomaticEvidence.currentOwnerScore(metadata,row.getInt(4)) else null
                     val localStamp=metadata.optLong("precision_overall_updated_at_ms",0)
                     val local=if(!reapproval&&(localScore!=null||(!hasLocal&&localStamp>0)))
@@ -185,25 +183,7 @@ internal class FusionPreferenceReview(
                             item["visual_training_examples"]=suggestion.examples
                             item["established_features"]=suggestion.establishedTags
                             item["suggestion_label"]=suggestion.label
-                        }else{
-                            if(!legacyAutomatic||samples<ArtworkDeletionSuggestionPolicy.MIN_TRAINING_EXAMPLES)continue
-                            val base=ArtworkDeletionSuggestionPolicy.automaticBase(metadata,row.getInt(15)==1) ?: continue
-                            if(base>=threshold+50)continue
-                            val tags=learning.evidence(resolution.preferenceTagIds(cursor))
-                            val pixels=predict(StandaloneRuntime.artworkVisualFeatures(metadata))
-                            score=ArtworkPrecisionRatingPolicy.personalizedScore(base,tags,pixels)
-                            if(!ArtworkDeletionSuggestionPolicy.eligible(score,threshold,samples,tags.establishedTags,
-                                tags.maximumTagVotes,false,pixels.confidence))continue
-                            source="automatic"
-                            item["automatic_score"]=score
-                            item["automatic_base_score"]=base
-                            item["preference_adjustment_points"]=tags.points
-                            item["visual_preference_points"]=pixels.points
-                            item["visual_model_confidence"]=pixels.confidence
-                            item["visual_training_examples"]=pixels.examples
-                            item["matching_features"]=tags.matchingTags
-                            item["established_features"]=tags.establishedTags
-                        }
+                        }else continue
                     }
                 }
                 val key=binding(row) ?: continue

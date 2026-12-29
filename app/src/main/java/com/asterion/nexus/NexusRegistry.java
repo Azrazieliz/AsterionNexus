@@ -6,6 +6,7 @@ import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 import android.net.Uri;
+import com.ailm.android.runtime.PersonalRating;
 import com.openlocal.office.core.FgFilenameSearch;
 import com.openlocal.office.core.FgTeraboxClient;
 import com.openlocal.office.core.FgTeraboxDocumentsProvider;
@@ -24,7 +25,7 @@ public final class NexusRegistry {
     public static boolean cloudOutputKind(String kind){return CLOUD_OUTPUTS.contains(kind);}
 
     private static final class Database extends SQLiteOpenHelper {
-        Database(Context app){super(app,DB_NAME,null,28);setWriteAheadLoggingEnabled(true);}
+        Database(Context app){super(app,DB_NAME,null,29);setWriteAheadLoggingEnabled(true);}
         @Override public void onConfigure(SQLiteDatabase db){
             super.onConfigure(db);db.setForeignKeyConstraintsEnabled(true);
             db.setCustomScalarFunction("nexus_fold_name",FgFilenameSearch::fold);
@@ -36,7 +37,7 @@ public final class NexusRegistry {
                 sourceLinks=c.moveToFirst();
             }
             if(!db.isReadOnly()&&!sourceLinks)db.execSQL("CREATE TABLE IF NOT EXISTS acquisition_sources(source_key TEXT NOT NULL CHECK(length(source_key)=64),location_id INTEGER NOT NULL REFERENCES locations(id) ON DELETE CASCADE,sha256 TEXT NOT NULL CHECK(length(sha256)=64),PRIMARY KEY(source_key,location_id))");
-            if(!db.isReadOnly())db.execSQL("CREATE TABLE IF NOT EXISTS cloud_object_ratings(account TEXT NOT NULL,fs_id INTEGER NOT NULL,bytes INTEGER NOT NULL,modified INTEGER NOT NULL,md5 TEXT NOT NULL,score INTEGER NOT NULL CHECK(score BETWEEN -1 AND 100),updated_at INTEGER NOT NULL,PRIMARY KEY(account,fs_id,bytes,modified,md5))");
+            if(!db.isReadOnly())db.execSQL("CREATE TABLE IF NOT EXISTS cloud_object_ratings(account TEXT NOT NULL,fs_id INTEGER NOT NULL,bytes INTEGER NOT NULL,modified INTEGER NOT NULL,md5 TEXT NOT NULL,score INTEGER NOT NULL CHECK(score BETWEEN -101 AND 100),updated_at INTEGER NOT NULL,PRIMARY KEY(account,fs_id,bytes,modified,md5))");
             if(!db.isReadOnly())createPreferenceEvidence(db);
             if(!db.isReadOnly()&&!NexusCollectionRevision.installed(db)){
                 db.beginTransactionNonExclusive();
@@ -110,7 +111,7 @@ public final class NexusRegistry {
             if(schema){try(Cursor c=db.rawQuery("SELECT 1 FROM preference_schema_state WHERE version=8",null)){if(c.moveToFirst())return;}}
             else db.execSQL("CREATE TABLE IF NOT EXISTS preference_schema_state(version INTEGER PRIMARY KEY)");
             createDeviceContentProofs(db);
-            db.execSQL("CREATE TABLE IF NOT EXISTS preference_owner_events(id INTEGER PRIMARY KEY AUTOINCREMENT,sha256 TEXT NOT NULL,score INTEGER NOT NULL CHECK(score BETWEEN -1 AND 100),observed_at INTEGER NOT NULL,retry_after INTEGER NOT NULL DEFAULT 0,UNIQUE(sha256,observed_at,score))");
+            db.execSQL("CREATE TABLE IF NOT EXISTS preference_owner_events(id INTEGER PRIMARY KEY AUTOINCREMENT,sha256 TEXT NOT NULL,score INTEGER NOT NULL CHECK(score BETWEEN -101 AND 100),observed_at INTEGER NOT NULL,retry_after INTEGER NOT NULL DEFAULT 0,UNIQUE(sha256,observed_at,score))");
             boolean retry=false;
             try(Cursor c=db.rawQuery("PRAGMA table_info(preference_owner_events)",null)){
                 while(c.moveToNext())if("retry_after".equals(c.getString(1)))retry=true;
@@ -163,7 +164,7 @@ public final class NexusRegistry {
             db.execSQL("CREATE TRIGGER IF NOT EXISTS pref_library_location_delete AFTER DELETE ON remote_locations "+
                 "WHEN OLD.verified_at>0 BEGIN INSERT OR REPLACE INTO preference_library_dirty(sha) VALUES(OLD.sha256); END");
             db.execSQL("CREATE TABLE IF NOT EXISTS preference_acoustic_pending(sha TEXT PRIMARY KEY,observed_at INTEGER NOT NULL,retry_after INTEGER NOT NULL DEFAULT 0)");
-            db.execSQL("CREATE TABLE IF NOT EXISTS preference_cloud_owner_events(id INTEGER PRIMARY KEY AUTOINCREMENT,source_key TEXT NOT NULL,score INTEGER NOT NULL CHECK(score BETWEEN -1 AND 100),observed_at INTEGER NOT NULL,retry_after INTEGER NOT NULL DEFAULT 0,UNIQUE(source_key,score,observed_at))");
+            db.execSQL("CREATE TABLE IF NOT EXISTS preference_cloud_owner_events(id INTEGER PRIMARY KEY AUTOINCREMENT,source_key TEXT NOT NULL,score INTEGER NOT NULL CHECK(score BETWEEN -101 AND 100),observed_at INTEGER NOT NULL,retry_after INTEGER NOT NULL DEFAULT 0,UNIQUE(source_key,score,observed_at))");
             db.execSQL("CREATE TABLE IF NOT EXISTS preference_cloud_aliases(source_key TEXT PRIMARY KEY,event_id TEXT NOT NULL,observed_at INTEGER NOT NULL)");
             db.execSQL("CREATE TABLE IF NOT EXISTS preference_cloud_resolutions(source_key TEXT PRIMARY KEY,sha TEXT NOT NULL)");
             db.execSQL("CREATE TABLE IF NOT EXISTS preference_cloud_history_cursor(singleton INTEGER PRIMARY KEY CHECK(singleton=1),account TEXT NOT NULL,fs_id INTEGER NOT NULL,bytes INTEGER NOT NULL,modified INTEGER NOT NULL,md5 TEXT NOT NULL,done INTEGER NOT NULL)");
@@ -177,7 +178,7 @@ public final class NexusRegistry {
             db.execSQL("INSERT OR REPLACE INTO preference_schema_state(version) VALUES(8)");
         }
         private void createFileRatings(SQLiteDatabase db){
-            db.execSQL("CREATE TABLE IF NOT EXISTS file_ratings(sha256 TEXT PRIMARY KEY CHECK(length(sha256)=64),score INTEGER NOT NULL CHECK(score BETWEEN 0 AND 100),updated_at INTEGER NOT NULL)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS file_ratings(sha256 TEXT PRIMARY KEY CHECK(length(sha256)=64),score INTEGER NOT NULL CHECK(score BETWEEN -100 AND 100),updated_at INTEGER NOT NULL)");
         }
         private void createRemoteLocations(SQLiteDatabase db){
             db.execSQL("CREATE TABLE IF NOT EXISTS remote_locations(account TEXT NOT NULL,fs_id INTEGER NOT NULL CHECK(fs_id>0),path TEXT NOT NULL,bytes INTEGER NOT NULL CHECK(bytes>0),remote_md5 TEXT NOT NULL DEFAULT '',sha256 TEXT NOT NULL REFERENCES originals(sha256),pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0,1)),verified_at INTEGER NOT NULL,PRIMARY KEY(account,fs_id))");
@@ -200,7 +201,8 @@ public final class NexusRegistry {
             db.execSQL("CREATE TABLE IF NOT EXISTS local_evictions(sha256 TEXT PRIMARY KEY REFERENCES originals(sha256),account TEXT NOT NULL,fs_id INTEGER NOT NULL,remote_md5 TEXT NOT NULL,bytes INTEGER NOT NULL,verified_at INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('PREPARED','EVICTED')))");
         }
         @Override public void onUpgrade(SQLiteDatabase db,int old,int current){
-            if(old<1||current!=28||old>=current)throw new IllegalStateException("Unsupported Nexus registry migration");
+            if(old<1||current!=29||old>=current)throw new IllegalStateException("Unsupported Nexus registry migration");
+            if(old==28){resetObsoleteRatings(db);return;}
             if(old==1)createFileRatings(db);
             if(old<3)createRemoteLocations(db);
             else db.execSQL("CREATE INDEX IF NOT EXISTS idx_content_relation_source ON content_relations(source_sha,output_sha)");
@@ -217,6 +219,29 @@ public final class NexusRegistry {
             db.execSQL("INSERT OR IGNORE INTO gallery_route_outbox(location_id,queued_at) SELECT l.id,0 FROM locations l "+
                 "JOIN publication_staging s ON s.sha256=l.sha256 WHERE l.source_kind IN ("+CLOUD_OUTPUT_SQL+") "+
                 "AND NOT EXISTS(SELECT 1 FROM local_evictions e WHERE e.sha256=l.sha256 AND e.state='EVICTED')");
+            resetObsoleteRatings(db);
+        }
+        /** One versioned, transactional reset: no old label is reinterpreted
+         * as a signed appreciation. Preserve exact originals, memberships,
+         * reading progress and other factual evidence. */
+        private void resetObsoleteRatings(SQLiteDatabase db){
+            for(String table:new String[]{"file_ratings","cloud_object_ratings","preference_owner_events","preference_cloud_owner_events"})
+                db.execSQL("DROP TABLE IF EXISTS "+table);
+            createFileRatings(db);
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_nexus_rating_score ON file_ratings(score,sha256)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS cloud_object_ratings(account TEXT NOT NULL,fs_id INTEGER NOT NULL,bytes INTEGER NOT NULL,modified INTEGER NOT NULL,md5 TEXT NOT NULL,score INTEGER NOT NULL CHECK(score BETWEEN -101 AND 100),updated_at INTEGER NOT NULL,PRIMARY KEY(account,fs_id,bytes,modified,md5))");
+            db.execSQL("CREATE TABLE IF NOT EXISTS preference_schema_state(version INTEGER PRIMARY KEY)");
+            db.execSQL("DELETE FROM preference_schema_state WHERE version=8");
+            createPreferenceEvidence(db);
+            for(String table:new String[]{"preference_rating_clock","preference_nonmedia_ratings","preference_rating_ingress_state",
+                "preference_unresolved_ratings","preference_cloud_aliases","preference_cloud_history_cursor",
+                "preference_migrated_exact_events","preference_library_change_cursor","preference_library_fanout",
+                "preference_library_cursor","preference_library_study_cursor","preference_acoustic_pending"})
+                db.execSQL("DELETE FROM "+table);
+            // Retain descriptors/dependency edges; withdraw only forecasts.
+            db.execSQL("UPDATE preference_library_candidates SET score=NULL,estimate_json=NULL,uncertain=1,dependency_revision=-1");
+            NexusCollectionRevision.install(db);
+            db.execSQL("UPDATE collection_view_revision SET revision=revision+1 WHERE id=1");
         }
         private void createPdfSourceReceipts(SQLiteDatabase db){
             // A converted edition does not invent a registered local copy
@@ -345,6 +370,7 @@ public final class NexusRegistry {
         int mode=android.os.Build.VERSION.SDK_INT>=35?SQLiteDatabase.OPEN_READONLY:SQLiteDatabase.OPEN_READWRITE;
         return SQLiteDatabase.openDatabase(path.getPath(),null,mode|SQLiteDatabase.NO_LOCALIZED_COLLATORS);
     }
+    static boolean signedRatings(SQLiteDatabase db){return db.getVersion()>=29;}
     /** Reuse already stored exact content for the independently pinned cloud
      * source. No media import, fallback source substitution or new location. */
     File corpusLocalContent(String sha,long extent){
@@ -3201,7 +3227,7 @@ public final class NexusRegistry {
             Integer current=singleInt(db,"SELECT score FROM file_ratings WHERE sha256=?",newSha);
             Integer currentPending=singleInt(db,"SELECT score FROM cloud_object_ratings WHERE account=? AND fs_id=? AND bytes=? AND modified=? AND md5=?",newRated);
             if(score!=null&&((current!=null&&!score.equals(current))||(currentPending!=null&&!score.equals(currentPending))))return false;
-            if(score!=null&&score>=0)db.execSQL("INSERT OR IGNORE INTO file_ratings(sha256,score,updated_at) VALUES(?,?,?)",new Object[]{newSha,score,System.currentTimeMillis()});
+            if(score!=null&&PersonalRating.isScore(score))db.execSQL("INSERT OR IGNORE INTO file_ratings(sha256,score,updated_at) VALUES(?,?,?)",new Object[]{newSha,score,System.currentTimeMillis()});
             Long oldPos=null;
             try(Cursor c=db.rawQuery("SELECT position,total,selected_location,local_pin,local_receipt FROM reading_progress WHERE sha256=?",new String[]{oldSha})){
                 if(c.moveToFirst()){
@@ -3285,7 +3311,7 @@ public final class NexusRegistry {
             Integer current=singleInt(db,"SELECT score FROM file_ratings WHERE sha256=?",newSha);
             Integer currentPending=singleInt(db,"SELECT score FROM cloud_object_ratings WHERE account=? AND fs_id=? AND bytes=? AND modified=? AND md5=?",newRated);
             if(score!=null&&((current!=null&&!score.equals(current))||(currentPending!=null&&!score.equals(currentPending))))return false;
-            if(score!=null&&score>=0)db.execSQL("INSERT OR IGNORE INTO file_ratings(sha256,score,updated_at) VALUES(?,?,?)",new Object[]{newSha,score,System.currentTimeMillis()});
+            if(score!=null&&PersonalRating.isScore(score))db.execSQL("INSERT OR IGNORE INTO file_ratings(sha256,score,updated_at) VALUES(?,?,?)",new Object[]{newSha,score,System.currentTimeMillis()});
             try(Cursor c=db.rawQuery("SELECT position_ms,duration_ms,selected_location,local_pin,local_receipt FROM playback_progress WHERE sha256=?",new String[]{oldSha})){
                 if(c.moveToFirst()){
                     long pos=c.getLong(0),duration=c.getLong(1);
@@ -3520,7 +3546,7 @@ public final class NexusRegistry {
                     filter="cm.collection_id=?";args.add(value);break;
                 case "local_rating":
                     int score=Integer.parseInt(value);
-                    if(score<0||score>100)throw new IllegalArgumentException("Invalid rating");
+                    if(!PersonalRating.isScore(score))throw new IllegalArgumentException("Invalid rating");
                     filter="EXISTS(SELECT 1 FROM file_ratings r WHERE r.sha256=o.sha256 AND r.score>=?)";args.add(value);break;
                 case "offline_pin":
                     filter="EXISTS(SELECT 1 FROM remote_locations r WHERE r.sha256=o.sha256 AND r.pinned=1)";break;
@@ -3731,6 +3757,26 @@ public final class NexusRegistry {
             return new BookSeedPage(items,more?cursor:ceiling,more);
         }finally{helper.close();}
     }
+    /** Metadata-only incremental coverage of registered preview-bearing originals. */
+    public BookSeedPage previewCandidatesAfter(long after,int limit){
+        if(after<0||limit<1||limit>200)throw new IllegalArgumentException("Invalid preview seed cursor");
+        ArrayList<Item> items=new ArrayList<>();
+        Database helper=new Database(app);
+        try{
+            SQLiteDatabase db=helper.getReadableDatabase();
+            long ceiling=after;
+            try(Cursor c=db.rawQuery("SELECT COALESCE(MAX(id),0) FROM locations",null)){
+                if(c.moveToFirst())ceiling=Math.max(after,c.getLong(0));
+            }
+            long cursor=after;
+            try(Cursor c=db.rawQuery("SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length FROM locations l JOIN originals o ON l.sha256=o.sha256 WHERE l.id>? AND l.id<=? AND (o.mime LIKE 'image/%' OR o.mime LIKE 'video/%' OR o.mime LIKE 'audio/%' OR o.mime LIKE '%pdf%' OR o.mime LIKE '%epub%' OR o.mime LIKE '%comic%' OR o.mime IN ('application/x-cbz','application/x-cbr','application/vnd.rar') OR LOWER(l.display_name) LIKE '%.cbr') ORDER BY l.id LIMIT ?",
+                new String[]{Long.toString(after),Long.toString(ceiling),Integer.toString(limit)})){
+                while(c.moveToNext()){Item row=item(c);items.add(row);cursor=row.locationId;}
+            }
+            boolean more=items.size()==limit&&cursor<ceiling;
+            return new BookSeedPage(items,more?cursor:ceiling,more);
+        }finally{helper.close();}
+    }
     /** Keyset scan of existing video custody for native Motion learning.
      * Metadata only; no provider acquisition, user-visible navigation, or
      * media mutation. Later location IDs are visible on the next slice. */
@@ -3897,7 +3943,7 @@ public final class NexusRegistry {
     }
     void setCloudObjectRating(String account,long fsId,long bytes,long modified,String md5,int score){
         if(account==null||account.isEmpty()||fsId<=0||bytes<=0||modified<=0||md5==null||
-            (!md5.isEmpty()&&!md5.matches("[0-9a-f]{32}"))||score< -1||score>100)
+            (!md5.isEmpty()&&!md5.matches("[0-9a-f]{32}"))||!PersonalRating.isInput(score))
             throw new IllegalArgumentException("Invalid selected cloud rating");
         Database helper=new Database(app);SQLiteDatabase db=helper.getWritableDatabase();
         db.beginTransactionNonExclusive();
@@ -3935,7 +3981,7 @@ public final class NexusRegistry {
                     db.execSQL("INSERT OR IGNORE INTO preference_cloud_owner_events(source_key,score,observed_at) VALUES(?,?,?)",
                         new Object[]{key,score,stamp});
                     boolean current=!exists(db,"SELECT 1 FROM preference_rating_clock WHERE sha256=? AND observed_at>?",sha,Long.toString(stamp));
-                    if(current&&score<0)db.delete("file_ratings","sha256=? AND updated_at<=?",new String[]{sha,Long.toString(stamp)});
+                    if(current&&score==PersonalRating.UNRATED)db.delete("file_ratings","sha256=? AND updated_at<=?",new String[]{sha,Long.toString(stamp)});
                     else if(current){
                         db.execSQL("INSERT OR IGNORE INTO file_ratings(sha256,score,updated_at) VALUES(?,?,?)",new Object[]{sha,score,stamp});
                         db.execSQL("UPDATE file_ratings SET score=?,updated_at=? WHERE sha256=? AND updated_at<=?",new Object[]{score,stamp,sha,stamp});
@@ -3954,7 +4000,7 @@ public final class NexusRegistry {
         Database helper=new Database(app);
         try(Cursor c=helper.getReadableDatabase().rawQuery(
             "SELECT score FROM file_ratings WHERE sha256=?",new String[]{sha})){
-            return c.moveToFirst()?c.getInt(0):-1;
+            return c.moveToFirst()?c.getInt(0):PersonalRating.UNRATED;
         }finally{helper.close();}
     }
     public Long fileRatingObservedAt(String sha,int score){
@@ -3965,7 +4011,7 @@ public final class NexusRegistry {
     }
     public boolean clearFileRatingIf(String sha,int expected){
         requireRatingIdentity(sha);
-        if(expected<0||expected>100)return false;
+        if(!PersonalRating.isScore(expected))return false;
         Database helper=new Database(app);
         try{
             return helper.getWritableDatabase().delete("file_ratings","sha256=? AND score=?",
@@ -3986,13 +4032,13 @@ public final class NexusRegistry {
     void setObservedFileRating(String sha,int score,String mime){setFileRating(sha,score,true,mime);}
     private void setFileRating(String sha,int score,boolean mediaPreference,String observedMime){
         requireRatingIdentity(sha);
-        if(score < -1 || score > 100)throw new IllegalArgumentException("Invalid manual rating");
+        if(!PersonalRating.isInput(score))throw new IllegalArgumentException("Invalid manual rating");
         Database helper=new Database(app);
         SQLiteDatabase db=helper.getWritableDatabase();
         db.beginTransactionNonExclusive();
         try{
             long stamp=System.currentTimeMillis();
-            if(score==-1)db.delete("file_ratings","sha256=?",new String[]{sha});
+            if(score==PersonalRating.UNRATED)db.delete("file_ratings","sha256=?",new String[]{sha});
             else{
                 ContentValues row=new ContentValues();
                 row.put("sha256",sha);row.put("score",score);row.put("updated_at",stamp);

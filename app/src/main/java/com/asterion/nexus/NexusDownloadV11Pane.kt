@@ -1,5 +1,7 @@
 package com.asterion.nexus
 
+import com.ailm.android.runtime.PersonalRating
+
 import android.content.Context
 import android.net.Uri
 import android.widget.ImageView
@@ -386,7 +388,7 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
                             if(work.id !in seen&&matchesView(work,actualSources)&&
                                 (!suggestions||meta.optBoolean("preferenceExploration")||
                                     meta.optString("preferenceProjection")==NexusDownloadV11Preference.SCHEMA&&
-                                        (meta.optBoolean("preferenceEligible")||meta.optInt("suggestedRating",-1) in 0..100)||
+                                        (meta.optBoolean("preferenceEligible")||PersonalRating.isScore(meta.optInt("suggestedRating",PersonalRating.UNRATED)))||
                                     work.module=="Games"))
                                 rows.add(statusCard(store,work))
                         }
@@ -1123,12 +1125,12 @@ private fun downloadWorkFacts(work:NexusDownloadV11Contract.Work,meta:JSONObject
         else->{fact("creator");fact("language");if(!work.completeInventory)facts.add("Source inventory incomplete")}
     }
     if(meta.optString("preferenceProjection")==NexusDownloadV11Preference.SCHEMA){
-        val actual=meta.optInt("personalRating",-1)
-        val estimate=meta.optInt("suggestedRating",-1)
+        val actual=meta.optInt("personalRating",PersonalRating.UNRATED)
+        val estimate=meta.optInt("suggestedRating",PersonalRating.UNRATED)
         val confidence=meta.optDouble("suggestedRatingConfidence",Double.NaN)
         when{
-            actual in 0..100->facts.add("Your rating: $actual/100")
-            estimate in 0..100&&confidence.isFinite()&&confidence in 0.0..1.0->
+            PersonalRating.isScore(actual)->facts.add("Your rating: $actual/100")
+            PersonalRating.isScore(estimate)&&confidence.isFinite()&&confidence in 0.0..1.0->
                 facts.add("Suggested: $estimate/100 · "+(confidence*100).toInt()+"% confidence"+
                     if(meta.optDouble("preferenceCalibrationFactor",1.0)<1.0)" · feedback-adjusted"else "")
             meta.optBoolean("preferenceExploration")->facts.add("Exploration · rating unknown")

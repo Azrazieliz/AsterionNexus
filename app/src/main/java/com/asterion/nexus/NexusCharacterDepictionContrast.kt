@@ -45,7 +45,7 @@ internal object NexusCharacterDepictionContrast {
         .put("firstSubjectReceipt",p.a.subject.receipt).put("secondSubjectReceipt",p.b.subject.receipt)
         .put("firstObservedAt",p.a.stamp).put("secondObservedAt",p.b.stamp).put("wholeWorkRatingDifference",p.effect)
     fun study(rows:List<Observation>):JSONObject? {
-        val source=rows.filter{it.stamp>0L&&it.score in 0..100}
+        val source=rows.filter{it.stamp>0L&&it.score in -100..100}
         val matched=mutableListOf<Pairing>();val arbitrary=mutableListOf<Pairing>()
         for(i in source.indices)for(j in i+1 until source.size){
             val a=source[i];val b=source[j];if(!sameSubject(a,b)||a.stamp==b.stamp)continue

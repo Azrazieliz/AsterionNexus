@@ -60,7 +60,7 @@ internal object NexusObservedPreferenceRegressor {
             // influence and proximity of the independent source cohort.
             val references=groups.indices.sortedByDescending{i->abs(alpha[i]*centered[i])+similarities[i]}
                 .take(12).map{i->groups[i].points.minBy{distance(point,it.value,dimensions)}.event}
-            return Prediction(prediction.coerceIn(0.0,100.0),support,similarities.sum(),references)
+            return Prediction(prediction.coerceIn(-100.0,100.0),support,similarities.sum(),references)
         }
 
         companion object {
@@ -71,7 +71,7 @@ internal object NexusObservedPreferenceRegressor {
             internal fun fitSmall(rows:List<Observation>):Model?=fitMinimum(rows,2)
             private fun fitMinimum(rows:List<Observation>,minimum:Int):Model?{
                 val width=rows.firstOrNull()?.values?.size?:return null
-                if(width==0||rows.any{it.values.size!=width||it.values.any{v->!v.isFinite()}||it.score !in 0..100})return null
+                if(width==0||rows.any{it.values.size!=width||it.values.any{v->!v.isFinite()}||it.score !in -100..100})return null
                 val grouped=rows.distinctBy{it.event}.groupBy{it.cohort}.toSortedMap()
                 if(grouped.size<minimum)return null
                 val scale=DoubleArray(width){i->rows.maxOf{abs(it.values[i])}.takeIf{it>0}?:1.0}

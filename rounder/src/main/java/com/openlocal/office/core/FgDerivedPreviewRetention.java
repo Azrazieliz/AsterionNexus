@@ -7,7 +7,7 @@ import java.util.List;
 
 /** Only verified-format derived cache records are disposable. The caller
  * holds the cache shard lock. No original, pin, transfer or unrelated file
- * is ever a candidate. Durable representations have no age expiration. */
+ * is ever a candidate. Durable representations are persistent Library assets; never reclaim them. */
 public final class FgDerivedPreviewRetention {
     private FgDerivedPreviewRetention(){}
     private static final long MIB=1024L*1024L;
@@ -69,12 +69,11 @@ public final class FgDerivedPreviewRetention {
                 evicted++;continue;
             }
             used+=file.length();
-            if(!file.equals(keep))candidates.add(file);
+            if(!file.equals(keep)&&expires>0)candidates.add(file);
         }
-        // Unverified/temporary previews are evicted before durable ones.
-        // Within each quality class retain the most recently used records.
-        candidates.sort(Comparator.comparingInt((File f)->expiration(f)>0?0:1)
-            .thenComparingLong(accessed).thenComparing(File::getAbsolutePath));
+        // Only temporary representations may be reclaimed. Durable previews
+        // remain available until their exact source revision is superseded.
+        candidates.sort(Comparator.comparingLong(accessed).thenComparing(File::getAbsolutePath));
         for(File file:candidates){
             if(used<=Math.max(0L,maxBytes))break;
             long bytes=file.length();

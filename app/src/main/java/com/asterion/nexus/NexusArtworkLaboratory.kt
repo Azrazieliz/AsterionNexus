@@ -1,5 +1,7 @@
 package com.asterion.nexus
 
+import com.ailm.android.runtime.PersonalRating
+
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Bitmap
@@ -45,7 +47,7 @@ internal fun NexusArtworkLaboratory(activity:Activity,project:String?,recent:Nex
     var selectedRegion by remember(selected){mutableStateOf<String?>(null)}
     var compareMode by remember(selected){mutableStateOf(false)}
     var comparison by remember(selected){mutableStateOf<NexusIntegratedResults.Saved?>(null)}
-    var rating by remember(selected){mutableFloatStateOf(-1f)}
+    var rating by remember(selected){mutableFloatStateOf(PersonalRating.UNRATED.toFloat())}
     var ratingEdit by remember(selected){mutableStateOf(false)}
     var status by remember(selected){mutableStateOf("")}
     LaunchedEffect(cursor,project){
@@ -62,7 +64,7 @@ internal fun NexusArtworkLaboratory(activity:Activity,project:String?,recent:Nex
                 rating=withContext(Dispatchers.IO){NexusRegistry(app).fileRating(NexusArtworkLibrary.ratingIdentity(app,exact,review?.native)).toFloat()}
             }catch(cancel:CancellationException){throw cancel}catch(_:Exception){
                 failure=true
-                rating=withContext(Dispatchers.IO){runCatching{NexusRegistry(app).fileRating(NexusArtworkLibrary.ratingIdentity(app,exact)).toFloat()}.getOrDefault(-1f)}
+                rating=withContext(Dispatchers.IO){runCatching{NexusRegistry(app).fileRating(NexusArtworkLibrary.ratingIdentity(app,exact)).toFloat()}.getOrDefault(PersonalRating.UNRATED.toFloat())}
             }
         }
     }
@@ -140,7 +142,7 @@ internal fun NexusArtworkLaboratory(activity:Activity,project:String?,recent:Nex
                 if(texture?.optBoolean("selected")==true)Text("Acquired texture reconstruction selected")
                 else if(enhancement!=null)Text(if(enhancement.optBoolean("selected"))"Enhanced version selected" else "Raw version retained after comparison")
                 if(texture!=null&&!texture.optBoolean("selected"))Text(if(texture.optString("status")=="temporarily-unavailable")"Acquired texture alternative was temporarily unavailable" else "Acquired texture alternative compared and not selected",style=MaterialTheme.typography.bodySmall)
-                Text("Artistic appreciation: "+if(rating<0)"not rated" else "${rating.toInt()}/100 (your rating)",style=MaterialTheme.typography.bodyMedium)
+                Text("Artistic appreciation: "+if(!PersonalRating.isScore(rating.toInt()))"not rated" else "${rating.toInt()}/100 (your rating)",style=MaterialTheme.typography.bodyMedium)
             }
         }else if(failure)Text("This is an earlier artwork or its detailed receipt is unavailable.")
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
@@ -161,15 +163,24 @@ internal fun NexusArtworkLaboratory(activity:Activity,project:String?,recent:Nex
                     }catch(_:Exception){status="The retained image or the approved editor is unavailable."}
                 }
             }){Text("Correct region")}
-            OutlinedButton(onClick={ratingEdit=!ratingEdit}){Text(if(rating<0)"Rate" else "${rating.toInt()}/100")}
+            OutlinedButton(onClick={ratingEdit=!ratingEdit}){Text(if(!PersonalRating.isScore(rating.toInt()))"Rate" else "${rating.toInt()}/100")}
         }
         if(ratingEdit){
-            Text(if(rating<0)"Not rated" else "Your rating: ${rating.toInt()}/100")
-            Slider(value=if(rating<0)50f else rating,onValueChange={rating=it},valueRange=0f..100f,
-                onValueChangeFinished={if(rating>=0){val score=rating.toInt();scope.launch(Dispatchers.IO){
+            Text(if(!PersonalRating.isScore(rating.toInt()))"Not rated" else "Your rating: ${rating.toInt()}/100")
+            fun saveRating(score:Int){
+                require(PersonalRating.isInput(score));rating=score.toFloat()
+                scope.launch(Dispatchers.IO){
                     NexusRegistry(app).setFileRating(NexusArtworkLibrary.ratingIdentity(app,exact,review?.native),score)
                     review?.native?.let{NexusArtworkPreference.record(app,exact,it)}
-                }}})
+                }
+            }
+            Slider(value=if(!PersonalRating.isScore(rating.toInt()))0f else rating,onValueChange={rating=it},
+                valueRange=PersonalRating.MIN.toFloat()..PersonalRating.MAX.toFloat(),
+                onValueChangeFinished={if(PersonalRating.isScore(rating.toInt()))saveRating(rating.toInt())})
+            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                TextButton(onClick={saveRating(0)}){Text("Neutral 0")}
+                TextButton(enabled=PersonalRating.isScore(rating.toInt()),onClick={saveRating(PersonalRating.UNRATED)}){Text("Clear rating")}
+            }
         }
         if(status.isNotBlank())Text(status)
         Text("Recent artwork",style=MaterialTheme.typography.titleMedium)

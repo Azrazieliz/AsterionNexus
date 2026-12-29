@@ -1,0 +1,327 @@
+package com.asterion.nexus;
+
+import android.content.Context;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteStatement;
+import android.os.ParcelFileDescriptor;
+import android.util.LruCache;
+import android.util.Xml;
+import com.openlocal.office.core.SeekableZip;
+import org.xmlpull.v1.XmlPullParser;
+import java.io.*;
+import java.nio.charset.*;
+import java.nio.channels.FileLock;
+import java.nio.channels.OverlappingFileLockException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.util.*;
+import java.util.zip.CRC32;
+import java.util.zip.ZipEntry;
+
+/** A bounded working projection of the selected original. No workbook-sized
+ * Java array/DOM, no cell-population limit and no permanent local original.
+ * Every XML member used by the projection is streamed to its full CRC and
+ * length; CSV is parsed strictly through EOF. Cells/pages live on private
+ * temporary SQLite storage, not in Java collections. */
+public final class NexusSpreadsheetStream implements Closeable {
+    private static final int ROW_BLOCK=24,COL_BLOCK=12;
+    private static final long XLSX_ROWS=1_048_576L,XLSX_COLS=16_384L;
+    private static final String REL="http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    private static final String STRICT_REL="http://purl.oclc.org/ooxml/officeDocument/relationships";
+    private final File directory,leaseFile;
+    private final RandomAccessFile lease;
+    private final FileLock lock;
+    private final SQLiteDatabase db;
+    private SQLiteStatement cells,blocks,strings,sheets,pages;
+    private boolean closed,transaction;
+    private long writes;
+    private int count,sheetCount;
+    private final LruCache<Long,String> sharedCache=new LruCache<Long,String>(512*1024){
+        @Override protected int sizeOf(Long key,String value){return 48+2*value.length();}
+    };
+    private NexusSpreadsheetStream(Context c)throws IOException{
+        File base=new File(c.getCacheDir(),"spreadsheet-sessions").getCanonicalFile();
+        if(!base.isDirectory()&&!base.mkdirs())throw new IOException("Cannot create a private spreadsheet workspace");
+        sweep(base);String label="sheet-"+UUID.randomUUID();directory=new File(base,label);leaseFile=new File(base,label+".hold");
+        RandomAccessFile handle=null;FileLock held=null;SQLiteDatabase opened=null;
+        try{
+            if(!leaseFile.createNewFile())throw new IOException("Cannot enroll spreadsheet lease");
+            handle=new RandomAccessFile(leaseFile,"rw");held=handle.getChannel().lock();
+            // No directory is visible to recovery until its exclusive lease exists.
+            if(!directory.mkdir())throw new IOException("Cannot create spreadsheet session");
+            available(directory);opened=SQLiteDatabase.openOrCreateDatabase(new File(directory,"projection.sqlite"),null);
+            opened.execSQL("PRAGMA temp_store=FILE");opened.execSQL("PRAGMA cache_size=-4096");
+            opened.execSQL("CREATE TABLE sheet(s INTEGER PRIMARY KEY,name TEXT NOT NULL)");
+            opened.execSQL("CREATE TABLE cell(s INTEGER,r INTEGER,c INTEGER,txt TEXT NOT NULL,f TEXT NOT NULL,PRIMARY KEY(s,r,c)) WITHOUT ROWID");
+            opened.execSQL("CREATE TABLE block(s INTEGER,rb INTEGER,cb INTEGER,chars INTEGER NOT NULL,PRIMARY KEY(s,rb,cb)) WITHOUT ROWID");
+            opened.execSQL("CREATE TABLE shared(i INTEGER PRIMARY KEY,txt TEXT NOT NULL)");
+            opened.execSQL("CREATE TABLE page(id INTEGER PRIMARY KEY,s INTEGER,r0 INTEGER,r1 INTEGER,c0 INTEGER,c1 INTEGER)");
+            cells=opened.compileStatement("INSERT INTO cell(s,r,c,txt,f) VALUES(?,?,?,?,?)");
+            blocks=opened.compileStatement("INSERT INTO block(s,rb,cb,chars) VALUES(?,?,?,?) ON CONFLICT(s,rb,cb) DO UPDATE SET chars=chars+excluded.chars");
+            strings=opened.compileStatement("INSERT INTO shared(i,txt) VALUES(?,?)");
+            sheets=opened.compileStatement("INSERT INTO sheet(s,name) VALUES(?,?)");
+            pages=opened.compileStatement("INSERT INTO page(s,r0,r1,c0,c1) VALUES(?,?,?,?,?)");
+        }catch(Exception e){if(opened!=null)opened.close();if(held!=null)held.release();if(handle!=null)handle.close();discard(directory);leaseFile.delete();throw new IOException("Could not open private spreadsheet storage",e);}
+        db=opened;lease=handle;lock=held;
+    }
+    private static void sweep(File base){
+        File[] entries=base.listFiles();if(entries==null)return;
+        for(File d:entries){if(!d.getName().matches("sheet-[0-9a-f-]{36}")||!Files.isDirectory(d.toPath(),LinkOption.NOFOLLOW_LINKS))continue;
+            File f=new File(base,d.getName()+".hold");if(!Files.isRegularFile(f.toPath(),LinkOption.NOFOLLOW_LINKS))continue;
+            try(RandomAccessFile h=new RandomAccessFile(f,"rw")){
+                try(FileLock held=h.getChannel().tryLock()){if(held!=null){discard(d);if(!d.exists())f.delete();}}
+            }catch(OverlappingFileLockException|IOException ignored){}
+        }
+    }
+    private static void discard(File d){
+        File[] files=d.listFiles();if(files!=null)for(File f:files){if(Files.isRegularFile(f.toPath(),LinkOption.NOFOLLOW_LINKS))f.delete();}
+        d.delete();
+    }
+    private static void active()throws InterruptedIOException{if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Spreadsheet cancelled");}
+    private static void available(File directory)throws IOException{
+        active();long free=directory.getUsableSpace();long reserve=Math.max(64L<<20,free/20);
+        if(free<=reserve)throw new IOException("Not enough temporary phone space to inspect this spreadsheet; close other work and retry");
+    }
+    private void begin(){db.beginTransaction();transaction=true;}
+    private void flush()throws IOException{
+        active();if(++writes%512!=0)return;db.setTransactionSuccessful();db.endTransaction();transaction=false;available(directory);begin();
+    }
+    private int sheet(String name)throws IOException {
+        active();int n=Math.addExact(sheetCount,1);sheets.bindLong(1,n);sheets.bindString(2,name);sheets.executeInsert();sheetCount=n;flush();return n;
+    }
+    private void put(int sheet,long row,long col,String value,String formula)throws IOException {
+        active();if(row<1||col<1)throw new IOException("Invalid spreadsheet coordinate");
+        cells.bindLong(1,sheet);cells.bindLong(2,row);cells.bindLong(3,col);cells.bindString(4,value);cells.bindString(5,formula);cells.executeInsert();
+        blocks.bindLong(1,sheet);blocks.bindLong(2,(row-1)/ROW_BLOCK);blocks.bindLong(3,(col-1)/COL_BLOCK);blocks.bindLong(4,value.length()+(long)formula.length());blocks.executeInsert();flush();
+    }
+    private String shared(long i)throws IOException{
+        String hit=sharedCache.get(i);if(hit!=null)return hit;
+        try(Cursor c=db.rawQuery("SELECT txt FROM shared WHERE i=?",new String[]{Long.toString(i)})){
+            if(!c.moveToFirst())throw new IOException("Invalid shared string index");String text=c.getString(0);sharedCache.put(i,text);return text;
+        }
+    }
+    public interface StreamSource { InputStream open() throws IOException; }
+    /** Prefer the exact seekable original. A provider with a genuinely
+     * streaming-only descriptor can use a temporary, checked spool that is
+     * removed immediately after projection; never an offline Library copy. */
+    public static NexusSpreadsheetStream workbook(Context c,ParcelFileDescriptor descriptor,long expected,StreamSource fallback)throws Exception{
+        NexusSpreadsheetStream result;
+        try{result=new NexusSpreadsheetStream(c);}catch(Exception e){if(descriptor!=null)descriptor.close();throw e;}
+        boolean ok=false;
+        try{
+            ParcelFileDescriptor selected=descriptor;
+            if(selected!=null){try{android.system.Os.lseek(selected.getFileDescriptor(),0,android.system.OsConstants.SEEK_END);}
+                catch(android.system.ErrnoException nonseekable){selected.close();selected=null;}}
+            if(selected==null){
+                File temporary=new File(result.directory,"source.xlsx");long received=0;
+                try(InputStream input=fallback.open();FileOutputStream output=new FileOutputStream(temporary)){
+                    if(input==null)throw new FileNotFoundException("Selected workbook unavailable");byte[] bytes=new byte[65536];long checked=0;
+                    for(int n;(n=input.read(bytes))!=-1;){active();if(n<=0)throw new EOFException("Incomplete workbook stream");
+                        received=Math.addExact(received,n);if(expected>=0&&received>expected)throw new IOException("Workbook extent changed");
+                        if(received-checked>=(1L<<20)){available(result.directory);checked=received;}output.write(bytes,0,n);}
+                    if(expected>=0&&received!=expected)throw new EOFException("Workbook stream truncated");output.getFD().sync();
+                }
+                selected=ParcelFileDescriptor.open(temporary,ParcelFileDescriptor.MODE_READ_ONLY);
+                try(ParcelFileDescriptor original=selected;SeekableZip zip=new SeekableZip(original)){
+                    if(zip.size()!=received)throw new EOFException("Workbook working extent changed");result.begin();result.load(zip);result.finish();
+                }finally{if(!temporary.delete())throw new IOException("Could not release temporary workbook original");}
+            }else try(ParcelFileDescriptor original=selected;SeekableZip zip=new SeekableZip(original)){
+                if(expected>=0&&zip.size()!=expected)throw new EOFException("Selected workbook extent changed");result.begin();result.load(zip);result.finish();
+            }
+            ok=true;return result;
+        }finally{if(!ok)result.close();}
+    }
+    /** Takes ownership of the selected stream. Strict decoding and byte
+     * census complete before a page can be shown as an original. */
+    public static NexusSpreadsheetStream csv(Context c,InputStream input,long expected)throws Exception{
+        if(input==null)throw new FileNotFoundException("Selected CSV unavailable");
+        try(InputStream original=input){
+            NexusSpreadsheetStream result=new NexusSpreadsheetStream(c);boolean ok=false;
+            try{result.begin();result.csvRows(original,expected);result.finish();ok=true;return result;}finally{if(!ok)result.close();}
+        }
+    }
+    private void finish()throws IOException{
+        active();if(sheetCount==0)throw new IOException("No supported worksheet");
+        db.execSQL("INSERT OR IGNORE INTO block SELECT s,0,0,0 FROM sheet WHERE NOT EXISTS(SELECT 1 FROM block WHERE block.s=sheet.s)");
+        // Store occupied bounds once, then split only unusually text-heavy
+        // blocks into smaller display windows. This is pagination, not a
+        // cap on cell count, original size or total content.
+        db.execSQL("CREATE TABLE bounds AS SELECT s,MAX(r) AS lastrow,MAX(c) AS lastcol FROM cell GROUP BY s");
+        db.execSQL("CREATE UNIQUE INDEX bounds_sheet ON bounds(s)");
+        Runtime vm=Runtime.getRuntime();long free=Math.max(0,vm.maxMemory()-(vm.totalMemory()-vm.freeMemory()));
+        long pageChars=Math.max(1,Math.min(512L*1024,free/24));
+        try(Cursor c=db.rawQuery("SELECT b.s,b.rb,b.cb,b.chars,COALESCE(bounds.lastrow,1),COALESCE(bounds.lastcol,1) FROM block b LEFT JOIN bounds ON bounds.s=b.s ORDER BY b.s,b.rb,b.cb",null)){
+            while(c.moveToNext()){
+                active();long r=Math.addExact(Math.multiplyExact(c.getLong(1),ROW_BLOCK),1),col=Math.addExact(Math.multiplyExact(c.getLong(2),COL_BLOCK),1);
+                addPage(c.getInt(0),r,Math.min(c.getLong(4),Math.addExact(r,ROW_BLOCK-1)),col,
+                    Math.min(c.getLong(5),Math.addExact(col,COL_BLOCK-1)),c.getLong(3),pageChars);
+            }
+        }
+        try(Cursor c=db.rawQuery("SELECT COUNT(*) FROM page",null)){c.moveToFirst();long n=c.getLong(0);if(n<1||n>Integer.MAX_VALUE)throw new IOException("Spreadsheet page count exceeds this reader's address space");count=(int)n;}
+        db.setTransactionSuccessful();db.endTransaction();transaction=false;sharedCache.evictAll();available(directory);
+    }
+    private long chars(int sheet,long r0,long r1,long c0,long c1)throws IOException{
+        active();try(Cursor c=db.rawQuery("SELECT COALESCE(SUM(length(txt)+length(f)),0) FROM cell WHERE s=? AND r BETWEEN ? AND ? AND c BETWEEN ? AND ?",
+            new String[]{Integer.toString(sheet),Long.toString(r0),Long.toString(r1),Long.toString(c0),Long.toString(c1)})){
+            if(!c.moveToFirst())throw new IOException("Cannot measure spreadsheet page");return c.getLong(0);
+        }
+    }
+    private void addPage(int sheet,long r0,long r1,long c0,long c1,long chars,long target)throws IOException{
+        active();if(chars>target&&(r1>r0||c1>c0)){
+            if(r1-r0>=c1-c0&&r1>r0){long mid=r0+(r1-r0)/2;addPage(sheet,r0,mid,c0,c1,chars(sheet,r0,mid,c0,c1),target);addPage(sheet,mid+1,r1,c0,c1,chars(sheet,mid+1,r1,c0,c1),target);}
+            else{long mid=c0+(c1-c0)/2;addPage(sheet,r0,r1,c0,mid,chars(sheet,r0,r1,c0,mid),target);addPage(sheet,r0,r1,mid+1,c1,chars(sheet,r0,r1,mid+1,c1),target);}return;
+        }
+        if(chars>target){Runtime vm=Runtime.getRuntime();long free=Math.max(0,vm.maxMemory()-(vm.totalMemory()-vm.freeMemory()));if(chars>free/16)throw new IOException("A single spreadsheet cell exceeds available reader memory");}
+        pages.bindLong(1,sheet);pages.bindLong(2,r0);pages.bindLong(3,r1);pages.bindLong(4,c0);pages.bindLong(5,c1);pages.executeInsert();
+        if(++writes%512==0)available(directory);
+    }
+    private static String attr(XmlPullParser p,String key){return p.getAttributeValue(null,key);}
+    private static long integer(String raw,long fallback,long max)throws IOException{
+        if(raw==null)return fallback;try{long n=Long.parseLong(raw);if(n<0||n>max)throw new NumberFormatException();return n;}
+        catch(NumberFormatException e){throw new IOException("Invalid workbook index",e);}
+    }
+    private static long[] coordinate(String raw)throws IOException{
+        if(!raw.matches("[A-Z]{1,3}[1-9][0-9]{0,6}"))throw new IOException("Invalid workbook coordinate");
+        int i=0;long col=0;while(i<raw.length()&&raw.charAt(i)>='A'&&raw.charAt(i)<='Z')col=col*26+raw.charAt(i++)-'A'+1;
+        long row=integer(raw.substring(i),-1,XLSX_ROWS);if(col>XLSX_COLS||row<1)throw new IOException("Workbook coordinate exceeds XLSX limits");return new long[]{row,col};
+    }
+    private static final class Census extends FilterInputStream{
+        long size;final long limit;final CRC32 crc=new CRC32();Census(InputStream in,long limit){super(in);this.limit=limit;}
+        private void consumed(long n)throws IOException{size=Math.addExact(size,n);if(limit>=0&&size>limit)throw new IOException("Selected document exceeds its declared extent");}
+        @Override public int read()throws IOException{active();int n=in.read();if(n>=0){consumed(1);crc.update(n);}return n;}
+        @Override public int read(byte[] b,int off,int len)throws IOException{active();int n=in.read(b,off,len);if(n>0){consumed(n);crc.update(b,off,n);}return n;}
+        @Override public long skip(long n)throws IOException{if(n<=0)return 0;byte[] b=new byte[(int)Math.min(n,32768L)];long skipped=0;while(skipped<n){int got=read(b,0,(int)Math.min(b.length,n-skipped));if(got<=0)break;skipped+=got;}return skipped;}
+    }
+    private interface Token{void visit(XmlPullParser parser,int event)throws Exception;}
+    private static void parse(SeekableZip zip,String path,Token token)throws Exception{
+        ZipEntry entry=zip.getEntry(path);if(entry==null||entry.isDirectory()||entry.getSize()<0||entry.getCrc()<0)throw new IOException("Missing workbook part "+path);
+        try(Census input=new Census(zip.officeMember(entry),entry.getSize())){
+            XmlPullParser parser=Xml.newPullParser();parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES,true);
+            parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL,false);parser.setInput(input,null);
+            for(int event=parser.nextToken();event!=XmlPullParser.END_DOCUMENT;event=parser.nextToken()){
+                active();if(event==XmlPullParser.DOCDECL)throw new IOException("Workbook DTD is prohibited");
+                // No declared entities; predefined and numeric references
+                // are ordinary cell text, but unresolved names are invalid.
+                if(event==XmlPullParser.ENTITY_REF&&parser.getText()==null)throw new IOException("Unresolved workbook entity");
+                token.visit(parser,event);
+            }
+            byte[] remaining=new byte[32768];while(input.read(remaining)!=-1)active();
+            if(input.size!=entry.getSize()||input.crc.getValue()!=entry.getCrc())throw new IOException("Workbook member changed or was truncated");
+        }
+    }
+    private static String sheetPath(String target)throws IOException{
+        if(target==null)throw new IOException("Missing worksheet target");String path=target.startsWith("/")?target.substring(1):"xl/"+target;
+        if(!path.startsWith("xl/")||!path.endsWith(".xml")||path.contains("\\")||path.contains("%")||path.contains("?")||path.contains("#"))throw new IOException("Unsupported worksheet target");
+        for(String part:path.split("/",-1))if(part.isEmpty()||part.equals(".")||part.equals(".."))throw new IOException("Unsafe worksheet target");return path;
+    }
+    private static boolean text(int event){return event==XmlPullParser.TEXT||event==XmlPullParser.CDSECT||event==XmlPullParser.ENTITY_REF||event==XmlPullParser.IGNORABLE_WHITESPACE;}
+    private static void append(StringBuilder out,String value,long max)throws IOException{
+        if(value==null)return;if(out.length()+ (long)value.length()>max)throw new IOException("Cell exceeds its format or available working memory");out.append(value);
+    }
+    private void load(SeekableZip zip)throws Exception{
+        Set<String> names=new HashSet<>();Enumeration<? extends ZipEntry> parts=zip.entries();
+        while(parts.hasMoreElements()){
+            active();ZipEntry part=parts.nextElement();String name=part.getName();
+            if(!names.add(name.toLowerCase(Locale.ROOT)))throw new IOException("Duplicate workbook part");
+            for(String piece:name.split("/"))if(piece.equals(".")||piece.equals(".."))throw new IOException("Unsafe workbook part");
+        }
+        Map<String,String> relationships=new HashMap<>();Set<String> ids=new HashSet<>();
+        parse(zip,"xl/_rels/workbook.xml.rels",(p,event)->{
+            if(event!=XmlPullParser.START_TAG||!p.getName().equals("Relationship"))return;
+            String id=attr(p,"Id"),type=attr(p,"Type");if(id==null||id.isEmpty()||!ids.add(id)||type==null)throw new IOException("Invalid workbook relationship");
+            if(!type.endsWith("/worksheet"))return;if("External".equalsIgnoreCase(attr(p,"TargetMode")))throw new IOException("External worksheet prohibited");
+            relationships.put(id,sheetPath(attr(p,"Target")));
+        });
+        List<String[]> ordered=new ArrayList<>();Set<String> used=new HashSet<>();
+        parse(zip,"xl/workbook.xml",(p,event)->{
+            if(event!=XmlPullParser.START_TAG||!p.getName().equals("sheet"))return;
+            String id=p.getAttributeValue(REL,"id");if(id==null)id=p.getAttributeValue(STRICT_REL,"id");String name=attr(p,"name");
+            if(name==null||id==null||!ids.contains(id))throw new IOException("Unresolved worksheet");String path=relationships.get(id);if(path==null)return;
+            if(!used.add(path))throw new IOException("Repeated worksheet target");String state=attr(p,"state");
+            ordered.add(new String[]{name+("hidden".equals(state)||"veryHidden".equals(state)?" (hidden)":""),path});
+        });
+        if(zip.getEntry("xl/sharedStrings.xml")!=null)parse(zip,"xl/sharedStrings.xml",new Token(){
+            StringBuilder value;int phonetic;boolean inText;long index;
+            public void visit(XmlPullParser p,int event)throws Exception{
+                String tag=p.getName();if(event==XmlPullParser.START_TAG){if("si".equals(tag)){value=new StringBuilder();phonetic=0;}
+                    else if("rPh".equals(tag))phonetic++;else if("t".equals(tag)&&value!=null&&phonetic==0)inText=true;}
+                else if(text(event)&&inText&&value!=null)append(value,p.getText(),32767);
+                else if(event==XmlPullParser.END_TAG){if("t".equals(tag))inText=false;else if("rPh".equals(tag))phonetic--;
+                    else if("si".equals(tag)){if(value==null)throw new IOException("Invalid shared string");strings.bindLong(1,index++);strings.bindString(2,value.toString());strings.executeInsert();flush();value=null;}}
+            }
+        });
+        for(String[] entry:ordered){int sheet=sheet(entry[0]);parse(zip,entry[1],new Token(){
+            long row,col,previousRow;boolean data,inCell,inValue,inFormula,inText;int phonetic;
+            String type;StringBuilder val,formula;
+            public void visit(XmlPullParser p,int event)throws Exception{
+                String tag=p.getName();if(event==XmlPullParser.START_TAG){
+                    if("sheetData".equals(tag))data=true;else if(data&&"row".equals(tag)){row=integer(attr(p,"r"),row+1,XLSX_ROWS);if(row<=previousRow)throw new IOException("Invalid worksheet row order");previousRow=row;col=0;}
+                    else if(data&&"c".equals(tag)){if(inCell||row<1)throw new IOException("Invalid cell nesting");String ref=attr(p,"r");long next=col+1;
+                        if(ref!=null){long[] pos=coordinate(ref);if(pos[0]!=row||pos[1]<next)throw new IOException("Invalid worksheet cell order");next=pos[1];}
+                        if(next>XLSX_COLS)throw new IOException("Workbook column exceeds format");col=next;type=attr(p,"t");val=new StringBuilder();formula=new StringBuilder();inCell=true;phonetic=0;}
+                    else if(inCell){if("v".equals(tag))inValue=true;else if("f".equals(tag))inFormula=true;else if("rPh".equals(tag))phonetic++;
+                        else if("t".equals(tag)&&"inlineStr".equals(type)&&phonetic==0)inText=true;}
+                }else if(text(event)&&inCell){if(inFormula)append(formula,p.getText(),8192);else if(inValue||inText)append(val,p.getText(),32767);}
+                else if(event==XmlPullParser.END_TAG){if("sheetData".equals(tag))data=false;if(!inCell)return;
+                    if("v".equals(tag))inValue=false;else if("f".equals(tag))inFormula=false;else if("t".equals(tag))inText=false;else if("rPh".equals(tag))phonetic--;
+                    else if("c".equals(tag)){String value=val.toString();if("s".equals(type))value=shared(integer(value,-1,Long.MAX_VALUE));
+                        else if("b".equals(type)){if(!value.equals("0")&&!value.equals("1"))throw new IOException("Invalid boolean cell");value=value.equals("1")?"TRUE":"FALSE";}
+                        if(!value.isEmpty()||formula.length()!=0)put(sheet,row,col,value,formula.toString());inCell=false;inValue=false;inFormula=false;inText=false;}
+                }
+            }
+        });}
+    }
+    private void csvRows(InputStream original,long expected)throws Exception{
+        Census census=new Census(original,expected);PushbackInputStream input=new PushbackInputStream(census,3);byte[] first=input.readNBytes(3);int offset=0;Charset charset=StandardCharsets.UTF_8;
+        if(first.length>=3&&(first[0]&255)==239&&(first[1]&255)==187&&(first[2]&255)==191)offset=3;
+        else if(first.length>=2&&(first[0]&255)==255&&(first[1]&255)==254){charset=StandardCharsets.UTF_16LE;offset=2;}
+        else if(first.length>=2&&(first[0]&255)==254&&(first[1]&255)==255){charset=StandardCharsets.UTF_16BE;offset=2;}
+        input.unread(first,offset,first.length-offset);int sheet=sheet("CSV");long row=1,col=1;
+        try(PushbackReader reader=new PushbackReader(new BufferedReader(new InputStreamReader(input,charset.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT))),1)){
+            StringBuilder field=new StringBuilder();boolean quoted=false,closedQuote=false,started=false,hadFields=false;long chars=0;
+            for(int v;(v=reader.read())!=-1;){if((++chars&4095)==0)active();char ch=(char)v;
+                if(quoted){if(ch=='"'){int next=reader.read();if(next=='"')field.append('"');else{if(next!=-1)reader.unread(next);quoted=false;closedQuote=true;}}else field.append(ch);}
+                else if(ch==','||ch=='\r'||ch=='\n'){
+                    put(sheet,row,col,field.toString(),"");field.setLength(0);started=false;closedQuote=false;hadFields=true;
+                    if(ch==',')col=Math.addExact(col,1);else{if(ch=='\r'){int next=reader.read();if(next!=-1&&next!='\n')reader.unread(next);}row=Math.addExact(row,1);col=1;hadFields=false;}
+                }else if(closedQuote)throw new IOException("Unexpected text after CSV quoted field");
+                else if(ch=='"'){if(started||field.length()!=0)throw new IOException("Quote inside unquoted CSV field");quoted=true;started=true;}
+                else{field.append(ch);started=true;}
+                if((field.length()&4095)==0){Runtime vm=Runtime.getRuntime();long free=vm.maxMemory()-(vm.totalMemory()-vm.freeMemory());if(field.length()*4L>free/4)throw new IOException("A single CSV field exceeds available reader memory");}
+            }
+            if(quoted)throw new IOException("CSV quoted field is not closed");if(started||closedQuote||hadFields)put(sheet,row,col,field.toString(),"");
+        }
+        if(expected>=0&&census.size!=expected)throw new EOFException("Selected CSV length changed");
+    }
+    public synchronized int count(){return count;}
+    private record Page(int sheet,String name,long firstRow,long firstCol,long lastRow,long lastCol){}
+    private Page page(int index)throws IOException{
+        if(closed||index<0||index>=count)throw new IOException("Spreadsheet page unavailable");
+        try(Cursor c=db.rawQuery("SELECT p.s,sheet.name,p.r0,p.r1,p.c0,p.c1 FROM page p JOIN sheet ON sheet.s=p.s WHERE p.id=?",new String[]{Integer.toString(index+1)})){
+            if(!c.moveToFirst())throw new IOException("Spreadsheet page missing");
+            return new Page(c.getInt(0),c.getString(1),c.getLong(2),c.getLong(4),c.getLong(3),c.getLong(5));
+        }
+    }
+    private static String column(long n){StringBuilder s=new StringBuilder();while(n>0){n--;s.append((char)('A'+n%26));n/=26;}return s.reverse().toString();}
+    private static String label(Page p){return p.name+" · "+column(p.firstCol)+p.firstRow+":"+column(p.lastCol)+p.lastRow;}
+    public synchronized String label(int index){try{return label(page(index));}catch(IOException e){return "Worksheet";}}
+    private static String escape(String text){return text.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;");}
+    public synchronized String html(int index)throws IOException{
+        Page p=page(index);StringBuilder h=new StringBuilder("<html><meta name='viewport' content='width=device-width, initial-scale=1'><style>body{background:#16191e;color:#f2f4f6;font:14px sans-serif;margin:8px}table{border-collapse:collapse}th,td{border:1px solid #444b56;padding:7px;min-width:76px;max-width:320px;white-space:pre-wrap;overflow-wrap:anywhere;vertical-align:top}th{background:#282d35;color:#cdd3dd;min-width:34px}small{display:block;color:#9da8b8;margin-top:3px}</style><h3>");
+        h.append(escape(label(p))).append("</h3><p>Read-only · stored values; formulas are not executed.</p><table><tr><th></th>");
+        for(long col=p.firstCol;col<=p.lastCol;col++)h.append("<th>").append(column(col)).append("</th>");h.append("</tr>");
+        try(Cursor cur=db.rawQuery("SELECT r,c,txt,f FROM cell WHERE s=? AND r BETWEEN ? AND ? AND c BETWEEN ? AND ? ORDER BY r,c",new String[]{Integer.toString(p.sheet),Long.toString(p.firstRow),Long.toString(p.lastRow),Long.toString(p.firstCol),Long.toString(p.lastCol)})){
+            boolean has=cur.moveToFirst();for(long row=p.firstRow;row<=p.lastRow;row++){
+                active();h.append("<tr><th>").append(row).append("</th>");for(long col=p.firstCol;col<=p.lastCol;col++){
+                    h.append("<td>");if(has&&cur.getLong(0)==row&&cur.getLong(1)==col){h.append(escape(cur.getString(2)));String formula=cur.getString(3);if(!formula.isEmpty())h.append("<small>Formula: =").append(escape(formula)).append("</small>");has=cur.moveToNext();}h.append("</td>");
+                }h.append("</tr>");
+            }if(has)throw new IOException("Spreadsheet page coverage differs");
+        }
+        return h.append("</table></html>").toString();
+    }
+    @Override public synchronized void close()throws IOException{
+        if(closed)return;closed=true;sharedCache.evictAll();try{if(transaction){db.endTransaction();transaction=false;}cells.close();blocks.close();strings.close();sheets.close();pages.close();db.close();}
+        finally{try{discard(directory);if(!directory.exists())leaseFile.delete();}finally{try{lock.release();}finally{lease.close();}}}
+    }
+}

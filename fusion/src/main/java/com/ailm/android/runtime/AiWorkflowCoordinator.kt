@@ -1271,7 +1271,7 @@ internal class AiWorkflowCoordinator(
                     // precise overall/facet edits performed during analysis.
                     for (key in listOf("manual_rating", "manual_rating_authoritative",
                         "manual_rating_updated_at_ms", "precision_overall_set",
-                        "precision_overall_score", "precision_overall_updated_at_ms",
+                        "precision_overall_score", "precision_overall_updated_at_ms", "precision_overall_scale",
                         ArtworkAutomaticEvidence.REAPPROVAL, "rating_dimensions_v2", "rating_dimensions_updated_at_ms")) {
                         if (latest.has(key)) metadata.put(key, latest.get(key))
                         else metadata.remove(key)

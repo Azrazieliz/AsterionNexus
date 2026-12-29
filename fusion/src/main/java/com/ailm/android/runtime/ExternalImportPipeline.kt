@@ -2041,11 +2041,12 @@ class ExternalImportPipeline(
         var changed = false
         // Explicit zero is a rating, and a later explicit clear is a preference.
         val untouched = !old.has("precision_overall_set") && !old.has("precision_overall_updated_at_ms") &&
-            (existing["rating"]?.toString()?.toIntOrNull() ?: 0) == 0
-        if (untouched && donor.optBoolean("precision_overall_set", false)) {
-            val score = donor.optInt("precision_overall_score", -1)
-            if (score in 0..100 && incoming["rating"]?.toString()?.toIntOrNull() == score) {
+            (existing["rating"]?.toString()?.toIntOrNull() ?: PersonalRating.UNRATED) in setOf(0,PersonalRating.UNRATED)
+        if (untouched && donor.optBoolean("precision_overall_set", false)&&donor.optString("precision_overall_scale")==PersonalRating.SCHEMA) {
+            val score = donor.optInt("precision_overall_score", PersonalRating.UNRATED)
+            if (PersonalRating.isScore(score) && incoming["rating"]?.toString()?.toIntOrNull() == score) {
                 old.put("precision_overall_set", true)
+                old.put("precision_overall_scale",PersonalRating.SCHEMA)
                 old.put("precision_overall_score", score)
                 old.put("precision_overall_updated_at_ms", donor.optLong("precision_overall_updated_at_ms", 0))
                 merged["rating"] = score

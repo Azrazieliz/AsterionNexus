@@ -16,7 +16,7 @@ internal object NexusPreferenceCalibration {
         private var modelTotal=0.0
         private var baselineTotal=0.0
         fun add(model:Double,neutral:Double){
-            require(model.isFinite()&&neutral.isFinite()&&model in 0.0..100.0&&neutral in 0.0..100.0)
+            require(model.isFinite()&&neutral.isFinite()&&model in 0.0..200.0&&neutral in 0.0..200.0)
             count++;modelTotal+=model;baselineTotal+=neutral
             when {model>neutral+1e-8->worse++;neutral>model+1e-8->better++}
         }

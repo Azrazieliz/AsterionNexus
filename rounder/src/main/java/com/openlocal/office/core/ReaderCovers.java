@@ -34,7 +34,7 @@ public final class ReaderCovers {
             FgDerivedPreviewCache.identity(kind+"-grant",uri,bytes,stamp,grant);
     }
     private static final class CoverIdentity {
-        final String key,scope,path,objectId;
+        final String key,scope,path,objectId,md5;
         final long size,modified;
         final FgTeraboxClient cloud;
         final boolean durable;
@@ -56,9 +56,11 @@ public final class ReaderCovers {
                     if(objectId.isEmpty())objectId=indexed.objectId;
                     if(size<0)size=indexed.size;
                 }
-                key=FgDerivedPreviewCache.cloudIdentity(scope,path,objectId,size,modified,"book-cover");
+                FgCloudRevision.Selection selected=FgTeraboxDocumentsProvider.revisionForUri(uri);
+                md5=selected==null?null:selected.md5;
+                key=FgDerivedPreviewCache.cloudPreparedIdentity(scope,path,objectId,size,modified,"book-cover",md5);
             }else{
-                path="";
+                path="";md5=null;
                 key=deviceKey("book-cover",uri.toString(),size,modified,objectId);
             }
             this.objectId=objectId;this.size=size;this.modified=modified;
@@ -67,7 +69,7 @@ public final class ReaderCovers {
         void verify()throws IOException{if(cloud!=null)cloud.requireScope(scope);}
         FgDerivedPreviewCache.Produced generate(Context ctx,Uri uri,String name)throws Exception{
             FgCloudPreviewRevision pin=cloud==null?null:
-                FgCloudPreviewRevision.observe(cloud,scope,path,objectId,size,modified);
+                FgCloudPreviewRevision.observe(cloud,scope,path,objectId,size,modified,md5);
             Bitmap bitmap=generateBitmap(ctx,uri,name,size);
             try{
                 if(pin!=null)pin.verify(cloud);

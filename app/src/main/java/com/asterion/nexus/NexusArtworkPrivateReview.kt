@@ -1,5 +1,7 @@
 package com.asterion.nexus
 
+import com.ailm.android.runtime.PersonalRating
+
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
@@ -109,22 +111,26 @@ internal object NexusArtworkPrivateReview {
     }
     fun ownerRating(c:Context,result:Result):Int?{
         val row=NexusPhoneReview.load(AtomicFile(File(directory(c,result.work),"owner-artistic-review.signed")))?:return null
-        require(row.getString("schema")=="nexus.private-artwork-owner-review/1"&&row.getString("work")==result.work&&
+        // Old unsigned-scale subjective feedback is obsolete, not a
+        // new rating at the same numerical value. Preserve historical
+        // records until the user deliberately saves the signed-scale choice.
+        if(row.optString("schema")=="nexus.private-artwork-owner-review/1")return null
+        require(row.getString("schema")=="nexus.private-artwork-owner-review/2"&&row.getString("work")==result.work&&
             row.getString("candidate")==result.pin.sha&&row.getString("artwork")==result.receipt.getString("encodedSha256")&&
             row.get("independentAcceptance") == false)
-        return row.getInt("score").also{require(it in 0..100)}
+        return if(row.isNull("score"))null else row.getInt("score").also{require(PersonalRating.isScore(it))}
     }
     fun saveOwnerRating(c:Context,job:String,shown:Result,score:Int,signal:CancellationSignal){
-        require(score in 0..100)
+        require(PersonalRating.isInput(score))
         val actual=result(c,open(c,job,signal),shown.work,signal)
         require(actual.pin==shown.pin&&p.same(actual.receipt,shown.receipt))
         // Explicit owner feedback is recorded on the exact visual result;
         // it cannot replace the independent signed product qualification.
-        val row=JSONObject().put("schema","nexus.private-artwork-owner-review/1").put("work",actual.work)
-            .put("candidate",actual.pin.sha).put("artwork",actual.receipt.getString("encodedSha256")).put("score",score)
+        val row=JSONObject().put("schema","nexus.private-artwork-owner-review/2").put("work",actual.work)
+            .put("candidate",actual.pin.sha).put("artwork",actual.receipt.getString("encodedSha256")).put("score",if(PersonalRating.isScore(score))score else JSONObject.NULL)
             .put("independentAcceptance",false).put("updated",System.currentTimeMillis())
         NexusPhoneReview.save(AtomicFile(File(directory(c,actual.work),"owner-artistic-review.signed")),row)
-        require(ownerRating(c,actual)==score)
+        require(ownerRating(c,actual)==score.takeIf(PersonalRating::isScore))
     }
     fun uri(c:Context,job:String,result:Result,raw:Boolean=false):Uri=Uri.Builder().scheme("content").authority(c.packageName+".artwork-private-review")
         .appendPath(job).appendPath(result.work).appendPath(if(raw)"raw.png" else "artwork.png").build()

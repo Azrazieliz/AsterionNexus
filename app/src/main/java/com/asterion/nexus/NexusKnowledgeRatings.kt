@@ -1,5 +1,7 @@
 package com.asterion.nexus
 
+import com.ailm.android.runtime.PersonalRating
+
 import android.content.Context
 import android.os.CancellationSignal
 import androidx.compose.material3.*
@@ -21,7 +23,7 @@ internal object NexusKnowledgeRatings {
         return NexusRegistry(c).fileRating(pin.sha)
     }
     fun set(c:Context,pin:NexusPrivateReviewSource.Binding,score:Int,s:CancellationSignal){
-        require(score in -1..100)
+        require(PersonalRating.isInput(score))
         require(pin.profile.matches(Regex("K0[1-7]"))&&pin.kind in setOf("knowledge","first"))
         // The user rates the displayed signed revision, not the current
         // mutable head or a same-named successor. Working K07 is an
@@ -49,7 +51,7 @@ internal object NexusKnowledgeRatings {
         s.throwIfCanceled()
         NexusRegistry(c).setKnowledgeRating(pin.sha,score)
         require(get(c,pin)==score)
-        if(score>=0)runCatching{NexusCreatorLabFeedback.enqueue(c,pin)}
+        if(PersonalRating.isScore(score))runCatching{NexusCreatorLabFeedback.enqueue(c,pin)}
     }
     data class Rated(val pin:NexusPrivateReviewSource.Binding,val score:Int,val producer:String?,val title:String)
     /** Reopen exact rated revisions from the existing retention store.
@@ -60,7 +62,7 @@ internal object NexusKnowledgeRatings {
             s.throwIfCanceled()
             val pin=NexusKnowledgeFiles.binding(row)
             val score=registry.fileRating(pin.sha)
-            if(score<0)null else Rated(pin,score,row.optString("producerSha256").takeIf(p.sha::matches),row.optString("title"))
+            if(!PersonalRating.isScore(score))null else Rated(pin,score,row.optString("producerSha256").takeIf(p.sha::matches),row.optString("title"))
         }.sortedWith(compareByDescending<Rated>{it.score}.thenBy{it.pin.profile}.thenBy{it.pin.sha})
     }
     /** A direct rating and an actual result rating are separate observations.
@@ -76,45 +78,48 @@ internal object NexusKnowledgeRatings {
             if(pin.revision!=ref.revision||pin.profile!=ref.profile)continue
             val score=registry.fileRating(ref.sha)
             direct.put(JSONObject().put("profile",ref.profile).put("namespace",ref.namespace).put("revision",ref.revision)
-                .put("sha256",ref.sha).put("ownerRating",if(score>=0)score else JSONObject.NULL))
+                .put("sha256",ref.sha).put("ownerRating",if(PersonalRating.isScore(score))score else JSONObject.NULL))
         }
         val ratingSha=if(saved.profile in setOf("E01","E02"))
             runCatching{NexusArtworkLibrary.ratingIdentity(c,saved,receipt.optJSONObject("nativeResult"))}.getOrDefault(saved.sha)
             else saved.sha
         val score=registry.fileRating(ratingSha)
-        return JSONObject().put("schema","nexus.knowledge-training-feedback/1").put("profile",saved.profile)
+        return JSONObject().put("schema","nexus.knowledge-training-feedback/2").put("ratingScale",PersonalRating.SCHEMA).put("profile",saved.profile)
             .put("producer",saved.producer).put("outputSha256",saved.sha)
-            .put("outputRating",if(score>=0)score else JSONObject.NULL).put("knowledge",direct)
+            .put("outputRating",if(PersonalRating.isScore(score))score else JSONObject.NULL).put("knowledge",direct)
             .put("factualAcceptance",false).put("evaluationAcceptance",false)
     }
     internal fun preference(feedback:JSONObject):Double{
         val values=mutableListOf<Double>()
         val output=feedback.opt("outputRating")
-        if(output is Number)values.add(output.toDouble())
+        require(feedback.optString("ratingScale")==PersonalRating.SCHEMA)
+        if(output is Number&&PersonalRating.isScore(output.toInt()))values.add(output.toDouble())
         val refs=feedback.optJSONArray("knowledge")?:JSONArray()
-        val knowledge=(0 until refs.length()).mapNotNull{(refs.getJSONObject(it).opt("ownerRating") as? Number)?.toDouble()}
+        val knowledge=(0 until refs.length()).mapNotNull{(refs.getJSONObject(it).opt("ownerRating") as? Number)?.takeIf{value->PersonalRating.isScore(value.toInt())}?.toDouble()}
         if(knowledge.isNotEmpty())values.add(knowledge.average())
-        return if(values.isEmpty())50.0 else values.average()
+        // This is an internal non-negative study-priority weight, not a personal rating.
+        // Missing judgments get neutral scheduling only; signed dislike downweights and signed appreciation upweights.
+        return if(values.isEmpty())50.0 else (values.average()+100.0)/2.0
     }
 }
 
 @Composable
 internal fun NexusKnowledgeRatingButton(c:Context,pin:NexusPrivateReviewSource.Binding,enabled:Boolean=true){
-    var current by remember(pin){mutableIntStateOf(-1)}
+    var current by remember(pin){mutableIntStateOf(PersonalRating.UNRATED)}
     var show by remember(pin){mutableStateOf(false)}
-    var value by remember(pin){mutableFloatStateOf(50f)}
+    var value by remember(pin){mutableFloatStateOf(0f)}
     var working by remember{mutableStateOf(false)}
     var error by remember{mutableStateOf("")}
     val scope=rememberCoroutineScope()
     LaunchedEffect(pin){current=withContext(Dispatchers.IO){NexusKnowledgeRatings.get(c,pin)}}
-    TextButton(enabled=enabled&&!working,onClick={value=if(current>=0)current.toFloat()else 50f;error="";show=true}){
-        Text(if(current<0)"Rate Knowledge" else "Rating $current/100")
+    TextButton(enabled=enabled&&!working,onClick={value=if(PersonalRating.isScore(current))current.toFloat()else 0f;error="";show=true}){
+        Text(if(!PersonalRating.isScore(current))"Rate Knowledge" else "Rating $current/100")
     }
     if(show)AlertDialog(onDismissRequest={if(!working)show=false},title={Text("Rate this revision")},
         text={
             androidx.compose.foundation.layout.Column {
                 Text("Personal quality and usefulness · "+value.toInt()+"/100")
-                Slider(value=value,onValueChange={value=it},valueRange=0f..100f,enabled=!working)
+                Slider(value=value,onValueChange={value=it},valueRange=PersonalRating.MIN.toFloat()..PersonalRating.MAX.toFloat(),enabled=!working)
                 if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error)
             }
         },confirmButton={
@@ -127,12 +132,12 @@ internal fun NexusKnowledgeRatingButton(c:Context,pin:NexusPrivateReviewSource.B
             }){Text("Save")}
         },dismissButton={
             TextButton(enabled=!working,onClick={
-                if(current<0){show=false;return@TextButton}
+                if(!PersonalRating.isScore(current)){show=false;return@TextButton}
                 working=true
                 scope.launch{
-                    try{withContext(Dispatchers.IO){NexusKnowledgeRatings.set(c,pin,-1,CancellationSignal())};current=-1;show=false}
+                    try{withContext(Dispatchers.IO){NexusKnowledgeRatings.set(c,pin,PersonalRating.UNRATED,CancellationSignal())};current=PersonalRating.UNRATED;show=false}
                     catch(e:Exception){error=e.message?:"Could not clear rating"}finally{working=false}
                 }
-            }){Text(if(current<0)"Cancel" else "Clear rating")}
+            }){Text(if(!PersonalRating.isScore(current))"Cancel" else "Clear rating")}
         })
 }

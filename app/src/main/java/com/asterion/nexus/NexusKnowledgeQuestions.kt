@@ -133,7 +133,7 @@ internal object NexusKnowledgeQuestions {
     }
     private fun study(native:NativePackage,pin:NexusPrivateReviewSource.Binding,text:String,s:CancellationSignal):Answer{
         fun call(q:JSONObject):JSONObject{s.throwIfCanceled();return JSONObject(native.request(q.toString())).also{s.throwIfCanceled()}}
-        val search=NexusKnowledgeQuestionSearch.Collector(text)
+        val search=NexusKnowledgeQuestionSearch.Collector(text,check=s::throwIfCanceled)
         val capability=call(JSONObject().put("method","capabilities"))
         checked(pin,capability)
         require(capability.getString("profile")==pin.profile&&!capability.getBoolean("edit"))
@@ -171,7 +171,7 @@ internal object NexusKnowledgeQuestions {
         // Older signed studies may have no acquired resolver yet. Their
         // actual content is still searchable without E09 or a model.
         var complete=true
-        val index=NexusKnowledgeQuestionSearch.Collector(text)
+        val index=NexusKnowledgeQuestionSearch.Collector(text,check=s::throwIfCanceled)
         for(kind in listOf("assertions","relations","objects")){
             var cursor:JSONObject?=null
             var pageSize=16
@@ -347,7 +347,7 @@ internal object NexusKnowledgeQuestions {
                 facts.add(NexusKnowledgeQuestionSearch.Fact("$label · $fieldName",value,source,
                     "/payload/attributes/"+family.replace("~","~0").replace("/","~1")))
             }
-            val local=NexusKnowledgeQuestionSearch.Collector(text+" "+label)
+            val local=NexusKnowledgeQuestionSearch.Collector(text+" "+label,check=s::throwIfCanceled)
             local.record(JSONObject().put("id",source).put("type",label).put("payload",row),"catalog")
             facts.addAll(local.facts().filter{it.path!="/payload/canonicalId"&&it.path!="/payload/canonicalName"})
         }

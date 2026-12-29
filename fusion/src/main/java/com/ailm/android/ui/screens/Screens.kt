@@ -5,6 +5,8 @@
 
 package com.ailm.android.ui.screens
 
+import com.ailm.android.runtime.PersonalRating
+
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -2780,11 +2782,11 @@ private fun ImageViewerScreen(
                     )
                 }
 
-                val manualScore = (state.artworkRating["manual_score"] as? Number)?.toInt() ?: -1
-                val suggestedScore = (state.artworkRating["automatic_score"] as? Number)?.toInt() ?: -1
-                val effectiveScore = (state.artworkRating["effective_score"] as? Number)?.toInt() ?: -1
+                val manualScore = (state.artworkRating["manual_score"] as? Number)?.toInt() ?: PersonalRating.UNRATED
+                val suggestedScore = (state.artworkRating["automatic_score"] as? Number)?.toInt() ?: PersonalRating.UNRATED
+                val effectiveScore = (state.artworkRating["effective_score"] as? Number)?.toInt() ?: PersonalRating.UNRATED
                 var overallDraft by rememberSaveable(imageId) {
-                    mutableStateOf(50f)
+                    mutableStateOf(0f)
                 }
                 var editing by remember(imageId){mutableStateOf(false)}
                 val reading=state.artworkRating["read_state"]
@@ -2793,18 +2795,18 @@ private fun ImageViewerScreen(
                 val savingDimension=state.artworkRating["write_dimension"] as? String
                 LaunchedEffect(imageId,manualScore,suggestedScore,editing,writing){
                     if(!editing&&writing!="saving"&&writing!="unconfirmed")
-                        overallDraft=(manualScore.takeIf{it>=0}?:suggestedScore.takeIf{it>=0}?:50).toFloat()
+                        overallDraft=(manualScore.takeIf(PersonalRating::isScore)?:suggestedScore.takeIf(PersonalRating::isScore)?:0).toFloat()
                 }
                 val ratingLabel=when{
                     editing->"Draft: ${overallDraft.roundToInt()}/100"
                     writing=="saving"&&savingDimension==null->"Saving your rating…"
                     writing=="unconfirmed"&&savingDimension==null->"Save not confirmed"
-                    manualScore>=0->"Your rating: $manualScore/100"
+                    PersonalRating.isScore(manualScore)->"Your rating: $manualScore/100"
                     state.artworkRating.containsKey("manual_score")->"Not rated"
                     reading=="unavailable"->"Saved rating unavailable"
                     else->"Reading your rating…"
                 }
-                Text("Overall artwork quality · $ratingLabel",
+                Text("Personal appreciation · $ratingLabel",
                     style = MaterialTheme.typography.titleSmall)
                 Text(
                     com.ailm.android.runtime.ArtworkPrecisionRatingPolicy.suggestionLabel(state.artworkRating),
@@ -2825,14 +2827,12 @@ private fun ImageViewerScreen(
                     ?.toInt() ?: 0
                 val modelSource = state.artworkRating["automatic_model"]?.toString().orEmpty()
                 if (state.artworkRating["automatic_reviewed_original"] == true &&
-                    automaticBase in 0..100 && suggestedScore in 0..100 && reading != "unavailable" && reading != "checking") {
+                    automaticBase in 0..100 && PersonalRating.isScore(suggestedScore) && reading != "unavailable" && reading != "checking") {
                     val visualConfidence = (state.artworkRating["visual_model_confidence"] as? Number)?.toDouble() ?: 0.0
                     val pixelPoints = (state.artworkRating["visual_preference_points"] as? Number)?.toDouble() ?: 0.0
                     val visualExamples = (state.artworkRating["visual_training_examples"] as? Number)?.toInt() ?: 0
-                    val delta = suggestedScore - automaticBase
                     Text(
-                        "Base $automaticBase/100 · combined adjustment " +
-                            (if (delta >= 0) "+" else "") + "$delta · " + modelSource,
+                        "Observed base quality $automaticBase/100 · personal prediction $suggestedScore/100 · " + modelSource,
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Text(
@@ -2847,8 +2847,7 @@ private fun ImageViewerScreen(
                     )
                 }
                 Text(
-                    "★".repeat((overallDraft / 10f).toInt().coerceIn(0, 10)) +
-                    "☆".repeat((10 - (overallDraft / 10f).toInt()).coerceIn(0, 10)),
+                    "−100     "+overallDraft.roundToInt().let{if(it>0)"+$it" else it.toString()}+"     +100",
                     color = MaterialTheme.colorScheme.primary,
                     style = MaterialTheme.typography.titleLarge,
                 )
@@ -2860,11 +2859,12 @@ private fun ImageViewerScreen(
                         if(canRate&&imageId!=null)onRateArtwork(imageId,overallDraft.roundToInt())
                         editing=false
                     },
-                    valueRange = 0f..100f,
-                    steps = 99,
+                    valueRange = PersonalRating.MIN.toFloat()..PersonalRating.MAX.toFloat(),
+                    steps = 199,
                 )
-                if (manualScore >= 0) {
-                    TextButton(enabled=canRate,onClick = { if (imageId != null) onRateArtwork(imageId, -1) }) {
+                TextButton(enabled=canRate,onClick={if(imageId!=null)onRateArtwork(imageId,0)}){Text("Neutral 0")}
+                if (PersonalRating.isScore(manualScore)) {
+                    TextButton(enabled=canRate,onClick = { if (imageId != null) onRateArtwork(imageId, PersonalRating.UNRATED) }) {
                         Text("Clear my overall rating")
                     }
                 }
@@ -3389,7 +3389,7 @@ private fun ArtworkPreferenceSuggestions(
         Text("Your rating takes precedence. Unrated artwork uses its current suggested rating. Originals are deleted only after you confirm.",
             style=MaterialTheme.typography.bodyMedium)
         Text("Show ratings below ${threshold.toInt()}/100")
-        Slider(value=threshold,onValueChange={threshold=it},valueRange=1f..100f,steps=98,
+        Slider(value=threshold,onValueChange={threshold=it},valueRange=PersonalRating.MIN.toFloat()..PersonalRating.MAX.toFloat(),steps=199,
             enabled=!lowRatingLoading)
         FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             Button(onClick={onFindLowRated(threshold.toInt(),true,false)},enabled=!lowRatingLoading) {

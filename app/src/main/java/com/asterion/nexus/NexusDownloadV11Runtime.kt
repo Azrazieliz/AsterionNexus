@@ -1429,12 +1429,17 @@ internal object NexusDownloadV11Runtime {
     }
     internal fun runAgents(c:Context,cancelled:AtomicBoolean):Boolean{
         NexusDownloadV11Migration.repairSearchWatchAuthority(c)
-        val ticket=AppPower.ticket(c);val end=SystemClock.elapsedRealtime()+7*60_000L
+        // JobScheduler owns the physical lifetime. A private seven-minute
+        // timer used to cancel even productive non-resumable originals and
+        // publication, and idle unrelated modules while a long claim drained.
+        // Each module already parks exhausted/delayed work and only the real
+        // OS stop, power/owner cancellation, or lost claim interrupts bytes.
+        val ticket=AppPower.ticket(c)
         val nextPower=AtomicLong(0);val powered=AtomicBoolean(true)
         val stop={
             val now=SystemClock.elapsedRealtime();val last=nextPower.get()
             if(now>=last&&nextPower.compareAndSet(last,now+500L))powered.set(AppPower.current(c,ticket))
-            cancelled.get()||!powered.get()||now>=end||Thread.currentThread().isInterrupted
+            cancelled.get()||!powered.get()||Thread.currentThread().isInterrupted
         }
         val modules=NexusDownloadV11Store(c).use{db->
             val owner=com.openlocal.office.core.FgPermanentStorage.current(c)?.browser
