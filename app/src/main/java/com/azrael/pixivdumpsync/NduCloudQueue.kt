@@ -273,8 +273,13 @@ class NduCloudQueue(context: Context) :
     @Synchronized internal fun enqueueScoped(category:String,name:String,uri:Uri,scope:String,pinnedDestination:String?=null,
                                               pinnedFolderId:Long?=null,editionLocation:Long?=null) {
         val sharedVideoLocation=editionLocation?.takeIf{category in setOf("images","videos")}
+        val verifiedComic=editionLocation!=null&&category=="comics"&&runCatching{
+            val sha=requireNotNull(uri.lastPathSegment)
+            val item=com.asterion.nexus.NexusRegistry(app).findLocation(editionLocation,sha)
+            item!=null&&item.displayName==name&&com.asterion.nexus.NexusTranslationReadingReadiness.readyComic(app,item)!=null
+        }.getOrDefault(false)
         if(editionLocation!=null)require(editionLocation>0L&&
-            (category in setOf("books","phone-upload")||sharedVideoLocation!=null&&pinnedFolderId!=null&&pinnedDestination!=null)&&
+            (category in setOf("books","phone-upload")||verifiedComic||sharedVideoLocation!=null&&pinnedFolderId!=null&&pinnedDestination!=null)&&
             uri==com.asterion.nexus.NexusLibraryProvider.uriFor(app,requireNotNull(uri.lastPathSegment)))
         require(category in setOf("kuroha","kyora","x","comics","videos",
             "books","games","assets","koikatsu","images","torrents","creators","audio","originals","phone-upload"))

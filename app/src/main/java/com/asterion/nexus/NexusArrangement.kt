@@ -56,7 +56,7 @@ internal object NexusArrangement {
         require(brief.isNotBlank()&&seed.isNotBlank())
         originalInitiative?.let{require(p.uuid.matches(it)&&!project.isNullOrBlank()&&autoGoal&&permit==null&&approvedTask==null&&!search)}
         val sections=if(durationUs==null)NexusSoundEstimate.sections(lines,bpm,beats,bars) else NexusSoundEstimate.choices(lines)
-        val count=sections.size*bars
+        val count=Math.multiplyExact(sections.size,bars)
         val route=NexusMeasuredProduction.current(c,pin,permit)
         require(methodology==null||route==null&&approvedTask==null&&permit==null)
         val methodAuthority=methodology?.let{NexusAudioMethodology.identity(c,it,project.orEmpty())}

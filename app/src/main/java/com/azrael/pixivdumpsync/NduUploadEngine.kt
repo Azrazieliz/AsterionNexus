@@ -134,7 +134,7 @@ object NduUploadEngine {
                                         videos,job,account.browserScope,origin,retained!=null)
                                 }?:true
                             "images"->job.editionLocation==null||edition?.current()==true
-                            "comics"->ChapterPublication.allowed(chapters,job)
+                            "comics"->if(job.editionLocation==null)ChapterPublication.allowed(chapters,job) else edition?.current()==true
                             "books"->runCatching{NovelPublication.allowed(novels,job)}.getOrDefault(false)
                             "x"->XPhotoQueue(context).use{it.publicationAllowed(job.uri,account.scope)}
                             "kuroha"->AppDb(context).use{it.publicationAllowed(job.uri,account.scope,job.name)}
@@ -148,7 +148,10 @@ object NduUploadEngine {
                         retained=queue.retainedPublication(job)
                         val retainedCopy=retained
                         edition=com.asterion.nexus.NexusCloudPublication.editionLease(context,job,account,retainedCopy)
-                        if(edition?.current(true)==false)continue
+                        if(edition?.current(true)==false){
+                            if(job.category=="comics"&&job.editionLocation!=null)queue.deferSource(job)
+                            continue
+                        }
                         if(oneOff>0L)check(job.category=="phone-upload")
                         if(job.category=="phone-upload"){
                             check(job.destinationFolderId!=null&&job.destination!=null)
@@ -249,7 +252,7 @@ object NduUploadEngine {
                         if(nexus&&job.category=="x")runCatching{XPhotoQueue(context).use{it.markPublished(job.uri,account.scope)}}
                         if(nexus&&job.category=="videos")
                             runCatching{videos.markPublished(job.uri,account.scope)}
-                        if(nexus&&job.category=="comics")runCatching{
+                        if(nexus&&job.category=="comics"&&job.editionLocation==null)runCatching{
                             ChapterPublication.repair(context,chapters,job.uri,account.scope)
                         }
                         if(nexus&&job.category=="books")runCatching{

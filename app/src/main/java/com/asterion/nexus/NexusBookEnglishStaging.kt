@@ -92,6 +92,27 @@ internal object NexusBookEnglishStaging {
         return checkNotNull(actual)
     }
     private fun latin(text:String)=text.codePoints().anyMatch{Character.UnicodeScript.of(it)==Character.UnicodeScript.LATIN}
+    /** A readable run of another writing system is not established
+     * English merely because the same passage also contains Latin words.
+     * Permit isolated mathematical/script symbols; never claim generic
+     * language identification from Latin letters alone. */
+    private fun foreignLetterRun(text:String):Boolean{
+        var last:Character.UnicodeScript?=null;var count=0
+        val points=text.codePoints().iterator()
+        while(points.hasNext()){
+            val cp=points.nextInt();val script=Character.UnicodeScript.of(cp)
+            if(!Character.isLetter(cp)||script in setOf(Character.UnicodeScript.LATIN,Character.UnicodeScript.COMMON,Character.UnicodeScript.INHERITED)){
+                last=null;count=0
+            }else{
+                count=if(script==last)count+1 else 1;last=script
+                if(count>=2)return true
+            }
+        }
+        return false
+    }
+    private fun contradictsEnglish(tag:String?,text:String)=language(tag.orEmpty()).let{
+        it!=null&&it!="en"&&it !in supported&&text.any(Char::isLetter)
+    }
     private fun unreadable(text:String)=text.any{it=='\uFFFD'||it=='\u0000'}
     // Explicit source numbers are concrete facts, not an aesthetic score.
     // Normalize full-width digits before checking exact occurrences.
@@ -99,7 +120,7 @@ internal object NexusBookEnglishStaging {
     private fun digits(s:String)=numbers.findAll(java.text.Normalizer.normalize(s,java.text.Normalizer.Form.NFKC)).map{it.value}.toList()
     internal fun visibleTarget(source:String,target:String,terms:Map<String,String>):String{
         val checked=try{NexusLorePolicy.checked(source,target,terms)}catch(e:IllegalArgumentException){throw Incomplete("An approved term or complete English wording is missing",e)}
-        if(unreadable(checked)||!latin(checked)||checked==source.trim())
+        if(unreadable(checked)||foreignLetterRun(checked)||!latin(checked)||checked==source.trim())
             throw Incomplete("A readable original passage did not produce usable English text")
         val actual=digits(checked).groupingBy{it}.eachCount()
         if(digits(source).groupingBy{it}.eachCount().any{(number,n)->actual.getOrDefault(number,0)<n})
@@ -220,12 +241,13 @@ internal object NexusBookEnglishStaging {
             val value=node.getWholeText();if(value.isBlank())continue
             if(unreadable(value))throw Incomplete("A readable EPUB passage contains invalid text encoding")
             val body=parents.any{NexusEpubReadback.local(it)=="body"}
+            val inline=parents.mapNotNull{it.attr("xml:lang").ifBlank{it.attr("lang")}.takeIf(String::isNotBlank)}.firstOrNull()
             if(!NexusTranslationQueue.hasCjk(value)){
+                if(foreignLetterRun(value)||contradictsEnglish(inline,value))throw Incomplete("Readable unsupported-language text remains in the proposed English edition")
                 if(body&&latin(value))bodyLatin++
                 if(latin(value))passages?.reset()
                 continue
             }
-            val inline=parents.mapNotNull{it.attr("xml:lang").ifBlank{it.attr("lang")}.takeIf(String::isNotBlank)}.firstOrNull()
             val lang=sourceLanguage(value,inline,memberLanguage)
             val translator=passages?:throw Incomplete("Readable untranslated text remains in the proposed English edition")
             val result=translator.translate(value,lang,"epub:"+path+":"+i)
@@ -271,12 +293,17 @@ internal object NexusBookEnglishStaging {
         parser.setFeature(org.xmlpull.v1.XmlPullParser.FEATURE_PROCESS_NAMESPACES,true)
         parser.setFeature(org.xmlpull.v1.XmlPullParser.FEATURE_PROCESS_DOCDECL,false)
         parser.setInput(input,"UTF-8")
-        val stack=ArrayList<String>();var bodyLatin=0L
+        data class LanguageScope(val name:String,val language:String?)
+        val stack=ArrayList<LanguageScope>();var bodyLatin=0L
         val extension=path.substringAfterLast('.').lowercase(Locale.ROOT)
         while(true){
             active(stop)
             when(parser.nextToken()){
-                org.xmlpull.v1.XmlPullParser.START_TAG->stack.add(parser.name.lowercase(Locale.ROOT))
+                org.xmlpull.v1.XmlPullParser.START_TAG->{
+                    val explicit=parser.getAttributeValue("http://www.w3.org/XML/1998/namespace","lang")
+                        ?:parser.getAttributeValue("","lang")
+                    stack.add(LanguageScope(parser.name.lowercase(Locale.ROOT),explicit?:stack.lastOrNull()?.language))
+                }
                 org.xmlpull.v1.XmlPullParser.END_TAG->{if(stack.isEmpty())throw Incomplete("Malformed reading markup");stack.removeAt(stack.lastIndex)}
                 org.xmlpull.v1.XmlPullParser.DOCDECL->{
                     val text=parser.text.orEmpty()
@@ -285,13 +312,14 @@ internal object NexusBookEnglishStaging {
                 org.xmlpull.v1.XmlPullParser.TEXT,org.xmlpull.v1.XmlPullParser.CDSECT,org.xmlpull.v1.XmlPullParser.ENTITY_REF->{
                     val value=parser.text?:throw Incomplete("Unresolved entity in readable markup")
                     val readable=when(extension){
-                        "opf"->stack.lastOrNull() in setOf("title","description","subject")
-                        "ncx"->stack.lastOrNull()=="text"&&stack.any{it=="navlabel"||it=="doctitle"}
-                        else->stack.none{it in setOf("script","style","code","rt","rp")}
+                        "opf"->stack.lastOrNull()?.name in setOf("title","description","subject")
+                        "ncx"->stack.lastOrNull()?.name=="text"&&stack.any{it.name=="navlabel"||it.name=="doctitle"}
+                        else->stack.none{it.name in setOf("script","style","code","rt","rp")}
                     }
                     if(readable){
-                        if(unreadable(value)||NexusTranslationQueue.hasCjk(value))throw Incomplete("Readable untranslated text remains in the proposed English edition")
-                        if("body" in stack&&latin(value))bodyLatin++
+                        if(unreadable(value)||NexusTranslationQueue.hasCjk(value)||foreignLetterRun(value)||
+                            contradictsEnglish(stack.lastOrNull()?.language,value))throw Incomplete("Readable untranslated or unsupported-language text remains in the proposed English edition")
+                        if(stack.any{it.name=="body"}&&latin(value))bodyLatin++
                     }
                 }
                 org.xmlpull.v1.XmlPullParser.END_DOCUMENT->{
@@ -629,7 +657,7 @@ internal object NexusBookEnglishStaging {
     }
     internal fun letteringReadback(result:NexusBookOcr.Result,receipt:JSONObject,w:Int,h:Int){
         ocrCoverage(result,w,h)
-        if(result.regions.any{NexusTranslationQueue.hasCjk(it.text)})throw Incomplete("Original-language lettering remains on the reopened page")
+        if(result.regions.any{NexusTranslationQueue.hasCjk(it.text)||foreignLetterRun(it.text)})throw Incomplete("Original-language lettering remains on the reopened page")
         fun letters(s:String)=java.text.Normalizer.normalize(s,java.text.Normalizer.Form.NFKC).lowercase(Locale.ROOT).filter(Char::isLetterOrDigit)
         val rows=receipt.getJSONArray("replaced")
         for(i in 0 until rows.length()){
@@ -675,6 +703,8 @@ internal object NexusBookEnglishStaging {
                             val ocr=zip.getInputStream(raw).use{NexusBookOcr.recognize(c,it,declared?.takeIf{l->l!="en"})}
                             ocrCoverage(ocr,bitmap.width,bitmap.height)
                             val foreign=ocr.regions.filter{NexusTranslationQueue.hasCjk(it.text)}
+                            if(ocr.regions.any{!NexusTranslationQueue.hasCjk(it.text)&&foreignLetterRun(it.text)})
+                                throw Incomplete("A readable illustrated page contains unsupported-language lettering")
                             val before=passages.translations;val beforeComparison=passages.comparisons
                             var outputSha=sha;var outputBytes=entry.length
                             var lettering=0;var outputModel=""
@@ -844,7 +874,7 @@ internal object NexusBookEnglishStaging {
                     addPart(raw.length)
                 }
                 if(latin(result))latinSeen=true
-                if(NexusTranslationQueue.hasCjk(result)||unreadable(result))throw Incomplete("A text section retains unresolved source-language wording")
+                if(NexusTranslationQueue.hasCjk(result)||unreadable(result)||foreignLetterRun(result))throw Incomplete("A text section retains unresolved source-language wording")
                 val path="EPUB/section-"+index+".xhtml"
                 val html="<?xml version=\"1.0\" encoding=\"UTF-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"en\"><head><title>Section "+(index+1)+"</title></head><body><pre style=\"white-space:pre-wrap;overflow-wrap:anywhere;\">"+xml(result)+"</pre></body></html>"
                 NexusTranslationCheckpoint.write(work,NexusTranslationCheckpoint.Identity(sourceSha,POLICY+":"+terms.policy,index,path),html)
@@ -995,6 +1025,7 @@ internal object NexusBookEnglishStaging {
                 .put("models",JSONArray(edition.models.sorted())).put("contextualComparisons",edition.comparisons).put("translatedPassages",edition.translated)
                 .put("ownerAccepted",false).put("completeReadingCoverage",true).put("independentTechnicalReadiness",true)
                 .put("semanticFidelityIndependentlyProven",false)
+                .put("arbitraryLatinLanguageIndependentlyIdentified",false)
             if(mime=="application/pdf")row.put("pdfRenderPolicy","complete-300dpi-display-v1").put("intrinsicPdfObjectFidelityProven",false)
             save(receipt,row)
             // Intermediate payload belongs to this job and is no longer

@@ -173,7 +173,7 @@ fn typed(n:u8,q:&Value,sources:&[Value],carrier:NamespaceId)->Result<()> {
             if sources.len()>1||sources.first().is_some_and(|s|s["role"]!="conditioning"||s["profile"]!="K05"){
                 return Err("E_SCOPE: one explicit exact independently retained Artist condition is allowed for Sound".into());
             }
-            let score=q["score"].as_array().filter(|a|(1..=128).contains(&a.len()))
+            let score=q["score"].as_array().filter(|a|!a.is_empty())
                 .ok_or("E_SHAPE: signed Sound score sections")?;
             for section in score{
                 line(section,16<<10)?;
@@ -181,7 +181,8 @@ fn typed(n:u8,q:&Value,sources:&[Value],carrier:NamespaceId)->Result<()> {
                     return Err("E_TYPE: exact fixed Sound section, not alternate notation".into());
                 }
             }
-            integer(&q["bpm"],30,300)?;integer(&q["beats"],1,16)?;integer(&q["bars"],1,128)?;
+            integer(&q["bpm"],30,300)?;integer(&q["beats"],1,16)?;integer(&q["bars"],1,i32::MAX as u64)?;
+            if (score.len() as u64).checked_mul(q["bars"].as_u64().unwrap()).is_none_or(|n|n>i32::MAX as u64){return Err("E_SHAPE: signed score clock addressing".into());}
         },
         6=>{
             exact(q,&["phrases","pauseMs","seed"])?;
@@ -189,13 +190,13 @@ fn typed(n:u8,q:&Value,sources:&[Value],carrier:NamespaceId)->Result<()> {
             if sources.len()!=1||sources[0]["role"]!="voice-evidence"{
                 return Err("E_SCOPE: one explicit exact independently retained Voice evidence file required".into());
             }
-            let phrases=q["phrases"].as_array().filter(|a|(1..=1024).contains(&a.len()))
+            let phrases=q["phrases"].as_array().filter(|a|!a.is_empty())
                 .ok_or("E_SHAPE: explicit signed Voice phrase order")?;
             let mut extent=phrases.len()-1;
             for phrase in phrases{
                 line(phrase,131072)?;
-                extent+=phrase.as_str().ok_or("E_TYPE: exact Voice phrase")?.len();
-                if extent>131072{return Err("E_LIMIT: signed Voice text capacity".into());}
+                extent=extent.checked_add(phrase.as_str().ok_or("E_TYPE: exact Voice phrase")?.len()).ok_or("E_LIMIT: signed Voice text extent")?;
+                if extent>i32::MAX as usize{return Err("E_SHAPE: signed Voice text addressing".into());}
             }
         },
         7=>{

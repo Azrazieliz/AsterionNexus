@@ -81,13 +81,13 @@ internal object NexusTranslationReadingReadiness {
         if(!currentPolicy(c,w))throw NexusBookEnglishStaging.Incomplete("Approved terminology changed; regenerate the current edition")
         return original to draft
     }
-    private fun update(c:Context,w:Work,next:Int,state:String,error:String?=null,proof:JSONObject?=null,release:NexusRegistry.Item?=null){
+    private fun update(c:Context,w:Work,next:Int,state:String,error:String?=null,proof:JSONObject?=null,release:NexusRegistry.Item?=null,retryAt:Long?=null){
         NexusTranslationQueue.DB(c).use{helper->val db=helper.writableDatabase;db.beginTransactionNonExclusive()
             try{
                 if(!live(db,w)){db.execSQL("UPDATE reading_readiness SET state='retired',updated=? WHERE source=? AND revision=? AND draft=? AND source_location=? AND draft_location=?",
                     arrayOf<Any>(System.currentTimeMillis(),w.source,w.revision,w.draft,w.sourceLocation,w.draftLocation));db.setTransactionSuccessful();return}
                 val row=android.content.ContentValues().apply{
-                    put("next",next);put("state",state);put("updated",System.currentTimeMillis());put("error",error)
+                    put("next",next);put("state",state);put("updated",retryAt?:System.currentTimeMillis());put("error",error)
                     proof?.let{put("proof",p.canonical(it))}
                     release?.let{put("release_sha",it.sha256);put("release_location",it.locationId)}
                 }
@@ -262,7 +262,7 @@ internal object NexusTranslationReadingReadiness {
                 AND j.output=reading_readiness.draft AND j.source_location=reading_readiness.source_location AND j.state='draft_verified'
                 AND EXISTS(SELECT 1 FROM translation_locations t WHERE t.source_sha=reading_readiness.source AND t.revision=reading_readiness.revision
                     AND t.draft=reading_readiness.draft AND t.source_location=reading_readiness.source_location AND t.draft_location=reading_readiness.draft_location))""")
-            db.rawQuery("SELECT $FIELDS $CURRENT AND r.state='pending' ORDER BY r.updated LIMIT 1",null).use{row->if(row.moveToFirst())work(row)else null}
+            db.rawQuery("SELECT $FIELDS $CURRENT AND r.state='pending' AND r.updated<=? ORDER BY r.updated LIMIT 1",arrayOf(System.currentTimeMillis().toString())).use{row->if(row.moveToFirst())work(row)else null}
         }?:return false
         try{
             NexusTranslationQueue.DB(c).use{h->if(flagged(h.readableDatabase,w))throw NexusBookEnglishStaging.Incomplete("Owner correction or review withdrawal affects this exact translation")}
@@ -287,7 +287,12 @@ internal object NexusTranslationReadingReadiness {
         }catch(e:NexusBookEnglishStaging.Incomplete){update(c,w,w.next,"blocked",e.message)}
         catch(e:InterruptedException){throw e}
         catch(e:InterruptedIOException){throw e}
-        catch(e:NexusCloudRetention.SourceUnavailable){throw e}
+        catch(e:NexusCloudRetention.SourceUnavailable){
+            update(c,w,w.next,"pending","Waiting for the exact verified original",retryAt=System.currentTimeMillis()+120_000L)
+        }
+        catch(e:com.openlocal.office.core.FgProviderRateGate.RateLimitedException){
+            update(c,w,w.next,"pending","Original access temporarily rate limited",retryAt=maxOf(System.currentTimeMillis()+120_000L,e.retryAtMs))
+        }
         catch(e:NexusPhoneBudget.NotReady){throw InterruptedIOException(e.reason.explanation)}
         catch(e:OutOfMemoryError){throw InterruptedIOException("Waiting for native reading verification memory")}
         catch(e:Exception){if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException();update(c,w,w.next,"blocked",e.message?.take(240))}

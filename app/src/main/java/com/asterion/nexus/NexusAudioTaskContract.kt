@@ -101,11 +101,12 @@ internal object NexusAudioTaskContract {
             }else null
             voice=null
             val score=q.getJSONArray("score")
-            require(score.length() in 1..128)
+            require(score.length()>0)
+            require(NexusJournalWire.admitLocal(Math.multiplyExact(score.length().toLong(),256L),2))
             plan=Plan.Sound(text(q.get("instruction"),16384,false),
                 List(score.length()){text(score.get(it),16384,true).also{s->require('|' !in s)}},
                 q.whole("bpm",30L,300L).toInt(),q.whole("beats",1L,16L).toInt(),
-                q.whole("bars",1L,128L).toInt(),text(q.get("seed"),256,true))
+                q.whole("bars",1L,Int.MAX_VALUE.toLong()).toInt(),text(q.get("seed"),256,true))
         }else{
             artist=null
             q.exact("phrases","pauseMs","seed")
@@ -115,10 +116,17 @@ internal object NexusAudioTaskContract {
             voice=Source.read(signed,role=true)
             require(voice.profile=="K01"&&voice.namespace!=carrier.namespace&&voice.namespace!=receiver.namespace)
             val phrases=q.getJSONArray("phrases")
-            require(phrases.length() in 1..1024)
-            plan=Plan.Voice(List(phrases.length()){text(phrases.get(it),131072,true)},
-                q.whole("pauseMs",0L,5000L).toInt(),text(q.get("seed"),256,true))
-            require(p.utf8(plan.script).size<=131072)
+            require(phrases.length()>0)
+            var extent=phrases.length().toLong()-1
+            require(NexusJournalWire.admitLocal(Math.multiplyExact(phrases.length().toLong(),256L),2))
+            val lines=List(phrases.length()){i->
+                text(phrases.get(i),131072,true).also{extent=Math.addExact(extent,NexusJournalWire.utf8Extent(it))}
+            }
+            // The complete signed order is retained, not a 128 KiB prefix.
+            // VoicePhrases independently meters each exact rendering window,
+            // and its WAV grant/clock remains authoritative.
+            require(NexusJournalWire.admitLocal(extent))
+            plan=Plan.Voice(lines,q.whole("pauseMs",0L,5000L).toInt(),text(q.get("seed"),256,true))
         }
         return Verified(carrier,receiver,project,task,digest,start,end,voice,plan,artist).also{it.current(now)}
     }
