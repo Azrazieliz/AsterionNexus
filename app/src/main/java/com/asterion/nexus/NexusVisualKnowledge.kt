@@ -1215,6 +1215,16 @@ internal object NexusVisualKnowledge {
         if(scalable)NexusSurveyCapacity.beforeParse(raw,signal)
         val candidate=Json.parseToJsonElement(raw).jsonObject.toMutableMap()
         require(candidate.getValue("namespace").jsonPrimitive.content==namespace&&candidate.getValue("derivative").jsonPrimitive.content==type)
+        autonomousStudy?.optJSONObject("libraryStyle")?.let{proof->
+            require(type=="K04"&&prior==null&&proof.getString("schema")==NexusLibraryStyleDiscovery.SCHEMA)
+            val actual=JSONObject(candidate.getValue("comparison").toString())
+            // Nomination is not style learning. Publish only if the
+            // actual acquired full-original operator transferred across
+            // distinct works and passed a frozen unseen source control.
+            val observations=proof.getJSONArray("observations")
+            require((0 until observations.length()).map{observations.getJSONObject(it).getString("originalSha256")}==exactOriginals)
+            if(!NexusLibraryStyleDiscovery.transferable(actual,observations))throw NexusLibraryStyleDiscovery.Inconclusive()
+        }
         autonomousStudy?.optJSONObject("subordinateStyle")?.let{proof->
             require(type=="K04"&&prior==null)
             val actual=JSONObject(candidate.getValue("comparison").toString())

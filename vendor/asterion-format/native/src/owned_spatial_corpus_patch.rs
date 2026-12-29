@@ -150,6 +150,65 @@ pub(crate) fn articulated_roster(decoded:&Value,policy:&Value,b:&mut Budget,c:&A
     }
     Ok((parts.len()>1).then_some(AssemblyRoster{worlds,parts}))
 }
+/// Large original skins need not fit the active numerical palette. Study an
+/// actual local face window together with every positively weighted joint
+/// and its real skin ancestors, retaining complete weights and ancestry.
+fn compact_skin_face_count(part:&Value,skin:&Value,nodes:&[Value],first:usize,maximum_faces:usize,
+                           capacity:usize,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+    let palette=skin["joints"].as_array().ok_or("E_EVIDENCE: original rig joint roster")?;
+    let joint_nodes=palette.iter().map(cap).collect::<Result<std::collections::BTreeSet<_>>>()?;
+    let mut parents=BTreeMap::<usize,usize>::new();
+    b.reserve((nodes.len() as u64).checked_mul(96).ok_or("E_LIMIT: compact original rig parent workspace")?)?;
+    for (i,node) in nodes.iter().enumerate(){for child in node["children"].as_array().ok_or("E_SHAPE: original rig source children")?{
+        b.charge(4,c)?;let id=cap(child)?;
+        if id>=nodes.len()||parents.insert(id,i).is_some(){return Err("E_TOPOLOGY: original rig source parent".into());}
+    }}
+    let indices=part["indices"].as_array();
+    let sets=part["jointSets"].as_object().ok_or("E_EVIDENCE: original rig index accessors")?;
+    let weights=part["weightSets"].as_object().ok_or("E_EVIDENCE: original rig weight accessors")?;
+    if sets.is_empty()||!sets.keys().eq(weights.keys()){return Err("E_EVIDENCE: original rig palette accessors disagree".into());}
+    let mut closure=BTreeMap::<usize,std::collections::BTreeSet<usize>>::new();
+    let mut chosen=std::collections::BTreeSet::<usize>::new();
+    let mut count=0usize;
+    for face in first..first.checked_add(maximum_faces).ok_or("E_LIMIT: local rig face window")?{
+        let mut next=chosen.clone();
+        for corner in 0..3{
+            let at=face.checked_mul(3).and_then(|v|v.checked_add(corner)).ok_or("E_LIMIT: original local rig face incidence")?;
+            let vertex=if let Some(row)=indices{cap(row.get(at).ok_or("E_SCOPE: original local rig face index")?)?}else{at};
+            let mut total=0f64;
+            for (name,rows) in sets{
+                let ids=rows[vertex].as_array().ok_or("E_EVIDENCE: original rig joint index row")?;
+                let masses=weights[name][vertex].as_array().filter(|v|v.len()==ids.len()).ok_or("E_EVIDENCE: original rig weight row")?;
+                for (id,mass) in ids.iter().zip(masses){
+                    b.charge(16,c)?;
+                    let mass=mass.as_f64().filter(|v|v.is_finite()&&(0. ..=1.).contains(v)).ok_or("E_EVIDENCE: original rig weight value")?;
+                    total+=mass;if mass==0.{continue;}
+                    let node=cap(palette.get(cap(id)?).ok_or("E_EVIDENCE: original rig index outside palette")?)?;
+                    if !closure.contains_key(&node){
+                        let mut ancestry=std::collections::BTreeSet::from([node]);
+                        let mut traversed=std::collections::BTreeSet::from([node]);let mut current=node;
+                        while let Some(&parent)=parents.get(&current){
+                            b.charge(8,c)?;
+                            if !traversed.insert(parent){return Err("E_TOPOLOGY: original rig ancestor cycle".into());}
+                            if joint_nodes.contains(&parent){ancestry.insert(parent);}
+                            current=parent;
+                            if ancestry.len()>capacity{break;}
+                        }
+                        b.reserve((ancestry.len()as u64).checked_mul(64).ok_or("E_LIMIT: actual compact joint ancestry")?)?;
+                        closure.insert(node,ancestry);
+                    }
+                    next.extend(closure[&node].iter().copied());
+                }
+            }
+            if (total-1.).abs()>0.001{return Err("E_EVIDENCE: original skin weights do not establish normalized support".into());}
+        }
+        if next.len()>capacity{break;}
+        chosen=next;count+=1;
+    }
+    if count==0{return Err("E_EVIDENCE: actual original rig ancestor palette cannot fit one complete face".into());}
+    Ok(count)
+}
+
 /// Choose a repeatable, complete face window from a genuine decoded model.
 /// The original active nodes and primitive topology supply the selection.
 /// No manual mesh annotation, invented geometry or incomplete face is used.
@@ -177,8 +236,9 @@ fn automatic_patch(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budget,c
         // mesh traversal for each optimizer visit. The selected span is
         // subsequently decoded and checked with exact face incidence.
         let span=nf.min(nv/3);
-        let mut frontier=Vec::<(u64,u64,usize,usize,usize,&str,usize)>::new();
-        let mut count=0u64;
+        let mut frontier=Vec::<(u64,u64,usize,usize,usize,&str,usize,bool)>::new();
+        let mut count=0u64;let mut compact_count=0u64;
+        let mut oversized=Vec::<(u64,u64,usize,usize,usize,&str,usize,bool)>::new();
         for (node_id,matrix) in active.iter().enumerate(){
             b.charge(4,c)?;
             if matrix.is_none()||nodes[node_id]["mesh"].is_null(){continue;}
@@ -221,10 +281,13 @@ fn automatic_patch(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budget,c
                             joint_sets.values().chain(weight_sets.values()).any(|v|v.as_array().is_none_or(|a|a.len()!=positions.len())){continue;}
                     }
                 }
+                let mut compact=false;
                 if role=="rigged"{
                     let Some(skin)=nodes[node_id]["skin"].as_u64().and_then(|i|decoded["skins"].get(i as usize)) else{continue};
                     let maximum=cap(&policy["maximumJoints"])?;
-                    let Some(joints)=skin["joints"].as_array().filter(|v|v.len()>=2&&v.len()<=maximum) else{continue};
+                    let Some(joints)=skin["joints"].as_array().filter(|v|v.len()>=2) else{continue};
+                    compact=joints.len()>maximum;
+                    if compact&&skin["inverseBindMatrices"].as_array().is_none_or(|v|v.len()!=joints.len()){continue;}
                     let ids=joints.iter().map(cap).collect::<Result<std::collections::BTreeSet<_>>>()?;
                     if ids.len()!=joints.len()||ids.iter().any(|id|*id>=nodes.len()){return Err("E_INTEGRITY: original rig roster".into());}
                     if !uv||!part["normals"].as_array().is_some_and(|v|v.len()==positions.len())||
@@ -232,19 +295,36 @@ fn automatic_patch(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budget,c
                     let (Some(joint_sets),Some(weight_sets))=(part["jointSets"].as_object(),part["weightSets"].as_object()) else{continue};
                     if joint_sets.is_empty()||!joint_sets.keys().eq(weight_sets.keys())||joint_sets.values().chain(weight_sets.values()).any(|v|v.as_array().is_none_or(|a|a.len()!=positions.len())){continue;}
                 }
-                let windows=u64::try_from(faces.div_ceil(actual_span))?;
-                let past=count.checked_add(windows).ok_or("E_LIMIT: original spatial windows")?;
+                // Oversized palettes use every original face as a possible
+                // start. An overlapping complete local window then grows as
+                // far as its actual positive palette permits. This avoids
+                // dropping the suffix of a large partition after compaction.
+                let windows=u64::try_from(if compact{faces}else{faces.div_ceil(actual_span)})?;
+                // Preserve previously eligible ordinary rig selection
+                // exactly. If no conventional patch could be admitted,
+                // open the formerly excluded oversized palette curriculum.
+                let cursor=if compact{&mut compact_count}else{&mut count};
+                let past=cursor.checked_add(windows).ok_or("E_LIMIT: original spatial windows")?;
                 let frame=if static_geometry{"original-active-world-metres"}else{"original-accessor"};
                 b.reserve(128)?;
-                frontier.push((count,past,node_id,cap(&part["primitive"])?,faces,frame,actual_span));
-                count=past;
+                let target=if compact{&mut oversized}else{&mut frontier};
+                target.push((*cursor,past,node_id,cap(&part["primitive"])?,faces,frame,actual_span,compact));
+                *cursor=past;
             }
         }
+        if count==0&&compact_count>0{frontier=oversized;count=compact_count;}
         if count==0{return Err(format!("E_EVIDENCE: original model has no active geometry window for {role}").into());}
         let index=requested%count;
         let found=frontier.iter().find(|r|r.0<=index&&index<r.1).ok_or("E_INTERNAL: original geometry window")?;
-        let first=usize::try_from(index-found.0)?.checked_mul(found.6).ok_or("E_LIMIT: original face window offset")?;
-        let amount=found.6.min(found.4-first);
+        let first=usize::try_from(index-found.0)?.checked_mul(if found.7{1}else{found.6}).ok_or("E_LIMIT: original face window offset")?;
+        let mut amount=found.6.min(found.4-first);
+        if found.7{
+            let mesh=cap(&nodes[found.2]["mesh"])?;
+            let part=meshes[&mesh].iter().find(|row|row["primitive"].as_u64()==Some(found.3 as u64))
+                .ok_or("E_INTEGRITY: exact compact original rig primitive")?;
+            let skin=&decoded["skins"][cap(&nodes[found.2]["skin"])?];
+            amount=compact_skin_face_count(part,skin,nodes,first,amount,cap(&policy["maximumJoints"])?,b,c)?;
+        }
         Ok((json!({"schema":"asterion.original-spatial-patch/1","node":found.2,
             "primitive":found.3,"firstFace":first,"faceCount":amount,"frame":found.5}),count,index))
     })

@@ -81,6 +81,7 @@ mod owned_spatial_corpus_patch;
 mod owned_spatial_corpus_events;
 mod owned_spatial_corpus_surface;
 mod owned_spatial_rotation;
+mod owned_spatial_curve_sampling;
 mod owned_spatial_translation;
 mod owned_spatial_enrollment;
 mod owned_geometry_hierarchy;

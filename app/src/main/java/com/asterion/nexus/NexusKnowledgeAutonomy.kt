@@ -220,11 +220,16 @@ internal object NexusKnowledgeAutonomy {
             val domainTurn=turns.getInt("domain",0)
             check(turns.edit().putInt("domain",(domainTurn+1)%6).commit())
             if(domainTurn==1){
-                val styleTurn=turns.getBoolean("styleDetailTurn",false)
-                check(turns.edit().putBoolean("styleDetailTurn",!styleTurn).commit())
-                val advanced=if(styleTurn)NexusProjectStyleDetail.runSlice(c,signal)||NexusObservedKnowledgeDiscovery.runSlice(c,signal)
-                    else NexusObservedKnowledgeDiscovery.runSlice(c,signal)||NexusProjectStyleDetail.runSlice(c,signal)
-                if(advanced)return true
+                val styleTurn=turns.getInt("styleLibraryTurn",0)%3
+                check(turns.edit().putInt("styleLibraryTurn",(styleTurn+1)%3).commit())
+                val work=listOf<()->Boolean>({NexusLibraryStyleDiscovery.runSlice(c,signal)},
+                    {NexusProjectStyleDetail.runSlice(c,signal)},{NexusObservedKnowledgeDiscovery.runSlice(c,signal)})
+                // A missing producer, signer or inaccessible original is
+                // local to one study route, never the entire Knowledge lane.
+                if((0..2).any{index->
+                    try{work[(styleTurn+index)%3]()}catch(cancel:OperationCanceledException){throw cancel}
+                    catch(_:Exception){signal.throwIfCanceled();false}
+                })return true
             }
             if(domainTurn==2){
                 val found=try{NexusObservedArtistDiscovery.discover(c,signal)}

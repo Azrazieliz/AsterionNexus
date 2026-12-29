@@ -222,6 +222,29 @@ pub(crate) fn fit_chromatic(rows:&[Value],indices:&[usize],prior:Option<&Chromat
     let report=json!({"schema":CHROMATIC,"redGreen":ar,"blueGreen":zr,"actualDistinctSourceStatistics":true});
     Ok(((a.is_some()||z.is_some()).then_some(ChromaticPredictor{opponents:[a,z]}),report))
 }
+// Each full source contributes equally in the fit, and source-specific
+// validation subtracts that source's sufficient statistics rather than
+// decoding or replaying the source.  This makes assessment of a proposed
+// kernel on unfamiliar works linear in the number of sources.
+fn source_normalized(m:&Matrix)->Option<Matrix>{
+    let energy=m[6][6];
+    (energy>1e-10).then(||std::array::from_fn(|i|std::array::from_fn(|j|m[i][j]/energy)))
+}
+fn leave_one_out(fit:&Matrix,works:&[Matrix],ridge:f64,baseline:&Kernel,b:&mut Budget<'_>)->Result<Option<(f64,usize)>>{
+    if works.len()<2{return Ok(None)}
+    let mut total=0.;let mut improved=0usize;
+    for m in works{
+        b.charge(6144,0)?;
+        let other:Matrix=std::array::from_fn(|i|std::array::from_fn(|j|fit[i][j]-m[i][j]));
+        let Some(kernel)=solve(&other,ridge)else{return Ok(None)};
+        let before=loss(m,baseline);
+        let after=loss(m,&kernel);
+        if !after.is_finite()||after < -1e-10||after>before+1e-10{return Ok(None)}
+        total+=after.max(0.);
+        if after+1e-10<before{improved+=1;}
+    }
+    Ok((improved>0).then_some((total/works.len()as f64,improved)))
+}
 fn fit_moments(studies:Vec<Moments>,prior:Option<&Predictor>,b:&mut Budget<'_>)->Result<(Option<Predictor>,Value)>{
     let mut report=json!({"distinct":studies.len(),"directions":[]});
     if studies.len()<3{return Ok((prior.cloned(),report))}
@@ -231,33 +254,45 @@ fn fit_moments(studies:Vec<Moments>,prior:Option<&Predictor>,b:&mut Budget<'_>)-
         let mut matrices=Vec::new();
         for row in &studies{matrices.push(unpack(&row[axis])?);}
         let hold=matrices.pop().ok_or("E_INCOMPLETE: detail confirmation")?;
-        let mut fit=[[0.;7];7];
-        let mut works=0;
-        for m in &matrices{
-            if m[6][6]<=1e-10{continue}
-            for i in 0..7{for j in 0..7{fit[i][j]+=m[i][j]/m[6][6];}}
-            works+=1;
-        }
+        let normalized=matrices.iter().filter_map(source_normalized).collect::<Vec<_>>();
+        let mut fit=[[0.;7];7];let works=normalized.len();
+        for m in &normalized{for i in 0..7{for j in 0..7{fit[i][j]+=m[i][j];}}}
         let inherited=prior.and_then(|m|m.filters[axis]);
-        let mut chosen=inherited;
         let old=inherited.unwrap_or([0.;6]);
+        let mut chosen=inherited;
         let mut best=loss(&hold,&old);
         let mut decision=if chosen.is_some(){"retained"}else{"insufficient"};
+        let mut generalization=Value::Null;
         if hold[6][6]>1e-10&&works>=2{
-            if best>hold[6][6]{chosen=None;best=hold[6][6];decision="conflicting";}
+            // A conflicting new source can be retained as an observation,
+            // but must not erase a previously usable direction.
+            // Select the learning regularizer entirely from the fitting
+            // sources' out-of-source predictions, never from the final
+            // control. The final control can only veto the frozen choice.
+            let mut candidates=Vec::new();
             for ridge in [0.001,0.01,0.1]{
-                let Some(candidate)=solve(&fit,ridge)else{continue};
-                let error=loss(&hold,&candidate);
-                if error<0.||error>=best{continue}
-                // The selection example must improve, and no earlier
-                // distinct work may regress against the current operator.
-                if matrices.iter().any(|m|loss(m,&candidate)>loss(m,&old)+1e-12){continue}
-                chosen=Some(candidate);best=error;decision="updated";
+                let Some((cv,gains))=leave_one_out(&fit,&normalized,ridge,&old,b)?else{continue};
+                let Some(kernel)=solve(&fit,ridge)else{continue};
+                // Previous fit originals are not a generalization test;
+                // they remain a per-original nonregression requirement.
+                if matrices.iter().any(|m|loss(m,&kernel)>loss(m,&old)+1e-12){continue}
+                candidates.push((cv,gains,ridge,kernel));
             }
+            candidates.sort_by(|x,y|x.0.total_cmp(&y.0).then_with(||x.2.total_cmp(&y.2)));
+            if let Some((cv,gains,ridge,kernel))=candidates.first(){
+                let candidate_loss=loss(&hold,kernel);
+                let pass=candidate_loss.is_finite()&&candidate_loss>=-1e-10&&candidate_loss+1e-12<best&&candidate_loss+1e-12<hold[6][6];
+                generalization=json!({"policy":"source-balanced-leave-one-work-out/1",
+                    "selectionWorks":works,"improvedSelectionWorks":gains,"meanNormalizedHeldWorkMse":cv,
+                    "ridge":ridge,"finalControlConsumedBySelection":false,"finalControlMse":candidate_loss,"finalControlPassed":pass});
+                if pass{chosen=Some(*kernel);best=candidate_loss.max(0.);decision="updated";}
+                else if inherited.is_none(){decision="conflicting";}
+            }else if inherited.is_none(){decision="conflicting";}
         }
         filters[axis]=chosen;
         report["directions"].as_array_mut().unwrap().push(json!({"axis":axis,"decision":decision,
-            "unmodifiedMse":hold[6][6],"priorMse":loss(&hold,&old),"selectedMse":best,"fitWorks":works}));
+            "unmodifiedMse":hold[6][6],"priorMse":loss(&hold,&old),"selectedMse":best,"fitWorks":works,
+            "generalization":generalization}));
     }
     report["active"]=json!(filters.iter().flatten().count());
     Ok((filters.iter().any(Option::is_some).then_some(Predictor{filters}),report))
@@ -265,6 +300,33 @@ fn fit_moments(studies:Vec<Moments>,prior:Option<&Predictor>,b:&mut Budget<'_>)-
 
 #[cfg(test)]mod matched_tests{
     use super::*;
+    #[test]fn withheld_work_cannot_choose_regularization_or_override_conflicting_fit_sources()->Result<()>{
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        // All fitting works observe a consistent detail relation. The
+        // final control may establish or reject it, but cannot select a
+        // different regularizer. Opposing teaching relations are not
+        // conflated with a universal treatment.
+        let make=|scale:f64,offset:usize|->Moments{
+            let mut m=[[0.;28];4];
+            for i in 0..192{
+                let at=|dx:isize,dy:isize|((i*37+(dx+1)as usize*17+(dy+1)as usize*29+offset)%101)as f64/100.;
+                let (_,f)=features(at);
+                observe(&mut m,at,at(0,0)+scale*f[0],1./192.);
+            }
+            m
+        };
+        let a=make(0.3,1);let z=make(0.3,11);
+        let (_,yes)=fit_moments(vec![a,z,make(0.3,31)],None,&mut b)?;
+        let (_,no)=fit_moments(vec![a,z,make(-0.3,31)],None,&mut b)?;
+        let yes=yes["directions"].as_array().unwrap();let no=no["directions"].as_array().unwrap();
+        assert!(yes.iter().zip(no).any(|(y,n)|y["generalization"]["finalControlPassed"]==true&&n["generalization"]["finalControlPassed"]==false));
+        for (y,n) in yes.iter().zip(no){assert_eq!(y["generalization"]["ridge"],n["generalization"]["ridge"]);}
+        let (_,conflict)=fit_moments(vec![a,make(-0.3,11),make(0.3,31)],None,&mut b)?;
+        assert_eq!(conflict["active"],0);
+        Ok(())
+    }
+
     #[test]fn coarse_matched_style_corrects_only_actual_remaining_proposal_detail_and_respects_hidden_support()->Result<()>{
         let cancel=std::sync::atomic::AtomicBool::new(false);
         let mut b=Budget::new(crate::operative::Limits::default(),&cancel);

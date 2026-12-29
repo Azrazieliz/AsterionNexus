@@ -91,10 +91,48 @@ pub(crate) fn prepare(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budge
         let mut joint_bank=vec![0f32;j*3];
         let mut joint_order=Vec::new();let mut original_joint_order=Vec::new();
         let mut mapped_skin:Option<Vec<Vec<f32>>>=None;
+        let mut compact_bind=None;
         if let Some(skin_no)=node["skin"].as_u64(){
             let source_skin=rows(&decoded["skins"])?.get(usize::try_from(skin_no)?).ok_or("E_INTEGRITY: actual source skin")?;
             original_joint_order=rows(&source_skin["joints"])?.iter().map(index).collect::<Result<_>>()?;
-            if !original_joint_order.is_empty()&&original_joint_order.len()<=j {
+            if original_joint_order.len()>j&&selection["role"]=="rigged"{
+                // This was formerly an entirely ineligible ordinary model.
+                // Reuse the exact bind-surface compiler for a local palette;
+                // never truncate a weight or fabricate the missing joints.
+                let compact=crate::owned_spatial_corpus_surface::rig::prepare(decoded,&patch,j,b,c)?;
+                joint_order=rows(&compact["receipt"]["originalJointNodeOrdinals"])?.iter().map(index).collect::<Result<Vec<_>>>()?;
+                let catalogue=rows(&compact["joints"])?;
+                if catalogue.is_empty()||catalogue.len()!=joint_order.len()||catalogue.len()>j{
+                    return Err("E_INTEGRITY: actual compact original geometry event palette".into());
+                }
+                for (ordinal,source) in catalogue.iter().enumerate(){
+                    let at=stream.event(JOINT,&mut cursor)?;
+                    let position=floats(&source["translation"],3)?;
+                    joint_bank[3*ordinal..3*ordinal+3].copy_from_slice(&position);
+                    joints.observe(at,0,&position)?;
+                    joints.observe(at,3,&floats(&source["rotation"],4)?)?;
+                    let scale=floats(&source["scale"],3)?;
+                    if scale.iter().all(|v|*v>0.){joints.observe(at,7,&scale.iter().map(|v|v.ln()).collect::<Vec<_>>())?;}
+                    if let Some(parent)=source["parent"].as_u64(){
+                        if parent>=ordinal as u64{return Err("E_INTEGRITY: actual compact original joint parent".into());}
+                        parent_target[at]=parent as i64;joints.observe(at,15,&[-1.])?;
+                    }else{joints.observe(at,15,&[1.])?;}
+                }
+                let ids=rows(&compact["joint_indices"])?;let weights=rows(&compact["weights"])?;
+                if ids.len()!=actual_v||weights.len()!=actual_v{return Err("E_INTEGRITY: actual compact original vertex palette".into());}
+                let mut mapped=Vec::new();
+                for (ids,weights) in ids.iter().zip(weights){
+                    let ids=rows(ids)?;let values=rows(weights)?;
+                    if ids.len()!=values.len(){return Err("E_INTEGRITY: actual compact original joint weights".into());}
+                    let mut data=vec![0f32;j];
+                    for (id,w)in ids.iter().zip(values){
+                        let k=index(id)?;if k>=joint_order.len(){return Err("E_INTEGRITY: actual compact event joint reference".into());}
+                        data[k]=n(w)?;
+                    }
+                    mapped.push(data);
+                }
+                mapped_skin=Some(mapped);compact_bind=Some(compact["receipt"].clone());
+            }else if !original_joint_order.is_empty()&&original_joint_order.len()<=j {
                 let parents=parent_map(nodes)?;
                 let set:BTreeSet<_>=original_joint_order.iter().copied().collect();
                 if set.len()!=original_joint_order.len()||set.iter().any(|id|*id>=nodes.len()){
@@ -206,10 +244,12 @@ pub(crate) fn prepare(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budge
         for (key,value) in &fields{if key.ends_with("_valid"){
             support.insert(key.clone(),json!(rows(&value["values"])?.iter().filter(|v|v.as_f64()==Some(1.)).count()));
         }}
-        Ok(json!({"fields":fields,"source":{"schema":"asterion.e03-original-geometry-events/1","patch":patch["source"],
+        let mut result=json!({"fields":fields,"source":{"schema":"asterion.e03-original-geometry-events/1","patch":patch["source"],
             "eventGrammar":"asterion.geometry-events/1","originalJointOrder":original_joint_order,"eventJointOrder":joint_order,
             "eventCount":cursor,"observedSupport":support,"originalMaterialIndex":part["material"],"localComponentWindow":true,"materialTransform":"bounded-logit-of-actual-gltf-pbr-factors",
-            "unknownAxisAndLimitsMasked":true,"sourceUnmodified":true,"claimsCanonicalTruth":false}}))
+            "unknownAxisAndLimitsMasked":true,"sourceUnmodified":true,"claimsCanonicalTruth":false}});
+        if let Some(bind)=compact_bind{result["source"]["compactRigBind"]=bind;}
+        Ok(result)
     }).and_then(|out|{let bytes=crate::native_program::value_bytes(&out,b.max_bytes.saturating_sub(b.live_bytes),0)?;b.reserve(bytes)?;Ok(out)})
 }
 
@@ -261,6 +301,30 @@ mod tests{
         assert_eq!(a["source"]["observedSupport"]["uv_valid"],6);
         assert_ne!(get(&a,"vertices"),get(&z,"vertices"));
         assert_eq!(source,scene(false));
+        assert_eq!(a["source"]["patch"]["automaticWindow"]["count"],2);
+    }
+    #[test]fn oversized_original_rig_teaches_exact_local_ancestors_and_all_positive_weights(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);
+        let mut source=scene(true);
+        let matrix=source["nodes"][0]["matrix"].clone();
+        source["nodes"][0]["children"]=json!([1,3,4,5]);
+        for i in 3..6{source["nodes"].as_array_mut().unwrap().push(json!({
+            "index":i,"matrixLayout":"column-major","matrix":matrix,"translation":[0.,0.,0.],
+            "rotation":[0.,0.,0.,1.],"scale":[1.,1.,1.],"children":[]
+        }));}
+        let identity=json!([1.,0.,0.,0.,0.,1.,0.,0.,0.,0.,1.,0.,0.,0.,0.,1.]);
+        let child=json!([1.,0.,0.,0.,0.,1.,0.,0.,0.,0.,1.,0.,0.,-1.,0.,1.]);
+        source["skins"][0]=json!({"joints":[2,1,3,4,5],"matrixLayout":"column-major",
+            "inverseBindMatrices":[child,identity.clone(),identity.clone(),identity.clone(),identity]});
+        let mut selection=select(0);selection["role"]=json!("rigged");
+        let a=prepare(&source,&selection,&policy(),&mut b,&c).unwrap();
+        assert_eq!(a["source"]["originalJointOrder"],json!([2,1,3,4,5]));
+        assert_eq!(a["source"]["eventJointOrder"],json!([1,2]));
+        assert_eq!(a["source"]["compactRigBind"]["originalJointNodeOrdinals"],json!([1,2]));
+        assert_eq!(a["source"]["compactRigBind"]["currentRenderedPoseClaimed"],false);
+        assert_eq!(get(&a,"joint_parent_target")[1],0);
+        let events=get(&a,"targets").as_array().unwrap();let at=events.iter().position(|v|v==SKIN).unwrap();
+        assert_eq!(&get(&a,"skin_weights").as_array().unwrap()[4*at..4*at+2],&[json!(0.25),json!(0.75)]);
         assert_eq!(a["source"]["patch"]["automaticWindow"]["count"],2);
     }
     #[test]fn rig_parent_and_weights_are_remapped_without_invented_limits(){

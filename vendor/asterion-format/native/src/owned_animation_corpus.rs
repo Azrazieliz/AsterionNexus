@@ -477,7 +477,20 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
         let teach_travel=translation&&(!rotation||native["preferAuthoredTranslation"]==true);
         if role=="spatial-motion"&&a["source"]["animationProfile"]["nativeSpatialMotion"]==crate::owned_spatial_rotation::MARKER&&(rotation||translation){
             let lesson=if teach_travel{&native["authoredTranslation"]}else{&native["authoredRotation"]};let joint=&lesson["joint"];
-            let subject=operative::field(lesson,"authoredAction")?;let name=operative::field(joint,"joint")?;
+            let subject=if lesson["directionSource"]=="measured-local-curve-structure/1"{
+                if !lesson["authoredAction"].is_null()||lesson["unobservedSemanticActionName"]!=true{
+                    return Err("E_EVIDENCE: unlabeled original cannot assert an authored action".into());
+                }
+                // Recompute the exact descriptive direction from the actual
+                // observed local curve, rather than accepting arbitrary text.
+                let actual=if teach_travel{crate::owned_spatial_curve_sampling::translation_direction(&lesson["target"])?}
+                    else{crate::owned_spatial_curve_sampling::rotation_direction(&lesson["target"])?};
+                if lesson["directionLiteral"].as_str()!=Some(actual.as_str()){
+                    return Err("E_INTEGRITY: measured local motion direction changed".into());
+                }
+                operative::field(lesson,"directionLiteral")?
+            }else{operative::field(lesson,"authoredAction")?};
+            let name=operative::field(joint,"joint")?;
             let lex=crate::native_session::artwork_corpus_tokenizer(a,b)?;
             let prompt=if teach_travel{crate::owned_spatial_translation::prompt(subject,name)}else{crate::owned_spatial_rotation::prompt(subject,name)};
             let cap=usize::try_from(graph["inputs"]["brief_tokens"]["shape"][1].as_u64().ok_or("E_MODEL: actual spatial direction context")?)?;

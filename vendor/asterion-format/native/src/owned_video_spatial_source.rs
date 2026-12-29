@@ -19,7 +19,7 @@ fn rational(v:f64)->Result<Value>{
 fn hash(v:&Value)->Result<String>{Ok(format!("{:x}",Sha256::digest(serde_json::to_vec(v)?)))}
 fn source_name<'a>(node:&gltf::Node<'a>)->Option<&'a str>{node.name().filter(|n|!n.trim().is_empty())}
 fn rotation_lesson(doc:&gltf::Document,bin:&[u8],clip:&gltf::Animation<'_>,active:&BTreeSet<usize>,start:f64,end:f64,
-    ordinal:usize,frames:usize,tokens:usize,b:&mut Numeric,c:&AtomicBool)->Result<Value>{
+    ordinal:usize,frames:usize,tokens:usize,dense:bool,b:&mut Numeric,c:&AtomicBool)->Result<Value>{
     let mut joints=BTreeSet::new();let mut parents=vec![None;doc.nodes().len()];
     b.reserve((parents.len()as u64).checked_mul(64).ok_or("E_LIMIT: original spatial joint scope")?)?;
     for node in doc.nodes().filter(|n|active.contains(&n.index())){
@@ -34,7 +34,7 @@ fn rotation_lesson(doc:&gltf::Document,bin:&[u8],clip:&gltf::Animation<'_>,activ
     if lanes.is_empty(){return Ok(Value::Null);}
     let lane=&lanes[ordinal%lanes.len()];let node=lane.target().node();
     let name=source_name(&node).unwrap();let clip_name=clip.name().unwrap_or("");
-    if clip_name.trim().is_empty(){return Ok(Value::Null);} // no inferred action label
+    let named=!clip_name.trim().is_empty(); // unlabeled originals may still teach measured local motion
     let (t,r,s)=node.transform().decomposed();
     let mut parent=parents[node.index()];while parent.is_some_and(|i|!joints.contains(&i)){parent=parents[parent.unwrap()];}
     let parent_name=parent.and_then(|i|doc.nodes().nth(i)).and_then(|n|n.name().map(str::to_owned));
@@ -44,13 +44,28 @@ fn rotation_lesson(doc:&gltf::Document,bin:&[u8],clip:&gltf::Animation<'_>,activ
     b.reserve((n as u64).checked_mul(64).ok_or("E_LIMIT: exact original local rotation samples")?)?;
     let times=clock.collect::<Vec<_>>();let samples=match reader.read_outputs(){Some(gltf::animation::util::ReadOutputs::Rotations(v))=>v.into_f32().collect::<Vec<_>>(),_=>return Err("E_TYPE: exact original rotation accessor".into())};
     let scheme=match lane.sampler().interpolation(){gltf::animation::Interpolation::Step=>"STEP",gltf::animation::Interpolation::Linear=>"LINEAR",gltf::animation::Interpolation::CubicSpline=>"CUBICSPLINE"};
-    let target=motion::source_target(r.map(f64::from),&times,&samples,scheme,start,end,frames,tokens,b,c)?;
-    Ok(json!({"schema":motion::MARKER,"clip":clip.index(),"authoredAction":clip_name,"jointOrdinal":node.index(),"joint":context,
+    let target=if dense||!named{
+        let factor=if scheme=="CUBICSPLINE"{3}else{1};
+        if times.len().checked_mul(factor)!=Some(samples.len())||samples.iter().flatten().any(|v|!v.is_finite()){
+            return Err("E_SHAPE: actual source rotation incidence".into());}
+        crate::owned_spatial_curve_sampling::target::<4>(&times,scheme,start,end,frames,tokens,
+            |t|motion::relative(r.map(f64::from),motion::sample_checked(&times,&samples,scheme,t,factor)?),
+            motion::slerp,|a,z|1.-a.iter().zip(z).map(|(x,y)|x*y).sum::<f64>().abs().clamp(0.,1.),true,b,c)?
+    }else{motion::source_target(r.map(f64::from),&times,&samples,scheme,start,end,frames,tokens,b,c)?};
+    let mut lesson=json!({"schema":motion::MARKER,"clip":clip.index(),"authoredAction":clip_name,"jointOrdinal":node.index(),"joint":context,
         "target":target,"originalInterpolation":scheme,"originalKeyCount":times.len(),"originalKeyDigest":hash(&json!({"times":times,"samples":samples}))?,
-        "sampledOriginalFullPhase":[start,end],"notCaptured3d":true,"authoredLocalRotationObserved":true,"sourceUnmodified":true}))
+        "sampledOriginalFullPhase":[start,end],"notCaptured3d":true,"authoredLocalRotationObserved":true,"sourceUnmodified":true});
+    if dense||!named{lesson["curveProjection"]=json!("adaptive-original-key-and-interpolation-residual/1");}
+    if !named{
+        lesson["authoredAction"]=Value::Null;
+        lesson["directionSource"]=json!("measured-local-curve-structure/1");
+        lesson["directionLiteral"]=json!(crate::owned_spatial_curve_sampling::rotation_direction(&lesson["target"])?);
+        lesson["unobservedSemanticActionName"]=json!(true);
+    }
+    Ok(lesson)
 }
 fn translation_lesson(doc:&gltf::Document,bin:&[u8],clip:&gltf::Animation<'_>,active:&BTreeSet<usize>,start:f64,end:f64,
-    ordinal:usize,frames:usize,tokens:usize,b:&mut Numeric,c:&AtomicBool)->Result<Value>{
+    ordinal:usize,frames:usize,tokens:usize,dense:bool,b:&mut Numeric,c:&AtomicBool)->Result<Value>{
     use crate::owned_spatial_translation as travel;
     let scales=travel::metric_scales(doc,active,b,c)?;
     let mut parents=vec![None;doc.nodes().len()];let mut joints=BTreeSet::new();
@@ -65,7 +80,7 @@ fn translation_lesson(doc:&gltf::Document,bin:&[u8],clip:&gltf::Animation<'_>,ac
     }).collect::<Vec<_>>();
     if lanes.is_empty(){return Ok(Value::Null);}
     let lane=&lanes[ordinal%lanes.len()];let node=lane.target().node();let name=source_name(&node).unwrap();
-    let clip_name=clip.name().unwrap_or("");if clip_name.trim().is_empty(){return Ok(Value::Null);}
+    let clip_name=clip.name().unwrap_or("");let named=!clip_name.trim().is_empty();
     let(t,r,s)=node.transform().decomposed();let mut parent=parents[node.index()];
     while parent.is_some_and(|i|!joints.contains(&i)){parent=parents[parent.unwrap()];}
     let parent_name=parent.and_then(|i|doc.nodes().nth(i)).and_then(|n|n.name().map(str::to_owned));
@@ -75,11 +90,28 @@ fn translation_lesson(doc:&gltf::Document,bin:&[u8],clip:&gltf::Animation<'_>,ac
     b.reserve((n as u64).checked_mul(64).ok_or("E_LIMIT: actual original translation samples")?)?;
     let times=clock.collect::<Vec<_>>();let samples=match reader.read_outputs(){Some(gltf::animation::util::ReadOutputs::Translations(v))=>v.collect::<Vec<_>>(),_=>return Err("E_TYPE: original translation accessor".into())};
     let scheme=match lane.sampler().interpolation(){gltf::animation::Interpolation::Step=>"STEP",gltf::animation::Interpolation::Linear=>"LINEAR",gltf::animation::Interpolation::CubicSpline=>"CUBICSPLINE"};
-    let target=travel::source_target(t.map(f64::from),scale,&times,&samples,scheme,start,end,frames,tokens,b,c)?;
-    Ok(json!({"schema":travel::MARKER,"clip":clip.index(),"authoredAction":clip_name,"jointOrdinal":node.index(),"joint":joint,
+    let target=if dense||!named{
+        let factor=if scheme=="CUBICSPLINE"{3}else{1};
+        if times.len().checked_mul(factor)!=Some(samples.len())||samples.iter().flatten().any(|v|!v.is_finite()){
+            return Err("E_SHAPE: actual source translation incidence".into());}
+        crate::owned_spatial_curve_sampling::target::<3>(&times,scheme,start,end,frames,tokens,
+            |time|{let v=travel::sample_checked(&times,&samples,scheme,time,factor)?;
+                Ok(std::array::from_fn(|i|(v[i]-f64::from(t[i]))/scale))},
+            |a,z,p|Ok(std::array::from_fn(|i|a[i]*(1.-p)+z[i]*p)),
+            |a,z|a.iter().zip(z).fold(0f64,|sum,(x,y)|sum.hypot(x-y)),false,b,c)?
+    }else{travel::source_target(t.map(f64::from),scale,&times,&samples,scheme,start,end,frames,tokens,b,c)?};
+    let mut lesson=json!({"schema":travel::MARKER,"clip":clip.index(),"authoredAction":clip_name,"jointOrdinal":node.index(),"joint":joint,
         "target":target,"sourceSkeletonLocalMetric":scale,"originalInterpolation":scheme,"originalKeyCount":times.len(),
         "originalKeyDigest":hash(&json!({"times":times,"samples":samples}))?,"sampledOriginalFullPhase":[start,end],
-        "authoredLocalTranslationObserved":true,"notCaptured3d":true,"sourceUnmodified":true}))
+        "authoredLocalTranslationObserved":true,"notCaptured3d":true,"sourceUnmodified":true});
+    if dense||!named{lesson["curveProjection"]=json!("adaptive-original-key-and-interpolation-residual/1");}
+    if !named{
+        lesson["authoredAction"]=Value::Null;
+        lesson["directionSource"]=json!("measured-local-curve-structure/1");
+        lesson["directionLiteral"]=json!(crate::owned_spatial_curve_sampling::translation_direction(&lesson["target"])?);
+        lesson["unobservedSemanticActionName"]=json!(true);
+    }
+    Ok(lesson)
 }
 pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,mut read:impl FnMut(u64,u64,&mut Budget<'b>)->Result<Vec<u8>>)->Result<Value>{
     let size=info["size"].as_u64().filter(|v|*v>0&&*v<=q["maximumSourceBytes"].as_u64().unwrap_or(0)).ok_or("E_LIMIT: original animated GLB size")?;
@@ -112,7 +144,12 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,mut read:impl
         clock.sort_by(f32::total_cmp);clock.dedup_by(|a,z|*a==*z);
         let original_key_count=clock.len();let original_clock_digest=hash(&json!(clock))?;
         let maximum=count(q,"maximumFrames")?;
-        if clock.len()<2||clock.len()>maximum{return Err("E_CLOCK: actual authored clip key extent".into());}
+        if clock.len()<2||maximum<2{return Err("E_CLOCK: actual authored clip key extent".into());}
+        let dense=clock.len()>maximum;
+        // Exact original union digest remains above. Dense source clips
+        // are now eligible using a bounded representative render clock;
+        // local channel targets still use their complete original accessors.
+        if dense{clock=crate::owned_spatial_curve_sampling::render_clock(&clock,maximum,visit,&mut n,c)?;}
         // A continuous authored clip can move enormously between only two
         // original accessor keys. A derived uniform display sample roster
         // exposes those actual interpolated poses; original keys and their
@@ -131,9 +168,14 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,mut read:impl
         let h=usize::try_from(canvas[0].as_u64().ok_or("E_TYPE: authored render height")?)?;let w=usize::try_from(canvas[1].as_u64().ok_or("E_TYPE: authored render width")?)?;
         let pixels=w.checked_mul(h).filter(|n|*n>0&&*n<=count(q,"maximumFramePixels").unwrap_or(0)).ok_or("E_LIMIT: original authored render canvas")?;
         let shape=json!([1,4,clock.len(),h,w]);
-        let meta=json!({"container":"glb-authored-motion","track":clip.index(),"schedule":null,"clipName":clip.name(),"sourceDerivedRendering":true,
+        let mut meta=json!({"container":"glb-authored-motion","track":clip.index(),"schedule":null,"clipName":clip.name(),"sourceDerivedRendering":true,
             "captureClaimed":false,"originalSha256":sha,"authoredClock":true,"originalKeyCount":original_key_count,
             "originalKeyClockDigest":original_clock_digest,"includesDerivedIntermediatePoseSamples":clock.len()>original_key_count});
+        if dense{
+            meta["authoredRasterProjection"]=json!({"scheme":"ordered-original-key-strata/1","sourceVisit":visit,
+                "originalKeyCount":original_key_count,"representedRasterKeys":clock.len(),
+                "allOriginalKeyTimesRendered":false,"completeOriginalChannelAccessorsAvailable":true});
+        }
         let mut native=json!({"source":meta,"width":w,"height":h,"frameCount":clock.len(),"declaredDurations":vec![Value::Null;clock.len()],
             "sourceShape":shape,"frameClockDigest":clock_digest,"originalResourcePreserved":true,"canonicalRepresentationReplaced":false,
             "pixelRepresentation":"source-derived-native-glb-rgba8","conversion":"authored local transform rendering","nativeSpatialMotion":motion::MARKER});
@@ -181,11 +223,11 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,mut read:impl
             if spatial_travel{
                 native["nativeSpatialTranslation"]=json!(crate::owned_spatial_translation::MARKER);
                 let lesson=n.with_live_scope(|n|translation_lesson(&doc,bin,clip,&active,f64::from(clock[0]),f64::from(*clock.last().unwrap()),
-                    ordinal/2,frame_count,tokens,n,c));
+                    ordinal/2,frame_count,tokens,dense,n,c));
                 match lesson{Ok(v)=>native["authoredTranslation"]=v,Err(e)if e.to_string().starts_with("E_EVIDENCE:")=>{},Err(e)=>return Err(e)}
             }
             let lesson=n.with_live_scope(|n|rotation_lesson(&doc,bin,clip,&active,f64::from(clock[0]),f64::from(*clock.last().unwrap()),
-                if spatial_travel{ordinal/2}else{ordinal},frame_count,tokens,n,c));
+                if spatial_travel{ordinal/2}else{ordinal},frame_count,tokens,dense,n,c));
             match lesson{Ok(v)=>native["authoredRotation"]=v,Err(e)if e.to_string().starts_with("E_EVIDENCE:")=>{},Err(e)=>return Err(e)}
             if spatial_travel{native["preferAuthoredTranslation"]=json!(travel_first);}
         }

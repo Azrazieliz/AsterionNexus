@@ -73,7 +73,7 @@ fn number(v:f64)->Result<Value>{
 }
 fn compact<const N:usize>(v:[f64;N])->Result<Vec<Value>>{v.into_iter().map(number).collect()}
 fn actual(v:&Value)->Result<f64>{v.as_f64().filter(|v|v.is_finite()).ok_or_else(||"E_EVIDENCE: original rig numeric data".into())}
-pub(super) fn prepare(decoded:&Value,patch:&Value,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+pub(crate) fn prepare(decoded:&Value,patch:&Value,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let node=index(&patch["source"]["node"])?;let primitive=index(&patch["source"]["primitive"])?;
     let nodes=rows(&decoded["nodes"])?;let owner=&nodes[node];
     let mesh=index(&owner["mesh"])?;
