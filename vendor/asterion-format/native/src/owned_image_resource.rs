@@ -6,6 +6,7 @@ use serde_json::{json,Value};
 
 #[path="owned_image_region_measurements.rs"]mod region_measurements;
 pub(super) use region_measurements::measure as measure_regions;
+#[cfg(target_os="android")] pub(crate) use region_measurements::{DecodedFrame,measure_decoded_frame};
 
 const MAX_BLOCK:usize=1<<20;
 pub(super) struct CachedResource<'a,'b,F>{

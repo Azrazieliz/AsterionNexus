@@ -2479,6 +2479,20 @@ class ExecutableNativeConstructor:
                     {"features":[1,spec.instances,spec.width],"native":[1,native_capacity,spec.context_width]},outputs=["context"])
                 native_entries["interpret"]=decoder(prefix+"native-evidence",{"type":"null"},"knowledge",profile,
                     native_capacity+spec.instances,dynamic_schema="value_schema")
+                # Separate future signed frame producer; preserve the
+                # original-image Recognition task and its calibration.
+                # Explicit source limits use the owner's live resource
+                # grant, rather than inheriting a still-image byte ceiling.
+                if spec.input_channels==4:
+                    frame_operation="observe/video-frame/"+label
+                    frame_contract=contract(frame_operation,["nativeInputs","frame","resourceLimits","instruction","regionMeasurement"],
+                        ["state","source","frameWitness","projectionCoordinates","rawPerception","measuredRegions","calibration",
+                         "semanticSceneAcceptance","wholeVideoClassification","identityClaim","canonicalWrite"],nullable=["regionMeasurement","measuredRegions"])
+                    frame_contract["inputs"]["nativeInputs"].update(semantic_id="asterion:recognition/original-video-evidence",native_type="native:record")
+                    frame_contract["outputs"]["frameWitness"].update(semantic_id="asterion:recognition/authenticated-video-frame",native_type="native:record")
+                    plans.append({**plan,"operation":frame_operation,"kind":"native-video-frame-perception","mode":"deterministic",
+                        "entries":{"context":context_entry,"perception":native_entries["perception"]},
+                        "input_defaults":{"regionMeasurement":None},"contract":frame_contract})
             else:
                 # The native inference code is part of the E09 file itself;
                 # authorized host construction/acquisition supplies filesystem
@@ -3153,6 +3167,8 @@ class ExecutableNativeConstructor:
             assembly.data["writingPlanStudyOperations"]=[plan["operation"] for plan in plans if plan.get("plans_only")]
         if item.derivative in ("E08","E09"):
             assembly.data["recognitionCalibrationOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-recognition-calibration"]
+        if item.derivative=="E08":
+            assembly.data["videoFrameObservationOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-video-frame-perception"]
         if item.derivative in ("E06","E09"):
             assembly.data["gestureAcquisitionOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-gesture-acquisition"]
         if item.derivative=="E06":

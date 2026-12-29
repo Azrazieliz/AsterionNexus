@@ -10,13 +10,16 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.asterion.videoflow.NetworkRoute
+import com.azrael.galleryflow.AdaptiveCatalogueResources
 import com.azrael.galleryflow.AdaptiveProviderUrl
 import com.azrael.galleryflow.SiteSession
 import com.azrael.pixivdumpsync.RenderedCatalogueEvidence
 import org.json.JSONTokener
+import org.json.JSONObject
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.util.concurrent.CountDownLatch
@@ -28,7 +31,7 @@ import java.util.concurrent.atomic.AtomicReference
  * generic URL proxy, or new acquisition system. Only inert DOM evidence
  * enters the same catalogue adapter. */
 internal object NexusDownloadV11Rendered {
-    private const val BUDGET=2*1024*1024
+    private const val CHUNK_CHARS=32*1024
     private const val TIMEOUT=40_000L
     private fun active(stop:()->Boolean){
         if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Publisher observation paused")
@@ -48,11 +51,11 @@ internal object NexusDownloadV11Rendered {
     /** Retain structural wrappers for source selectors, actual links and
      * media element parentage, but no scripts (except the existing inert
      * JSON-LD projection), event handlers, forms, or arbitrary DOM values. */
-    internal fun projection():String="""
+    internal fun projection(maximum:Long=AdaptiveCatalogueResources.projectionCharacters()):String="""
         (function(){
             const esc=v=>String(v||'').replace(/&/g,'&amp;').replace(/</g,'&lt;')
                 .replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-            const catalogue=${RenderedCatalogueEvidence.projection()};
+            const catalogue=${RenderedCatalogueEvidence.projection(maximum)};
             if(!catalogue||catalogue.invalid)return '${RenderedCatalogueEvidence.UNREADABLE}';
             const allowed=new Set(['MAIN','ARTICLE','SECTION','DIV','NAV','HEADER','FOOTER','ASIDE','UL','OL','LI','A','LINK','H1','H2','H3','H4','H5',
                 'SPAN','P','FIGURE','FIGCAPTION','IMG','VIDEO','AUDIO','SOURCE','TRACK','BUTTON','META','TIME',
@@ -69,38 +72,44 @@ internal object NexusDownloadV11Rendered {
                 'data-book-format','data-revision','data-updated','data-last-modified'];
             const rejected='script,style,noscript,form,input,textarea,select,iframe,object,embed,[contenteditable]';
             const voids=new Set(['IMG','SOURCE','TRACK','LINK','META']);
-            let count=0,length=0,invalid=false;
-            const append=s=>{length+=s.length;if(length>$BUDGET)invalid=true;return s;};
-            function walk(node,depth){
-                if(invalid||depth>80){invalid=true;return '';}
+            const parts=[];
+            let length=0,invalid=false;
+            const append=s=>{if(!s)return;length+=s.length;if(length>$maximum){invalid=true;return;}parts.push(s);};
+            append('<html><head><title>'+esc(document.title)+'</title>'+catalogue.extra+'</head><body>');
+            // Iterative exact document order with only a path stack, not
+            // recursive concatenation or an arbitrary node/depth count.
+            const stack=[];
+            let node=document.body;
+            while(node&&!invalid){
+                let descend=false,closing='';
                 if(node.nodeType===3){
                     const parent=node.parentElement;
-                    if(!parent||!parent.closest('a,button,h1,h2,h3,h4,h5,figcaption,[itemprop=name]'))return '';
-                    return append(esc(node.nodeValue||''));
+                    if(parent&&parent.closest('a,button,h1,h2,h3,h4,h5,figcaption,[itemprop=name]'))append(esc(node.nodeValue||''));
+                }else if(node.nodeType===1&&!node.matches(rejected)&&node.tagName!=='OPTION'){
+                    const name=node.tagName,keep=allowed.has(name);
+                    if(keep){
+                        const attributes=keys.filter(k=>node.hasAttribute(k)).map(k=>{
+                            const raw=node.getAttribute(k)||'';
+                            const value=k==='data-next-cursor'?(raw.trim()?'present':''):raw;
+                            return ' '+k+'="'+esc(value)+'"';
+                        }).join('');
+                        append('<'+name.toLowerCase()+attributes+(node.hasAttribute('disabled')?' disabled':'')+
+                            (node.hasAttribute('hidden')?' hidden':'')+'>');
+                    }
+                    if(!voids.has(name)){
+                        if(keep)closing='</'+name.toLowerCase()+'>';
+                        descend=node.firstChild!=null;
+                    }
                 }
-                if(node.nodeType!==1||node.matches(rejected))return '';
-                if(++count>25000){invalid=true;return '';}
-                const name=node.tagName;
-                if(name==='OPTION')return '';
-                const keep=allowed.has(name);
-                let out='';
-                if(keep){
-                    const attributes=keys.filter(k=>node.hasAttribute(k)).map(k=>{
-                        const raw=node.getAttribute(k)||'';
-                        const value=k==='data-next-cursor'?(raw.trim()?'present':''):raw;
-                        return ' '+k+'="'+esc(value)+'"';
-                    }).join('');
-                    out+=append('<'+name.toLowerCase()+attributes+(node.hasAttribute('disabled')?' disabled':'')+
-                        (node.hasAttribute('hidden')?' hidden':'')+'>');
-                }
-                if(!voids.has(name))for(const child of node.childNodes)out+=walk(child,depth+1);
-                if(keep&&!voids.has(name))out+=append('</'+name.toLowerCase()+'>');
-                return out;
+                if(descend){stack.push({next:node===document.body?null:node.nextSibling,closing});node=node.firstChild;continue;}
+                append(closing);
+                let next=node===document.body?null:node.nextSibling;
+                while(!next&&stack.length&&!invalid){const parent=stack.pop();append(parent.closing);next=parent.next;}
+                node=next;
             }
-            const html='<html><head><title>'+esc(document.title)+'</title>'+catalogue.extra+
-                '</head><body>'+walk(document.body,0)+'</body></html>';
-            if(invalid||html.length>$BUDGET)return '${RenderedCatalogueEvidence.TOO_LARGE}';
-            return html;
+            append('</body></html>');
+            if(invalid)return '${RenderedCatalogueEvidence.TOO_LARGE}';
+            return parts.join('');
         })()
     """.trimIndent()
 
@@ -134,8 +143,7 @@ internal object NexusDownloadV11Rendered {
             }.getOrDefault(false)
         }
         require(admit(initial.toString(),true)){"Selected publisher origin is not available on the configured network"}
-        val result=AtomicReference<String?>()
-        val snapshot=AtomicReference<String?>()
+        val loaded=CountDownLatch(1)
         val failure=AtomicReference<String?>()
         val view=AtomicReference<WebView?>()
         val done=CountDownLatch(1)
@@ -154,24 +162,9 @@ internal object NexusDownloadV11Rendered {
                 browser.settings.setSupportMultipleWindows(false)
                 CookieManager.getInstance().setAcceptThirdPartyCookies(browser,false)
                 browser.webViewClient=object:WebViewClient(){
-                    var scheduled=false
-                    fun observe(v:WebView){
-                        if(done.count==0L)return
-                        if(!AdaptiveProviderUrl.sameSelection(address,v.url)){fail("Publisher changed the selected page");return}
-                        v.evaluateJavascript(projection()){raw->
-                            if(done.count==0L)return@evaluateJavascript
-                            if(!AdaptiveProviderUrl.sameSelection(address,v.url)){fail("Publisher changed the selected page");return@evaluateJavascript}
-                            val text=runCatching{JSONTokener(raw).nextValue() as? String}.getOrNull()
-                            if(text==RenderedCatalogueEvidence.TOO_LARGE||text==RenderedCatalogueEvidence.UNREADABLE){
-                                fail("Publisher rendered metadata exceeded observation resources or is ambiguous");return@evaluateJavascript
-                            }
-                            if(text!=null&&text.length<=BUDGET)snapshot.set(text)
-                            main.postDelayed({observe(v)},650L)
-                        }
-                    }
                     override fun onPageFinished(v:WebView,url:String){
                         if(!AdaptiveProviderUrl.sameSelection(address,url)){fail("Publisher redirected to another page");return}
-                        if(!scheduled){scheduled=true;main.postDelayed({observe(v)},700L)}
+                        loaded.countDown()
                     }
                     override fun onPageStarted(v:WebView,url:String?,favicon:Bitmap?){
                         if(url!=null&&!AdaptiveProviderUrl.sameSelection(address,url))fail("Publisher redirected to another page")
@@ -211,32 +204,100 @@ internal object NexusDownloadV11Rendered {
                 browser.loadUrl(address)
             }catch(e:Throwable){fail("Publisher browser initialization failed: "+e.javaClass.simpleName)}
         }
-        try{
-            val end=android.os.SystemClock.elapsedRealtime()+TIMEOUT
-            var previous:String?=null
-            var matched=0
-            var firstMatch=0L
-            while(done.count>0L){
-                active(stop)
-                if(android.os.SystemClock.elapsedRealtime()>=end)throw IOException("Publisher rendered catalogue did not expose a stable selected page")
-                done.await(250,TimeUnit.MILLISECONDS)
-                val text=snapshot.getAndSet(null)?:continue
-                val doc=Jsoup.parse(text,address)
-                if(com.asterion.videoflow.WebDiscovery.accessChallenge(doc))
-                    throw IOException("Publisher browser requires verification; reconnect only through its authorized interface")
-                // Parsing and custom selector evaluation stay off the UI
-                // thread. Navigation/login shells never qualify as a
-                // publisher catalogue merely because they contain links.
-                if(!ready(doc)){previous=null;matched=0;continue}
-                if(previous==text){matched++}else{previous=text;matched=1;firstMatch=android.os.SystemClock.elapsedRealtime()}
-                if(matched>=2&&android.os.SystemClock.elapsedRealtime()-firstMatch>=650L){
-                    result.set(text);done.countDown()
+        fun requireLive(){
+            active(stop)
+            if(done.count==0L)throw IOException(failure.get()?:"Publisher observation ended")
+        }
+        fun evaluate(script:String):Any?{
+            requireLive()
+            val response=AtomicReference<String?>();val completed=CountDownLatch(1)
+            main.post{
+                if(done.count==0L){completed.countDown();return@post}
+                val browser=view.get()
+                if(browser==null||!AdaptiveProviderUrl.sameSelection(address,browser.url)){
+                    fail("Publisher changed the selected page");completed.countDown();return@post
                 }
+                try{browser.evaluateJavascript(script){raw->
+                    if(!AdaptiveProviderUrl.sameSelection(address,browser.url))fail("Publisher changed the selected page")
+                    response.set(raw);completed.countDown()
+                }}catch(_:Exception){fail("Publisher metadata projection failed");completed.countDown()}
             }
-            active(stop);route.checkCurrent()
-            if(!SiteSession.bound(app,address)||SiteSession.explicitlyDisconnected(app,address))
-                throw IOException("Publisher session was disconnected during catalogue observation")
-            return result.get()?.let{Jsoup.parse(it,address)}?:throw IOException(failure.get()?:"Publisher browser returned no observed catalogue")
+            val deadline=android.os.SystemClock.elapsedRealtime()+TIMEOUT
+            while(!completed.await(250,TimeUnit.MILLISECONDS)){
+                requireLive()
+                if(android.os.SystemClock.elapsedRealtime()>=deadline)throw IOException("Publisher observation stopped responding")
+            }
+            requireLive()
+            return response.get()?.let{JSONTokener(it).nextValue()}
+        }
+        val slot=JSONObject.quote("__nexus_catalogue_"+java.util.UUID.randomUUID().toString().replace("-",""))
+        try{
+            val loadingDeadline=android.os.SystemClock.elapsedRealtime()+TIMEOUT
+            while(!loaded.await(250,TimeUnit.MILLISECONDS)){
+                requireLive()
+                if(android.os.SystemClock.elapsedRealtime()>=loadingDeadline)throw IOException("Publisher rendered catalogue did not load")
+            }
+            var previousDigest:String?=null
+            var previous:Document?=null
+            val stableDeadline=android.os.SystemClock.elapsedRealtime()+TIMEOUT
+            while(true){
+                requireLive()
+                val maximum=AdaptiveCatalogueResources.projectionCharacters()
+                if(maximum<=0L)throw IOException("Publisher metadata requires available memory")
+                // Store one immutable inert snapshot in the renderer; only
+                // small bounded IPC chunks cross WebView's Binder bridge.
+                // The worker writes those exact UTF-16 ranges to a private
+                // streamed UTF-8 file and independently parses complete EOF.
+                val captured=evaluate("""(function(){const value=${projection(maximum)};
+                    if(value==='${RenderedCatalogueEvidence.TOO_LARGE}'||value==='${RenderedCatalogueEvidence.UNREADABLE}')return value;
+                    if(typeof value!=='string')return '${RenderedCatalogueEvidence.UNREADABLE}';
+                    Object.defineProperty(window,$slot,{value:value,writable:false,enumerable:false,configurable:true});return value.length;})()""")
+                if(captured==RenderedCatalogueEvidence.TOO_LARGE||captured==RenderedCatalogueEvidence.UNREADABLE)
+                    throw IOException("Publisher rendered metadata needs more resources or is ambiguous")
+                val length=(captured as? Number)?.toLong()?.takeIf{it>0L&&it<=maximum}
+                    ?:throw IOException("Publisher rendered snapshot has no exact extent")
+                val stage=File.createTempFile("publisher-rendered-",".html",app.cacheDir)
+                try{
+                    val digest=java.security.MessageDigest.getInstance("SHA-256")
+                    var at=0L;var tags=0L
+                    java.security.DigestOutputStream(stage.outputStream().buffered(),digest).writer(Charsets.UTF_8).use{out->
+                        while(at<length){
+                            requireLive()
+                            val part=evaluate("""(function(){const text=window[$slot];if(typeof text!=='string'||text.length!==$length)return null;
+                                let end=Math.min(text.length,$at+$CHUNK_CHARS);
+                                if(end<text.length&&text.charCodeAt(end-1)>=0xd800&&text.charCodeAt(end-1)<=0xdbff)end--;
+                                return text.slice($at,end);})()""") as? String?:throw IOException("Publisher rendered snapshot changed")
+                            if(part.isEmpty()||part.length>CHUNK_CHARS||at+part.length>length)throw IOException("Publisher rendered snapshot has incomplete extent")
+                            at+=part.length;tags+=part.count{it=='<'}.toLong()
+                            AdaptiveCatalogueResources.check(Math.multiplyExact(at,2L),tags)
+                            if(part.length.toLong()*4>stage.parentFile!!.usableSpace)throw IOException("Not enough temporary storage for publisher metadata")
+                            out.write(part)
+                        }
+                    }
+                    if(at!=length||stage.length()<=0L)throw IOException("Publisher rendered snapshot incomplete")
+                    // Release renderer memory before the next observation.
+                    evaluate("delete window[$slot]")
+                    val seal=digest.digest().joinToString(""){"%02x".format(it)}
+                    if(previousDigest==seal&&previous!=null){
+                        requireLive();route.checkCurrent()
+                        if(!SiteSession.bound(app,address)||SiteSession.explicitlyDisconnected(app,address))
+                            throw IOException("Publisher session was disconnected during catalogue observation")
+                        return previous
+                    }
+                    val hadPrevious=previous!=null
+                    previous=null;previousDigest=null
+                    val doc=AdaptiveCatalogueResources.withAdmission(maxOf(stage.length(),Math.multiplyExact(length,2L)),tags){Jsoup.parse(stage,"UTF-8",address)}
+                    if(com.asterion.videoflow.WebDiscovery.accessChallenge(doc))
+                        throw IOException("Publisher browser requires verification; reconnect only through its authorized interface")
+                    if(ready(doc)){previousDigest=seal;previous=doc}else{previousDigest=null;previous=null}
+                    if((hadPrevious||previous==null)&&android.os.SystemClock.elapsedRealtime()>=stableDeadline)
+                        throw IOException("Publisher rendered catalogue did not expose a stable selected page")
+                }finally{stage.delete()}
+                // Keep the original quiet interval between complete
+                // independent observations. Productive large IPC transfers
+                // are governed by per-call inactivity, not total page size.
+                if(done.await(650,TimeUnit.MILLISECONDS))requireLive()
+            }
         }finally{
             done.countDown()
             main.post{runCatching{view.getAndSet(null)?.apply{stopLoading();destroy()}}}

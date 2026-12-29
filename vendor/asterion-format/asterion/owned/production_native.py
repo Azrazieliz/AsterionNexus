@@ -952,6 +952,9 @@ def _compile_production(profile, namespace, plan, operations):
         return surface_program(namespace, plan, operations)
     if plan.get("kind") == "native-file-construction":
         return creator_program(profile, namespace, plan, operations)
+    if plan.get("kind") == "native-video-frame-perception":
+        from .identification_frame_native import frame_perception_program
+        return frame_perception_program(namespace, plan, operations)
     if plan.get("kind") == "native-perception":
         from .identification_native import identification_program
         return identification_program(namespace, plan, operations)

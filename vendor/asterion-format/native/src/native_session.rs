@@ -37,6 +37,10 @@ use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::Fr
 #[path="native_production.rs"]mod production;
 #[path="native_resource_buffer.rs"]mod resource_buffer;
 #[path="owned_image_resource.rs"]mod image_resource;
+#[cfg(target_os="android")]
+pub(crate) use image_resource::{DecodedFrame as DecodedVideoFrame,measure_decoded_frame as measure_decoded_video_frame};
+#[cfg(target_os="android")]
+#[path="owned_video_frame_measurement.rs"]pub(crate) mod video_frame_measurement;
 #[path="native_raster_survey.rs"]mod raster_survey;
 #[path="native_canvas.rs"]mod canvas;
 pub(crate) use canvas::literal_direction::selected_training_page as artwork_literal_training_page;
@@ -677,7 +681,16 @@ fn project_original(snapshot:&PackageSnapshot,mut record:Value,transient_bytes:O
             }else if let Some(plan)=&plan{plan.project(start,end,b,memo.as_mut())}
             else{read_resource(snapshot,info,start,end,b)}
         };
-        if q["operation"]=="conditionAudio"{audio_resource::condition(q,info,b,read)}
+        if matches!(q["operation"].as_str(),Some("conditionVideoFrame"|"measureVideoFrameRegions")){
+            #[cfg(target_os="android")]
+            {
+                let(path,limit)=_media_scratch.ok_or("E_PERMISSION: private frame decoder host directory")?;
+                return crate::android_video_decode::decode_frame(q,info,path,limit,b,read);
+            }
+            #[cfg(not(target_os="android"))]
+            {return Err("E_CAPABILITY: native platform-presented SDR frame observation requires the actual platform decoder".into());}
+        }
+        else if q["operation"]=="conditionAudio"{audio_resource::condition(q,info,b,read)}
         else if q["operation"]=="conditionVideo"{
             if q["nativeSpatialGlb"]==crate::owned_spatial_rotation::MARKER&&info["mime"]=="model/gltf-binary"{
                 return spatial_video_resource::condition(q,info,b,read);
@@ -1966,7 +1979,7 @@ impl NativeSession {
                     if q.get("revision").is_some_and(|pin|pin!=self.source.revision()){return Err("E_STALE: native resource pin".into());}
                     let info=self.resource_info_bounded(operative::field(&q,"id")?,&mut b)?;
                     Ok(json!({"info":info,"namespace":self.source.namespace(),"revision":self.source.revision(),"budget":b.receipt()}))
-                }else if foreign||matches!(q["operation"].as_str(),Some("characterGraphMatch"|"characterAffineEvidence"|"callbackOffers"|"canonicalSeries"|"canonicalCatalog"|"experience"|"manifestMetadata"|"characterIdentityFacts"|"characterAssetPair"|"acquisitionCorpus"|"candidatePostings"|"conditionImage"|"conditionAudio"|"conditionVideo"|"measureImageRegions")){
+                }else if foreign||matches!(q["operation"].as_str(),Some("characterGraphMatch"|"characterAffineEvidence"|"callbackOffers"|"canonicalSeries"|"canonicalCatalog"|"experience"|"manifestMetadata"|"characterIdentityFacts"|"characterAssetPair"|"acquisitionCorpus"|"candidatePostings"|"conditionImage"|"conditionAudio"|"conditionVideo"|"measureImageRegions"|"conditionVideoFrame"|"measureVideoFrameRegions")){
                     self.query_metered(&q,&mut b,cancel.clone())
                 }else if self.output_only{
                     let retained=RetainedOutputRecords{namespace:self.source.namespace(),revision:self.source.revision(),records:&self.generated};
@@ -3606,7 +3619,7 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                 else if q["operation"]=="characterAssetPair"{
                     character_identity_facts::asset_pair(&snapshot,&q,&lease,self.now,&mut b)?
                 }
-                else if matches!(q["operation"].as_str(),Some("readResource"|"resourceInfo"|"conditionImage"|"conditionAudio"|"conditionVideo"|"measureImageRegions")){
+                else if matches!(q["operation"].as_str(),Some("readResource"|"resourceInfo"|"conditionImage"|"conditionAudio"|"conditionVideo"|"measureImageRegions"|"conditionVideoFrame"|"measureVideoFrameRegions")){
                     lease.check(snapshot.namespace(),snapshot.revision(),"query",self.now)?;
                     let id=operative::field(&q,"id")?;lease.select(id,"")?;
                     let transient=self.transients.get(&(namespace.clone(),revision.clone()));
@@ -3618,7 +3631,7 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                     }
                     let size=info["size"].as_u64().ok_or("E_TYPE: resource size")?;
                     if q["operation"]=="resourceInfo"{json!({"info":info,"revision":snapshot.revision(),"namespace":snapshot.namespace()})}
-                    else if matches!(q["operation"].as_str(),Some("conditionImage"|"conditionAudio"|"conditionVideo"|"measureImageRegions")){
+                    else if matches!(q["operation"].as_str(),Some("conditionImage"|"conditionAudio"|"conditionVideo"|"measureImageRegions"|"conditionVideoFrame"|"measureVideoFrameRegions")){
                         // Use the identical read lease, whole-resource
                         // selector, immutable revision and native resource
                         // reader as readResource. No host paths or receiver
@@ -3634,6 +3647,11 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                         let authorized_original=snapshot.reader.authority()==AuthorityState::Authorized&&record["type"]=="native:resource"&&
                             ((namespace==self.root&&revision==self.root_revision&&transient_bytes.is_some_and(|bytes|bytes.len()==size))||
                             (foreign.is_some()&&snapshot.reader.manifest().manifest.profile.is_none()&&lease.retention.contains("local")));
+                        if matches!(q["operation"].as_str(),Some("conditionVideoFrame"|"measureVideoFrameRegions"))&&
+                            (!authorized_original||receiver.manifest().manifest.profile!=Some(Profile::Executable(8))||
+                                receiver.authority()!=AuthorityState::Authorized){
+                            return Err("E_PERMISSION: exact authorized E08 original-video observation required".into());
+                        }
                         let cache=self.projection_cache.as_deref().filter(|_|authorized_original&&
                             receiver.manifest().manifest.profile==Some(Profile::Executable(8))&&
                             receiver.authority()==AuthorityState::Authorized&&

@@ -1164,7 +1164,7 @@ internal fun NexusCloudMediaPane(
                     animationCandidate={NexusAnimatedTile.isGif(it.mime,it.name)},
                     allowAnimation=gallerySelection==null&&!selectionState.active){item,cellSize,onRatio->
                         val book=NexusFolderPolicy.visible("Books",item.path,item.mime,false)
-                        val optionalPreview=NexusMediaPreviews.embeddedPackage(item.name)||item.mime.startsWith("audio/")
+                        val optionalPreview=NexusMediaPreviews.optionalVisual(item.name)||item.mime.startsWith("audio/")
                         val visual=book||item.mime.startsWith("image/")||item.mime.startsWith("video/")||optionalPreview
                         val animate=LocalNexusAnimatedTile.current&&NexusAnimatedTile.isGif(item.mime,item.name)
                         val state=if(visual&&!animate)cloudPreviewState(item,previewDispatcher,book) else null

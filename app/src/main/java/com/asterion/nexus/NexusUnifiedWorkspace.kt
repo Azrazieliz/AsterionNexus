@@ -2994,7 +2994,7 @@ private fun NexusCloudContentTile(
     val ctx=LocalContext.current
     val mime=entry.mime
     val book=NexusFolderPolicy.visible("Books",entry.path?:entry.title,mime,false)
-    val visual=mime.startsWith("image/")||mime.startsWith("video/")||book||(cloud!=null&&(NexusMediaPreviews.embeddedPackage(entry.title)||mime.startsWith("audio/")))
+    val visual=mime.startsWith("image/")||mime.startsWith("video/")||book||(cloud!=null&&(NexusMediaPreviews.optionalVisual(entry.title)||mime.startsWith("audio/")))
     val revisionKey="${entry.account}:${entry.uri?:entry.path}:${entry.objectId}:${entry.size}:${entry.modified}"
     val uri=entry.uri
     val warm=remember(revisionKey,book){
@@ -3004,7 +3004,7 @@ private fun NexusCloudContentTile(
     }
     val state=if(!entry.folder&&visual&&uri!=null){
         homePreview("$uri:$book:$revisionKey",warm){publish,onFailure->
-            if(book&&!NexusMediaPreviews.embeddedPackage(entry.title)){
+            if(book&&!NexusMediaPreviews.optionalVisual(entry.title)){
                 if(warm==null){
                     if(uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY)
                         NexusMediaPreviews.awaitPrepared(ctx,uri,true,entry.size,entry.modified,entry.objectId,publish)
@@ -3033,7 +3033,7 @@ private fun NexusCloudContentTile(
         Box(Modifier.fillMaxWidth().aspectRatio(ratio),contentAlignment=Alignment.Center){
             if(preview!=null)Image(preview.asImageBitmap(),entry.title,
                 Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
-            else if(state!=null&&!NexusMediaPreviews.embeddedPackage(entry.title)&&!mime.startsWith("audio/"))NexusPreviewRecovery(entry.title,state)
+            else if(state!=null&&!NexusMediaPreviews.optionalVisual(entry.title)&&!mime.startsWith("audio/"))NexusPreviewRecovery(entry.title,state)
             else Text(when{
                 entry.folder->"▱"
                 mime.startsWith("video/")->"▶"

@@ -824,7 +824,7 @@ internal fun NexusFolderSearch(
 /** Search results use the same exact source revision as folder browsing. */
 @Composable
 internal fun searchPreview(match:FolderMatch):Bitmap?{
-    if(match.directory||(!match.book&&!match.mime.startsWith("image/")&&!match.mime.startsWith("video/")&&!match.mime.startsWith("audio/")&&!NexusMediaPreviews.embeddedPackage(match.name)))return null
+    if(match.directory||(!match.book&&!match.mime.startsWith("image/")&&!match.mime.startsWith("video/")&&!match.mime.startsWith("audio/")&&!NexusMediaPreviews.optionalVisual(match.name)))return null
     val context=LocalContext.current.applicationContext
     val restored=NexusPreviewRestoration.version(match.uri)
     val warm=remember(match.version,restored){

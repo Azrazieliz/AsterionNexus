@@ -99,8 +99,25 @@ fn source_code(code:u16)->f64{
 fn cell(x:u64,source:u64,mask:u64)->Result<usize>{
     Ok(usize::try_from(((u128::from(x)*2+1)*u128::from(mask))/(u128::from(source)*2))?)
 }
+/// Borrowed only from a successfully authenticated native decoder. No
+/// request can provide these pixels or their digest.
+pub(crate) struct DecodedFrame<'a>{
+    pub width:u64,pub height:u64,pub rgba:&'a [u8],pub raster_digest:&'a str,
+}
 pub(crate) fn measure<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
-    mut read:impl FnMut(u64,u64,&mut Budget<'b>)->Result<Vec<u8>>)->Result<Value>{
+    read:impl FnMut(u64,u64,&mut Budget<'b>)->Result<Vec<u8>>)->Result<Value>{
+    measure_impl(q,info,b,read,None)
+}
+pub(crate) fn measure_decoded_frame(q:&Value,frame:&DecodedFrame<'_>,b:&mut Budget<'_>)->Result<Value>{
+    // Still-image landmark calibrations and original-image raster witness
+    // are not transferable authority. Exact color/gradient/support math is.
+    let mut policy=q.clone();
+    policy["appearanceLandmarks"]=Value::Bool(false);
+    policy["decodedRasterWitness"]=Value::Bool(false);
+    measure_impl(&policy,&Value::Null,b,|_,_,_|Err("E_SCOPE: a decoded frame must not read an image resource".into()),Some(frame))
+}
+fn measure_impl<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
+    mut read:impl FnMut(u64,u64,&mut Budget<'b>)->Result<Vec<u8>>,frame:Option<&DecodedFrame<'_>>)->Result<Value>{
     b.check()?;
     let maximum=positive(q,"maximumPixels")?;
     let [mh,mw]=extent::<2>(&q["maskShape"],"mask height and width")?;
@@ -145,14 +162,25 @@ pub(crate) fn measure<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
     for _ in cores{regions.push(Region::new());}
     let mut tile_q=json!({"codec":q["codec"],"maximumPixels":maximum,"maximumSourceBytes":q["maximumSourceBytes"],
         "conditioningChannels":4,"mode":"exact-source-tile","origin":[0,0],"conditioningExtent":[1,1],"window":null});
-    let probe=b.with_memory_cap(tile_cap,|b|condition(&tile_q,info,b,&mut read))?;
-    let w=positive(&probe["native"],"width")?;let h=positive(&probe["native"],"height")?;
+    let (w,h,digest,depth)=if let Some(frame)=frame{
+        let pixel_count=frame.width.checked_mul(frame.height).filter(|n|*n>0&&*n<=maximum)
+            .ok_or("E_LIMIT: exact selected video frame extent")?;
+        if pixel_count.checked_mul(4)!=Some(frame.rgba.len()as u64)||
+            q["frameRasterSha256"].as_str()!=Some(frame.raster_digest)||
+            q["sourceExtent"]!=json!([frame.height,frame.width]){
+            return Err("E_INTEGRITY: exact decoded frame raster or extent changed".into());
+        }
+        (frame.width,frame.height,json!(frame.raster_digest),json!(8))
+    }else{
+        let probe=b.with_memory_cap(tile_cap,|b|condition(&tile_q,info,b,&mut read))?;
+        let w=positive(&probe["native"],"width")?;let h=positive(&probe["native"],"height")?;
+        let digest=probe["sourceSha256"].clone();
+        if digest!=info["sha256"]||q["sourceSha256"]!=digest||q["sourceExtent"]!=json!([h,w]){
+            return Err("E_INTEGRITY: measurement source identity or extent changed".into());
+        }
+        (w,h,digest,probe["native"]["sourceBitDepth"].clone())
+    };
     let pixels=w.checked_mul(h).filter(|n|*n<=maximum).ok_or("E_LIMIT: complete original pixel extent")?;
-    let digest=probe["sourceSha256"].clone();
-    if digest!=info["sha256"]||q["sourceSha256"]!=digest||q["sourceExtent"]!=json!([h,w]){
-        return Err("E_INTEGRITY: measurement source identity or extent changed".into());
-    }
-    let depth=probe["native"]["sourceBitDepth"].clone();drop(probe);
     // Wide sources are processed in one-row horizontal stripes. Narrow
     // sources admit multiple complete rows per tile. The resulting runs are
     // globally ordered, exact, and independent of chosen tile dimensions.
@@ -262,6 +290,14 @@ pub(crate) fn measure<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
         Ok(())
     };
     let measured=(||->Result<()>{
+    if let Some(frame)=frame{
+        for (i,pixel) in frame.rgba.chunks_exact(4).enumerate(){
+            let index=u64::try_from(i)?;
+            accumulate(index%w,index/w,[u16::from(pixel[0])*257,u16::from(pixel[1])*257,
+                u16::from(pixel[2])*257,u16::from(pixel[3])*257],&mut |work|b.charge(work,0))?;
+        }
+        return Ok(());
+    }
     let streamed=if matches!(q["codec"].as_str(),Some("png"|"jpeg"|"webp"|"tiff")){
         // Ordered originals need one complete decoder visit rather than
         // repeated scans per measurement tile. The initial exact probe
@@ -353,6 +389,30 @@ pub(crate) fn measure<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
         "fullDecodedRasterRetained":false,"supportEncoding":"sorted-half-open-source-pixel-runs",
         "originalResourcePreserved":true});
     if q["decodedRasterWitness"]==true{result["decodedRasterWitness"]=json!(decoded_raster);}
+    if frame.is_some(){
+        // Never allow an observed video raster to masquerade as an original
+        // image or a complete original video. Coordinates are frame-local.
+        let fields=result.as_object_mut().ok_or("E_INVARIANT: frame region result")?;
+        fields.remove("sourceSha256");
+        fields.remove("completeOriginalCoverage");
+        fields.insert("frameRasterSha256".into(),digest);
+        fields.insert("completeSelectedFrameCoverage".into(),json!(true));
+        fields.insert("wholeVideoCoverage".into(),json!(false));
+        fields.insert("supportEncoding".into(),json!("sorted-half-open-selected-frame-pixel-runs"));
+        fields.insert("landmarkCalibration".into(),json!("not-admitted-for-frame-domain"));
+        if let Some(regions)=fields.get_mut("regions").and_then(Value::as_array_mut){
+            for region in regions{
+                if let Some(row)=region.as_object_mut(){
+                    if let Some(runs)=row.remove("sourcePixelRuns"){row.insert("framePixelRuns".into(),runs);}
+                    if let Some(count)=row.remove("sourcePixelCount"){row.insert("framePixelCount".into(),count);}
+                    if let Some(texture)=row.get_mut("texture"){texture["source"]=json!("same-region-exact-selected-frame-pixels");}
+                    if let Some(color)=row.get_mut("color").and_then(Value::as_object_mut){
+                        color.remove("sourceBitDepth");color.insert("decodedFrameBitDepth".into(),json!(8));
+                    }
+                }
+            }
+        }
+    }
     Ok(result)
 }
 
@@ -394,6 +454,31 @@ mod tests{
         assert_eq!(with_witness["regions"],observed["regions"]);
         q["sourceExtent"]=json!([3,2]);
         assert!(measure(&q,&info,&mut budget(),read).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn exact_decoded_frame_region_measurement_never_grants_original_image_authority()->Result<()>{
+        // Already decoded numeric code values, not an encoded media fixture.
+        let rgba:[u8;8]=[255,0,0,255,0,255,0,255];
+        let digest="a".repeat(64);
+        let frame=DecodedFrame{width:2,height:1,rgba:&rgba,raster_digest:&digest};
+        let q=json!({"frameRasterSha256":digest,"sourceExtent":[1,2],"maximumPixels":2,"maximumRegions":2,
+            "minimumPixels":1,"maskShape":[1,2],"cores":[[0],[1]],"opacityThreshold":0.5,
+            "minimumChromaticSum":0.2,"quantiles":[0.0,0.5,1.0]});
+        let c=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:10_000_000,read_bytes:1<<20,output_bytes:1<<20,
+            memory_bytes:16<<20,..Default::default()},&c);
+        let actual=measure_decoded_frame(&q,&frame,&mut b)?;
+        assert_eq!(actual["frameRasterSha256"],digest);
+        assert!(actual.get("sourceSha256").is_none());
+        assert!(actual.get("completeOriginalCoverage").is_none());
+        assert_eq!(actual["completeSelectedFrameCoverage"],true);
+        assert_eq!(actual["wholeVideoCoverage"],false);
+        assert_eq!(actual["regions"][0]["framePixelRuns"],json!([[0,1]]));
+        assert_eq!(actual["regions"][1]["framePixelRuns"],json!([[1,2]]));
+        assert_eq!(actual["regions"][0]["color"]["channels"][0]["median"],1.0);
+        assert!(actual["regions"][0].get("sourcePixelRuns").is_none());
         Ok(())
     }
 

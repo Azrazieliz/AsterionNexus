@@ -31,7 +31,7 @@ fn rational(n:i64)->(i128,u128){
 fn clock_value(n:i64)->Value{let(n,d)=rational(n);json!({"numerator":n as i64,"denominator":d as u64})}
 fn read_u32(r:&mut Cursor<&[u8]>)->Result<usize>{let mut b=[0;4];r.read_exact(&mut b)?;Ok(u32::from_be_bytes(b)as usize)}
 fn read_i64(r:&mut Cursor<&[u8]>)->Result<i64>{let mut b=[0;8];r.read_exact(&mut b)?;Ok(i64::from_be_bytes(b))}
-fn parse(raw:&[u8],q:&Value,sha:&str,mime:&str,b:&mut Budget<'_>)->Result<Value>{
+fn parse(raw:&[u8],q:&Value,sha:&str,mime:&str,original_bytes:u64,b:&mut Budget<'_>,frame_request:Option<&Value>)->Result<Value>{
     let mut r=Cursor::new(raw);if read_u32(&mut r)?!=0x41563431{return Err("E_INTEGRITY: platform video receipt".into());}
     let width=read_u32(&mut r)?;let height=read_u32(&mut r)?;let track=read_u32(&mut r)?;let rotation=read_u32(&mut r)?;let count=read_u32(&mut r)?;let end=read_i64(&mut r)?;let work=u64::try_from(read_i64(&mut r)?)?;b.charge(work,0)?;
     let limit=|k:&str|q[k].as_u64().ok_or("E_RESOURCE: platform source limit");
@@ -82,7 +82,24 @@ fn parse(raw:&[u8],q:&Value,sha:&str,mime:&str,b:&mut Budget<'_>)->Result<Value>
         let n=extent.iter().try_fold(1usize,|n,a|n.checked_mul(*a).ok_or("E_LIMIT: platform projection"))?;
         let size=frames.checked_mul(rows).and_then(|n|n.checked_mul(columns)).and_then(|n|n.checked_mul(4)).ok_or("E_LIMIT: platform raster extent")?;
         let start=usize::try_from(r.position())?;
-        if raw.len().checked_sub(start)!=Some(size)||n as u64*96>b.limits.memory_bytes/2{return Err("E_RESOURCE_EXHAUSTED: actual platform raster projection".into());}
+        if raw.len().checked_sub(start)!=Some(size){return Err("E_INTEGRITY: actual platform raster projection extent".into());}
+        if let Some(request)=frame_request{
+            // Same verified codec reply, but consume its actual compact
+            // RGBA bytes directly; never allocate a frame-sized JSON tensor
+            // or encode an image surrogate for region measurement.
+            if frames!=1||rows!=height||columns!=width||origin!=[0,first,0,0]||
+                extent!=[4,1,height,width]||overview||positions.len()!=1||durations.len()!=1{
+                return Err("E_BINDING: complete unpadded actual selected presented frame required".into());
+            }
+            let held=(raw.len()as u64).checked_add((count as u64).checked_mul(96).ok_or("E_LIMIT: retained frame clock")?)
+                .and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: resident exact decoded frame")?;
+            let room=b.limits.memory_bytes.checked_sub(held).ok_or("E_RESOURCE_EXHAUSTED: exact decoded frame and region workspace")?;
+            return b.with_memory_cap(room,|b|crate::native_session::video_frame_measurement::observe(
+                request,sha,mime,original_bytes,&native,first,&positions[0],&durations[0],&raw[start..],b));
+        }
+        if (n as u64).checked_mul(96).is_none_or(|cost|cost>b.limits.memory_bytes/2){
+            return Err("E_RESOURCE_EXHAUSTED: actual platform raster projection".into());
+        }
         let mut values=vec![0f32;n];
         for t in 0..frames{for y in 0..rows{b.charge(columns as u64*8+1,0)?;for x in 0..columns{for c in 0..4{
             let i=((t*rows+y)*columns+x)*4+c;
@@ -103,7 +120,22 @@ fn parse(raw:&[u8],q:&Value,sha:&str,mime:&str,b:&mut Budget<'_>)->Result<Value>
 pub(crate) fn platform_candidate(mime:&str)->bool{
     (mime.starts_with("video/")||mime=="application/mp4")&&!matches!(mime,"video/gif"|"video/apng"|"video/ugoira"|"video/ivf"|"video/x-ivf")
 }
-pub(crate) fn decode(q:&Value,info:&Value,scratch:&Path,scratch_limit:u64,b:&mut Budget<'_>,mut read:impl FnMut(u64,u64,&mut Budget<'_>)->Result<Vec<u8>>)->Result<Value>{
+pub(crate) fn decode(q:&Value,info:&Value,scratch:&Path,scratch_limit:u64,b:&mut Budget<'_>,read:impl FnMut(u64,u64,&mut Budget<'_>)->Result<Vec<u8>>)->Result<Value>{
+    decode_for_projection(q,info,scratch,scratch_limit,b,read,None)
+}
+/// New frame-scoped physical observation, deliberately not the existing
+/// still-image Recognition producer. Uses exactly the ordinary verified
+/// original codec path and the same resource/clock authority.
+pub(crate) fn decode_frame(q:&Value,info:&Value,scratch:&Path,scratch_limit:u64,b:&mut Budget<'_>,
+    read:impl FnMut(u64,u64,&mut Budget<'_>)->Result<Vec<u8>>)->Result<Value>{
+    if !platform_candidate(info["mime"].as_str().unwrap_or("")){
+        return Err("E_CAPABILITY: exact platform-presented SDR video frame decoder required".into());
+    }
+    let decoder=crate::native_session::video_frame_measurement::decode_request(q,info)?;
+    decode_for_projection(&decoder,info,scratch,scratch_limit,b,read,Some(q))
+}
+fn decode_for_projection(q:&Value,info:&Value,scratch:&Path,scratch_limit:u64,b:&mut Budget<'_>,
+    mut read:impl FnMut(u64,u64,&mut Budget<'_>)->Result<Vec<u8>>,frame_request:Option<&Value>)->Result<Value>{
     let size=info["size"].as_u64().filter(|n|*n>0&&*n<=q["maximumSourceBytes"].as_u64().unwrap_or(0)).ok_or("E_RESOURCE: actual original video extent")?;
     let sha=info["sha256"].as_str().ok_or("E_INTEGRITY: original video SHA")?;
     // Private parent from the active native package host; never supplied by
@@ -122,9 +154,12 @@ pub(crate) fn decode(q:&Value,info:&Value,scratch:&Path,scratch_limit:u64,b:&mut
         b.charge(bytes.len()as u64/8+1,0)?;file.write_all(&bytes)?;hasher.update(&bytes);at=z;}
     if format!("{:x}",hasher.finalize())!=sha{return Err("E_INTEGRITY: platform video source hash changed".into());}
     file.as_file_mut().flush()?;
-    decode_authenticated_file(q,info,file.path(),b)
+    decode_authenticated_file_mode(q,info,file.path(),b,frame_request)
 }
 fn decode_authenticated_file(q:&Value,info:&Value,path:&Path,b:&mut Budget<'_>)->Result<Value>{
+    decode_authenticated_file_mode(q,info,path,b,None)
+}
+fn decode_authenticated_file_mode(q:&Value,info:&Value,path:&Path,b:&mut Budget<'_>,frame_request:Option<&Value>)->Result<Value>{
     let (vm,class)=BRIDGE.get().ok_or("E_UNAVAILABLE: Android platform video codec bridge")?;
     let sha=info["sha256"].as_str().ok_or("E_INTEGRITY: original video SHA")?;
     let mime=info["mime"].as_str().ok_or("E_TYPE: original video MIME")?;
@@ -152,7 +187,9 @@ fn decode_authenticated_file(q:&Value,info:&Value,path:&Path,b:&mut Budget<'_>)-
             Ok(env.convert_byte_array(&array)?)
         })?
     };
-    drop(admission);b.check()?;parse(&raw,q,sha,mime,b)
+    drop(admission);b.check()?;
+    let original_bytes=info["size"].as_u64().ok_or("E_INTEGRITY: exact platform original byte extent")?;
+    parse(&raw,q,sha,mime,original_bytes,b,frame_request)
 }
 
 

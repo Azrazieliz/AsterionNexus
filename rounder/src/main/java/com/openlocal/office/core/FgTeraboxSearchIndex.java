@@ -1801,7 +1801,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         return result;
     }
 
-    private static final String PREVIEW_ROWS="SELECT path,name,kind,size,modified,fs_id,parent,listing_page,intake_revision,checksum FROM objects WHERE scope=? AND generation=? AND folder=0 AND size>0 AND (kind IN ('image','video','audio','book','comic','pdf','archive','document','art-project') OR LOWER(name) LIKE '%.odp' OR LOWER(name) LIKE '%.odg')";
+    private static final String PREVIEW_ROWS="SELECT path,name,kind,size,modified,fs_id,parent,listing_page,intake_revision,checksum FROM objects WHERE scope=? AND generation=? AND folder=0 AND size>0 AND (kind IN ('image','video','audio','book','comic','pdf','archive','document','art-project') OR LOWER(name) LIKE '%.odp' OR LOWER(name) LIKE '%.odg' OR LOWER(name) LIKE '%.obj' OR LOWER(name) LIKE '%.stl')";
     public java.util.List<PreviewItem> previewDeltaPage(String folder,int gen,long afterRevision,String afterPath,int limit)throws java.io.IOException{
         String scope=connectedScope();cloud.requireScope(scope);
         if(previewFrontier().generation!=gen)throw new java.io.IOException("Catalogue generation changed");

@@ -6,8 +6,12 @@ package com.azrael.pixivdumpsync
 internal object RenderedCatalogueEvidence {
     const val TOO_LARGE="ASTERION_EXACT_DOM_EXCEEDS_BUDGET"
     const val UNREADABLE="ASTERION_EXACT_DOM_INVALID_METADATA"
-    fun projection():String="""
+    fun projection(maximumCharacters:Long?=null):String="""
         (function(){
+            // Legacy browser callers retain their existing envelope. The
+            // ordinary V11 catalogue supplies an actual resource grant.
+            const scaled=${maximumCharacters!=null};
+            const maximum=${maximumCharacters?:512L*1024L};
             const names=['aria-label','aria-current','aria-disabled','download','data-filename',
                 'data-next-page','data-next-url','data-has-more','data-next-cursor',
                 'data-load-more','data-infinite-scroll','data-next','data-file-url','data-download-url'];
@@ -48,7 +52,7 @@ internal object RenderedCatalogueEvidence {
                 '[data-next-page],[data-has-more],[data-next-cursor],[data-load-more],'+
                 '[data-infinite-scroll],.load-more,.load-more-pages,.load-more-chapters,'+
                 ':is('+navigation+') :is([aria-current=page],.active,.current)');
-            if(controls.length>2500)return null;
+            if(!scaled&&controls.length>2500)return null;
             let extra='';
             for(const el of controls){
                 if(el.matches('a[href],option[value]'))continue;
@@ -59,7 +63,7 @@ internal object RenderedCatalogueEvidence {
                 const label=tag==='button'||tag==='a'||el.closest(navigation)?
                     esc((el.innerText||el.textContent||'').trim().slice(0,80)):'';
                 extra+=scope(el,'<'+tag+attrs+'>'+(tag==='link'?'':label+'</'+tag+'>'));
-                if(extra.length>512*1024)return null;
+                if(extra.length>maximum)return null;
             }
             // The ordinary reader projection emits links and images in two
             // separate groups. Preserve the order of explicitly published
@@ -73,7 +77,7 @@ internal object RenderedCatalogueEvidence {
             // The compact stream otherwise flattens adjacent posts into one.
             if(document.querySelector(pictureSelector)||document.querySelector(originalSelector)){
                 const claims=document.querySelectorAll(pictureSelector+','+originalSelector);
-                if(claims.length>12500)return null;
+                if(!scaled&&claims.length>12500)return null;
                 const attributes=(el,keys)=>keys.filter(k=>el.hasAttribute(k)).map(
                     k=>' '+k+'="'+esc(el.getAttribute(k)||'')+'"').join('');
                 const picture=el=>'<img'+attributes(el,pictureKeys)+'>';
@@ -93,15 +97,15 @@ internal object RenderedCatalogueEvidence {
                             if(child.closest(excluded))continue;
                             if(child.closest('article,main')!==owner)return {invalid:true};
                             grouped+=picture(child);
-                            if(grouped.length>512*1024)return null;
+                            if(grouped.length>maximum)return null;
                         }
                         grouped+='</a>';
                     }else grouped+=picture(el);
-                    if(grouped.length>512*1024)return null;
+                    if(grouped.length>maximum)return null;
                 }
                 if(last)extra+='<nexus-picture-order data-members="'+esc(grouped+'</article>')+
                     '"></nexus-picture-order>';
-                if(extra.length>512*1024)return null;
+                if(extra.length>maximum)return null;
             }
             // Keep just the inert fields used by the on-phone JSON-LD
             // reader. No script execution, network expansion or form
@@ -111,7 +115,7 @@ internal object RenderedCatalogueEvidence {
                 'name','width','height','numberOfItems','itemListElement','item','identifier','version',
                 'hasPart','isPartOf','encodingFormat','contentSize','sha256','additionalType','inLanguage',
                 'duration','thumbnailUrl','creator','author','byArtist','keywords','genre','position',
-                'volumeNumber','bookEdition','gamePlatform','photoCount','videoCount','path','nextPage'];
+                'volumeNumber','bookEdition','workTranslation','translationOfWork','bookFormat','gamePlatform','photoCount','videoCount','path','nextPage'];
             // JSON.parse keeps just the last occurrence of a repeated
             // key. Inspect names before the projection can lose that
             // conflict. Values never leave the normal field whitelist.
@@ -145,19 +149,19 @@ internal object RenderedCatalogueEvidence {
                 }
                 return stack.length===0;
             }
-            let allowance=12*200000;
+            let allowance=scaled?maximum:12*200000;
             for(const el of document.querySelectorAll('script[type="application/ld+json" i]:not([src])')){
                 if(el.closest(rejected+',nav,header,footer,.preview,.trailer,.teaser'))continue;
                 const raw=el.textContent||'';
                 if(!raw.trim())continue;
                 allowance-=raw.length;
-                if(allowance<0||raw.length>200000)return null;
+                if(allowance<0||!scaled&&raw.length>200000)return null;
                 try{
                     if(!uniqueFields(raw))return {invalid:true};
                     const data=JSON.stringify(JSON.parse(raw),keys).replace(/</g,'\\u003c');
                     extra+='<script type="application/ld+json">'+data+'</script>';
                 }catch(_){return {invalid:true};}
-                if(extra.length>512*1024)return null;
+                if(extra.length>maximum)return null;
             }
             return {fields,scope,extra,excluded};
         })()
