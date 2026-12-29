@@ -16,7 +16,7 @@ import java.util.UUID
  * dispatcher. Exact worker IDs and generation fences join native outcomes. */
 internal object NexusPersistentIntent {
     private val contract=NexusIntentContract
-    private class Store(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-persistent-objectives.db",null,1){
+    private class Store(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-persistent-objectives.db",null,2){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE objective(id TEXT PRIMARY KEY,kind TEXT NOT NULL,origin TEXT NOT NULL,mode TEXT NOT NULL,revision INTEGER NOT NULL,generation INTEGER NOT NULL,desired TEXT NOT NULL,phase TEXT NOT NULL,due INTEGER NOT NULL,updated INTEGER NOT NULL,body TEXT NOT NULL)")
             db.execSQL("CREATE INDEX objective_due ON objective(kind,desired,due,origin,updated)")
@@ -25,8 +25,12 @@ internal object NexusPersistentIntent {
             db.execSQL("CREATE TABLE outcome(objective TEXT NOT NULL,generation INTEGER NOT NULL,receipt TEXT NOT NULL,PRIMARY KEY(objective,generation)) WITHOUT ROWID")
             db.execSQL("CREATE TABLE rejected_attempt(objective TEXT NOT NULL,definition TEXT NOT NULL,producer TEXT NOT NULL,ideation TEXT NOT NULL,PRIMARY KEY(objective,definition,producer,ideation)) WITHOUT ROWID")
             db.execSQL("CREATE TABLE interest_scan(profile TEXT PRIMARY KEY,revision INTEGER NOT NULL,offset INTEGER NOT NULL,checked INTEGER NOT NULL,complete INTEGER NOT NULL)")
+            holdReviews(db)
         }
-        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("Unsupported objective migration")
+        private fun holdReviews(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE inference_hold_review(objective TEXT PRIMARY KEY,authority TEXT NOT NULL,revision INTEGER NOT NULL) WITHOUT ROWID")
+        }
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){require(oldVersion==1&&newVersion==2);holdReviews(db)}
     }
     private inline fun <T> read(c:Context,block:(SQLiteDatabase)->T):T{
         val helper=Store(c);try{return block(helper.readableDatabase)}finally{helper.close()}
@@ -48,6 +52,8 @@ internal object NexusPersistentIntent {
             put("body",row.toString())
         }
         check(db.insertWithOnConflict("objective",null,values,SQLiteDatabase.CONFLICT_REPLACE)>=0)
+        if(row.optString("desired")!="inferred-hold"||row.optString("phase")=="pause-pending")
+            db.delete("inference_hold_review","objective=?",arrayOf(row.getString("id")))
     }
     private fun deterministicWork(row:JSONObject):String=UUID.nameUUIDFromBytes(NexusCorpusProtocol.utf8(NexusCorpusProtocol.canonical(
         JSONObject().put("objective",row.getString("id")).put("revision",row.getLong("generation").toString())))).toString()
@@ -99,7 +105,7 @@ internal object NexusPersistentIntent {
                         require(desired!="cancelled")
                         val next=checkNotNull(request.definition)
                         if(r.getString("origin")!="explicit"||!NexusCorpusProtocol.same(r.getJSONObject("definition"),next.wire())||r.optString("phase") in setOf("producer-incomplete","awaiting-replacement")){
-                            retire(db,r);r.remove("workId");r.remove("receipt");r.remove("evidence");r.remove("observed");r.remove("ownerAdoptedInference");r.remove("expectedReplacement");r.remove("automaticRetry");r.remove("avoidRejected");r.remove("blockedReason")
+                            retire(db,r);r.remove("workId");r.remove("receipt");r.remove("evidence");r.remove("observed");r.remove("ownerAdoptedInference");r.remove("expectedReplacement");r.remove("automaticRetry");r.remove("avoidRejected");r.remove("blockedReason");r.remove("restoredInference")
                             r.put("origin","explicit").put("generation",Math.addExact(r.getLong("generation"),1L))
                                 .put("desired",if(desired=="paused")"paused" else "active").put("phase","pending").put("due",0L)
                             definition(r,next)
@@ -365,6 +371,30 @@ internal object NexusPersistentIntent {
             .put("outcome","same-objective-completed").put("independentQualification",false)
             .put("causalClaim",false).put("ownerAccepted",false)
     }
+    /** Exact point consultation of two already recorded generations. An
+     * ordinary failure can be reported as operationally recovered only if
+     * the same-definition successor witness was actually committed, rather
+     * than because another specialist edition happens to exist. */
+    fun retainedRecovery(c:Context,objective:String,priorGeneration:Long,work:String,producer:String,ideation:Boolean):JSONObject?{
+        if(!NexusCorpusProtocol.uuid.matches(objective)||!NexusCorpusProtocol.uuid.matches(work)||
+            !NexusCorpusProtocol.sha.matches(producer)||priorGeneration !in 1 until Long.MAX_VALUE)return null
+        return read(c){db->
+            val rows=db.rawQuery("SELECT generation,receipt FROM outcome WHERE objective=? AND generation IN (?,?) ORDER BY generation",
+                arrayOf(objective,priorGeneration.toString(),(priorGeneration+1).toString())).use{r->buildList{
+                    while(r.moveToNext())add(r.getLong(0) to JSONObject(r.getString(1)))}}
+            if(rows.size!=2)return@read null
+            val (oldGeneration,old)=rows[0];val (newGeneration,next)=rows[1]
+            checkedRetainedRecovery(oldGeneration,old,newGeneration,next,work,producer,ideation)
+        }
+    }
+    internal fun checkedRetainedRecovery(oldGeneration:Long,old:JSONObject,newGeneration:Long,next:JSONObject,
+                                        work:String,producer:String,ideation:Boolean):JSONObject?{
+        val recorded=next.optJSONObject("recovery")?:return null
+        if(old.optString("id")!=work||!NexusCorpusProtocol.sha.matches(producer)||
+            old.optString(if(ideation)"ideationProducerSha" else "producerSha")!=producer)return null
+        val independentlyRebuilt=recoveryWitness(oldGeneration,old,newGeneration,next,recorded.optString("definitionDigest"))?:return null
+        return recorded.takeIf{NexusCorpusProtocol.same(it,independentlyRebuilt)}
+    }
     /** A terminal failure is a real observation, not a successfully
      * completed objective. Revisit only when a genuinely different acquired
      * producer combination becomes available; rollback to a failed pair does
@@ -435,6 +465,14 @@ internal object NexusPersistentIntent {
             catch(_:Exception){signal.throwIfCanceled();deferred(c,row,"producer-unavailable",15);false}
             changed=progressed||changed
         }
+        signal.throwIfCanceled()
+        // An inference placed on hold by withdrawn evidence is not an owner
+        // pause. Reconsider held work only after pause reconciliation, and
+        // only if the exact scoped support has returned. Do this before new
+        // opportunity discovery so a temporarily invalidated project does
+        // not lose its retained generation to a new inferred task.
+        changed=try{reconsiderHeldInference(c,signal)||changed}
+        catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();changed}
         signal.throwIfCanceled()
         // Opportunity discovery runs even when another objective remains
         // active; the scanner already excludes each continuously busy profile.
@@ -580,13 +618,13 @@ internal object NexusPersistentIntent {
             .put("knowledgeAuthority",evidence.getString("knowledgeAuthority")).put("references",JSONArray(exact))
     }
     private enum class Support { CURRENT, CHANGED, RETRY }
-    private fun stillSupported(c:Context,row:JSONObject):Support{
+    private fun stillSupported(c:Context,row:JSONObject,forceRecheck:Boolean=false):Support{
         val old=row.getJSONObject("evidence");val conclusion=old.getJSONObject("conclusion")
         val state=NexusPersonalUnderstanding.authorityState(c)
         val authority=state.getString("knowledgeAuthority");val revision=state.getLong("revision")
         val originalAuthority=old.optString("knowledgeAuthority").ifBlank{row.optString("checkedEvidenceAuthority")}
         if(originalAuthority.isNotBlank()&&originalAuthority!=authority)return Support.CHANGED
-        if(row.optString("checkedEvidenceAuthority",originalAuthority)==authority&&
+        if(!forceRecheck&&row.optString("checkedEvidenceAuthority",originalAuthority)==authority&&
             row.optLong("checkedEvidenceRevision",old.getLong("revision"))==revision)return Support.CURRENT
         val revised=NexusPersonalUnderstanding.conclusion(c,old.getString("domain"),scope(conclusion),facet(conclusion))
         val verified=revised?.let{proof(c,old.getString("domain"),it)}
@@ -597,9 +635,58 @@ internal object NexusPersistentIntent {
         if(revised==null||verified==null||verified.getLong("revision")!=revision||verified.getString("knowledgeAuthority")!=authority)return Support.CHANGED
         // The original evidence is retained as the exact producer input.
         // New confirmation is separate, not silently rewriting the brief.
-        fun relationships(q:JSONObject):List<String>{val a=q.optJSONArray("relationships")?:JSONArray();return (0 until a.length()).map{NexusCorpusProtocol.canonical(a.getJSONObject(it))}.sorted()}
-        if(relationships(conclusion)!=relationships(revised))return Support.CHANGED
+        if(!NexusInferredIntentLifecycle.sameScope(conclusion,revised))return Support.CHANGED
         return if(update(c,row){it.put("checkedEvidenceRevision",revision).put("checkedEvidenceAuthority",authority).put("latestConfirmation",verified)})Support.CURRENT else Support.RETRY
+    }
+    /** Rejoin an exact, previously enrolled inference whose evidence was no
+     * longer sound. Owner pauses, cancellations, completed work and changed
+     * preference authorities are never reactivated by this scan. The pause
+     * acknowledgment ensures the earlier pause was applied before resumption;
+     * the ordinary producer still checks the current generation on execution. */
+    private fun reconsiderHeldInference(c:Context,signal:CancellationSignal):Boolean{
+        signal.throwIfCanceled()
+        val authorityState=NexusPersonalUnderstanding.authorityState(c)
+        val authority=authorityState.getString("knowledgeAuthority");val revision=authorityState.getLong("revision")
+        val row=read(c){db->db.rawQuery("""SELECT body FROM objective WHERE kind='creative' AND origin='inferred'
+            AND desired='inferred-hold' AND phase='evidence-withdrawn' AND due<=?
+            AND NOT EXISTS(SELECT 1 FROM inference_hold_review h WHERE h.objective=objective.id AND h.authority=? AND h.revision=?)
+            ORDER BY due,updated,id LIMIT 1""",arrayOf(System.currentTimeMillis().toString(),authority,revision.toString())).use{
+                if(it.moveToFirst())JSONObject(it.getString(0))else null}}
+            ?:return false
+        val eligible=NexusInferredIntentLifecycle.mayReconsider(row,authority)
+        val observed=if(eligible)try{stillSupported(c,row,forceRecheck=true)}
+            catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();Support.RETRY}
+            else Support.CHANGED
+        signal.throwIfCanceled()
+        val after=NexusPersonalUnderstanding.authorityState(c)
+        val support=if(after.getString("knowledgeAuthority")==authority&&after.getLong("revision")==revision)observed else Support.RETRY
+        return write(c){db->
+            val live=current(db,row)?:return@write false
+            if(live.optString("phase")!="evidence-withdrawn")return@write false
+            if(support==Support.CHANGED){
+                // The exact negative support check is current. Do not spend
+                // another idle slice on it until the owner's evidence changes.
+                db.insertWithOnConflict("inference_hold_review",null,ContentValues().apply{
+                    put("objective",live.getString("id"));put("authority",authority);put("revision",revision)
+                },SQLiteDatabase.CONFLICT_REPLACE)
+                live.put("due",0L);save(db,live);return@write true
+            }
+            // Revalidate the actual persisted proof from stillSupported,
+            // never solely the previous cached inference. A newer owner
+            // judgment is checked before the resumed producer executes.
+            val currentScope=live.getJSONObject("definition").getJSONObject("scope")
+            val profile=currentScope.getString("profile")
+            val busy=db.rawQuery("SELECT body FROM objective WHERE kind='creative' AND origin='inferred' AND desired='active'",null).use{r->
+                var active=false
+                while(!active&&r.moveToNext())active=JSONObject(r.getString(0)).getJSONObject("definition").getJSONObject("scope").getString("profile")==profile
+                active
+            }
+            if(support==Support.CURRENT&&NexusInferredIntentLifecycle.restore(live,authority,revision,busy)){
+                // The exact enrolled work id and generation are retained.
+                // Ordinary advanceCreativeObjective owns its native resume.
+            }else live.put("due",System.currentTimeMillis()+if(support==Support.RETRY)60_000L else 900_000L)
+            save(db,live);true
+        }
     }
     /** A bounded incremental pass over genuine owner-supported conclusions,
      * not the number of owned or downloaded works. A semantic interest may

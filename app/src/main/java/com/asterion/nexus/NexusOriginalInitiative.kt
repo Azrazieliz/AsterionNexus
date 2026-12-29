@@ -97,14 +97,22 @@ internal object NexusOriginalInitiative {
      * improvement. No personal rating, private prose, or manufactured
      * failure result is exposed. */
     private fun failure(c:Context,w:JSONObject,code:String,witness:JSONObject){
-        val pin=binding(c,w,"producer")
+        val downstream=binding(c,w,"producer")
+        val ideation=NexusImprovementEvidencePolicy.ideation(code)
+        val pin=if(ideation)binding(c,w,"ideation")else downstream
+        require(!ideation||pin.profile=="E07")
         val receiptSha=p.digest(witness)
         val id=p.digest(JSONObject().put("work",w.getString("id")).put("producer",pin.sha).put("code",code).put("receipt",receiptSha))
         val now=System.currentTimeMillis()
-        val body=JSONObject().put("eventId",id).put("workId",w.getString("id")).put("profile",w.getString("profile"))
+        val body=JSONObject().put("eventId",id).put("workId",w.getString("id")).put("profile",pin.profile)
             .put("producerSha",pin.sha).put("producerRevision",pin.revision).put("updated",now).put("failureCode",code)
-            .put("receiptSha",receiptSha)
-        w.optString("objective").takeIf{it.isNotBlank()}?.let{body.put("objective",it)}
+            .put("receiptSha",receiptSha).put("executionRole",if(ideation)"ideation" else "production")
+            .put("workProfile",w.getString("profile")).put("workProducerSha",downstream.sha)
+        if(ideation)body.put("operation","nativeWritingSection")
+        w.optString("objective").takeIf(p.uuid::matches)?.let{id->
+            body.put("objective",id)
+            w.optString("objectiveRevision").toLongOrNull()?.takeIf{it>0}?.let{body.put("objectiveGeneration",it)}
+        }
         val store=Store(c.applicationContext)
         try{
             store.writableDatabase.insertWithOnConflict("failure_events",null,ContentValues().apply{
@@ -114,8 +122,29 @@ internal object NexusOriginalInitiative {
     }
     fun failureObservations(c:Context,after:Long,limit:Int,afterId:String=""):List<JSONObject>{
         require(after>=0&&limit>0)
-        return read(c){db->db.rawQuery("SELECT body FROM failure_events WHERE updated>? OR (updated=? AND id>?) ORDER BY updated,id LIMIT ?",
+        val rows=read(c){db->db.rawQuery("SELECT body FROM failure_events WHERE updated>? OR (updated=? AND id>?) ORDER BY updated,id LIMIT ?",
             arrayOf(after.toString(),after.toString(),afterId,limit.toString())).use{cursor->buildList{while(cursor.moveToNext())add(JSONObject(cursor.getString(0)))}}}
+        return rows.map{row->
+            if(!NexusImprovementEvidencePolicy.ideation(row.optString("failureCode"))||row.has("executionRole"))row
+            else {
+                // The old journal attributed this outcome to the intended
+                // output specialist. Rebind only from its exact retained
+                // original work and immutable ideation binding. If either
+                // is no longer available, leave the original receipt intact;
+                // the improvement ledger must not infer the actor.
+                runCatching{
+                    val w=checkNotNull(load(c,row.getString("workId")))
+                    val downstream=binding(c,w,"producer");val idea=binding(c,w,"ideation")
+                    require(w.getString("profile")==row.getString("profile")&&downstream.sha==row.getString("producerSha")&&idea.profile=="E07")
+                    p.copy(row).put("profile",idea.profile).put("producerSha",idea.sha).put("producerRevision",idea.revision)
+                        .put("executionRole","ideation").put("workProfile",downstream.profile).put("workProducerSha",downstream.sha)
+                        .put("operation","nativeWritingSection").apply{
+                            if(row.optString("objective")==w.optString("objective")&&p.uuid.matches(row.optString("objective")))
+                                w.optString("objectiveRevision").toLongOrNull()?.takeIf{it>0}?.let{put("objectiveGeneration",it)}
+                        }
+                }.getOrDefault(row)
+            }
+        }
     }
     private fun phase(c:Context,w:JSONObject,next:String,note:String){
         w.put("phase",next).put("note",note).put("due",0L).put("failures",0);put(c,w)
@@ -665,7 +694,7 @@ internal object NexusOriginalInitiative {
         "E02"->"Invent an original realistic scene or costume design with coherent camera, wardrobe, environment, material and lighting."
         "E03"->"Invent an editable original three-dimensional creature, prop or environment. Describe volumes, links, shapes, materials and functions."
         "E04"->"Invent an original short animation with concrete action, movement, transitions, camera and conclusion."
-        "E05"->"Invent an entirely original music direction with rhythmic development, dynamics, melodic character, arrangement and contrast. Describe actual tempo, meter, form and roles where useful. No existing songs, melodies or performers."
+        "E05"->"Invent an entirely original music direction with rhythmic development, dynamics, melodic character, arrangement and contrast. "+NexusOriginalMusicDirection.REQUEST
         "E06"->"Write the actual words of an original expressive English narration or monologue. Do not copy any existing script or performer."
         else->error("Unsupported original work")
     }
@@ -728,7 +757,13 @@ internal object NexusOriginalInitiative {
                 append(nativeDirection(w.getString("profile")))
                 val continuity=w.optJSONObject("source")
                 if(continuity!=null){
-                    if(w.getString("profile")=="E05")append("\nContinue an existing original musical project with a new composition and musical identity, without reproducing the earlier score or recording. Prior original direction: ")
+                    if(w.getString("profile")=="E05"){
+                        append("\nContinue an existing original musical project with a distinct newly composed work, without reproducing the earlier score or recording. ")
+                        continuity.optJSONObject("originalMusicalIdentity")?.getJSONObject("definition")?.let{definition->
+                            append("The working project identity remains ").append(definition.getString("name")).append("; broad character: ").append(definition.getString("character")).append(". Create new form and arrangement. ")
+                        }
+                        append("Prior original direction: ")
+                    }
                     else append("\nContinue an existing original universe from the verified authored passage, not a copied external work. Respect the established events. ")
                     if(w.getString("profile")=="E07"&&continuity.has("series")){
                         val projection=validateSeries(c,w,signal).orEmpty()
@@ -794,7 +829,7 @@ internal object NexusOriginalInitiative {
         val ordered=candidates.sortedWith(compareBy<Int>{quality(ideas.getJSONObject(it)).first}
             .thenByDescending{quality(ideas.getJSONObject(it)).second}.thenByDescending{quality(ideas.getJSONObject(it)).third}
             .thenBy{if(w.optBoolean("explore"))-it else it})
-        val selected=ordered.first()
+        val selected=if(w.getString("profile")=="E05")ordered.firstOrNull{NexusOriginalMusicDirection.parse(ideas.getJSONObject(it).getString("text"))!=null}?:ordered.first() else ordered.first()
         w.put("selected",selected).put("proposalObservation",JSONArray(candidates.map{i->
             val q=quality(ideas.getJSONObject(i))
             JSONObject().put("index",i).put("repeatedLines",q.first).put("nativeClaims",q.second).put("wordVariation",q.third)
@@ -1107,12 +1142,91 @@ internal object NexusOriginalInitiative {
             // A complete original song uses the existing E06 vocal performance
             // and its measured clock. If the lyric proposal is unfinished, do
             // not label the instrumental result a finished song.
-            val authored=w.optJSONObject("soundPlan")?.let{NexusOriginalEnsemble.Plan.read(it)}?:NexusOriginalEnsemble.Plan(
-                idea,listOf("melodic lead","harmonic development","rhythmic foundation"),108,4,16,w.getString("id"),null,
-                lyrics=originalLyrics).also{
-                w.put("soundPlan",it.wire());put(c,w)
+            val previous=w.optJSONObject("source")?.takeIf{it.has("musicalPlan")}
+            // Revalidate the exact retained original work, identity and
+            // noninvertible measurement before conditioning a new project
+            // member. No external Artist or prior score/audio is reused.
+            fun priorContext():JSONObject?{
+                val source=previous?:return null
+                val context=source.optJSONObject("originalMusicalIdentity")?:return null
+                val prior=checkNotNull(load(c,source.getString("id")))
+                require(prior.getString("phase")=="finished"&&prior.getString("project")==project&&prior.getString("profile")=="E05"&&
+                    p.same(prior.getJSONObject("result"),source.getJSONObject("source"))&&p.same(prior.getJSONObject("soundPlan"),source.getJSONObject("musicalPlan")))
+                val priorMix=source.getJSONObject("source").getJSONObject("mix")
+                val registry=NexusRegistry(c);val exact=checkNotNull(registry.findLocation(priorMix.getLong("location"),priorMix.getString("sha")))
+                require(registry.retainedOutput(exact)&&exact.length==priorMix.getLong("bytes"))
+                val retained=prior.getJSONObject("originalMusicalIdentity")
+                require(p.same(retained,context))
+                val definition=retained.getJSONObject("definition");val observation=retained.getJSONObject("observation")
+                NexusOriginalMusicDirection.validateObservation(observation)
+                val plan=NexusOriginalEnsemble.Plan.read(prior.getJSONObject("soundPlan"))
+                require(plan.artistSha==null&&p.same(checkNotNull(plan.musicalContext).getJSONObject("definition"),definition)&&
+                    observation.getString("mixSha256")==exact.sha256&&observation.getString("planSha256")==p.digest(plan.wire()))
+                return NexusOriginalMusicDirection.context(definition,observation)
             }
+            val inherited=priorContext()
+            val authored=w.optJSONObject("soundPlan")?.let{NexusOriginalEnsemble.Plan.read(it)}?:run{
+                var authoredLiteral=idea
+                var proposed=NexusOriginalMusicDirection.parse(authoredLiteral)
+                if(proposed==null&&!w.has("explicitBrief")&&!w.has("derivedBrief")){
+                    val receipt=w.optJSONObject("musicalArrangementReceipt")?:nativeIdea(c,binding(c,w,"ideation"),
+                        NexusOriginalMusicDirection.REQUEST+"\nKeep the intended original concept and author its independently executable arrangement: "+idea,signal).also{
+                        w.put("musicalArrangementReceipt",it);put(c,w)
+                    }
+                    if(receipt.getBoolean("complete")&&p.digest(receipt.getString("text"))==receipt.getString("literalSha256")){
+                        authoredLiteral=receipt.getString("text")
+                        proposed=NexusOriginalMusicDirection.parse(authoredLiteral)
+                    }
+                }
+                val priorPlan=if(w.has("derivedBrief"))previous?.let{NexusOriginalEnsemble.Plan.read(it.getJSONObject("musicalPlan"))}else null
+                if(proposed==null&&priorPlan==null&&!w.has("explicitBrief")){
+                    failure(c,w,"native-musical-arrangement-unresolved",JSONObject().put("idea",p.digest(idea)).put("arrangement",w.optJSONObject("musicalArrangementReceipt")))
+                    phase(c,w,"unfinished","Acquired native direction did not establish exact original arrangement controls; prior works preserved")
+                    return
+                }
+                val context=inherited?:proposed?.takeIf{!w.has("explicitBrief")}?.let{
+                    NexusOriginalMusicDirection.context(NexusOriginalMusicDirection.definition(project,w.getString("id"),idea,it,authoredLiteral))
+                }
+                // A source-derived independent piece may retain the prior
+                // authored clock/roles as a starting point, but always has
+                // a fresh native seed and no copied score or performance.
+                NexusOriginalEnsemble.Plan(idea,proposed?.roles?:priorPlan?.roles?:listOf("melodic lead","harmonic development","rhythmic foundation"),
+                    proposed?.bpm?:priorPlan?.bpm?:108,proposed?.beats?:priorPlan?.beats?:4,proposed?.bars?:priorPlan?.bars?:16,
+                    w.getString("id"),null,lyrics=originalLyrics,musicalContext=context).also{
+                    w.put("soundPlan",it.wire());put(c,w)
+                }
+            }
+            authored.musicalContext?.let{context->
+                // A resumed plan must still be the exact authored control
+                // selection that reached native Sound, not a mutable guess.
+                var literal=idea
+                var controls=NexusOriginalMusicDirection.parse(literal)
+                if(controls==null)w.optJSONObject("musicalArrangementReceipt")?.let{receipt->
+                    require(receipt.getBoolean("complete")&&p.digest(receipt.getString("text"))==receipt.getString("literalSha256"))
+                    literal=receipt.getString("text");controls=NexusOriginalMusicDirection.parse(literal)
+                }
+                if(controls!=null){
+                    val selected=checkNotNull(controls)
+                    require(authored.roles==selected.roles&&authored.bpm==selected.bpm&&authored.beats==selected.beats&&authored.bars==selected.bars)
+                    if(inherited==null)require(p.same(context,NexusOriginalMusicDirection.context(
+                        NexusOriginalMusicDirection.definition(project,w.getString("id"),idea,selected,literal))))
+                }else {
+                    require(w.has("derivedBrief")&&inherited!=null)
+                    val before=NexusOriginalEnsemble.Plan.read(checkNotNull(previous).getJSONObject("musicalPlan"))
+                    require(authored.roles==before.roles&&authored.bpm==before.bpm&&authored.beats==before.beats&&authored.bars==before.bars)
+                }
+            }
+            if(inherited!=null)require(p.same(checkNotNull(authored.musicalContext),inherited))
             val native=NexusOriginalEnsemble.run(c,pin,project,authored,signal,verifyOriginalMaster=true){}
+            native.originalMusicalObservation?.let{observation->
+                // Only real retained independent compositions contribute;
+                // this is a working authored identity, not a K05 voice or a
+                // claim of independently learned artist recognition.
+                NexusOriginalMusicDirection.validateObservation(observation)
+                require(observation.getString("mixSha256")==native.mix.item.sha256&&observation.getString("planSha256")==p.digest(authored.wire()))
+                w.put("originalMusicalIdentity",JSONObject().put("definition",checkNotNull(authored.musicalContext).getJSONObject("definition"))
+                    .put("observation",observation))
+            }
             native.mix.correction?.let{correction->
                 w.put("actualMasterCorrection",correction)
                 val final=if(correction.optBoolean("selected"))correction.optJSONObject("after")else correction.optJSONObject("before")
@@ -1579,7 +1693,11 @@ internal object NexusOriginalInitiative {
                     val direction=plan.getString("brief")
                     if(derivedOnly)require(direction==authoredBrief(item)&&chosen(item).getBoolean("complete")&&chosen(item).getString("literalSha256")==p.digest(chosen(item).getString("text")))
                     return JSONObject().put("id",item.getString("id")).put("project",project).put("source",source)
-                        .put("excerpt",direction).put("excerptSha",p.digest(direction)).put("musicalPlan",plan)
+                        .put("excerpt",direction).put("excerptSha",p.digest(direction)).put("musicalPlan",plan).apply{
+                            item.optJSONObject("originalMusicalIdentity")?.takeIf{!item.has("explicitBrief")}?.let{identity->
+                                put("originalMusicalIdentity",identity)
+                            }
+                        }
                 }
                 require(source.optString("profile")=="E07")
                 val uri=Uri.Builder().scheme("content").authority(c.packageName+".generated-content").appendPath("E07")

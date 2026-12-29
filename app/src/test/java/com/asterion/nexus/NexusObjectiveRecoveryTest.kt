@@ -33,6 +33,20 @@ class NexusObjectiveRecoveryTest {
             assertNull(NexusPersistentIntent.recoveryWitness(1,failed,2,invalid,"d".repeat(64)))
         }
     }
+    @Test fun storedRecoveryCanOnlyExplainTheExactHistoricalActorAndWork(){
+        val prior=JSONObject(failed.toString()).put("ideationProducerSha","e".repeat(64))
+        val after=candidate().put("ideationProducerSha","f".repeat(64))
+        val proof=checkNotNull(NexusPersistentIntent.recoveryWitness(1L,prior,2L,after,"d".repeat(64)))
+        assertNull(NexusPersistentIntent.checkedRetainedRecovery(1L,prior,2L,after,old,"e".repeat(64),true))
+        after.put("recovery",proof)
+        assertNotNull(NexusPersistentIntent.checkedRetainedRecovery(1L,prior,2L,after,old,"e".repeat(64),true))
+        assertNotNull(NexusPersistentIntent.checkedRetainedRecovery(1L,prior,2L,after,old,"a".repeat(64),false))
+        assertNull(NexusPersistentIntent.checkedRetainedRecovery(1L,prior,2L,after,new,"e".repeat(64),true))
+        assertNull(NexusPersistentIntent.checkedRetainedRecovery(1L,prior,2L,after,old,"a".repeat(64),true))
+        assertNull(NexusPersistentIntent.checkedRetainedRecovery(1L,prior,2L,after.put("verifiedCloud",false),old,"e".repeat(64),true))
+        after.put("verifiedCloud",true).getJSONObject("recovery").put("ownerAccepted",true)
+        assertNull(NexusPersistentIntent.checkedRetainedRecovery(1L,prior,2L,after,old,"e".repeat(64),true))
+    }
     @Test fun oldCompletedRecurrenceUsesRealReceiptForRejectedPairFence(){
         val row=JSONObject().put("kind","creative").put("mode","recurring")
         assertFalse(NexusPersistentIntent.avoidsRecurringRejected(row))

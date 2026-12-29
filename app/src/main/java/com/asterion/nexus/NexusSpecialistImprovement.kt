@@ -17,7 +17,7 @@ import org.json.JSONObject
 internal object NexusSpecialistImprovement {
     private val p=NexusCorpusProtocol
     private val store=NexusIntegratedExecutables
-    private class Ledger(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-specialist-improvement.db",null,2){
+    private class Ledger(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-specialist-improvement.db",null,3){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE observations(profile TEXT NOT NULL,signature TEXT NOT NULL,source TEXT NOT NULL,event TEXT NOT NULL,producer TEXT NOT NULL,receipt TEXT NOT NULL,seen INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(profile,signature,source,event)) WITHOUT ROWID")
             db.execSQL("CREATE INDEX issue_profile ON observations(profile,signature,producer,seen)")
@@ -32,7 +32,17 @@ internal object NexusSpecialistImprovement {
             db.execSQL("CREATE TABLE control_report(profile TEXT NOT NULL,id TEXT NOT NULL,offered INTEGER NOT NULL,disposition TEXT,acknowledged INTEGER,PRIMARY KEY(profile,id)) WITHOUT ROWID")
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            require(oldVersion==1&&newVersion==2);createReports(db)
+            require(oldVersion in 1..2&&newVersion==3)
+            if(oldVersion==1)createReports(db)
+            // Old in-progress journals attributed incomplete native E07
+            // concept receipts to the downstream producer. Preserve those
+            // rows as historical evidence, not current specialist diagnoses.
+            // Replay only the bounded retained failure journal (never the
+            // Library), which can recover a frozen ideation binding where
+            // the actual work still exists. Unrecoverable rows stay held.
+            val legacy=p.digest(JSONObject().put("failureCode","native-idea-incomplete").put("failureKind","native-output"))
+            db.execSQL("UPDATE observations SET source='legacy-production' WHERE source='production' AND signature=?",arrayOf(legacy))
+            db.execSQL("UPDATE creative_frontier SET updated=0,id='' WHERE slot=1")
         }
     }
     private inline fun <T> read(c:Context,block:(SQLiteDatabase)->T):T{
@@ -102,12 +112,25 @@ internal object NexusSpecialistImprovement {
         val kind=NexusImprovementEvidencePolicy.production(code,text(row,"operation"))?:return false
         val receipt=row.optString("receiptSha").takeIf(p.sha::matches)?:return false
         val key=JSONObject().put("failureCode",code).put("failureKind",kind)
+        if(NexusImprovementEvidencePolicy.ideation(code)){
+            // Only the actual acquired E07 ideator can be attributed this
+            // native concept outcome. The intended output discipline is a
+            // separate context; do not aggregate it with E07 novel failures.
+            val downstream=text(row,"workProfile");val target=text(row,"workProducerSha")
+            if(!NexusImprovementEvidencePolicy.attributedIdeation(profile,text(row,"executionRole"),text(row,"operation"),downstream,target))return false
+            key.put("operation","nativeWritingSection").put("executionRole","ideation").put("workProfile",downstream)
+        }
         if(kind=="software-capability"){
             val operation=text(row,"operation");if(operation.isEmpty())return false
             key.put("operation",operation)
         }
         val body=p.copy(key).put("source","ordinary-production").put("work",work).put("producer",producer)
             .put("producerRevision",text(row,"producerRevision")).put("causeIdentified",false)
+        row.optString("objective").takeIf(p.uuid::matches)?.let{id->
+            body.put("objective",id)
+            row.optLong("objectiveGeneration",0L).takeIf{it>0}?.let{body.put("objectiveGeneration",it)}
+        }
+        if(NexusImprovementEvidencePolicy.ideation(code))body.put("workProducer",row.getString("workProducerSha"))
         if(p.sha.matches(receipt))body.put("receipt",receipt)
         return write(c){observation(it,profile,p.digest(key),"production",work,producer,receipt,body)}
     }
@@ -194,7 +217,7 @@ internal object NexusSpecialistImprovement {
         require(profile in store.profiles&&offset>=0&&limit in 1..50)
         val current=runCatching{store.editions(c,profile).firstOrNull()?.sha}.getOrNull()
         return write(c){db->
-        val rows=db.rawQuery("""SELECT signature,source,COUNT(DISTINCT event),COUNT(DISTINCT producer),MAX(seen) FROM observations WHERE profile=?
+        val rows=db.rawQuery("""SELECT signature,source,COUNT(DISTINCT event),COUNT(DISTINCT producer),MAX(seen) FROM observations WHERE profile=? AND source IN ('diagnosis','production')
             GROUP BY signature,source HAVING COUNT(DISTINCT event)>=2 ORDER BY MAX(seen) DESC,signature,source LIMIT ? OFFSET ?""",
             arrayOf(profile,(limit+1).toString(),offset.toString())).use{r->buildList{while(r.moveToNext()){
                 add(JSONObject().put("signature",r.getString(0)).put("source",r.getString(1))
@@ -216,7 +239,18 @@ internal object NexusSpecialistImprovement {
             // This establishes a concrete route gap, not the cause of the
             // measured deficit. A signed independent controlled intervention
             // exists but the ordinary application cannot execute that action.
-            val kind=NexusImprovementEvidencePolicy.route(source,actual.optString("failureKind"),actual.optString("reason"),selected,unsupported.isNotEmpty())
+            val recoveries=if(source=="production")evidence.mapNotNull{historical->
+                // Keep the correct actor (ideation vs downstream generation)
+                // and exact historical work/producer binding. Successful
+                // output in some other project cannot resolve this receipt.
+                runCatching{NexusPersistentIntent.retainedRecovery(c,historical.optString("objective"),historical.optLong("objectiveGeneration",0),
+                    historical.optString("work"),historical.optString("producer"),historical.optString("executionRole")=="ideation")}.getOrNull()
+            }else emptyList()
+            val allObservedRecovered=recoveries.isNotEmpty()&&recoveries.size==evidence.size&&row.getLong("distinctOutcomes")==evidence.size.toLong()
+            val kind=if(allObservedRecovered)"recorded-scope-recovery-observed" else
+                NexusImprovementEvidencePolicy.route(source,actual.optString("failureKind"),actual.optString("reason"),selected,unsupported.isNotEmpty())
+            if(recoveries.isNotEmpty())row.put("recordedOperationalRecoveries",JSONArray(recoveries))
+                .put("allRecordedOutcomesHaveScopeRecovery",allObservedRecovered).put("recoveryIsGlobalQualification",false)
             if(unsupported.isNotEmpty())row.put("unsupportedQualifiedActions",JSONArray(unsupported))
             row.put("latestProducer",producer)
             row.put("evidence",JSONArray(evidence)).put("route",kind).put("causeIdentified",false).put("softwareChangeAuthorized",false)

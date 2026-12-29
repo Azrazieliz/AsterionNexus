@@ -11,6 +11,16 @@ class NexusImprovementEvidencePolicyTest {
         assertEquals("exact-criterion-unverified",p.route("diagnosis","","failed_or_unverified",""))
         assertEquals("no-meaningful-gain",p.route("diagnosis","","no_meaningful_gain",""))
     }
+    @Test fun nativeConceptFailuresMustBelongToTheirActualE07Actor(){
+        assertTrue(p.ideation("native-idea-incomplete"));assertTrue(p.ideation("native-idea-repetition"))
+        assertFalse(p.ideation("writing-native-incomplete"))
+        assertTrue(p.attributedIdeation("E07","ideation","nativeWritingSection","E01","a".repeat(64)))
+        assertFalse(p.attributedIdeation("E01","ideation","nativeWritingSection","E01","a".repeat(64)))
+        assertFalse(p.attributedIdeation("E07","","nativeWritingSection","E01","a".repeat(64)))
+        assertFalse(p.attributedIdeation("E07","ideation","nativeWritingSection","E01","unknown"))
+        for(code in listOf("native-idea-repetition","geometry-required-original-not-consumed","artwork-required-composition-not-consumed","animation-required-original-not-consumed"))
+            assertEquals("native-output",p.production(code,""))
+    }
     @Test fun softwareEscalationRequiresActualOperationAndDoesNotConvertOutputFailure(){
         assertNull(p.production("native-software-operation-unavailable",""))
         assertEquals("software-capability",p.production("native-software-operation-unavailable","native-operation"))
