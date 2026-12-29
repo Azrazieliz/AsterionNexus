@@ -138,8 +138,10 @@ internal object NexusCanonicalNaming{
             if(ext=="glb"){
                 val direct=NexusModelInput.directGlb(c,uri,signal)
                     ?:error("Dependency-sensitive model: retain its original path")
-                NexusGltfAdmission.inspectForViewer(direct.buffer.duplicate(),direct.budget.sourceBytes,
-                    direct.budget.metadataBytes,direct.budget.renderBytes)
+                // This is structural dependency qualification, not a render
+                // dispatch: don't require the unused GPU working allocation.
+                NexusGltfAdmission.inspectForQualification(direct.buffer.duplicate(),direct.budget.sourceBytes,
+                    direct.budget.metadataBytes)
                 return
             }
             // A packaged model may contain its own internal dependencies.

@@ -85,4 +85,30 @@ complete.mp4
             assertTrue(runCatching{NexusDownloadV11Segmented.dashPlan(manifest(invalid),url,"ja"){false}}.isFailure)
     }
 
+    @Test fun clockedHlsDiscontinuityRequiresActualAbsoluteAlignedRenditions(){
+        fun playlist(prefix:String) = """#EXTM3U
+#EXT-X-MAP:URI="$prefix-init0.mp4"
+#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z
+#EXTINF:3.200000,
+$prefix-0.m4s
+#EXT-X-DISCONTINUITY
+#EXT-X-MAP:URI="$prefix-init1.mp4"
+#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:03.200000Z
+#EXTINF:3.200000,
+$prefix-1.m4s
+#EXT-X-ENDLIST"""
+        val location="https://media.example.org/album/index.m3u8"
+        fun plan(video:String,audio:String?)=NexusDownloadV11Segmented.hlsEpochPlan(video,location,audio,location,"ja",false,"fixture")
+        val video=playlist("v");val audio=playlist("a")
+        val aligned=plan(video,audio)
+        assertEquals(listOf(0L,3200000L),aligned.epochs.map{it.startUs})
+        assertEquals(1L,aligned.epochToleranceUs)
+        assertEquals(listOf("v-init1.mp4","v-1.m4s"),aligned.epochs.last().video.parts.map{it.url.substringAfterLast('/')})
+        assertEquals("ja",aligned.epochs.last().audio?.language)
+        assertTrue(runCatching{plan(video,audio.replace("03.200000","03.200001"))}.isFailure)
+        assertTrue(runCatching{plan(video.replace("03.200000","03.199999"),null)}.isFailure)
+        assertTrue(runCatching{plan(video.replace("#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:03.200000Z\n",""),null)}.isFailure)
+        assertTrue(runCatching{plan(video.replace("#EXT-X-DISCONTINUITY","#EXT-X-DISCONTINUITY\n#EXT-X-GAP"),null)}.isFailure)
+        assertTrue(runCatching{plan(video.replace("#EXT-X-DISCONTINUITY","#EXT-X-DISCONTINUITY\n#EXT-X-KEY:METHOD=AES-128,URI=\"protected\""),null)}.isFailure)
+    }
 }

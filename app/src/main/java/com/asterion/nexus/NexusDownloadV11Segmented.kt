@@ -30,7 +30,7 @@ internal object NexusDownloadV11Segmented {
                               val format:String,val audioExpected:Boolean=false,val presentationOffset:Pair<Long,Long> = 0L to 1L)
     internal data class Epoch(val startUs:Long,val durationUs:Long,val video:Track,val audio:Track?)
     internal data class Plan(val video:Track,val audio:Track?,val subtitle:Part?,val identity:String,val duration:Double,
-                             val epochs:List<Epoch> = emptyList())
+                             val epochs:List<Epoch> = emptyList(),val epochToleranceUs:Long=1000L)
     private data class Text(val text:String,val address:String)
     private val attr=Regex("""([A-Z0-9-]+)=("[^"]*"|[^,]+)""")
     private fun attributes(line:String)=attr.findAll(line.substringAfter(':')).associate{it.groupValues[1] to it.groupValues[2].trim('"')}
@@ -176,7 +176,7 @@ internal object NexusDownloadV11Segmented {
     internal fun hlsTrack(raw:String,address:String,role:String,language:String?=null,expectedAudio:Boolean=false):Track{
         val lines=raw.lineSequence().map(String::trim).filter(String::isNotBlank).toList()
         require(lines.firstOrNull()=="#EXTM3U"&&lines.any{it=="#EXT-X-ENDLIST"}){"Only a finite complete media playlist is admitted"}
-        require(lines.none{it.startsWith("#EXT-X-STREAM-INF")||it.startsWith("#EXT-X-DISCONTINUITY")||
+        require(lines.none{it.startsWith("#EXT-X-STREAM-INF")||it=="#EXT-X-DISCONTINUITY"||it=="#EXT-X-GAP"||it.startsWith("#EXT-X-SKIP:")||
             it.startsWith("#EXT-X-KEY:")&&attributes(it)["METHOD"]!="NONE"}){"Protected or discontinuous media requires a separately verified transport"}
         val parts=ArrayList<Part>()
         var init:Part?=null;var duration:Double?=null;var total=0.0;var nextRange:String?=null
@@ -209,6 +209,84 @@ internal object NexusDownloadV11Segmented {
         require(duration==null&&nextRange==null&&parts.any{!it.initialization})
         return Track(role,language,parts,total,if(init==null)"ts" else "fmp4",expectedAudio)
     }
+    /** A discontinuity is an independently timed epoch, not permission
+     * to concatenate arbitrary EXTINF durations. Require an actual absolute
+     * publisher clock on every epoch, exact decimal extent, complete finite
+     * original membership and compatible subsequent native packet readback. */
+    private data class HlsClock(val anchor:java.time.Instant,val durationUs:Long,val track:Track)
+    private fun hlsClocked(raw:String,address:String,role:String,language:String?,expectedAudio:Boolean):List<HlsClock>{
+        val lines=raw.lineSequence().map(String::trim).filter(String::isNotBlank).toList()
+        require(lines.firstOrNull()=="#EXTM3U"&&lines.lastOrNull()=="#EXT-X-ENDLIST"&&lines.count{it=="#EXT-X-ENDLIST"}==1)
+        require(lines.none{it=="#EXT-X-GAP"||it.startsWith("#EXT-X-SKIP:")||it.startsWith("#EXT-X-PART:")||
+            it.startsWith("#EXT-X-PRELOAD-HINT:")||it=="#EXT-X-I-FRAMES-ONLY"||it.startsWith("#EXT-X-DEFINE:")||it.startsWith("#EXT-X-STREAM-INF")||
+            it.startsWith("#EXT-X-SESSION-KEY:")||it.startsWith("#EXT-X-KEY:")&&attributes(it)["METHOD"]!="NONE"}){
+            "Incomplete or protected HLS epoch inventory"
+        }
+        val result=ArrayList<HlsClock>();var fragments=ArrayList<String>()
+        var initialization:String?=null;var explicitMap=false;var anchor:java.time.Instant?=null
+        var epochUs=0L;var pendingUs:Long?=null;var pendingDate:java.time.Instant?=null
+        fun finish(){
+            require(pendingUs==null&&pendingDate==null&&epochUs>0L&&anchor!=null){"HLS discontinuity lacks complete independent clock"}
+            val track=hlsTrack((listOf("#EXTM3U")+fragments+"#EXT-X-ENDLIST").joinToString("\n"),address,role,language,expectedAudio)
+            require(track.format=="fmp4"){"Discontinuous transport-stream clocks are not yet independently verified"}
+            val start=checkNotNull(anchor)
+            result.lastOrNull()?.let{previous->require(previous.anchor.plusNanos(Math.multiplyExact(previous.durationUs,1000L))==start){
+                "HLS absolute epoch clocks contradict declared contiguous membership"
+            }}
+            result+=HlsClock(start,epochUs,track)
+            fragments=ArrayList();initialization?.let{fragments+=it};anchor=null;epochUs=0L;explicitMap=false
+        }
+        for(line in lines){
+            when{
+                line=="#EXT-X-DISCONTINUITY"->finish()
+                line.startsWith("#EXT-X-MAP:")->{
+                    require(epochUs==0L&&pendingUs==null&&!explicitMap){"HLS initialization changed inside its clock epoch"}
+                    explicitMap=true
+                    initialization?.let{if(fragments.firstOrNull()==it)fragments.removeAt(0)}
+                    initialization=line;fragments+=line
+                }
+                line.startsWith("#EXT-X-PROGRAM-DATE-TIME:")->{
+                    require(pendingDate==null)
+                    pendingDate=try{java.time.OffsetDateTime.parse(line.substringAfter(':')).toInstant()}
+                        catch(e:Exception){throw IOException("Invalid HLS absolute program clock",e)}
+                }
+                line.startsWith("#EXTINF:")->{
+                    require(pendingUs==null)
+                    pendingUs=try{java.math.BigDecimal(line.substringAfter(':').substringBefore(',')).movePointRight(6).longValueExact()}
+                        catch(e:Exception){throw IOException("HLS epoch duration lacks exact integral microsecond declaration",e)}
+                    require(checkNotNull(pendingUs)>0L);fragments+=line
+                }
+                line.startsWith("#EXT-X-BYTERANGE:")->fragments+=line
+                !line.startsWith('#')->{
+                    val extent=checkNotNull(pendingUs){"HLS member lacks declared duration"}
+                    if(epochUs==0L){
+                        require(pendingDate!=null&&checkNotNull(pendingDate).nano%1000==0){"HLS epoch lacks its independent absolute start"}
+                        anchor=pendingDate
+                    }else pendingDate?.let{date->require(date==checkNotNull(anchor).plusNanos(Math.multiplyExact(epochUs,1000L))){
+                        "HLS fragment absolute clock contradicts its declared preceding extent"
+                    }}
+                    epochUs=Math.addExact(epochUs,extent);pendingDate=null;pendingUs=null;fragments+=line
+                }
+            }
+        }
+        finish()
+        return result
+    }
+    internal fun hlsEpochPlan(videoRaw:String,videoAddress:String,audioRaw:String?,audioAddress:String?,language:String?,
+                              expectedAudio:Boolean,identity:String):Plan{
+        val videos=hlsClocked(videoRaw,videoAddress,"video",null,expectedAudio)
+        val audios=audioRaw?.let{hlsClocked(it,checkNotNull(audioAddress),"audio",language,false)}
+        require(videos.size>1&&(audios==null||audios.size==videos.size)){"Selected HLS rendition epoch inventories disagree"}
+        val epochs=ArrayList<Epoch>();var cursor=0L
+        for(i in videos.indices){
+            val video=videos[i];val audio=audios?.get(i)
+            require(audio==null||audio.anchor==video.anchor&&audio.durationUs==video.durationUs){
+                "Selected HLS audio/video absolute epoch clocks disagree"
+            }
+            epochs+=Epoch(cursor,video.durationUs,video.track,audio?.track);cursor=Math.addExact(cursor,video.durationUs)
+        }
+        return Plan(epochs.first().video,epochs.first().audio,null,identity,cursor/1_000_000.0,epochs,epochToleranceUs=1L)
+    }
     private fun originalAudio(rows:List<Map<String,String>>,language:String?):Map<String,String>?{
         if(rows.isEmpty())return null
         val matching=language?.let{want->rows.filter{it["LANGUAGE"].equals(want,true)}}.orEmpty()
@@ -222,7 +300,9 @@ internal object NexusDownloadV11Segmented {
         return candidates.singleOrNull()?:candidates.singleOrNull{it["DEFAULT"]=="YES"}
     }
     private fun hlsPlan(reader:Reader,root:Text,wantedLanguage:String?):Plan{
+        require(root.text.lineSequence().none{it.trim().startsWith("#EXT-X-SESSION-KEY:")}){"Protected HLS session initialization is not admitted"}
         if(!root.text.contains("#EXT-X-STREAM-INF:")){
+            if(root.text.lineSequence().any{it.trim()=="#EXT-X-DISCONTINUITY"})return hlsEpochPlan(root.text,root.address,null,null,null,false,digest("hls-epochs/1\n"+root.address+"\n"+root.text))
             val video=hlsTrack(root.text,root.address,"video")
             return Plan(video,null,null,digest(root.text),video.duration)
         }
@@ -252,12 +332,16 @@ internal object NexusDownloadV11Segmented {
                     require(declared.isNotEmpty()){"Selected audio group is missing"}
                     originalAudio(declared,wantedLanguage)
                 }
-                val video=hlsTrack(media.text,media.address,"video",expectedAudio=audio!=null&&audio["URI"].isNullOrBlank()||
-                    variant.info["CODECS"]?.split(',')?.any{it.trim().startsWith("mp4a")||it.trim().startsWith("ac-3")||it.trim().startsWith("ec-3")}==true&&audioGroup==null)
-                val separate=audio?.get("URI")?.takeIf{it.isNotBlank()}?.let{url->
-                    val original=reader.text(resolved(root.address,url))
-                    original to hlsTrack(original.text,original.address,"audio",audio?.get("LANGUAGE"))
+                val expectedAudio=audio!=null&&audio["URI"].isNullOrBlank()||
+                    variant.info["CODECS"]?.split(',')?.any{it.trim().startsWith("mp4a")||it.trim().startsWith("ac-3")||it.trim().startsWith("ec-3")}==true&&audioGroup==null
+                val audioText=audio?.get("URI")?.takeIf{it.isNotBlank()}?.let{reader.text(resolved(root.address,it))}
+                if(listOfNotNull(media,audioText).any{it.text.lineSequence().any{line->line.trim()=="#EXT-X-DISCONTINUITY"}}){
+                    val identity=digest("hls-epochs/1\n"+root.address+"\n"+root.text+"\n"+media.address+"\n"+media.text+
+                        "\n"+audioText?.address.orEmpty()+"\n"+audioText?.text.orEmpty())
+                    return hlsEpochPlan(media.text,media.address,audioText?.text,audioText?.address,audio?.get("LANGUAGE"),expectedAudio,identity)
                 }
+                val video=hlsTrack(media.text,media.address,"video",expectedAudio=expectedAudio)
+                val separate=audioText?.let{it to hlsTrack(it.text,it.address,"audio",audio?.get("LANGUAGE"))}
                 val subtitle=variant.info["SUBTITLES"]?.let{group->english(groups.filter{it["TYPE"]=="SUBTITLES"&&it["GROUP-ID"]==group})}
                     ?.get("URI")?.takeIf{it.isNotBlank()}?.let{url->
                         // A single existing WebVTT is a faithful optional
@@ -769,13 +853,13 @@ internal object NexusDownloadV11Segmented {
         }
         return roles
     }
-    private fun epochOriginMatches(origin:Long,offset:Pair<Long,Long>):Boolean{
+    private fun epochOriginMatches(origin:Long,offset:Pair<Long,Long>,tolerance:Long):Boolean{
         if(origin<0L)return false
-        if(origin<=1000L)return true // actual extractor-normalized period clock
+        if(origin<=tolerance)return true // actual extractor-normalized period clock
         val scale=java.math.BigInteger.valueOf(offset.second)
         val actual=java.math.BigInteger.valueOf(origin)*scale
         val expected=java.math.BigInteger.valueOf(offset.first)*java.math.BigInteger.valueOf(1_000_000L)
-        return (actual-expected).abs()<=scale*java.math.BigInteger.valueOf(1000L)
+        return (actual-expected).abs()<=scale*java.math.BigInteger.valueOf(tolerance)
     }
     /** Each independently verified period is demuxed on its own actual
      * initialization/clock. Only exact compatible packets then enter the
@@ -783,6 +867,7 @@ internal object NexusDownloadV11Segmented {
      * sample trim, synthetic silence/video, speed change or transcoding. */
     private fun muxEpochs(reader:Reader,plan:Plan,directory:File,output:File,stop:()->Boolean){
         require(plan.epochs.size>1)
+        val tolerance=plan.epochToleranceUs
         if(output.exists())require(output.delete())
         val clockPaths=Array(2){File(directory,"period-clock-"+it+".bin")}
         var clocks:Array<java.io.DataOutputStream>?=null
@@ -802,15 +887,15 @@ internal object NexusDownloadV11Segmented {
                 val sources=ArrayList<Input>()
                 var complete=false
                 try{
-                    val original=selected(video,0)?:throw IOException("DASH period has no video track")
+                    val original=selected(video,0)?:throw IOException("Source epoch has no video track")
                     sources+=original
                     val videoRoles=epochRoles(original.extractor)
                     if(audio!=null){
-                        require(videoRoles==setOf(0)){"DASH separate audio conflicts with the actual video period tracks"}
-                        val selectedAudio=selected(audio,1)?:throw IOException("DASH period has no selected audio packets")
+                        require(videoRoles==setOf(0)){"Source separate audio conflicts with the actual video period tracks"}
+                        val selectedAudio=selected(audio,1)?:throw IOException("Source epoch has no selected audio packets")
                         sources+=selectedAudio
-                        require(epochRoles(selectedAudio.extractor)==setOf(1)){"DASH separate audio resource has unexpected tracks"}
-                    }else if(1 in videoRoles)sources+=selected(video,1)?:throw IOException("DASH multiplexed audio is unavailable")
+                        require(epochRoles(selectedAudio.extractor)==setOf(1)){"Source separate audio resource has unexpected tracks"}
+                    }else if(1 in videoRoles)sources+=selected(video,1)?:throw IOException("Source multiplexed audio is unavailable")
                     require(!epoch.video.audioExpected||sources.size==2){"Selected period audio was not recovered"}
                     val layout=sources.associate{it.role to epochSignature(it.format,it.role)}
                     if(muxer==null){
@@ -819,18 +904,18 @@ internal object NexusDownloadV11Segmented {
                         if(original.format.containsKey("rotation-degrees"))m.setOrientationHint(original.format.getInteger("rotation-degrees"))
                         sources.forEach{outputTracks[it.role]=m.addTrack(it.format)}
                         m.start();started=true
-                    }else require(layout==signatures){"DASH periods have incompatible actual decoder configuration or track layout"}
+                    }else require(layout==signatures){"Source epochs have incompatible actual decoder configuration or track layout"}
                     val m=checkNotNull(muxer)
                     val extent=if(audio!=null)Math.addExact(video.length(),audio.length())else video.length()
                     GalleryRangePolicy.requireSpace(output.parentFile!!.usableSpace,extent)
-                    val origin=sources.map{it.extractor.sampleTime}.minOrNull()?:throw IOException("Empty DASH period")
-                    require(epochOriginMatches(origin,epoch.video.presentationOffset)){
-                        "Actual DASH period origin contradicts the declared aligned presentation epoch"
+                    val origin=sources.map{it.extractor.sampleTime}.minOrNull()?:throw IOException("Empty Source epoch")
+                    require(epochOriginMatches(origin,epoch.video.presentationOffset,tolerance)){
+                        "Actual Source epoch origin contradicts the declared aligned presentation epoch"
                     }
                     val first=LongArray(2){-1L};val last=LongArray(2){-1L};val cadence=LongArray(2);val tailDelta=LongArray(2)
                     for(source in sources){
                         require(source.format.containsKey(MediaFormat.KEY_DURATION)&&
-                            kotlin.math.abs(source.format.getLong(MediaFormat.KEY_DURATION)-epoch.durationUs)<=1000L){
+                            kotlin.math.abs(source.format.getLong(MediaFormat.KEY_DURATION)-epoch.durationUs)<=tolerance){
                             "Actual period track duration has no exact complete declared coverage"
                         }
                     }
@@ -840,16 +925,16 @@ internal object NexusDownloadV11Segmented {
                         val role=input.role;val ex=input.extractor;val size=ex.sampleSize;val flags=ex.sampleFlags
                         val local=Math.subtractExact(ex.sampleTime,origin)
                         require(local>=0L&&local<epoch.durationUs&&flags and (MediaExtractor.SAMPLE_FLAG_ENCRYPTED or MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME)==0){
-                            "DASH source packet falls outside its exact period or is protected/incomplete"
+                            "Source packet falls outside its exact period or is protected/incomplete"
                         }
                         val boundary=first[role]<0L
                         if(boundary){
-                            require(local<=1000L&&(role!=0||flags and MediaExtractor.SAMPLE_FLAG_SYNC!=0)){
+                            require(local<=tolerance&&(role!=0||flags and MediaExtractor.SAMPLE_FLAG_SYNC!=0)){
                                 "Period must begin at its declared clock on a video random-access point"
                             }
                             first[role]=local
-                            if(endOfTrack[role]>=0L)require(kotlin.math.abs(Math.addExact(epoch.startUs,local)-endOfTrack[role])<=1000L){
-                                "Actual adjacent DASH tracks do not share an exact boundary"
+                            if(endOfTrack[role]>=0L)require(kotlin.math.abs(Math.addExact(epoch.startUs,local)-endOfTrack[role])<=tolerance){
+                                "Actual adjacent source tracks do not share an exact boundary"
                             }
                         }else{
                             val delta=Math.subtractExact(local,last[role]);require(delta>0L){"Non-monotonic period timestamps require a different verified remux"}
@@ -868,7 +953,7 @@ internal object NexusDownloadV11Segmented {
                     for(source in sources){val role=source.role
                         require(first[role]>=0L&&tailDelta[role]>0L){"Insufficient actual period packets"}
                         val end=Math.addExact(last[role],tailDelta[role])
-                        require(kotlin.math.abs(end-epoch.durationUs)<=1000L){"Actual track packet cadence cannot prove the complete period end"}
+                        require(kotlin.math.abs(end-epoch.durationUs)<=tolerance){"Actual track packet cadence cannot prove the complete period end"}
                         endOfTrack[role]=Math.addExact(epoch.startUs,end)
                     }
                     witness.endEpoch();complete=true
@@ -893,7 +978,7 @@ internal object NexusDownloadV11Segmented {
                     val f=read.getTrackFormat(i);val role=if(f.getString(MediaFormat.KEY_MIME)=="video/avc")0 else 1
                     require(epochSignature(f,role)==signatures[role]){"Reopened decoder configuration differs"}
                     val end=plan.epochs.last().let{Math.addExact(it.startUs,it.durationUs)}
-                    require(f.containsKey(MediaFormat.KEY_DURATION)&&kotlin.math.abs(f.getLong(MediaFormat.KEY_DURATION)-end)<=1000L){
+                    require(f.containsKey(MediaFormat.KEY_DURATION)&&kotlin.math.abs(f.getLong(MediaFormat.KEY_DURATION)-end)<=tolerance){
                         "Reopened MP4 track duration differs from complete declared presentation"}
                     role
                 }
@@ -903,7 +988,7 @@ internal object NexusDownloadV11Segmented {
                     val role=roles.getValue(read.sampleTrackIndex);val flags=read.sampleFlags;val size=read.sampleSize
                     require(flags and (MediaExtractor.SAMPLE_FLAG_ENCRYPTED or MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME)==0)
                     val pts=read.sampleTime
-                    require(pts>=0L&&kotlin.math.abs(pts-expected[role].readLong())<=1000L){"Reopened period presentation packet clock differs"}
+                    require(pts>=0L&&kotlin.math.abs(pts-expected[role].readLong())<=tolerance){"Reopened period presentation packet clock differs"}
                     data=ensureBuffer(data,size);data.clear();require(read.readSampleData(data,0)==size.toInt())
                     data.position(0);data.limit(size.toInt());actual.observe(role,pts,flags,data);read.advance()
                 }

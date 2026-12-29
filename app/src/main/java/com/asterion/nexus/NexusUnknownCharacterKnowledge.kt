@@ -87,12 +87,11 @@ internal object NexusUnknownCharacterKnowledge {
         fun wire()=JSONObject().put("imageId",image).put("sha256",sha).put("bytes",bytes)
             .put("raster",raster).put("proof",proof).put("sourceRevision",revision).put("ownerConfirmed",false)
     }
-    private fun source(c:Context,image:Int,sha:String,raster:String,proof:String,witness:JSONObject,actual:JSONObject):Original?{
-        if(!p.sha.matches(sha)||!p.sha.matches(proof)||p.digest(actual)!=proof||!NexusUnknownSubjectDiscovery.unknown(actual))return null
-        val taxonomy=witness.optJSONObject("filingTaxonomy")?:return null
-        val namespace=taxonomy.optString("namespace").takeIf(p.uuid::matches)?:return null
-        val active=NexusKnowledgeFiles.current(c,namespace)?:return null
-        if(active.optString("revision")!=taxonomy.optString("revision")||active.optString("sha256")!=taxonomy.optString("sha"))return null
+    private fun source(c:Context,image:Int,sha:String,raster:String,proof:String,witness:JSONObject,actual:JSONObject,s:CancellationSignal):Original?{
+        if(!p.sha.matches(sha)||!p.sha.matches(proof)||p.digest(actual)!=proof||!NexusUnknownSubjectDiscovery.candidateUnknown(actual))return null
+        val taxonomy=NexusUnknownSubjectDiscovery.witnessTaxonomy(witness)?:return null
+        val actualTaxonomy=NexusUnknownSubjectDiscovery.studyTaxonomy(actual,witness.optJSONObject("openSetStudy"))?:return null
+        if(!p.same(taxonomy,actualTaxonomy)||!NexusUnknownSubjectDiscovery.taxonomyCurrent(c,taxonomy,s))return null
         val loc=StandaloneRuntime.nexusRatingSource(image)?:return null
         val revision=exactReviewSourceRevision(image,loc)?:return null
         val bytes=loc.bytes?.takeIf{it>0}?:return null
@@ -117,7 +116,7 @@ internal object NexusUnknownCharacterKnowledge {
             buildList{
                 while(r.moveToNext()&&size<3){
                     s.throwIfCanceled()
-                    val original=source(c,r.getInt(0),r.getString(1),r.getString(2),r.getString(3),JSONObject(r.getString(4)),JSONObject(r.getString(5)))?:continue
+                    val original=source(c,r.getInt(0),r.getString(1),r.getString(2),r.getString(3),JSONObject(r.getString(4)),JSONObject(r.getString(5)),s)?:continue
                     if(none{it.uri==original.uri||it.sha==original.sha||it.raster==original.raster||
                             NexusUnknownSubjectReconsideration.knownSharedSource(db,ref,it.sha,original.sha,s)})add(original)
                 }
@@ -130,7 +129,7 @@ internal object NexusUnknownCharacterKnowledge {
             JOIN fusion_native_recognition_evidence n ON n.image_id=m.image AND n.proof=m.proof AND n.edition=? AND n.authority=?
             WHERE m.image=? AND m.sha=? AND m.raster=? AND m.proof=? AND m.group_id=?""",
             arrayOf(work.scope,ref.edition,ref.authority.toString(),item.image.toString(),item.sha,item.raster,item.proof,work.group),s).use{r->
-            if(!r.moveToFirst())false else source(c,item.image,item.sha,item.raster,item.proof,JSONObject(r.getString(0)),JSONObject(r.getString(1)))==item
+            if(!r.moveToFirst())false else source(c,item.image,item.sha,item.raster,item.proof,JSONObject(r.getString(0)),JSONObject(r.getString(1)),s)==item
         }
     private fun prior(c:Context,db:SQLiteDatabase,roots:Set<String>,s:CancellationSignal):String?{
         val namespaces=mutableSetOf<String>()

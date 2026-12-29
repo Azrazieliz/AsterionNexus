@@ -482,7 +482,7 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
 
     private fun verifyRetainedStudySource(ref:CoreOwnerArtworkAnalysis.Ref,proof:String,evidence:JSONObject,
                                         family:String?,scope:String?,signal:CancellationSignal,current:()->Unit):JSONObject =
-        open(ref,signal,current){native,pin,_,_,_->
+        open(ref,signal,current){native,pin,_,_,rows->
             require(p.digest(evidence)==proof&&evidence.getString("schema")=="nexus.core-native-recognition/1")
             val original=evidence.getJSONObject("original")
             require(p.sha.matches(original.getString("sha256"))&&original.getLong("size")>0)
@@ -504,7 +504,19 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
             val retained=JSONObject().put("source",original).put("proof",proof).put("nativeCheckpoint",witness)
                 .put("producer",pin.namespace).put("producerRevision",pin.revision).put("producerSha256",pin.sha)
                 .put("object",id).put("raster",key)
-            if(family==null||scope==null){require(family==null&&scope==null);current();return@open retained}
+            if(family==null||scope==null){
+                require(family==null&&scope==null)
+                if(evidence.has("openSetStudy")||NexusUnknownSubjectDiscovery.candidateUnknown(evidence)){
+                    require(query(native,pin,id,"/payload/interpretationState")=="grounded-interpretation")
+                    val taxonomy=query(native,pin,id,"/payload/taxonomy") as JSONObject
+                    val subjects=query(native,pin,id,"/payload/identifications") as JSONArray
+                    require(p.same(taxonomy,evidence.getJSONObject("taxonomy"))&&p.canonical(subjects)==p.canonical(evidence.getJSONArray("subjects")))
+                    val observedStudy=noKnownMatchStudy(native,pin,id,subjects,taxonomy,rows)
+                    evidence.optJSONObject("openSetStudy")?.let{study->require(observedStudy?.let{p.same(it,study)}==true)}
+                    observedStudy?.let{retained.put("openSetStudy",it)}
+                }
+                current();return@open retained
+            }
             val state=query(native,pin,id,"/payload/interpretationState") as String
             val taxonomy=query(native,pin,id,"/payload/taxonomy") as JSONObject
             require(state==evidence.getString("interpretation")&&p.same(taxonomy,evidence.getJSONObject("taxonomy")))
@@ -731,6 +743,10 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                     .put("series",subject.seriesName).put("seriesCode",subject.seriesCode).put("prominence",subject.prominence)
                     .put("knowledge",JSONObject().put("namespace",subject.knowledge.namespace).put("revision",subject.knowledge.revision).put("sha",subject.knowledge.sha))
             }))
+            if(state=="grounded-interpretation")try{
+                noKnownMatchStudy(native,pin,id,subjects,taxonomy,rows)?.let{evidence.put("openSetStudy",it)}
+            }catch(cancel:android.os.OperationCanceledException){throw cancel}
+            catch(failure:Exception){signal.throwIfCanceled();current();evidence.put("openSetStudyHold",failure.javaClass.simpleName)}
             val route=if(state=="grounded-interpretation")try{
                 route(native,pin,id,subjects,scene as? JSONObject,taxonomy,rows,recognized,signal,current)
             }catch(cancel:android.os.OperationCanceledException){throw cancel}
@@ -1203,6 +1219,37 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                 recognized
             } finally { signal.setOnCancelListener(native::cancel) }
         }
+    }
+
+    /** Study-only native open-set authority, independent of content
+     * classification and organization. A visible, unresolved RT must not
+     * suppress an independently supported no-known-match observation.
+     * Sole grounded subject only: existing K01 cohort construction uses
+     * whole-original references and cannot assign mixed-scene identities. */
+    private fun noKnownMatchStudy(native:NativePackage,pin:NexusPrivateReviewSource.Binding,id:String,subjects:JSONArray,
+                                  taxonomy:JSONObject,rows:List<NexusPrivateReviewSource.Binding>):JSONObject?{
+        if(subjects.length()!=1)return null
+        val subject=subjects.getJSONObject(0)
+        if(!subject.has("identity")||!subject.isNull("identity")||subject.optString("status")!="unknown-under-calibrated-scope")return null
+        val members=subject.optJSONArray("members")?:return null
+        if(members.length()==0||!(0 until members.length()).all{i->
+                val member=members.getJSONObject(i);val hypothesis=member.optJSONObject("openSetHypothesis")
+                member.optBoolean("pageScanComplete")&&member.optString("status")=="unknown-under-calibrated-scope"&&
+                    hypothesis!=null&&hypothesis.optString("state")=="supported-no-known-match"&&
+                    hypothesis.optBoolean("candidateCoverageComplete")&&hypothesis.optInt("missingCandidateComparisons",-1)==0
+            })return null
+        val catalog=rows.single{it.profile=="K07"}
+        if(taxonomy.optString("namespace")!=catalog.namespace||taxonomy.optString("revision")!=catalog.revision)return null
+        val calibrated=query(native,pin,id,"/payload/calibrations") as JSONObject
+        for(key in listOf("mask_calibration","identity_calibration","knownness_calibration","partition_calibration")){
+            val rule=calibrated.optJSONObject(key)?:return null
+            if(!rule.optBoolean("independent")||rule.optString("revision").isBlank()||!rule.has("evidence")||rule.isNull("evidence"))return null
+        }
+        return JSONObject().put("schema","nexus.e08-calibrated-no-known-match-study/1")
+            .put("taxonomy",JSONObject().put("namespace",catalog.namespace).put("revision",catalog.revision).put("sha",catalog.sha))
+            .put("identityComparisonCalibration",p.digest(calibrated)).put("subject",subject.getString("subject"))
+            .put("candidateCoverageComplete",true).put("identityOnlyStudy",true).put("automaticFilingAuthority",false)
+            .put("identityAccepted",false).put("deletionAuthority",false).put("canonicalWrite",false)
     }
 
     /** Project only completed, calibrated native identities to the existing

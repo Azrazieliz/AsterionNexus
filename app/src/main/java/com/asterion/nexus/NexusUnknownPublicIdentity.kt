@@ -48,13 +48,13 @@ internal object NexusUnknownPublicIdentity {
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
     }
-    private data class Witness(val image:Int,val proof:String,val sha:String,val raster:String,val revision:String,val evidence:JSONObject)
+    private data class Witness(val image:Int,val proof:String,val sha:String,val raster:String,val revision:String,val evidence:JSONObject,val nativeWitness:JSONObject)
     private data class Cursor(val group:String,val token:String,val after:Int,val complete:Boolean)
     private data class Stored(val image:Int,val proof:String,val claim:NexusPublicIdentityLead.Claim)
     private data class Lead(val pairing:NexusPublicIdentityLead.Pairing,val proof:String,val supporting:List<Stored>)
     private fun witnesses(db:SQLiteDatabase,id:String,ref:CoreOwnerArtworkAnalysis.Ref,after:Int,exact:Int?=null):List<Witness>{
         val predicate=if(exact==null)"m.image>?" else "m.image=?"
-        return db.rawQuery("""SELECT m.image,m.proof,m.sha,m.raster,n.source_revision,n.evidence
+        return db.rawQuery("""SELECT m.image,m.proof,m.sha,m.raster,n.source_revision,n.evidence,v.witness
             FROM nx_unknown_group g JOIN nx_unknown_group_member m ON m.group_id=g.id
             JOIN nx_unknown_view v ON v.image=m.image AND v.proof=m.proof AND v.sha=m.sha AND v.raster=m.raster AND v.scope=g.scope
             JOIN fusion_native_recognition_evidence n ON n.image_id=v.image AND n.proof=v.proof AND n.edition=? AND n.authority=?
@@ -62,13 +62,17 @@ internal object NexusUnknownPublicIdentity {
             WHERE g.id=? AND g.member_count>=3 AND $predicate ORDER BY m.image LIMIT $PAGE""",
             arrayOf(ref.edition,ref.authority.toString(),id,(exact?:after).toString())).use{r->buildList{
                 while(r.moveToNext())add(Witness(r.getInt(0),r.getString(1),r.getString(2),r.getString(3),r.getString(4),
-                    runCatching{JSONObject(r.getString(5))}.getOrDefault(JSONObject())))
+                    runCatching{JSONObject(r.getString(5))}.getOrDefault(JSONObject()),
+                    runCatching{JSONObject(r.getString(6))}.getOrDefault(JSONObject())))
             }}
     }
-    private fun observe(catalogue:NexusDownloadV11Store,row:Witness,s:CancellationSignal):List<Stored>{
+    private fun observe(c:Context,catalogue:NexusDownloadV11Store,row:Witness,s:CancellationSignal):List<Stored>{
         s.throwIfCanceled()
-        if(!NexusUnknownSubjectDiscovery.unknown(row.evidence)||p.digest(row.evidence)!=row.proof||
-            row.evidence.optJSONObject("original")?.optString("sha256")!=row.sha)return emptyList()
+        if(!NexusUnknownSubjectDiscovery.candidateUnknown(row.evidence)||p.digest(row.evidence)!=row.proof||
+            row.evidence.optJSONObject("original")?.optString("sha256")!=row.sha||row.nativeWitness.optString("proof")!=row.proof)return emptyList()
+        val actualTaxonomy=NexusUnknownSubjectDiscovery.studyTaxonomy(row.evidence,row.nativeWitness.optJSONObject("openSetStudy"))?:return emptyList()
+        val witnessed=NexusUnknownSubjectDiscovery.witnessTaxonomy(row.nativeWitness)?:return emptyList()
+        if(!p.same(actualTaxonomy,witnessed)||!NexusUnknownSubjectDiscovery.taxonomyCurrent(c,witnessed,s))return emptyList()
         val source=StandaloneRuntime.e08SemanticOriginal(row.sha,Long.MAX_VALUE)?:return emptyList()
         if(source.imageId!=row.image||!StandaloneRuntime.e08SemanticOriginalCurrent(source)||
             exactReviewSourceRevision(row.image,StandaloneRuntime.nexusRatingSource(row.image))!=row.revision)return emptyList()
@@ -81,7 +85,7 @@ internal object NexusUnknownPublicIdentity {
     private fun cursorCurrent(db:SQLiteDatabase,cursor:Cursor)=db.rawQuery("SELECT 1 FROM nx_unknown_public_eligibility WHERE group_id=? AND token=?",arrayOf(cursor.group,cursor.token)).use{it.moveToFirst()}
     private fun advance(c:Context,db:SQLiteDatabase,cursor:Cursor,ref:CoreOwnerArtworkAnalysis.Ref,s:CancellationSignal):Boolean{
         val rows=witnesses(db,cursor.group,ref,cursor.after)
-        val claims=NexusDownloadV11Store(c).use{catalogue->rows.flatMap{observe(catalogue,it,s)}}
+        val claims=NexusDownloadV11Store(c).use{catalogue->rows.flatMap{observe(c,catalogue,it,s)}}
         db.beginTransactionNonExclusive();try{
             if(!cursorCurrent(db,cursor))return false
             for(value in claims){val x=value.claim
@@ -110,7 +114,7 @@ internal object NexusUnknownPublicIdentity {
         if(!cursorCurrent(db,cursor))return false
         return NexusDownloadV11Store(c).use{catalogue->lead.supporting.all{stored->
             val witness=witnesses(db,cursor.group,ref,0,stored.image).singleOrNull()?:return@all false
-            stored in observe(catalogue,witness,s)
+            stored in observe(c,catalogue,witness,s)
         }}
     }
     /** New exact verified publication may add a second provider to an

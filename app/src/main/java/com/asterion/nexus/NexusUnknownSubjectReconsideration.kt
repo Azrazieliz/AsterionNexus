@@ -146,7 +146,7 @@ internal object NexusUnknownSubjectReconsideration {
                 if(basis.overlaps(r.getString(2),r.getString(3)))continue
                 val proof=r.getString(1)
                 val evidence=runCatching{JSONObject(r.getString(4))}.getOrNull()?:continue
-                if(!p.sha.matches(proof)||p.digest(evidence)!=proof||!changed(evidence,roster)||!NexusUnknownSubjectDiscovery.unknown(evidence))continue
+                if(!p.sha.matches(proof)||p.digest(evidence)!=proof||!changed(evidence,roster)||!NexusUnknownSubjectDiscovery.candidateUnknown(evidence))continue
                 if(basis.attributed!=null){
                     if(basis.attributed.size<2)continue
                     val lineage=NexusDownloadV11Store(c).use{it.publicDepictionLineage(r.getString(2),evidence.getJSONObject("original").getLong("size"))}
@@ -182,7 +182,7 @@ internal object NexusUnknownSubjectReconsideration {
                     if(!r.moveToFirst())null else Triple(runCatching{JSONObject(r.getString(0))}.getOrNull(),r.getString(1),r.getInt(2))
                 }
                 val current=evidence?.first
-                val eligible=current!=null&&changed(current,roster)&&NexusUnknownSubjectDiscovery.unknown(current)&&p.digest(current)==work.proof
+                val eligible=current!=null&&changed(current,roster)&&NexusUnknownSubjectDiscovery.candidateUnknown(current)&&p.digest(current)==work.proof
                 var hold=false
                 if(eligible){
                     // Review-pending observations already have an ordinary recognition route.
@@ -250,7 +250,7 @@ internal object NexusUnknownSubjectReconsideration {
                 }}
             db.beginTransactionNonExclusive();try{
                 for((next,evidence) in rows){
-                    if(!changed(evidence,roster)||!NexusUnknownSubjectDiscovery.unknown(evidence))continue
+                    if(!changed(evidence,roster)||!NexusUnknownSubjectDiscovery.candidateUnknown(evidence))continue
                     enqueue(db,next,scope)
                 }
                 db.execSQL("UPDATE nx_unknown_reconsider_cursor SET after_group=?,complete=? WHERE slot=1 AND scope=?",
@@ -279,7 +279,7 @@ internal object NexusUnknownSubjectReconsideration {
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
         }
-        if(e==null||!changed(e.first,roster)||!NexusUnknownSubjectDiscovery.unknown(e.first)||p.digest(e.first)!=work.proof){
+        if(e==null||!changed(e.first,roster)||!NexusUnknownSubjectDiscovery.candidateUnknown(e.first)||p.digest(e.first)!=work.proof){
             complete("obsolete");return true
         }
         val sha=e.first.getJSONObject("original").getString("sha256")
