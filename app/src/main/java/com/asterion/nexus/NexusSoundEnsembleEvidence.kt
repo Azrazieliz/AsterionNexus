@@ -138,26 +138,29 @@ internal object NexusSoundEnsembleEvidence {
                         // Canonical sample code at common normalized 32-bit
                         // precision separately catches exact duplicate stems
                         // even when different PCM containers/bit depths.
-                        val normalized=MessageDigest.getInstance("SHA-256")
-                        val normal=ByteArray(Math.multiplyExact(step,4*channels))
+                        val normalized=MessageDigest.getInstance("SHA-256");val downmix=MessageDigest.getInstance("SHA-256")
+                        val normal=ByteArray(Math.multiplyExact(step,4*channels));val mono=ByteArray(Math.multiplyExact(step,4))
                         while(at<end){
                             check();val count=minOf(step.toLong(),end-at).toInt();input.readFully(buf,0,count*stride);pcm.update(buf,0,count*stride)
                             for(i in 0 until count){
-                                var power=0.0
+                                var power=0.0;var mixed=0.0
                                 for(ch in 0 until channels){
-                                    val x=sample(buf,i*stride+ch*bits/8,bits);power+=x*x
+                                    val x=sample(buf,i*stride+ch*bits/8,bits);power+=x*x;mixed+=x
                                     val v=(x*2147483648.0).toLong().toInt();val pos=4*(i*channels+ch)
                                     for(k in 0 until 4)normal[pos+k]=(v ushr (8*k)).toByte()
                                 }
+                                val m=(mixed/channels*2147483648.0).toLong().toInt()
+                                for(k in 0 until 4)mono[i*4+k]=(m ushr (8*k)).toByte()
                                 power/=channels;energy+=power
                                 if(at+i<mid){early+=power;earlyN++}else{late+=power;lateN++}
                             }
-                            normalized.update(normal,0,count*4*channels);at+=count
+                            normalized.update(normal,0,count*4*channels);downmix.update(mono,0,count*4);at+=count
                         }
                         val rms=sqrt(energy/(end-start));val a=if(earlyN>0)sqrt(early/earlyN)else 0.0;val z=if(lateN>0)sqrt(late/lateN)else 0.0
                         val relative=if(a+z>1e-10)(z-a)/(z+a)else 0.0
                         output.put(JSONObject().put("start",start).put("end",end).put("rms",rms).put("relativeDynamics",relative)
-                            .put("goal",measured(rms,relative)).put("pcm",p.hex(pcm.digest())).put("normalizedPcm",p.hex(normalized.digest())))
+                            .put("goal",measured(rms,relative)).put("pcm",p.hex(pcm.digest())).put("normalizedPcm",p.hex(normalized.digest()))
+                            .put("downmixedPcm",p.hex(downmix.digest())))
                         start=end
                     }
                     data=true
@@ -185,8 +188,18 @@ internal object NexusSoundEnsembleEvidence {
             val independent=checkNotNull(read(pin)){"Every aligned stem needs its own current owner learning grant"}
             val proof=authority(pin,independent,label,work)
             val observed=observe(c,pin,rate,ends,cancelled)
-            require((0 until ends.size).any{j->targetObserved.getJSONObject(j).getString("normalizedPcm")!=observed.getJSONObject(j).getString("normalizedPcm")}&&
-                (0 until ends.size).any{j->targetObserved.getJSONObject(j).getDouble("rms")>0.0&&observed.getJSONObject(j).getDouble("rms")>0.0}){"Aligned roles must be independently present, not the same target recording"}
+            // Reject re-encodings and exact channel-mirror aliases across
+            // every pair, not just target-to-companion. Distinct content is
+            // necessary but does not independently prove musical role labels.
+            for(other in listOf(targetObserved)+companion){
+                val differs=(0 until ends.size).any{j->
+                    val a=other.getJSONObject(j);val b=observed.getJSONObject(j)
+                    a.getString("normalizedPcm")!=b.getString("normalizedPcm")&&
+                        a.getString("downmixedPcm")!=b.getString("downmixedPcm")
+                }
+                require(differs){"Aligned roles cannot reuse another role's exact normalized recording"}
+            }
+            require((0 until ends.size).any{j->targetObserved.getJSONObject(j).getDouble("rms")>0.0&&observed.getJSONObject(j).getDouble("rms")>0.0}){"Aligned roles must be independently present"}
             admitted.put(pin.wire().put("role",label).put("authority",proof));companion+=observed
         }
         val pin=p.digest(JSONObject().put("declaration",d).put("target",target.wire()).put("authority",targetAuthority).put("priorRoles",admitted))
