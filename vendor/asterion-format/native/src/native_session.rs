@@ -1648,6 +1648,7 @@ impl NativeSession {
                     Some("ordinaryRegionProject")=>recognition_concepts::ordinary_motifs::project(&q,&mut numerical,&cancel)?,
                     Some("ordinaryMotifFit")=>recognition_concepts::ordinary_motifs::fit(&q,&mut numerical,&cancel)?,
                     Some("ordinaryMotifObserve")=>recognition_concepts::ordinary_motifs::observe(&q,&mut numerical,&cancel)?,
+                    Some("ordinaryMotifTopics")=>recognition_concepts::ordinary_motifs::associate(&q,&mut numerical,&cancel)?,
                     Some("fit")=>{
                         let mut model=recognition_concepts::fit(&q,&mut numerical,&cancel)?;
                         model["producerNamespace"]=json!(self.source.namespace());

@@ -134,20 +134,29 @@ internal object NexusGeometryPrivateTrial {
                 signal.throwIfCanceled();progress("Reopening actual GLB with the independent interchange reader")
                 NexusGeometryRetained.checkGlb(model,model.length(),signal::throwIfCanceled)
                 require(hash(model,signal)==receipt.getString("sha256"))
-                val observation=RandomAccessFile(model,"r").use{file->NexusGeometryTrialObservation.inspect(file.channel.map(FileChannel.MapMode.READ_ONLY,0,file.length()),signal::throwIfCanceled,opening.admission.maximumStoreBytes,opening.admission.resources.getLong("memory_bytes")/8)}
+                val shapeRequested=listOf("heldout","development").any{field->identity.optJSONObject(field)
+                    ?.optJSONObject("observation")?.has("worldShapeEvidence")==true}
+                val observation=RandomAccessFile(model,"r").use{file->NexusGeometryTrialObservation.inspect(file.channel.map(FileChannel.MapMode.READ_ONLY,0,file.length()),signal::throwIfCanceled,opening.admission.maximumStoreBytes,opening.admission.resources.getLong("memory_bytes")/8,shapeReadback=shapeRequested)}
                 receipt.put("observation",observation)
                 identity.optJSONObject("heldout")?.let{reference->
                     val actual=reference.getJSONObject("observation");val comparison=JSONObject()
                     for(k in listOf("vertices","triangles","measuredTriangles","zeroAreaTriangles","localSurfaceArea","uvPrimitives","riggedPrimitives","materialPrimitives","embeddedImages")){
                         comparison.put(k,JSONObject().put("reference",actual.get(k)).put("generated",observation.get(k)))
                     }
+                    NexusGeometryShapeReadback.compare(actual.optJSONObject("worldShapeEvidence"),observation.optJSONObject("worldShapeEvidence"))
+                        ?.let{comparison.put("shapeFidelity",it)}
                     receipt.put("heldoutComparison",comparison).put("heldoutGeometryFedToProducer",false).put("heldoutTraining",false)
                 }
                 identity.optJSONObject("development")?.let{reference->
-                    receipt.put("developmentComparison",JSONObject().put("schema","nexus.geometry-development-comparison/1")
+                    val comparison=JSONObject().put("schema","nexus.geometry-development-comparison/1")
                         .put("sourceSha256",reference.getString("originalSha256")).put("sourceObservationDigest",p.digest(reference.getJSONObject("observation")))
                         .put("candidateSha256",receipt.getString("sha256")).put("candidateObservationDigest",p.digest(observation))
-                        .put("seed",identity.getString("seed")).put("developmentOnly",true).put("sourceGeometryFedToProducer",false))
+                        .put("seed",identity.getString("seed")).put("developmentOnly",true).put("sourceGeometryFedToProducer",false)
+                    val sourceShape=reference.getJSONObject("observation").optJSONObject("worldShapeEvidence")
+                    val candidateShape=observation.optJSONObject("worldShapeEvidence")
+                    if(sourceShape!=null)comparison.put("sourceWorldShapeObserved",true).put("candidateWorldShapeObserved",candidateShape!=null)
+                    NexusGeometryShapeReadback.compare(sourceShape,candidateShape)?.let{comparison.put("shapeFidelity",it)}
+                    receipt.put("developmentComparison",comparison)
                 }
                 NexusArtworkPrivateReview.requireSame(c,opening,signal);NexusPhoneReview.save(AtomicFile(File(stage,"trial.signed")),receipt)
                 signal.throwIfCanceled();check(stage.renameTo(dest));committed=true

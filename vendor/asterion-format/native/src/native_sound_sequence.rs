@@ -11,6 +11,7 @@ use super::*;
 #[path="sound_ensemble_goal.rs"]mod ensemble_goal;
 #[path="sound_role_context.rs"]pub(crate) mod role_context;
 #[path="sound_goal_return.rs"]mod goal_return;
+#[path="sound_goal_reconsider.rs"]mod goal_reconsider;
 #[path="sound_transition_draw.rs"]mod transition_draw;
 #[path="sound_harmonic_join.rs"]mod harmonic_join;
 #[path="sound_harmonic_continuity.rs"]mod harmonic_continuity;
@@ -529,6 +530,70 @@ impl NativeSession{
             drop(choice);
             if let Some(draw)=&original_draw{result["goalSampling"]=draw.receipt();}
             if let Some(companion)=&companion{result["ensembleCompanion"]=companion.receipt();}
+            // First-token branching proposes a whole native acoustic goal.
+            // For an independently invented v11 direction, compare one
+            // complete alternate clause under the same signed context when
+            // the actual measured phone budget can support both forwards.
+            // Multi-role companion decisions retain their own live costs.
+            if original_draw.is_some()&&companion.is_none()&&original_role.is_none()&&
+                self.source.reader.manifest().manifest.exports.contains_key(&format!("owned/{}/complete-original-direction-likelihood",layout.label)){
+                let proposal=operative::field(&result,"goal")?.to_owned();
+                let seed=operative::field(&q["goalSampling"],"seed")?;
+                if let Some(alternate)=goal_reconsider::rival(&proposal,&previous,seed,layout.score.saturating_sub(35)){
+                    if let Some(prefix)=goal_reconsider::common_prefix(&previous,&proposal,&alternate,layout.form){
+                        let reserve=if q.get("goalReturn").is_some()&&previous.len()>=2{3u64}else{1u64};
+                        let mut remaining_calls=2u64;
+                        let mut observed_work=observed_branch_work;let mut observed_wire=observed_branch_wire;
+                        let mut evaluate=|goal:&str|->Result<Option<f64>>{
+                            // Reserve the ordinary final structure score and
+                            // existing recurrence comparison instead of
+                            // spending the complete native production grant.
+                            let needed=reserve.saturating_add(remaining_calls);
+                            if remaining_calls==0||observed_work==0||observed_work.saturating_mul(needed)>b.limits.work.saturating_sub(b.work)||
+                                observed_wire.saturating_mul(needed).saturating_add(8192)>b.limits.output_bytes.saturating_sub(b.output_bytes){
+                                return Ok(None)
+                            }
+                            remaining_calls-=1;
+                            let limits=b.limits.clone();
+                            b.limits.work=limits.work.saturating_sub(observed_work.saturating_mul(reserve));
+                            b.limits.output_bytes=limits.output_bytes.saturating_sub(observed_wire.saturating_mul(reserve).saturating_add(8192));
+                            let before=b.work;let before_wire=b.output_bytes;
+                            let measured=(||->Result<f64>{
+                                let full_text=if prefix.is_empty(){goal.to_owned()}else{format!("{prefix}\n{goal}")};
+                                let full=self.sound_sequence_tokens(layout,&full_text,layout.form,false,b)?;
+                                let skip=if prefix.is_empty(){0}else{
+                                    let prior=self.sound_sequence_tokens(layout,&prefix,layout.form,false,b)?;
+                                    let count=prior.targets.len().saturating_sub(1);
+                                    if full.targets.get(..count)!=Some(&prior.targets[..count]){
+                                        return Err("E_CAPACITY: exact complete direction tokenizer prefix".into());
+                                    }
+                                    count
+                                };
+                                let targets=&full.targets[..full.targets.len().checked_sub(1).ok_or("E_MODEL: original direction tokens")?];
+                                if skip>=targets.len(){return Err("E_CAPACITY: actual complete direction suffix".into());}
+                                let mut input=ctx.clone();input["tokens"]=full.input;
+                                // Same signed acquired form parameters and
+                                // specialist route as the proposal decoder.
+                                let output=call("long-form",input,b)?;
+                                evidence(&output["outputs"]["logits"],targets,layout.form,skip,b)
+                            })();
+                            b.limits=limits;
+                            match measured{
+                                Ok(loss)=>{observed_work=observed_work.max(b.work.saturating_sub(before));observed_wire=observed_wire.max(b.output_bytes.saturating_sub(before_wire));Ok(Some(loss))},
+                                Err(e) if ["E_RESOURCE_EXHAUSTED","E_BUDGET","E_CAPACITY"].iter().any(|v|e.to_string().contains(v))=>Ok(None),
+                                Err(e)=>Err(e),
+                            }
+                        };
+                        let base=evaluate(&proposal)?;
+                        let challenger=if base.is_some(){evaluate(&alternate)?}else{None};
+                        drop(evaluate);
+                        observed_branch_work=observed_branch_work.max(observed_work);
+                        observed_branch_wire=observed_branch_wire.max(observed_wire);
+                        let (goal,witness)=goal_reconsider::choose(&proposal,&alternate,base,challenger)?;
+                        result["goal"]=json!(goal);result["completeDirectionComparison"]=witness;
+                    }
+                }
+            }
             if let Some(request)=q.get("goalReturn"){
                 if request["policy"]!=goal_return::POLICY||!harmonic||whole_clock.is_none()||original_draw.is_none(){
                     return Err("E_SCOPE: learned original Sound return needs the acquired whole-form route".into())

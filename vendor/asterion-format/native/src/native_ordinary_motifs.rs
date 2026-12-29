@@ -5,6 +5,7 @@
 //! visual evidence is not semantic identity or calibrated class membership.
 use crate::{owned_inference::Budget, Result};
 use serde_json::{json, Value};
+use sha2::{Digest,Sha256};
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
 
@@ -110,15 +111,39 @@ impl Rows {
     }
 }
 const KEYS:[&str;5]=["source","group","raster","location","projectionDigest"];
+fn held(group:&str)->bool{
+    let digest=Sha256::digest(format!("e08-ordinary-local-holdout/1:{group}").as_bytes());
+    u32::from_be_bytes([digest[0],digest[1],digest[2],digest[3]])%4==0
+}
 fn pin(row:&Value,partition:&str)->Result<Value>{
     if row["partition"]!=partition{return Err("E_SCOPE: ordinary pre-partitioned source".into())}
     let mut result=json!({"partition":partition});
     for key in KEYS{
         result[key]=json!(digest(&row[key])?);
     }
+    if partition!="query"&&held(digest(&row["group"])?)!=(partition=="held"){
+        return Err("E_EVIDENCE: ordinary source group partition changed".into())
+    }
+    if let Some(hash)=row["perceptualHash"].as_str(){
+        if hash.is_empty()||!hash.bytes().all(|x|x.is_ascii_digit()||matches!(x,b'a'..=b'f')){return Err("E_EVIDENCE: ordinary source fingerprint".into())}
+        result["perceptualHash"]=json!(hash);
+    }
     Ok(result)
 }
-fn disjoint(a:&Value,z:&Value)->bool{KEYS.iter().all(|&k|a[k]!=z[k])}
+fn disjoint(a:&Value,z:&Value)->bool{
+    if !KEYS.iter().all(|&k|a[k]!=z[k]){return false;}
+    if let (Some(a),Some(z))=(a["perceptualHash"].as_str(),z["perceptualHash"].as_str()){
+        if a.len()==z.len(){
+            let digit=|x: u8|if x.is_ascii_digit(){x-b'0'}else{x-b'a'+10};
+            // Reuse ordinary visual near-variant threshold. This excludes
+            // likely duplicate originals from a study comparison, not from
+            // Library, retrieval or a character's recognized identity.
+            let d=a.bytes().zip(z.bytes()).map(|(x,y)|(digit(x)^digit(y)).count_ones()).sum::<u32>();
+            if d<=4{return false;}
+        }
+    }
+    true
+}
 #[derive(Clone,Copy)]
 struct Best{index:usize,first:f64,second:f64}
 impl Best{
@@ -154,20 +179,26 @@ pub(crate) fn fit(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     for (i,m) in left.iter().copied().enumerate(){
         let j=m.index;
         if !m.strict()||!right[j].strict()||right[j].index!=i||m.first<=whole{continue;}
-        b.charge(a.d as u64,c)?;
-        let sum=a.local[i].1.iter().zip(&z.local[j].1).map(|(x,y)|x+y).collect::<Vec<_>>();
-        let Some(encoded)=encode(&sum)else{continue};
-        let center=decode(&json!(encoded),a.d,b,c)?;
-        let Some((ap,aw,ao))=a.score(&center,i,b,c)?else{continue};
-        let Some((zp,zw,zo))=z.score(&center,j,b,c)?else{continue};
-        let low=ap.min(zp);let high=aw.max(ao).max(zw).max(zo).max(0.);
-        if low<=high{continue}
-        let cutoff=high+(low-high)*0.5;
-        b.reserve((a.d as u64).checked_mul(2).and_then(|x|x.checked_add(2048)).ok_or("E_LIMIT: ordinary motif")?)?;
-        models.push(json!({"schema":MODEL,"dimension":a.d,"direction":encoded,"cutoff":cutoff,
-            "fit":[pa.clone(),pz.clone()],"fitRows":[a.local[i].0,z.local[j].0],
-            "fitMinimum":low,"fitCompetition":high,"pairSimilarity":m.first,"pairWholeControl":whole,
-            "heldConsumedByFit":false,"semanticLabelEstablished":false,"canonicalWrite":false}));
+        let fitted=b.with_live_scope(|b|{
+            b.reserve((a.d as u64).checked_mul(24).ok_or("E_LIMIT: ordinary center")?)?;
+            b.charge(a.d as u64,c)?;
+            let sum=a.local[i].1.iter().zip(&z.local[j].1).map(|(x,y)|x+y).collect::<Vec<_>>();
+            let Some(encoded)=encode(&sum)else{return Ok(None)};
+            let center=decode(&json!(encoded),a.d,b,c)?;
+            let Some((ap,aw,ao))=a.score(&center,i,b,c)?else{return Ok(None)};
+            let Some((zp,zw,zo))=z.score(&center,j,b,c)?else{return Ok(None)};
+            let low=ap.min(zp);let high=aw.max(ao).max(zw).max(zo).max(0.);
+            if low<=high{return Ok(None)}
+            let cutoff=high+(low-high)*0.5;
+            Ok(Some(json!({"schema":MODEL,"dimension":a.d,"direction":encoded,"cutoff":cutoff,
+                "fit":[pa.clone(),pz.clone()],"fitRows":[a.local[i].0,z.local[j].0],
+                "fitMinimum":low,"fitCompetition":high,"pairSimilarity":m.first,"pairWholeControl":whole,
+                "heldConsumedByFit":false,"semanticLabelEstablished":false,"canonicalWrite":false})))
+        })?;
+        if let Some(model)=fitted{
+            b.reserve((a.d as u64).checked_mul(2).and_then(|x|x.checked_add(2048)).ok_or("E_LIMIT: ordinary motif")?)?;
+            models.push(model);
+        }
     }
     Ok(json!({"models":models,"canonicalWrite":false}))
 }
@@ -182,9 +213,9 @@ pub(crate) fn observe(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let p=pin(source,phase)?;
     let r=Rows::read(&source["projection"],b,c)?;
     let models=q["models"].as_array().ok_or("E_SHAPE: ordinary motif candidates")?;
-    let mut matches=Vec::new();
-    let Some(whole)=r.whole.as_ref()else{return Ok(json!({"matches":matches,"canonicalWrite":false}))};
-    if r.local.len()<2{return Ok(json!({"matches":matches,"canonicalWrite":false}))}
+    let mut matches=Vec::new();let mut compared=Vec::new();
+    let Some(whole)=r.whole.as_ref()else{return Ok(json!({"matches":matches,"compared":compared,"canonicalWrite":false}))};
+    if r.local.len()<2{return Ok(json!({"matches":matches,"compared":compared,"canonicalWrite":false}))}
     for model in models{
         b.charge(1,c)?;
         let m=&model["model"];
@@ -207,9 +238,60 @@ pub(crate) fn observe(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
                     "margin":best.first-cutoff.max(baseline).max(best.second)})))
             }else{Ok(None)}
         })?;
+        b.reserve(96)?;compared.push(id);
         if let Some(hit)=hit{b.reserve(768)?;matches.push(hit);}
     }
-    Ok(json!({"matches":matches,"canonicalWrite":false}))
+    Ok(json!({"matches":matches,"compared":compared,"canonicalWrite":false}))
+}
+
+/// This is deliberately weak, image-level semantics from ordinary source
+/// tags: did a tagged publication topic recur more often among actual
+/// matching local views than among the other compared, explicitly tagged
+/// originals? Missing tags and nonmatching regions are NOT semantic
+/// negatives, and no association is a localized label. Rank by the study
+/// split only, then require corroboration in a separate held split.
+pub(crate) fn associate(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let totals=&q["totals"];
+    let study_hits=totals["studyMatch"].as_u64().ok_or("E_EVIDENCE: ordinary topic matched population")?;
+    let study_other=totals["studyOther"].as_u64().ok_or("E_EVIDENCE: ordinary topic contrast population")?;
+    let held_hits=totals["heldMatch"].as_u64().ok_or("E_EVIDENCE: ordinary topic held population")?;
+    let held_other=totals["heldOther"].as_u64().ok_or("E_EVIDENCE: ordinary topic held contrast population")?;
+    let mut ranked=Vec::<(f64,Value)>::new();
+    if study_hits<2||study_other<2||held_hits==0||held_other==0{
+        return Ok(json!({"topics":[],"semanticLabelEstablished":false,"heldUsedByFit":false,"canonicalWrite":false}))
+    }
+    let candidates=q["topics"].as_array().ok_or("E_SHAPE: ordinary source topics")?;
+    let mut seen=BTreeSet::new();
+    for row in candidates{
+        b.charge(1,c)?;
+        let tag=row["topic"].as_str().filter(|s|!s.trim().is_empty()&&!s.chars().any(char::is_control)).ok_or("E_TYPE: ordinary source topic")?;
+        if !seen.insert(tag){return Err("E_EVIDENCE: duplicate topic aggregate".into())}
+        let a=row["studyMatch"].as_u64().ok_or("E_EVIDENCE: topic source counts")?;
+        let z=row["studyOther"].as_u64().ok_or("E_EVIDENCE: topic source counts")?;
+        let h=row["heldMatch"].as_u64().ok_or("E_EVIDENCE: topic source counts")?;
+        let x=row["heldOther"].as_u64().ok_or("E_EVIDENCE: topic source counts")?;
+        if a>study_hits||z>study_other||h>held_hits||x>held_other{return Err("E_EVIDENCE: topic count exceeds distinct compared originals".into())}
+        // Both study and held require positive empirical co-occurrence lift.
+        // Regularize numerical ranking toward equal rates. A missing tag is
+        // only lack of recorded topic occurrence, never evidence of absence.
+        if a<2||h==0||(a as u128)*(study_other as u128)<=(z as u128)*(study_hits as u128)||
+            (h as u128)*(held_other as u128)<=(x as u128)*(held_hits as u128){continue;}
+        let fit_rate=(a as f64+0.5)/(study_hits as f64+1.);
+        let other_rate=(z as f64+0.5)/(study_other as f64+1.);
+        let held_rate=h as f64/held_hits as f64;
+        let held_background=x as f64/held_other as f64;
+        let lift=(fit_rate/other_rate).ln();
+        if !lift.is_finite()||lift<=0.{continue}
+        b.reserve((tag.len()as u64).checked_add(512).ok_or("E_LIMIT: ordinary topic output")?)?;
+        ranked.push((lift,json!({"topic":tag,"studyTopicMatches":a,"studyTaggedMatches":study_hits,
+            "studyTopicOther":z,"studyTaggedOther":study_other,"studySmoothedLogLift":lift,
+            "heldTopicMatches":h,"heldTaggedMatches":held_hits,"heldTopicOther":x,"heldTaggedOther":held_other,
+            "heldObservedLiftDifference":held_rate-held_background,"sourceLevelOnly":true,"semanticLabelEstablished":false})));
+    }
+    // Held agreement gates admission, NEVER ranking or numerical fitting.
+    ranked.sort_by(|(a,aa),(z,zz)|z.total_cmp(a).then_with(||aa["topic"].as_str().cmp(&zz["topic"].as_str())));
+    Ok(json!({"topics":ranked.into_iter().map(|(_,r)|r).collect::<Vec<_>>(),
+        "semanticLabelEstablished":false,"heldUsedByFit":false,"canonicalWrite":false}))
 }
 
 #[cfg(test)]
@@ -217,7 +299,11 @@ mod tests{
     use super::*;
     fn original(ch:char,partition:&str,v:Value)->Value{
         let id=ch.to_string().repeat(64);
-        json!({"source":id,"group":id,"raster":id,"location":id,"projectionDigest":id,
+        // Keep the actual source IDs distinct; choose their deterministic
+        // group among fixtures matching the predeclared partition.
+        let group=(0u64..).map(|i|format!("{:x}",Sha256::digest(format!("{ch}:{i}").as_bytes())))
+            .find(|g|partition=="query"||held(g)==(partition=="held")).unwrap();
+        json!({"source":id,"group":group,"raster":id,"location":id,"projectionDigest":id,
             "partition":partition,"projection":v})
     }
     fn rows(v:Vec<f64>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -238,6 +324,22 @@ mod tests{
         assert!(observe(&json!({"phase":"held","source":duplicate,"models":[m]}),&mut b,&c)?["matches"].as_array().unwrap().is_empty());
         let tied=original('e',"query",rows(vec![1.,0.,0.,1.,0.,0.],&mut b,&c)?);
         assert!(observe(&json!({"phase":"query","source":tied,"models":[m]}),&mut b,&c)?["matches"].as_array().unwrap().is_empty());
+        Ok(())
+    }
+    #[test]fn ordinary_topics_use_held_contrast_but_not_held_ranking()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1_000_000,1_000_000);
+        let q=json!({"totals":{"studyMatch":4,"studyOther":12,"heldMatch":2,"heldOther":4},
+            "topics":[
+                {"topic":"specific","studyMatch":4,"studyOther":1,"heldMatch":1,"heldOther":0},
+                {"topic":"generic","studyMatch":4,"studyOther":12,"heldMatch":2,"heldOther":4},
+                {"topic":"unsupported","studyMatch":4,"studyOther":0,"heldMatch":0,"heldOther":1},
+                {"topic":"weaker","studyMatch":3,"studyOther":3,"heldMatch":2,"heldOther":0}
+            ]});
+        let out=associate(&q,&mut b,&c)?;
+        assert_eq!(out["topics"].as_array().unwrap().len(),2);
+        assert_eq!(out["topics"][0]["topic"],"specific");
+        assert_eq!(out["topics"][1]["topic"],"weaker");
+        assert_eq!(out["semanticLabelEstablished"],false);
         Ok(())
     }
 }

@@ -122,7 +122,52 @@ internal object NexusSpecialistInitiative {
             }
     }
 
-    private fun goal(profile:String,direction:String?,hasSources:Boolean,controls:List<String> = emptyList()):String=buildString{
+    /** Whole-work, noninvertible observations from an actual completed
+     * independent native work. No melody, recording, ordered section
+     * sequence, literal goals, phonemes or sound samples are reused. */
+    internal fun acousticCharacter(native:JSONObject,sha:String):JSONObject?{
+        val value=native.optJSONObject("actualAcousticSectionOutcomes")?:return null
+        require(value.getString("policy")==NexusSoundSectionFeedback.POLICY&&!value.getBoolean("claimsMusicalQuality")&&
+            !value.getBoolean("rawAudioReused")&&native.getString("waveSha256")==sha)
+        val frames=native.getLong("frames");val rate=native.getLong("sampleRate")
+        require(frames>0&&rate>0&&value.getLong("actualSampleFrames")==frames)
+        val sections=value.getJSONArray("sections")
+        require(sections.length()>0)
+        var at=0L;var energy=0.0;var low=Double.POSITIVE_INFINITY;var high=0.0;var motion=0.0
+        val bands=LongArray(4)
+        for(i in 0 until sections.length()){
+            val row=sections.getJSONObject(i);val start=row.getLong("start");val end=row.getLong("end")
+            require(row.getInt("section")==i&&start==at&&end>start&&end<=frames&&p.sha.matches(row.getString("pcmSha256")))
+            val rms=row.getDouble("rms");val dynamics=row.getDouble("relativeDynamics")
+            require(rms.isFinite()&&rms in 0.0..1.0&&dynamics.isFinite()&&dynamics in -1.0..1.0)
+            energy+=(end-start)*rms*rms;motion+=(end-start)*kotlin.math.abs(dynamics)
+            low=minOf(low,rms);high=maxOf(high,rms)
+            row.optJSONArray("observedTimbreBandFrames")?.let{a->
+                require(a.length()==4);val counts=LongArray(4){j->a.getLong(j).also{require(it>=0)}}
+                require(counts.fold(0L){total,x->Math.addExact(total,x)}<=end-start)
+                for(j in bands.indices)bands[j]=Math.addExact(bands[j],counts[j])
+            }
+            at=end
+        }
+        require(at==frames)
+        return JSONObject().put("schema","nexus.original-acoustic-character/1").put("source",sha)
+            .put("durationUs",Math.multiplyExact(frames,1_000_000L)/rate)
+            .put("meanRms",kotlin.math.sqrt(energy/frames)).put("relativeContrast",if(high>0.0)(high-low)/high else 0.0)
+            .put("meanDynamicChange",motion/frames).put("bandCoverage",JSONArray(bands.map{it.toDouble()/frames}))
+            .put("independentlyRecognizedArtist",false).put("orderedAudioRetained",false)
+    }
+    private fun guidanceFromOriginal(source:JSONObject):String{
+        require(source.getString("schema")=="nexus.original-acoustic-character/1"&&p.sha.matches(source.getString("source"))&&
+            !source.getBoolean("independentlyRecognizedArtist")&&!source.getBoolean("orderedAudioRetained"))
+        val rms=source.getDouble("meanRms");val contrast=source.getDouble("relativeContrast");val dynamics=source.getDouble("meanDynamicChange")
+        require(listOf(rms,contrast,dynamics).all{it.isFinite()&&it in 0.0..1.0})
+        val band=source.getJSONArray("bandCoverage")
+        require(band.length()==4&&(0 until 4).all{band.getDouble(it).let{v->v.isFinite()&&v in 0.0..1.0}})
+        return "Develop the existing private original acoustic project in a genuinely different composition. Earlier whole-work relative level, contrast and dynamic movement: %.2f / %.2f / %.2f; observed broad band distribution %.2f / %.2f / %.2f / %.2f. Preserve compatible expressive character but invent new development; no earlier score or recording is a source.".format(
+            java.util.Locale.ROOT,rms,contrast,dynamics,band.getDouble(0),band.getDouble(1),band.getDouble(2),band.getDouble(3))
+    }
+
+    private fun goal(profile:String,direction:String?,hasSources:Boolean,controls:List<String> = emptyList(),continuity:JSONObject?=null):String=buildString{
         // A goal requests a new domain output, and is never substituted for
         // that output or counted as a native-authored premise.
         append(when(profile){
@@ -135,6 +180,7 @@ internal object NexusSpecialistInitiative {
         })
         if(hasSources)append(" Use only the selected reusable construction, treatment or motion knowledge as applicable; invent new content rather than reconstruct a source work.")
         if(!direction.isNullOrBlank())append("\nPossible evidence-supported direction, not an owner command: ").append(direction)
+        continuity?.let{require(profile=="E05");append("\n").append(guidanceFromOriginal(it.getJSONObject("character")))}
         // Each exact term was consumed in actual source learning. Choosing
         // new combinations varies the native composition without specifying
         // a known subject, source image or artist.
@@ -142,7 +188,7 @@ internal object NexusSpecialistInitiative {
     }
 
     fun plan(c:Context,profile:String,producer:NexusPrivateReviewSource.Binding,project:String?,seed:String,
-             direction:String?,history:List<Previous>,signal:CancellationSignal):JSONObject?{
+             direction:String?,history:List<Previous>,signal:CancellationSignal,continuity:JSONObject?=null):JSONObject?{
         if(!supports(profile)||producer.profile!=profile)return null
         signal.throwIfCanceled()
         // The metadata frontier does not open all K01/K05/native packages.
@@ -155,7 +201,8 @@ internal object NexusSpecialistInitiative {
         val measured=if(profile in setOf("E01","E02")&&selected.isEmpty()&&direction.isNullOrBlank())composition(c,producer,signal)else null
         val vocabulary=measured?.getJSONObject("observation")?.getJSONArray("trainedVocabulary")
         val controls=chooseControls(vocabulary?.let{a->List(a.length(),a::getString)}.orEmpty(),history,seed)
-        val text=goal(profile,direction,selected.isNotEmpty(),controls)
+        if(continuity!=null)require(profile=="E05"&&continuity.getString("project")==project)
+        val text=goal(profile,direction,selected.isNotEmpty(),controls,continuity)
         val wire=JSONObject().put("schema",SCHEMA).put("profile",profile).put("producer",producer.sha)
             .put("producerRevision",producer.revision).put("seed",seed).put("goal",text)
             .put("inferredDirection",direction?:JSONObject.NULL).put("requestedProject",project.orEmpty())
@@ -173,7 +220,9 @@ internal object NexusSpecialistInitiative {
             // An elapsed work has no fabricated tempo, lyrics, instrument
             // identity, or copied score. Its actual content comes from E05's
             // acquired native acoustic goal and continuation.
-            val duration=32_000_000L
+            val duration=continuity?.getJSONObject("character")?.getLong("durationUs")?:32_000_000L
+            require(duration>0)
+            continuity?.let{wire.put("continuity",p.copy(it))}
             val section="Original acoustic development"
             layout.checkText(text,listOf(listOf(section)))
             val space=NexusSoundEstimate.durationSpace(layout,1,duration,info.oneCopy)
@@ -215,8 +264,10 @@ internal object NexusSpecialistInitiative {
                     chosen.map{it.substringBeforeLast(' ')}.distinct().size==chosen.size)
             }
         }.orEmpty()
+        val continuity=proposal.optJSONObject("continuity")
+        if(continuity!=null)require(producer.profile=="E05"&&continuity.getString("project")==project)
         require(proposal.getString("directionKey")==historyKey(producer.profile,producer.sha,rows,direction)&&
-            proposal.getString("goal")==goal(producer.profile,direction,rows.isNotEmpty(),controls))
+            proposal.getString("goal")==goal(producer.profile,direction,rows.isNotEmpty(),controls,continuity))
         return rows
     }
 }

@@ -117,6 +117,8 @@ internal object NexusObservedTaxonomyDiscovery {
                 }
                 try{NexusE08RawApertures.unlabeledContext(c,db,sha,family.code,signal,t.name)?.let{witness.put("unlabeledRecurrenceContext",it)}}
                 catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled()}
+                try{NexusOrdinaryE08Motifs.taxonomyContext(db,ref,sha,t.name,signal)?.let{witness.put("ordinarySourceTopicContext",it)}}
+                catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled()}
                 witness.put("reviewSourceGroup",group).put("attributedDepictionLineage",lineage?.wire()?:JSONObject.NULL)
                     .put("independentAuthorshipEstablished",false).put("label",t.name).put("legacyTerm",t.id).put("family",family.code).put("scope",family.scope)
                     .put("ownerCorrected",true).put("independentlyAccepted",false)
@@ -165,6 +167,8 @@ internal object NexusObservedTaxonomyDiscovery {
                         NexusE08RawApertures.currentProvisional(c,study,signal)
                     }!=false&&member.witness.optJSONObject("unlabeledRecurrenceContext")?.let{study->
                         NexusE08RawApertures.unlabeledContext(c,db,member.image.sha,family.code,signal,definition.name)?.let{p.same(it,study)}==true
+                    }!=false&&member.witness.optJSONObject("ordinarySourceTopicContext")?.let{study->
+                        NexusOrdinaryE08Motifs.taxonomyContext(db,ref,member.image.sha,definition.name,signal)?.let{p.same(it,study)}==true
                     }!=false}&&NexusCreatorTaxonomyDraft.families(c,signal).any{it==family}){"Source correction or signed family changed"}
             }
             checkCurrent()

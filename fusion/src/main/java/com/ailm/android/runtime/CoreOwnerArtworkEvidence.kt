@@ -561,7 +561,13 @@ internal object CoreOwnerArtworkEvidence {
             // A stable visual-vocabulary cue can prioritize comparing these
             // regions during ordinary Review, without asking the owner to
             // supply a label for each image or pretending it is a new tag.
-            result.add("Recurring visual pattern · region "+(row.optInt("region")+1)+" · "+key.take(12)+" · unnamed")
+            val topics=row.optJSONArray("associatedPublicationTopics")
+            val associated=if(topics!=null)(0 until topics.length()).mapNotNull{j->
+                topics.optJSONObject(j)?.takeIf{it.opt("sourceLevelOnly")==true&&it.opt("semanticLabelEstablished")==false}
+                    ?.optString("topic")?.takeIf(String::isNotBlank)
+            }else emptyList()
+            result.add("Recurring visual pattern · region "+(row.optInt("region")+1)+" · "+key.take(12)+
+                if(associated.isEmpty())" · unnamed" else " · source-topic associations (not local labels): "+associated.joinToString(", "))
         }
         return result
     }

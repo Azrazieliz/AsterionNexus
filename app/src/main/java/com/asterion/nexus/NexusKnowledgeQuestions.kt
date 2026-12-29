@@ -116,13 +116,19 @@ internal object NexusKnowledgeQuestions {
         if(pin.profile!="K07")return answer
         val extra=try{
             val active=preferredCatalog(NexusK07Transfer.catalogs(c,s))?.let(NexusFirstFiles::binding)
-            if(active==pin)NexusPublicRegionHypothesis.exactQuestions(c,text,s)else emptyList()
+            if(active==pin){
+                val regional=try{NexusPublicRegionHypothesis.exactQuestions(c,text,s)}
+                    catch(cancel:android.os.OperationCanceledException){throw cancel}catch(_:Exception){s.throwIfCanceled();emptyList()}
+                val ordinary=try{NexusOrdinaryE08Motifs.exactQuestions(c,text,s)}
+                    catch(cancel:android.os.OperationCanceledException){throw cancel}catch(_:Exception){s.throwIfCanceled();emptyList()}
+                regional+ordinary
+            }else emptyList()
         }catch(cancel:android.os.OperationCanceledException){throw cancel}
         catch(_:Exception){s.throwIfCanceled();emptyList()}
         if(extra.isEmpty())return answer
         return answer.copy(heading=if(answer.facts.isEmpty())"Unaccepted source hypotheses (not catalog facts)"else answer.heading,
             facts=answer.facts+extra,matched=answer.matched+extra.size,
-            note=listOf(answer.note,"Separate unsigned source hypotheses may propose names but establish no canonical K07 identity or qualified recognition.")
+            note=listOf(answer.note,"Separate unsigned source hypotheses and ordinary source-topic associations establish no canonical K07 identity or qualified recognition.")
                 .filter(String::isNotBlank).joinToString(" "))
     }
     private fun study(native:NativePackage,pin:NexusPrivateReviewSource.Binding,text:String,s:CancellationSignal):Answer{

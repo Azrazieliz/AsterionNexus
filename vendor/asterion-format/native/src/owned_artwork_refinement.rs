@@ -86,6 +86,125 @@ pub(crate) fn coarse(media:&Tensor,valid:&Tensor,mask:&[f32],factor:usize,hash:&
         "normalizedExtent":[vw as f64/w as f64,vh as f64/h as f64],"targetIsOriginal":true,"claimsObservedEdit":false,"paddingIsObserved":false});
     Ok(Coarse{source,protected:Tensor::new(media.shape.clone(),protected)?,observation})
 }
+/// A conditioning course for the actual spatially uneven errors of a parent
+/// generation. A uniform reduction or a blank rectangle does not teach a
+/// learner how to complete partially resolved local structure while keeping
+/// neighboring sharp features. Re-use the same decoded original and coarse
+/// projection. No second source or externally labelled region is needed.
+pub(crate) const SPATIAL_POLICY:&str="exact-observed-spatial-parent-course/1";
+pub(crate) fn spatial_selected(seed:&Value)->Result<bool>{
+    let d=Sha256::digest(serde_json::to_vec(seed)?);Ok(d[7]%3==0)
+}
+pub(crate) fn spatial(media:&Tensor,valid:&Tensor,mask:&[f32],factor:usize,hash:&str,seed:&Value,b:&mut Budget<'_>)->Result<Coarse>{
+    let mut result=coarse(media,valid,mask,factor,hash,seed,b)?;
+    let [1,c,h,w]=media.shape.as_slice()else{return Err("E_SHAPE: spatial Artwork parent".into())};let(c,h,w)=(*c,*h,*w);
+    let extent=result.observation["observedExtent"].as_array().ok_or("E_INTEGRITY: spatial observed extent")?;
+    let read=|i:usize|->Result<usize>{Ok(usize::try_from(extent[i].as_u64().ok_or("E_INTEGRITY: spatial observed extent component")?)?)};
+    let (left,top,vw,vh)=(read(0)?,read(1)?,read(2)?,read(3)?);
+    let area=w.checked_mul(h).ok_or("E_LIMIT: spatial observed image")?;
+    let d=Sha256::digest(serde_json::to_vec(seed)?);
+    // A compact error map identifies regions for which the parent grid
+    // actually lost information. It is not a hard training extent: all
+    // observed pixels remain the endpoint. One aperture preferentially
+    // studies observed fine structure and another, spatially separate,
+    // region supplies coverage outside habitual high-contrast locations.
+    const S:usize=6;
+    let mut residual=[0.0f64;S*S];let mut support_mass=[0.0f64;S*S];
+    b.charge((media.values.len()as u64).checked_mul(112).ok_or("E_LIMIT: spatial parent work")?,0)?;
+    for y in top..top+vh{b.check()?;for x in left..left+vw{
+        let at=y*w+x;let cell=((y-top)*S/vh)*S+(x-left)*S/vw;
+        for k in 0..3{
+            let i=k*area+at;let weight=f64::from(mask[i]);
+            residual[cell]+=(f64::from(media.values[i])-f64::from(result.source.values[i])).abs()*weight;
+            support_mass[cell]+=weight;
+        }
+    }}
+    let f=|i:usize|f64::from(d[i])/255.;
+    let mean=|i:usize|if support_mass[i]>0.{residual[i]/support_mass[i]}else{0.};
+    let select=|weights:&[f64;S*S],seed:f64|->Option<usize>{
+        let total=weights.iter().sum::<f64>();if total<=0.{return None;}
+        let threshold=seed.min(1.-f64::EPSILON)*total;let mut sum=0.;
+        let mut last=None;
+        for (i,&w) in weights.iter().enumerate(){if w>0.{last=Some(i);sum+=w;if sum>threshold{return Some(i);}}}last
+    };
+    let mut detail=[0.0;S*S];
+    for i in 0..S*S{if support_mass[i]>0.{detail[i]=0.005+mean(i);}}
+    let Some(first)=select(&detail,f(8))else{return Ok(result)};
+    let fx=first%S;let fy=first/S;
+    let mut context=[0.0;S*S];
+    for i in 0..S*S{
+        let distance=(i%S).abs_diff(fx)+(i/S).abs_diff(fy);
+        if support_mass[i]>0.&&distance>1{context[i]=distance as f64/(0.08+mean(i));}
+    }
+    let Some(second)=select(&context,f(9))else{return Ok(result)};
+    let center=|i:usize,x:usize,y:usize|((i%S)as f64+0.2+0.6*f(x),(i/S)as f64+0.2+0.6*f(y));
+    let (a,b0)=center(first,10,11);let(c0,d0)=center(second,12,13);
+    let shapes=[(a/S as f64,b0/S as f64,0.17+0.12*f(14),0.17+0.15*f(15)),
+                (c0/S as f64,d0/S as f64,0.18+0.15*f(16),0.18+0.16*f(17))];
+    let mut exact=0usize;let mut changed=0usize;let mut interior=0usize;let mut transition=0usize;let mut sharp=0usize;
+    for y in top..top+vh{b.check()?;for x in left..left+vw{
+        let at=y*w+x;if valid.values[at]==0.{continue}
+        let (nx,ny)=((x-left)as f64+0.5,(y-top)as f64+0.5);let(nx,ny)=(nx/vw as f64,ny/vh as f64);
+        let mut gain=0.0f64;
+        for &(cx,cy,rx,ry) in &shapes{
+            let r=((nx-cx)/rx).powi(2)+((ny-cy)/ry).powi(2);
+            let t=((1.-r)/0.55).clamp(0.,1.);gain=gain.max(t*t*(3.-2.*t));
+        }
+        let src_alpha=if c==4{(f64::from(media.values[3*area+at])+1.)*0.5}else{1.};
+        let low_alpha=if c==4{(f64::from(result.source.values[3*area+at])+1.)*0.5}else{1.};
+        let a=src_alpha*(1.-gain)+low_alpha*gain;
+        let mut differs=false;
+        for k in 0..c{
+            let i=k*area+at;let original=media.values[i];
+            let value=if gain==0.{original}else if k==3{(2.*a-1.) as f32}else if gain==1.{result.source.values[i]}
+                else if a>0.{
+                    let p=linear((f64::from(original)+1.)*0.5)*src_alpha*(1.-gain)
+                        +linear((f64::from(result.source.values[i])+1.)*0.5)*low_alpha*gain;
+                    (2.*srgb(p/a)-1.) as f32
+                }else{-1.};
+            result.source.values[i]=value;
+            if mask[i]>0.{if value==original{result.protected.values[i]=mask[i];exact+=1;}else{result.protected.values[i]=0.;differs=true;}}
+            else{result.protected.values[i]=0.;}
+        }
+        if differs{changed+=1;}
+        if gain==0.{sharp+=1;}else if gain==1.{interior+=1;}else{transition+=1;}
+    }}
+    // On a very small or uniformly colored original a spatial course may
+    // supply no useful changed region; use the existing exact coarse course.
+    if changed==0||exact==0||sharp==0||interior+transition==0{return coarse(media,valid,mask,factor,hash,seed,b)}
+    result.observation["schema"]=json!(SPATIAL_POLICY);
+    result.observation["protectedCodes"]=json!(exact);
+    result.observation["changedVisiblePixels"]=json!(changed);
+    result.observation["exactAnchor"]=Value::Null;
+    result.observation["spatialApertures"]=json!(shapes);
+    result.observation["apertureSelection"]=json!({"actualOriginalResidualAndCoverage":true,"detailCell":first,"contextCell":second,"coarseSelectionGrid":S,"detailResidual":mean(first),"contextResidual":mean(second)});
+    result.observation["coarseInteriorPixels"]=json!(interior);
+    result.observation["transitionPixels"]=json!(transition);
+    result.observation["sharpContextPixels"]=json!(sharp);
+    result.observation["actualOriginalTargetUnchanged"]=json!(true);
+    Ok(result)
+}
+/// Version the teacher rather than changing the curriculum of previously
+/// signed/resumable jobs. The actual refinement and optimizer stay intact.
+pub(crate) fn construct_spatial(old:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    let arch=&old["architecture"];
+    let policy=&arch["source"]["imageProfile"]["corpusFlowProjection"]["selfSupervision"];
+    if !matches!(arch["profile"].as_str(),Some("E01"|"E02"))||policy["refinementSource"]!=POLICY||
+        policy.get("spatialRefinementCourse").is_some(){return Ok(None)}
+    crate::native_session::verify_artwork_corpus_heads(arch,b)?;
+    let size=crate::native_program::value_bytes(old,b.limits.memory_bytes,0)?;
+    if size.checked_mul(3).and_then(|v|v.checked_add(65536)).is_none_or(|v|v>b.limits.memory_bytes){
+        return Err("E_RESOURCE_EXHAUSTED: exact spatial Artwork refinement curriculum".into())
+    }
+    let mut next=old.clone();
+    next["architecture"]["source"]["imageProfile"]["corpusFlowProjection"]["selfSupervision"]["spatialRefinementCourse"]=json!(SPATIAL_POLICY);
+    Ok(Some(next))
+}
+pub(crate) fn exact_spatial_successor(old:&Value,next:&Value,b:&mut Budget<'_>)->Result<BTreeSet<String>>{
+    if construct_spatial(old,b)?.as_ref()!=Some(next){return Err("E_INCOMPATIBLE: spatial refinement course changed retained architecture".into())}
+    Ok(BTreeSet::new())
+}
+
 fn objective()->Value{json!({"kind":"l1","output":"protected_endpoint","target":"media","validity":VALIDITY,"weight":WEIGHT})}
 pub(crate) fn verify_objective(stage:&Value,detail:bool)->Result<()>{
     let rows=stage["objectives"].as_array().ok_or("E_MODEL: actual Artwork refinement objectives")?;
@@ -146,6 +265,33 @@ pub(crate) fn exact_successor(old:&Value,new:&Value,b:&mut Budget<'_>)->Result<B
         assert!(a.protected.values.iter().any(|v|*v>0.));for i in 0..valid.len(){if a.protected.values[i]>0.{assert_eq!(a.source.values[i],original.values[i]);assert!(valid[i]>0.);}if mask.values[i]==0.{assert_eq!(a.source.values[i],original.values[i]);}}
         assert!(a.source.values.iter().zip(&original.values).zip(&valid).any(|((a,z),m)|*m>0.&&a!=z));
         assert_eq!(a.protected.values[0],0.);assert_eq!(valid[0],0.);
+        Ok(())
+    }
+    #[test]fn spatial_parent_preserves_real_context_and_original_endpoint()->Result<()>{
+        let stop=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&stop);
+        let shape=vec![1,4,23,37];let n=23*37;
+        let mut data=vec![1f32;n*4];let mut extent=vec![0f32;n*4];let mut support=extent.clone();
+        for y in 1..22{for x in 2..34{
+            let at=y*37+x;
+            for k in 0..4{extent[k*n+at]=1.;support[k*n+at]=1.;}
+            data[at]=if x%3==0{0.8}else{-0.7};
+            data[n+at]=if y%3==0{-0.5}else{0.4};
+            data[2*n+at]=if (x+y)%3==0{0.9}else{-0.2};
+            if y%7==0&&x%5==0{data[3*n+at]=-1.;for k in 0..3{support[k*n+at]=0.;}}
+        }}
+        let original=Tensor::new(shape.clone(),data)?;
+        let valid=Tensor::new(shape,extent)?;
+        let source=spatial(&original,&valid,&support,4,&"12".repeat(32),&json!("unfamiliar"),&mut b)?;
+        assert_eq!(source.observation["schema"],SPATIAL_POLICY);
+        assert!(source.observation["sharpContextPixels"].as_u64().unwrap()>0);
+        assert!(source.observation["changedVisiblePixels"].as_u64().unwrap()>0);
+        for i in 0..support.len(){
+            if valid.values[i]==0.{assert_eq!(source.source.values[i],original.values[i]);}
+            if source.protected.values[i]>0.{assert_eq!(source.source.values[i],original.values[i]);assert_eq!(support[i],source.protected.values[i]);}
+            if source.source.values[i]!=original.values[i]{assert_eq!(source.protected.values[i],0.);}
+        }
+        let repeated=spatial(&original,&valid,&support,4,&"12".repeat(32),&json!("unfamiliar"),&mut b)?;
+        assert_eq!(source.observation,repeated.observation);assert_eq!(source.source.values,repeated.source.values);
         Ok(())
     }
     #[test]fn exact_source_anchor_only_when_no_coarse_code_matches()->Result<()>{

@@ -58,12 +58,13 @@ fn marker<'a>(architecture:&'a Value)->Result<Option<&'a Value>>{
     }
     if let Some(policy)=value.get("selfSupervision"){
         let schema=if architecture["profile"]=="E02"{"asterion.e02-same-original-interventions/1"}else{"asterion.e01-same-original-interventions/1"};
-        if policy["schema"]!=schema||policy.as_object().is_none_or(|v|!(3..=25).contains(&v.len())||v.keys().any(|k|!matches!(k.as_str(),"schema"|"regions"|"contours"|"localDetail"|"reviewedRegions"|"orientedDetail"|"refinementSource"|"typedObservedFields"|"radiancePyramid"|"foundationEndpoint"|"codecRadiance"|"reviewedSpatialFields"|"foundationNativeContext"|"globalSceneGrid"|"preciseNumericFields"|"hierarchicalCoarseVelocity"|"hierarchicalFineVelocity"|"subjectPartitionFields"|"latentSubpixelDecoder"|"latentDetailEndpoint"|"independentDetailFlow"|"detailConditionCourse"|"detailSemanticCondition"|"detailRadianceEndpoint"|"ordinaryCompositionControls"))) ||
+        if policy["schema"]!=schema||policy.as_object().is_none_or(|v|!(3..=26).contains(&v.len())||v.keys().any(|k|!matches!(k.as_str(),"schema"|"regions"|"contours"|"localDetail"|"reviewedRegions"|"orientedDetail"|"refinementSource"|"typedObservedFields"|"radiancePyramid"|"foundationEndpoint"|"codecRadiance"|"reviewedSpatialFields"|"foundationNativeContext"|"globalSceneGrid"|"preciseNumericFields"|"hierarchicalCoarseVelocity"|"hierarchicalFineVelocity"|"subjectPartitionFields"|"latentSubpixelDecoder"|"latentDetailEndpoint"|"independentDetailFlow"|"detailConditionCourse"|"detailSemanticCondition"|"detailRadianceEndpoint"|"ordinaryCompositionControls"|"spatialRefinementCourse"))) ||
             policy["regions"].as_bool().is_none()||policy["contours"].as_bool().is_none()||
             policy.get("localDetail").is_some_and(|v|v!=LOCAL_DETAIL||architecture["source"]["imageProfile"].get("artworkTextureCurriculum").is_none())||
             policy.get("reviewedRegions").is_some_and(|v|v!=reviewed_regions::POLICY||policy["localDetail"]!=LOCAL_DETAIL)||
             policy.get("orientedDetail").is_some_and(|v|v!=orientation::POLICY||policy["localDetail"]!=LOCAL_DETAIL)||
             policy.get("refinementSource").is_some_and(|v|v!=refinement::POLICY||policy["regions"]!=true)||
+            policy.get("spatialRefinementCourse").is_some_and(|v|v!=refinement::SPATIAL_POLICY||policy["refinementSource"]!=refinement::POLICY)||
             policy.get("typedObservedFields").is_some_and(|v|(v!=typed_observation::POLICY&&v!=typed_observation::RELATIONAL_POLICY)||policy["regions"]!=true)||
             policy.get("reviewedSpatialFields").is_some_and(|v|v!=typed_observation::SPATIAL_POLICY||policy["typedObservedFields"]!=typed_observation::RELATIONAL_POLICY||policy["regions"]!=true)||
             policy.get("foundationNativeContext").is_some_and(|v|v!=foundation_context::POLICY||policy["reviewedSpatialFields"]!=typed_observation::SPATIAL_POLICY||policy["foundationEndpoint"]!=foundation::POLICY)||
@@ -840,7 +841,9 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
                 let seed=json!({"schema":PROJECTION,"step":checkpoint["step"],"stage":name,"ordinal":ordinal,"original":hash,"seed":checked.recipe["seed"]});
                 let scale=if config["selfSupervision"]["refinementSource"]==refinement::POLICY{refinement::select(&seed)?}else{None};
                 let (source,protected,observation,construction)=if let Some(factor)=scale{
-                    let intervention=refinement::coarse(&media,&valid,&mask,factor,&hash,&seed,b)?;
+                    let intervention=if config["selfSupervision"]["spatialRefinementCourse"]==refinement::SPATIAL_POLICY&&refinement::spatial_selected(&seed)?{
+                        refinement::spatial(&media,&valid,&mask,factor,&hash,&seed,b)?
+                    }else{refinement::coarse(&media,&valid,&mask,factor,&hash,&seed,b)?};
                     let observed=&intervention.observation;
                     let construction=json!({"refinement":{"center":observed["normalizedCenter"],"extent":observed["normalizedExtent"],"originalObservedPixels":observed["observedPixels"],"originalReduction":factor},"operation":"same original coarse parent refinement"});
                     (intervention.source,intervention.protected,intervention.observation,construction)

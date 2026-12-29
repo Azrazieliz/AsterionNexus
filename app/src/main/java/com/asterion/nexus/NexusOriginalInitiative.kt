@@ -781,7 +781,7 @@ internal object NexusOriginalInitiative {
             }}
         }
     }
-    private fun prepareSpecialist(c:Context,w:JSONObject,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,direction:String?=null):Boolean{
+    private fun prepareSpecialist(c:Context,w:JSONObject,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,direction:String?=null,continuity:JSONObject?=null):Boolean{
         val profile=w.getString("profile")
         if(!NexusSpecialistInitiative.supports(profile))return false
         // An exploration does not get taste steering. A non-exploratory
@@ -791,7 +791,7 @@ internal object NexusOriginalInitiative {
             NexusSpecialistInitiative.preferenceDirection(profile,w.getJSONObject("preference"))
         val proposal=try{
             NexusSpecialistInitiative.plan(c,profile,pin,w.optString("requestedProject").takeIf{it.isNotBlank()},
-                w.getString("id"),guidance,specialistHistory(c,profile),signal)
+                w.getString("id"),guidance,specialistHistory(c,profile),signal,continuity)
         }catch(e:OperationCanceledException){throw e}catch(e:Exception){signal.throwIfCanceled();null}?:return false
         // This is a new domain task, never an E07 literal or an invented
         // completed scene. Its actual content will come from the producer.
@@ -1780,9 +1780,54 @@ internal object NexusOriginalInitiative {
             phase(c,w,"unfinished","Exact acquired joint role-score or measured performer/master delivery could not qualify; earlier works and actual private parts preserved")
         }
     }
+    /** Retained original acoustic character, usable without Writing or
+     * prior external music. Independently reopen the exact earlier output
+     * receipt and use only its actual whole-work aggregate measurements. */
+    private fun specialistAcousticSource(c:Context,prior:JSONObject,signal:CancellationSignal):JSONObject?{
+        if(prior.optString("profile")!="E05"||prior.optString("phase")!="finished"||!prior.has("specialistProposal"))return null
+        val use=prior.optJSONObject("nativeSpecialistUse")?:return null
+        val character=use.optJSONObject("acousticCharacter")?:return null
+        val result=prior.getJSONObject("result");val project=prior.getString("project")
+        val item=prior.getJSONObject("delivery")
+        val registry=NexusRegistry(c);val original=checkNotNull(registry.findLocation(item.getLong("location"),item.getString("sha")))
+        require(p.same(item,delivery(original))&&registry.retainedOutput(original)&&result.getString("sha")==original.sha256)
+        val resultUri=Uri.Builder().scheme("content").authority(c.packageName+".generated-content")
+            .appendPath("E05").appendPath(result.getString("id")).appendPath(result.getString("file")).build()
+        val (saved,file)=NexusIntegratedResults.resolve(c,resultUri)
+        require(saved.sha==original.sha256&&saved.bytes==original.length&&saved.project==project&&p.same(output(saved),result))
+        NexusIntegratedResults.verify(file,saved,signal)
+        val native=NexusIntegratedResults.evolutionReceipt(c,saved.id,use.getString("receipt"),signal).getJSONObject("nativeResult")
+        require(native.getString("originalInitiative")==prior.getString("id")&&p.same(character,checkNotNull(NexusSpecialistInitiative.acousticCharacter(native,saved.sha))))
+        return JSONObject().put("schema","nexus.original-acoustic-continuity/1").put("priorWork",prior.getString("id"))
+            .put("project",project).put("result",result).put("receipt",use.getString("receipt")).put("character",character)
+    }
+    private fun specialistAcousticContinuation(c:Context,signal:CancellationSignal):JSONObject?{
+        var after=Long.MAX_VALUE;var afterId="~"
+        while(true){
+            val candidates=read(c){rows(it,"profile='E05' AND phase='finished' AND (updated<? OR (updated=? AND id<?))",
+                arrayOf(after.toString(),after.toString(),afterId),"updated DESC,id DESC","16")}
+            if(candidates.isEmpty())return null
+            for(prior in candidates){
+                signal.throwIfCanceled()
+                if(!prior.has("specialistProposal"))continue
+                val project=prior.getString("project")
+                val related=read(c){rows(it,"project=? AND profile='E05'",arrayOf(project))}
+                if(related.any{it.getString("phase") !in terminal||it.optJSONObject("specialistProposal")?.optJSONObject("continuity")?.optString("priorWork")==prior.getString("id")})continue
+                val source=try{specialistAcousticSource(c,prior,signal)}catch(e:OperationCanceledException){throw e}
+                    catch(_:Exception){signal.throwIfCanceled();null}
+                if(source!=null)return source
+            }
+            after=candidates.last().getLong("updated");afterId=candidates.last().getString("id")
+        }
+    }
+
     private fun specialistSound(c:Context,w:JSONObject,pin:NexusPrivateReviewSource.Binding,project:String,goal:String,signal:CancellationSignal){
         val proposal=w.getJSONObject("specialistProposal")
         require(NexusSpecialistInitiative.selected(c,proposal,pin,signal).isEmpty()&&proposal.getString("seed")==w.getString("id"))
+        proposal.optJSONObject("continuity")?.let{source->
+            val prior=checkNotNull(load(c,source.getString("priorWork")))
+            require(project==source.getString("project")&&p.same(source,checkNotNull(specialistAcousticSource(c,prior,signal))))
+        }
         val plan=proposal.getJSONObject("sound")
         val info=NexusSoundEstimate.inspect(c,pin,null,signal);val layout=info.layout
         require(layout.acousticGoal&&plan.getBoolean("harmonicGoal")==layout.harmonicGoal&&
@@ -1807,7 +1852,7 @@ internal object NexusOriginalInitiative {
             native.getLong("frames")==space.frames&&native.getJSONArray("acquiredAcousticGoals").length()>0)
         w.put("nativeSpecialistUse",JSONObject().put("receipt",receiptSha).put("acquiredGoals",p.digest(JSONObject()
             .put("goals",native.getJSONArray("acquiredAcousticGoals")))).put("completedAudioSha",saved.sha)
-            .put("independentArtisticAcceptance",false))
+            .put("independentArtisticAcceptance",false).apply{NexusSpecialistInitiative.acousticCharacter(native,saved.sha)?.let{put("acousticCharacter",it)}})
         if(repeatedSpecialistOutput(c,w,saved.sha)!=null){
             finish(c,w,output(saved),null);return
         }
@@ -3544,6 +3589,13 @@ internal object NexusOriginalInitiative {
                 // fallback. Give specialized learned producers ordinary
                 // opportunities to originate without the writing engine.
                 if(explore&&prepareSpecialist(app,new,pin,signal)){put(app,new);return true}
+                if(profile=="E05"&&ideation==null&&!explore){
+                    specialistAcousticContinuation(app,signal)?.let{source->
+                        new.put("requestedProject",source.getString("project"))
+                        if(prepareSpecialist(app,new,pin,signal,continuity=source)){put(app,new);return true}
+                        new.remove("requestedProject")
+                    }
+                }
                 if(profile in setOf("E01","E02")&&(ideation==null||history>0&&!explore)){
                     compositionContinuation(app,profile,signal)?.let{source->
                         val title=source.getJSONObject("context").getString("excerpt").lineSequence().first{it.isNotBlank()}.trim().take(80)

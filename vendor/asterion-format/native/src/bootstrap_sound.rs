@@ -641,6 +641,15 @@ pub(super) fn corpus_publication_heads(arch:&Value,b:&mut Budget<'_>)->Result<Va
     acoustic["contract"]=contract(&name,&["tokens","native","native_mask"],&["logits"]);
     {let g=acoustic["graph"].clone();crate::native_session::sound_sequence::specialists::routed_boundary(&mut acoustic["contract"],&g)?;}
     out.insert("acoustic-form-hierarchy-likelihood".into(),acoustic);
+    if arch["source"]["soundIntentCurriculum"]==crate::owned_sound_corpus::production_curriculum::INTENT_POLICY{
+        // This signed entry binds the explicit intent-trained form decoder.
+        // It shares the actual acquired parameter bank; no second model.
+        let mut direction=out.get("long-form").ok_or("E_MODEL: acquired Sound intent form head")?.clone();
+        let operation=format!("owned/{label}/complete-original-direction-likelihood");
+        direction["operation"]=json!(operation);direction["contract"]=contract(&operation,&["tokens","native","native_mask"],&["logits"]);
+        {let g=direction["graph"].clone();crate::native_session::sound_sequence::specialists::routed_boundary(&mut direction["contract"],&g)?;}
+        out.insert("complete-original-direction-likelihood".into(),direction);
+    }
     if arch["source"]["soundAcousticForecast"]==crate::owned_sound_corpus::future_plan::POLICY {
         let mut planned=out.get("long-form").ok_or("E_MODEL: acquired Sound forecast head")?.clone();
         let name=format!("owned/{label}/acoustic-transition-forecast");planned["operation"]=json!(name);

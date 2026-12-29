@@ -90,7 +90,7 @@ internal object NexusGeometryHeldoutTrial {
                     require(bytes==size&&p.hex(digest.digest())==sha);original.checkLive()
                 }
                 signal.throwIfCanceled()
-                val observation=RandomAccessFile(tmp,"r").use{file->NexusGeometryTrialObservation.inspect(file.channel.map(FileChannel.MapMode.READ_ONLY,0,file.length()),signal::throwIfCanceled,g.trust.maximumStoreBytes,g.trust.resources.getLong("memory_bytes")/8)}
+                val observation=RandomAccessFile(tmp,"r").use{file->NexusGeometryTrialObservation.inspect(file.channel.map(FileChannel.MapMode.READ_ONLY,0,file.length()),signal::throwIfCanceled,g.trust.maximumStoreBytes,g.trust.resources.getLong("memory_bytes")/8,shapeReadback=true)}
                 Reference(JSONObject().put("partition",partition).put("inventory",inventory).put("snapshot",snapshot).put("snapshotRevision",binding.getString("snapshotRevision")).put("selectionDigest",binding.getString("selectionDigest"))
                     .put("ordinal",ordinal).put("originalSha256",sha).put("originalBytes",size).put("directionDigest",p.digest(literal)).put("observation",observation),literal)
             }finally{tmp.delete()}

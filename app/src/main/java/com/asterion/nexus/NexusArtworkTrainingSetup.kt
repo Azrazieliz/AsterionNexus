@@ -248,7 +248,8 @@ internal object NexusArtworkTrainingSetup {
                 visual.optString("detailConditionCourse")!="exact-original-detail-coarse-condition-course/1"||
                 visual.optString("detailSemanticCondition")!="exact-reviewed-semantic-detail-conditioning/1"||
                 visual.optString("detailRadianceEndpoint")!="exact-original-highband-linear-light-opponent-endpoint/1"||
-                visual.optString("ordinaryCompositionControls")!=NexusArtworkCompositionControls.SCHEMA))
+                visual.optString("ordinaryCompositionControls")!=NexusArtworkCompositionControls.SCHEMA||
+                visual.optString("spatialRefinementCourse")!="exact-observed-spatial-parent-course/1"))
             return NexusTrainingEvidencePriority.targetedReplayCount(c,prior.job,count)
         return NexusTrainingEvidencePriority.automaticReplayCount(c,prior.job,count,!prior.targetedCourse)
     }

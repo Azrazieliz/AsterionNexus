@@ -48,8 +48,66 @@ internal object NexusOrdinaryE08Motifs {
     }
 
     private fun exists(db:SQLiteDatabase)=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",arrayOf(TABLE)).use{it.moveToFirst()}
+    private fun installTopics(db:SQLiteDatabase){
+        if(db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nx_ordinary_motif_support'",null).use{it.moveToFirst()})return
+        db.beginTransactionNonExclusive();try{
+            db.execSQL("""CREATE TABLE IF NOT EXISTS nx_ordinary_motif_source_topic(scope TEXT NOT NULL,image INTEGER NOT NULL,topic TEXT NOT NULL,
+                PRIMARY KEY(scope,image,topic)) WITHOUT ROWID""")
+            db.execSQL("""CREATE TABLE IF NOT EXISTS nx_ordinary_motif_support(scope TEXT NOT NULL,id TEXT NOT NULL,image INTEGER NOT NULL,
+                partition TEXT NOT NULL,matched INTEGER NOT NULL,group_key TEXT NOT NULL,raster TEXT NOT NULL,location TEXT NOT NULL,
+                feature_digest TEXT NOT NULL,PRIMARY KEY(scope,id,image)) WITHOUT ROWID""")
+            db.execSQL("CREATE INDEX IF NOT EXISTS nx_ordinary_motif_support_image ON nx_ordinary_motif_support(scope,image)")
+            for(column in listOf("group_key","raster","location","feature_digest"))
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS nx_ordinary_motif_support_$column ON nx_ordinary_motif_support(scope,id,$column)")
+            db.execSQL("""CREATE TABLE IF NOT EXISTS nx_ordinary_motif_topics(scope TEXT NOT NULL,id TEXT NOT NULL,epoch INTEGER NOT NULL DEFAULT 0,
+                accepted INTEGER NOT NULL DEFAULT -1,due INTEGER NOT NULL DEFAULT 0,result TEXT,PRIMARY KEY(scope,id)) WITHOUT ROWID""")
+            db.execSQL("CREATE INDEX IF NOT EXISTS nx_ordinary_motif_topics_due ON nx_ordinary_motif_topics(scope,due,id)")
+            db.execSQL("""CREATE TABLE IF NOT EXISTS nx_ordinary_motif_topic_index(scope TEXT NOT NULL, topic TEXT NOT NULL,id TEXT NOT NULL,
+                PRIMARY KEY(scope,topic,id)) WITHOUT ROWID""")
+            db.execSQL("CREATE INDEX IF NOT EXISTS nx_ordinary_motif_topic_index_id ON nx_ordinary_motif_topic_index(scope,id)")
+            // Changes to a source also invalidate its dependent contextual
+            // model (before the replacement observation is admitted).
+            for(op in listOf("INSERT","UPDATE","DELETE")){
+                val side=if(op=="DELETE")"OLD" else "NEW"
+                db.execSQL("""CREATE TRIGGER IF NOT EXISTS nx_ordinary_motif_evidence_topics_$op AFTER $op ON fusion_native_recognition_evidence BEGIN
+                    UPDATE nx_ordinary_motif_topics SET epoch=epoch+1,due=0 WHERE scope=$side.edition||':'||$side.authority AND id IN (
+                        SELECT id FROM nx_ordinary_motif_support s WHERE s.scope=$side.edition||':'||$side.authority AND s.image=$side.image_id);
+                    END""")
+            }
+            db.execSQL("""CREATE TRIGGER IF NOT EXISTS nx_ordinary_motif_source_topics_update AFTER UPDATE OF active,uri,size_bytes,modified_at_ms,last_modified_ms ON images
+                WHEN OLD.active IS NOT NEW.active OR OLD.uri IS NOT NEW.uri OR OLD.size_bytes IS NOT NEW.size_bytes OR
+                     OLD.modified_at_ms IS NOT NEW.modified_at_ms OR OLD.last_modified_ms IS NOT NEW.last_modified_ms BEGIN
+                UPDATE nx_ordinary_motif_topics SET epoch=epoch+1,due=0 WHERE EXISTS (
+                    SELECT 1 FROM nx_ordinary_motif_support s WHERE s.scope=nx_ordinary_motif_topics.scope AND s.id=nx_ordinary_motif_topics.id AND s.image=NEW.image_id);
+                INSERT OR REPLACE INTO nx_ordinary_motif_pending(scope,image,due,ticket) SELECT scope,image,0,proof FROM $TABLE WHERE image=NEW.image_id;
+                END""")
+            // Only a changed ordinary comparison/topic dirties its own
+            // contextual model. Foreground recognition reads the retained
+            // exact association rather than rescanning the growing corpus.
+            for(op in listOf("INSERT","DELETE")){
+                val side=if(op=="DELETE")"OLD" else "NEW"
+                db.execSQL("""CREATE TRIGGER IF NOT EXISTS nx_ordinary_motif_support_topics_$op AFTER $op ON nx_ordinary_motif_support
+                    WHEN EXISTS(SELECT 1 FROM nx_ordinary_motif_source_topic t WHERE t.scope=$side.scope AND t.image=$side.image) BEGIN
+                    INSERT OR IGNORE INTO nx_ordinary_motif_topics(scope,id) VALUES($side.scope,$side.id);
+                    UPDATE nx_ordinary_motif_topics SET epoch=epoch+1,due=0 WHERE scope=$side.scope AND id=$side.id;
+                    END""")
+                db.execSQL("""CREATE TRIGGER IF NOT EXISTS nx_ordinary_motif_topic_changed_$op AFTER $op ON nx_ordinary_motif_source_topic BEGIN
+                    INSERT OR IGNORE INTO nx_ordinary_motif_topics(scope,id) SELECT scope,id FROM nx_ordinary_motif_support
+                        WHERE scope=$side.scope AND image=$side.image;
+                    UPDATE nx_ordinary_motif_topics SET epoch=epoch+1,due=0 WHERE scope=$side.scope AND id IN (
+                        SELECT id FROM nx_ordinary_motif_support WHERE scope=$side.scope AND image=$side.image);
+                    END""")
+            }
+            // On an existing installation, ordinary source rows may predate
+            // this independent topic study. Reuse exact retained projections.
+            db.execSQL("UPDATE $TABLE SET done=0")
+            db.execSQL("""INSERT OR IGNORE INTO nx_ordinary_motif_pending(scope,image,ticket)
+                SELECT scope,image,proof FROM $TABLE""")
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
     private fun install(db:SQLiteDatabase){
-        if(exists(db))return
+        if(exists(db)){installTopics(db);return}
         db.beginTransactionNonExclusive();try{
             db.execSQL("""CREATE TABLE IF NOT EXISTS nx_ordinary_motif_frontier(scope TEXT PRIMARY KEY,after_row INTEGER NOT NULL)""")
             db.execSQL("""CREATE TABLE IF NOT EXISTS nx_ordinary_motif_pending(scope TEXT NOT NULL,image INTEGER NOT NULL,due INTEGER NOT NULL DEFAULT 0,
@@ -81,6 +139,7 @@ internal object NexusOrdinaryE08Motifs {
             }
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
+        installTopics(db)
     }
     private fun seed(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref):Boolean{
         val scope=scope(ref)
@@ -99,9 +158,14 @@ internal object NexusOrdinaryE08Motifs {
     private fun location(row:StandaloneRuntime.NexusRatingSource)=p.digest(
         if(row.remoteId!=null&&row.account!=null)"remote:${row.account}:${row.remoteId}" else "locator:${row.uri}")
     private fun raster(v:JSONObject?,sha:String)=CoreE08RasterWitness.key(v,sha)?.let(p::digest)
-    private fun sourcePin(sha:String,group:String,raster:String,location:String,projection:JSONObject,partition:String)=JSONObject()
+    private fun perceptual(db:SQLiteDatabase,image:Int,sha:String)=db.rawQuery(
+        "SELECT perceptual_hash FROM fusion_image_fingerprints WHERE image_id=? AND sha256=?",arrayOf(image.toString(),sha)).use{r->
+        if(r.moveToFirst())r.getString(0)?.lowercase()?.takeIf{it.isNotBlank()&&it.all{b->b in '0'..'9'||b in 'a'..'f'}}else null
+    }
+    private fun sourcePin(sha:String,group:String,raster:String,location:String,projection:JSONObject,partition:String,phash:String?)=JSONObject()
         .put("source",sha).put("group",group).put("raster",raster).put("location",location)
         .put("projectionDigest",p.digest(projection)).put("partition",partition)
+        .apply{phash?.let{put("perceptualHash",it)}}
     private data class Source(val image:Int,val revision:String,val proof:String,val pin:JSONObject,val projection:JSONObject?,val done:Boolean=false){
         val sha get()=pin.getString("source")
         val group get()=pin.getString("group")
@@ -127,16 +191,36 @@ internal object NexusOrdinaryE08Motifs {
         return s.sha==live.sha256&&bytes>0&&exactReviewSourceRevision(s.image,live)==s.revision&&
             StandaloneRuntime.e08SemanticOriginalCurrent(StandaloneRuntime.E08SemanticOriginal(s.image,s.sha,bytes))&&
             StandaloneRuntime.e08ReviewSourceFamily(s.sha)==s.group&&location(live)==s.pin.getString("location")&&
-            s.partition==(if(held(s.group))"held" else "study")&&
+            perceptual(db,s.image,s.sha)==s.pin.optString("perceptualHash").takeIf(String::isNotEmpty)&&s.partition==(if(held(s.group))"held" else "study")&&
             db.rawQuery("""SELECT 1 FROM fusion_native_recognition_evidence WHERE image_id=? AND source_revision=? AND edition=? AND authority=? AND proof=?""",
                 arrayOf(s.image.toString(),s.revision,ref.edition,ref.authority.toString(),s.proof)).use{it.moveToFirst()}
     }
-    private fun permitted(c:Context,sha:String,signal:CancellationSignal):Boolean=try{
-        NexusVisualLessonVault.enforceBoundaries(c,setOf(sha),emptySet(),signal)
-        NexusCreatorPersonalVault.enforceBoundaries(c,setOf(sha),emptySet(),signal)
+    private fun permitted(c:Context,sha:String,signal:CancellationSignal)=permitted(c,setOf(sha),signal)
+    private fun permitted(c:Context,roots:Set<String>,signal:CancellationSignal):Boolean=try{
+        NexusVisualLessonVault.enforceBoundaries(c,roots,emptySet(),signal)
+        NexusCreatorPersonalVault.enforceBoundaries(c,roots,emptySet(),signal)
         true
     }catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();false}
-    private fun disjoint(a:JSONObject,b:JSONObject)=listOf("source","group","raster","location","projectionDigest").all{a.getString(it)!=b.getString(it)}
+    /** One batched live scope check in the common case. A reserved source
+     * only withdraws its related modes, not the independent whole vocabulary. */
+    private fun permittedMotifs(c:Context,models:List<Motif>,signal:CancellationSignal):List<Motif>{
+        if(models.isEmpty())return emptyList()
+        val roots=models.flatMap{m->rows(m.model.getJSONArray("fit")).map{it.getString("source")}+
+            listOfNotNull(m.heldPin?.getString("source"))}.toSet()
+        if(permitted(c,roots,signal))return models
+        if(models.size==1)return emptyList()
+        val middle=models.size/2
+        return permittedMotifs(c,models.subList(0,middle),signal)+permittedMotifs(c,models.subList(middle,models.size),signal)
+    }
+    private fun disjoint(a:JSONObject,b:JSONObject):Boolean{
+        if(listOf("source","group","raster","location","projectionDigest").any{a.getString(it)==b.getString(it)})return false
+        val x=a.optString("perceptualHash");val y=b.optString("perceptualHash")
+        if(x.isNotEmpty()&&x.length==y.length){
+            val distance=x.indices.sumOf{i->Integer.bitCount(x[i].digitToInt(16) xor y[i].digitToInt(16))}
+            if(distance<=4)return false // ordinary near-variant exclusion, never a deletion
+        }
+        return true
+    }
 
     private fun byte(v:String,i:Int)=v.substring(2*i,2*i+2).toInt(16).toByte().toInt()
     /** Deterministic angular hash is only a locality index. Actual complete
@@ -155,6 +239,13 @@ internal object NexusOrdinaryE08Motifs {
     }
     private fun bands(projection:JSONObject)=rows(projection.getJSONArray("regions")).flatMap{bands(it.getString("direction"))}.toSet()
     private fun remove(db:SQLiteDatabase,scope:String,image:Int){
+        db.execSQL("""DELETE FROM nx_ordinary_motif_support WHERE scope=? AND (image=? OR id IN (
+            SELECT id FROM nx_ordinary_motif WHERE scope=? AND (a=? OR z=?)))""",arrayOf(scope,image,scope,image,image))
+        db.execSQL("DELETE FROM nx_ordinary_motif_source_topic WHERE scope=? AND image=?",arrayOf(scope,image))
+        db.execSQL("""DELETE FROM nx_ordinary_motif_topic_index WHERE scope=? AND id IN (
+            SELECT id FROM nx_ordinary_motif WHERE scope=? AND (a=? OR z=?))""",arrayOf(scope,scope,image,image))
+        db.execSQL("""DELETE FROM nx_ordinary_motif_topics WHERE scope=? AND id IN (
+            SELECT id FROM nx_ordinary_motif WHERE scope=? AND (a=? OR z=?))""",arrayOf(scope,scope,image,image))
         // No stale motif may survive a changed supporting/held source.
         db.execSQL("""DELETE FROM nx_ordinary_motif_band WHERE scope=? AND id IN (
             SELECT id FROM nx_ordinary_motif WHERE scope=? AND (a=? OR z=?))""",arrayOf(scope,scope,image,image))
@@ -236,23 +327,147 @@ internal object NexusOrdinaryE08Motifs {
         }
         return ranks.entries.sortedWith(compareByDescending<Map.Entry<String,Int>>{it.value}.thenBy{it.key}).map{it.key}
     }
-    private fun observe(native:NativePackage,revision:String,source:JSONObject,phase:String,models:List<Motif>):List<JSONObject>{
-        if(models.isEmpty())return emptyList()
+    /** Optional weak metadata from ordinary verified source publications, not
+     * independent regional annotations; no ownership, likes, previous
+     * suggestions or auto-generated classification is treated as a tag.
+     * Intersect multiple retained publisher contexts rather than choosing an
+     * arbitrary conflicting one. Whole-work tags remain whole-work topics. */
+    private fun publicationTopics(c:Context,sha:String):Set<String>{
+        val contexts=NexusDownloadV11Store(c).use{it.workContextsForDigest(sha)}
+            .filter{it.module=="Artworks"}
+            .mapNotNull{context->
+                val meta=runCatching{JSONObject(context.metadata)}.getOrNull()?:return@mapNotNull null
+                // Only an actual attributed publication URL, not a local
+                // filename, title guess, inferred tag or personal preference.
+                val url=meta.optString("workUrl")
+                if(NexusPublicIdentityLead.publisher(url)==null)return@mapNotNull null
+                val tags=meta.optJSONArray("tags")?:return@mapNotNull null
+                (0 until tags.length()).mapNotNull{index->
+                    (tags.opt(index) as? String)?.trim()?.takeIf{it.isNotBlank()&&it.none(Char::isISOControl)}
+                }.toSet()
+            }
+        return contexts.reduceOrNull{left,right->left.intersect(right)}.orEmpty()
+    }
+    private fun retainTopics(db:SQLiteDatabase,scope:String,source:Source,topics:Set<String>){
+        val prior=db.rawQuery("SELECT topic FROM nx_ordinary_motif_source_topic WHERE scope=? AND image=?",
+            arrayOf(scope,source.image.toString())).use{r->buildSet{while(r.moveToNext())add(r.getString(0))}}
+        for(topic in prior-topics)db.execSQL("DELETE FROM nx_ordinary_motif_source_topic WHERE scope=? AND image=? AND topic=?",arrayOf(scope,source.image,topic))
+        for(topic in topics-prior)db.execSQL("INSERT OR IGNORE INTO nx_ordinary_motif_source_topic VALUES(?,?,?)",
+            arrayOf(scope,source.image,topic))
+    }
+    private fun comparison(db:SQLiteDatabase,scope:String,id:String,source:Source,matched:Boolean){
+        // Repeated or byte/pixel/feature/location aliases may not strengthen
+        // a statistical association merely through another catalogue row.
+        db.execSQL("INSERT OR IGNORE INTO nx_ordinary_motif_support VALUES(?,?,?,?,?,?,?,?,?)",arrayOf(scope,id,source.image,
+            source.partition,if(matched)1 else 0,source.group,source.pin.getString("raster"),
+            source.pin.getString("location"),source.pin.getString("projectionDigest")))
+    }
+    private data class Observation(val hits:List<JSONObject>,val compared:Set<String>)
+    private fun observe(native:NativePackage,revision:String,source:JSONObject,phase:String,models:List<Motif>):Observation{
+        if(models.isEmpty())return Observation(emptyList(),emptySet())
         val out=request(native,revision,"ordinaryMotifObserve",JSONObject().put("phase",phase).put("source",source)
             .put("models",JSONArray(models.map(Motif::wire))))
         require(out.get("canonicalWrite")==false)
-        return rows(out.getJSONArray("matches")).also{hits->require(hits.all{hit->models.any{validMatch(hit,it.id)}})}
+        val tested=out.getJSONArray("compared").let{a->(0 until a.length()).map(a::getString).toSet()}
+        require(tested.all{id->models.any{it.id==id}})
+        val hits=rows(out.getJSONArray("matches"))
+        require(hits.all{hit->hit.getString("id") in tested&&models.any{validMatch(hit,it.id)}})
+        return Observation(hits,tested)
     }
+    private fun retainComparisons(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,source:Source,observed:Observation,models:List<Motif>){
+        val scope=scope(ref);val hits=observed.hits.map{it.getString("id")}.toSet()
+        require(current(db,ref,source))
+        db.beginTransactionNonExclusive();try{
+            for(id in observed.compared){
+                val m=models.single{it.id==id}
+                if(current(db,ref,m,false))comparison(db,scope,id,source,id in hits)
+            }
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
+
+    /** Source-level associations are fitted by actual ordinary visual
+     * match/contrast observations. SQL aggregates exact distinct sources
+     * without loading feature vectors, publication texts or entire Library
+     * into memory. The native ranker uses study lift only and separately
+     * corroborates on prepartitioned held source topics. */
+    private fun weakTopics(db:SQLiteDatabase,scope:String,m:Motif,native:NativePackage,revision:String):JSONArray{
+        val basis="""FROM nx_ordinary_motif_support s JOIN $TABLE r ON r.scope=s.scope AND r.image=s.image
+            JOIN images i ON i.image_id=r.image AND i.active=1
+            JOIN fusion_image_fingerprints f ON f.image_id=i.image_id AND f.sha256=r.sha AND f.source_size_bytes=i.size_bytes AND
+                (f.source_modified_ms=(CASE WHEN i.modified_at_ms>0 THEN i.modified_at_ms WHEN i.last_modified_ms>0 THEN i.last_modified_ms ELSE 0 END) OR
+                 (f.source_modified_ms IS NULL AND f.updated_at_ms>=i.scanned_at_ms))
+            JOIN fusion_native_recognition_evidence e ON e.image_id=r.image AND e.source_revision=r.revision AND e.proof=r.proof
+                AND (e.edition||':'||e.authority)=r.scope"""
+        val where=" WHERE s.scope=? AND s.id=?"
+        val args=arrayOf(scope,m.id)
+        fun key(partition:String,matched:Boolean)=(if(partition=="held")"held" else "study")+(if(matched)"Match" else "Other")
+        val totals=JSONObject().put("studyMatch",0).put("studyOther",0).put("heldMatch",0).put("heldOther",0)
+        db.rawQuery("""SELECT s.partition,s.matched,COUNT(*) $basis $where
+            AND EXISTS(SELECT 1 FROM nx_ordinary_motif_source_topic t WHERE t.scope=s.scope AND t.image=s.image)
+            GROUP BY s.partition,s.matched""",args).use{r->while(r.moveToNext())totals.put(key(r.getString(0),r.getInt(1)!=0),r.getLong(2))}
+        if(totals.getLong("studyMatch")<2||totals.getLong("studyOther")<2||totals.getLong("heldMatch")<1||totals.getLong("heldOther")<1)return JSONArray()
+        val tags=linkedMapOf<String,JSONObject>()
+        db.rawQuery("""SELECT t.topic,s.partition,s.matched,COUNT(*) $basis
+            JOIN nx_ordinary_motif_source_topic t ON t.scope=s.scope AND t.image=s.image $where GROUP BY t.topic,s.partition,s.matched""",
+            args).use{r->while(r.moveToNext()){
+                val topic=r.getString(0)
+                val row=tags.getOrPut(topic){JSONObject().put("topic",topic).put("studyMatch",0).put("studyOther",0).put("heldMatch",0).put("heldOther",0)}
+                row.put(key(r.getString(1),r.getInt(2)!=0),r.getLong(3))
+            }}
+        val actual=request(native,revision,"ordinaryMotifTopics",JSONObject().put("totals",totals).put("topics",JSONArray(tags.values.toList())))
+        require(actual.get("semanticLabelEstablished")==false&&actual.get("heldUsedByFit")==false&&actual.get("canonicalWrite")==false)
+        return actual.getJSONArray("topics")
+    }
+    private var topicTurn=false
+    private fun topicSlice(c:Context,db:SQLiteDatabase,engine:NexusCoreRecognitionNative,ref:CoreOwnerArtworkAnalysis.Ref,signal:CancellationSignal):Boolean{
+        val scope=scope(ref)
+        val pending=db.rawQuery("""SELECT t.id,t.epoch FROM nx_ordinary_motif_topics t JOIN nx_ordinary_motif m ON m.scope=t.scope AND m.id=t.id
+            WHERE t.scope=? AND t.epoch<>t.accepted AND t.due<=? AND m.held IS NOT NULL ORDER BY t.due,t.id LIMIT 1""",
+            arrayOf(scope,System.currentTimeMillis().toString())).use{r->if(r.moveToFirst())r.getString(0) to r.getLong(1)else null}?:return false
+        val (id,epoch)=pending;val m=motif(db,scope,id)?:return false
+        fun check(){
+            signal.throwIfCanceled()
+            require(engine.selection()==CoreOwnerArtworkAnalysis.Selection.Selected(ref)&&current(db,ref,m,true)&&permittedMotifs(c,listOf(m),signal).isNotEmpty()&&
+                db.rawQuery("SELECT 1 FROM nx_ordinary_motif_topics WHERE scope=? AND id=? AND epoch=?",arrayOf(scope,id,epoch.toString())).use{it.moveToFirst()})
+        }
+        try{
+            check()
+            val found=NexusPhoneBudget.exclusive(c,signal){engine.ordinaryMotifSession(ref,signal,::check){native,revision,_->
+                weakTopics(db,scope,m,native,revision)
+            }}
+            check()
+            db.beginTransactionNonExclusive();try{
+                check()
+                db.execSQL("UPDATE nx_ordinary_motif_topics SET result=?,accepted=? WHERE scope=? AND id=? AND epoch=?",
+                    arrayOf(found.toString(),epoch,scope,id,epoch))
+                db.execSQL("DELETE FROM nx_ordinary_motif_topic_index WHERE scope=? AND id=?",arrayOf(scope,id))
+                for(topic in rows(found)){
+                    val name=NexusK07Wikidata.normalized(topic.getString("topic"))
+                    if(name.isNotEmpty())db.execSQL("INSERT OR IGNORE INTO nx_ordinary_motif_topic_index VALUES(?,?,?)",arrayOf(scope,name,id))
+                }
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+            return true
+        }catch(cancel:OperationCanceledException){throw cancel}
+        catch(_:Exception){signal.throwIfCanceled();db.execSQL("UPDATE nx_ordinary_motif_topics SET due=? WHERE scope=? AND id=? AND epoch=?",
+            arrayOf(System.currentTimeMillis()+30*60*1000L,scope,id,epoch));return false}
+    }
+    private fun cachedTopics(db:SQLiteDatabase,scope:String,id:String):JSONArray?=
+        db.rawQuery("SELECT result FROM nx_ordinary_motif_topics WHERE scope=? AND id=? AND accepted=epoch AND result IS NOT NULL",
+            arrayOf(scope,id)).use{r->if(r.moveToFirst())JSONArray(r.getString(0))else null}
+
     private fun qualify(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,native:NativePackage,revision:String,h:Source,models:List<Motif>,signal:CancellationSignal){
         val scope=scope(ref)
         require(h.partition=="held"&&current(db,ref,h))
         // Held source search is observational retrieval, independent of
         // fitting but not an independently labelled test of class accuracy.
-        val eligible=models.filter{m->m.held==null&&current(db,ref,m,false)}
+        val eligible=models.filter{m->current(db,ref,m,false)}
         for(batch in eligible.chunked(16)){
             signal.throwIfCanceled()
-            val hits=observe(native,revision,h.wire(),"held",batch)
-            for(hit in hits){
+            val observed=observe(native,revision,h.wire(),"held",batch)
+            retainComparisons(db,ref,h,observed,batch)
+            for(hit in observed.hits){
                 val m=batch.single{it.id==hit.getString("id")}
                 require(current(db,ref,h)&&current(db,ref,m,false))
                 db.execSQL("UPDATE nx_ordinary_motif SET held=?,held_pin=?,held_match=? WHERE scope=? AND id=? AND held IS NULL",
@@ -270,8 +485,11 @@ internal object NexusOrdinaryE08Motifs {
         val ref=(engine.selection() as? CoreOwnerArtworkAnalysis.Selection.Selected)?.ref?:return@use false
         val scope=scope(ref);val db=local.writableDatabase;install(db)
         val seeded=seed(db,ref)
+        topicTurn=!topicTurn
+        if(topicTurn&&topicSlice(c,db,engine,ref,signal))return@use true
         val pending=db.rawQuery("SELECT image,ticket FROM nx_ordinary_motif_pending WHERE scope=? AND due<=? ORDER BY due,image LIMIT 1",
-            arrayOf(scope,System.currentTimeMillis().toString())).use{if(it.moveToFirst())it.getInt(0) to it.getString(1)else null}?:return@use seeded
+            arrayOf(scope,System.currentTimeMillis().toString())).use{if(it.moveToFirst())it.getInt(0) to it.getString(1)else null}
+            ?:return@use (if(!topicTurn)topicSlice(c,db,engine,ref,signal)||seeded else seeded)
         val (id,ticket)=pending
         fun finish(){
             db.execSQL("DELETE FROM nx_ordinary_motif_pending WHERE scope=? AND image=? AND ticket=?",arrayOf(scope,id,ticket))
@@ -310,10 +528,12 @@ internal object NexusOrdinaryE08Motifs {
                     noSource();return@ordinaryMotifSession
                 }
                 checkLive()
-                val source=Source(id,revision,proof,sourcePin(sha,group,raster,location(live),projection,partition),projection)
+                val source=Source(id,revision,proof,sourcePin(sha,group,raster,location(live),projection,partition,perceptual(db,id,sha)),projection)
                 val available=NexusPhoneBudget.spendable(c.noBackupFilesDir)
                 require(available>p.utf8(projection.toString()).size.toLong()*4L+4096L){"Ordinary E08 projection storage deferred"}
                 val buckets=bands(projection)
+                val topics=try{publicationTopics(c,sha)}catch(cancel:OperationCanceledException){throw cancel}
+                    catch(_:Exception){signal.throwIfCanceled();emptySet()}
                 // Publish compact source once. If a later native step is
                 // interrupted, it remains a searchable exact observation;
                 // pending work stays in the queue until genuine completion.
@@ -324,25 +544,31 @@ internal object NexusOrdinaryE08Motifs {
                         db.execSQL("UPDATE $TABLE SET proof=?,revision=?,projection=? WHERE scope=? AND image=?",
                             arrayOf(proof,revision,if(retainedProjection!=null)"" else projection.toString(),scope,id))
                     }
+                    retainTopics(db,scope,source,topics)
                     db.setTransactionSuccessful()
                 }finally{db.endTransaction()}
                 if(previous?.done==true&&p.same(previous.pin,source.pin)){checkLive();finish();return@ordinaryMotifSession}
                 if(partition=="held"){
                     val candidates=motifCandidates(db,scope,buckets,false,p.digest("held:"+sha)).asSequence().mapNotNull{motif(db,scope,it)}
-                        .filter{it.held==null}.take(32).toList()
-                    qualify(db,ref,native,producerRevision,source,candidates,signal)
+                        .filter{current(db,ref,it,false)}.take(32).toList()
+                    qualify(db,ref,native,producerRevision,source,permittedMotifs(c,candidates,signal),signal)
                 }else{
                     // Avoid redundant new modes for the actual region rows
                     // already explained by a current transferable motif.
-                    val existing=motifCandidates(db,scope,buckets,true,p.digest("study:"+sha)).asSequence().mapNotNull{motif(db,scope,it)}
-                        .filter{current(db,ref,it,true)}.take(32).toList()
-                    val represented=observe(native,producerRevision,source.wire(),"study",existing).map{it.getInt("region")}.toSet()
+                    val existing=motifCandidates(db,scope,buckets,false,p.digest("study:"+sha)).asSequence().mapNotNull{motif(db,scope,it)}
+                        .filter{current(db,ref,it,false)}.take(32).toList()
+                    val allowed=permittedMotifs(c,existing,signal)
+                    val observed=observe(native,producerRevision,source.wire(),"study",allowed)
+                    retainComparisons(db,ref,source,observed,allowed)
+                    val qualified=allowed.filter{it.held!=null}.map{it.id}.toSet()
+                    val represented=observed.hits.filter{it.getString("id") in qualified}.map{it.getInt("region")}.toSet()
                     val candidates=sourceCandidates(db,scope,"study",buckets,true).asSequence().filter{it!=id}.mapNotNull{load(db,scope,it,true)}
                         .filter{disjoint(source.pin,it.pin)&&current(db,ref,it)}.take(4).toList()
                     // A small independent work page; modes grow on demand
                     // from every newly arriving/resolved source over time.
                     for(other in candidates){
                         signal.throwIfCanceled()
+                        if(!permitted(c,setOf(source.sha,other.sha),signal))continue
                         val fit=request(native,producerRevision,"ordinaryMotifFit",JSONObject().put("sources",JSONArray().put(other.wire()).put(source.wire())))
                         require(fit.get("canonicalWrite")==false)
                         var added=false
@@ -357,6 +583,10 @@ internal object NexusOrdinaryE08Motifs {
                                     arrayOf(scope,key,m.toString(),other.image,id))
                                 for((band,bucket) in bands(m.getString("direction")))db.execSQL("INSERT OR IGNORE INTO nx_ordinary_motif_band VALUES(?,?,?,?)",
                                     arrayOf(scope,band,bucket,key))
+                                // Native fit already measured these exact
+                                // reciprocal local matches on the fit-only
+                                // views, before any topic lookup.
+                                comparison(db,scope,key,other,true);comparison(db,scope,key,source,true)
                                 db.setTransactionSuccessful()
                             }finally{db.endTransaction()}
                             // Held sources may precede the fit pair in the
@@ -365,6 +595,7 @@ internal object NexusOrdinaryE08Motifs {
                             val ready=checkNotNull(motif(db,scope,key))
                             for(h in sourceCandidates(db,scope,"held",bands(m.getString("direction")),true).asSequence()
                                 .mapNotNull{load(db,scope,it,true)}.filter{current(db,ref,it)&&disjoint(it.pin,other.pin)&&disjoint(it.pin,source.pin)}.take(4)){
+                                if(!permitted(c,setOf(source.sha,other.sha,h.sha),signal))continue
                                 qualify(db,ref,native,producerRevision,h,listOf(ready),signal)
                                 if(motif(db,scope,key)?.held!=null)break
                             }
@@ -385,6 +616,66 @@ internal object NexusOrdinaryE08Motifs {
             arrayOf(System.currentTimeMillis()+30*60*1000L,scope,id,ticket));seeded}
     }
 
+    /** A later exact owner-corrected taxonomy proposal can inherit the
+     * independent ordinary visual recurrence which supported its source,
+     * without implying that the visual pattern already localized that label
+     * or discovered its canonical family. No manual annotation is required
+     * for the recurrence itself. */
+    fun taxonomyContext(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,sha:String,expected:String,signal:CancellationSignal):JSONObject?{
+        if(!db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nx_ordinary_motif_support'",null).use{it.moveToFirst()})return null
+        val scope=scope(ref);val name=NexusK07Wikidata.normalized(expected)
+        return db.rawQuery("""SELECT s.id,r.image FROM nx_ordinary_motif_support s JOIN $TABLE r ON r.scope=s.scope AND r.image=s.image
+            JOIN nx_ordinary_motif m ON m.scope=s.scope AND m.id=s.id WHERE s.scope=? AND r.sha=? AND s.matched=1 AND m.held IS NOT NULL ORDER BY s.id""",
+            arrayOf(scope,sha),signal).use{r->
+            while(r.moveToNext()){
+                signal.throwIfCanceled()
+                val m=motif(db,scope,r.getString(0))?:continue
+                val source=load(db,scope,r.getInt(1))?:continue
+                if(!current(db,ref,source)||!current(db,ref,m,true))continue
+                val topics=cachedTopics(db,scope,m.id)?:continue
+                val label=rows(topics).singleOrNull{NexusK07Wikidata.normalized(it.getString("topic"))==name}?:continue
+                return@use JSONObject().put("schema","nexus.k07-ordinary-source-topic-context/1").put("motif",m.id)
+                    .put("source",source.pin).put("fit",m.model.getJSONArray("fit")).put("fitRows",m.model.getJSONArray("fitRows"))
+                    .put("heldSource",m.heldPin).put("heldLocalMatch",m.heldMatch).put("topicAssociation",label)
+                    .put("familyAttributionEstablished",false).put("semanticLabelEstablished",false)
+                    .put("independentlyCalibrated",false).put("canonicalWrite",false)
+            };null
+        }
+    }
+
+    /** Ordinary, unsigned whole-source topics are consultable in existing
+     * living K07 Q&A without becoming (or replacing) signed canonical facts.
+     * The owner does not have to create a regional annotation to discover
+     * these hypotheses. Exact-name queries use the incremental topic index. */
+    fun exactQuestions(c:Context,text:String,signal:CancellationSignal):List<NexusKnowledgeQuestionSearch.Fact> = LocalDatabase(c).use{local->
+        val db=local.readableDatabase
+        if(!db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nx_ordinary_motif_topic_index'",null).use{it.moveToFirst()})return@use emptyList()
+        val ref=(NexusCoreRecognitionNative(c).selection() as? CoreOwnerArtworkAnalysis.Selection.Selected)?.ref?:return@use emptyList()
+        val scope=scope(ref);val name=NexusK07Wikidata.normalized(text)
+        val out=mutableListOf<NexusKnowledgeQuestionSearch.Fact>()
+        db.rawQuery("""SELECT i.id FROM nx_ordinary_motif_topic_index i JOIN nx_ordinary_motif_topics t ON t.scope=i.scope AND t.id=i.id
+            WHERE i.scope=? AND i.topic=? AND t.accepted=t.epoch ORDER BY i.id""",arrayOf(scope,name),signal).use{r->
+            while(r.moveToNext()){
+                signal.throwIfCanceled()
+                val m=motif(db,scope,r.getString(0))?:continue
+                if(!current(db,ref,m,true)||permittedMotifs(c,listOf(m),signal).isEmpty())continue
+                val topics=cachedTopics(db,scope,m.id)?:continue
+                for(topic in rows(topics).filter{NexusK07Wikidata.normalized(it.getString("topic"))==name}){
+                    val label=topic.getString("topic")
+                    val detail="$label · ordinary local pattern, source-topic association only; study tagged matches "+
+                        topic.getLong("studyTopicMatches")+"/"+topic.getLong("studyTaggedMatches")+
+                        ", compared other tagged works "+topic.getLong("studyTopicOther")+"/"+topic.getLong("studyTaggedOther")+
+                        "; held tagged matches "+topic.getLong("heldTopicMatches")+"/"+topic.getLong("heldTaggedMatches")+
+                        ", held comparison "+topic.getLong("heldTopicOther")+"/"+topic.getLong("heldTaggedOther")+
+                        ". No local label, identity or canonical family established."
+                    out.add(NexusKnowledgeQuestionSearch.Fact("Unaccepted ordinary Library concept association",detail,m.id,"/ordinaryVisualMotifs/associatedPublicationTopics"))
+                }
+            }
+        }
+        require(NexusCoreRecognitionNative(c).selection()==CoreOwnerArtworkAnalysis.Selection.Selected(ref))
+        out
+    }
+
     /** Ordinary native E08 can consult learned local visual vocabulary
      * during its existing feature projection; no model-specific original
      * transfer or additional decode. Results remain unlabelled region cues. */
@@ -396,16 +687,21 @@ internal object NexusOrdinaryE08Motifs {
         val src=StandaloneRuntime.e08SemanticOriginal(sha,Long.MAX_VALUE)?.takeIf{it.bytes==bytes}?:return@use null
         val originalLocation=StandaloneRuntime.nexusRatingSource(src.imageId)?:return@use null
         if(!StandaloneRuntime.e08SemanticOriginalCurrent(src)||!permitted(c,sha,signal))return@use null
-        val pin=sourcePin(sha,group,rs,location(originalLocation),projection,"query")
+        val pin=sourcePin(sha,group,rs,location(originalLocation),projection,"query",perceptual(db,src.imageId,sha))
         val candidates=motifCandidates(db,scope,bands(projection),true,p.digest("query:"+sha)).asSequence().mapNotNull{motif(db,scope,it)}
             .filter{m->m.heldPin?.let{disjoint(pin,it)}==true&&current(db,ref,m,true)}.take(32).toList()
         val hits=mutableListOf<JSONObject>()
-        for(batch in candidates.chunked(16)){
+        for(batch in permittedMotifs(c,candidates,signal).chunked(16)){
             signal.throwIfCanceled()
-            for(hit in observe(native,revision,p.copy(pin).put("projection",projection),"query",batch)){
+            for(hit in observe(native,revision,p.copy(pin).put("projection",projection),"query",batch).hits){
                 val m=batch.single{it.id==hit.getString("id")}
-                if(current(db,ref,m,true))hits.add(p.copy(hit).put("heldSource",m.heldPin!!.getString("source"))
-                    .put("heldTransferObserved",true).put("semanticLabelEstablished",false))
+                if(current(db,ref,m,true)){
+                    val row=p.copy(hit).put("heldSource",m.heldPin!!.getString("source"))
+                        .put("heldTransferObserved",true).put("semanticLabelEstablished",false)
+                    try{cachedTopics(db,scope,m.id)?.takeIf{it.length()>0}?.let{row.put("associatedPublicationTopics",it)}}
+                    catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled()}
+                    hits.add(row)
+                }
             }
         }
         val strongest=hits.groupBy{it.getInt("region")}.values.mapNotNull{it.maxByOrNull{r->r.getDouble("margin")}}

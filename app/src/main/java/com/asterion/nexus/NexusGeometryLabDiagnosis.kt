@@ -38,10 +38,18 @@ internal object NexusGeometryLabDiagnosis {
         require(source.getString("partition")=="development"&&comparison.getBoolean("developmentOnly")&&!comparison.getBoolean("sourceGeometryFedToProducer")&&
             comparison.getString("sourceSha256")==source.getString("originalSha256")&&comparison.getString("sourceObservationDigest")==p.digest(source.getJSONObject("observation"))&&
             comparison.getString("candidateSha256")==receipt.getString("sha256")&&comparison.getString("candidateObservationDigest")==p.digest(actual))
+        val sourceShape=source.getJSONObject("observation").optJSONObject("worldShapeEvidence")
+        val actualShape=NexusGeometryShapeReadback.compare(sourceShape,actual.optJSONObject("worldShapeEvidence"))
+        val retainedShape=comparison.optJSONObject("shapeFidelity")
+        require(if(actualShape==null)retainedShape==null else retainedShape!=null&&p.same(actualShape,retainedShape))
         return JSONObject().put("trial",trial.id).put("sourceSha256",source.getString("originalSha256"))
             .put("seed",identity.getString("seed")).put("sourceObservationDigest",comparison.getString("sourceObservationDigest"))
             .put("candidateSha256",comparison.getString("candidateSha256")).put("candidateObservationDigest",comparison.getString("candidateObservationDigest"))
             .put("comparisonDigest",p.digest(comparison)).put("observation",actual)
+            .apply{
+                if(sourceShape!=null)put("sourceWorldShapeObserved",true).put("candidateWorldShapeObserved",actualShape!=null)
+                actualShape?.let{put("shapeFidelity",it)}
+            }
     }
     fun focus(development:JSONObject,parent:JSONObject):JSONObject?{
         val defect=select(development.getJSONObject("observation"))?:return null
@@ -55,7 +63,8 @@ internal object NexusGeometryLabDiagnosis {
     /** Matched normalized local evidence. No triangle count, artistic
      * assumption or raw incomparable role loss becomes a quality score. */
     fun compare(previous:JSONObject?,next:JSONObject,focus:JSONObject?):JSONObject{
-        if(previous==null)return JSONObject().put("comparable",false).put("noObservedRegression",true)
+        if(previous==null)return JSONObject().put("comparable",false)
+            .put("noObservedRegression",!next.optBoolean("sourceWorldShapeObserved")||next.optBoolean("candidateWorldShapeObserved"))
             .put("focusedImprovement",focus==null).put("qualityVerified",false)
         require(previous.getString("sourceSha256")==next.getString("sourceSha256")&&previous.getString("seed")==next.getString("seed")&&
             previous.getString("sourceObservationDigest")==next.getString("sourceObservationDigest"))
@@ -71,10 +80,23 @@ internal object NexusGeometryLabDiagnosis {
         // is not a measured improvement merely because fewer defects can
         // now be observed. Counts do not otherwise score creative quality.
         val lost=listOf("uvPrimitives","riggedPrimitives","materialPrimitives","embeddedImages").filter{old.optInt(it)>0&&new.optInt(it)==0}
+        val beforeShape=NexusGeometryShapeReadback.errors(previous.optJSONObject("shapeFidelity"))
+        val afterShape=NexusGeometryShapeReadback.errors(next.optJSONObject("shapeFidelity"))
+        // Actual matched surface distribution guards against replacing a
+        // detailed coherent form with a structurally valid but unrelated
+        // blob. Missing prior evidence is unknown, never artistic proof.
+        val shapeComparable=beforeShape!=null&&afterShape!=null
+        val shapeNonRegressing=(!next.optBoolean("sourceWorldShapeObserved")||afterShape!=null)&&
+            (beforeShape==null||afterShape!=null&&beforeShape.indices.all{afterShape[it]<=beforeShape[it]+1e-8})
+        val shapeImproved=beforeShape!=null&&afterShape!=null&&beforeShape.indices.any{afterShape[it]+1e-8<beforeShape[it]}
+        val structuralImproved=a.any{(key,before)->z[key]?.let{it+1e-12<before}==true}
         val focused=focus?.getJSONObject("localDefect")?.getString("defect")
-        val improved=focused==null||a[focused]?.let{before->z[focused]?.let{after->after+1e-12<before}==true}==true
-        return JSONObject().put("comparable",true).put("noObservedRegression",sameOrBetter&&lost.isEmpty())
-            .put("focusedImprovement",improved).put("observations",rows).put("lostObservedCapability",JSONArray(lost)).put("qualityVerified",false)
+        val improved=if(focused==null)if(shapeComparable)shapeImproved||structuralImproved else true
+            else a[focused]?.let{before->z[focused]?.let{after->after+1e-12<before}==true}==true
+        return JSONObject().put("comparable",true).put("noObservedRegression",sameOrBetter&&lost.isEmpty()&&shapeNonRegressing)
+            .put("focusedImprovement",improved).put("observations",rows).put("lostObservedCapability",JSONArray(lost))
+            .put("shapeComparisonAvailable",shapeComparable).put("shapeObservedNonRegression",if(shapeComparable)shapeNonRegressing else JSONObject.NULL)
+            .put("shapeObservedImprovement",if(shapeComparable)shapeImproved else JSONObject.NULL).put("qualityVerified",false)
     }
     fun populationIdentity(population:JSONObject):String{
         val actual=rows(population.getJSONArray("items")).sortedBy{it.getString("sha256")}.map{

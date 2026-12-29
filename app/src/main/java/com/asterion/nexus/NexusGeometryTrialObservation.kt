@@ -25,7 +25,7 @@ internal object NexusGeometryTrialObservation {
         5121->(b.get(position).toInt() and 255).toLong();5123->(b.getShort(position).toInt() and 65535).toLong()
         5125->b.getInt(position).toLong() and 0xffffffffL;else->error("Unknown GLB index representation")
     }
-    fun inspect(bytes:ByteBuffer,check:()->Unit,maximumBytes:Long=bytes.remaining().toLong(),metadataBytes:Long=bytes.remaining().toLong(),assemblyReadback:Boolean=false):JSONObject{
+    fun inspect(bytes:ByteBuffer,check:()->Unit,maximumBytes:Long=bytes.remaining().toLong(),metadataBytes:Long=bytes.remaining().toLong(),assemblyReadback:Boolean=false,shapeReadback:Boolean=false):JSONObject{
         check();val admitted=NexusGltfAdmission.inspectForQualification(bytes.duplicate(),maximumBytes,metadataBytes);val doc=admitted.json()
         val binary=bytes.duplicate().apply{position(admitted.offset());limit(Math.addExact(admitted.offset(),admitted.length()))}.slice().order(ByteOrder.LITTLE_ENDIAN)
         val nodes=array(doc,"nodes");val meshes=array(doc,"meshes");val accessors=array(doc,"accessors");val scenes=array(doc,"scenes")
@@ -33,9 +33,10 @@ internal object NexusGeometryTrialObservation {
         for(i in 0 until roots.length())stack.add(roots.getInt(i))
         while(stack.isNotEmpty()){check();val n=stack.removeLast();if(!active.add(n))continue;val children=array(nodes.getJSONObject(n),"children");for(i in 0 until children.length())stack.add(children.getInt(i))}
         var triangles=0L;var vertices=0L;var degenerates=0L;var measured=0L;var unknown=0;var parts=0;var uv=0;var rigged=0;var material=0
-        val matrixBytes=if(assemblyReadback)metadataBytes/4 else 0L
+        val matrixBytes=if(assemblyReadback||shapeReadback)metadataBytes/4 else 0L
         val incidenceBytes=metadataBytes-matrixBytes
-        val assembly=if(assemblyReadback)NexusGeometryAssemblyReadback(doc,binary,matrixBytes,check)else null
+        val assembly=if(assemblyReadback||shapeReadback)NexusGeometryAssemblyReadback(doc,binary,matrixBytes,check)else null
+        val shape=if(shapeReadback)NexusGeometryShapeReadback.Accumulator()else null
         var assemblyMeasured=0L;var assemblyPrimitives=0L;var deformedPrimitives=0L;var measuredWeightPrimitives=0L;var textureBindings=0L;var textureMissing=0L
         var worldArea=0.0
         var area=0.0;val lo=DoubleArray(3){Double.POSITIVE_INFINITY};val hi=DoubleArray(3){Double.NEGATIVE_INFINITY}
@@ -52,7 +53,8 @@ internal object NexusGeometryTrialObservation {
                 check();if(part.optInt("mode",4)!=4){unknown++;continue};parts++
                 val attrs=part.getJSONObject("attributes");val pos=accessors.getJSONObject(attrs.getInt("POSITION"));val count=pos.getInt("count")
                 vertices=Math.addExact(vertices,count.toLong());if(attrs.has("TEXCOORD_0"))uv++;if(node.has("skin")&&attrs.has("JOINTS_0")&&attrs.has("WEIGHTS_0"))rigged++;if(part.has("material"))material++
-                val actualAssembly=assembly?.primitive(n,mesh,part,count)
+                val placedPrimitive=assembly?.primitive(n,mesh,part,count)
+                val actualAssembly=placedPrimitive.takeIf{assemblyReadback}
                 if(actualAssembly!=null){
                 textureBindings=Math.addExact(textureBindings,actualAssembly.textureBindings.toLong())
                 textureMissing=Math.addExact(textureMissing,actualAssembly.textureMissing.toLong())
@@ -89,12 +91,15 @@ internal object NexusGeometryTrialObservation {
                     val x=DoubleArray(3){b[it]-a[it]};val y=DoubleArray(3){c[it]-a[it]}
                     val cross=doubleArrayOf(x[1]*y[2]-x[2]*y[1],x[2]*y[0]-x[0]*y[2],x[0]*y[1]-x[1]*y[0]);val twice=hypot(hypot(cross[0],cross[1]),cross[2]);require(twice.isFinite())
                     if(twice==0.0){degenerates++;localDegenerate++} else area+=twice/2;measured++
-                    val wa=actualAssembly?.position(ai,a);val wb=actualAssembly?.position(bi,b);val wc=actualAssembly?.position(ci,c)
+                    val wa=placedPrimitive?.position(ai,a);val wb=placedPrimitive?.position(bi,b);val wc=placedPrimitive?.position(ci,c)
                     if(wa!=null&&wb!=null&&wc!=null){
                         val worldTwice=NexusGeometryAssemblyReadback.twiceArea(wa,wb,wc)
                         if(worldTwice.isFinite()){
-                            observedAssembly++;worldArea+=worldTwice/2
-                            if(twice>0.0){comparableFaces++;if(worldTwice==0.0)collapsed++}
+                            shape?.triangle(wa,wb,wc,worldTwice/2)
+                            if(assemblyReadback){
+                                observedAssembly++;worldArea+=worldTwice/2
+                                if(twice>0.0){comparableFaces++;if(worldTwice==0.0)collapsed++}
+                            }
                         }
                     }
                 }
@@ -170,5 +175,6 @@ internal object NexusGeometryTrialObservation {
                 .put("completeWeightPrimitives",measuredWeightPrimitives).put("worldSurfaceArea",worldArea)
                 .put("boundTextureCoordinates",textureBindings).put("missingTextureCoordinates",textureMissing))}
             .put("unmeasuredPrimitives",unknown).put("localDefects",defects).put("localMeasuredOpportunities",coverage).put("independentStructuralReadback",true).put("artisticAcceptance",false).put("measurementFrame","primitive-local; counts include active instances")
+            .apply{shape?.finish(triangles,unknown==0)?.let{put("worldShapeEvidence",it)}}
     }
 }
