@@ -694,8 +694,9 @@ pub(crate) fn integrate_paged_artwork_scoped(store:&dyn crate::owned_training::C
     state_name:&str,time_name:&str,velocity_name:&str,time_shape:&[usize],steps:usize,contexts:&[(Tensor,Tensor)],scoped:Option<&[Option<Vec<f32>>]>,global:Option<(&Tensor,f32)>,frame:Option<&artwork_frame::ArtworkFieldFrame>,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{
     paged::integrate(store,program,inputs,source,state_name,time_name,velocity_name,time_shape,steps,contexts,scoped,global,frame,true,None,b,c)
 }
-/// A source-free shared lattice needs one actual velocity, not a local
-/// integrated output. Keep original context and immutable parameter records
+/// A shared lattice needs one actual signed velocity, not a local
+/// integrated output. Keep original context (including an actual fixed
+/// source latent for explicitly admitted conditional probes) and immutable parameter records
 /// live throughout the signed field page course under the same scratch grant.
 pub(crate) fn probe_paged_artwork_scoped(store:&dyn crate::owned_training::CheckpointStorage,program:&Value,inputs:&BTreeMap<String,Tensor>,source:&dyn ParameterSource,
     state_name:&str,time_name:&str,velocity_name:&str,time_shape:&[usize],time:f32,contexts:&[(Tensor,Tensor)],scoped:Option<&[Option<Vec<f32>>]>,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{

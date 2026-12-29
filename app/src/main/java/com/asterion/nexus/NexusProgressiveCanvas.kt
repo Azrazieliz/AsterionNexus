@@ -529,6 +529,7 @@ internal object NexusProgressiveCanvas {
             if(artwork.sharedIndependentDetail)record.put("artworkSharedIndependentDetailProtocol",SHARED_INDEPENDENT_DETAIL)
             if(artwork.parentSharedDetail&&artwork.sharedIndependentDetail&&artwork.independentDetailFlow&&artwork.renderingProtocol=="coverage-native/2")
                 record.put("artworkParentDetailProtocol",NexusArtworkParentDetail.SCHEMA)
+            if(artwork.sharedStructuralRefinement&&artwork.renderingProtocol=="coverage-native/2")record.put("artworkParentStructureProtocol",NexusArtworkStructuralLattice.SCHEMA)
             if(artwork.globalContextFusion&&artwork.globalBandVelocity&&artwork.renderingProtocol=="coverage-native/2")
                 record.put("artworkGlobalBandProtocol",NexusArtworkGlobalField.BAND)
             if(artwork.lateGlobalRefinement&&record.has("artworkGlobalFieldProtocol"))record.put("artworkLateGlobalProtocol","asterion.artwork-late-global-field/1")
@@ -597,6 +598,7 @@ internal object NexusProgressiveCanvas {
                 fun releaseCompletedDraft(){
                     if(windows.exists()&&windows.canonicalFile==windows&&windows.isFile)
                         RandomAccessFile(windows,"rw").use{it.setLength(0)}
+                    NexusArtworkStructuralLattice.clear(dir)
                     for(name in listOf("level-0.rgba","level-1.rgba","base.rgba","output.png","artwork-candidate.rgba","artwork-winner-1.rgba","artwork-winner-2.rgba","artwork-winner-3.rgba","artwork-winner-4.rgba","artwork-enhanced.rgba","artwork-texture.rgba","artwork-packed-texture.rgba","artwork-texture-anchored.rgba","artwork-packed-texture-anchored.rgba","artwork-frame-trial.rgba","artwork-lattice-foundation.rgba","artwork-lattice-state.bin","artwork-lattice-state.bin.new","artwork-lattice-state.bin.bak","artwork-detail-lattice-state.bin","artwork-detail-lattice-state.bin.new","artwork-detail-lattice-state.bin.bak","artwork-detail-lattice-plan.signed","artwork-detail-lattice-plan.signed.new","artwork-detail-lattice-plan.signed.bak","artwork-analytic-foundation.rgba","artwork-analytic-foundation.signed","artwork-analytic-foundation.signed.new","artwork-analytic-foundation.signed.bak","artwork-physical-foundation.rgba","artwork-physical-foundation.signed","artwork-physical-foundation.signed.new","artwork-physical-foundation.signed.bak")){
                         if(privateReview!=null&&name=="output.png")continue
                         val file=File(dir,name)
@@ -2295,20 +2297,34 @@ internal object NexusProgressiveCanvas {
                                             WiderView(ow,oh,0.0,0.0,width.toDouble(),height.toDouble(),ByteArray(0),view)
                                         }else null
                                     }else null
-                                    val overlap=if(artwork.overlapEvidence&&artwork.renderingProtocol=="coverage-native/2")NexusArtworkOverlapEvidence()else null
-                                    refine(parent,trial,tw,th,journal,null,signal,{message->progress("${phase.label} · $message")},artwork.renderingProtocol=="coverage-native/2",contextScale,overlap,packingPhase=independentPacking,wholeParent=whole){x,y,data,view->
+                                    val registered=whole?.whole?.let{it.has("sceneRegistration")||it.has("lightRegistration")||it.has("styleRegistration")}==true
+                                    val structure=if(record.optString("artworkParentStructureProtocol")==NexusArtworkStructuralLattice.SCHEMA&&
+                                        NexusArtworkStructuralLattice.eligible(phase,attempt,identityPlans!=null,physical!=null||physicalFine!=null,registered)&&
+                                        // Keep an ordinary wider alternative as well as an independent local baseline.
+                                        (attempt==1||phase==NexusArtworkPlan.Phase.IDENTITY_GEOMETRY&&selectedReferencePlans!=null&&attempt==2)){
+                                        val relation=record.has("artworkRelationalContextProtocol")&&spec.optString("artworkRelationalContext")==NexusArtworkGlobalField.RELATIONAL_CONTEXT
+                                        val spatial=relation&&record.has("artworkScopedContextProtocol")&&spec.optString("artworkScopedContext")==NexusArtworkGlobalField.SCOPED_CONTEXT
+                                        NexusArtworkStructuralLattice.render(native,dir,parent.file,trial.file,width,height,pin,spec,
+                                            checkNotNull(nativeArtwork).construction,layoutSeed,parentSha,artwork.steps?:spec.getInt("artworkDefaultSteps"),workId,JNI_REQUEST_BYTES,
+                                            phase,scene.getString("text"),rules,regional,styleFrame,relation,spatial,spatial&&record.has("artworkHybridSubjectContextProtocol"),activeArtworkRoute,
+                                            signal,{request("refine")},::requireSpecialistRoute){message->progress("${phase.label} · $message")}
+                                    }else null
+                                    val overlap=if(structure==null&&artwork.overlapEvidence&&artwork.renderingProtocol=="coverage-native/2")NexusArtworkOverlapEvidence()else null
+                                    if(structure==null)refine(parent,trial,tw,th,journal,null,signal,{message->progress("${phase.label} · $message")},artwork.renderingProtocol=="coverage-native/2",contextScale,overlap,packingPhase=independentPacking,wholeParent=whole){x,y,data,view->
                                         generate(journal,"refine",width,height,x,y,data,view)
                                     }
                                     val measured=observe(trial,parentObservation)
                                     val audit=auditArtwork(trial,true)
                                     overlap?.let{audit.put("nativeWindowOverlap",it.receipt())}
+                                    structure?.let{proof->require(proof.getString("candidateSha256")==audit.getString("rgbaSha256"));audit.put("nativeWindowOverlap",proof.getJSONObject("nativeWindowOverlap"))}
                                     val trialSha=audit.getString("rgbaSha256")
                                     val specialist=finishSpecialistCandidate(layoutSeed,trialSha)
                                     val referenceFeedback=referenceAssessment(trial,trialSha,acquiredIdentityEvidence)
                                     candidates.put(JSONObject().put("seed",layoutSeed).put("rasterSha256",trialSha)
                                         .put("observation",measured).put("fullRaster",audit).put("changes",NexusSceneGoals.changes(parentObservation,measured))
-                                        .also{row->contextScale?.let{row.put("actualFusedWindows",contextWindows);if(whole==null)row.put("widerParentScale",it)}
-                                            whole?.whole?.let{view->row.put(if(view.getString("schema")==NexusArtworkPhysicalReference.VIEW)"authoredPhysicalField" else "globalParentField",p.copy(view).apply{remove("rgba");put("requestBoundWindows",wholeRequests)
+                                        .also{row->structure?.let{row.put("sharedParentStructure",it)}
+                                            if(structure==null)contextScale?.let{row.put("actualFusedWindows",contextWindows);if(whole==null)row.put("widerParentScale",it)}
+                                            if(structure==null)whole?.whole?.let{view->row.put(if(view.getString("schema")==NexusArtworkPhysicalReference.VIEW)"authoredPhysicalField" else "globalParentField",p.copy(view).apply{remove("rgba");put("requestBoundWindows",wholeRequests)
                                                 put("nativeObservedWindowsThisRun",wholeObserved);put("reusedEncoderWindowsThisRun",wholeReused);wholeKey?.let{put("encoderKey",it)};wholeLatent?.let{put("latentSha256",it)}
                                                 wholeRegistration?.let{put("actualSceneRegistration",it)};wholeLightRegistration?.let{put("actualLightRegistration",it)};wholeStyleRegistration?.let{put("actualStyleRegistration",it)}})}
                                             specialist?.let{row.put("specialistMaterialization",it.receipt())};latentDetailUse()?.let{row.put("acquiredLatentDetail",it)};independentDetailUse()?.let{row.put("acquiredIndependentDetail",it)};styleUse()?.let{row.put("globalStyleRank",it)};styleDetailUse()?.let{row.put("matchedStyleDetail",it)};identityUse()?.let{row.put("k01ReferenceConditioning",it)}
@@ -2676,6 +2692,7 @@ internal object NexusProgressiveCanvas {
                         }
                         // Keep incomplete journals for recovery. A retained PNG is independent.
                         f.setLength(0)
+                        NexusArtworkStructuralLattice.clear(dir)
                         for(name in listOf("level-0.rgba","level-1.rgba","base.rgba","output.png","artwork-candidate.rgba","artwork-winner-1.rgba","artwork-winner-2.rgba","artwork-winner-3.rgba","artwork-winner-4.rgba","artwork-enhanced.rgba","artwork-texture.rgba","artwork-packed-texture.rgba","artwork-texture-anchored.rgba","artwork-packed-texture-anchored.rgba","artwork-frame-trial.rgba","artwork-lattice-foundation.rgba","artwork-lattice-state.bin","artwork-lattice-state.bin.new","artwork-lattice-state.bin.bak","artwork-detail-lattice-state.bin","artwork-detail-lattice-state.bin.new","artwork-detail-lattice-state.bin.bak","artwork-detail-lattice-plan.signed","artwork-detail-lattice-plan.signed.new","artwork-detail-lattice-plan.signed.bak","artwork-analytic-foundation.rgba","artwork-analytic-foundation.signed","artwork-analytic-foundation.signed.new","artwork-analytic-foundation.signed.bak"))if(privateReview==null||name!="output.png")File(dir,name).delete()
                     }
                 }

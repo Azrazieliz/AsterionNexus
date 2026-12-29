@@ -11,6 +11,7 @@ use super::*;
 #[path="artwork_physical_feedback.rs"] mod physical_feedback;
 #[path="artwork_physical_packed.rs"] mod physical_packed;
 #[path="artwork_scoped_context.rs"] mod scoped_context;
+#[path="artwork_structural_lattice.rs"] mod structural_lattice;
 use sha2::{Digest as _,Sha256};
 
 const REFINEMENT:&str="asterion.canvas-refinement/2";
@@ -466,6 +467,7 @@ impl NativeSession{
         let [lc,lh,lw]=extent(&inputs["state"]["shape"])?;
         let slots=axis(&inputs["native"]["shape"][1],65536)?;
         let dim=axis(&inputs["native"]["shape"][2],65536)?;
+        let source_lattice_available=channels==4&&inputs["source"]["shape"]==inputs["state"]["shape"]&&flow["field"]["outputs"]["velocity"].is_string();
         let regional_steps=flow["integration"]["steps"].as_u64().ok_or("E_TYPE: image integration steps")?;
         let regional_max=flow["integration"]["maximumSteps"].as_u64().ok_or("E_TYPE: image integration allowance")?;
         // A regular production caller can inspect the exact optional
@@ -696,6 +698,7 @@ impl NativeSession{
             }
             if w%lw==0&&h%lh==0&&(lc as u64*lh as u64*lw as u64*8+65536)<=q["maximumWireBytes"].as_u64().unwrap_or(b.limits.output_bytes).min(b.limits.output_bytes){
                 config["artworkLattice"]=json!({"schema":"asterion.artwork-shared-heun/1","latentChannels":lc,"pixelStride":[w/lw,h/lh],"wholeFrameVelocity":"asterion.artwork-shared-global-velocity/1"});
+                if source_lattice_available{config["artworkParentStructure"]=json!(structural_lattice::SCHEMA);}
             }
         }
         let relational_context=q["artworkRelationalContext"]==crate::native_session::initial_acquisition::RELATIONAL_PAGES;
@@ -708,7 +711,7 @@ impl NativeSession{
             return Err("E_SCOPE: actual enrolled Artwork relational context".into());
         }
         let scoped_context=q["artworkScopedContext"]==scoped_context::SCHEMA;
-        if q.get("artworkScopedContext").is_some()&&(!scoped_context||!relational_context||!matches!(artwork,Some(ArtworkPhase::FineConstruction|ArtworkPhase::FinalCoherence))||q["mode"]!="refine"){
+        if q.get("artworkScopedContext").is_some()&&(!scoped_context||!relational_context||!(matches!(artwork,Some(ArtworkPhase::FineConstruction|ArtworkPhase::FinalCoherence))||q["artworkParentStructure"]["schema"]==structural_lattice::SCHEMA&&q["artworkParentStructure"]["kind"]=="velocity"&&matches!(artwork,Some(ArtworkPhase::IdentityGeometry|ArtworkPhase::MaterialLight)))||q["mode"]!="refine"){
             return Err("E_SCOPE: actual independently authored local appearance context".into());
         }
         let foundation_scope=q.get("artworkFoundationSubjectContext");
@@ -1099,6 +1102,7 @@ impl NativeSession{
         // each overlapping image tile. Actual parent pixels supply the
         // source codec and receive only the learned centered fine band.
         let parent_detail=q.get("artworkParentDetail");
+        if parent_detail.is_some()&&q.get("artworkParentStructure").is_some(){return Err("E_SCOPE: distinct shared parent structure and detail fields".into());}
         let parent_detail_kind=if let Some(row)=parent_detail{
             let Some((declared,g))=independent_config.as_ref()else{return Err("E_SCOPE: acquired parent detail field".into())};
             let kind=operative::field(row,"kind")?;
@@ -1167,10 +1171,32 @@ impl NativeSession{
             }
             Some(kind)
         }else{None};
+        let parent_structure=structural_lattice::Scope::parse(q,[cw,ch],[x,y,w,h],[lw,lh],b)?;
+        if let Some(scope)=parent_structure.as_ref(){
+            if !source_lattice_available||!studio||!creative_coverage||correction||texture_requested||stage!="refine"||
+                !matches!(artwork,Some(ArtworkPhase::IdentityGeometry|ArtworkPhase::MaterialLight))||
+                ["artworkOverview","artworkParentDetail","artworkSharedDetail","artworkIdentityReferencePlans","artworkPhysicalDetail",
+                 "artworkPhysicalFoundation","artworkTentativeSubjectSupport"].iter().any(|k|q.get(*k).is_some()){
+                return Err("E_SCOPE: distinct same-parent structural candidate".into())
+            }
+            if matches!(scope.kind,"encode"|"overview-encode"){
+                let count=w.checked_mul(h).and_then(|v|v.checked_mul(4)).ok_or("E_LIMIT: source structure encode")?;
+                let _resident=self.reserve_external((count as u64).checked_mul(64).ok_or("E_LIMIT: source structure encode workspace")?)?;
+                let pixels=scope.pixels(q,[x,y,w,h],b)?;
+                let values=(0..4).flat_map(|k|pixels.chunks_exact(4).map(move|p|source_value(p,k))).collect::<Vec<_>>();
+                let mut r=self.invoke_metered(&json!({"operation":op("source-encode"),"inputs":{"media":{"shape":[1,4,h,w],"values":values}}}),b,cancel.clone())?;
+                self.check_output_retention(&r["dependencies"],"export",&cancel)?;
+                if r["namespace"]!=self.source.namespace()||r["revision"]!=self.source.revision(){return Err("E_STALE: shared structural parent encoder".into());}
+                let wire=lattice_wire(&r["result"]["outputs"]["latent"].take(),lc,lh,lw,b)?;
+                let mut proof=scope.proof();proof["latentWireSha256"]=json!(global_reference::sha(wire.as_bytes()));proof["latent"]=json!(wire);
+                let answer=json!({"revision":self.source.revision(),"artworkHead":label,"artworkParentStructure":proof,"qualityAccepted":false});
+                b.output(&answer)?;return Ok(answer)
+            }
+        }
         let lattice=q.get("artworkLattice");
         let lattice_kind=if let Some(row)=lattice{
             let parent_velocity=parent_detail_kind==Some("velocity")&&artwork==Some(ArtworkPhase::FineConstruction)&&stage=="refine"&&row["kind"]=="decode";
-            if !studio||!creative_coverage||correction||texture_requested||(!parent_velocity&&(artwork!=Some(ArtworkPhase::Foundation)||stage!="layout"))||
+            if !studio||!creative_coverage||correction||texture_requested||(!parent_velocity&&parent_structure.is_none()&&(artwork!=Some(ArtworkPhase::Foundation)||stage!="layout"))||
                 row["schema"]!="asterion.artwork-shared-heun/1"||w%lw!=0||h%lh!=0||x%(w/lw)!=0||y%(h/lh)!=0||
                 row["shape"]!=json!([1,lc,lh,lw]){
                 return Err("E_SCOPE: exact shared Artwork foundation lattice".into());
@@ -1182,7 +1208,7 @@ impl NativeSession{
         let whole_frame_velocity=lattice.and_then(|row|row.get("wholeFrameVelocity"));
         if let Some(mode)=whole_frame_velocity{
             if mode!="asterion.artwork-shared-global-velocity/1"||!lattice_velocity||x!=0||y!=0||cw<w||ch<h||(cw==w&&ch==h){
-                return Err("E_SCOPE: exact source-free whole-frame velocity observation".into());
+                return Err("E_SCOPE: exact shared whole-frame velocity observation".into());
             }
         }
         // Separate signed stochastic detail lattice, using the already
@@ -1336,6 +1362,9 @@ impl NativeSession{
             return Err("E_SCOPE: actual authored fine-construction local physical hypothesis".into());}
         let specialist_selection=q.get("artworkSpecialists");
         let state=if lattice_decode{
+            if let Some(scope)=parent_structure.as_ref(){
+                source=Some(scope.pixels(q,[x,y,w,h],b)?);
+            }
             lattice_tensor(&q["artworkLattice"]["state"],lc,lh,lw,b)?
         }else if texture_requested{
             let rgba=bytes(operative::field(q,"rgba")?,n*4)?;
@@ -1486,6 +1515,9 @@ impl NativeSession{
             if bytes>0{_scoped_memory=Some(self.reserve_external(bytes)?);}
             let (pages,weights,proof)=if let Some(frame)=foundation_scope{
                 scoped_context::route_foundation(construction_pages,&q["artworkConstruction"],if whole_frame_velocity.is_some(){[0,0,cw,ch]}else{[x,y,w,h]},[cw,ch],[lw,lh],frame,hybrid_subjects,b)?
+            }else if let Some(scope)=parent_structure.as_ref(){
+                scoped_context::route(construction_pages,&q["artworkConstruction"],
+                    if whole_frame_velocity.is_some(){[0,0,cw,ch]}else{[x,y,w,h]},scope.visible,[lw,lh],hybrid_subjects,b)?
             }else if let Some(support)=q.get("artworkTentativeSubjectSupport"){
                 if !matches!(artwork,Some(ArtworkPhase::FineConstruction|ArtworkPhase::FinalCoherence))||support["producerRevision"]!=self.source.revision()||
                     support["artworkHead"]!=label||support["candidateSha256"]!=q["artworkTentativeParentSha256"]{
@@ -1508,12 +1540,26 @@ impl NativeSession{
             if let Some(weights)=scoped_weights{controls["artworkContextWeights"]=weights;}
             if let Some(steps)=steps{controls["steps"]=json!(steps);}
             if let Some(active)=specialist_selection{controls["activeSpecialists"]=active.clone();}
-            let mut result=call("flow",json!({"tensors":{"native":primary["native"],"native_mask":primary["native_mask"],"state":state,
-                "time":{"shape":[1],"values":[time]}},"controls":controls}),b)?;
-            if result["artworkVelocityProbe"]!=true{return Err("E_INTEGRITY: acquired flow did not return an actual velocity observation".into());}
+            let mut tensors=json!({"native":primary["native"],"native_mask":primary["native_mask"],"state":state,"time":{"shape":[1],"values":[time]}});
+            let operation=if let Some(scope)=parent_structure.as_ref(){
+                tensors["source"]=scope.source(lc,lh,lw,b)?;
+                controls["artworkSourceVelocityProbe"]=json!(true);"flow-source"
+            }else{"flow"};
+            let mut result=call(operation,json!({"tensors":tensors,"controls":controls}),b)?;
+            if result["artworkVelocityProbe"]!=true||parent_structure.is_some()&&result["artworkSourceVelocityProbe"]!=true{
+                return Err("E_INTEGRITY: acquired flow did not return an actual velocity observation".into());
+            }
             let velocity=lattice_wire(&result["outputs"]["state"].take(),lc,lh,lw,b)?;
             let mut answer=json!({"revision":self.source.revision(),"artworkHead":label,"artworkLattice":{"schema":"asterion.artwork-shared-heun/1",
                 "kind":"velocity","time":time,"shape":[1,lc,lh,lw],"inputWireSha256":digest,"velocity":velocity},"qualityAccepted":false});
+            if let Some(scope)=parent_structure.as_ref(){
+                let mut proof=scope.proof();proof["sourceConditionedVelocityExecuted"]=json!(true);
+                if scoped_context{
+                    if result["artworkScopedContextExecuted"]!=scoped_context::SCHEMA{return Err("E_INTEGRITY: exact parent scoped structural field".into())}
+                    proof["subjectContext"]=scoped_receipt.clone();
+                }
+                answer["artworkParentStructure"]=proof;
+            }
             if whole_frame_velocity.is_some(){answer["artworkLattice"]["wholeFrameVelocity"]=json!("asterion.artwork-shared-global-velocity/1");answer["artworkLattice"]["wholeFrame"]=json!([cw,ch]);}
             if specialist_selection.is_some(){answer["artworkSpecialistRouting"]=result["specialistRouting"].take();}
             if relational_context{answer["artworkRelationalContext"]=relation_receipt.clone();}
@@ -2049,8 +2095,9 @@ impl NativeSession{
         let hex=b"0123456789abcdef";
         for i in 0..n{
             if i%1024==0{b.check()?}
-            let px=((x+i%w)as f64+0.5)/cw as f64;
-            let py=((y+i/w)as f64+0.5)/ch as f64;
+            let [vw,vh]=parent_structure.as_ref().map_or([cw,ch],|scope|scope.visible);
+            let px=((x+i%w)as f64+0.5)/vw as f64;
+            let py=((y+i/w)as f64+0.5)/vh as f64;
             let gain=focus.iter().fold(0.5f64,|sum,&(u,v,a,g)|
                 sum+g/(1.+4.*((px-u).powi(2)+(py-v).powi(2))/a));
             let gain=(gain+theme_focus.bias(px,py)).clamp(0.24,0.74);
@@ -2162,6 +2209,11 @@ impl NativeSession{
 
 
         if lattice_decode{
+            if let Some(scope)=parent_structure.as_ref(){
+                let mut proof=scope.proof();proof["nativeDecodedProposal"]=json!(true);
+                proof["outputSha256"]=json!(global_reference::sha(&bytes(answer["rgba"].as_str().ok_or("E_TYPE: shared structure raster")?,n*4)?));
+                answer["artworkParentStructure"]=proof;
+            }
             answer["artworkSteps"]=json!(0);
             answer["artworkLattice"]=json!({"schema":"asterion.artwork-shared-heun/1","kind":"decode",
                 "inputWireSha256":format!("{:x}",Sha256::digest(operative::field(&q["artworkLattice"],"state")?.as_bytes())), "shape":[1,lc,lh,lw]});

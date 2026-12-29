@@ -714,6 +714,11 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
             // stage. The caller integrates all intersecting signed field
             // windows together; this is not a completed local flow result.
             let artwork_probe=q["inputs"]["controls"]["artworkVelocityProbe"]==true;
+            let artwork_source_probe=q["inputs"]["controls"]["artworkSourceVelocityProbe"]==true;
+            if q["inputs"]["controls"].get("artworkSourceVelocityProbe").is_some()&&(!artwork_source_probe||!artwork_probe||
+                !inputs.contains_key("source")||global_source.is_some()){
+                return Err("E_SCOPE: exact signed Artwork source-state probe".into());
+            }
             let animation_probe=q["inputs"]["controls"]["animationVelocityProbe"]==true;
             if artwork_probe&&animation_probe{return Err("E_TYPE: separate field probe families".into());}
             if animation_probe&&(source.reader.manifest().manifest.profile!=Some(crate::neutral::identity::Profile::Executable(4))||inputs.contains_key("source")||global_source.is_some()){
@@ -723,8 +728,8 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
                 parameters.enable_flow_cache(field,original,input_bytes,&mut numeric,cancelled)?;
             }
             if artwork_probe&&(!matches!(source.reader.manifest().manifest.profile,Some(crate::neutral::identity::Profile::Executable(1|2)))||
-                inputs.contains_key("source")||global_source.is_some()){
-                return Err("E_SCOPE: shared foundation velocity requires the signed unconditional Artwork field".into());
+                inputs.contains_key("source")!=artwork_source_probe||global_source.is_some()){
+                return Err("E_SCOPE: shared Artwork velocity requires the exact signed conditional or unconditional field".into());
             }
             let calculate=|state:&Tensor,time:f32,b:&mut owned_inference::Budget|->Result<Tensor>{
                 let scratch=input_bytes.checked_add(state.bytes()?).and_then(|bytes|bytes.checked_add((time_extent as u64).checked_mul(4)?)).ok_or("E_LIMIT: flow native argument scratch")?;
@@ -815,6 +820,7 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
     if q["kernel"]=="tensor.flow"&&matches!(source.reader.manifest().manifest.profile,Some(crate::neutral::identity::Profile::Executable(1|2))){
         value["artworkParameterCacheHits"]=json!(parameters.cache_hits.get());
         if q["inputs"]["controls"]["artworkVelocityProbe"]==true{value["artworkVelocityProbe"]=json!(true);}
+        if q["inputs"]["controls"]["artworkSourceVelocityProbe"]==true{value["artworkSourceVelocityProbe"]=json!(true);}
     }
     if q["kernel"]=="tensor.flow"&&q["inputs"]["controls"].get("artworkContextWeights").is_some(){
         value["artworkScopedContextExecuted"]=json!("asterion.artwork-local-appearance-pages/1");
