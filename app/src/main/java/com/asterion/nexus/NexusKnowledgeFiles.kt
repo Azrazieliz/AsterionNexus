@@ -266,6 +266,18 @@ internal object NexusKnowledgeFiles {
             exact.namespace==pin.namespace&&exact.revision==pin.revision&&exact.sha==pin.sha&&extent(c,exact).isFile
         }.getOrDefault(false)
 
+    /** Cheap reusable-condition discovery for independent specialist
+     * initiative. No model, original-media or unrelated Artist inspection
+     * is needed here; ordinary production reopens each selected closure. */
+    internal fun reusableInitiativeHeads(c:Context,signal:CancellationSignal):List<JSONObject> =
+        root(c).listFiles().orEmpty().filter{it.isDirectory&&it.canonicalFile==it&&p.sha.matches(it.name)}.mapNotNull{dir->
+            signal.throwIfCanceled()
+            try{selected(c,dir)?.takeIf{it.optString("profile") in setOf("K03","K04","K06")&&
+                !it.optBoolean("subordinateStyleStudy")&&!it.optBoolean("workingK07")}}
+            catch(cancel:android.os.OperationCanceledException){throw cancel}
+            catch(stop:java.io.InterruptedIOException){throw stop}
+            catch(_:Exception){signal.throwIfCanceled();null}
+        }
     fun entries(c:Context,signal:CancellationSignal=CancellationSignal(),unavailable:()->Unit={}):List<JSONObject> =
         root(c).listFiles().orEmpty().filter{it.isDirectory&&it.canonicalFile==it&&p.sha.matches(it.name)}.mapNotNull{dir->
             signal.throwIfCanceled()

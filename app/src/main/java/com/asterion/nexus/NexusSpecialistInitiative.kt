@@ -1,0 +1,172 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.net.Uri
+import android.os.CancellationSignal
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Specialist-led exploratory production. A direction is a task for an acquired
+ * domain generator, not invented prose asserted to be a completed concept.
+ * The actual reusable Knowledge conditions are passed to that generator.
+ * Neither a selected source nor a generated result is preference evidence.
+ */
+internal object NexusSpecialistInitiative {
+    private val p=NexusCorpusProtocol
+    const val SCHEMA="nexus.specialist-initiative/1"
+    private val supported=setOf("E01","E02","E03","E04","E05")
+    fun supports(profile:String)=profile in supported
+
+    internal fun compatible(row:JSONObject,profile:String,project:String?):Boolean{
+        if(!supports(profile)||profile=="E05"||row.optBoolean("incomplete")||
+            row.optBoolean("workingK07")||row.optBoolean("subordinateStyleStudy"))return false
+        // Never import a second project's fictional continuity just because
+        // one of its acquired representations happens to be available.
+        if(row.optString("project").let{it.isNotBlank()&&it!=project})return false
+        val kind=row.optString("profile")
+        return when(kind){
+            "K03","K04"->NexusVisualKnowledge.accepts(row,profile)||NexusArtworkKnowledge.typedConstruction(row)
+            "K06"->profile=="E04"&&row.optBoolean("visual")&&NexusMotionPhaseCooperation.hasTrajectory(row)&&
+                !NexusResponsiveMotion.accepts(row)&&!NexusSignedRigMotion.accepts(row)
+            else->false
+        }
+    }
+
+    private fun source(row:JSONObject)=JSONObject().also { r->
+        for(k in listOf("profile","namespace","revision","sha256","manifestChunk"))r.put(k,row.get(k))
+    }
+
+    internal fun historyKey(profile:String,producer:String,rows:List<JSONObject>,direction:String?):String=
+        p.digest(JSONObject().put("profile",profile).put("producer",producer)
+            .put("sources",JSONArray(rows.map(::source).sortedBy{it.getString("namespace")}))
+            .put("inferredDirection",direction?:JSONObject.NULL))
+
+    internal data class Previous(val key:String,val failed:Boolean,val sourceNamespaces:Set<String>)
+
+    /**
+     * Explore unused reusable conditions first, then rotate the least observed
+     * independent alternatives. Prior failures lower priority without
+     * forbidding genuinely new native seeds. This is coverage/novelty scheduling,
+     * not a technical measure masquerading as artistic merit.
+     * No Cartesian materialization of a large Knowledge library.
+     */
+    internal fun select(profile:String,producer:String,rows:List<JSONObject>,history:List<Previous>,
+                        direction:String?,seed:String):List<JSONObject>?{
+        val use=history.flatMap{it.sourceNamespaces}.groupingBy{it}.eachCount()
+        val repeated=history.groupingBy{it.key}.eachCount()
+        val failed=history.filter{it.failed}.groupingBy{it.key}.eachCount()
+        val sorted=rows.sortedWith(compareBy<JSONObject>{use[it.getString("namespace")]?:0}
+            .thenBy{p.digest(seed+"/"+it.getString("namespace"))})
+        val style=sorted.firstOrNull{it.getString("profile")=="K04"}
+        // A style is a transferable treatment; it is not a second Theme or
+        // Character. Body-specific motion is excluded by admission above.
+        val pairs=sequence {
+            yield(emptyList<JSONObject>())
+            for(row in sorted){
+                yield(listOf(row))
+                if(style!=null&&row.getString("profile")=="K03"&&profile in setOf("E01","E02"))yield(listOf(row,style))
+            }
+        }
+        return pairs.minWithOrNull(compareBy<List<JSONObject>>{repeated[historyKey(profile,producer,it,direction)]?:0}
+                .thenBy{failed[historyKey(profile,producer,it,direction)]?:0}
+                .thenBy{it.sumOf{row->use[row.getString("namespace")]?:0}}
+                .thenByDescending{it.size}
+                .thenBy{p.digest(seed+"/"+historyKey(profile,producer,it,direction))})
+    }
+
+    /** Consume the existing conclusion authority without independently
+     * rating anything or requiring another specialist to explain it. */
+    internal fun preferenceDirection(profile:String,snapshot:JSONObject):String?{
+        val safe=when(profile){
+            "E01","E02"->setOf("composition","material","theme","setting","mood","tone")
+            "E03"->setOf("material","theme","setting")
+            "E04"->setOf("composition","material","theme","setting","mood","tone","pacing")
+            "E05"->setOf("genre","tone","mood","arrangement","instrument","pacing")
+            else->emptySet()
+        }
+        val rows=snapshot.optJSONArray("features")?:return null
+        return (0 until rows.length()).map(rows::getJSONObject).filter{row->
+            row.optString("key").lowercase(java.util.Locale.ROOT) in safe&&row.optString("role").lowercase(java.util.Locale.ROOT)!="subject"&&
+                row.optString("kind")!="matched-context-contrast"&&(row.optJSONArray("relationships")?.length()?:0)==0&&
+                row.optInt("support")>row.optInt("contradiction")&&row.optDouble("strength",0.0)>0&&row.optDouble("confidence",0.0)>0&&
+                row.optString("value").isNotBlank()
+        }.maxWithOrNull(compareBy<JSONObject>{it.optDouble("confidence",0.0)}.thenBy{it.optInt("support")-it.optInt("contradiction")})
+            ?.let{it.getString("key")+": "+it.getString("value")}
+    }
+
+    private fun goal(profile:String,direction:String?,hasSources:Boolean):String=buildString{
+        // A goal requests a new domain output, and is never substituted for
+        // that output or counted as a native-authored premise.
+        append(when(profile){
+            "E01"->"Compose a new original illustration with an independently invented subject and coherent visual relations."
+            "E02"->"Compose a new original realistic scene with physically coherent appearance and composition."
+            "E03"->"Construct a new original editable three-dimensional design with coherent geometry, materials and functions."
+            "E04"->"Develop a new original animated scene with coherent motion, progression and spatial continuity."
+            "E05"->"Develop a new original acoustic work with evolving form and expressive contrast."
+            else->error("Unsupported specialist-led initiative")
+        })
+        if(hasSources)append(" Use only the selected reusable construction, treatment or motion knowledge as applicable; invent new content rather than reconstruct a source work.")
+        if(!direction.isNullOrBlank())append("\nPossible evidence-supported direction, not an owner command: ").append(direction)
+    }
+
+    fun plan(c:Context,profile:String,producer:NexusPrivateReviewSource.Binding,project:String?,seed:String,
+             direction:String?,history:List<Previous>,signal:CancellationSignal):JSONObject?{
+        if(!supports(profile)||producer.profile!=profile)return null
+        signal.throwIfCanceled()
+        // The metadata frontier does not open all K01/K05/native packages.
+        // Selected exact closures are opened by the existing production entry.
+        val choices=if(profile=="E05")emptyList()else NexusKnowledgeFiles.reusableInitiativeHeads(c,signal)
+            .filter{compatible(it,profile,project)}
+        val selected=select(profile,producer.sha,choices,history,direction,seed)?:return null
+        val text=goal(profile,direction,selected.isNotEmpty())
+        val wire=JSONObject().put("schema",SCHEMA).put("profile",profile).put("producer",producer.sha)
+            .put("producerRevision",producer.revision).put("seed",seed).put("goal",text)
+            .put("inferredDirection",direction?:JSONObject.NULL).put("requestedProject",project.orEmpty())
+            .put("directionKey",historyKey(profile,producer.sha,selected,direction))
+            .put("sources",JSONArray(selected.map{row->
+                val pin=NexusKnowledgeFiles.requireStudySelection(c,row)
+                source(row).put("uri",NexusPrivateReviewSource.uri(c,pin).toString())
+            })).put("ownerAuthored",false).put("nativeConceptAuthored",false)
+        if(profile=="E05"){
+            val info=NexusSoundEstimate.inspect(c,producer,null,signal);val layout=info.layout
+            if(!layout.acousticGoal)return null
+            // An elapsed work has no fabricated tempo, lyrics, instrument
+            // identity, or copied score. Its actual content comes from E05's
+            // acquired native acoustic goal and continuation.
+            val duration=32_000_000L
+            val section="Original acoustic development"
+            layout.checkText(text,listOf(listOf(section)))
+            val space=NexusSoundEstimate.durationSpace(layout,1,duration,info.oneCopy)
+            if(space.peak>info.spendable)return null
+            wire.put("sound",JSONObject().put("durationUs",duration).put("section",section)
+                .put("harmonicGoal",layout.harmonicGoal).put("wholeForm",layout.harmonicGoal&&layout.wholeForm)
+                .put("timbreGoal",layout.harmonicGoal&&layout.wholeForm&&layout.timbreGoal))
+        }
+        return wire
+    }
+
+    /** Reopen exact selected conditions before an ordinary job is admitted.
+     * A source update never silently redirects an in-progress project. */
+    fun selected(c:Context,proposal:JSONObject,producer:NexusPrivateReviewSource.Binding,signal:CancellationSignal):List<JSONObject>{
+        require(proposal.getString("schema")==SCHEMA&&proposal.getString("profile")==producer.profile&&
+            proposal.getString("producer")==producer.sha&&proposal.getString("producerRevision")==producer.revision&&
+            !proposal.getBoolean("ownerAuthored")&&!proposal.getBoolean("nativeConceptAuthored"))
+        val project=proposal.optString("requestedProject").takeIf{it.isNotBlank()}
+        val entries=proposal.getJSONArray("sources")
+        val rows=List(entries.length()){i->
+            signal.throwIfCanceled()
+            val entry=entries.getJSONObject(i)
+            val pin=NexusPrivateReviewSource.parse(c,Uri.parse(entry.getString("uri")))
+            val row=NexusKnowledgeFiles.metadata(c,pin)
+            require(NexusKnowledgeFiles.requireStudySelection(c,row)==pin&&compatible(row,producer.profile,project)&&
+                p.same(source(row),p.copy(entry).apply{remove("uri")}))
+            row
+        }
+        require(rows.map{it.getString("namespace")}.distinct().size==rows.size)
+        val direction=proposal.optString("inferredDirection").takeUnless{proposal.isNull("inferredDirection")}
+        require(proposal.getString("directionKey")==historyKey(producer.profile,producer.sha,rows,direction)&&
+            proposal.getString("goal")==goal(producer.profile,direction,rows.isNotEmpty()))
+        return rows
+    }
+}

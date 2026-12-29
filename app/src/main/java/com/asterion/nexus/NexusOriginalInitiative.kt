@@ -28,13 +28,13 @@ internal object NexusOriginalInitiative {
     private val p=NexusCorpusProtocol
     private val profiles=listOf("E07","E01","E05","E03","E02","E04","E06")
     private val terminal=setOf("finished","unfinished","withdrawn")
-    private class Store(c:Context):SQLiteOpenHelper(c,"nexus-original-initiative.db",null,4){
+    private class Store(c:Context):SQLiteOpenHelper(c,"nexus-original-initiative.db",null,5){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE work(id TEXT PRIMARY KEY,profile TEXT NOT NULL,project TEXT,phase TEXT NOT NULL,due INTEGER NOT NULL,updated INTEGER NOT NULL,body TEXT NOT NULL)")
             db.execSQL("CREATE INDEX work_due ON work(phase,due,updated)")
             db.execSQL("CREATE INDEX work_project ON work(project,profile,updated)")
             db.execSQL("CREATE INDEX work_profile ON work(profile,updated)")
-            failures(db);designOffers(db);visualSources(db)
+            failures(db);designOffers(db);visualSources(db);specialistDirections(db)
         }
         private fun failures(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE IF NOT EXISTS failure_events(id TEXT PRIMARY KEY,work TEXT NOT NULL,updated INTEGER NOT NULL,body TEXT NOT NULL)")
@@ -50,7 +50,12 @@ internal object NexusOriginalInitiative {
             db.execSQL("CREATE TABLE IF NOT EXISTS visual_reference_uses(source TEXT NOT NULL,profile TEXT NOT NULL,initiative TEXT NOT NULL UNIQUE,PRIMARY KEY(source,profile))")
             db.execSQL("CREATE INDEX IF NOT EXISTS work_visual_frontier ON work(phase,updated DESC,id DESC)")
         }
-        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){require(oldVersion in 1..3&&newVersion==4);failures(db);designOffers(db);visualSources(db)}
+        private fun specialistDirections(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE IF NOT EXISTS specialist_directions(work TEXT PRIMARY KEY,profile TEXT NOT NULL,direction TEXT NOT NULL,sources TEXT NOT NULL,phase TEXT NOT NULL,output_sha TEXT)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS specialist_direction_profile ON specialist_directions(profile,direction)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS specialist_direction_output ON specialist_directions(profile,output_sha)")
+        }
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){require(oldVersion in 1..4&&newVersion==5);failures(db);designOffers(db);visualSources(db);specialistDirections(db)}
     }
     private fun <T> read(c:Context,block:(SQLiteDatabase)->T):T{
         val store=Store(c.applicationContext)
@@ -163,6 +168,15 @@ internal object NexusOriginalInitiative {
             db.execSQL("INSERT OR IGNORE INTO visual_reference_uses(source,profile,initiative) VALUES(?,?,?)",arrayOf(key,profile,id))
             require(db.rawQuery("SELECT initiative FROM visual_reference_uses WHERE source=? AND profile=?",arrayOf(key,profile)).use{it.moveToFirst()&&it.getString(0)==id})
         }
+        work.optJSONObject("specialistProposal")?.let{proposal->
+            require(!work.has("ideation")&&!work.has("explicitBrief")&&!work.has("derivedBrief")&&proposal.getString("profile")==work.getString("profile")&&
+                proposal.getString("seed")==work.getString("id")&&p.sha.matches(proposal.getString("directionKey")))
+            val sources=proposal.getJSONArray("sources")
+            db.execSQL("INSERT OR REPLACE INTO specialist_directions(work,profile,direction,sources,phase,output_sha) VALUES(?,?,?,?,?,?)",
+                arrayOf(work.getString("id"),work.getString("profile"),proposal.getString("directionKey"),
+                    JSONArray((0 until sources.length()).map{sources.getJSONObject(it).getString("namespace")}).toString(),work.getString("phase"),
+                    work.optJSONObject("result")?.optString("sha")?.takeIf(p.sha::matches)))
+        }
         require(db.insertWithOnConflict("work",null,values,SQLiteDatabase.CONFLICT_REPLACE)>=0)
         if(work.getString("phase")=="finished"&&work.has("characterDesign"))
             db.execSQL("INSERT OR IGNORE INTO design_offers(work,offered) VALUES(?,0)",arrayOf(work.getString("id")))
@@ -252,7 +266,8 @@ internal object NexusOriginalInitiative {
     private fun chosen(w:JSONObject)=w.getJSONArray("ideas").getJSONObject(w.getInt("selected"))
     private fun authoredBrief(w:JSONObject):String{
         w.optJSONObject("projectDuetSeed")?.let{source->return if(source.optBoolean("parallel"))"Develop one independently composed original simultaneous a-cappella vocal work for this established project cast, preserving both fictional performers' distinct voices." else "Develop one independently composed original alternating vocal work for this established project cast, preserving each fictional performer's own voice."}
-        val idea=w.optString("explicitBrief").takeIf{it.isNotBlank()}?:w.optString("derivedBrief").takeIf{it.isNotBlank()}?:chosen(w).getString("text")
+        val idea=w.optString("explicitBrief").takeIf{it.isNotBlank()}?:w.optString("derivedBrief").takeIf{it.isNotBlank()}?:
+            w.optJSONObject("specialistProposal")?.getString("goal")?:chosen(w).getString("text")
         val design=w.optJSONObject("characterDesign")?:return idea
         return design.getString("designInstruction")+"\n"+idea
     }
@@ -395,12 +410,15 @@ internal object NexusOriginalInitiative {
             return id
         }
         signal.throwIfCanceled()
-        val native=producer(c,profile,signal);val ideation=producer(c,"E07",signal)
+        val native=producer(c,profile,signal)
+        val ideation=try{producer(c,"E07",signal)}catch(e:OperationCanceledException){throw e}catch(_:Exception){null}
         if(project!=null)require(DurableWorkspace(File(c.filesDir,"art-reconstruction-v1")).projects().any{it.id==project})
         val work=JSONObject().put("id",id).put("profile",profile).put("objective",objectiveId).put("objectiveRevision",revision).put("requestedProject",project.orEmpty())
             .put("inferredDirection",direction).put("objectiveEvidence",evidenceReceipt).put("phase","idea").put("due",0L)
-            .put("producer",NexusPrivateReviewSource.uri(c,native).toString()).put("ideation",NexusPrivateReviewSource.uri(c,ideation).toString())
+            .put("producer",NexusPrivateReviewSource.uri(c,native).toString())
             .put("preference",preference(c,profile)).put("ideas",JSONArray()).put("explore",true).put("ownerAccepted",false)
+        if(ideation!=null)work.put("ideation",NexusPrivateReviewSource.uri(c,ideation).toString())
+        else require(prepareSpecialist(c,work,native,signal,direction)){"Neither a compatible specialist-led direction nor a retained writing ideator is currently available"}
         put(c,work);return id
     }
     fun objectiveStatus(c:Context,workId:String):JSONObject?{
@@ -751,6 +769,37 @@ internal object NexusOriginalInitiative {
         return read(c){rows(it,"phase='finished' AND updated>?",arrayOf(after.toString()),limit=limit.toString())}
     }
 
+    private fun specialistHistory(c:Context,profile:String)=read(c){db->
+        db.rawQuery("SELECT direction,sources,phase FROM specialist_directions WHERE profile=?",arrayOf(profile)).use{r->
+            buildList{while(r.moveToNext()){
+                val a=JSONArray(r.getString(1))
+                add(NexusSpecialistInitiative.Previous(r.getString(0),r.getString(2)=="unfinished",(0 until a.length()).map(a::getString).toSet()))
+            }}
+        }
+    }
+    private fun prepareSpecialist(c:Context,w:JSONObject,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,direction:String?=null):Boolean{
+        val profile=w.getString("profile")
+        if(!NexusSpecialistInitiative.supports(profile))return false
+        // An exploration does not get taste steering. A non-exploratory
+        // new work may take ONE genuinely supported non-identity direction;
+        // never flatten conditional combinations into independent likes.
+        val guidance=direction?:if(w.optBoolean("explore"))null else
+            NexusSpecialistInitiative.preferenceDirection(profile,w.getJSONObject("preference"))
+        val proposal=try{
+            NexusSpecialistInitiative.plan(c,profile,pin,w.optString("requestedProject").takeIf{it.isNotBlank()},
+                w.getString("id"),guidance,specialistHistory(c,profile),signal)
+        }catch(e:OperationCanceledException){throw e}catch(e:Exception){signal.throwIfCanceled();null}?:return false
+        // This is a new domain task, never an E07 literal or an invented
+        // completed scene. Its actual content will come from the producer.
+        w.remove("ideation");w.remove("source")
+        w.put("specialistProposal",proposal).put("song",false).put("phase","workspace")
+        val title=when(profile){"E01"->"Original illustration";"E02"->"Original realistic work";"E03"->"Original geometry";
+            "E04"->"Original animation";"E05"->"Original acoustic work";else->error("Unsupported specialist")}
+        val name=title+" · "+w.getString("id").take(8)
+        w.put("title",name).put("workspaceName",name)
+        return true
+    }
+
     private fun preference(c:Context,profile:String):JSONObject{
         val domain=when(profile){"E07"->"Books";"E05","E06"->"Audio";"E02"->"Cosplays";"E03"->"3D Assets";else->"Artworks"}
         val snapshot=try{NexusPersonalUnderstanding.snapshot(c,domain,mapOf("purpose" to "creation"))}
@@ -990,8 +1039,16 @@ internal object NexusOriginalInitiative {
         w.put("project",project.id);phase(c,w,if(w.has("requiredOriginal"))"await-reference"else "dispatch","Original editable Astra project retained");return true
     }
     private fun exactKnowledge(c:Context,w:JSONObject,signal:CancellationSignal):List<JSONObject>{
+        val specialist=w.optJSONObject("specialistProposal")
+        // A newly originated specialist project has no prior project
+        // Knowledge. Do not walk/reopen every unrelated file just to select
+        // the frozen reusable conditions a second time.
+        val exact=specialist?.let{NexusSpecialistInitiative.selected(c,it,binding(c,w,"producer"),signal)}
+        if(exact!=null&&w.optString("requestedProject").isBlank())return exact
         val rows=NexusVisualKnowledge.list(c,w.getString("profile"),signal)
             .filter{it.optString("project")==w.getString("project")&&NexusVisualKnowledge.accepts(it,w.getString("profile"))}
+        if(exact!=null)return (rows.filterNot{row->exact.any{it.getString("profile")==row.getString("profile")}}+exact)
+            .distinctBy{it.getString("namespace")}
         val design=w.optJSONObject("characterDesign")?:return rows
         // Primary original design never silently uses another project's or
         // another character's appearance. Follow-up selection is exact only.
@@ -1205,8 +1262,20 @@ internal object NexusOriginalInitiative {
         .put("file",saved.file).put("sha",saved.sha).put("bytes",saved.bytes).put("producer",saved.producer)
         .put("namespace",saved.namespace).put("revision",saved.revision).put("mime",saved.mime)
     private fun delivery(item:NexusRegistry.Item)=JSONObject().put("location",item.locationId).put("sha",item.sha256).put("bytes",item.length).put("mime",item.mime)
+    private fun repeatedSpecialistOutput(c:Context,w:JSONObject,sha:String):String?{
+        if(!w.has("specialistProposal")||!p.sha.matches(sha))return null
+        return read(c){db->db.rawQuery("SELECT work FROM specialist_directions WHERE profile=? AND output_sha=? AND phase='finished' AND work<>? ORDER BY work LIMIT 1",
+            arrayOf(w.getString("profile"),sha,w.getString("id"))).use{if(it.moveToFirst())it.getString(0)else null}}
+    }
     private fun finish(c:Context,w:JSONObject,result:JSONObject,item:NexusRegistry.Item?){
         w.put("result",result).put("ownerAccepted",false).put("independentQualityAccepted",false)
+        repeatedSpecialistOutput(c,w,result.optString("sha"))?.let{prior->
+            // Repeated bytes are an actual failure of independent novelty,
+            // not an artistic quality judgment and not grounds to delete.
+            failure(c,w,"specialist-output-repetition",JSONObject().put("sha",result.getString("sha")).put("prior",prior))
+            phase(c,w,"unfinished","Native output is identical to a previous independent work; not counted as new creation")
+            return
+        }
         item?.let{w.put("delivery",delivery(it)).put("cloud",NexusCloudPublication.status(c,it))}
         phase(c,w,"finished","Native output retained; artistic judgement and verified cloud delivery are separate")
         // The durable offer is written with the finished row. A separate
@@ -1707,8 +1776,45 @@ internal object NexusOriginalInitiative {
             phase(c,w,"unfinished","Exact acquired joint role-score or measured performer/master delivery could not qualify; earlier works and actual private parts preserved")
         }
     }
+    private fun specialistSound(c:Context,w:JSONObject,pin:NexusPrivateReviewSource.Binding,project:String,goal:String,signal:CancellationSignal){
+        val proposal=w.getJSONObject("specialistProposal")
+        require(NexusSpecialistInitiative.selected(c,proposal,pin,signal).isEmpty()&&proposal.getString("seed")==w.getString("id"))
+        val plan=proposal.getJSONObject("sound")
+        val info=NexusSoundEstimate.inspect(c,pin,null,signal);val layout=info.layout
+        require(layout.acousticGoal&&plan.getBoolean("harmonicGoal")==layout.harmonicGoal&&
+            plan.getBoolean("wholeForm")== (layout.harmonicGoal&&layout.wholeForm)&&
+            plan.getBoolean("timbreGoal")== (layout.harmonicGoal&&layout.wholeForm&&layout.timbreGoal))
+        val micros=plan.getLong("durationUs");val space=NexusSoundEstimate.durationSpace(layout,1,micros,info.oneCopy)
+        require(space.peak<=info.spendable){"Native acoustic work needs temporary private workspace"}
+        checkInitiative(c,w.getString("id"),signal)
+        val seed=p.digest("independent-acoustic-goal/"+w.getString("id"))
+        val saved=NexusArrangement.run(c,pin,goal,listOf(plan.getString("section")),120,4,1,seed,null,signal,
+            maximumWave=maxOf(1L shl 20,space.minimumMiB shl 20),project=project,durationUs=micros,autoGoal=true,
+            harmonicGoal=plan.getBoolean("harmonicGoal"),wholeForm=plan.getBoolean("wholeForm"),timbreGoal=plan.getBoolean("timbreGoal"),
+            originalInitiative=w.getString("id")){}
+        checkInitiative(c,w.getString("id"),signal)
+        val raw=checkNotNull(NexusIntegratedResults.observationReceipt(c,saved.id))
+        val receiptSha=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(raw))
+        val native=NexusIntegratedResults.evolutionReceipt(c,saved.id,receiptSha,signal).getJSONObject("nativeResult")
+        // A plan or nominal accelerator invocation cannot finish the work.
+        // Confirm the actual retained WAV and the acquired original goals.
+        require(saved.profile=="E05"&&saved.project==project&&saved.producer==pin.sha&&saved.revision==pin.revision&&
+            native.getString("waveSha256")==saved.sha&&native.getString("brief")==goal&&native.getString("originalInitiative")==w.getString("id")&&native.getString("seed")==p.digest(seed)&&
+            native.getLong("frames")==space.frames&&native.getJSONArray("acquiredAcousticGoals").length()>0)
+        w.put("nativeSpecialistUse",JSONObject().put("receipt",receiptSha).put("acquiredGoals",p.digest(JSONObject()
+            .put("goals",native.getJSONArray("acquiredAcousticGoals")))).put("completedAudioSha",saved.sha)
+            .put("independentArtisticAcceptance",false))
+        if(repeatedSpecialistOutput(c,w,saved.sha)!=null){
+            finish(c,w,output(saved),null);return
+        }
+        w.put("audioCandidate",saved.sha);put(c,w)
+        finish(c,w,output(saved),NexusSoundLibrary.publish(c,saved,signal).item)
+    }
     private fun sound(c:Context,w:JSONObject,signal:CancellationSignal){
         val pin=binding(c,w,"producer");val project=w.getString("project");val idea=authoredBrief(w)
+        if(w.getString("profile")=="E05"&&w.has("specialistProposal")){
+            specialistSound(c,w,pin,project,idea,signal);return
+        }
         if(w.getString("profile")=="E06"){
             w.optJSONObject("projectSceneDialogue")?.let{scene->
                 validateDerivedSource(c,w,signal)
@@ -2027,7 +2133,7 @@ internal object NexusOriginalInitiative {
             require(w.getString("project")==design.getString("project"));validateDesignSource(c,design,signal)
         }
         val brief=authoredBrief(w)
-        if(profile in setOf("E01","E02")&&!w.has("explicitBrief")&&!w.has("derivedBrief")&&!w.optBoolean("themeAttempted")){
+        if(profile in setOf("E01","E02")&&!w.has("explicitBrief")&&!w.has("derivedBrief")&&!w.has("specialistProposal")&&!w.optBoolean("themeAttempted")){
             try{NexusDirectWrittenCreator.fromAutonomousOriginal(c,"K03",w.getString("title"),chosen(w).getString("text"),project,id,signal)}
             catch(e:OperationCanceledException){throw e}
             catch(e:Exception){w.put("themeUnavailable",e.message.orEmpty().take(400))}
@@ -3418,6 +3524,10 @@ internal object NexusOriginalInitiative {
                     val sung=if(explore||ideation==null)false else try{producer(app,"E06",signal);true}catch(e:OperationCanceledException){throw e}catch(_:Exception){false}
                     new.put("song",sung)
                 }
+                // Independent exploration is not solely an emergency
+                // fallback. Give specialized learned producers ordinary
+                // opportunities to originate without the writing engine.
+                if(explore&&prepareSpecialist(app,new,pin,signal)){put(app,new);return true}
                 if(profile in setOf("E01","E02")&&(ideation==null||history>0&&!explore)){
                     compositionContinuation(app,profile,signal)?.let{source->
                         val title=source.getJSONObject("context").getString("excerpt").lineSequence().first{it.isNotBlank()}.trim().take(80)
@@ -3557,7 +3667,11 @@ internal object NexusOriginalInitiative {
                     }
                 }
                 if(ideation==null){
-                    val source=new.optJSONObject("source")?:continue
+                    val source=new.optJSONObject("source")
+                    if(source==null){
+                        if(prepareSpecialist(app,new,pin,signal)){put(app,new);return true}
+                        continue
+                    }
                     val excerpt=source.getString("excerpt")
                     if(excerpt.isBlank())continue
                     val title=excerpt.lineSequence().firstOrNull{it.isNotBlank()}?.trim()?.take(80)?:continue

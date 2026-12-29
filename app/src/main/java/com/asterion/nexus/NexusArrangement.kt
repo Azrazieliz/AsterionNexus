@@ -51,9 +51,10 @@ internal object NexusArrangement {
 
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,brief:String,lines:List<String>,bpm:Int,beats:Int,bars:Int,
             seed:String,artist:JSONObject?,signal:CancellationSignal,search:Boolean=false,maximumWave:Long=1L shl 32,project:String?=null,permit:String?=null,barMemory:Boolean=false,
-            approvedTask:NexusApprovedAudioTask.RunAuthority?=null,durationUs:Long?=null,autoGoal:Boolean=false,sharedRhythmOrigin:Long?=null,harmonicGoal:Boolean=false,wholeForm:Boolean=false,ensembleCompanions:JSONArray?=null,timbreGoal:Boolean=false,ensembleMacro:Boolean=false,ensembleTrajectory:NexusEnsembleMacroTrajectory.Context?=null,songClock:NexusOriginalSongClock.Clock?=null,methodology:JSONObject?=null,originalRoleContexts:JSONArray?=null,progress:(String)->Unit):NexusIntegratedResults.Saved{
+            approvedTask:NexusApprovedAudioTask.RunAuthority?=null,durationUs:Long?=null,autoGoal:Boolean=false,sharedRhythmOrigin:Long?=null,harmonicGoal:Boolean=false,wholeForm:Boolean=false,ensembleCompanions:JSONArray?=null,timbreGoal:Boolean=false,ensembleMacro:Boolean=false,ensembleTrajectory:NexusEnsembleMacroTrajectory.Context?=null,songClock:NexusOriginalSongClock.Clock?=null,methodology:JSONObject?=null,originalRoleContexts:JSONArray?=null,originalInitiative:String?=null,progress:(String)->Unit):NexusIntegratedResults.Saved{
         require(pin.profile=="E05"&&pin.kind=="integrated")
         require(brief.isNotBlank()&&seed.isNotBlank())
+        originalInitiative?.let{require(p.uuid.matches(it)&&!project.isNullOrBlank()&&autoGoal&&permit==null&&approvedTask==null&&!search)}
         val sections=if(durationUs==null)NexusSoundEstimate.sections(lines,bpm,beats,bars) else NexusSoundEstimate.choices(lines)
         val count=sections.size*bars
         val route=NexusMeasuredProduction.current(c,pin,permit)
@@ -77,6 +78,7 @@ internal object NexusArrangement {
             it.sound(brief,lines,bpm,beats,bars,seed)
         }
         fun current(){
+            originalInitiative?.let{NexusOriginalInitiative.checkInitiative(c,it,signal)}
             route?.check(c)
             approvedTask?.current(c,pin,project,signal)
             methodology?.let{require(p.same(NexusAudioMethodology.identity(c,it,project.orEmpty()),checkNotNull(methodAuthority)))}
@@ -103,6 +105,7 @@ internal object NexusArrangement {
             .apply{if(durationUs==null)put("bars",count).put("beats",beats).put("bpm",bpm)
                 else put("clock","elapsed-sample/1").put("durationUsPerSection",durationUs)}
             .put("choices",JSONArray(lines)).put("rules",knowledge)
+        originalInitiative?.let{record.put("originalInitiative",it)}
         methodAuthority?.let{record.put("audioMethodology",it)}
         dynamicsSource?.let{record.put("artistReferenceDynamics",it)}
         descriptionSource?.let{record.put("artistAcquiredDescriptions",it)}
