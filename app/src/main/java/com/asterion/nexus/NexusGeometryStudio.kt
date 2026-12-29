@@ -108,8 +108,9 @@ internal object NexusGeometryProduction {
     }
     fun run(c:Context,project:String?,selectedRows:List<JSONObject>,seed:String,signal:CancellationSignal,
             pin:NexusPrivateReviewSource.Binding,outputId:String,requestDigest:String,
-            progress:(String)->Unit,instruction:String="",originals:List<E04Original> = emptyList()):NexusIntegratedResults.Saved{
+            progress:(String)->Unit,instruction:String="",originals:List<E04Original> = emptyList(),authoredReferenceSource:String?=null):NexusIntegratedResults.Saved{
         require(pin.profile=="E03"&&pin.kind=="integrated"&&p.uuid.matches(outputId)&&p.sha.matches(requestDigest))
+        if(authoredReferenceSource!=null)require(p.sha.matches(authoredReferenceSource)&&originals.size==1)
         val rows=selected(c,selectedRows,project)
         require(rows.isNotEmpty()||instruction.isNotBlank()||originals.isNotEmpty())
         require(NexusOrdinaryVisualEdition.open(c,"E03",signal)==pin){"The selected Geometry edition changed"}
@@ -145,9 +146,10 @@ internal object NexusGeometryProduction {
                 // actual view page count controls this, never a UI limit.
                 if(originals.isNotEmpty())require(role.referenceShape!=null){"This retained Geometry edition has no acquired reference-image input. The selected originals remain retained; train or select a reference-capable edition."}
                 val references=if(rows.isEmpty()&&originals.isEmpty())null else role.referenceShape?.let{shape->
-                    NexusGeometryReferenceViews.prepare(c,rows,shape,signal,originals,pin,native)}
+                    NexusGeometryReferenceViews.prepare(c,rows,shape,signal,originals,pin,native,authoredReferenceSource)}
                 if(references!=null&&references.references.length()>0)inputs.put("canonicalReferences",references.references)
-                val supplied=references?.selected?.let{a->(0 until a.length()).count{a.getJSONObject(it).optString("sourceRole")=="owner-selected-original"}}?:0
+                val referenceRole=if(authoredReferenceSource==null)"owner-selected-original" else NexusProjectVisualReference.ROLE
+                val supplied=references?.selected?.let{a->(0 until a.length()).count{a.getJSONObject(it).optString("sourceRole")==referenceRole}}?:0
                 if(originals.isNotEmpty()&&supplied<originals.size)progress("Supplying $supplied of ${originals.size} originals to the current acquired reference slots")
                 // Preserve the actual defaults and signed operation contract.
                 // The native derivative invocation binds and validates every
@@ -170,14 +172,38 @@ internal object NexusGeometryProduction {
                     p.sha.matches(artifact.getString("sha256")))
                 procedure?.advanceObserved("construct-model",JSONObject().put("artifactSha256",artifact.getString("sha256")).put("operation",role.operation),
                     JSONObject().put("artifactBytes",artifact.getLong("size")).put("modelAvailable",true),::methodPlan)
+                val observedProjectReference=authoredReferenceSource?.let{sourceDigest->
+                    val objects=response.getJSONArray("objects")
+                    val construction=(0 until objects.length()).map(objects::getJSONObject).single{it.optString("type")=="owned:E03-construction"}
+                    require(construction.getString("namespace")==pin.namespace&&construction.getString("revision")==pin.revision)
+                    val pointer="/payload/canonicalAppearanceReferences";val objectId=construction.getString("object")
+                    val query=JSONObject().put("method","nativeQuery").put("operation","get").put("kind","objects")
+                        .put("namespace",pin.namespace).put("revision",pin.revision).put("id",objectId).put("pointer",pointer)
+                    for(flag in listOf("hostView","outputView"))if(construction.has(flag))query.put(flag,construction.get(flag))
+                    val reply=JSONObject(native.request(query.toString()));val records=reply.getJSONArray("records")
+                    require(reply.getBoolean("complete")&&reply.getString("namespace")==pin.namespace&&reply.getString("revision")==pin.revision&&records.length()==1)
+                    val record=records.getJSONObject(0)
+                    require(record.getString("id")==objectId&&record.getString("pointer")==pointer&&record.getBoolean("present"))
+                    val observed=record.getJSONObject("value")
+                    require(NexusProjectVisualReference.nativeGeometryMatches(observed,checkNotNull(references).selected,sourceDigest)){
+                        "The native editable construction did not observe the selected project source"}
+                    JSONObject().put("object",objectId).put("namespace",pin.namespace).put("revision",pin.revision)
+                        .put("observed",observed).put("inputDigest",binding.getString("inputsDigest"))
+                }
                 response.put("geometryStudio",JSONObject().put("schema","nexus.geometry-studio/1")
                     .put("operation",role.operation).put("seed",seed).put("knowledge",prepared?.evidence?:JSONArray())
                     .put("job",outputId).put("requestDigest",requestDigest)
                     .put("constructionDigest",prepared?.construction?.let{p.digest(it)}?:p.digest("null"))
                     .put("inputDigest",binding.getString("inputsDigest")).put("canonicalAppearanceReferences",references?.selected?:JSONArray())
                     .put("referenceCoverageDecisions",references?.decisions?:JSONArray()).apply{if(originals.isNotEmpty()){
-                        put("ownerOriginalReferences",JSONArray(originals.map{it.json()}))
-                        put("ownerReferenceUse",JSONObject().put("selected",originals.size).put("supplied",supplied).put("signedViewSlots",checkNotNull(role.referenceShape).views))
+                        val use=JSONObject().put("selected",originals.size).put("supplied",supplied).put("signedViewSlots",checkNotNull(role.referenceShape).views)
+                        if(authoredReferenceSource==null){
+                            put("ownerOriginalReferences",JSONArray(originals.map{it.json()}));put("ownerReferenceUse",use)
+                        }else{
+                            put("projectOriginalReferences",JSONArray(originals.map{it.json()}))
+                            put("projectReferenceUse",use.put("authoredReferenceSource",authoredReferenceSource).put("ownerSelected",false))
+                            put("projectNativeReferenceProof",checkNotNull(observedProjectReference))
+                        }
                     }}
                     .put("typedOnlyCharacterReferencesDueToViewCapacity",references?.typedOnly?:JSONArray()).put("independentQualityVerified",false))
                 progress("Retaining the verified GLB")

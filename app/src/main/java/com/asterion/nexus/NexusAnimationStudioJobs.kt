@@ -40,13 +40,14 @@ internal object NexusAnimationStudioJobs {
         WorkManager.getInstance(c).enqueueUniqueWork(name(id,generation),ExistingWorkPolicy.KEEP,request).result.get(30,TimeUnit.SECONDS)
     }
     @Synchronized fun enqueue(c:Context,project:String?,mode:NexusAnimationStudioPlan.Mode,plan:String,knowledge:List<JSONObject>,references:List<E04Original>,seconds:Int,fps:Int,loop:Boolean,
-                              format:NexusAnimationStudioPlan.Format,sounds:List<E04Sound>,signal:CancellationSignal,rigModel:NexusIntegratedResults.Saved?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null,originalModel:E04OriginalModel?=null,motionSource:E04OriginalModel?=null,motionClip:Int?=null,originalInitiative:String?=null,originalProducer:NexusPrivateReviewSource.Binding?=null):String{
+                              format:NexusAnimationStudioPlan.Format,sounds:List<E04Sound>,signal:CancellationSignal,rigModel:NexusIntegratedResults.Saved?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null,originalModel:E04OriginalModel?=null,motionSource:E04OriginalModel?=null,motionClip:Int?=null,originalInitiative:String?=null,originalProducer:NexusPrivateReviewSource.Binding?=null,authoredReferenceSource:String?=null):String{
         require((originalInitiative==null)==(originalProducer==null))
+        if(authoredReferenceSource!=null)require(p.sha.matches(authoredReferenceSource)&&originalInitiative!=null&&references.size==1)
         originalInitiative?.let{id->
             require(p.uuid.matches(id)&&mode==NexusAnimationStudioPlan.Mode.PLANNED&&plan.isNotBlank())
             read(c,id)?.let{row->val q=row.getJSONObject("request")
                 require(q.optString("originalInitiative")==id&&q.optString("originalBrief")==plan&&q.getString("project")==project.orEmpty()&&
-                    q.getString("producer")==NexusPrivateReviewSource.uri(c,checkNotNull(originalProducer)).toString())
+                    q.optString("authoredReferenceSource")==authoredReferenceSource.orEmpty()&&q.getString("producer")==NexusPrivateReviewSource.uri(c,checkNotNull(originalProducer)).toString())
                 return id
             }
         }
@@ -75,6 +76,7 @@ internal object NexusAnimationStudioJobs {
         val id=originalInitiative?:UUID.randomUUID().toString();val q=JSONObject().put("id",id).put("producer",NexusPrivateReviewSource.uri(c,producer).toString())
             .put("project",project.orEmpty()).put("knowledge",chosen).put("format",format.name)
         originalInitiative?.let{q.put("originalInitiative",it).put("originalBrief",plan)}
+        authoredReferenceSource?.let{q.put("authoredReferenceSource",it)}
         if(mode==NexusAnimationStudioPlan.Mode.RIG){
             // Do not generate any motion synchronously in Create. Bind the
             // exact selected rig and authored request before durable worker

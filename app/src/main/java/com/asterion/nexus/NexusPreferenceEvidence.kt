@@ -404,6 +404,59 @@ internal object NexusPreferenceEvidence {
         }
     }
 
+    /** Registry commits this exact availability token alongside an already
+     * verified original. A previous projection may have legitimately found
+     * no local bytes. Reconsider only this source, with today's evidence
+     * and custody, never the owner's whole Library or a new download.
+     * The two queues are idempotent; a process death between enqueuing and
+     * acknowledging replays the same factual study, not a second vote. */
+    internal fun advanceOriginalAvailability(c:Context,stop:()->Boolean):Boolean {
+        if(stop())return false
+        val registry=NexusRegistry(c)
+        registry.retainedResultIndex().use{h->
+            val db=h.writableDatabase
+            val rows=db.rawQuery("SELECT sha,revision FROM preference_original_available WHERE retry_after<=? ORDER BY revision LIMIT 24",
+                arrayOf(System.currentTimeMillis().toString())).use{r->buildList{while(r.moveToNext())add(r.getString(0) to r.getLong(1))}}
+            var progress=false
+            for((sha,token) in rows){
+                if(stop())return progress
+                try{
+                    val item=registry.find(sha)
+                    if(item!=null&&registry.preferenceLocalOriginalAvailable(item)){
+                        val work=verifiedLibraryDescriptor(c,sha)
+                        if(work!=null&&work.domain.equals("Audio",true)&&item.mime.startsWith("audio/")){
+                            val space=NexusPersonalAcousticPreference.SPACE
+                            val revision=NexusPersonalAcousticPreference.REVISION
+                            if(!NexusPersonalUnderstanding.hasRepresentation(c,work,space,revision)&&studyAllowed(c,work,space,revision)){
+                                val rating=NexusPersonalUnderstanding.activeRatingEvent(c,work)?.takeIf{it.score!=null}
+                                if(rating!=null)queueAcoustic(db,sha,rating.observedAt)
+                                // A withdrawn rating may leave a formerly
+                                // rated pending row. This new study is
+                                // independently admitted by comparison or
+                                // support, not by that old judgement.
+                                else db.execSQL("INSERT OR REPLACE INTO preference_acoustic_pending(sha,observed_at) VALUES(?,0)",arrayOf(sha))
+                            }
+                        }else if(work!=null)NexusLocalMediaPreference.queue(c,sha,work.domain,restored=true)
+                        // Independently refresh the everyday suggestion; this
+                        // is not a new owner event or a prediction label.
+                        db.beginTransactionNonExclusive()
+                        try{
+                            db.execSQL("INSERT OR REPLACE INTO preference_library_dirty(sha) SELECT sha FROM preference_original_available WHERE sha=? AND revision=?",arrayOf(sha,token))
+                            db.delete("preference_original_available","sha=? AND revision=?",arrayOf(sha,token.toString()))
+                            db.setTransactionSuccessful()
+                        }finally{db.endTransaction()}
+                    }else db.delete("preference_original_available","sha=? AND revision=?",arrayOf(sha,token.toString()))
+                    progress=true
+                }catch(error:Exception){
+                    Log.w("NexusPreferenceEvidence","Exact availability observation deferred",error)
+                    db.execSQL("UPDATE preference_original_available SET retry_after=? WHERE sha=? AND revision=?",
+                        arrayOf(System.currentTimeMillis()+60000,sha,token))
+                }
+            }
+            return progress
+        }
+    }
+
     /** Used by ordinary autonomous evidence recovery. Independent sources
      * make progress even if one database or native representation is unavailable. */
     fun runSlice(c:Context,stop:()->Boolean):Boolean=synchronized(gate){
@@ -412,6 +465,7 @@ internal object NexusPreferenceEvidence {
         if(CorePreferenceEvidence.port==null)install(c)
         progressed=runCatching{NexusPreferencePredictionJournal.recoverWithdrawals(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Calibration withdrawal recovery deferred",it)}.getOrDefault(false)||progressed
         progressed=runCatching{registrySlice(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Library evidence recovery deferred",it)}.getOrDefault(false)||progressed
+        if(!stop())progressed=runCatching{advanceOriginalAvailability(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Exact availability recovery deferred",it)}.getOrDefault(false)||progressed
         if(!stop())progressed=runCatching{NexusLibraryPreferenceProjection.advance(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Library suggestion projection deferred",it)}.getOrDefault(false)||progressed
         if(!stop())progressed=runCatching{AsterionContentSuggestions.advancePreferenceEvidence(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Explicit suggestion feedback deferred",it)}.getOrDefault(false)||progressed
         if(!stop())progressed=runCatching{StandaloneRuntime.runCorePreferenceEvidence(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Core evidence recovery deferred",it)}.getOrDefault(false)||progressed

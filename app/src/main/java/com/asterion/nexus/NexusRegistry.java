@@ -107,7 +107,7 @@ public final class NexusRegistry {
         private void createPreferenceEvidence(SQLiteDatabase db){
             boolean schema=false;
             try(Cursor c=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='preference_schema_state'",null)){schema=c.moveToFirst();}
-            if(schema){try(Cursor c=db.rawQuery("SELECT 1 FROM preference_schema_state WHERE version=6",null)){if(c.moveToFirst())return;}}
+            if(schema){try(Cursor c=db.rawQuery("SELECT 1 FROM preference_schema_state WHERE version=7",null)){if(c.moveToFirst())return;}}
             else db.execSQL("CREATE TABLE IF NOT EXISTS preference_schema_state(version INTEGER PRIMARY KEY)");
             createDeviceContentProofs(db);
             db.execSQL("CREATE TABLE IF NOT EXISTS preference_owner_events(id INTEGER PRIMARY KEY AUTOINCREMENT,sha256 TEXT NOT NULL,score INTEGER NOT NULL CHECK(score BETWEEN -1 AND 100),observed_at INTEGER NOT NULL,retry_after INTEGER NOT NULL DEFAULT 0,UNIQUE(sha256,observed_at,score))");
@@ -154,7 +154,10 @@ public final class NexusRegistry {
             db.execSQL("CREATE TABLE IF NOT EXISTS preference_migrated_exact_events(sha TEXT NOT NULL,score INTEGER NOT NULL,observed_at INTEGER NOT NULL,PRIMARY KEY(sha,score,observed_at))");
             db.execSQL("CREATE TABLE IF NOT EXISTS preference_library_study_cursor(domain TEXT PRIMARY KEY,cursor TEXT NOT NULL)");
             db.execSQL("CREATE TABLE IF NOT EXISTS preference_rating_source_mime(sha TEXT NOT NULL,mime TEXT NOT NULL,PRIMARY KEY(sha,mime))");
-            db.execSQL("INSERT OR REPLACE INTO preference_schema_state(version) VALUES(6)");
+            // Exact availability is an observation about custody, not taste. A
+            // separate revision token survives a racing projection or restart.
+            db.execSQL("CREATE TABLE IF NOT EXISTS preference_original_available(revision INTEGER PRIMARY KEY AUTOINCREMENT,sha TEXT NOT NULL UNIQUE,retry_after INTEGER NOT NULL DEFAULT 0)");
+            db.execSQL("INSERT OR REPLACE INTO preference_schema_state(version) VALUES(7)");
         }
         private void createFileRatings(SQLiteDatabase db){
             db.execSQL("CREATE TABLE IF NOT EXISTS file_ratings(sha256 TEXT PRIMARY KEY CHECK(length(sha256)=64),score INTEGER NOT NULL CHECK(score BETWEEN 0 AND 100),updated_at INTEGER NOT NULL)");
@@ -527,7 +530,6 @@ public final class NexusRegistry {
                        boolean staging) throws IOException {
         Item item=NexusPublicationLock.withLock(app.getFilesDir(),()->ingestLocked(input,displayName,mime,
                 sourceKind,accountKey,sourceIdentifier,expectedLength,expectedSha,staging));
-        if(!staging&&item.mime.startsWith("audio/"))NexusPreferenceEvidence.markLibraryChanged(app,item.sha256);
         return item;
     }
     private static String registeredMime(String displayName,String mime){
@@ -868,6 +870,10 @@ public final class NexusRegistry {
                 if(new File(new File(privateRoot,"originals"),bytes.sha256).isFile())
                     db.delete("local_evictions","sha256=?",new String[]{bytes.sha256});
                 if(pin!=null)pin.record(db,bytes);
+                // Deduplicated intake can restore bytes without a new
+                // originals row or a changed MIME. Record this in the same
+                // transaction; never depend on an after-commit callback alone.
+                if(!staging)notePreferenceOriginalAvailable(db,bytes.sha256);
                 db.setTransactionSuccessful();
             }finally{db.endTransaction();}
             try(Cursor c=db.rawQuery("SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length FROM locations l JOIN originals o ON l.sha256=o.sha256 WHERE l.sha256=? AND l.source_kind=? AND l.account_key=? AND l.origin_key=? LIMIT 1",new String[]{bytes.sha256,kind,account,origin})){
@@ -878,6 +884,7 @@ public final class NexusRegistry {
                 // Search-index scheduling is best effort; never invalidate the saved original.
                 try{new NexusBookIndex(app).enqueueAutomatic(verified);}
                 catch(RuntimeException ignored){}
+                if(!staging&&preferenceLocalMedia(verified.mime))NexusPreferenceEvidence.nudge(app);
                 return verified;
             }
         }finally{helper.close();}
@@ -4021,7 +4028,7 @@ public final class NexusRegistry {
         requireLocalRecoveryRow(selected);
         if(Thread.currentThread().isInterrupted()||!active.getAsBoolean())
             throw new java.io.InterruptedIOException("Recovery permission changed; original retained");
-        return NexusOriginalStore.recoverExact(replacement,privateRoot,selected.length,selected.sha256,commit->{
+        NexusOriginalStore.Recovery restored=NexusOriginalStore.recoverExact(replacement,privateRoot,selected.length,selected.sha256,commit->{
             Database helper=new Database(app);
             try{
                 SQLiteDatabase db=helper.getWritableDatabase();
@@ -4031,11 +4038,36 @@ public final class NexusRegistry {
                 try{
                     requireLocalRecoveryRow(db,selected);
                     NexusOriginalStore.Recovery result=commit.run(active);
+                    notePreferenceOriginalAvailable(db,selected.sha256);
                     db.setTransactionSuccessful();
                     return result;
                 }finally{db.endTransaction();}
             }finally{helper.close();}
         });
+        if(preferenceLocalMedia(selected.mime))NexusPreferenceEvidence.nudge(app);
+        return restored;
+    }
+    /** Availability wake for an exact, already verified original. SQL
+     * resolves the currently registered MIME and publication state; a
+     * temporary upload hold is not a permanent Library study source. */
+    private static boolean preferenceLocalMedia(String mime){
+        return mime!=null&&(mime.startsWith("audio/")||mime.startsWith("video/")||"model/gltf-binary".equals(mime));
+    }
+    private static void notePreferenceOriginalAvailable(SQLiteDatabase db,String sha){
+        db.execSQL("INSERT OR REPLACE INTO preference_original_available(sha) SELECT o.sha256 FROM originals o "+
+            "WHERE o.sha256=? AND (o.mime LIKE 'audio/%' OR o.mime LIKE 'video/%' OR o.mime='model/gltf-binary') "+
+            "AND NOT EXISTS(SELECT 1 FROM publication_staging s WHERE s.sha256=o.sha256)",new Object[]{sha});
+    }
+    boolean preferenceLocalOriginalAvailable(Item item){
+        if(!localPresent(item))return false;
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery("SELECT 1 FROM originals o JOIN locations l ON l.sha256=o.sha256 "+
+            "WHERE o.sha256=? AND o.byte_length=? AND o.mime=? AND l.id=? "+
+            "AND NOT EXISTS(SELECT 1 FROM publication_staging s WHERE s.sha256=o.sha256) "+
+            "AND NOT EXISTS(SELECT 1 FROM local_evictions e WHERE e.sha256=o.sha256)",
+            new String[]{item.sha256,Long.toString(item.length),item.mime,Long.toString(item.locationId)})){
+            return c.moveToFirst();
+        }finally{helper.close();}
     }
     public NexusOriginalStore.Recovery recoverOriginal(Item item,InputStream replacement)throws IOException{
         if(item==null)throw new IOException("Unknown verified original");
@@ -4043,8 +4075,18 @@ public final class NexusRegistry {
         if(recorded==null||recorded.length!=item.length)throw new IOException("Original identity no longer recorded");
         NexusOriginalStore.Recovery result=NexusOriginalStore.recoverExact(replacement,privateRoot,recorded.length,recorded.sha256);
         Database helper=new Database(app);
-        try{if(localPresent(recorded))helper.getWritableDatabase().delete("local_evictions","sha256=?",new String[]{recorded.sha256});}finally{helper.close();}
-        if(recorded.mime.startsWith("audio/")&&localPresent(recorded))NexusPreferenceEvidence.markLibraryChanged(app,recorded.sha256);
+        try{
+            SQLiteDatabase db=helper.getWritableDatabase();
+            db.beginTransaction();
+            try{
+                if(localPresent(recorded)){
+                    db.delete("local_evictions","sha256=?",new String[]{recorded.sha256});
+                    notePreferenceOriginalAvailable(db,recorded.sha256);
+                }
+                db.setTransactionSuccessful();
+            }finally{db.endTransaction();}
+        }finally{helper.close();}
+        if(preferenceLocalMedia(recorded.mime)&&localPresent(recorded))NexusPreferenceEvidence.nudge(app);
         return result;
     }
     public record OrganizationReview(String account,String path,long fsId,long bytes,String reason,String proposedFolder,long updatedAt) {}

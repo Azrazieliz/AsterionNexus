@@ -39,15 +39,15 @@ internal object NexusLocalMediaPreference {
         for(domain in videoDomains)if(NexusPersonalUnderstanding.ratedSupport(c,domain,VIDEO,VIDEO_REV)>=8)add(domain)
         if(NexusPersonalUnderstanding.ratedSupport(c,"3d assets",GEOMETRY,GEOMETRY_REV)>=8)add("3d assets")
     }
-    fun queue(c:Context,sha:String,domain:String){
+    fun queue(c:Context,sha:String,domain:String,restored:Boolean=false){
         if(!p.sha.matches(sha))return
         val registry=NexusRegistry(c);val row=registry.find(sha)?:return
         val b=bank(norm(domain),row.mime.lowercase(Locale.ROOT))?:return
-        if(!registry.localPresent(row))return
-        val w=NexusPersonalUnderstanding.Work(domain,"sha:$sha")
+        if(!registry.localPresent(row)||restored&&!registry.preferenceLocalOriginalAvailable(row))return
+        val w=NexusPreferenceEvidence.verifiedLibraryDescriptor(c,sha)?.takeIf{it.domain.equals(domain,true)}?:return
         if(NexusPersonalUnderstanding.hasRepresentation(c,w,b.space,b.revision))return
         if(!NexusPreferenceEvidence.studyAllowed(c,w,b.space,b.revision))return
-        Queue(c).use{it.writableDatabase.execSQL("INSERT OR IGNORE INTO pending(sha) VALUES(?)",arrayOf(sha))}
+        Queue(c).use{it.writableDatabase.execSQL(if(restored)"INSERT OR REPLACE INTO pending(sha) VALUES(?)" else "INSERT OR IGNORE INTO pending(sha) VALUES(?)",arrayOf(sha))}
     }
     /** Fixed cadence within each stratified window, not widely separated
      * frames mistaken for physical velocity. If any requested observation

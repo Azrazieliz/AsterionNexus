@@ -21,10 +21,11 @@ internal object NexusPreferencePeerContract {
     const val UNKNOWN_SUBJECT_QUERY="asterion.control.preference.v1.unknown_subject_query"
     const val IMPROVEMENT_QUERY="asterion.control.preference.v1.improvement_query"
     const val COMPARISON="asterion.control.preference.v1.comparison"
+    const val WORK_ASSESSMENT="asterion.control.preference.v1.work_assessment"
     const val WORK_COMPARISON="asterion.control.preference.v1.work_comparison"
     const val PROPOSITION="asterion.control.preference.v1.proposition"
     const val IMPROVEMENT_RECEIPT="asterion.control.preference.v1.improvement_receipt"
-    val operations=setOf(SNAPSHOT,EVIDENCE,STATEMENT,RETRACT,CALIBRATION,CALIBRATION_RECEIPT,OBJECTIVE_QUERY,OBJECTIVE_MUTATE,MAINTENANCE_QUERY,UNKNOWN_SUBJECT_QUERY,IMPROVEMENT_QUERY,COMPARISON,WORK_COMPARISON,PROPOSITION,IMPROVEMENT_RECEIPT)
+    val operations=setOf(SNAPSHOT,EVIDENCE,STATEMENT,RETRACT,CALIBRATION,CALIBRATION_RECEIPT,OBJECTIVE_QUERY,OBJECTIVE_MUTATE,MAINTENANCE_QUERY,UNKNOWN_SUBJECT_QUERY,IMPROVEMENT_QUERY,COMPARISON,WORK_COMPARISON,WORK_ASSESSMENT,PROPOSITION,IMPROVEMENT_RECEIPT)
     private const val REQUEST_BYTES=32*1024
     const val RESPONSE_BYTES=96*1024
     private fun keys(row:JSONObject)=row.keys().asSequence().toSet()
@@ -50,6 +51,7 @@ internal object NexusPreferencePeerContract {
     data class Proposition(val eventId:String,val scope:Scope,val role:String,val key:String,val value:String,val affirmed:Boolean,val observedAt:Long,val expected:Long,val expectedAuthority:String)
     data class Retraction(val eventId:String,val expected:Long,val expectedAuthority:String?=null)
     data class Comparison(val eventId:String,val scope:Scope,val preferred:String,val other:String,val observedAt:Long,val expected:Long,val expectedAuthority:String?=null)
+    data class WorkAssessment(val scope:Scope,val shas:List<String>)
     data class WorkComparison(val eventId:String,val scope:Scope,val preferredSha:String,val otherSha:String,val observedAt:Long,val expected:Long,val expectedAuthority:String)
     data class ImprovementQuery(val profile:String,val offset:Int,val limit:Int)
     data class ImprovementReceipt(val profile:String,val reportId:String,val disposition:String)
@@ -95,6 +97,19 @@ internal object NexusPreferencePeerContract {
         check(revision==currentRevision){"PREFERENCE_REVISION_CONFLICT"}
         return response
     }
+    /** Exact already-registered Library identities only; an assessment
+     * does not supply media access, acquisition authority, or a new vote. */
+    fun workAssessment(row:JSONObject):WorkAssessment {
+        expect(row,setOf("schema","domain","workSha256s","expectedAuthority","expectedRevision"),setOf("context"))
+        val scope=fenced(row,scope(row,false))
+        val values=row.getJSONArray("workSha256s");require(values.length() in 1..8)
+        val shas=(0 until values.length()).map{i->
+            val sha=values.get(i);require(sha is String&&sha.matches(Regex("[a-f0-9]{64}")));sha
+        }
+        require(shas.distinct().size==shas.size)
+        return WorkAssessment(scope,shas)
+    }
+
     fun evidence(row:JSONObject):EvidenceRequest{
         if(!row.has("evidenceIds"))return EvidenceRequest(read(row),null)
         expect(row,setOf("schema","domain","evidenceIds"),setOf("context")+readFence)

@@ -37,6 +37,20 @@ JSON request. Methods have prefix `asterion.control.preference.v1.`.
   admitted here. Successful reply has `revision` and `eventId`. Stable replay
   returns without counting another observation; conflict requires resolving the
   actual overlapping scope, not retrying with a guessed newer revision.
+- `work_assessment`: required `domain`, `workSha256s` (1–8 distinct
+  exact registered original digests per call), `expectedAuthority` and
+  `expectedRevision`, optional scoped `context`. Returns
+  `nexus.owner-work-assessment/1` with that current revision, calibration
+  revision and per-work personal assessment. An explicit rating (including
+  zero) prevails over a separate supported suggestion; unknown/cleared,
+  confidence, model family, reasons and exact evidence references remain
+  distinguishable. A removed/unregistered or out-of-domain work is
+  `unavailable-in-scope`. No source bytes are opened, actual availability
+  and reference suitability are not promised, and this read authorizes
+  neither acquisition nor a change of the owner's judgement. A pending
+  rating correction, changed source descriptor or revision conflict must
+  be retried from the current authority; use ordinary Library access
+  separately to obtain an available reference.
 - `work_comparison`: `domain`, optional scoped `context`, `eventId`,
   `preferredSha256`, `otherSha256`, `judgement: "personal-appreciation"`,
   `ownerConfirmed: true`, original `observedAt`, `expectedAuthority`, and

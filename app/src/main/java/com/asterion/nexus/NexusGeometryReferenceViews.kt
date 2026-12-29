@@ -166,7 +166,7 @@ internal object NexusGeometryReferenceViews {
         return Result(references,selected,decisions,typed)
     }
     private fun ownerProjection(c:Context,pin:NexusPrivateReviewSource.Binding,native:NativePackage,source:E04Original,
-                                shape:NexusGeometryProduction.ReferenceShape,referenceSet:String,signal:CancellationSignal):NexusGeometryViewCoverage.View<JSONObject>{
+                                shape:NexusGeometryProduction.ReferenceShape,referenceSet:String,signal:CancellationSignal,authoredReferenceSource:String?):NexusGeometryViewCoverage.View<JSONObject>{
         val admission=NexusIntegratedExecutables.retained(c,pin).admission
         val maximum=minOf(admission.maximumScratchStorageBytes,NexusPhoneBudget.spendable(c.cacheDir))
         require(source.bytes<=maximum){"Free space for the exact selected original illustration"}
@@ -174,7 +174,7 @@ internal object NexusGeometryReferenceViews {
         val file=NexusRasterSurvey.original(c,source.sha,signal);require(file.length()==source.bytes)
         val envelope=NexusSurveyCapacity.canonicalPixels(admission.resources.getLong("work"))
         val imported=JSONObject(native.request(JSONObject().put("method","nativeImport").put("path",file.path)
-            .put("mime",source.mime).put("filename","original-geometry-reference").put("purpose","owner selected Geometry appearance reference")
+            .put("mime",source.mime).put("filename","original-geometry-reference").put("purpose",if(authoredReferenceSource==null)"owner selected Geometry appearance reference" else "retained authored project Geometry appearance reference")
             .put("maximumBytes",maximum).put("expectedBytes",source.bytes).put("expectedSha256",source.sha).toString()))
         require(imported.getString("state")=="observed_input"&&imported.getString("sha256")==source.sha&&imported.getLong("size")==source.bytes)
         try{
@@ -188,11 +188,14 @@ internal object NexusGeometryReferenceViews {
             }
             val observation=fit(source.sha,source.mime,shape.width,shape.height,envelope,signal,::invoke)
             val sha=NexusAnimationSequence.sha(observation.rgba)
-            val evidence=JSONObject().put("sourceRole","owner-selected-original").put("ownerReferenceSetSha256",referenceSet).put("sourceResourceSha256",source.sha).put("sourceBytes",source.bytes)
+            val evidence=JSONObject().put("sourceRole",if(authoredReferenceSource==null)"owner-selected-original" else NexusProjectVisualReference.ROLE)
+                .apply{if(authoredReferenceSource==null)put("ownerReferenceSetSha256",referenceSet)
+                    else put("projectReferenceSetSha256",referenceSet).put("authoredReferenceSource",authoredReferenceSource).put("ownerSelected",false)}
+                .put("sourceResourceSha256",source.sha).put("sourceBytes",source.bytes)
                 .put("originalMime",source.mime).put("originalResolution",JSONArray(listOf(observation.width,observation.height)))
                 .put("projectionSha256",sha).put("fullOriginalSourceWindow",true).put("presentationOrientationApplied",true)
                 .put("filter","lanczos3").put("independentWorldCalibration",false).put("canonicalAuthorityCreated",false)
-            return NexusGeometryViewCoverage.View("owner-selected-originals",source.sha,sha,false,observation.rgba,evidence)
+            return NexusGeometryViewCoverage.View(if(authoredReferenceSource==null)"owner-selected-originals" else "project-authored-originals",source.sha,sha,false,observation.rgba,evidence)
         }finally{
             val released=JSONObject(native.request(JSONObject().put("method","nativeReleaseInput")
                 .put("namespace",imported.getString("namespace")).put("revision",imported.getString("revision")).toString()))
@@ -200,7 +203,8 @@ internal object NexusGeometryReferenceViews {
         }
     }
     fun prepare(c:Context,rows:List<JSONObject>,shape:NexusGeometryProduction.ReferenceShape,signal:CancellationSignal,
-                originals:List<E04Original> = emptyList(),producer:NexusPrivateReviewSource.Binding?=null,native:NativePackage?=null):Result{
+                originals:List<E04Original> = emptyList(),producer:NexusPrivateReviewSource.Binding?=null,native:NativePackage?=null,authoredReferenceSource:String?=null):Result{
+        if(authoredReferenceSource!=null)require(p.sha.matches(authoredReferenceSource)&&originals.size==1)
         if(originals.isEmpty())return prepareKnowledge(c,rows,shape,signal)
         require(originals.map{it.sha}.distinct().size==originals.size)
         require(shape.views>0)
@@ -215,9 +219,10 @@ internal object NexusGeometryReferenceViews {
         val bank=if(overflow)NexusGeometryViewCoverage<JSONObject>(shape.views,shape.width,shape.height,1,signal::throwIfCanceled)else null
         for((i,original)in originals.withIndex()){
             signal.throwIfCanceled()
-            val view=ownerProjection(c,checkNotNull(producer),checkNotNull(native),original,shape,referenceSet,signal)
+            val view=ownerProjection(c,checkNotNull(producer),checkNotNull(native),original,shape,referenceSet,signal,authoredReferenceSource)
             val decision=if(bank!=null)bank.offer(view.copy(canonical=i==0)) else {selected.add(view);"selected-owner-original"}
-            decisions.put(JSONObject().put("sourceRole","owner-selected-original").put("sourceSha256",original.sha).put("decision",decision))
+            decisions.put(JSONObject().put("sourceRole",if(authoredReferenceSource==null)"owner-selected-original" else NexusProjectVisualReference.ROLE)
+                .put("sourceSha256",original.sha).put("decision",if(authoredReferenceSource==null)decision else "selected-project-authored-original"))
         }
         if(bank!=null)selected.addAll(bank.views)
         require(selected.isNotEmpty()){"No actual owner-selected original could reach the signed reference slots"}

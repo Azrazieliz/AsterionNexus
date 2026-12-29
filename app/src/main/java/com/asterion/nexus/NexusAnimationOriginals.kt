@@ -11,9 +11,10 @@ import android.os.CancellationSignal
 import org.json.JSONObject
 import java.io.File
 
-/** An owner-selected original illustration, not an E01/E02 output or a
- * training grant. The existing immutable raster custody authenticates bytes
- * once on capture and again when a retained take is reopened. */
+/** Exact immutable input illustration custody. A manually selected original
+ * and a retained authored-project output use the same verified bytes, but a
+ * production journal separately identifies who selected the reference. This
+ * custody is neither an owner preference statement nor a training grant. */
 internal data class E04Original(val sha:String,val bytes:Long,val width:Int,val height:Int,val mime:String){
     init{require(NexusCorpusProtocol.sha.matches(sha)&&bytes>0&&width>0&&height>0&&mime.startsWith("image/"))}
     fun json()=JSONObject().put("sha256",sha).put("bytes",bytes).put("width",width).put("height",height).put("mime",mime)

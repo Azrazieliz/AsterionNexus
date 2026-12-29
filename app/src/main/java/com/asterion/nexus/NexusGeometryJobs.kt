@@ -51,14 +51,16 @@ internal object NexusGeometryJobs {
         WorkManager.getInstance(c).enqueueUniqueWork(name(id,generation),ExistingWorkPolicy.KEEP,request)
             .result.get(30,TimeUnit.SECONDS)
     }
-    @Synchronized fun enqueue(c:Context,project:String?,rows:List<JSONObject>,signal:CancellationSignal,reviewJob:String?=null,instruction:String="",originals:List<E04Original> = emptyList(),originalInitiative:String?=null,originalRepairOf:String?=null,originalProducer:NexusPrivateReviewSource.Binding?=null):String{
+    @Synchronized fun enqueue(c:Context,project:String?,rows:List<JSONObject>,signal:CancellationSignal,reviewJob:String?=null,instruction:String="",originals:List<E04Original> = emptyList(),originalInitiative:String?=null,originalRepairOf:String?=null,originalProducer:NexusPrivateReviewSource.Binding?=null,authoredReferenceSource:String?=null):String{
         require((rows.isNotEmpty()||reviewJob==null&&(instruction.isNotBlank()||originals.isNotEmpty()))&&rows.map{it.getString("namespace")}.distinct().size==rows.size)
         require((reviewJob==null||originals.isEmpty())&&originals.distinctBy{it.sha}.size==originals.size)
         require((originalInitiative==null)==(originalProducer==null))
+        if(authoredReferenceSource!=null)require(p.sha.matches(authoredReferenceSource)&&originalInitiative!=null&&originals.size==1)
         val repair=originalRepairOf?.let{parentId->
             require(p.uuid.matches(parentId)&&originalInitiative!=null)
             val row=checkNotNull(read(c,parentId));val before=row.getJSONObject("request")
             require(row.getString("state")=="complete"&&before.optString("originalInitiative")==originalInitiative&&before.getString("project")==project.orEmpty())
+            require(before.optString("authoredReferenceSource")==authoredReferenceSource.orEmpty())
             before
         }
         val id=if(originalRepairOf!=null)UUID.nameUUIDFromBytes(p.utf8("original-geometry-repair/"+originalInitiative+"/"+originalRepairOf+"/"+p.digest(instruction))).toString()
@@ -67,7 +69,7 @@ internal object NexusGeometryJobs {
             require(p.uuid.matches(initiative)&&reviewJob==null&&instruction.isNotBlank())
             read(c,id)?.let{row->val q=row.getJSONObject("request")
                 require(q.optString("originalInitiative")==initiative&&q.optString("instruction")==instruction&&q.getString("project")==project.orEmpty()&&
-                    q.optString("originalRepairOf")==originalRepairOf.orEmpty()&&q.getString("producer")==NexusPrivateReviewSource.uri(c,checkNotNull(originalProducer)).toString())
+                    q.optString("originalRepairOf")==originalRepairOf.orEmpty()&&q.optString("authoredReferenceSource")==authoredReferenceSource.orEmpty()&&q.getString("producer")==NexusPrivateReviewSource.uri(c,checkNotNull(originalProducer)).toString())
                 return id
             }
         }
@@ -86,6 +88,7 @@ internal object NexusGeometryJobs {
         reviewJob?.let{request.put("privateReviewJob",it)}
         if(instruction.isNotBlank()&&reviewJob==null)request.put("instruction",instruction)
         if(originals.isNotEmpty())request.put("originalReferences",JSONArray(originals.map{it.json()}))
+        authoredReferenceSource?.let{request.put("authoredReferenceSource",it)}
         val row=JSONObject().put("schema","nexus.geometry-job/1").put("id",id).put("request",request)
             .put("requestDigest",p.digest(request)).put("generation",1L).put("state","queued")
             .put("message","Queued").put("updated",System.currentTimeMillis())
@@ -213,7 +216,8 @@ class NexusGeometryWorker(c:Context,parameters:WorkerParameters):Worker(c,parame
                     val rows=selectedRows()
                     val originals=q.optJSONArray("originalReferences")?.let{a->List(a.length()){E04Original.read(a.getJSONObject(it))}}?:emptyList()
                     val produced=NexusGeometryProduction.run(c,q.getString("project"),rows,q.getString("seed"),signal,
-                        pin,id,row.getString("requestDigest"),::progress,q.optString("instruction"),originals)
+                        pin,id,row.getString("requestDigest"),::progress,q.optString("instruction"),originals,
+                        q.optString("authoredReferenceSource").takeIf{it.isNotBlank()})
                     require(NexusGeometryJobs.result(c,row,signal,cleanup=false)==produced)
                     produced
                 }

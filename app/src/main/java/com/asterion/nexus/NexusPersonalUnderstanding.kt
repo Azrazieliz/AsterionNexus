@@ -1539,18 +1539,39 @@ internal object NexusPersonalUnderstanding {
     }
     fun familiarity(c:Context,work:Work):Familiarity=read(c){db->familiarity(db,currentWork(db,canonical(work)))}
     private data class PredictionInput(val work:Work,val rows:List<Example>,val rev:Long,val familiarity:Familiarity,val comparisons:List<OrdinalExample>,val features:List<FeatureConstraint>,val crossMedia:List<Example>)
+    private fun predictionInput(db:SQLiteDatabase,query:Work,rev:Long):PredictionInput {
+        val rows=examples(db,query)
+        val useful=rows.map{it.work.cohort}.distinct().size>=8
+        return PredictionInput(query,rows,rev,familiarity(db,query),
+            if(useful)ordinalExamples(db,query)else emptyList(),if(useful)featureConstraints(db,query)else emptyList(),
+            if(useful)crossMediaExamples(db,query)else emptyList())
+    }
+    private fun predict(data:PredictionInput)=Transfer.predict(data.work,data.rows,data.rev,data.comparisons,data.features,data.crossMedia)?.copy(
+        familiarSubject=data.familiarity.subject,familiarCreator=data.familiarity.creator,familiarSeries=data.familiarity.series)
     fun predict(c:Context,work:Work):Estimate? {
-        val w=canonical(work)
-        val data=read(c){db->
-            val query=currentWork(db,w)
-            val rows=examples(db,query)
-            val useful=rows.map{it.work.cohort}.distinct().size>=8
-            PredictionInput(query,rows,revision(db),familiarity(db,query),
-                if(useful)ordinalExamples(db,query)else emptyList(),if(useful)featureConstraints(db,query)else emptyList(),
-                if(useful)crossMediaExamples(db,query)else emptyList())
-        }
-        return Transfer.predict(data.work,data.rows,data.rev,data.comparisons,data.features,data.crossMedia)?.copy(
-            familiarSubject=data.familiarity.subject,familiarCreator=data.familiarity.creator,familiarSeries=data.familiarity.series)
+        val data=read(c){db->predictionInput(db,currentWork(db,canonical(work)),revision(db))}
+        return predict(data)
+    }
+
+    /** Authority-fenced read of a particular already-verified work. The
+     * contextual query is not an owner observation or an obligation to
+     * obtain/use that work. Ratings and prediction share one evidence
+     * revision, not an arbitrary cached suggestion. */
+    data class ExactAssessment(val domain:String,val owner:ActiveRatingEvent?,val estimate:Estimate?)
+    fun assessExact(c:Context,work:Work,domain:String,authority:String,expectedRevision:Long):ExactAssessment? {
+        val original=canonical(work)
+        require(original.identity.startsWith("sha:"))
+        val pair=read(c){db->
+            verifyAuthority(db,authority);check(revision(db)==expectedRevision){"PREFERENCE_REVISION_CONFLICT"}
+            val query=currentWork(db,original)
+            if(query.domain!=norm(domain))return@read null
+            val owner=db.rawQuery("SELECT id,score,stamp FROM events WHERE slot=? AND active=1",
+                arrayOf("rating:"+workKey(query))).use{q->
+                if(q.moveToFirst())ActiveRatingEvent(q.getString(0),if(q.isNull(1))null else q.getInt(1),q.getLong(2))else null
+            }
+            predictionInput(db,query,expectedRevision) to owner
+        }?:return null
+        return ExactAssessment(pair.first.work.domain,pair.second,predict(pair.first))
     }
 
     private data class Evidence(val id:String,val rev:Long,val stamp:Long,val kind:String,val score:Int?,val payload:JSONObject,val work:Work?,val active:Boolean)

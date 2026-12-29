@@ -317,6 +317,8 @@ internal object AcquisitionRecoverySimulation {
             com.asterion.nexus.NexusArtworkStorageSimulation.phoneStageOwnership(context)
             com.asterion.nexus.NexusDownloadV11SourceFrontierFixture.verify(context)
             com.asterion.nexus.NexusDownloadPreferenceFixture.verify(context)
+            val localStudy=com.asterion.nexus.NexusLocalMediaAvailabilityFixture.verify(context,instrumentation.targetContext)
+            status("EXACT_LOCAL_PREFERENCE_RESTORE_QUEUE_OK study="+if(localStudy)"observed" else "deferred-by-device-readiness")
             com.asterion.nexus.NexusExactRasterReferenceFixture.verify(context)
             listingMigration(context)
             registeredBookOffer(context)

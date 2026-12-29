@@ -70,6 +70,9 @@ internal object NexusPreferencePeer {
                     "control:"+command.eventId,command.observedAt,command.expected,command.expectedAuthority)
                 JSONObject().put("revision",revision).put("eventId",command.eventId)
             }
+            p.WORK_ASSESSMENT->p.workAssessment(request).let{query->
+                current(c,query.scope,NexusPreferenceConsultation.assess(c,query))
+            }
             p.WORK_COMPARISON->{
                 val command=p.workComparison(request,System.currentTimeMillis())
                 val revision=model.recordExactLibraryComparison(c,command.scope.domain,command.scope.context,
