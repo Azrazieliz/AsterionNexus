@@ -7,18 +7,24 @@ import com.azrael.pixivdumpsync.BencodedTorrentManifest
 import com.azrael.pixivdumpsync.TorrentDeferredSelection
 import com.azrael.pixivdumpsync.TorrentFeedParser
 import com.azrael.pixivdumpsync.TorrentMetadataBridge
-import com.azrael.pixivdumpsync.TorrentSourceBackfill
 import com.azrael.pixivdumpsync.TorrentV11Transport
 import com.azrael.pixivdumpsync.TorrentRelease
 import org.json.JSONObject
-import org.jsoup.Jsoup
+import org.json.JSONArray
+import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
+import com.azrael.galleryflow.AdaptiveProviderTransport
+import com.azrael.galleryflow.AdaptiveProviderUrl
+import com.azrael.galleryflow.AdaptiveProviderEngine
+import com.azrael.galleryflow.GalleryListing
+import com.azrael.galleryflow.MediaRef
+import com.azrael.galleryflow.SourceId
+import com.azrael.galleryflow.MediaKind
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.URI
-import java.net.URL
-import java.net.HttpURLConnection
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.zip.ZipEntry
@@ -56,7 +62,8 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
         key("torrent-source\n"+url+"\n"+intended.orEmpty()),url,title,"Torrents",METHOD,
         JSONObject().put("transient",true).put("intendedModule",intended?:JSONObject.NULL).toString(),enabled=false)
     private fun work(c:Context,source:NexusDownloadV11Contract.Source,sha:String,manifest:BencodedTorrentManifest.Manifest,
-                     intended:String?,title:String=manifest.name,descriptorOrigin:String=source.url):NexusDownloadV11Contract.Work{
+                     intended:String?,title:String=manifest.name,descriptorOrigin:String=source.url,
+                     descriptorReferer:String=source.url):NexusDownloadV11Contract.Work{
         val identity="torrent-v1:"+manifest.infoHashHex+":"+manifest.infoSha256
         val members=manifest.files.mapIndexedNotNull{index,item->
             if(item.size<=0)return@mapIndexedNotNull null
@@ -64,7 +71,7 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
             val name=item.path.substringAfterLast('/')
             val relative=if(module in setOf("Games","3D Assets"))item.path else name
             val metadata=JSONObject().put("descriptorSha256",sha).put("infohash",manifest.infoHashHex).put("infoDigest",manifest.infoSha256)
-                .put("index",index).put("path",item.path).put("bytes",item.size).put("receiverResolved",module!=null).put("descriptorOrigin",descriptorOrigin)
+                .put("index",index).put("path",item.path).put("bytes",item.size).put("receiverResolved",module!=null).put("descriptorOrigin",descriptorOrigin).put("descriptorReferer",descriptorReferer)
                 .put("pieceVerificationRequired",true).put("malwareClearanceClaimed",false)
             NexusDownloadV11Contract.Member(key(identity+"\n"+index),"torrent://"+manifest.infoHashHex+"/"+index,name,mime(name),
                 item.size,TorrentV11Transport.publishedDigest(c,manifest.infoSha256,index,item.path,item.size),METHOD,metadata.toString(),relative,module)
@@ -136,21 +143,210 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
             require(n<=DESCRIPTOR_LIMIT-out.size()){"Torrent descriptor exceeds its metadata resource allowance"};out.write(buffer,0,n)}
         return out.toByteArray()
     }
-    private fun getDescriptor(c:Context,url:String,stop:()->Boolean):Pair<String,BencodedTorrentManifest.Manifest>{
-        val uri=URI(url);require(uri.scheme=="https"&&uri.userInfo==null&&uri.host!=null&&uri.fragment==null)
-        val proxy=com.asterion.videoflow.NetworkRoute.javaProxy(c,url)
-        val connection=(if(proxy!=null)URL(url).openConnection(proxy)else URL(url).openConnection()) as HttpURLConnection
-        connection.instanceFollowRedirects=false;connection.connectTimeout=20000;connection.readTimeout=20000
-        connection.setRequestProperty("User-Agent","Asterion Nexus")
-        com.azrael.galleryflow.SiteSession.cookie(c,url)?.let{connection.setRequestProperty("Cookie",it)}
-        try{require(connection.responseCode in 200..299){"Torrent descriptor HTTP "+connection.responseCode}
-            return TorrentV11Transport.retainDescriptor(c,connection.inputStream.use{readDescriptor(it,stop)})
-        }finally{connection.disconnect()}
+    private fun getDescriptor(c:Context,source:NexusDownloadV11Contract.Source,url:String,referer:String,stop:()->Boolean):Pair<String,BencodedTorrentManifest.Manifest>{
+        require(GalleryListing.retainable(url)&&GalleryListing.retainable(referer)&&AdaptiveProviderUrl.samePublisher(source.url,referer)&&
+            !com.azrael.galleryflow.SiteSession.explicitlyDisconnected(c,source.url))
+        val resource=MediaRef(SourceId.ADAPTIVE,key(url),"torrent-descriptor",0,url,url,referer,
+            "application/x-bittorrent",MediaKind.FILE)
+        val owner=json(source.metadata).optBoolean("ownerRegistered")&&source.enabled||json(source.metadata).optBoolean("ownerSelectedDescriptor")
+        val transport=AdaptiveProviderTransport(c,source.url,{!stop()&&!Thread.currentThread().isInterrupted},
+            readOnlyCatalogue=true,allowRetiredOriginal={address->owner&&AdaptiveProviderUrl.sameProvider(source.url,address)})
+        return transport.open(resource).use{response->
+            require(response.statusCode==200&&response.contentRange==null&&!response.contentType.orEmpty().contains("html",true))
+            val bytes=readDescriptor(response.input,stop)
+            require(response.contentLength<0||response.contentLength==bytes.size.toLong()){"Torrent descriptor transfer was incomplete"}
+            // BencodedTorrentManifest and the native descriptor authority
+            // independently validate every actual byte before it can feed
+            // any receiving module.
+            TorrentV11Transport.retainDescriptor(c,bytes)
+        }
     }
-    private fun resolved(c:Context,source:NexusDownloadV11Contract.Source,link:String,title:String,intended:String?,stop:()->Boolean):NexusDownloadV11Contract.Work{
+    private fun resolved(c:Context,source:NexusDownloadV11Contract.Source,link:String,title:String,intended:String?,stop:()->Boolean,
+                         referer:String=source.url):NexusDownloadV11Contract.Work{
         active(stop)
-        val exact=if(link.startsWith("magnet:",true))TorrentV11Transport.resolveMagnet(c,link,stop)else getDescriptor(c,link,stop)
-        return work(c,source,exact.first,exact.second,intended,title.ifBlank{exact.second.name},link)
+        val exact=if(link.startsWith("magnet:",true))TorrentV11Transport.resolveMagnet(c,link,stop)else getDescriptor(c,source,link,referer,stop)
+        return work(c,source,exact.first,exact.second,intended,title.ifBlank{exact.second.name},link,referer)
+    }
+
+    private data class Card(val title:String,val detail:String,val descriptor:String?){
+        val id get()=if(descriptor==null)key("detail\n"+detail)else key("descriptor\n"+(TorrentMetadataBridge.normalizedHexInfoHash(descriptor)?:descriptor))
+        fun wire()=JSONObject().put("id",id).put("title",title).put("detail",detail).put("descriptor",descriptor?:JSONObject.NULL)
+    }
+    private fun card(row:JSONObject)=Card(row.getString("title"),row.getString("detail"),row.optString("descriptor").takeIf{it.isNotBlank()&&it!="null"})
+    private const val excluded="aside,.related,.recommendations,.recommended,.advertisement,.ads,[data-ad],nav,footer"
+    private const val torrentCards="[data-torrent-id],.torrent-item,.torrent-row,[itemtype*=Torrent]"
+    private fun actualTransfer(doc:Document,anchor:Element):String?{
+        if(anchor.closest(excluded)!=null)return null
+        val raw=anchor.attr("data-torrent-url").ifBlank{anchor.attr("href")}
+        if(raw.startsWith("magnet:",true))return raw.takeIf{TorrentMetadataBridge.normalizedHexInfoHash(it)!=null}
+        if('#' in raw)return null
+        val url=AdaptiveProviderUrl.resolve(doc.location(),raw)?.takeIf(GalleryListing::retainable)?:return null
+        val typed=anchor.attr("type").substringBefore(';').equals("application/x-bittorrent",true)||
+            anchor.hasAttr("data-torrent-url")||anchor.attr("download").endsWith(".torrent",true)
+        val extension=AdaptiveProviderUrl.parse(url)?.encodedPath?.endsWith(".torrent",true)==true
+        return url.takeIf{typed||extension}
+    }
+    /** Unknown website adapters use actual descriptor links and actual
+     * semantic torrent cards, never an invented path or arbitrary crawl. */
+    private fun genericCards(doc:Document,source:NexusDownloadV11Contract.Source,details:Boolean=true):List<Card>{
+        require(AdaptiveProviderUrl.samePublisher(source.url,doc.location())&&GalleryListing.retainable(doc.location()))
+        val found=linkedMapOf<String,Card>()
+        fun remember(value:Card){found.putIfAbsent(value.id,value)}
+        // Existing site-specific discovery remains a method within the
+        // same adaptive page/ledger, not a separately capped queue.
+        val known=TorrentFeedParser.source(source.url)
+        if(known!=null){
+            if(details){
+                for(row in TorrentFeedParser.entries(doc,known)){
+                    val transfer=row.download?.takeIf{it.startsWith("magnet:",true)&&TorrentMetadataBridge.normalizedHexInfoHash(it)!=null||GalleryListing.retainable(it)}
+                    if(GalleryListing.retainable(row.page)&&AdaptiveProviderUrl.samePublisher(source.url,row.page))remember(Card(row.title,row.page,transfer))
+                }
+            }else{
+                TorrentFeedParser.detail(doc,known)?.takeIf{it.startsWith("magnet:",true)&&TorrentMetadataBridge.normalizedHexInfoHash(it)!=null||GalleryListing.retainable(it)}
+                    ?.let{remember(Card(doc.title().ifBlank{"Torrent descriptor"},doc.location(),it))}
+            }
+        }
+        // Structured publisher item lists may declare a typed descriptor
+        // even without a .torrent suffix or a conventional anchor.
+        fun types(row:JSONObject):Set<String> = when(val raw=row.opt("@type")){
+            is String->listOf(raw)
+            is JSONArray->List(raw.length()){raw.optString(it)}
+            else->emptyList()
+        }.map{it.substringAfterLast('/').substringAfterLast('#')}.toSet()
+        fun rows(raw:Any?):List<JSONObject> = when(raw){is JSONObject->listOf(raw);is JSONArray->List(raw.length()){raw.optJSONObject(it)}.filterNotNull();else->emptyList()}
+        fun structured(row:JSONObject){
+            val kind=types(row)
+            val typed="Torrent" in kind||row.optString("encodingFormat").substringBefore(';').equals("application/x-bittorrent",true)||
+                row.optString("additionalType").substringAfterLast('/').equals("Torrent",true)
+            if(typed){
+                val raw=row.optString("contentUrl",row.optString("downloadUrl"))
+                val descriptor=if(raw.startsWith("magnet:",true))raw.takeIf{TorrentMetadataBridge.normalizedHexInfoHash(it)!=null}
+                    else AdaptiveProviderUrl.resolve(doc.location(),raw)?.takeIf(GalleryListing::retainable)
+                if(descriptor!=null)remember(Card(row.optString("name").ifBlank{"Torrent descriptor"},doc.location(),descriptor))
+                else if(details){
+                    val detail=AdaptiveProviderUrl.resolve(doc.location(),row.optString("url",row.optString("@id")))
+                        ?.takeIf{GalleryListing.retainable(it)&&AdaptiveProviderUrl.samePublisher(source.url,it)&&!AdaptiveProviderUrl.sameSelection(doc.location(),it)}
+                    if(detail!=null)remember(Card(row.optString("name").ifBlank{"Torrent release"},detail,null))
+                }
+            }
+        }
+        for(entity in NexusDownloadV11Web.subjects(doc)){
+            structured(entity)
+            if("ItemList" in types(entity))for(item in rows(entity.opt("itemListElement")))structured(item.optJSONObject("item")?:item)
+        }
+        for(anchor in doc.select("a[href],[data-torrent-url]")){
+            val link=actualTransfer(doc,anchor)?:continue
+            val label=anchor.closest(torrentCards)?.selectFirst(".title,h2,h3")?.text()?.takeIf(String::isNotBlank)
+                ?:anchor.attr("title").ifBlank{anchor.text()}.ifBlank{"Torrent descriptor"}
+            remember(Card(label,doc.location(),link))
+        }
+        if(details)for(region in doc.select(torrentCards)){
+            if(region.closest(excluded)!=null||region.select("a[href],[data-torrent-url]").any{actualTransfer(doc,it)!=null})continue
+            val links=region.select("a[rel~=bookmark][href],a[itemprop=url][href],a.title[href],h2 a[href],h3 a[href]")
+                .mapNotNull{anchor->AdaptiveProviderUrl.resolve(doc.location(),anchor.attr("href"))?.takeIf{
+                    GalleryListing.retainable(it)&&AdaptiveProviderUrl.samePublisher(source.url,it)&&
+                        !AdaptiveProviderUrl.sameSelection(doc.location(),it)&&!AdaptiveProviderEngine.paginationSibling(doc.location(),it)
+                }?.let{it to anchor.text().ifBlank{anchor.attr("title")}}}
+                .distinctBy{it.first}
+            val target=links.singleOrNull()?:continue
+            remember(Card(target.second.ifBlank{"Torrent release"},target.first,null))
+        }
+        return found.values.toList()
+    }
+    private fun genericDiscovery(c:Context,source:NexusDownloadV11Contract.Source,scope:NexusDownloadV11Contract.Scope,
+                                 cursor:String?,query:String?,intended:String?,stop:()->Boolean):NexusDownloadV11Contract.Page{
+        val binding=key(source.id+"\nadaptive-torrent\n"+scope+"\n"+query.orEmpty())
+        val old=cursor?.let{runCatching{JSONObject(it)}.getOrNull()}
+        val state=old?.takeIf{it.optString("binding")==binding}?:JSONObject().put("binding",binding)
+            // Older offset-only cursors do not establish which exact links
+            // were seen in a mutable page. Resume that page once, never
+            // restart the earlier completed publisher history.
+            .put("next",old?.optString("page")?.ifBlank{source.url}?:cursor?.takeIf{AdaptiveProviderUrl.parse(it)!=null}?:source.url)
+        val transient=json(source.metadata).optBoolean("transient")
+        NexusDownloadV11CatalogueLedger(c,state){it.getString("id")}.use{ledger->
+            val result=mutableListOf<NexusDownloadV11Contract.Work>()
+            fun pendingTransfer(candidate:Card){
+                val link=checkNotNull(candidate.descriptor)
+                val raw=pending(source,candidate.title,link,intended)
+                // The exact observed detail and descriptor are retained for
+                // the existing independent metadata worker. No original
+                // bytes or receiving module claims are created here.
+                if(query.isNullOrBlank()||AdaptiveProviderUrl.parse(query)!=null||candidate.title.contains(query,true))
+                    result+=raw.copy(metadata=json(raw.metadata).put("descriptorReferer",candidate.detail)
+                        .put("typedDescriptor",!link.startsWith("magnet:",true)).toString())
+            }
+            fun inspectCard(candidate:Card){
+                active(stop)
+                if(candidate.descriptor!=null){
+                    pendingTransfer(candidate)
+                    ledger.removePending(candidate.id);ledger.remember("resolvedCards",candidate.id)
+                    return
+                }
+                val detail=try{NexusDownloadV11Web.publisherCataloguePage(c,source,candidate.detail,stop){genericCards(it,source,false).isNotEmpty()}}
+                    catch(e:Exception){active(stop);ledger.enqueue(candidate.id,candidate.wire(),true,System.currentTimeMillis()+60_000L);return}
+                val transfers=genericCards(detail,source,false)
+                if(transfers.isEmpty()){ledger.enqueue(candidate.id,candidate.wire(),true,System.currentTimeMillis()+60_000L);return}
+                for(item in transfers)pendingTransfer(item.copy(title=candidate.title))
+                ledger.removePending(candidate.id);ledger.remember("resolvedCards",candidate.id)
+            }
+            val next=state.optString("next").takeIf{it.isNotBlank()&&it!="null"}
+            val ready=ledger.firstPending()?.let(::card)
+            var listingBlocked=false
+            if(ready!=null)inspectCard(ready)
+            else if(next!=null){
+                require(AdaptiveProviderUrl.samePublisher(source.url,next)&&GalleryListing.retainable(next))
+                val doc=NexusDownloadV11Web.publisherCataloguePage(c,source,next,stop){genericCards(it,source).isNotEmpty()}
+                val cards=genericCards(doc,source)
+                val pageKey=key(next)
+                val explicit=transient&&AdaptiveProviderUrl.sameSelection(source.url,next)
+                val continuation=if(explicit)AdaptiveProviderEngine.Continuation(explicitEnd=cards.isNotEmpty())
+                    else NexusDownloadV11Web.publisherCatalogueContinuation(doc,source)
+                val repeat=ledger.has("visitedPages",pageKey)
+                if(!repeat){
+                    for(item in cards){
+                        ledger.remember("observedWorks",item.id)
+                        if(!ledger.has("resolvedCards",item.id)&&!ledger.has("pending",item.id))ledger.enqueue(item.id,item.wire())
+                    }
+                }
+                val following=continuation.address
+                // An unrecognized or empty listing is never complete.
+                val declared=doc.select("[data-total-torrents]").filter{it.closest(excluded)==null}
+                    .mapNotNull{it.attr("data-total-torrents").toLongOrNull()}.distinct()
+                val count=state.optLong("declaredTotal",-1L).takeIf{it>=0}
+                if(declared.size>1||declared.singleOrNull()?.let{count!=null&&it!=count}==true)state.put("totalConflict",true)
+                if(count==null&&declared.size==1)state.put("declaredTotal",declared.single())
+                val exactCount=!state.optBoolean("totalConflict")&&state.optLong("declaredTotal",-1L)==ledger.observedCount
+                listingBlocked=repeat||continuation.blocked||cards.isEmpty()&&!exactCount||
+                    following!=null&&(!AdaptiveProviderEngine.paginationSibling(source.url,following)||ledger.has("visitedPages",key(following)))||
+                    following==null&&!(continuation.explicitEnd||exactCount||scope!=NexusDownloadV11Contract.Scope.HISTORY)&&!explicit||
+                    following==null&&state.has("declaredTotal")&&!exactCount
+                if(!listingBlocked){ledger.remember("visitedPages",pageKey);state.put("next",following?:JSONObject.NULL)}
+                // A user paste/search sees the actual first descriptor
+                // immediately; a registered history commits its frontier
+                // before making any separate detail request.
+                if(transient||scope==NexusDownloadV11Contract.Scope.SEARCH)
+                    cards.forEach{item->if(ledger.has("pending",item.id))inspectCard(item)}
+            }
+            val delta=ledger.finish()
+            val complete=!listingBlocked&&state.optString("next").let{it.isBlank()||it=="null"}&&ledger.pendingCount==0L
+            return NexusDownloadV11Contract.Page(result,if(complete)null else state.toString(),complete,listOf(delta))
+        }
+    }
+
+    /** Retry an actual typed descriptor from the exact observed page; an
+     * opaque HTTPS path is not a licence to search guessed endpoints. */
+    fun retryObservedDescriptor(c:Context,work:NexusDownloadV11Contract.Work,registered:NexusDownloadV11Contract.Source?,stop:()->Boolean):
+        Pair<NexusDownloadV11Contract.Source,NexusDownloadV11Contract.Page>?{
+        val data=json(work.metadata)
+        if(!data.optBoolean("typedDescriptor"))return null
+        val link=data.optString("workUrl");val referer=data.optString("descriptorReferer")
+        require(work.module=="Torrents"&&work.kind=="torrent"&&!work.completeInventory&&
+            GalleryListing.retainable(link)&&GalleryListing.retainable(referer))
+        val base=registered?:source(referer,work.title,explicitModule(data.optString("intendedModule")))
+        val actual=if(work.explicit)base.copy(metadata=json(base.metadata).put("ownerSelectedDescriptor",true).toString())else base
+        require(AdaptiveProviderUrl.samePublisher(actual.url,referer))
+        val found=resolved(c,actual,link,work.title,explicitModule(data.optString("intendedModule")),stop,referer)
+        return actual to NexusDownloadV11Contract.Page(listOf(found),null,true)
     }
     override fun discover(context:Context,source:NexusDownloadV11Contract.Source,scope:NexusDownloadV11Contract.Scope,cursor:String?,query:String?,stop:()->Boolean):NexusDownloadV11Contract.Page{
         val metadata=json(source.metadata);val intended=explicitModule(metadata.optString("intendedModule"))?:explicitModule(source.module)
@@ -164,54 +360,7 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
             val found=resolved(context,source,source.url,source.title,intended,stop)
             return NexusDownloadV11Contract.Page(listOf(found),null,true)
         }
-        val saved=cursor?.let{runCatching{JSONObject(it)}.getOrNull()}
-        val page=saved?.optString("page")?.ifBlank{source.url}?:cursor?:source.url
-        val skip=saved?.optInt("offset",0)?:0
-        val registered=URI(source.url);val address=URI(page)
-        require(address.scheme=="https"&&address.host.equals(registered.host,true)&&address.userInfo==null){"Torrent catalogue cursor changed website"}
-        val known=TorrentFeedParser.source(source.url)
-        val doc=if(known!=null)TorrentSourceBackfill.document(context,page)else{
-            Jsoup.connect(page).userAgent("Asterion Nexus").timeout(20000).maxBodySize(8_000_000).followRedirects(false)
-                .apply{com.asterion.videoflow.NetworkRoute.javaProxy(context,page)?.let{proxy(it)}
-                    com.azrael.galleryflow.SiteSession.cookie(context,page)?.let{header("Cookie",it)}}.get()
-        }
-        val links=if(known!=null)TorrentFeedParser.entries(doc,known).map{entry->Triple(entry.title,entry.page,entry.download)} else{
-            doc.select("a[href]").mapNotNull{anchor->
-                val raw=anchor.attr("href");val link=if(raw.startsWith("magnet:",true))raw else runCatching{address.resolve(raw).toString()}.getOrNull()?:return@mapNotNull null
-                val magnet=TorrentMetadataBridge.normalizedHexInfoHash(link)!=null
-                val direct=runCatching{val u=URI(link);u.scheme=="https"&&u.host.equals(registered.host,true)&&u.userInfo==null&&u.path.orEmpty().endsWith(".torrent",true)}.getOrDefault(false)
-                if(magnet||direct)Triple(anchor.text().ifBlank{anchor.attr("title").ifBlank{"Torrent descriptor"}},page,link)else null
-            }.distinctBy{it.third}
-        }
-        val next=if(known!=null)TorrentFeedParser.next(doc,known,page)else doc.selectFirst("a[rel=next][href]")?.attr("href")?.let{address.resolve(it).toString()}
-        val result=ArrayList<NexusDownloadV11Contract.Work>()
-        // One peer metadata negotiation per catalogue slice, preserving
-        // continuation rather than stalling discovery on every swarm.
-        var attemptedMagnet=false;var i=skip
-        while(i<links.size){
-            active(stop)
-            val (title,detail,advertised)=links[i]
-            if(query?.isNotBlank()==true&&!title.contains(query,true)){i++;continue}
-            val link=advertised?:if(known!=null)TorrentFeedParser.detail(TorrentSourceBackfill.document(context,detail),known)else null
-            if(link==null){i++;continue}
-            val magnet=link.startsWith("magnet:",true)
-            // Descriptor acquisition is distinct from downloading selected
-            // originals. Resolve registered mixed feeds without a declared
-            // destination so the receiving modules can apply their rules to
-            // the actual member roster (Games remains explicit in the store).
-            val auto=source.enabled&&!metadata.optBoolean("transient")
-            if(magnet&&auto&&attemptedMagnet)break
-            if(magnet&&!auto)result.add(pending(source,title,link,intended))
-            else{
-                if(magnet)attemptedMagnet=true
-                try{result.add(resolved(context,source,link,title,intended,stop))}
-                catch(cancel:InterruptedIOException){throw cancel}
-                catch(e:Exception){result.add(pending(source,title,link,intended))}
-            }
-            i++
-        }
-        return NexusDownloadV11Contract.Page(result,if(i<links.size)JSONObject().put("page",page).put("offset",i).toString()else next,
-            i>=links.size&&next==null)
+        return genericDiscovery(context,source,scope,cursor,query,intended,stop)
     }
     override fun retrieve(context:Context,source:NexusDownloadV11Contract.Source,work:NexusDownloadV11Contract.Work,
                           member:NexusDownloadV11Contract.Member,destination:File,stop:()->Boolean):File{
@@ -220,7 +369,9 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
         if(!TorrentV11Transport.descriptor(context,sha).isFile){
             val origin=metadata.getString("descriptorOrigin")
             val resolved=if(origin.startsWith("magnet:",true))TorrentV11Transport.resolveMagnet(context,origin,stop)
-                else if(origin.startsWith("https://"))getDescriptor(context,origin,stop)else throw IOException("Reopen the original imported torrent descriptor")
+                else if(origin.startsWith("https://"))getDescriptor(context,
+                    if(work.explicit)source.copy(metadata=json(source.metadata).put("ownerSelectedDescriptor",true).toString())else source,
+                    origin,metadata.optString("descriptorReferer").ifBlank{source.url},stop)else throw IOException("Reopen the original imported torrent descriptor")
             require(resolved.second.infoHashHex==info&&resolved.second.infoSha256==metadata.getString("infoDigest"))
             val exact=resolved.second.files[metadata.getInt("index")]
             require(exact.path==metadata.getString("path")&&exact.size==metadata.getLong("bytes"))

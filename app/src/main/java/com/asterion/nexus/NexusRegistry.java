@@ -3434,6 +3434,11 @@ public final class NexusRegistry {
     boolean preserveMediaEditionState(String account,long oldId,long newId,String oldSha,String newSha,
             com.openlocal.office.core.FgCloudRevision.Selection oldRev,com.openlocal.office.core.FgCloudRevision.Selection newRev,
             long durationUs,String operation){
+        return preserveMediaEditionState(account,oldId,newId,oldSha,newSha,oldRev,newRev,durationUs,operation,false);
+    }
+    boolean preserveMediaEditionState(String account,long oldId,long newId,String oldSha,String newSha,
+            com.openlocal.office.core.FgCloudRevision.Selection oldRev,com.openlocal.office.core.FgCloudRevision.Selection newRev,
+            long durationUs,String operation,boolean exactLosslessAudio){
         requireRatingIdentity(oldSha);requireRatingIdentity(newSha);requireRatingIdentity(operation);
         if(oldSha.equals(newSha)||oldId==newId||durationUs<=0)return false;
         RemoteLocation oldRemote=remote(account,oldId),newRemote=remote(account,newId);
@@ -3442,6 +3447,10 @@ public final class NexusRegistry {
         Item before=findSourceIdentity("cloud-verified",account,"terabox:"+account+":"+oldId);
         Item after=findSourceIdentity("cloud-verified",account,"terabox:"+account+":"+newId);
         if(before==null||after==null)return false;
+        if(exactLosslessAudio){
+            if(!java.util.Set.of("audio/flac","audio/x-flac").contains(before.mime)||
+               !java.util.Set.of("audio/flac","audio/x-flac").contains(after.mime))return false;
+        }else if(!before.mime.startsWith("video/")||!after.mime.startsWith("video/"))return false;
         String oldCloud=NexusPlaybackHistory.cloudIdentity(account,Long.toString(oldId),oldRev.size,oldRev.modified/1000L);
         String newCloud=NexusPlaybackHistory.cloudIdentity(account,Long.toString(newId),newRev.size,newRev.modified/1000L);
         if(oldCloud==null||newCloud==null)return false;
@@ -3450,7 +3459,8 @@ public final class NexusRegistry {
         try{
             if(exists(db,"SELECT 1 FROM collection_members WHERE sha256=?",oldSha)||
                 exists(db,"SELECT 1 FROM locations WHERE sha256=? AND id<>?",oldSha,Long.toString(before.locationId))||
-                exists(db,"SELECT 1 FROM content_relations WHERE source_sha=? AND kind<>'media_edition_supersedes'",oldSha))return false;
+                exists(db,"SELECT 1 FROM content_relations WHERE source_sha=? AND kind<>'media_edition_supersedes'",oldSha)||
+                exactLosslessAudio&&exists(db,"SELECT 1 FROM native_recognition_reviews WHERE source_sha=?",oldSha))return false;
             // Old provider ratings that cannot be bound to the exact
             // selected revision do not authorize a silent migration.
             String[] rated={account,Long.toString(oldId),Long.toString(oldRev.size),Long.toString(oldRev.modified),oldRemote.md5};

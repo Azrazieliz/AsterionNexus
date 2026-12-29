@@ -56,7 +56,7 @@ internal object TorrentFeedParser {
             "XXXCLUB"->"a[href*='/torrents/details/']"
             else->"table a[href*='/view/'],.torrent-list a[href*='/view/']"
         }
-        for(a in doc.select(selector).take(4500)){
+        for(a in doc.select(selector)){
             val uri=runCatching{URI(doc.location()).resolve(a.attr("href"))}
                 .getOrNull()?:continue
             if(uri.scheme!="https" || uri.userInfo!=null ||

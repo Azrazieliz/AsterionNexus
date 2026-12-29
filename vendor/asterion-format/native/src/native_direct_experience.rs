@@ -53,8 +53,17 @@ impl NativeSession{
         !self.foreign_request(q)&&self.task_runtime.as_ref().and_then(|host|host.get("directExperience"))
             .and_then(|values|q["operation"].as_str().and_then(|name|values.get(name))).is_some()
     }
-    fn direct_assignment(&self,operation:&str)->Result<Value>{
+    fn direct_assignment(&self,operation:&str,retention_only:bool)->Result<Value>{
         let host=self.task_runtime.as_ref().ok_or("E_CAPABILITY: actual host task/memory capability")?;
+        if retention_only{
+            if host["taskGrant"]!=true||host["executionAuthorized"]!=true||host["directRetention"]!=true||
+                !self.compute||self.edit||self.output_only||
+                !matches!(self.source.reader.manifest().manifest.profile,Some(Profile::Executable(1..=9))){
+                return Err("E_PERMISSION: exact read-only ordinary production retention required".into());
+            }
+            return Ok(json!({"schema":"asterion.direct-retention-policy/1","trigger":"ordinary-output-retention",
+                "publishMemory":false,"learning":Value::Null}));
+        }
         if host["taskGrant"]!=true||host["experienceGrant"]!=true||host["executionAuthorized"]!=true||!self.compute||self.output_only{
             return Err("E_PERMISSION: host has not granted ordinary-operation experience capture".into());
         }
@@ -75,19 +84,19 @@ impl NativeSession{
             return Err("E_PERMISSION: ordinary experience belongs to another receiver or host caller".into());
         }
         if spec.entry.revision!=self.source.revision(){return Err("E_STALE: restore the exact invocation revision before resuming its ordinary work".into());}
-        let assignment=self.direct_assignment(&spec.entry.operation)?;
+        let assignment=self.direct_assignment(&spec.entry.operation,spec.context["retentionOnly"]==true)?;
         if spec.context["directPolicyDigest"]!=operative::digest("direct-experience-policy",&assignment)?{
             return Err("E_PERMISSION: the opening host's learning assignment changed after execution was assigned".into());
         }
         Ok(())
     }
-    fn direct_submit(&mut self,invocation:&Value,b:&mut Budget<'_>)->Result<String>{
+    fn direct_submit(&mut self,invocation:&Value,retention_only:bool,b:&mut Budget<'_>)->Result<String>{
         if self.foreign_request(invocation){return Err("E_PERMISSION: a receiver cannot publish another file's experience".into());}
         if invocation.get("revision").is_some_and(|pin|pin!=self.source.revision()&&pin!="self"){
             return Err("E_STALE: direct experience source revision".into());
         }
         let operation=operative::field(invocation,"operation")?.to_owned();
-        let assignment=self.direct_assignment(&operation)?;
+        let assignment=self.direct_assignment(&operation,retention_only)?;
         let export=self.source.reader.manifest().manifest.exports.get(&operation)
             .ok_or("E_UNAVAILABLE: observed ordinary operation needs its actual signed export")?.clone();
         let record=self.source.record("mechanisms",&export.object.to_string(),b)?.ok_or("E_INCOMPLETE: ordinary experience mechanism")?;
@@ -98,13 +107,18 @@ impl NativeSession{
         }
         if !invocation["inputs"].is_object(){return Err("E_TYPE: exact ordinary operation inputs".into());}
         operative::contracts::require_all(&contract.preconditions,&invocation["inputs"],b)?;
-        let seed=decode_seed(invocation.get("seed"))?;
+        let seed=if retention_only&&invocation["seed"].as_u64().is_some(){
+            // The authored numeric seed remains unchanged in the actual
+            // named input. Only its sandbox stream needs exact 32 octets.
+            decode_seed(Some(&authored_seed(&invocation["seed"])?))?
+        }else{decode_seed(invocation.get("seed"))?};
         let mut host=self.action_task_host(b)?;
         host["learning"]=assignment["learning"].clone();
         let mut context=json!({"schema":CONTEXT,"caller":self.caller,"receiver":{"namespace":self.source.namespace(),"revision":self.source.revision()},
             "operation":operation,"operationSeed":seed,"inputsDigest":operative::digest("direct-native-input",&invocation["inputs"])?,
             "directPolicyDigest":operative::digest("direct-experience-policy",&assignment)?,"trigger":assignment["trigger"],
             "publishMemory":assignment["publishMemory"],"selection":invocation["selection"],"task":invocation["task"]});
+        if retention_only{context["retentionOnly"]=json!(true);}
         self.bind_experience_assignment(&mut context,&host,b)?;
         context["transientInputs"]=self.capture_task_inputs(&invocation["inputs"],b)?;
         let(descriptors,input_files)=self.task_source_inputs(b)?;context["inputFiles"]=descriptors;
@@ -222,17 +236,54 @@ impl NativeSession{
         // already authenticated result afterwards, so its immutable original
         // revision receives a real historical output view and exact handles.
         let mut result=self.accept_restored_production_metered(&restored,b,&cancel)?;
-        result["operationalMemory"]=memory;b.output(&result)?;result["budget"]=b.receipt();Ok(result)
+        if spec.context["retentionOnly"]==true{
+            result["retainedDirectOutput"]=json!({"schema":"asterion.retained-direct-output/1",
+                "task":spec.id,"checkpoint":checkpoint,"canonicalPublication":false,"learningPerformed":false});
+        }else{result["operationalMemory"]=memory;}
+        b.output(&result)?;result["budget"]=b.receipt();Ok(result)
     }
     pub(super) fn observe_direct_invocation(&mut self,invocation:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let retained=crate::native_program::value_bytes(invocation,b.limits.memory_bytes,0)?.checked_mul(3).and_then(|bytes|bytes.checked_add(65536))
             .filter(|bytes|*bytes<=b.limits.memory_bytes/3).ok_or("E_RESOURCE_EXHAUSTED: direct request and immutable task capture")?;
         let _request=self.reserve_external(retained)?;b.charge(retained.div_ceil(32)+1,0)?;
-        let id=self.direct_submit(invocation,b)?;self.direct_execute(&id,b,cancel,false)
+        let id=self.direct_submit(invocation,false,b)?;self.direct_execute(&id,b,cancel,false)
+    }
+    /// Only the actual signed ordinary action dispatcher calls this path.
+    /// The public experience "observe" entry cannot use this host grant.
+    pub(super) fn retain_direct_invocation(&mut self,invocation:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        let retained=crate::native_program::value_bytes(invocation,b.limits.memory_bytes,0)?.checked_mul(3).and_then(|bytes|bytes.checked_add(65536))
+            .filter(|bytes|*bytes<=b.limits.memory_bytes/3).ok_or("E_RESOURCE_EXHAUSTED: exact ordinary output request capture")?;
+        let _request=self.reserve_external(retained)?;b.charge(retained.div_ceil(32)+1,0)?;
+        let id=self.direct_submit(invocation,true,b)?;self.direct_execute(&id,b,cancel,false)
+    }
+    fn retained_direct_list(&self,q:&Value,b:&mut Budget<'_>)->Result<Value>{
+        let host=self.action_task_host(b)?;
+        if host["directRetention"]!=true||!self.compute||self.edit||self.output_only{
+            return Err("E_PERMISSION: exact ordinary output-retention list required".into());
+        }
+        let policy=host.get("schedulerPolicy").map(|v|serde_json::from_value::<Policy>(v.clone())).transpose()?.unwrap_or_default();
+        let limit=u32::try_from(q["limit"].as_u64().unwrap_or(16).min(u64::from(policy.queue_scan)))?;
+        // Roster initialization is the existing trusted private journal
+        // authority, not a native file mutation or a production action.
+        let journal=Journal::open(operative::field(&host,"journal")?,policy,true,b)?;
+        let page=journal.list(q["after"].as_u64(),limit,b)?;
+        let rows=page["tasks"].as_array().ok_or("E_TYPE: exact retained output page")?;
+        let mut tasks=Vec::new();
+        for row in rows{
+            b.check()?;
+            let spec=journal.specification(operative::field(row,"id")?,b)?;
+            if spec.context["retentionOnly"]!=true{continue;}
+            self.direct_scope(&spec)?;
+            tasks.push(row.clone());
+        }
+        let value=json!({"schema":"asterion.retained-direct-output-page/1","namespace":self.source.namespace(),
+            "revision":self.source.revision(),"tasks":tasks,"after":page["after"],"complete":rows.len()<limit as usize});
+        b.output(&value)?;Ok(value)
     }
     pub(super) fn direct_experience(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         match operative::field(q,"operation")?{
             "observe"=>self.observe_direct_invocation(&q["invocation"],b,cancel),
+            "retainedOutputList"=>self.retained_direct_list(q,b),
             "observeResume"=>self.direct_execute(operative::field(q,"task")?,b,cancel,true),
             "observeState"|"observeResult"=>{
                 let host=self.action_task_host(b)?;

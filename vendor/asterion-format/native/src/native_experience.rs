@@ -341,7 +341,7 @@ impl NativeSession{
     }
     pub(super) fn experience(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let operation=operative::field(q,"operation")?;
-        if matches!(operation,"observe"|"observeResume"|"observeState"|"observeResult"){
+        if matches!(operation,"observe"|"observeResume"|"observeState"|"observeResult"|"retainedOutputList"){
             return self.direct_experience(q,b,cancel);
         }
         if operation=="learn"||operation=="abstract"{return self.experience_learning(q,b,cancel);}

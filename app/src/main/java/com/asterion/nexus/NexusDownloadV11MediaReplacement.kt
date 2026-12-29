@@ -18,6 +18,8 @@ import com.asterion.nexus.NexusDownloadV11Contract.Receipt
  * uncertain cuts/encodes remain independently owned. */
 internal object NexusDownloadV11MediaReplacement {
     private val videoModules=setOf("Artworks","Cosplays","Porn","Hentai")
+    private val eligibleModules=videoModules+"Audio"
+    private val flacMime=setOf("audio/flac","audio/x-flac")
     private fun active(stop:()->Boolean){if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Media edition paused")}
     private fun digest(s:String)=MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString(""){"%02x".format(it)}
     private fun root(c:Context,module:String)=File(c.noBackupFilesDir,"nexus-media-edition/"+digest(module)).canonicalFile.also{require(it.isDirectory||it.mkdirs()||it.isDirectory)}
@@ -33,16 +35,17 @@ internal object NexusDownloadV11MediaReplacement {
         val clean=JSONObject(raw.metadata);for(key in listOf("mediaEditionCandidate","mediaSingleWork","mediaSource","mediaWork","mediaIdentity","mediaEdition","mediaEarlierSha","mediaEarlierWork","mediaEarlierMember","mediaReplacementJournal","mediaPredecessorWork","mediaEditionHold"))clean.remove(key)
         val output=raw.copy(metadata=clean.toString())
         val raster=w.module in setOf("Artworks","Cosplays")&&w.members.singleOrNull()?.mime=="image/png"&&output.mime=="image/png"
-        val video=w.members.singleOrNull()?.mime?.startsWith("video/")==true&&output.mime=="video/mp4"
-        if(w.module !in videoModules||w.module!=output.module||!w.completeInventory||w.members.size!=1||output.memberIds!=listOf(w.members.single().id)||
-            (!video&&!raster)||w.kind.lowercase() in setOf("preview","trailer","sample","thumbnail","excerpt","unknown","descriptor-pending"))return output
+        val video=w.module in videoModules&&w.members.singleOrNull()?.mime?.startsWith("video/")==true&&output.mime=="video/mp4"
+        val audio=w.module=="Audio"&&w.members.singleOrNull()?.mime in flacMime&&output.mime in flacMime
+        if(w.module !in eligibleModules||w.module!=output.module||!w.completeInventory||w.members.size!=1||output.memberIds!=listOf(w.members.single().id)||
+            (!video&&!raster&&!audio)||w.kind.lowercase() in setOf("preview","trailer","sample","thumbnail","excerpt","unknown","descriptor-pending"))return output
         require(sha.matches(Regex("[0-9a-f]{64}"))&&output.file.length()>0)
         val member=w.members.single();val meta=JSONObject(output.metadata).put("mediaEditionCandidate",true).put("mediaSingleWork",true)
             .put("mediaSource",w.sourceId).put("mediaWork",w.id).put("mediaIdentity",w.identity).put("mediaEdition",w.edition)
         val prior=store.mediaPredecessors(w,member.id).filter{it.receipt.sha256!=sha&&
-            (!raster||(JSONObject(it.metadata).optString("mediaPredecessorWork",w.id)==w.id&&it.memberIds==listOf(member.id)))}
+            (!(raster||audio)||(JSONObject(it.metadata).optString("mediaPredecessorWork",w.id)==w.id&&it.memberIds==listOf(member.id)))}
         if(prior.isEmpty())return output.copy(metadata=meta.toString())
-        val extension=if(raster)"png" else "mp4"
+        val extension=when{raster->"png";audio->"flac";else->"mp4"}
         val name=output.name.substringBeforeLast('.')+" ["+sha.take(16)+"]."+extension
         val prepared=output.copy(name=name,relativePath=output.relativePath.substringBeforeLast('/',"").let{if(it.isEmpty())name else "$it/$name"},metadata=meta.toString())
         if(prior.size!=1)return prepared.copy(metadata=meta.put("mediaEditionHold","Multiple possible predecessors").toString())
@@ -76,6 +79,23 @@ internal object NexusDownloadV11MediaReplacement {
                     .put("nextWidth",proof.nextWidth).put("nextHeight",proof.nextHeight).put("metadataProof",proof.metadata)
                 save(c,w.module,key,row);return bound()
             }
+            if(audio){
+                // Only a complete recording from the same exact canonical
+                // source member/edition, never a title/artist similarity or
+                // another track in the same album. Avoid restoring a prior
+                // recording when there is no possible storage improvement.
+                if(oldWork!=w.id||oldMember!=member.id||output.file.length()>=old.receipt.bytes)
+                    return prepared.copy(metadata=meta.put("mediaEditionHold","No exact same-member lossless storage improvement").toString())
+                NexusDownloadV11Publication.restore(c,old.receipt,file,stop)
+                val proof=NexusFlacEditionEvidence.improvement(file,output.file,stop)
+                    ?:return prepared.copy(metadata=meta.put("mediaEditionHold","No exact decoded FLAC and metadata-preserving improvement").toString())
+                val row=JSONObject().put("state","prepared").put("module",w.module).put("work",w.id).put("member",member.id).put("source",w.sourceId)
+                    .put("identity",w.identity).put("edition",w.edition).put("oldWork",oldWork).put("oldMember",oldMember)
+                    .put("old",receipt(old.receipt)).put("newSha",sha).put("newBytes",output.file.length())
+                    .put("method","same-member-exact-flac-pcm-and-metadata-smaller-original/1")
+                    .put("durationUs",proof.durationUs).put("losslessAudio",proof.json())
+                save(c,w.module,key,row);return bound()
+            }
             val next=NexusDownloadV11MediaEvidence.inspect(output.file,stop)
             if(next.tracks.none{it.validEnglishText}&&output.file.length()>=old.receipt.bytes)return prepared.copy(metadata=meta.put("mediaEditionHold","No evidenced additional timed text or storage improvement").toString())
             NexusDownloadV11Publication.restore(c,old.receipt,file,stop)
@@ -92,7 +112,7 @@ internal object NexusDownloadV11MediaReplacement {
         finally{if(file.isFile)file.delete()}
     }
     fun complete(c:Context,store:NexusDownloadV11Store,w:Work,published:List<NexusDownloadV11Store.Published>,stop:()->Boolean){
-        if(w.module !in videoModules)return
+        if(w.module !in eligibleModules)return
         for(p in published){val meta=JSONObject(p.metadata);val key=meta.optString("mediaReplacementJournal");if(key.isBlank()||!meta.optBoolean("mediaEditionCandidate"))continue
             val row=checkNotNull(read(c,w.module,key));require(row.getString("work")==w.id&&row.getString("edition")==w.edition&&row.getString("source")==w.sourceId&&row.getString("identity")==w.identity&&
                 p.memberIds==listOf(row.getString("member"))&&row.getString("newSha")==p.receipt.sha256&&row.getLong("newBytes")==p.receipt.bytes)
@@ -101,7 +121,7 @@ internal object NexusDownloadV11MediaReplacement {
         }
     }
     fun recover(c:Context,module:String,stop:()->Boolean){
-        if(module !in videoModules)return
+        if(module !in eligibleModules)return
         NexusDownloadV11Store(c).use{store->for(file in root(c,module).listFiles().orEmpty().filter{it.name.endsWith(".json")}.sortedBy{it.lastModified()}.take(16)){
             active(stop);val key=file.name.removeSuffix(".json");val row=read(c,module,key)?:continue
             if(NexusDownloadV11RetirementRecovery.terminal(row.optString("state"))){file.renameTo(File(file.parentFile,key+".settled"));continue}
@@ -168,7 +188,8 @@ internal object NexusDownloadV11MediaReplacement {
                 if(!store.canRetireMediaPredecessor(work,member,old,next))return@withFolderLocks
                 if(NexusRounderPlaybackActivity.editionPlayerActive())return@withFolderLocks
                 val preserved=if(j.optBoolean("raster"))reg.preserveRasterEditionState(old.account,old.remoteId,next.remoteId,old.sha256,next.sha256,revision,newPin.qualifiedRevision(),key)
-                    else reg.preserveMediaEditionState(old.account,old.remoteId,next.remoteId,old.sha256,next.sha256,revision,newPin.qualifiedRevision(),j.getLong("durationUs"),key)
+                    else reg.preserveMediaEditionState(old.account,old.remoteId,next.remoteId,old.sha256,next.sha256,revision,newPin.qualifiedRevision(),j.getLong("durationUs"),key,
+                        j.has("losslessAudio"))
                 if(!preserved){
                     if(step==NexusDownloadV11RetirementRecovery.Step.INSPECT_EXACT_OLD){j.put("state","held").put("reason","Ambiguous retained playback/track selection or related original");save(c,module,key,j)}
                     return@withFolderLocks

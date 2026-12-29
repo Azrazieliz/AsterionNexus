@@ -195,9 +195,10 @@ internal object NexusNativeTaskOptions {
         val growth=minOf(maximum-existing,NexusPhoneBudget.spendableFrom(usable)/2)
         return (existing+growth).also{require(it>=MIB){"Insufficient admitted native journal storage"}}
     }
-    fun durable(context:Context,revision:String,admission:Admission,project:String?=null):JSONObject{
+    fun durable(context:Context,revision:String,admission:Admission,project:String?=null,ordinaryRetention:Boolean=false):JSONObject{
         val base=context.noBackupFilesDir.canonicalFile
-        val path=File(base,journalRelativePath(revision,project))
+        val relative=journalRelativePath(revision,project)
+        val path=File(base,if(ordinaryRetention)"ordinary-output-retention/$relative" else relative)
         val journal=path.canonicalFile
         val directory=checkNotNull(journal.parentFile)
         require(journal==path.absoluteFile&&directory.path.startsWith(base.path+File.separator)){"Invalid private journal path"}
@@ -209,13 +210,15 @@ internal object NexusNativeTaskOptions {
         val existing=listOf(journal,File(directory,"journal.sqlite-wal"),File(directory,"journal.sqlite-shm"),
             File(directory,"journal.sqlite-journal")).sumOf{it.length()}
         val store=journalCapacity(admission.maximumStoreBytes,existing,directory.usableSpace)
-        val policy=JSONObject().put("max_tasks",100_000L).put("max_running",16L)
+        val taskCapacity=maxOf(1L,store/1024)
+        val recordCapacity=minOf(store,resources.getLong("memory_bytes")/8,Int.MAX_VALUE.toLong()-65536)
+        val policy=JSONObject().put("max_tasks",taskCapacity).put("max_running",minOf(16L,taskCapacity))
             .put("queue_scan",128).put("max_dependencies",4096)
-            .put("max_record_bytes",minOf(16*MIB,store)).put("max_store_bytes",store)
+            .put("max_record_bytes",recordCapacity).put("max_store_bytes",store)
             .put("capacity",resources)
         return JSONObject().put("journal",journal.path).put("worker","nexus-"+UUID.randomUUID())
             .put("resources",resources).put("schedulerPolicy",policy)
-            .put("taskGrant",true).put("executionAuthorized",true)
+            .put("taskGrant",true).put("executionAuthorized",true).apply{if(ordinaryRetention)put("directRetention",true)}
     }
 
     /** Hold exact selected dependency descriptors throughout native session

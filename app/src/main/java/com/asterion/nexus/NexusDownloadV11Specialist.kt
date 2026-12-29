@@ -80,6 +80,7 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             listOf(m.optString("workUrl"),m.optString("catalogueLocator"),m.optString("volumeSourceSelection")).filter(String::isNotBlank)
         }.toSet()
         val failed=processed.filter{(raw,converted)->raw.completeInventory&&
+            !(source.module=="Audio"&&metadata(raw.metadata).optString("audioKind",metadata(source.metadata).optString("audioKind")).equals("audiobook",true))&&
             (converted.isEmpty()||converted.any{!it.completeInventory})}.map{it.first}
         val resolved=NexusDownloadV11Web.acceptSpecialistCompletion(page.copy(works=works.distinctBy{it.id}),completed)
         return NexusDownloadV11Web.reopenSpecialistFailures(resolved,failed)

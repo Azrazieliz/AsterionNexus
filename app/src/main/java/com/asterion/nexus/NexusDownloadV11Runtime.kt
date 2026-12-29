@@ -190,8 +190,11 @@ internal object NexusDownloadV11Runtime {
             else->"adaptive"
         }
     }
-    fun register(context:Context,url:String,module:String?,title:String?=null):Source{
+    fun register(context:Context,url:String,module:String?,title:String?=null,ownerRegistered:Boolean=true):Source{
         val c=context.applicationContext;val canonical=site(url)
+        require(ownerRegistered||!com.azrael.pixivdumpsync.ProviderRetirement.isRetired(canonical)){
+            "Historical removed entry is not automatically re-registered"
+        }
         val inferred=module?:detectModule(url)?:runCatching{
             val probe=Source(digest("probe:$canonical"),canonical,URI(canonical).host,"Unassigned","adaptive",JSONObject().put("entryUrl",url).toString())
             val observed=NexusDownloadV11Web.discover(c,probe,Scope.HISTORY,null,null){Thread.currentThread().isInterrupted}
@@ -207,7 +210,7 @@ internal object NexusDownloadV11Runtime {
             if(previous==null){
                 Source(id,canonical,title?.takeIf{it.isNotBlank()}?:URI(canonical).host,m,method(url,m),
                     JSONObject().put("websiteIdentity",canonical).put("entryUrl",url)
-                        .put("entryUrls",JSONArray(listOf(url))).toString()).also{
+                        .put("entryUrls",JSONArray(listOf(url))).put("ownerRegistered",ownerRegistered).toString()).also{
                         check(store.replaceSource(null,it)){"Website changed during registration; try again"}
                     }
             }else{
@@ -216,6 +219,7 @@ internal object NexusDownloadV11Runtime {
                     .plus(metadata.optString("entryUrl").ifBlank{previous.url})
                     .filter{it.isNotBlank()&&runCatching{site(it)==canonical}.getOrDefault(false)}.distinct()
                 val updated=(existing+url).distinct()
+                if(ownerRegistered)metadata.put("ownerRegistered",true)
                 val result=previous.copy(enabled=true,metadata=metadata.put("entryUrls",JSONArray(updated)).toString())
                 // The source edit and every affected generation are one
                 // database transaction, not two independent writes.
@@ -338,7 +342,9 @@ internal object NexusDownloadV11Runtime {
     private fun acquireExact(context:Context,url:String,module:String,title:String?,legacy:JSONObject?,stop:()->Boolean):List<Work>{
         require(SearchRanking.validUrl(url)){"Enter a specific original or work URL"};val c=context.applicationContext
         checkActive(stop)
-        val raw=transient(url,module,title?:URI(url).host.orEmpty())
+        val raw=transient(url,module,title?:URI(url).host.orEmpty()).let{
+            if(module=="Torrents")it.copy(metadata=json(it.metadata).put("ownerSelectedDescriptor",true).toString())else it
+        }
         val s=if(legacy==null)raw else raw.copy(id=digest(raw.id+legacy.optString("legacyRequest")),metadata=json(raw.metadata)
             .put("bookFormat",legacy.optString("bookFormat")).toString())
         val observed=adapter(s).discover(c,s,Scope.SEARCH,null,url,stop)
@@ -348,6 +354,15 @@ internal object NexusDownloadV11Runtime {
             .put("legacyRequest",legacy.optString("legacyRequest")).put("legacyCategory",legacy.optString("legacyCategory"))
             .put("legacyAccountVerified",legacy.optBoolean("legacyAccountVerified"))
             .put("legacyDestinationVerified",legacy.optBoolean("legacyDestinationVerified")).toString())})
+        if(module=="Torrents"){
+            // Descriptor metadata may still be pending (especially an
+            // unfamiliar typed release page). Preserve and return the
+            // observed job, and let its separate metadata worker resolve
+            // it. No original member is selected simply by pasting a page.
+            NexusDownloadV11Store(c).use{it.recordPage(s,Scope.SEARCH,url,page)}
+            if(page.works.isNotEmpty())kick(c)
+            return page.works
+        }
         val candidates=page.works.filter{it.members.isNotEmpty()}
         val exact=candidates.filter{json(it.metadata).optString("workUrl")==url||SearchRanking.canonicalKey(it.identity)==SearchRanking.canonicalKey(url)||
             it.members.any{m->SearchRanking.canonicalKey(m.url)==SearchRanking.canonicalKey(url)}}
@@ -362,7 +377,7 @@ internal object NexusDownloadV11Runtime {
     fun select(context:Context,work:Work,stop:()->Boolean):List<Work>{
         val c=context.applicationContext;checkActive(stop)
         require(work.module!="Unassigned"){"Choose a destination module"}
-        if(work.kind=="torrent"||work.module=="Torrents")return if(work.members.isEmpty())resolveTorrent(c,work,stop) else listOf(work)
+        if(work.kind=="torrent"||work.module=="Torrents")return if(work.members.isEmpty())resolveTorrent(c,work,stop,ownerSelection=true) else listOf(work)
         if(work.members.isEmpty()||json(work.metadata).optBoolean("searchCandidate"))
             return acquire(c,json(work.metadata).optString("workUrl",work.identity),work.module,work.title,stop)
         NexusDownloadV11Store(c).use{it.select(work.id)};kick(c);return listOf(work)
@@ -387,16 +402,18 @@ internal object NexusDownloadV11Runtime {
             exact.copy(members=members).also{store.putWork(it);store.select(it.id,memberIds)}
         };kick(c);return listOf(updated)
     }
-    fun resolveTorrent(context:Context,work:Work,stop:()->Boolean):List<Work>{
+    fun resolveTorrent(context:Context,work:Work,stop:()->Boolean,ownerSelection:Boolean=false):List<Work>{
         val c=context.applicationContext;checkActive(stop)
         require(work.module=="Torrents"&&work.kind=="torrent")
         val data=json(work.metadata);val url=data.optString("workUrl")
         val intended=data.optString("intendedModule").takeUnless{it.isBlank()||it=="null"||it=="Torrents"}
         val registered=NexusDownloadV11Store(c).use{it.source(work.sourceId,"Torrents")}
             ?.takeIf{it.enabled&&!json(it.metadata).optBoolean("transient")}
-        val (source,page)=if(url.startsWith("magnet:",true))NexusDownloadV11Torrents.importMagnet(c,url,intended)
+        val observed=NexusDownloadV11Torrents.retryObservedDescriptor(c,if(ownerSelection)work.copy(explicit=true)else work,registered,stop)
+        val (source,page)=observed?:if(url.startsWith("magnet:",true))NexusDownloadV11Torrents.importMagnet(c,url,intended)
         else{
-            val temporary=transient(url,"Torrents",work.title).copy(metadata=JSONObject().put("transient",true).put("intendedModule",intended).toString())
+            val temporary=transient(url,"Torrents",work.title).copy(metadata=JSONObject().put("transient",true)
+                .put("intendedModule",intended).put("ownerSelectedDescriptor",ownerSelection).toString())
             temporary to NexusDownloadV11Torrents.discover(c,temporary,Scope.SEARCH,null,url,stop)
         }
         val resolved=if(registered!=null){
@@ -819,7 +836,7 @@ internal object NexusDownloadV11Runtime {
                 // coverage before the owner-authorized autonomous registration.
                 val siteAddress=site(hit.url)
                 val existing=NexusDownloadV11Store(c).use{it.sources(module).any{s->runCatching{site(s.url)==siteAddress}.getOrDefault(false)}}
-                if(!existing&&!exploring){
+                if(!existing&&!exploring&&!com.azrael.pixivdumpsync.ProviderRetirement.isRetired(siteAddress)){
                     val proposal=Source(digest("site\u0000$module\u0000$siteAddress"),siteAddress,URI(siteAddress).host,module,method(siteAddress,module),
                         JSONObject().put("websiteIdentity",siteAddress).toString())
                     val coverage=runCatching{adapter(proposal).discover(c,proposal,Scope.OBJECTIVE,null,term,stop)}.getOrNull()
@@ -828,7 +845,7 @@ internal object NexusDownloadV11Runtime {
                         val distinct=NexusDownloadV11Store(c).use{db->genuine.any{db.coverageContribution(it,proposal.id)==NexusDownloadV11Store.CoverageContribution.NEW_EXACT_EVIDENCE}}
                         // Unknown cross-publisher identity is not evidence that
                         // a mirror supplies additional material.
-                        if(distinct){val registered=register(c,siteAddress,module,proposal.title)
+                        if(distinct){val registered=register(c,siteAddress,module,proposal.title,ownerRegistered=false)
                             recordDiscovery(c,registered,Scope.OBJECTIVE,objective.id,coverage,persisted);added=true}
                     }
                 }

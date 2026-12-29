@@ -31,7 +31,7 @@ internal object NexusProposal {
         return runCatching{
             fun literal(key:String)=row.get(key) as String
             fingerprint(literal("proposalId"),p.integer(row,"proposalOrdinal",0L,Int.MAX_VALUE.toLong()).toInt(),
-                literal("proposalSha256"),literal("resultSha256"),literal("producer"),
+                literal("proposalSha256"),if(row.has("proposalGenerationDigest"))literal("proposalGenerationDigest") else literal("resultSha256"),literal("producer"),
                 literal("producerRevision"),literal("producerSha256"),literal("project"))
         }.getOrNull()
     }

@@ -67,7 +67,7 @@ internal object NexusIntegratedResults {
                    val reviewedStudy:NexusMeasuredProduction.Route?=null,
                    val signedIdentification:NexusSignedIdentification.Task?=null,
                    val checkSignedIdentification:()->Unit={},val commitSignedIdentification:((()->Unit)->Unit)?=null,
-                   val outputId:String=UUID.randomUUID().toString()){
+                   val outputId:String=UUID.randomUUID().toString(),val ordinaryGeneration:JSONObject?=null){
         init{require((signedIdentification==null)==(commitSignedIdentification==null)&&p.uuid.matches(outputId))}
         // Assigned before Knowledge publication; not a claim that either publication succeeded.
         var knowledgeBytes=0L
@@ -93,6 +93,37 @@ internal object NexusIntegratedResults {
             knowledgeBytes=Math.addExact(knowledgeBytes,bytes)
             proposalKey?.let{chargedProposals[it]=bytes}
         }
+    }
+    /** Exact, unchanging native checkpoint identity. Never deduplicate by
+     * request arguments or media content: two intentional runs are distinct. */
+    fun existingOrdinary(c:Context,pin:NexusPrivateReviewSource.Binding,delivery:Delivery,signal:CancellationSignal):Boolean{
+        val generation=delivery.ordinaryGeneration?:return false
+        val id=delivery.outputId
+        val published=File(root(c),id)
+        val pending=File(root(c),"pending-$id")
+        fun checkReceipt(directory:File){
+            val file=File(directory,"receipt.json")
+            require(file.canonicalFile==file&&file.isFile&&NexusJournalWire.admitLocal(file.length()))
+            val row=JSONObject(file.readText())
+            require(row.getString("id")==id&&row.getString("namespace")==pin.namespace&&
+                row.getString("revision")==pin.revision&&row.getString("executableSha256")==pin.sha&&
+                row.getString("project")==delivery.project.orEmpty()&&row.getJSONObject("ordinaryGeneration").toString()==generation.toString()){
+                "The retained ordinary result belongs to a different generation"
+            }
+        }
+        if(!published.exists()&&File(pending,"receipt.json").exists()){
+            checkReceipt(pending)
+            recover(c,id,signal)
+            require(published.isDirectory){"The sealed ordinary result could not be recovered"}
+        }
+        if(!published.exists())return false
+        checkReceipt(published)
+        val rows=receiptRows(published)
+        for(item in rows){signal.throwIfCanceled();verify(File(published,item.file),item,signal)}
+        // A crash between directory publication and indexing is repaired
+        // without minting another result ID or recopying native content.
+        NexusResultIndex.published(c){rows.map(NexusResultIndex::media)}
+        return true
     }
     private fun room(dir:File,bytes:Long){
         require(bytes>=0&&bytes<=NexusPhoneBudget.spendable(dir)-METADATA){
@@ -157,7 +188,21 @@ internal object NexusIntegratedResults {
         val primary=if(pin.profile=="E08")NexusIdentificationRetained.primary(output,pin.namespace,pin.revision)else null
         val creator=if(pin.profile=="E09")NexusCreatorRetained.primary(output,pin.namespace,pin.revision)else null
         if(primary!=null)require(output.getJSONArray("artifacts").length()==0)
-        val directory=File(root(c),"pending-$id");check(directory.mkdir())
+        if(existingOrdinary(c,pin,delivery,signal))return
+        val directory=File(root(c),"pending-$id")
+        val generation=delivery.ordinaryGeneration
+        if(generation==null)check(directory.mkdir())
+        else{
+            val marker=File(directory,"ordinary-generation.json")
+            if(directory.mkdir()||directory.canonicalFile==directory&&directory.isDirectory&&directory.list()?.isEmpty()==true){
+                val atomic=android.util.AtomicFile(marker)
+                val file=atomic.startWrite()
+                try{file.write(p.utf8(generation.toString()));atomic.finishWrite(file)}
+                catch(e:Throwable){atomic.failWrite(file);throw e}
+                sync(directory)
+            }else require(directory.canonicalFile==directory&&marker.canonicalFile==marker&&marker.isFile&&
+                marker.readText()==generation.toString()){"Interrupted ordinary output has a different identity"}
+        }
         val files=JSONArray()
         val created=System.currentTimeMillis()
         var left=maximum
@@ -174,7 +219,6 @@ internal object NexusIntegratedResults {
             signal.throwIfCanceled()
             if(extent!=null){
                 require(extent in 1..left){"The edition's output allowance cannot retain this result"}
-                room(directory,extent)
             }
             require(privateFilename==null||pin.profile=="E03"&&privateFilename=="geometry-state.json")
             val filename=privateFilename?:("output-"+files.length()+when(mime){
@@ -182,6 +226,16 @@ internal object NexusIntegratedResults {
                 "model/gltf-binary"->".glb";"text/plain"->".txt";else->".json"
             })
             val file=File(directory,filename)
+            if(generation!=null&&expected!=null&&extent!=null&&file.exists()&&file.canonicalFile==file&&
+                file.length()==extent&&runCatching{verify(file,Saved(id,pin.profile,name,mime,filename,extent,expected,created),signal)}.isSuccess){
+                left-=extent
+                return JSONObject().put("name",name).put("mime",mime).put("file",filename)
+                    .put("bytes",extent).put("sha256",expected).also{if(privateFilename==null){accountMetadata(it);files.put(it)}}
+            }
+            signal.throwIfCanceled()
+            require(file.canonicalFile==file)
+            if(file.exists())require(file.delete())
+            if(extent!=null)room(directory,extent)
             val hash=MessageDigest.getInstance("SHA-256")
             var written=0L
             file.outputStream().use{out->
@@ -241,7 +295,7 @@ internal object NexusIntegratedResults {
                     val text=values?.getJSONObject(i)?.optJSONObject("value")?.opt("text") as? String?:continue
                     if(text.isEmpty())continue
                     val bytes=p.utf8(text)
-                    save("Writing candidate "+(i+1),"text/plain",null,bytes.size.toLong()){emit->emit(bytes)}
+                    save("Writing candidate "+(i+1),"text/plain",p.digest(text),bytes.size.toLong()){emit->emit(bytes)}
                 }
             }
             if(files.length()==0&&pin.profile in setOf("E08","E09")&&
@@ -362,13 +416,14 @@ internal object NexusIntegratedResults {
                     emit(p.utf8("]}"))
                 }
             }
-            if(files.length()==0)return
+            if(files.length()==0){if(generation!=null)directory.deleteRecursively();return}
             val receipt=JSONObject().put("schema","nexus.generated-content/1").put("id",id).put("profile",pin.profile)
                 .put("namespace",pin.namespace).put("revision",pin.revision).put("executableSha256",pin.sha)
                 .put("project",delivery.project.orEmpty()).put("created",created).put("files",files).put("nativeResult",output)
                 .put("retention",JSONObject().put("schema","nexus.edition-output/1")
                     .put("maximum",maximum).put("written",maximum-left).put("knowledgeBytes",delivery.knowledgeBytes))
                 .put("qualityAccepted",false).put("knowledgeFile",false)
+            generation?.let{receipt.put("ordinaryGeneration",it)}
             if(geometryState!=null)receipt.put("geometryNativeState",geometryState)
             if(pin.profile=="E09")receipt.put("resultSha256",NexusJournalWire.utf8Digest(raw,signal::throwIfCanceled))
             delivery.signedIdentification?.let{task->
@@ -390,7 +445,7 @@ internal object NexusIntegratedResults {
                     if(NexusSoundLibrary.audioMime(saved.mime)!=null)runCatching{NexusSoundLibrary.enqueue(c,saved)}
                 }
             }
-        }finally{if(directory.exists()&&!File(directory,"receipt.json").exists())directory.deleteRecursively()}
+        }finally{if(generation==null&&directory.exists()&&!File(directory,"receipt.json").exists())directory.deleteRecursively()}
     }
     /** Open the verified result once for a review, then read one bounded
      * object per page. Always verify its digest and original object ID.
@@ -481,7 +536,7 @@ internal object NexusIntegratedResults {
         require(primary==null||spans!=null&&primary.page in 0 until spans.length())
         val creator=if(saved.profile=="E09")NexusCreatorRetained.primary(native,saved.namespace,saved.revision)else null
         require(creator==null||spans?.length()==2)
-        return ObservationPages(source,saved.bytes,spans,handles,saved,receipt.opt("resultSha256") as? String,primary,creator)
+        return ObservationPages(source,saved.bytes,spans,handles,saved,(receipt.optJSONObject("ordinaryGeneration")?.optString("digest")?:receipt.opt("resultSha256") as? String),primary,creator)
     }
 
     /** Return the one durable native observation from this exact invocation. */

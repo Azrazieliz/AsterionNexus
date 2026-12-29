@@ -2181,7 +2181,10 @@ impl NativeSession{
         let mut invocation=json!({"namespace":source.namespace(),"revision":source.revision(),"operation":operation,"inputs":supplied,
             "creative":creative,"seed":seed,"selection":context["selection"],"task":context["task"]});
         for key in ["lease","lease_epoch","generation"]{if let Some(value)=q.get(key){invocation[key]=value.clone();}}
-        let mut result=self.derivative_invoke(&invocation,b,cancel)?;
+        let retain_ordinary=q["action"]=="produce"&&source.namespace()==self.source.namespace()&&
+            source.revision()==self.source.revision()&&self.task_runtime.as_ref().is_some_and(|host|host["directRetention"]==true)&&
+            mechanism["payload"].get("continuationProtocol").is_none_or(Value::is_null);
+        let mut result=self.derivative_invoke_with_retention(&invocation,b,cancel,retain_ordinary)?;
         result["actionResult"]=json!({"context":context,"operation":operation,
             "canonicalPublication":result["operationalMemory"]["publication"]["published"]==true,"operativeContentChanged":false});
         if let Some(offer)=self.native_scene_save_offer(&result){
@@ -2190,6 +2193,9 @@ impl NativeSession{
         b.output(&result)?;Ok(result)
     }
     pub(super) fn derivative_invoke(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        self.derivative_invoke_with_retention(q,b,cancel,false)
+    }
+    fn derivative_invoke_with_retention(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>,retain_ordinary:bool)->Result<Value>{
         let extent=crate::native_program::value_bytes(q,b.limits.memory_bytes,0)?.checked_mul(2).and_then(|value|value.checked_add(8192)).ok_or("E_LIMIT: actual derivative input binding")?;
         let _inputs=self.reserve_external(extent)?;b.charge(extent.div_ceil(32)+1,0)?;
         let mut invocation=q.clone();
@@ -2216,10 +2222,11 @@ impl NativeSession{
         invocation["inputs"]=Value::Object(contract.inputs.keys().map(|name|(name.clone(),supplied.remove(name).unwrap_or(Value::Null))).collect());
         operative::contracts::require_all(&contract.preconditions,&invocation["inputs"],b)?;
         let binding_accounting=b.receipt();
-        if self.direct_experience_enabled(&invocation){
+        if retain_ordinary||self.direct_experience_enabled(&invocation){
             let binding=json!({"contract":contract.id,"roles":contract.inputs.keys().collect::<Vec<_>>(),"namespace":namespace,"revision":revision,
                 "seed":invocation["seed"],"inputsDigest":operative::digest("derivative-bound-native-input",&invocation["inputs"])? ,"accounting":binding_accounting});
-            let mut retained=self.observe_direct_invocation(&invocation,b,cancel)?;
+            let mut retained=if retain_ordinary{self.retain_direct_invocation(&invocation,b,cancel)?}
+                else{self.observe_direct_invocation(&invocation,b,cancel)?};
             retained["inputBinding"]=binding;return Ok(retained);
         }
         let mut result=self.invoke_metered(&invocation,b,cancel.clone())?;

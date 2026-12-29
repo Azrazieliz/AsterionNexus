@@ -50,6 +50,7 @@ internal class NexusNativeDocumentSession private constructor(
             val artistWorkspace=durable&&integrated?.kind=="knowledge"&&integrated.profile=="K05"
             val motionWorkspace=durable&&integrated?.kind=="knowledge"&&integrated.profile=="K06"
             val creativeWorkspace=methodologyLab||themeWorkspace||styleWorkspace||artistWorkspace||motionWorkspace
+            val ordinaryRetention=integrated?.kind=="integrated"&&!durable
             val owner=if(integrated!=null){
                 require(grant==null&&inspectionTrust==null&&(!durable||creativeWorkspace)&&expectedRevision==integrated.revision)
                 if(integrated.kind=="knowledge")NexusKnowledgeFiles.admission(context,integrated)
@@ -88,9 +89,13 @@ internal class NexusNativeDocumentSession private constructor(
                     pins=NexusNativeTaskOptions.DependencyPins.open(context,dependencies,signal,retainedMethodology=creativeWorkspace||ownedArtistVoice)
                     options.put("dependencies",pins.bindings)
                 }
-                if(durable)options.put("taskRuntime",NexusNativeTaskOptions.durable(context,
-                    checkNotNull(expectedRevision),checkNotNull(owner),productionProject))
-                val opened=if(creativeWorkspace){
+                if(durable||ordinaryRetention)options.put("taskRuntime",NexusNativeTaskOptions.durable(context,
+                    checkNotNull(expectedRevision),checkNotNull(owner),productionProject,ordinaryRetention=ordinaryRetention))
+                val opened=if(ordinaryRetention){
+                    options.put("edit",false).put("preservedExecutableRetention",true)
+                    DocumentPackage.openRetainedExecutable(NexusIntegratedExecutables.file(context,checkNotNull(integrated),signal),
+                        options.toString(),client,signal)
+                }else if(creativeWorkspace){
                     options.put("edit",false).put(when{methodologyLab->"preservedMethodologyLaboratory";themeWorkspace->"preservedThemeWorkspace";styleWorkspace->"preservedStyleWorkspace";artistWorkspace->"preservedArtistWorkspace";else->"preservedMotionWorkspace"},true)
                     DocumentPackage.openRetainedMethodology(NexusKnowledgeFiles.file(context,checkNotNull(integrated)),
                         options.toString(),client,signal)
@@ -113,7 +118,7 @@ internal class NexusNativeDocumentSession private constructor(
                         throw IOException("Native runtime did not grant independently trusted computation")
                     if(options.has("preservedBaselineSha256"))require(
                         capabilities.get("preservedBaselineSha256")==options.get("preservedBaselineSha256")&&
-                        capabilities.getBoolean("tasks")==creativeWorkspace&&!capabilities.getBoolean("edit")
+                        capabilities.getBoolean("tasks")== (creativeWorkspace||ordinaryRetention)&&!capabilities.getBoolean("edit")
                     ){"Preserved original was not opened read-only"}
                     if(inspectionTrust!=null&&(capabilities.optString("authority")!="Authorized"||
                         capabilities.optBoolean("edit")||capabilities.optBoolean("compute")))

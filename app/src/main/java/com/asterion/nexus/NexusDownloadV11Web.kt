@@ -173,7 +173,20 @@ internal object NexusDownloadV11Web : Adapter {
         mime in setOf("application/zip","application/x-rar-compressed","application/x-7z-compressed","application/x-archive")->MediaKind.ARCHIVE
         else->MediaKind.FILE
     }
-    private fun transport(context:Context,source:Source,stop:()->Boolean)=AdaptiveProviderTransport(context,source.url,{!stop()&&!Thread.currentThread().isInterrupted},readOnlyCatalogue=true)
+    private fun transport(context:Context,source:Source,stop:()->Boolean,allowRetiredOriginal:(String)->Boolean={false})=
+        AdaptiveProviderTransport(context,source.url,{!stop()&&!Thread.currentThread().isInterrupted},readOnlyCatalogue=true,
+            allowRetiredOriginal=allowRetiredOriginal)
+    private fun retiredSelection(context:Context,source:Source,work:Work):(String)->Boolean{
+        val transient=meta(source).optBoolean("transient")
+        return {address->
+            AdaptiveProviderUrl.sameProvider(source.url,address)&&
+                !SiteSession.explicitlyDisconnected(context,source.url)&&
+                if(transient)work.explicit else NexusDownloadV11Store(context).use{store->
+                    val live=store.source(source.id,source.module)
+                    live!=null&&live.enabled&&(work.explicit||meta(live).optBoolean("ownerRegistered"))
+                }
+        }
+    }
     private fun page(context:Context,source:Source,address:String,stop:()->Boolean,
                      ready:((Document)->Boolean)?=null):Document{
         active(stop)
@@ -204,6 +217,9 @@ internal object NexusDownloadV11Web : Adapter {
     internal fun writtenPage(c:Context,source:Source,address:String,stop:()->Boolean,
                              ready:(Document)->Boolean)=page(c,source,address,stop,ready)
     internal fun writtenContinuation(doc:Document,source:Source)=observedContinuation(doc,source,false)
+    internal fun publisherCataloguePage(c:Context,source:Source,address:String,stop:()->Boolean,
+                                        ready:(Document)->Boolean)=page(c,source,address,stop,ready)
+    internal fun publisherCatalogueContinuation(doc:Document,source:Source)=observedContinuation(doc,source,true)
     // A weak unchanged static shell should not trigger a second browser
     // observation on every wake. This is only a temporary negative hint,
     // never an admission, a permanent skip or a completion witness.
@@ -772,6 +788,9 @@ internal object NexusDownloadV11Web : Adapter {
         if(source.module!="Cosplays"||source.method !in setOf("adaptive","web","gallery","legacy-gallery")||
             opt(recipe(source),"entrySelector")!=null||opt(recipe(source),"memberSelector")!=null)return null
         val entry=registeredEntry(source)
+        // Historical removed donor adapters remain retired. A fresh exact
+        // source registration uses the ordinary adaptable method instead.
+        if(com.azrael.pixivdumpsync.ProviderRetirement.isRetired(entry))return null
         val adapter=AdapterRegistry.forUrl(entry,context)
         if(adapter.source==SourceId.GENERIC||adapter !is PagedGallerySource)return null
         // Existing first-party parser methods are called directly. Never
@@ -1232,6 +1251,7 @@ internal object NexusDownloadV11Web : Adapter {
         active(stop)
         require(member.id in work.members.map(Member::id)&&destination.canonicalFile==destination.absoluteFile&&destination.parentFile?.isDirectory==true)
         if(SiteSession.explicitlyDisconnected(context,source.url))throw IOException("Website session has been disconnected")
+        val allowRetiredOriginal=retiredSelection(context,source,work)
         val landing=currentLocator(context,source,member,stop)
         val details=JSONObject(member.metadata)
         val publisherReferer=opt(details,"referer")?:opt(JSONObject(work.metadata),"workUrl")?:source.url
@@ -1256,11 +1276,13 @@ internal object NexusDownloadV11Web : Adapter {
         }else null
         val locator=resolution?.url?:landing
         val referer=resolution?.publisherReferer?.takeIf{AdaptiveProviderUrl.parse(it)!=null}?:publisherReferer
-        if(member.method=="hls-finite")return finiteStream(context,source,locator,referer,destination,stop)
+        if(member.method=="hls-finite")return finiteStream(context,source,locator,referer,destination,stop,allowRetiredOriginal)
         if(member.method=="segment-video")return NexusDownloadV11Segmented.retrieve(context,source.url,locator,referer,
-            opt(JSONObject(work.metadata),"originalAudioLanguage")?:opt(meta(source),"originalAudioLanguage"),destination,stop)
-        val worker=if(resolution!=null)AdaptiveProviderTransport(context,referer,{!stop()&&!Thread.currentThread().isInterrupted})
-            else transport(context,source,stop)
+            opt(JSONObject(work.metadata),"originalAudioLanguage")?:opt(meta(source),"originalAudioLanguage"),destination,stop,
+            allowRetiredOriginal=allowRetiredOriginal)
+        val worker=if(resolution!=null)AdaptiveProviderTransport(context,referer,{!stop()&&!Thread.currentThread().isInterrupted},
+            allowRetiredOriginal=allowRetiredOriginal)
+            else transport(context,source,stop,allowRetiredOriginal)
         val subtitle=mediaType in subtitleTypes
         val textPayload=mediaType=="text/plain"
         // Plain text has no reliable magic beyond its encoding. The exact
@@ -1460,9 +1482,10 @@ internal object NexusDownloadV11Web : Adapter {
     }
 
     internal data class Segment(val url:String,val seconds:Double)
-    private fun readManifest(context:Context,source:Source,url:String,referer:String,stop:()->Boolean):Pair<String,String>{
+    private fun readManifest(context:Context,source:Source,url:String,referer:String,stop:()->Boolean,
+                             allowRetiredOriginal:(String)->Boolean):Pair<String,String>{
         val request=MediaRef(SourceId.ADAPTIVE,digest(url),"playlist",0,url,url,referer,manifestMime,MediaKind.FILE)
-        return transport(context,source,stop).open(request).use{response->
+        return transport(context,source,stop,allowRetiredOriginal).open(request).use{response->
             require(response.statusCode==200&&response.contentRange==null){"Partial stream playlist"}
             val max=(Runtime.getRuntime().maxMemory()/32).coerceAtLeast(64*1024L)
             val output=java.io.ByteArrayOutputStream()
@@ -1503,8 +1526,9 @@ internal object NexusDownloadV11Web : Adapter {
      * stream, unlike unrelated same-title uploads. Select the highest
      * advertised self-contained rendition whose actual finite media law
      * verifies. Never discard an independent audio/subtitle group. */
-    private fun selectedPlaylist(context:Context,source:Source,locator:String,referer:String,stop:()->Boolean):Triple<String,String,List<Segment>>{
-        val (master,address)=readManifest(context,source,locator,referer,stop)
+    private fun selectedPlaylist(context:Context,source:Source,locator:String,referer:String,stop:()->Boolean,
+                                 allowRetiredOriginal:(String)->Boolean):Triple<String,String,List<Segment>>{
+        val (master,address)=readManifest(context,source,locator,referer,stop,allowRetiredOriginal)
         if(!master.contains("#EXT-X-STREAM-INF:"))return Triple(master,address,finiteSegments(master,address))
         val lines=master.lineSequence().map(String::trim).filter(String::isNotBlank).toList()
         val attr=Regex("""([A-Z0-9-]+)=("[^"]*"|[^,]+)""")
@@ -1533,7 +1557,7 @@ internal object NexusDownloadV11Web : Adapter {
         }
         for(variant in variants.distinctBy{it.address}.sortedWith(compareByDescending<Variant>{it.area}.thenByDescending{it.bitrate})){
             active(stop)
-            val (media,url)=readManifest(context,source,variant.address,referer,stop)
+            val (media,url)=readManifest(context,source,variant.address,referer,stop,allowRetiredOriginal)
             // Unsupported media shape is not proof of missing content; a
             // different publisher-declared self-contained rendition may be
             // supported. A genuine connection/authorization error is not
@@ -1543,9 +1567,10 @@ internal object NexusDownloadV11Web : Adapter {
         }
         throw IOException("The selected master has no verified complete self-contained transport-stream rendition")
     }
-    private fun finiteStream(context:Context,source:Source,locator:String,referer:String,destination:File,stop:()->Boolean):File{
+    private fun finiteStream(context:Context,source:Source,locator:String,referer:String,destination:File,stop:()->Boolean,
+                             allowRetiredOriginal:(String)->Boolean):File{
         val route=com.asterion.videoflow.NetworkRoute.bindSystemAcquisition(context,source.url,locator)
-        val (manifest,_,segments)=selectedPlaylist(context,source,locator,referer,stop)
+        val (manifest,_,segments)=selectedPlaylist(context,source,locator,referer,stop,allowRetiredOriginal)
         val identity=digest(manifest)
         val dir=File(destination.parentFile,destination.name+".segments")
         require(dir.canonicalFile==dir.absoluteFile&&(dir.isDirectory||dir.mkdirs()))
@@ -1565,7 +1590,7 @@ internal object NexusDownloadV11Web : Adapter {
             if(file.isFile&&prior!=null&&prior.optLong("bytes")==file.length()&&prior.optString("sha256")==hash(file,stop))return@mapIndexed file
             val part=File(dir,slot+".part");if(part.exists())require(part.delete())
             val media=MediaRef(SourceId.ADAPTIVE,slot,"playlist",index,segment.url,segment.url,referer,"video/mp2t",MediaKind.VIDEO)
-            transport(context,source,stop).open(media).use{response->
+            transport(context,source,stop,allowRetiredOriginal).open(media).use{response->
                 require(response.statusCode==200&&response.contentRange==null)
                 if(response.contentLength>0)GalleryRangePolicy.requireSpace(dir.usableSpace,response.contentLength)
                 java.io.FileOutputStream(part).use{out->

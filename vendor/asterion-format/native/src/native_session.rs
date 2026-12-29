@@ -950,7 +950,8 @@ impl NativeSession {
         let artist_workspace=options["preservedArtistWorkspace"]==true;
         let motion_workspace=options["preservedMotionWorkspace"]==true;
         let creative_workspace=methodology_laboratory||theme_workspace||style_workspace||artist_workspace||motion_workspace;
-        if [methodology_laboratory,theme_workspace,style_workspace,artist_workspace,motion_workspace].into_iter().filter(|enabled|*enabled).count()>1{return Err("E_SCOPE: select one exact preserved Knowledge workspace".into());}
+        let executable_retention=options["preservedExecutableRetention"]==true;
+        if [methodology_laboratory,theme_workspace,style_workspace,artist_workspace,motion_workspace,executable_retention].into_iter().filter(|enabled|*enabled).count()>1{return Err("E_SCOPE: select one exact preserved Knowledge workspace".into());}
         if creative_workspace{
             let runtime=task_runtime.as_ref().ok_or("E_PERMISSION: explicit Methodology Laboratory journal required")?;
             if inspect||options["compute"]!=true||options["edit"]!=false||options["construct"]==true||
@@ -961,9 +962,20 @@ impl NativeSession {
                 return Err("E_PERMISSION: preserved Methodology Laboratory permits only trusted local production tasks".into());
             }
         }
+        if executable_retention{
+            let runtime=task_runtime.as_ref().ok_or("E_PERMISSION: exact Executable output-retention journal required")?;
+            if inspect||options["compute"]!=true||options["edit"]!=false||options["construct"]==true||
+                !options["signingKeyFile"].is_null()||!options["publication"].is_null()||
+                !options["preservedBaselineSha256"].is_string()||runtime["taskGrant"]!=true||
+                runtime["executionAuthorized"]!=true||runtime["directRetention"]!=true||
+                runtime.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),
+                    "journal"|"worker"|"resources"|"schedulerPolicy"|"taskGrant"|"executionAuthorized"|"directRetention"))){
+                return Err("E_PERMISSION: preserved Executable permits only exact ordinary output retention, no learning or publication".into());
+            }
+        }
         let preserved=options.get("preservedBaselineSha256").filter(|value|!value.is_null()).map(|value|->Result<Digest>{
             if inspect||options["revision"].as_str().is_none()||options["edit"]==true||options["construct"]==true||
-                !options["publication"].is_null()||(!options["taskRuntime"].is_null()&&!creative_workspace){
+                !options["publication"].is_null()||(!options["taskRuntime"].is_null()&&!creative_workspace&&!executable_retention){
                 return Err("E_PERMISSION: preserved baseline opens require an exact trusted read-only revision".into());
             }
             Ok(Digest::from_str(value.as_str().ok_or("E_TYPE: exact preserved baseline digest")?)?)
@@ -995,6 +1007,9 @@ impl NativeSession {
             let limits=edit::read_limits(cap)?;
             opening.with_memory_cap(cap,|b|crate::native_open::reader_preserved(path,limits,revision,expected,&trust,b))?
         }else{memory::open_reader(path,options["revision"].as_str(),inspect,&trust,retained,opening)?};
+        if executable_retention&&!matches!(reader.manifest().manifest.profile,Some(Profile::Executable(1..=9))){
+            return Err("E_SCOPE: the preserved ordinary output journal belongs to an Executable".into());
+        }
         if methodology_laboratory&&reader.manifest().manifest.profile!=Some(Profile::Knowledge(2)){
             return Err("E_SCOPE: the preserved Laboratory opening belongs to K02".into());
         }
@@ -1064,7 +1079,7 @@ impl NativeSession {
         if let Some(paths)=options["dependencies"].as_array(){
             for entry in paths {
                 let path=entry.as_str().or_else(||entry["path"].as_str()).ok_or("E_TYPE: dependency file path")?;
-                let mut r=if creative_workspace&&entry["preservedSha256"].is_string(){
+                let mut r=if (creative_workspace||executable_retention)&&entry["preservedSha256"].is_string(){
                     let revision=Digest::from_str(operative::field(entry,"revision")?)?;
                     let sha=Digest::from_str(operative::field(entry,"preservedSha256")?)?;
                     let cap=opening.limits.memory_bytes.checked_sub(retained).ok_or("E_RESOURCE_EXHAUSTED: saved Laboratory dependency")?;
@@ -1624,6 +1639,11 @@ impl NativeSession {
           }
         }
         let method=operative::field(&q,"method")?.to_owned();
+        if self.task_runtime.as_ref().is_some_and(|host|host["directRetention"]==true)&&
+            (matches!(method.as_str(),"nativeTask"|"derivativeTask"|"nativeMethodologyTask")||
+            (method=="nativeExperience"&&!matches!(q["operation"].as_str(),Some("retainedOutputList"|"observeState"|"observeResult")))){
+            return Err("E_PERMISSION: ordinary output retention is not a general task or learning grant".into());
+        }
         if self.output_only&&!matches!(method.as_str(),"capabilities"|"inspect"|"packages"|"nativeQuery"|"query"|"nativeResourceRead"|"resourceInfo"|"nativeExport"|
             "derivativeSelect"|"derivativeDescribe"|"derivativeView"|"viewState"|"resultPick"|"resultPresentation"|"resultConsumption"|"sceneDescribe"|"scenePick"|"imagePick"|"viewSelect"|"viewOrbit"|"viewMode"|
             "viewIsolate"|"viewImage"|"viewPalette"|"viewScroll"|"viewGraph"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"toggle"|"tick"|"textScale"|"nativeText"|"viewStudy"|"mediaCompare"|"viewScore"|"mediaStem"|"viewEditorial"|"viewRecognitionEvidence"){

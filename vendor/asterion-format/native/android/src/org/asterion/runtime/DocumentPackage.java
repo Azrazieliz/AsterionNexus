@@ -58,6 +58,27 @@ public final class DocumentPackage implements Closeable {
         try{if(cancelled!=null)cancelled.throwIfCanceled();return new DocumentPackage(runtime,null,null);}
         catch(RuntimeException failure){runtime.close();throw failure;}
     }
+    /** Exact preserved Executable for native ordinary output-retention
+     * checkpoints. A durable journal needs the real persistent path, not a
+     * process-specific descriptor alias. No edit or learning authority. */
+    public static DocumentPackage openRetainedExecutable(File exact,String ownerOptions,NexusCorpusClient library,
+                                                          CancellationSignal cancelled)throws IOException{
+        NativePackage.checkEmbeddedOptions(ownerOptions,library);
+        try{
+            JSONObject owner=new JSONObject(ownerOptions);
+            JSONObject tasks=owner.getJSONObject("taskRuntime");
+            NexusCorpusClient.require(owner.optBoolean("preservedExecutableRetention")&&
+                owner.optBoolean("compute")&&!owner.optBoolean("edit")&&!owner.has("signingKeyFile")&&
+                owner.has("preservedBaselineSha256")&&tasks.optBoolean("directRetention")&&
+                !tasks.has("directExperience")&&!tasks.has("experienceGrant")&&
+                exact.isFile()&&exact.equals(exact.getCanonicalFile()),"E_PERMISSION: exact retained read-only Executable required");
+        }catch(org.json.JSONException error){throw new IOException("E_SCHEMA: retained Executable options",error);}
+        if(cancelled!=null)cancelled.throwIfCanceled();
+        NativePackage runtime=NativePackage.openEmbedded(exact,ownerOptions,library);
+        try{if(cancelled!=null)cancelled.throwIfCanceled();return new DocumentPackage(runtime,null,null);}
+        catch(RuntimeException failure){runtime.close();throw failure;}
+    }
+
     private static DocumentPackage openBounded(Context context,Uri selected,String options,NexusCorpusClient library,
             long maximumStagingBytes,CancellationSignal cancelled)throws IOException{
         NexusCorpusClient.require(selected!=null&&"content".equals(selected.getScheme())&&maximumStagingBytes>0,

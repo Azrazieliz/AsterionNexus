@@ -58,12 +58,13 @@ internal object NexusDownloadV11Segmented {
         if(!from.renameTo(to))throw IOException("Cannot commit completed private stream")
     }
     private class Reader(val context:Context,val publisher:String,val referer:String,
-                         val route:NetworkRoute.AcquisitionBinding,val stop:()->Boolean,val admitUrl:(String)->Boolean){
+                         val route:NetworkRoute.AcquisitionBinding,val stop:()->Boolean,val admitUrl:(String)->Boolean,
+                         val allowRetiredOriginal:(String)->Boolean){
         fun get(url:String,pin:GalleryRangePin?=null):GalleryMediaResponse{
             active(stop);require(admitUrl(url)){"Selected media resource is outside its admitted origin"};route.checkCurrent();route.requireSameRoute(url)
             val item=MediaRef(SourceId.ADAPTIVE,digest(url),"selected-stream",0,url,url,referer,
                 "application/octet-stream",MediaKind.FILE)
-            return AdaptiveProviderTransport(context,publisher,{!stop()&&!Thread.currentThread().isInterrupted},admitUrl=admitUrl).open(item,pin).also{response->
+            return AdaptiveProviderTransport(context,publisher,{!stop()&&!Thread.currentThread().isInterrupted},admitUrl=admitUrl,allowRetiredOriginal=allowRetiredOriginal).open(item,pin).also{response->
                 if(!admitUrl(response.finalUrl)){response.close();throw IOException("Selected media response left its admitted origin")}
             }
         }
@@ -675,10 +676,10 @@ internal object NexusDownloadV11Segmented {
         }
         return seen
     }
-    fun retrieve(context:Context,publisher:String,locator:String,referer:String,originalLanguage:String?,destination:File,stop:()->Boolean,admitUrl:(String)->Boolean={true}):File{
+    fun retrieve(context:Context,publisher:String,locator:String,referer:String,originalLanguage:String?,destination:File,stop:()->Boolean,allowRetiredOriginal:(String)->Boolean={false},admitUrl:(String)->Boolean={true}):File{
         active(stop);require(admitUrl(locator)){"Selected manifest is outside its admitted origin"}
         val route=NetworkRoute.bindSystemAcquisition(context,publisher,locator)
-        val reader=Reader(context,publisher,referer,route,stop,admitUrl)
+        val reader=Reader(context,publisher,referer,route,stop,admitUrl,allowRetiredOriginal)
         val root=reader.text(locator)
         val plan=if(root.text.startsWith("#EXTM3U"))hlsPlan(reader,root,originalLanguage) else dashPlan(root.text,root.address,originalLanguage,stop)
         route.checkCurrent()

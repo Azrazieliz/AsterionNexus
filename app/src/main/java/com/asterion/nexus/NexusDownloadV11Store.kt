@@ -2419,7 +2419,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             "metadata" to metadata,"recorded" to at),SQLiteDatabase.CONFLICT_IGNORE)
     }
     private fun retainMediaBindings(db:SQLiteDatabase,w:Work){
-        if(!w.completeInventory||w.members.size!=1||w.members.single().mime.let{!it.startsWith("video/")&&it!="image/png"})return
+        if(!w.completeInventory||w.members.size!=1||w.members.single().mime.let{!it.startsWith("video/")&&it !in setOf("image/png","audio/flac","audio/x-flac")})return
         val member=w.members.single().id
         data class Prior(val id:Long,val metadata:String,val at:Long)
         for(row in query(db,"""SELECT b.object_id,b.metadata,b.verified_at FROM bindings b JOIN objects o ON o.id=b.object_id

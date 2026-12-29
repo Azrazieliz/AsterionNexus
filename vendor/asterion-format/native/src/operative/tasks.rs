@@ -45,7 +45,7 @@ pub struct Policy{
 impl Default for Policy{fn default()->Self{Self{max_tasks:100_000,max_running:16,queue_scan:128,max_dependencies:4096,max_record_bytes:16<<20,max_store_bytes:16<<30,
     capacity:Resources{work:1_000_000_000,memory_bytes:256<<20,read_bytes:1<<30,output_bytes:256<<20,wall_nanos:3_600_000_000_000,cpu_nanos:3_600_000_000_000}}}}
 impl Policy{fn validate(&self)->Result<()>{self.capacity.validate()?;
-    if self.max_tasks==0||self.max_tasks>10_000_000||self.max_running==0||self.max_running>self.max_tasks||self.queue_scan==0||self.queue_scan>100_000||
+    if self.max_tasks==0||self.max_tasks>i64::MAX as u64||self.max_running==0||self.max_running>self.max_tasks||self.queue_scan==0||self.queue_scan>100_000||
         self.max_dependencies==0||self.max_dependencies>100_000||self.max_record_bytes==0||self.max_record_bytes>self.max_store_bytes||
         self.max_record_bytes>i32::MAX as u64-65536||self.max_store_bytes<1<<20||self.max_store_bytes>i64::MAX as u64{return Err("E_RESOURCE: scheduler policy extent".into());}Ok(())}}
 

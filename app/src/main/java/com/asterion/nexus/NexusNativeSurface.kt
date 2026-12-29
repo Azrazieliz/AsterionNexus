@@ -427,6 +427,14 @@ internal class NexusNativeSurface(
                 if(durable&&NexusNativeAcquisitionJobs.productionActive(applicationContext,next.inspection.getString("namespace"),next.revision,productionProject)){
                     next.close();throw IOException("This exact native production journal has active background work. Pause it in Jobs before opening task controls.")
                 }
+                if(binding?.kind=="integrated"&&!durable&&next.compute){
+                    cancellation.setOnCancelListener(next.runtime::cancel)
+                    try{NexusOrdinaryOutputRecovery.recover(applicationContext,binding,productionProject,next.runtime,cancellation)}
+                    catch(failure:Exception){
+                        if(cancellation.isCanceled){next.close();return@execute}
+                        android.util.Log.w("NexusNativeSurface","Ordinary native output remains pending recovery",failure)
+                    }finally{cancellation.setOnCancelListener(null)}
+                }
                 active=next
             }catch(e:Exception){failure=e}
             catch(e:LinkageError){failure=e}
@@ -870,12 +878,7 @@ internal class NexusNativeSurface(
             }
             val outputSignal=CancellationSignal().also{retentionSignal=it}
             surface.setProductionObserver{native,result->
-                val delivery=NexusIntegratedResults.Delivery(pin,productionProject)
-                try{
-                    if(pin.profile=="E09")NexusKnowledgeFiles.retain(applicationContext,pin,native,result,outputSignal,delivery)
-                }finally{
-                    NexusIntegratedResults.retain(applicationContext,pin,native,result,outputSignal,delivery)
-                }
+                NexusOrdinaryOutputRecovery.deliver(applicationContext,pin,productionProject,native,result,outputSignal)
             }
             surface.openIntegratedProduction(pin.profile,NexusIntegratedExecutables.retained(this,pin).manifest,
                 intent.getStringExtra("nexus.knowledge-type"))

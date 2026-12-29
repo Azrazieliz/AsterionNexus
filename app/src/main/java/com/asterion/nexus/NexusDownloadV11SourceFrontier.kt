@@ -11,7 +11,15 @@ internal object NexusDownloadV11SourceFrontier {
     fun historyBinding(source:Source)=MessageDigest.getInstance("SHA-256")
         .digest((source.id+"\nHISTORY\n").toByteArray(Charsets.UTF_8))
         .joinToString(""){"%02x".format(it.toInt() and 255)}
-    fun sameDiscovery(left:Source,right:Source)=left.copy(title="",enabled=true)==right.copy(title="",enabled=true)
+    fun sameDiscovery(left:Source,right:Source):Boolean{
+        // Newly established owner registration authority changes future
+        // access eligibility, not already observed catalogue pagination.
+        // Old removed entries are not re-enabled by this comparison.
+        fun discovery(source:Source)=source.copy(title="",enabled=true,metadata=runCatching{
+            JSONObject(source.metadata).apply{remove("ownerRegistered")}.toString()
+        }.getOrDefault(source.metadata))
+        return discovery(left)==discovery(right)
+    }
     fun current(captured:Source,stored:Source?)=stored!=null&&stored.enabled&&
         captured.enabled&&sameDiscovery(captured,stored)
 

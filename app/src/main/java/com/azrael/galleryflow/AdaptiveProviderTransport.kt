@@ -95,7 +95,11 @@ internal class AdaptiveProviderTransport(
     private val checkpoint: () -> Boolean,
     private val watch:com.asterion.videoflow.DirectRequestWatch?=null,
     private val admitUrl:(String)->Boolean={true},
-    private val readOnlyCatalogue:Boolean=false
+    private val readOnlyCatalogue:Boolean=false,
+    /** Explicit ordinary V11 source authority only. Legacy retired feeds
+     * retain their existing block; the callback cannot bypass route or
+     * public-origin constraints. */
+    private val allowRetiredOriginal:(String)->Boolean={false}
 ) : AdaptiveEvidence {
     private var requests = 0
     override fun remainingRequests():Int=(MAX_REQUESTS-requests).coerceAtLeast(0)
@@ -300,7 +304,7 @@ internal class AdaptiveProviderTransport(
             if(!admitUrl(current.toString()))throw AdapterException("Original redirect lies outside the admitted resource origin")
             if (++requests > MAX_REQUESTS) throw AdaptiveInspectionLimit()
             if(transfer&&(!visited.add(current.toString())||
-                com.azrael.pixivdumpsync.ProviderRetirement.isRetired(current.toString())))
+                com.azrael.pixivdumpsync.ProviderRetirement.isRetired(current.toString())&&!allowRetiredOriginal(current.toString())))
                 throw AdapterException("Original destination repeated or no longer supported")
             val inProvider = AdaptiveProviderUrl.sameProvider(provider, current.toString())
             if (page && !inProvider || !page && current.host != initial.host && !(inProvider &&

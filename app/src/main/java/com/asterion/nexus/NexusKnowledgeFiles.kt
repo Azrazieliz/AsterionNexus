@@ -704,7 +704,7 @@ internal object NexusKnowledgeFiles {
                     // Partial symbolic plans are never converted to descriptive files.
                     if(!candidate.containsKey("records")||!candidate.containsKey("exports"))continue
                     materialize(c,producer,candidate,raw,signal,delivery=delivery,
-                        proposal=ProposalSpan(i,p.digest(record.toString()),resultDigest))
+                        proposal=ProposalSpan(i,p.digest(record.toString()),resultDigest,delivery.ordinaryGeneration?.getString("digest")))
                 }
                 reader.endArray()
             }
@@ -1186,8 +1186,8 @@ internal object NexusKnowledgeFiles {
             }finally{stage.delete()}
         }}
     }
-    data class ProposalSpan(val ordinal:Int,val digest:String,val resultDigest:String){
-        val key get()=p.digest("$ordinal:$digest:$resultDigest")
+    data class ProposalSpan(val ordinal:Int,val digest:String,val resultDigest:String,val generationDigest:String?=null){
+        val key get()=p.digest("$ordinal:$digest:${generationDigest?:resultDigest}")
     }
     fun materialize(c:Context,producer:NexusPrivateReviewSource.Binding,literal:JsonObject,receipt:String,
                     signal:CancellationSignal=CancellationSignal(),parents:JSONArray?=null,
@@ -1335,7 +1335,9 @@ internal object NexusKnowledgeFiles {
                         if(meta.extension!="json"||!p.sha.matches(meta.nameWithoutExtension)||meta.canonicalFile!=meta)continue
                         val prior=read(meta)
                         if(prior.optString("proposalId")!=delivery.outputId||prior.optInt("proposalOrdinal",-1)!=proposal.ordinal)continue
-                        require(prior.getString("proposalSha256")==proposal.digest&&prior.getString("resultSha256")==receiptDigest&&
+                        require(prior.getString("proposalSha256")==proposal.digest&&
+                            (if(proposal.generationDigest!=null)prior.optString("proposalGenerationDigest")==proposal.generationDigest
+                            else prior.getString("resultSha256")==receiptDigest)&&
                             prior.getString("producerSha256")==producer.sha&&prior.getString("producerRevision")==producer.revision&&
                             prior.getString("producer")==producer.namespace&&prior.getString("namespace")==namespace&&prior.getString("profile")==profile&&
                             prior.optString("project")==delivery.project.orEmpty()&&recovered==null){"The retained proposal span changed"}
@@ -1648,6 +1650,7 @@ internal object NexusKnowledgeFiles {
                     }
                     if(proposal!=null)row.put("proposalId",delivery.outputId).put("proposalOrdinal",proposal.ordinal)
                         .put("proposalSha256",proposal.digest).put("resultSha256",receiptDigest)
+                    proposal?.generationDigest?.let{row.put("proposalGenerationDigest",it)}
                     if(extension){
                         val source=checkNotNull(old)
                         row.put("title",source.getString("title")).put("vocalEvidence",source.optBoolean("vocalEvidence"))

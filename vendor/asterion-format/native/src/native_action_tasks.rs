@@ -796,6 +796,9 @@ impl NativeSession{
     // Only the native retained-raster dispatcher supplies this separate host
     // argument. No request/context/selection JSON can name this authority.
     pub(super) fn action_task_with_raster_correction(&mut self,q:&Value,raster:Option<&Value>,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        if self.task_runtime.as_ref().is_some_and(|host|host["directRetention"]==true){
+            return Err("E_PERMISSION: ordinary output retention does not authorize derivative task submission".into());
+        }
         let operation=q["operation"].as_str().unwrap_or("start");
         if raster.is_some()&&operation!="start"{return Err("E_OPERATION: raster correction admission is a task start".into());}
         if operation=="prepare"{
