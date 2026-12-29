@@ -132,11 +132,21 @@ pub(super) fn summarize(context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Opti
             "sourceScope":"distinct verified recording attribution and complete original-level aggregate observations",
             "fitExcludedHoldout":true,"artistIdentityEstablished":false,"independentlyAccepted":false}))
     });
-    Ok(Some(json!({"schema":"asterion.creator-artist-dynamics-synthesis/1","fitSources":fit_roots,"withheldSource":held,
+    let expression=if goals["artistOrdinaryExpressionPolicy"]==crate::knowledge_audio::ordinary_expression::POLICY{
+        use crate::knowledge_audio::ordinary_expression as expression;
+        let fit=fit_roots.iter().filter_map(|root|expression::source(originals.get(root)?.1).map(|point|(*root,point))).collect::<Vec<_>>();
+        let work=(fit.len()as u64).saturating_mul(fit.len()as u64).saturating_mul(64);
+        if work<=b.max_work.saturating_sub(b.work)/4{b.charge(work,c)?;
+            expression::source(held_original).and_then(|point|expression::report(fit,(held,point)))
+        }else{None}
+    }else{None};
+    let mut result=json!({"schema":"asterion.creator-artist-dynamics-synthesis/1","fitSources":fit_roots,"withheldSource":held,
         "metrics":metrics,"fitOriginalsEquallyWeighted":true,"intervalWeights":"decoded-frame-count",
         "gainNormalization":"original-strongest-interval-rms","fitExcludedHoldout":true,"holdoutSelection":"source-root-order-before-descriptors",
         "sourceAudioPreserved":true,"artistIdentityEstablished":false,"musicalTempoEstablished":false,
-        "independentLearnedConstructionVerified":false,"canonicalTruth":false,"recordingFitEvidence":enrollment})))
+        "independentLearnedConstructionVerified":false,"canonicalTruth":false,"recordingFitEvidence":enrollment});
+    if let Some(value)=expression{result["ordinaryExpressionRelation"]=value;}
+    Ok(Some(result))
 }
 
 #[cfg(test)]mod tests{

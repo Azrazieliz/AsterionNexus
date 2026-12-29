@@ -7,9 +7,11 @@ use std::collections::{BTreeMap,BTreeSet};
 
 pub(super) const POLICY:&str="source-character-state/1";
 pub(super) const RELATIONAL_POLICY:&str="source-character-relations/2";
-pub(super) fn supports(v:&Value)->bool{v.as_str().is_some_and(|s|s==POLICY||s==RELATIONAL_POLICY)}
-pub(super) fn mode(q:&Value)->bool{q["mode"]=="continue"||q["characterStatePolicy"]==RELATIONAL_POLICY&&q["mode"]=="revise-context"}
-pub(super) fn schema(policy:&Value)->&'static str{if policy.as_str()==Some(RELATIONAL_POLICY){"asterion.writing-character-state-context/2"}else{"asterion.writing-character-state-context/1"}}
+pub(super) const SCOPED_EVENT_POLICY:&str="source-character-event-relations/3";
+pub(super) fn supports(v:&Value)->bool{v.as_str().is_some_and(|s|s==POLICY||s==RELATIONAL_POLICY||s==SCOPED_EVENT_POLICY)}
+pub(super) fn open(v:&Value)->bool{v.as_str().is_some_and(|s|s==RELATIONAL_POLICY||s==SCOPED_EVENT_POLICY)}
+pub(super) fn mode(q:&Value)->bool{q["mode"]=="continue"||open(&q["characterStatePolicy"])&&q["mode"]=="revise-context"}
+pub(super) fn schema(policy:&Value)->&'static str{match policy.as_str(){Some(SCOPED_EVENT_POLICY)=>"asterion.writing-character-state-context/3",Some(RELATIONAL_POLICY)=>"asterion.writing-character-state-context/2",_=>"asterion.writing-character-state-context/1"}}
 fn actor(v:&Value)->bool{
     matches!(v["type"].as_str(),Some("character"|"person"|"agent"|"speaker"|"recipient"))&&
         v["entity"].as_str().is_some_and(|s|!s.is_empty())
@@ -38,12 +40,25 @@ pub(super) fn relational(claim:&Value)->bool{
         atom["scope"].as_str().is_some_and(|s|!s.is_empty())&&
         atom["arguments"].as_array().is_some_and(|args|!args.is_empty()&&args.iter().all(matter)&&args.iter().any(actor))
 }
+pub(super) fn temporal_term(v:&Value)->bool{matches!(v["type"].as_str(),Some("time"|"instant"))&&matter(v)}
+pub(super) fn event_term(v:&Value)->bool{v["type"]=="event"&&v["entity"].as_str().is_some_and(|s|!s.is_empty())}
+pub(super) fn scoped_event(claim:&Value)->bool{
+    if claim["commitment"]!="asserted"||!claim["speaker"].is_null(){return false}
+    let atom=&claim["atom"];
+    atom["predicate"].as_str().is_some_and(|s|!s.is_empty())&&atom["negative"].as_bool().is_some()&&
+        atom["scope"].as_str().is_some_and(|s|!s.is_empty())&&atom["arguments"].as_array().is_some_and(|args|
+            !args.is_empty()&&args.iter().all(matter)&&(args.iter().any(temporal_term)||
+                atom["predicate"]=="occurs-once"&&args.len()==1&&event_term(&args[0])))
+}
+pub(super) fn anchored(policy:&Value,claim:&Value)->bool{
+    open(policy)&&(relational(claim)||policy==SCOPED_EVENT_POLICY&&scoped_event(claim))
+}
 /// Exact full original retained literal, parser identity and all carried
 /// scalar spans are rebound before any older access observation can enter.
 pub(super) fn history(q:&Value,ordinal:u64,selected:&BTreeMap<u64,&str>,b:&mut Budget<'_>)->Result<Vec<Value>>{
     let Some(rows)=q.get("characterStateHistory")else{return Ok(vec![])};
     if !supports(&q["characterStatePolicy"])||!mode(q){return Err("E_PERMISSION: manuscript-local state history only".into())}
-    let open=q["characterStatePolicy"]==RELATIONAL_POLICY;
+    let policy=&q["characterStatePolicy"];let open=open(policy);
     let mut last=0;let mut held=0u64;let mut output=Vec::new();
     for row in rows.as_array().ok_or("E_TYPE: actual retained character state history")?{
         b.branch()?;
@@ -62,7 +77,7 @@ pub(super) fn history(q:&Value,ordinal:u64,selected:&BTreeMap<u64,&str>,b:&mut B
         let mut checked=Vec::new();
         for claim in obs["claims"].as_array().ok_or("E_TYPE: retained state claims")?{
             b.branch()?;
-            let eligible=if open{relational(claim)}else{event(claim).is_some()};
+            let eligible=if open{anchored(policy,claim)}else{event(claim).is_some()};
             if !eligible{continue}
             let span=claim["span"].as_array().filter(|r|r.len()==2).ok_or("E_TYPE: retained state claim span")?;
             let a=usize::try_from(span[0].as_u64().ok_or("E_SCOPE: actual state span start")?)?;
@@ -90,7 +105,7 @@ struct Scene{observed:BTreeSet<(String,bool)>,effects:BTreeSet<bool>}
 struct Track{identity:Value,actor:String,scenes:BTreeMap<u64,Scene>}
 pub(super) fn condition(mut capture:String,carriage:&Value,first_only:bool,replay:Option<&Value>,b:&mut Budget<'_>,
     mut fits:impl FnMut(&str,&mut Budget<'_>)->Result<bool>)->Result<(String,Value)>{
-    if carriage["characterStatePolicy"]==RELATIONAL_POLICY{
+    if open(&carriage["characterStatePolicy"]){
         return condition_relations(capture,carriage,first_only,replay,b,fits);
     }
     if let Some(replay)=replay{
@@ -166,9 +181,9 @@ pub(super) fn condition(mut capture:String,carriage:&Value,first_only:bool,repla
 /// order is explicitly not persisted world state or canonical chronology.
 fn condition_relations(mut capture:String,carriage:&Value,first_only:bool,replay:Option<&Value>,b:&mut Budget<'_>,
     mut fits:impl FnMut(&str,&mut Budget<'_>)->Result<bool>)->Result<(String,Value)>{
-    const SCHEMA:&str="asterion.writing-character-state-context/2";
+    let policy=&carriage["characterStatePolicy"];let receipt_schema=schema(policy);
     if let Some(replay)=replay{
-        if replay["schema"]!=SCHEMA{return Err("E_INTEGRITY: retained open actor relation schema".into())}
+        if replay["schema"]!=receipt_schema{return Err("E_INTEGRITY: retained open actor relation schema".into())}
         if replay["state"]=="resource-pending"{return Ok((capture,replay.clone()))}
     }
     let wanted=replay.and_then(|row|row["conditionedTracks"].as_array());
@@ -183,14 +198,14 @@ fn condition_relations(mut capture:String,carriage:&Value,first_only:bool,replay
         let section=source["section"].as_u64().ok_or("E_SCOPE: actual earlier actor relation source")?;
         let parser=source["parserProgramDigest"].as_str().ok_or("E_SCOPE: actual actor relation parser")?;
         for claim in source["claims"].as_array().into_iter().flatten(){
-            b.branch()?;if !relational(claim){continue}
+            b.branch()?;if !anchored(policy,claim){continue}
             let atom=&claim["atom"];let args=atom["arguments"].as_array().unwrap();
             let identity=json!({"parser":parser,"scope":atom["scope"],"typedArguments":args});
             let key=operative::digest_metered("writing-open-actor-relation/2",&identity,&mut|n|b.charge(n,0))?;
             let predicate=operative::digest_metered("writing-open-actor-relation-variant/2",
                 &json!({"predicate":atom["predicate"],"negative":atom["negative"]}),&mut|n|b.charge(n,0))?;
             let mut actors=BTreeSet::new();
-            for a in args.iter().filter(|v|actor(v)){
+            for a in args.iter().filter(|v|actor(v)||policy==SCOPED_EVENT_POLICY&&(event_term(v)||temporal_term(v))){
                 let actor_key=operative::digest_metered("writing-open-actor-relation-person/2",
                     &json!([parser,atom["scope"],a]),&mut|n|b.charge(n,0))?;
                 if section+1==current{active.insert(actor_key.clone());}
@@ -268,7 +283,7 @@ Earlier exact character-related narration. Use these actual observations when re
             return Err("E_INTEGRITY: retained actor relation context not recovered".into())}
         return Ok((capture,replay.unwrap().clone()))
     }
-    Ok((capture,json!({"schema":SCHEMA,"conditionedTracks":included,"actualLiteralAnchors":evidence,
+    Ok((capture,json!({"schema":receipt_schema,"conditionedTracks":included,"actualLiteralAnchors":evidence,
         "capacityPendingTracks":omitted,"unavailableLiteralAnchorClaims":unavailable,"unknownHistoryIsNotContradiction":true,
         "exclusiveStateOrChronologyInferred":false,"qualityAccepted":false,"canonicalWrite":false})))
 }

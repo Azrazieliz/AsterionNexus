@@ -327,6 +327,8 @@ internal object NexusWritingSequence {
             val methods=(0 until rows.length()).count{rows.optJSONObject(it)?.has("writtenMethodologyEvidence")==true}
             return "Saved "+rows.length()+" sections in Writing results."+
             (if(methods>0)" Authored Methodology checks retained for $methods sections." else "")+
+            (if(result.optInt("remainingObservedScopedContradictions",0)>0)
+                " ${result.getInt("remainingObservedScopedContradictions")} explicit source-bound continuity discrepancies remain in the native draft." else "")+
             if(result.optInt("unresolvedContinuity",0)>0)" ${result.getInt("unresolvedContinuity")} downstream passages need continuity review; their original wording was retained."
             else if(result.getBoolean("complete"))" The wording still needs your review." else " This draft came from an incomplete search."
         }
@@ -467,16 +469,16 @@ internal object NexusWritingSequence {
             fun expected(version:String)=JSONObject().put("schema","nexus.writing-causal-retake/$version").put("plan",id).put("executable",pin.sha).put("revision",pin.revision)
             val retained=NexusPhoneReview.load(file)
             if(retained!=null){
-                val version=retained.getString("schema").substringAfterLast("/").also{require(it in setOf("1","2","3","4"))}
-                if(version=="4"){
+                val version=retained.getString("schema").substringAfterLast("/").also{require(it in setOf("1","2","3","4","5"))}
+                if(version=="4"||version=="5"&&retained.has("selection")){
                     causalSelection=checkNotNull(NexusNonvisualMethodologyTrials.causalSelection(knowledge,pin))
                     require(p.same(retained,expected(version).put("selection",causalSelection)))
                 }else require(p.same(retained,expected(version)))
                 "scoped-causal-temporal-repair/$version"
             }else if(!olderPlan){
                 current();causalSelection=NexusNonvisualMethodologyTrials.causalSelection(knowledge,pin)
-                if(causalSelection!=null){NexusPhoneReview.save(file,expected("4").put("selection",causalSelection));"scoped-causal-temporal-repair/4"}
-                else{NexusPhoneReview.save(file,expected("3"));"scoped-causal-temporal-repair/3"}
+                val policy=expected("5").apply{causalSelection?.let{put("selection",it)}}
+                NexusPhoneReview.save(file,policy);"scoped-causal-temporal-repair/5"
             }else null
         }else null
         // Exact older grants do not acquire a different state roster merely
@@ -487,8 +489,8 @@ internal object NexusWritingSequence {
                 .put("plan",id).put("producer",pin.sha).put("revision",pin.revision)
             val old=NexusPhoneReview.load(file)
             if(old!=null){val policy=old.getString("policy")
-                require(policy in setOf(NexusWritingStateFrontier.POLICY,NexusWritingStateFrontier.RELATIONAL_POLICY)&&p.same(old,expected(policy)));policy}
-            else if(!olderPlan){current();val policy=NexusWritingStateFrontier.RELATIONAL_POLICY
+                require(policy in setOf(NexusWritingStateFrontier.POLICY,NexusWritingStateFrontier.RELATIONAL_POLICY,NexusWritingStateFrontier.SCOPED_EVENT_POLICY)&&p.same(old,expected(policy)));policy}
+            else if(!olderPlan){current();val policy=NexusWritingStateFrontier.SCOPED_EVENT_POLICY
                 NexusPhoneReview.save(file,expected(policy));policy}else null
         }else null
         if(signed==null)remember(base,id,owner) else archive(base,id,owner)
@@ -720,7 +722,7 @@ internal object NexusWritingSequence {
                             }
                         }
                     }
-                if(stateHistoryPolicy!=null&&(mode=="continue"||mode=="revise-context"&&stateHistoryPolicy==NexusWritingStateFrontier.RELATIONAL_POLICY)){
+                if(stateHistoryPolicy!=null&&(mode=="continue"||mode=="revise-context"&&stateHistoryPolicy!=NexusWritingStateFrontier.POLICY)){
                     request.put("characterStatePolicy",stateHistoryPolicy)
                     if(stateHistory!=null&&stateHistory.length()>0)request.put("characterStateHistory",stateHistory).put("sectionOrdinal",index+1)
                 }
@@ -735,7 +737,7 @@ internal object NexusWritingSequence {
                 if(narrativeTrajectories)request.put("manuscriptTrajectoryPolicy","source-state-trajectories/1")
                 if(narrativeAgenda!=null)request.put("manuscriptAgendaPolicy",narrativeAgenda)
                 if(temporalFrontier!=null&&mode=="continue")request.put("temporalFrontierPolicy",temporalFrontier)
-                if(causalRetake!=null&&mode=="continue"){
+                if(causalRetake!=null&&(mode=="continue"||mode=="revise-context"&&causalRetake=="scoped-causal-temporal-repair/5")){
                     request.put("causalRetakePolicy",causalRetake)
                     causalSelection?.let{request.put("causalRetakeSelection",it)}
                 }
@@ -800,8 +802,10 @@ internal object NexusWritingSequence {
                 if(observed.has("characterStateContext")){
                     require(request.has("characterStatePolicy"))
                     val state=observed.getJSONObject("characterStateContext")
-                    require(state.getString("schema")== (if(stateHistoryPolicy==NexusWritingStateFrontier.RELATIONAL_POLICY)
-                        "asterion.writing-character-state-context/2" else "asterion.writing-character-state-context/1")&&
+                    require(state.getString("schema")== (when(stateHistoryPolicy){
+                        NexusWritingStateFrontier.SCOPED_EVENT_POLICY->"asterion.writing-character-state-context/3"
+                        NexusWritingStateFrontier.RELATIONAL_POLICY->"asterion.writing-character-state-context/2"
+                        else->"asterion.writing-character-state-context/1"})&&
                         !state.getBoolean("qualityAccepted")&&!state.getBoolean("canonicalWrite"))
                 }
                 if(existing!=null&&request.has("characterStatePolicy"))require(p.canonical(existing.optJSONObject("characterStateContext"))==p.canonical(observed.optJSONObject("characterStateContext")))
@@ -894,7 +898,7 @@ internal object NexusWritingSequence {
                 }
                 val key=p.digest(JSONObject().put("plan",id).put("section",index+1).put("roster",p.hex(roster.digest()))
                     .put("alreadyIncluded",JSONArray(included.sorted())).apply{
-                        if(stateHistoryPolicy==NexusWritingStateFrontier.RELATIONAL_POLICY)put("policy",stateHistoryPolicy)
+                        if(stateHistoryPolicy!=NexusWritingStateFrontier.POLICY)put("policy",stateHistoryPolicy)
                     })
                 val file=AtomicFile(File(base,"$id.$index.$key.character-state-history"))
                 val frozen=NexusPhoneReview.load(file)
@@ -971,7 +975,7 @@ internal object NexusWritingSequence {
                             val memory=earlier(number-1,direction,preceding,resolved,learnedRecall)
                             render("revise-context",number-1,direction,literal(opening),preceding,
                                 literal(before),literal(revision),earlier=memory,semantic=semantic(number-1,memory,resolved),
-                                stateHistory=if(stateHistoryPolicy==NexusWritingStateFrontier.RELATIONAL_POLICY)stateHistory(number-1,memory,resolved)else null)
+                                stateHistory=if(stateHistoryPolicy!=null&&stateHistoryPolicy!=NexusWritingStateFrontier.POLICY)stateHistory(number-1,memory,resolved)else null)
                         }
                         effective[number]=changed
                         changes.put(JSONObject().put("section",number).put("result",changed)
@@ -991,6 +995,17 @@ internal object NexusWritingSequence {
         val effective=effectiveSections(receipt)
         val unresolved=receipt.optJSONArray("propagatedSections")?.let{rows->(0 until rows.length()).count{rows.getJSONObject(it).optJSONObject("impact")?.optString("decision")=="unresolved"}}?:0
         if(plan.creative!=null&&plan.through!=null)receipt.put("unresolvedContinuity",unresolved)
+        // Actual native-selected wording is retained even when a supported
+        // repair could not fit. Do not equate complete document coverage
+        // with independently coherent narrative or an unobserved zero.
+        val scoped=effective.mapNotNull{row->row.optJSONObject("causalRetakeEvidence")?.takeIf{
+            it.optString("schema")=="asterion.writing-causal-retake/5"}}
+        if(scoped.isNotEmpty()){
+            val observed=scoped.mapNotNull{if(it.isNull("remainingExplicitScopedContradictions"))null else it.optInt("remainingExplicitScopedContradictions").takeIf{n->n>=0}}
+            receipt.put("remainingObservedScopedContradictions",observed.sum())
+                .put("scopedContinuityMeasuredSections",observed.size)
+                .put("scopedContinuityUnmeasuredSections",scoped.size-observed.size)
+        }
         val complete=effective.all{it.getBoolean("complete")}&&plan.outline.all{it.complete}&&unresolved==0
         receipt.put("complete",complete)
         val message=savedMessage(receipt)

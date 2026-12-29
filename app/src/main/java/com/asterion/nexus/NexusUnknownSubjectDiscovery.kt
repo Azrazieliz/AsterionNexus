@@ -49,6 +49,139 @@ internal object NexusUnknownSubjectDiscovery {
         }
         db.setTransactionSuccessful()}finally{db.endTransaction()}
     }
+    /** A bounded page is a scheduling quantum, not a population ceiling.
+     * Keep one query's compact exact-source comparisons until every
+     * applicable retained bucket member has competed. */
+    private fun installSearch(db:SQLiteDatabase){
+        db.execSQL("CREATE INDEX IF NOT EXISTS nx_unknown_scope_image ON nx_unknown_view(scope,image)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS nx_unknown_search(image INTEGER PRIMARY KEY,proof TEXT NOT NULL,scope TEXT NOT NULL,after_image INTEGER NOT NULL,through_image INTEGER NOT NULL,compared INTEGER NOT NULL,family_epoch INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS nx_unknown_view_family(image INTEGER PRIMARY KEY,proof TEXT NOT NULL,family TEXT NOT NULL,epoch INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS nx_unknown_rank(query INTEGER NOT NULL,other INTEGER NOT NULL,proof TEXT NOT NULL,score REAL NOT NULL,PRIMARY KEY(query,other)) WITHOUT ROWID")
+        db.execSQL("CREATE INDEX IF NOT EXISTS nx_unknown_rank_score ON nx_unknown_rank(query,score DESC,other)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS nx_unknown_rank_other ON nx_unknown_rank(other)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS nx_unknown_family_epoch(slot INTEGER PRIMARY KEY CHECK(slot=1),epoch INTEGER NOT NULL)")
+        db.execSQL("INSERT OR IGNORE INTO nx_unknown_family_epoch VALUES(1,0)")
+        if(db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='fusion_e08_review_source_links'",null).use{it.moveToFirst()}){
+            for(event in listOf("INSERT","UPDATE","DELETE"))db.execSQL("""CREATE TRIGGER IF NOT EXISTS nx_unknown_family_$event AFTER $event ON fusion_e08_review_source_links BEGIN
+                UPDATE nx_unknown_family_epoch SET epoch=epoch+1 WHERE slot=1;
+            END""")
+        }
+        db.execSQL("CREATE TABLE IF NOT EXISTS nx_unknown_search_frontier(slot INTEGER PRIMARY KEY,last_image INTEGER NOT NULL,through_image INTEGER NOT NULL)")
+        db.execSQL("INSERT OR IGNORE INTO nx_unknown_search_frontier SELECT 1,0,COALESCE(MAX(image),0) FROM nx_unknown_view")
+        db.execSQL("""CREATE TRIGGER IF NOT EXISTS nx_unknown_search_view_lost AFTER DELETE ON nx_unknown_view BEGIN
+            DELETE FROM nx_unknown_search WHERE image=OLD.image;
+            DELETE FROM nx_unknown_rank WHERE query=OLD.image OR other=OLD.image;
+            DELETE FROM nx_unknown_view_family WHERE image=OLD.image;
+        END""")
+    }
+    private fun seedSearch(db:SQLiteDatabase):Boolean{
+        val edge=db.rawQuery("SELECT last_image,through_image FROM nx_unknown_search_frontier WHERE slot=1",null).use{r->r.moveToFirst();r.getInt(0) to r.getInt(1)}
+        if(edge.first>=edge.second)return false
+        val ids=db.rawQuery("""SELECT v.image FROM nx_unknown_view v WHERE v.image>? AND v.image<=?
+            AND NOT EXISTS(SELECT 1 FROM nx_unknown_group_member m WHERE m.image=v.image)
+            ORDER BY v.image LIMIT 64""",arrayOf(edge.first.toString(),edge.second.toString())).use{r->buildList{while(r.moveToNext())add(r.getInt(0))}}
+        db.beginTransactionNonExclusive();try{
+            for(id in ids)db.execSQL("INSERT OR IGNORE INTO nx_unknown_pending(image,due) VALUES(?,0)",arrayOf(id))
+            db.execSQL("UPDATE nx_unknown_search_frontier SET last_image=? WHERE slot=1",arrayOf(ids.lastOrNull()?:edge.second))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        return ids.isNotEmpty()
+    }
+    private fun familyEpoch(db:SQLiteDatabase)=db.rawQuery("SELECT epoch FROM nx_unknown_family_epoch WHERE slot=1",null).use{r->r.moveToFirst();r.getLong(0)}
+    private fun sourceFamily(db:SQLiteDatabase,image:Int,proof:String,sha:String,refresh:Boolean=false):String{
+        val epoch=familyEpoch(db)
+        if(!refresh)db.rawQuery("SELECT family FROM nx_unknown_view_family WHERE image=? AND proof=? AND epoch=?",arrayOf(image.toString(),proof,epoch.toString())).use{r->
+            if(r.moveToFirst())return r.getString(0)
+        }
+        val value=StandaloneRuntime.e08ReviewSourceFamily(sha);require(value.isNotBlank())
+        check(familyEpoch(db)==epoch)
+        db.execSQL("INSERT OR REPLACE INTO nx_unknown_view_family VALUES(?,?,?,?)",arrayOf(image,proof,value,epoch))
+        return value
+    }
+    private data class Search(val after:Int,val through:Int,val count:Int,val epoch:Long)
+    private fun ensureSearch(db:SQLiteDatabase,v:View):Search{
+        val saved=db.rawQuery("SELECT proof,scope,after_image,through_image,compared,family_epoch FROM nx_unknown_search WHERE image=?",arrayOf(v.image.toString())).use{r->
+            if(r.moveToFirst()&&r.getString(0)==v.proof&&r.getString(1)==v.scope)Search(r.getInt(2),r.getInt(3),r.getInt(4),r.getLong(5)).takeIf{it.epoch==familyEpoch(db)}else null
+        }
+        if(saved!=null)return saved
+        val through=db.rawQuery("SELECT COALESCE(MAX(image),0) FROM nx_unknown_view WHERE scope=?",arrayOf(v.scope)).use{r->r.moveToFirst();r.getInt(0)}
+        db.execSQL("DELETE FROM nx_unknown_rank WHERE query=?",arrayOf(v.image))
+        val epoch=familyEpoch(db)
+        db.execSQL("INSERT OR REPLACE INTO nx_unknown_search VALUES(?,?,?,0,?,0,?)",arrayOf(v.image,v.proof,v.scope,through,epoch))
+        return Search(0,through,0,epoch)
+    }
+    private fun comparePage(db:SQLiteDatabase,v:View,search:Search,s:CancellationSignal):Boolean{
+        val candidates=sortedSetOf<Int>();var boundary=search.through
+        for((band,bucket) in bands(v.v).withIndex()){
+            val page=db.rawQuery("SELECT image FROM nx_unknown_band WHERE scope=? AND band=? AND bucket=? AND image>? AND image<=? ORDER BY image LIMIT 128",
+                arrayOf(v.scope,band.toString(),bucket.toString(),search.after.toString(),search.through.toString())).use{r->buildList{while(r.moveToNext())add(r.getInt(0))}}
+            candidates.addAll(page)
+            if(page.size==128)boundary=minOf(boundary,page.last())
+        }
+        val sourceGroup=sourceFamily(db,v.image,v.proof,v.sha)
+        val rows=mutableListOf<Triple<Int,String,Double>>()
+        for(other in candidates){
+            if(other>boundary)break
+            if(other==v.image)continue
+            s.throwIfCanceled()
+            val stored=db.rawQuery("SELECT sha,raster,proof,features FROM nx_unknown_view WHERE image=? AND scope=?",arrayOf(other.toString(),v.scope)).use{r->
+                if(r.moveToFirst()&&r.getString(0)!=v.sha&&r.getString(1)!=v.raster)List(4,r::getString)else null
+            }?:continue
+            val family=sourceFamily(db,other,stored[2],stored[0])
+            if(family!=sourceGroup){
+                val w=vector(JSONArray(stored[3]))
+                if(w.size==v.v.size)rows.add(Triple(other,stored[2],w.indices.sumOf{w[it]*v.v[it]}.coerceIn(-1.0,1.0)))
+            }
+        }
+        db.beginTransactionNonExclusive();try{
+            check(familyEpoch(db)==search.epoch)
+            check(db.rawQuery("SELECT 1 FROM nx_unknown_search WHERE image=? AND proof=? AND after_image=?",arrayOf(v.image.toString(),v.proof,search.after.toString())).use{it.moveToFirst()})
+            for((other,proof,score) in rows)db.execSQL("INSERT OR IGNORE INTO nx_unknown_rank VALUES(?,?,?,?)",arrayOf(v.image,other,proof,score))
+            db.execSQL("UPDATE nx_unknown_search SET after_image=?,compared=compared+? WHERE image=? AND proof=?",arrayOf(boundary,rows.size,v.image,v.proof))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        return boundary>=search.through
+    }
+    private fun retainedView(c:Context,db:SQLiteDatabase,id:Int,ref:CoreOwnerArtworkAnalysis.Ref,s:CancellationSignal):View?{
+        val row=db.rawQuery("""SELECT v.sha,v.proof,v.scope,v.raster,v.features,v.witness FROM nx_unknown_view v
+            JOIN fusion_native_recognition_evidence n ON n.image_id=v.image AND n.proof=v.proof AND n.edition=? AND n.authority=?
+            JOIN images i ON i.image_id=v.image AND i.active=1 WHERE v.image=?""",arrayOf(ref.edition,ref.authority.toString(),id.toString())).use{r->
+            if(!r.moveToFirst())null else View(id,r.getString(0),r.getString(1),r.getString(2),r.getString(3),vector(JSONArray(r.getString(4))),JSONObject(r.getString(5)))
+        }?:return null
+        val source=StandaloneRuntime.e08SemanticOriginal(row.sha,Long.MAX_VALUE)?:return null
+        if(source.imageId!=id||!StandaloneRuntime.e08SemanticOriginalCurrent(source)||
+            exactReviewSourceRevision(id,StandaloneRuntime.nexusRatingSource(id))!=row.witness.optString("sourceRevision")||
+            !taxonomyCurrent(c,witnessTaxonomy(row.witness),s))return null
+        return row
+    }
+    private fun independent(db:SQLiteDatabase,a:View,b:View)=a.sha!=b.sha&&a.raster!=b.raster&&
+        sourceFamily(db,a.image,a.proof,a.sha,true)!=sourceFamily(db,b.image,b.proof,b.sha,true)
+    /** Reopen the strongest *current* candidate from the fully paged
+     * approximate signature population. If a candidate disappeared or its
+     * source family changed, discard it and continue, not a false absence. */
+    private fun strongest(c:Context,db:SQLiteDatabase,v:View,ref:CoreOwnerArtworkAnalysis.Ref,s:CancellationSignal,
+                          outsideGroup:String?=null,except:View?=null):View?{
+        val qFamily=sourceFamily(db,v.image,v.proof,v.sha,true)
+        var upper=2.0;var after=0
+        while(true){
+            val rows=db.rawQuery("""SELECT r.other,r.score,n.proof FROM nx_unknown_rank r JOIN nx_unknown_view n ON n.image=r.other AND n.proof=r.proof
+                LEFT JOIN nx_unknown_view_family f ON f.image=n.image AND f.proof=n.proof
+                LEFT JOIN nx_unknown_group_member m ON m.image=n.image
+                WHERE r.query=? AND (f.family IS NULL OR f.family<>?) AND (?='' OR m.group_id IS NULL OR m.group_id<>?)
+                AND n.image<>? AND (r.score<? OR (r.score=? AND r.other>?))
+                ORDER BY r.score DESC,r.other LIMIT 32""",arrayOf(v.image.toString(),qFamily,outsideGroup.orEmpty(),outsideGroup.orEmpty(),
+                (except?.image?:-1).toString(),upper.toString(),upper.toString(),after.toString())).use{r->buildList{
+                    while(r.moveToNext())add(Triple(r.getInt(0),r.getDouble(1),r.getString(2)))
+                }}
+            if(rows.isEmpty())return null
+            for((id,score,proof) in rows){
+                s.throwIfCanceled();upper=score;after=id
+                val candidate=retainedView(c,db,id,ref,s)?:continue
+                if(candidate.proof==proof&&candidate.scope==v.scope&&candidate.v.size==v.v.size&&independent(db,v,candidate)&&
+                    (except==null||independent(db,except,candidate)))return candidate
+            }
+        }
+    }
     /** Strict admission: do not confuse lack of recognition, missing candidate
      * comparisons, occlusion or a mixed/ambiguous partition with novelty. */
     internal fun studyTaxonomy(e:JSONObject,recoveredStudy:JSONObject?=null):JSONObject?{
@@ -191,7 +324,7 @@ internal object NexusUnknownSubjectDiscovery {
         return page.isNotEmpty()
     }
     @Synchronized fun runSlice(c:Context,s:CancellationSignal):Boolean=LocalDatabase(c).use{local->
-        val db=local.writableDatabase;install(db);NexusUnknownSubjectGroups.install(db);var seeded=seed(db) or NexusUnknownSubjectGroups.seed(db)
+        val db=local.writableDatabase;install(db);NexusUnknownSubjectGroups.install(db);installSearch(db);var seeded=seed(db) or NexusUnknownSubjectGroups.seed(db) or seedSearch(db)
         val selection=(NexusCoreRecognitionNative(c).selection() as? CoreOwnerArtworkAnalysis.Selection.Selected)?.ref?:return@use seeded
         seeded=seeded or seedStudy(db,selection)
         val reconsidered=try{NexusUnknownSubjectReconsideration.runSlice(c,db,selection,s)}
@@ -204,43 +337,47 @@ internal object NexusUnknownSubjectDiscovery {
         val id=db.rawQuery("SELECT image FROM nx_unknown_pending WHERE due<=? ORDER BY due,image LIMIT 1",arrayOf(System.currentTimeMillis().toString())).use{if(it.moveToFirst())it.getInt(0) else null}
             ?:return@use if(!publicTurn)NexusUnknownPublicIdentity.runSlice(c,db,selection,s)||seeded else seeded
         try{
-            s.throwIfCanceled();val v=live(c,db,id,selection,s)
+            s.throwIfCanceled()
+            val retained=retainedView(c,db,id,selection,s)
+            val v=retained?:live(c,db,id,selection,s)
             if(v==null){remove(db,id);db.delete("nx_unknown_pending","image=?",arrayOf(id.toString()));return@use true}
-            val bands=bands(v.v);val ids=linkedSetOf<Int>()
-            for((band,bucket) in bands.withIndex())db.rawQuery("SELECT image FROM nx_unknown_band WHERE scope=? AND band=? AND bucket=? AND image<>? ORDER BY image LIMIT 64",arrayOf(v.scope,band.toString(),bucket.toString(),id.toString())).use{r->while(r.moveToNext())ids.add(r.getInt(0))}
-            val ranked=ids.mapNotNull{other->db.rawQuery("SELECT sha,raster,features FROM nx_unknown_view WHERE image=? AND scope=?",arrayOf(other.toString(),v.scope)).use{r->
-                if(!r.moveToFirst()||r.getString(0)==v.sha||r.getString(1)==v.raster)null else {
-                    val w=vector(JSONArray(r.getString(2)));if(w.size!=v.v.size)null else other to w.indices.sumOf{w[it]*v.v[it]}.coerceIn(-1.0,1.0)
-                }
-            }}.sortedWith(compareByDescending<Pair<Int,Double>>{it.second}.thenBy{it.first})
-            // Reverify the strongest independently sourced retrieval candidate.
-            // This remains a ranked possible recurrence, not a CH assignment.
-            val best=ranked.firstOrNull()?.takeIf{it.second>0}?.let{rank->live(c,db,rank.first,selection,s)?.takeIf{it.scope==v.scope&&it.sha!=v.sha&&it.raster!=v.raster&&it.v.size==v.v.size}}
-            // A retrieved member can point to an existing consultation
-            // anchor, but must be compared directly to that exact anchor.
-            // Other provisional members are not outside alternatives. The
-            // conservative cap, not transitivity, must justify admission.
+            if(retained==null){
+                db.beginTransactionNonExclusive();try{
+                    require(db.rawQuery("SELECT 1 FROM fusion_native_recognition_evidence WHERE image_id=? AND proof=?",arrayOf(id.toString(),v.proof)).use{it.moveToFirst()})
+                    remove(db,id)
+                    db.execSQL("INSERT INTO nx_unknown_view VALUES(?,?,?,?,?,?,?)",arrayOf(id,v.sha,v.proof,v.scope,v.raster,JSONArray(v.v.toList()).toString(),v.witness.toString()))
+                    for((band,bucket) in bands(v.v).withIndex())db.execSQL("INSERT INTO nx_unknown_band VALUES(?,?,?,?)",arrayOf(v.scope,band,bucket,id))
+                    sourceFamily(db,id,v.proof,v.sha,true)
+                    db.setTransactionSuccessful()
+                }finally{db.endTransaction()}
+            }
+            // Do not dismantle a still-current group merely because its old
+            // source was seeded or another observation is awaiting study.
+            if(NexusUnknownSubjectGroups.group(db,id)!=null){
+                db.delete("nx_unknown_search","image=?",arrayOf(id.toString()));db.delete("nx_unknown_rank","query=?",arrayOf(id.toString()))
+                db.delete("nx_unknown_pending","image=?",arrayOf(id.toString()));return@use true
+            }
+            val search=ensureSearch(db,v)
+            if(search.after<search.through&&!comparePage(db,v,search,s))return@use true
+            val completed=ensureSearch(db,v)
+            if(completed.after<completed.through)return@use true
+            val best=strongest(c,db,v,selection,s)?.takeIf{candidate->v.v.indices.sumOf{v.v[it]*candidate.v[it]}>0.0}
             val proposedGroup=best?.let{NexusUnknownSubjectGroups.group(db,it.image)}
             val anchorCandidate=proposedGroup?.let{NexusUnknownSubjectGroups.anchor(db,it,v.scope)}?.let{anchor->
-                if(anchor==best?.image)best else live(c,db,anchor,selection,s)?.takeIf{it.scope==v.scope&&it.sha!=v.sha&&it.raster!=v.raster&&it.v.size==v.v.size}
+                if(anchor==best?.image)best else retainedView(c,db,anchor,selection,s)?.takeIf{it.scope==v.scope&&it.v.size==v.v.size&&independent(db,v,it)}
             }?:best
-            val rival=ranked.firstOrNull{(image,_)->image!=anchorCandidate?.image&&
-                (proposedGroup==null||NexusUnknownSubjectGroups.group(db,image)!=proposedGroup)}?.let{rank->
-                    live(c,db,rank.first,selection,s)?.takeIf{it.scope==v.scope&&it.sha!=v.sha&&it.raster!=v.raster&&it.v.size==v.v.size}
-                }
+            val rival=strongest(c,db,v,selection,s,proposedGroup,anchorCandidate)
             val outside=rival?.let{v.v.indices.sumOf{i->v.v[i]*it.v[i]}.coerceIn(-1.0,1.0)}
             s.throwIfCanceled();require(exactReviewSourceRevision(id,StandaloneRuntime.nexusRatingSource(id))==v.witness.getString("sourceRevision")&&taxonomyCurrent(c,witnessTaxonomy(v.witness),s))
             db.beginTransactionNonExclusive();try{
-                require(db.rawQuery("SELECT 1 FROM fusion_native_recognition_evidence WHERE image_id=? AND proof=?",arrayOf(id.toString(),v.proof)).use{it.moveToFirst()})
-                remove(db,id)
-                db.execSQL("INSERT INTO nx_unknown_view VALUES(?,?,?,?,?,?,?)",arrayOf(id,v.sha,v.proof,v.scope,v.raster,JSONArray(v.v.toList()).toString(),v.witness.toString()))
-                for((band,bucket) in bands.withIndex())db.execSQL("INSERT INTO nx_unknown_band VALUES(?,?,?,?)",arrayOf(v.scope,band,bucket,id))
+                require(familyEpoch(db)==completed.epoch&&db.rawQuery("SELECT 1 FROM fusion_native_recognition_evidence WHERE image_id=? AND proof=?",arrayOf(id.toString(),v.proof)).use{it.moveToFirst()})
                 fun retain(other:View,alternative:Double?,cohort:Boolean):String{
                     val roots=listOf(v,other).sortedBy{it.sha}
                     val pair=p.digest(JSONObject().put("scope",v.scope).put("sources",JSONArray(roots.map{it.sha})))
                     val receipt=JSONObject().put("schema","nexus.unknown-subject-retrieval/1").put("id",pair).put("scope",v.scope)
                         .put("sources",JSONArray(roots.map{it.witness})).put("similarity",v.v.indices.sumOf{v.v[it]*other.v[it]}.coerceIn(-1.0,1.0))
-                        .put("comparedCandidates",ranked.size).put("nextSimilarity",alternative?:JSONObject.NULL)
+                        .put("comparedCandidates",completed.count).put("nextSimilarity",alternative?:JSONObject.NULL)
+                        .put("applicableSignaturePagesCompleted",completed.after>=completed.through).put("signatureSearchThroughImage",completed.through)
                         .put("consultationAnchorComparison",cohort).put("status","possible-recurring-unresolved-subject").put("searchComplete",false).put("identityAccepted",false).put("canonicalWrite",false)
                     db.execSQL("INSERT OR REPLACE INTO nx_unknown_pair VALUES(?,?,?,?,?)",arrayOf(pair,v.scope,roots[0].image,roots[1].image,receipt.toString()))
                     return pair
@@ -251,10 +388,12 @@ internal object NexusUnknownSubjectDiscovery {
                     val pair=retain(anchorCandidate,outside,true)
                     grouped=NexusUnknownSubjectGroups.admit(db,v.scope,pair,
                         NexusUnknownSubjectGroups.Member(anchorCandidate.image,anchorCandidate.sha,anchorCandidate.raster,anchorCandidate.proof),
-                        NexusUnknownSubjectGroups.Member(v.image,v.sha,v.raster,v.proof),v.v.indices.sumOf{v.v[it]*anchorCandidate.v[it]}.coerceIn(-1.0,1.0),outside,ranked.size)
+                        NexusUnknownSubjectGroups.Member(v.image,v.sha,v.raster,v.proof),v.v.indices.sumOf{v.v[it]*anchorCandidate.v[it]}.coerceIn(-1.0,1.0),outside,completed.count)
                     if(!grouped)db.delete("nx_unknown_pair","id=?",arrayOf(pair))
                 }
-                if(!grouped&&best!=null&&current(best))retain(best,ranked.getOrNull(1)?.second,false)
+                if(!grouped&&best!=null&&current(best))retain(best,outside,false)
+                db.delete("nx_unknown_search","image=?",arrayOf(id.toString()))
+                db.delete("nx_unknown_rank","query=?",arrayOf(id.toString()))
                 db.delete("nx_unknown_pending","image=?",arrayOf(id.toString()));db.setTransactionSuccessful()
             }finally{db.endTransaction()};true
         }catch(e:OperationCanceledException){throw e}catch(_:Exception){s.throwIfCanceled();db.execSQL("UPDATE nx_unknown_pending SET due=? WHERE image=?",arrayOf(System.currentTimeMillis()+30*60*1000L,id));seeded}
@@ -284,7 +423,7 @@ internal object NexusUnknownSubjectDiscovery {
             NexusPreferencePeerContract.UnknownSubjectContinuation(current.edition,current.authority,remaining,groupsComplete,groupAfter,pairBefore,acceptedGroups.toList())
         if(cursor?.groupsComplete!=true){
             val page=NexusUnknownSubjectGroups.cohorts(db,current.edition,current.authority,remaining,budget,cursor?.afterGroup){group->
-                group.id !in acceptedGroups&&group.sample.all{(image,witness)->
+                group.id !in acceptedGroups&&group.sample.map{(_,w)->StandaloneRuntime.e08ReviewSourceFamily(w.getJSONObject("source").getString("sha256"))}.distinct().size==group.sample.size&&group.sample.all{(image,witness)->
                     val source=StandaloneRuntime.e08SemanticOriginal(witness.getJSONObject("source").getString("sha256"),Long.MAX_VALUE)
                     source?.imageId==image&&exactReviewSourceRevision(image,StandaloneRuntime.nexusRatingSource(image))==witness.optString("sourceRevision")&&taxonomyCurrent(c,witnessTaxonomy(witness))
                 }

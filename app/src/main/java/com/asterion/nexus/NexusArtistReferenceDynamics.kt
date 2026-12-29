@@ -32,8 +32,20 @@ internal object NexusArtistReferenceDynamics {
             accepted.put(observed)
         }
         if(accepted.length()==0)return null
-        return JSONObject().put("fitOriginals",JSONArray(roster)).put("withheldOriginal",held).put("dynamics",accepted)
+        val result=JSONObject().put("fitOriginals",JSONArray(roster)).put("withheldOriginal",held).put("dynamics",accepted)
             .put("measurement","frame-weighted relative RMS normalized by strongest original interval")
+        report.optJSONObject("ordinaryExpressionRelation")?.let{law->
+            if(law.optString("schema")=="asterion.k05-ordinary-energy-relation/1"&&law.optBoolean("fitExcludedHoldout")&&
+                !law.optBoolean("identityEstablished",true)&&!law.optBoolean("orderedSourceEventsRetained",true)&&law.optString("clock")=="complete-10ms-decoded-energy-blocks"){
+                val fitRows=law.optJSONArray("fit")?:JSONArray();val withheld=law.optJSONObject("held")
+                fun point(row:JSONObject):Boolean=row.optJSONArray("point")?.let{v->v.length()==2&&(0..1).all{v.optDouble(it,Double.NaN) in 0.0..1.0}}==true
+                val fitRoots=(0 until fitRows.length()).map{fitRows.getJSONObject(it).optString("source")}
+                if(fitRows.length()>=3&&fitRoots.distinct().size==fitRoots.size&&fitRoots.all{it in roster}&&
+                    (0 until fitRows.length()).all{point(fitRows.getJSONObject(it))}&&withheld!=null&&withheld.optString("source")==held&&point(withheld))
+                    result.put("ordinaryExpressionRelation",p.copy(law))
+            }
+        }
+        return result
     }
     private const val ACCESSOR="artist.acoustic-dynamics"
     private const val STATE="asterion.k05-owned-recording-dynamics/1"

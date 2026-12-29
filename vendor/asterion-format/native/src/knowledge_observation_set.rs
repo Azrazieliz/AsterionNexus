@@ -51,7 +51,7 @@ pub(super) fn blocks(n:usize)->u64{n.div_ceil(WIDTH)as u64}
 /// with the same normalized prose cannot create another independent vote by
 /// changing punctuation or adding a machine declaration. A directive-only
 /// document contributes to its own typed mechanism but never suggests prose.
-pub(super) fn index(originals:&[Value],brief:&str,b:&mut Budget<'_>)->Result<(Vec<String>,Vec<(String,Mask)>,usize)>{
+pub(super) fn index(originals:&[Value],brief:&str,b:&mut Budget<'_>)->Result<(Vec<String>,Vec<(String,Vec<usize>)>,Vec<Vec<usize>>)>{
     let mut roots=BTreeSet::new();let mut documents=BTreeSet::new();
     let mut postings=BTreeMap::<String,Vec<usize>>::new();
     let mut hashes=Vec::new();
@@ -93,23 +93,21 @@ pub(super) fn index(originals:&[Value],brief:&str,b:&mut Budget<'_>)->Result<(Ve
         .ok_or("E_LIMIT: lexical priority work")?,0)?;
     vocabulary.sort_unstable_by(|(a,x),(z,y)|focus.contains(z).cmp(&focus.contains(a))
         .then_with(||y.len().cmp(&x.len())).then_with(||a.cmp(z)));
-    // Preserve a separate share of the live work for actual acquired
-    // contextual measurements, semantic composition and neutral lowering.
-    let words=blocks(originals.len());
-    let work=b.limits.work.saturating_sub(b.work)/4;
-    let memory=b.limits.memory_bytes/32;
-    let mut lo=0usize;let mut hi=total;
-    while lo<hi{
-        let mid=lo+(hi-lo).div_ceil(2);let v=mid as u64;
-        let fits=v.checked_pow(3).and_then(|n|n.checked_mul(100*words)).is_some_and(|cost|cost<=work)&&
-            v.checked_mul(1024+4*words).is_some_and(|bytes|bytes<=memory);
-        if fits{lo=mid}else{hi=mid-1}
+    // Keep complete observed postings, not a frequency-selected subset
+    // dictated by a cubic dense search estimate. A reciprocal sparse index
+    // lets the solver visit only pairs/triples that actually co-occurred.
+    let indexed=vocabulary.iter().try_fold(0u64,|n,(_,ids)|n.checked_add(ids.len()as u64).ok_or("E_LIMIT: sparse observation postings"))?;
+    let reciprocal=indexed.checked_mul(24).and_then(|n|n.checked_add((originals.len()as u64).checked_mul(96)?))
+        .and_then(|n|n.checked_add((total as u64).checked_mul(1024)?)).ok_or("E_LIMIT: sparse observation workspace")?;
+    if held.checked_add(reciprocal).is_none_or(|n|n>b.limits.memory_bytes/4){
+        return Err("E_RESOURCE_EXHAUSTED: complete sparse observation workspace".into());
     }
-    let retained=vocabulary.into_iter().take(lo).map(|(term,ids)|{
-        let mut mask=Mask::new(originals.len());for id in ids{mask.set(id);}
-        (term,mask)
-    }).collect();
-    Ok((hashes,retained,total-lo))
+    b.charge(indexed.checked_mul(64).ok_or("E_LIMIT: reciprocal observation work")?,0)?;
+    let mut document_terms=vec![Vec::<usize>::new();originals.len()];
+    for (term,(_,ids)) in vocabulary.iter().enumerate(){
+        for &id in ids{document_terms[id].push(term);}
+    }
+    Ok((hashes,vocabulary,document_terms))
 }
 
 #[cfg(test)]

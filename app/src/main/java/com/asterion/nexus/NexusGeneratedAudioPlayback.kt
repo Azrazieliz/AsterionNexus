@@ -2,7 +2,6 @@ package com.asterion.nexus
 
 import android.content.Context
 import android.net.Uri
-import java.io.File
 
 /** The existing generated provider still verifies the actual descriptor.
  * Qualify the player URI so a later descriptor open must also match the
@@ -30,17 +29,17 @@ internal object NexusGeneratedAudioPlayback {
         if(saved.mime in setOf("audio/wav","audio/x-wav","audio/flac","audio/x-flac")&&saved.profile in setOf("E05","E06"))pin(context,saved)
         else NexusIntegratedResults.uri(context,saved)
 
-    fun selected(context:Context,requested:Uri):Pair<NexusIntegratedResults.Saved,File>{
-        if(requested.encodedQuery==null)return NexusIntegratedResults.resolve(context,requested)
+    fun metadata(context:Context,requested:Uri):NexusIntegratedResults.Saved{
+        if(requested.encodedQuery==null)return NexusIntegratedResults.metadata(context,requested)
         val raw=requested.buildUpon().clearQuery().build()
-        val result=NexusIntegratedResults.resolve(context,raw)
-        val expected=pin(context,result.first)
+        val result=NexusIntegratedResults.metadata(context,raw)
+        val expected=pin(context,result)
         require(requested==expected){"The retained audio receipt changed. Reopen it from Results."}
         return result
     }
 
     @JvmStatic fun resolve(context:Context,requested:Uri,restored:String?):Open{
-        val (saved)=selected(context,requested)
+        val saved=metadata(context,requested)
         val admitted=identity(saved,restored)
         return Open(uri(context,saved,admitted),admitted)
     }

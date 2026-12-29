@@ -903,10 +903,12 @@ fn decode_traced(program:&Value,inputs:&Value,source:&dyn ParameterSource,budget
                 budget.release(parsed);
             }
             if beam.tokens.len()>=capacity&&beam.states.iter().any(|state|!state.is_empty()){capacity_exhausted=true;incomplete=true;}
-            let frontier=if !guide&&guidance.active(){
-                budget.charge(beam.raw.len()as u64*128+1024,cancel)?;
-                guidance.frontier(&beam.raw)
-            }else{(0,0)};
+            let frontier_bytes=if !guide&&guidance.active(){guidance.frontier_bytes()?}else{0};
+            let frontier=if frontier_bytes>0{
+                budget.reserve(frontier_bytes)?;
+                budget.charge(guidance.frontier_work(beam.raw.len())?,cancel)?;
+                Some(guidance.frontier(&beam.raw))
+            }else{None};
             trace.switch(DecodePhase::Grammar,budget.work);
             let first_bytes=grammar.first_bytes(&beam.states,budget,cancel)?;
             for (&token,piece)in pieces.iter().filter(|_|beam.tokens.len()<capacity){
@@ -950,14 +952,15 @@ fn decode_traced(program:&Value,inputs:&Value,source:&dyn ParameterSource,budget
                 let mut tokens=Vec::new();tokens.try_reserve_exact(beam.tokens.len()+1)?;
                 tokens.extend_from_slice(&beam.tokens);tokens.push(token);
                 let mut raw=Vec::new();raw.try_reserve_exact(count)?;raw.extend_from_slice(&beam.raw);raw.extend_from_slice(piece);
-                let remaining=if !guide&&guidance.active(){
-                    budget.charge(count as u64+96*48,cancel)?;
-                    guidance.remaining(&raw,frontier)
+                let remaining=if let Some(progress)=frontier.as_ref(){
+                    budget.charge(guidance.remaining_work(count)?,cancel)?;
+                    guidance.remaining(&raw,progress)
                 }else{remaining};
                 let candidate=Beam{remaining,score,tokens,states,raw,held,parent:parent.clone(),tree};
                 if let Some(slot)=slot{apply_slot(&mut expanded,candidate,slot,&mut discarded,budget);}
                 else{insert_beam(&mut expanded,candidate,beam_width,&mut discarded,budget);}
             }
+            drop(frontier);budget.release(frontier_bytes);
             drop(logits);budget.release(output_bytes);budget.release(beam.held);
         }
         if expanded.is_empty(){break;}
@@ -979,8 +982,7 @@ fn decode_traced(program:&Value,inputs:&Value,source:&dyn ParameterSource,budget
         if unique.len()<maximum_results{unique.push(json!({"value":result.value,"log_probability":result.score,"tokens":result.tokens}));}
     }}
     if !associations.is_null(){
-        budget.charge((unique.len()as u64)*(capacity as u64+1024)*32,cancel)?;
-        budget.reserve(unique.len() as u64*256*1024)?;
+        guidance.annotation_budget(unique.len(),capacity,budget,cancel)?;
         guidance.annotate(&mut unique);
     }
     if distinct>maximum_results||unique.is_empty(){incomplete=true;}

@@ -334,7 +334,7 @@ fn narrative_carriage(q:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
                 (commitment!="quoted"&&!claim["speaker"].is_null()){
                 return Err("E_SCOPE: narrative speaker scope changed".into());}
             let mut retained=json!({"atom":claim["atom"],"commitment":commitment,"speaker":claim["speaker"],"span":span,"spanSha256":claim["spanSha256"]});
-            if q["characterStatePolicy"]==state_frontier::RELATIONAL_POLICY&&state_frontier::relational(claim){
+            if state_frontier::anchored(&q["characterStatePolicy"],claim){
                 // The optional literal state channel has a measured memory
                 // admission; normal semantic claims remain even if this
                 // anchor cannot fit, without asserting a missing state.
@@ -702,16 +702,19 @@ Complete draft to revise:
         ->Result<(Value,String,Option<Value>,Option<Value>)>{
         use crate::knowledge_causal_retake_trials as method_trials;
         let policy=q["causalRetakePolicy"].as_str().unwrap_or("");
-        let enrolled=policy=="scoped-causal-temporal-repair/4";
+        let strict=policy=="scoped-causal-temporal-repair/5";
+        let enrolled=strict||policy=="scoped-causal-temporal-repair/4";
         let selected_policy=if enrolled&&trial_strategy.is_none(){self.ordinary_causal_strategy(q,b)?}else{None};
         let strategy=if enrolled{trial_strategy.unwrap_or(if selected_policy.is_some(){method_trials::FOCUSED}else{method_trials::BASE})}else{method_trials::BASE};
         if !matches!(strategy,method_trials::BASE|method_trials::FOCUSED){return Err("E_SCOPE: actual supported causal repair procedure".into())}
-        let access=enrolled||policy=="scoped-causal-temporal-repair/3";
-        let joint=access||policy=="scoped-causal-temporal-repair/2";
-        if (!joint&&policy!="scoped-causal-temporal-repair/1")||q["mode"]!="continue"{
+        let revising=strict&&q["mode"]=="revise-context";
+        let access=!revising&&(enrolled||policy=="scoped-causal-temporal-repair/3");
+        let joint=!revising&&(access||policy=="scoped-causal-temporal-repair/2");
+        if (!strict&&!joint&&policy!="scoped-causal-temporal-repair/1")||q["mode"]!="continue"&&!revising{
             return Ok((observed,captured,method_evidence,None))
         }
-        let schema=if enrolled{"asterion.writing-causal-retake/4"}else if access{"asterion.writing-causal-retake/3"}else if joint{"asterion.writing-causal-retake/2"}else{"asterion.writing-causal-retake/1"};
+        let revision_anchor=if revising{Some(sha_text(text(q,"change")?))}else{None};
+        let schema=if strict{"asterion.writing-causal-retake/5"}else if enrolled{"asterion.writing-causal-retake/4"}else if access{"asterion.writing-causal-retake/3"}else if joint{"asterion.writing-causal-retake/2"}else{"asterion.writing-causal-retake/1"};
         let base_digest=captured.clone();
         let base_operation=operative::digest_metered("production-probe",&observed["result"],&mut|n|b.charge(n,0))?;
         let first=observed["result"]["values"].as_array().and_then(|r|r.first()).ok_or("E_INCOMPLETE: actual Writing candidate")?;
@@ -724,8 +727,76 @@ Complete draft to revise:
         }
         let expected=replay.and_then(|r|r["attempts"].as_array());
         let resource=|error:&str|["E_RESOURCE","E_BUDGET","E_LIMIT","E_CAPACITY"].iter().any(|p|error.starts_with(p));
+        // Inspect already completed actual alternatives before another
+        // expensive native decode. The complete acquired comparator and
+        // existing methodology obligations apply identically. Do not select
+        // a merely shorter or apparently fluent reply.
+        let mut existing_frontier=Value::Null;
+        if strict{
+            if replay.is_some_and(|r|r["existingFrontier"]["state"]=="resource-pending"){
+                existing_frontier=replay.unwrap()["existingFrontier"].clone();
+            }else{
+                let old=b.limits.work;b.limits.work=b.work.saturating_add(old.saturating_sub(b.work)/8);
+                let evaluated=b.with_memory_cap(b.limits.memory_bytes/3,|b|->Result<(Option<(usize,Option<Value>)>,Value)>{
+                    let unchanged=||json!({"state":"no-comparable-completed-existing-frontier","selectedOrdinal":0});
+                    let Some(carriage)=carriage else{return Ok((None,unchanged()))};
+                    let Some(rows)=observed["result"]["values"].as_array().filter(|v|v.len()>1&&observed["result"]["complete"]==true)else{
+                        return Ok((None,unchanged()))
+                    };
+                    let Some(diagnosis)=causal_retake::diagnose_version(&rows[0],carriage,joint,access,true,revision_anchor.clone(),b)?else{
+                        return Ok((None,json!({"state":"no-measured-existing-incumbent-discrepancy","selectedOrdinal":0})))
+                    };
+                    let baseline=if !guidance.is_null(){
+                        if let Some(retained)=&method_evidence{Some(retained.clone())}
+                        else{let literal=text(&rows[0]["value"],"text")?;
+                            Some(methodology::evaluate_candidate(q,literal,&rows[0]["semanticReadback"],guidance.clone(),b)?)}
+                    }else{None};
+                    let mut examined=Vec::new();let mut selected=None::<(usize,u64,Option<Value>)>;
+                    for(i,row)in rows.iter().enumerate().skip(1){
+                        b.branch()?;let comparison=causal_retake::compare(&diagnosis,row,b)?;
+                        let literal=text(&row["value"],"text")?;
+                        let mut evidence=None;let mut preserves=guidance.is_null();
+                        if comparison["improved"]==true&&!guidance.is_null(){
+                            let actual=methodology::evaluate_candidate(q,literal,&row["semanticReadback"],guidance.clone(),b)?;
+                            if let Some(old)=&baseline{
+                                let cmp=methodology::compare_revision_version(old,&actual,true,b)?;
+                                preserves=cmp["lostOrObscuredRules"].as_array().is_some_and(Vec::is_empty)&&
+                                    cmp["newlyExemptExactConstraints"].as_array().is_some_and(Vec::is_empty);
+                            }
+                            evidence=Some(actual);
+                        }
+                        examined.push(json!({"ordinal":i,"literalSha256":sha_text(literal),"comparison":comparison,
+                            "methodologyNoVerifiedRegression":preserves}));
+                        if comparison["improved"]==true&&preserves{
+                            let repaired=comparison["explicitlyRepaired"].as_u64().unwrap_or(0);
+                            if selected.as_ref().is_none_or(|(_,best,_)|repaired>*best){selected=Some((i,repaired,evidence));}
+                        }
+                    }
+                    let ordinal=selected.as_ref().map(|(i,_,_)|*i).unwrap_or(0);
+                    Ok((selected.map(|(i,_,m)|(i,m)),json!({"state":if ordinal>0{"actual-existing-alternative-repairs-explicit-evidence"}else{"incumbent-retained"},
+                        "selectedOrdinal":ordinal,"examined":examined})))
+                });
+                b.limits.work=old;
+                match evaluated{
+                    Ok((selection,receipt))=>{
+                        if let Some((ordinal,evidence))=selection{
+                            observed["result"]["values"].as_array_mut().ok_or("E_INTEGRITY: actual existing causal frontier")?.swap(0,ordinal);
+                            if !guidance.is_null(){method_evidence=evidence;}
+                        }
+                        existing_frontier=receipt;
+                    },
+                    Err(e)if replay.is_none()&&resource(&e.to_string())=>{
+                        b.check()?;existing_frontier=json!({"state":"resource-pending","selectedOrdinal":0});
+                    },Err(e)=>return Err(e)
+                }
+            }
+            if replay.is_some_and(|r|r["existingFrontier"]!=existing_frontier){
+                return Err("E_INTEGRITY: retained existing scoped narrative frontier changed".into())
+            }
+        }
         let mut active_strategy=strategy;
-        let mut attempts=Vec::new();let mut stop=if access{"no-measured-opposing-event-or-unexplained-character-access-change"}else{"no-measured-opposing-causal-or-temporal-relation"};
+        let mut attempts=Vec::new();let mut stop=if strict{"no-measured-explicit-scoped-fact-or-causal-discrepancy"}
+            else if access{"no-measured-opposing-event-or-unexplained-character-access-change"}else{"no-measured-opposing-causal-or-temporal-relation"};
         loop{
             b.check()?;
             if expected.is_some_and(|r|r.len()==attempts.len()){
@@ -735,7 +806,7 @@ Complete draft to revise:
             if observed["result"]["complete"]!=true{stop="incomplete-result";break}
             let current=observed["result"]["values"].as_array().and_then(|r|r.first()).ok_or("E_INCOMPLETE: actual corrective subject")?;
             let literal=text(&current["value"],"text")?;
-            let diagnosis=match b.with_memory_cap(b.limits.memory_bytes/3,|b|causal_retake::diagnose(current,carriage,joint,access,b)){
+            let diagnosis=match b.with_memory_cap(b.limits.memory_bytes/3,|b|causal_retake::diagnose_version(current,carriage,joint,access,strict,revision_anchor.clone(),b)){
                 Ok(Some(v))=>v,Ok(None)=>break,
                 Err(e)if resource(&e.to_string())&&replay.is_none()=>{stop="resource-pending";break},Err(e)=>return Err(e)
             };
@@ -744,6 +815,13 @@ Complete draft to revise:
                     Ok(v)=>method_evidence=Some(v),
                     Err(e)if resource(&e.to_string())&&replay.is_none()=>{stop="methodology-observation-pending";break},Err(e)=>return Err(e)
                 }
+            }
+            // The independently selected K02 procedure was qualified for
+            // the older fixed event/access comparator, not for new strict
+            // temporal fact/one-time occurrence constraints. Use the full
+            // actual diagnosis for those new conflicts.
+            if strict&&diagnosis.feedback["explicitSameTimeOrUniqueOccurrenceContradictions"].as_array().is_some_and(|r|!r.is_empty()){
+                active_strategy=method_trials::BASE;
             }
             let feedback=if active_strategy==method_trials::FOCUSED{causal_retake::focused_feedback(&diagnosis)}else{diagnosis.feedback.clone()};
             let wire=serde_json::to_string(&feedback)?;
@@ -754,7 +832,14 @@ Complete draft to revise:
                 stop="actual-context-capacity-pending";break
             }
             let focus=if active_strategy==method_trials::FOCUSED{"Take the displayed exact relation as the first corrective objective. Preserve the remaining draft; any change must still satisfy the complete independent causal comparator. "}else{""};
-            let correction=if access{
+            let correction=if strict{
+                format!("{base_capture}
+{focus}Review only the actual acquired scoped discrepancies. A directly opposed, explicitly same-time narrator fact concerns the same predicate, exact typed arguments, time and scope; a different time may be a legitimate change. A one-time event discrepancy additionally requires an explicit earlier occurs-once assertion, exact occurrence and an exclusive actual time-order path. Do not treat repeated labels or a recap as another occurrence. Preserve all unrelated facts, voice, quotations and the author's intended revision. Where there is a genuine conflict, explicitly restore the retained supported fact or occurrence, not merely delete the disputed words. Do not infer persistence, direct transitive cause, or exclusivity from a name; intentional retcons and alternate perspectives remain possible. Explain actual access changes where relevant.
+Actual acquired source and candidate evidence:
+{wire}
+Complete draft:
+{literal}")
+            }else if access{
                 format!("{base_capture}
 {focus}Review only actual scoped narrative discrepancies below. Where an unexplained same-character, same-matter access change is observed in successive passages, preserve the current asserted knowledge state and explicate its acquisition, discovery or forgetting if consistent with the owner's plot. A quote, promise, communication or someone else's knowledge does not itself establish a recipient's knowledge. Do not invent a different story state, remove a change, or equate belief with knowledge. Repair implicated event-order paths only as appropriate, preserving unrelated current claims, quotations, voice and Methodology. Intentional time loops, non-linear narration and unreliable speakers remain possible. Do not infer direct transitive cause.
 Actual acquired source and current draft evidence:
@@ -880,7 +965,29 @@ Complete draft:
         if enrolled{
             receipt["procedureStrategy"]=json!(strategy);
             receipt["enrolledProcedurePolicyDigest"]=json!(selected_policy);
-            receipt["fixedComparator"]=json!("fixed-v3-exact-causal-and-control-invariants/1");
+            receipt["fixedComparator"]=json!(if strict{"fixed-v3-exact-causal-and-control-invariants/1-plus-explicit-scoped-facts/1"}else{"fixed-v3-exact-causal-and-control-invariants/1"});
+        }
+        if strict{
+            receipt["existingFrontier"]=existing_frontier;
+            // Do not call a missing or resource-deferred semantic reading
+            // successful correction. Report actual surviving contradictions
+            // only when the exact selected literal can be measured.
+            let mut remaining=Value::Null;
+            if !replay.is_some_and(|r|r["remainingExplicitScopedContradictions"].is_null()){
+                if let Some(carriage)=carriage{
+                    if let Some(row)=observed["result"]["values"].as_array().and_then(|r|r.first()){
+                        let old=b.limits.work;b.limits.work=b.work.saturating_add(old.saturating_sub(b.work)/12);
+                        let measured=b.with_memory_cap(b.limits.memory_bytes/4,|b|
+                            causal_retake::remaining_scoped(row,carriage,revision_anchor.clone(),b));
+                        b.limits.work=old;
+                        match measured{Ok(v)=>remaining=json!(v),
+                            Err(e)if replay.is_none()&&resource(&e.to_string())=>{b.check()?;},
+                            Err(e)=>return Err(e)}
+                    }
+                }
+            }
+            receipt["remainingExplicitScopedContradictions"]=remaining;
+            receipt["completeSemanticTruthEstablished"]=json!(false);
         }
         if replay.is_some_and(|r|r!=&receipt){return Err("E_INTEGRITY: exact retained causal retake receipt changed".into())}
         Ok((observed,captured,method_evidence,Some(receipt)))
@@ -1163,7 +1270,7 @@ Complete draft:
                     let work=b.limits.work;b.limits.work=b.work.saturating_add(work.saturating_sub(b.work)/12);
                     let result=b.with_memory_cap(b.limits.memory_bytes/4,|b|
                         state_frontier::condition(String::new(),carriage,true,None,b,|text,b|{
-                            if q["characterStatePolicy"]!=state_frontier::RELATIONAL_POLICY{return Ok(true)}
+                            if !state_frontier::open(&q["characterStatePolicy"]){return Ok(true)}
                             let bound=self.probe_input_slots("produce/document","tokens",b)?;
                             match self.probe_text("produce/document",&serde_json::to_string(text)?,bound,true,b){
                                 Ok(_)=>Ok(true),Err(e)if e.to_string().starts_with("E_BUDGET: actual native token sequence exceeds")=>Ok(false),Err(e)=>Err(e)

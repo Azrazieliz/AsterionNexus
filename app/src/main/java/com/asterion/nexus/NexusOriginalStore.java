@@ -155,6 +155,23 @@ public final class NexusOriginalStore {
         return adoptPrivateEdition(privateRoot,videoCandidate(privateRoot,identity,edit),length,sha,stop);
     }
 
+    /** Private completed audio output, derived solely from an exact
+     * selected source operation identity. Never accept a caller path. */
+    static File audioCandidate(File privateRoot,String identity,String extension)throws IOException{
+        if(privateRoot==null||!"nexus-library".equals(privateRoot.getName())||identity==null||
+            !identity.matches("nexus-audio-extraction-v2:[a-f0-9]{64}:[1-9][0-9]*:[0-9]+:[0-9]+:[1-9][0-9]*")||
+            !java.util.Set.of("m4a","ogg","webm","mp4").contains(extension))throw new IOException("Invalid audio extraction identity");
+        File files=privateRoot.getAbsoluteFile().getParentFile().getCanonicalFile();
+        File stage=new File(new File(files,"nexus-media-receipts"),sourceKey(identity)+".complete."+extension);
+        if(!stage.equals(stage.getCanonicalFile())||Files.isSymbolicLink(stage.toPath()))throw new IOException("Invalid private audio stage");
+        return stage;
+    }
+    static VerifiedFile adoptAudio(File privateRoot,String identity,String extension,long length,String sha,
+                                   java.util.function.BooleanSupplier stop)throws IOException{
+        if(length<=0||sha==null||!sha.matches("[a-f0-9]{64}"))throw new IOException("Invalid verified audio binding");
+        return adoptPrivateEdition(privateRoot,audioCandidate(privateRoot,identity,extension),length,sha,stop);
+    }
+
     /**
      * Only for a completed on-device draft in the private translation work
      * area, never for a selected original or a provider path. Both the path

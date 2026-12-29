@@ -91,6 +91,17 @@ internal object NexusUnknownSubjectGroups {
     private fun insert(db:SQLiteDatabase,m:Member,id:String,pair:String?,similarity:Double,alternative:Double){
         db.execSQL("INSERT INTO nx_unknown_group_member VALUES(?,?,?,?,?,?,?,?)",arrayOf<Any?>(m.image,id,m.sha,m.raster,m.proof,pair,similarity,alternative))
     }
+    /** Existing exact source-location linkage is not independent
+     * corroboration, even if a distinct raster/encoding was observed. */
+    private fun sharesGroupSource(db:SQLiteDatabase,sha:String,group:String):Boolean{
+        if(!db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='fusion_e08_review_source_links'",null).use{it.moveToFirst()})return false
+        return db.rawQuery("""WITH RECURSIVE linked(sha) AS(
+            SELECT ? UNION SELECT second.source_sha FROM linked
+            JOIN fusion_e08_review_source_links first ON first.source_sha=linked.sha
+            JOIN fusion_e08_review_source_links second ON second.location_key=first.location_key
+            ) SELECT 1 FROM linked JOIN nx_unknown_group_member m ON m.sha=linked.sha WHERE m.group_id=? LIMIT 1""",
+            arrayOf(sha,group)).use{it.moveToFirst()}
+    }
     /** Called with an actual, source-current pair in the same writer
      * transaction. Runner-up is mandatory; a single retrieved neighbor alone
      * cannot establish observed separation. A member of another cohort is
@@ -107,7 +118,8 @@ internal object NexusUnknownSubjectGroups {
             return true
         }
         if(!db.rawQuery("SELECT 1 FROM nx_unknown_group WHERE id=? AND scope=? AND anchor=? AND anchor_proof=?",arrayOf(existing,scope,anchor.image.toString(),anchor.proof)).use{it.moveToFirst()})return false
-        if(db.rawQuery("SELECT 1 FROM nx_unknown_group_member WHERE group_id=? AND (sha=? OR raster=?)",arrayOf(existing,member.sha,member.raster)).use{it.moveToFirst()})return false
+        if(db.rawQuery("SELECT 1 FROM nx_unknown_group_member WHERE group_id=? AND (sha=? OR raster=?)",arrayOf(existing,member.sha,member.raster)).use{it.moveToFirst()}||
+            sharesGroupSource(db,member.sha,existing))return false
         val limits=db.rawQuery("SELECT MIN(anchor_cosine),MAX(alternative),COUNT(*) FROM nx_unknown_group_member WHERE group_id=?",arrayOf(existing)).use{it.moveToFirst();Triple(it.getDouble(0),it.getDouble(1),it.getLong(2))}
         // A more confusing alternative is a reason to keep the candidate
         // separate, not to grow or relabel the old group. The cap bounds ALL
@@ -138,8 +150,25 @@ internal object NexusUnknownSubjectGroups {
             }}
         },admit={ (group,anchor)->
             if(group.lower<=group.alternative)null else {
-                val sample=db.rawQuery("""SELECT m.image,v.witness FROM nx_unknown_group_member m JOIN nx_unknown_view v ON v.image=m.image AND v.proof=m.proof AND v.scope=?
-                    WHERE m.group_id=? ORDER BY CASE WHEN m.image=? THEN 0 ELSE 1 END,m.anchor_cosine,m.image LIMIT 4""",arrayOf(group.scope,group.id,anchor.toString())).use{r->buildList{while(r.moveToNext())add(r.getInt(0) to JSONObject(r.getString(1)))}}
+                // A cohort may predate a later source-family correction.
+                // Search its retained witnesses for distinct actual source
+                // families, not merely the first four image IDs.
+                val sample=mutableListOf<Pair<Int,JSONObject>>();val families=hashSetOf<String>()
+                var offset=0
+                while(sample.size<4){
+                    val page=db.rawQuery("""SELECT m.image,v.witness,m.sha FROM nx_unknown_group_member m JOIN nx_unknown_view v ON v.image=m.image AND v.proof=m.proof AND v.scope=?
+                        WHERE m.group_id=? ORDER BY CASE WHEN m.image=? THEN 0 ELSE 1 END,m.anchor_cosine,m.image LIMIT 32 OFFSET ?""",
+                        arrayOf(group.scope,group.id,anchor.toString(),offset.toString())).use{r->buildList{
+                            while(r.moveToNext())add(Triple(r.getInt(0),JSONObject(r.getString(1)),r.getString(2)))
+                        }}
+                    if(page.isEmpty())break
+                    offset+=page.size
+                    for((image,witness,sha) in page){
+                        val family=com.ailm.android.runtime.StandaloneRuntime.e08ReviewSourceFamily(sha)
+                        if(families.add(family))sample.add(image to witness)
+                        if(sample.size>=4)break
+                    }
+                }
                 if(sample.size<3)null else group.copy(sample=sample).takeIf(currentSample)
             }
         })

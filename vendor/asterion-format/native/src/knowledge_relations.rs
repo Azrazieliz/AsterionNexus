@@ -17,29 +17,36 @@ pub(crate) fn discover(rows:&Value,brief:&str,b:&mut Budget<'_>)->Result<Value>{
     if rows.is_null(){return Ok(Value::Null)}
     let originals=rows.as_array().ok_or("E_TYPE: written originals")?;
     if originals.is_empty(){return Ok(Value::Null)}
-    let (hashes,vocabulary,omitted)=observations::index(originals,brief,b)?;
+    let (hashes,vocabulary,document_terms)=observations::index(originals,brief,b)?;
     let n=originals.len()as u64;
     let rate=|premise:u64,outcome:u64|(outcome as f64+1.)/(premise as f64+2.);
-    let sizes=vocabulary.iter().map(|(_,mask)|mask.count()).collect::<Vec<_>>();
-    // Retain only the best single and joint cue for each target while
-    // searching. Ties preserve original traversal order; no cubic heap.
+    let sizes=vocabulary.iter().map(|(_,ids)|ids.len()as u64).collect::<Vec<_>>();
+    // Sparse exact counts from reciprocal postings. Unobserved combinations
+    // cannot satisfy the two-source support test, so there is no need to
+    // traverse vocabulary cubed or restrict the admitted terms by frequency.
+    let map_cost=u64::from(usize::BITS-vocabulary.len().max(1).leading_zeros()).checked_mul(64).ok_or("E_LIMIT: sparse relation count work")?;
     type Candidate=(f64,u64,usize,usize,usize);
     let mut best=BTreeMap::<(usize,bool),Candidate>::new();let mut count=0u64;
     for (i,(_,a)) in vocabulary.iter().enumerate(){
-        for (j,(_,z)) in vocabulary.iter().enumerate().skip(i){
-            b.charge((vocabulary.len()as u64).checked_mul(100*observations::blocks(originals.len()))
-                .ok_or("E_LIMIT: association search work")?,0)?;
-            let joint=a.intersection(z);let matches=joint.count();
+        b.check()?;
+        let pairs=observed_counts(a,&document_terms,map_cost,b)?;
+        for (&j,&matches) in pairs.range(i..){
             if matches<2{continue}
-            for (k,(_,target)) in vocabulary.iter().enumerate(){
-                if k%128==0{b.check()?;}
-                if k==i||k==j{continue}
-                let support=joint.common(target);
-                if support<2{continue}
-                let baseline=if i==j{rate(n,sizes[k])}else{rate(sizes[i],a.common(target)).max(rate(sizes[j],z.common(target)))};
+            let z=&vocabulary[j].1;
+            let joint=if i==j{a.clone()}else{intersect(a,z,b)?};
+            if joint.len()as u64!=matches{return Err("E_INVARIANT: reciprocal pair support".into());}
+            let targets=observed_counts(&joint,&document_terms,map_cost,b)?;
+            // Single-cue baselines are exact co-occurrences, including
+            // counterexamples outside this narrower observed joint.
+            for (k,support) in targets{
+                if k==i||k==j||support<2{continue}
+                let target=&vocabulary[k].1;
+                let baseline=if i==j{rate(n,sizes[k])}else{
+                    rate(sizes[i],*pairs.get(&k).unwrap_or(&0)).max(rate(sizes[j],intersection_count(z,target,b)?))
+                };
                 let lift=rate(matches,support)-baseline;
                 if lift>0.{
-                    count+=1;
+                    count=count.checked_add(1).ok_or("E_LIMIT: examined association count")?;
                     let candidate=(lift,support,i,j,k);
                     let current=best.entry((k,i!=j)).or_insert(candidate);
                     if lift>current.0||lift==current.0&&support>current.1{*current=candidate;}
@@ -51,33 +58,73 @@ pub(crate) fn discover(rows:&Value,brief:&str,b:&mut Budget<'_>)->Result<Value>{
     candidates.sort_by(|a,z|z.0.total_cmp(&a.0).then_with(||z.1.cmp(&a.1))
         .then_with(||(a.2,a.3,a.4).cmp(&(z.2,z.3,z.4))));
     let mut rules=Vec::new();
-    // The existing three-role decoder reserves one u128 progress lane.
-    // A rule can reach many observations without another beam-state bit.
-    for (lift,_,i,j,k) in candidates.into_iter().take(32){
-        let joint=vocabulary[i].1.intersection(&vocabulary[j].1);
-        let support=joint.intersection(&vocabulary[k].1);
-        let exceptions=joint.without(&vocabulary[k].1);
+    // Retain every measured winning relation from the admitted vocabulary.
+    // A response which cannot fit the actual memory grant is an explicit
+    // resource failure, never an apparently complete 32-rule graph.
+    let rule_count=candidates.len() as u64;
+    let wire_workspace=rule_count.checked_mul(observations::blocks(originals.len()).checked_mul(96)
+        .and_then(|n|n.checked_add(2048)).ok_or("E_LIMIT: relation wire size")?)
+        .ok_or("E_LIMIT: relation graph size")?;
+    if wire_workspace>b.limits.memory_bytes/4{return Err("E_RESOURCE_EXHAUSTED: full observed relation graph".into());}
+    b.charge(wire_workspace,0)?;
+    for (lift,_,i,j,k) in candidates{
+        let joint=intersect(&vocabulary[i].1,&vocabulary[j].1,b)?;
+        let mut support=Mask::new(originals.len());let mut exceptions=Mask::new(originals.len());
+        b.charge((joint.len()as u64).checked_mul(map_cost).ok_or("E_LIMIT: evidence wire work")?,0)?;
+        for source in joint{
+            if vocabulary[k].1.binary_search(&source).is_ok(){support.set(source);}else{exceptions.set(source);}
+        }
         let mut cues=vec![&vocabulary[i].0];
         if i!=j{cues.push(&vocabulary[j].0);}
         rules.push(json!({"when":cues,"associate":vocabulary[k].0,"conditionalGain":lift,
             "supportMask":support.wire(),"exceptionMask":exceptions.wire(),"recurrent":support.count(),"exceptions":exceptions.count()}));
     }
     let examined=vocabulary.len();
-    drop(vocabulary);
+    drop(vocabulary);drop(document_terms);
     let geometry=spatial(originals,b)?;
     let semantic=crate::native_program::semantic_memory::from_written_originals(originals,b)?;
     Ok(json!({"geometry":geometry,"schema":observations::schema(originals.len()),"originals":hashes,"rules":rules,
         "semanticMemory":semantic["memory"],"semanticReasoning":semantic,
-        "searched":count,"searchedTerms":examined,"omittedTerms":omitted,"canonical":false,"causality":"unknown"}))
+        "searched":count,"searchedTerms":examined,"omittedTerms":0,"canonical":false,"causality":"unknown"}))
 }
+
+fn observed_counts(documents:&[usize],document_terms:&[Vec<usize>],cost:u64,b:&mut Budget<'_>)->Result<BTreeMap<usize,u64>>{
+    let mut counts=BTreeMap::<usize,u64>::new();
+    for &source in documents{
+        let terms=document_terms.get(source).ok_or("E_INVARIANT: sparse source ordinal")?;
+        b.charge((terms.len()as u64).checked_mul(cost).and_then(|n|n.checked_add(64)).ok_or("E_LIMIT: sparse observation count")?,0)?;
+        for &term in terms{
+            let count=counts.entry(term).or_default();*count=count.checked_add(1).ok_or("E_LIMIT: sparse association support")?;
+        }
+    }
+    Ok(counts)
+}
+fn shared(a:&[usize],z:&[usize],b:&mut Budget<'_>,mut accept:impl FnMut(usize))->Result<u64>{
+    b.charge((a.len()as u64).checked_add(z.len()as u64).and_then(|n|n.checked_mul(16)).ok_or("E_LIMIT: source intersection work")?,0)?;
+    let mut i=0;let mut j=0;let mut count=0u64;
+    while i<a.len()&&j<z.len(){match a[i].cmp(&z[j]){
+        std::cmp::Ordering::Less=>i+=1,std::cmp::Ordering::Greater=>j+=1,
+        std::cmp::Ordering::Equal=>{accept(a[i]);count+=1;i+=1;j+=1;}
+    }}
+    Ok(count)
+}
+fn intersect(a:&[usize],z:&[usize],b:&mut Budget<'_>)->Result<Vec<usize>>{
+    let mut result=Vec::new();result.try_reserve_exact(a.len().min(z.len()))?;
+    shared(a,z,b,|i|result.push(i))?;Ok(result)
+}
+fn intersection_count(a:&[usize],z:&[usize],b:&mut Budget<'_>)->Result<u64>{shared(a,z,b,|_|{})}
 
 pub(crate) struct Guidance{
     targets:Vec<String>,
-    requirements:Vec<u128>,
+    // Actual dependency order (not a fixed-width state word). Each node
+    // needs at most two preceding cue nodes; a topological sweep proves
+    // their transitive presence without materializing dense closures.
+    requirements:Vec<(usize,Vec<usize>)>,
     pins:Vec<Value>,
     paths:Vec<Value>,
     withheld:Vec<String>,
 }
+pub(crate) struct Frontier{eligible:Vec<bool>,present:usize}
 struct Link{
     cues:Vec<String>,
     target:String,
@@ -95,17 +142,22 @@ impl Guidance{
         let rows=input.as_array().filter(|r|r.len()<=6).ok_or("E_TYPE: writing Knowledge roster")?;
         if rows.is_empty(){return Ok(Self{targets:vec![],requirements:vec![],pins,paths:vec![],withheld:vec![]})}
         let links_count=rows.iter().try_fold(0u64,|n,row|n.checked_add(row["relations"]["rules"].as_array().map_or(0,Vec::len)as u64)
-            .filter(|&n|n<=96).ok_or("E_LIMIT: lexical mechanism inventory"))?;
+            .ok_or("E_LIMIT: lexical mechanism inventory"))?;
         let roots=rows.iter().try_fold(0usize,|n,row|n.checked_add(row["relations"]["originals"].as_array().map_or(0,Vec::len))
             .ok_or("E_LIMIT: writing source population"))?;
         // Independent IDs are interned once across roles. Each link, path
         // or temporary union carries only words over that shared roster.
         let per_mask=observations::blocks(roots).checked_mul(4).ok_or("E_LIMIT: writing evidence words")?;
-        let memory=per_mask.checked_mul(2*links_count+16).and_then(|v|v.checked_add((roots as u64).checked_mul(512)?))
+        let memory=links_count.checked_mul(2).and_then(|n|n.checked_add(16)).and_then(|n|per_mask.checked_mul(n))
+            .and_then(|v|v.checked_add((roots as u64).checked_mul(512)?))
             .and_then(|v|v.checked_add((brief.len()as u64).checked_mul(96)?))
-            .and_then(|v|v.checked_add(65536+links_count*10240)).ok_or("E_LIMIT: writing association workspace")?;
+            .and_then(|v|v.checked_add(links_count.checked_mul(10240)?.checked_add(65536)?))
+            .ok_or("E_LIMIT: writing association workspace")?;
         budget.reserve(memory)?;
-        budget.charge((roots as u64).checked_mul(2048).and_then(|n|n.checked_add(rows.len() as u64*links_count*links_count*128))
+        // Bounded by actual input and complete source-mask traversal, not a
+        // fixed 96-link roster. Ambiguity checks below use indexed keys.
+        let per_link=per_mask.checked_mul(128).and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: association link work")?;
+        budget.charge((roots as u64).checked_mul(2048).and_then(|n|n.checked_add(links_count.checked_mul(per_link)?.checked_mul(rows.len()as u64)?))
             .ok_or("E_LIMIT: writing association traversal")?,cancel)?;
         let mut registry=BTreeMap::new();
         let words=terms(brief);
@@ -126,7 +178,7 @@ impl Guidance{
                 pins.push(json!({"namespace":row["namespace"],"revision":row["revision"],"sha256":row["sha256"],"profile":role}));
                 continue
             }
-            // Only the three existing lexical roles may consume bitset slots.
+            // Preserve the established three lexical-role authorities.
             if !matches!(role,"K01"|"K02"|"K03"){return Err("E_TYPE: unsupported lexical role".into())}
             let originals=graph["originals"].as_array().filter(|v|v.len()>=3).ok_or("E_EVIDENCE: writing sources")?;
             let mut ids=BTreeSet::new();let mut slots=Vec::with_capacity(originals.len());
@@ -139,7 +191,7 @@ impl Guidance{
             }
             let semantic=graph["semanticMemory"]["schema"]=="asterion.semantic-memory/1"&&
                 graph["semanticMemory"]["signatures"].as_object().is_some_and(|s|!s.is_empty());
-            let rules=graph["rules"].as_array().filter(|a|a.len()<=32&&(!a.is_empty()||semantic)).ok_or("E_INCOMPLETE: no supported associations or retained semantic vocabulary")?;
+            let rules=graph["rules"].as_array().filter(|a|!a.is_empty()||semantic).ok_or("E_INCOMPLETE: no supported associations or retained semantic vocabulary")?;
             for rule in rules{
                 let cues=rule["when"].as_array().filter(|a|(1..=2).contains(&a.len())).ok_or("E_TYPE: cue arity")?;
                 let term=rule["associate"].as_str().filter(|t|!t.is_empty()&&t.len()<=48).ok_or("E_TYPE: observed term")?;
@@ -163,7 +215,9 @@ impl Guidance{
         // Only bridge distinct roles with disjoint original evidence. Never
         // close cycles by feeding a derived term back into the same file.
         // Each layer reads the preceding layer, independent of input order.
-        links.sort_by_key(|l|(l.exceptions,std::cmp::Reverse(l.support),l.role.clone(),l.target.clone(),l.cues.clone()));
+        links.sort_by(|l,r|(l.exceptions,std::cmp::Reverse(l.support),&l.role,&l.target,&l.cues)
+            .cmp(&(r.exceptions,std::cmp::Reverse(r.support),&r.role,&r.target,&r.cues)));
+        let ambiguous=links.iter().filter(|l|l.ambiguous).map(|l|(&l.target,&l.cues)).collect::<BTreeSet<_>>();
         let mut paths=Vec::new();
         let mut withheld=BTreeSet::new();
         let mut reached=BTreeMap::<String,(BTreeSet<String>,Mask)>::new();
@@ -180,7 +234,7 @@ impl Guidance{
                     used.extend(r.iter().cloned());sources.union(s);
                 }
                 if !valid||used.contains(&link.role)||sources.overlap(&link.sources){continue}
-                if link.ambiguous||links.iter().any(|other|other.target==link.target&&other.cues==link.cues&&other.ambiguous){
+                if ambiguous.contains(&(&link.target,&link.cues)){
                     withheld.insert(link.target.clone());continue
                 }
                 used.insert(link.role.clone());sources.union(&link.sources);
@@ -192,50 +246,73 @@ impl Guidance{
             reached.extend(next);
         }
         withheld.retain(|term|!reached.contains_key(term));
-        // Each earlier dependency occupies one bit. Three rosters with
-        // 32 rules each fit without a per-beam graph or term allocation.
         let targets=reached.into_keys().collect::<Vec<_>>();
-        let mut requirements=vec![0u128;targets.len()];
+        let mut requirements=Vec::with_capacity(targets.len());
         for path in &paths{
             let target=path["associate"].as_str().ok_or("E_TYPE: association target")?;
             let k=targets.binary_search_by(|s|s.as_str().cmp(target)).map_err(|_|"E_TYPE: unreachable term")?;
+            let mut cues=Vec::new();
             for cue in path["when"].as_array().ok_or("E_TYPE: association cue")?{
                 let cue=cue.as_str().ok_or("E_TYPE: cue")?;
-                if let Ok(i)=targets.binary_search_by(|s|s.as_str().cmp(cue)){
-                    requirements[k]|=(1u128<<i)|requirements[i];
-                }
+                if let Ok(i)=targets.binary_search_by(|s|s.as_str().cmp(cue)){cues.push(i);}
             }
+            requirements.push((k,cues));
         }
         Ok(Self{targets,requirements,pins,paths,withheld:withheld.into_iter().collect()})
     }
     pub(crate) fn active(&self)->bool{!self.targets.is_empty()}
-    // Reserve at most the structural-progress lane. All other beams and
-    // final likelihoods remain the decoder's. No new tokens are injected.
-    pub(crate) fn frontier(&self,raw:&[u8])->(u128,usize){
-        let Some(colon)=raw.iter().position(|&x|x==b':')else{return (0,0)};
-        let body=&raw[colon+1..];
-        // An unfinished word or UTF-8 scalar cannot unlock its dependents.
-        let end=body.iter().rposition(|x|x.is_ascii()&&!x.is_ascii_alphanumeric()).map_or(0,|i|i+1);
-        let mut present=0u128;
-        if let Ok(text)=std::str::from_utf8(&body[..end]){
-            for term in text.split(|c:char|!c.is_alphanumeric()).filter(|v|(2..=48).contains(&v.len())){
-                if let Ok(i)=self.targets.binary_search(&term.to_lowercase()){present|=1u128<<i;}
+    pub(crate) fn frontier_bytes(&self)->Result<u64>{
+        (self.targets.len()as u64).checked_mul(3).and_then(|n|n.checked_add(1024)).ok_or("E_LIMIT: lexical progress workspace".into())
+    }
+    pub(crate) fn frontier_work(&self,bytes:usize)->Result<u64>{
+        (bytes as u64).checked_mul(128).and_then(|n|n.checked_add((self.targets.len()as u64).checked_mul(16)?.checked_add(1024)?)).ok_or("E_LIMIT: lexical progress work".into())
+    }
+    pub(crate) fn remaining_work(&self,bytes:usize)->Result<u64>{
+        (self.targets.len()as u64).checked_mul(48).and_then(|n|n.checked_add(bytes as u64)).ok_or("E_LIMIT: lexical remaining work".into())
+    }
+    // Reserve only one structural-progress lane. Do not inject a token or
+    // restrict model likelihood. Large graphs use actual bounded scratch.
+    pub(crate) fn frontier(&self,raw:&[u8])->Frontier{
+        let Some(colon)=raw.iter().position(|&x|x==b':')else{return Frontier{eligible:vec![false;self.targets.len()],present:0};};
+        let mut present=vec![false;self.targets.len()];
+        {
+            let body=&raw[colon+1..];
+            let end=body.iter().rposition(|x|x.is_ascii()&&!x.is_ascii_alphanumeric()).map_or(0,|i|i+1);
+            if let Ok(text)=std::str::from_utf8(&body[..end]){
+                for term in text.split(|c:char|!c.is_alphanumeric()).filter(|v|(2..=48).contains(&v.len())){
+                    if let Ok(i)=self.targets.binary_search(&term.to_lowercase()){present[i]=true;}
+                }
             }
         }
-        let mut eligible=0u128;
-        for (i,&needed) in self.requirements.iter().enumerate(){
-            if needed & !present==0&&present&(1u128<<i)==0{eligible|=1u128<<i;}
+        let mut qualified=vec![false;self.targets.len()];
+        let mut eligible=vec![false;self.targets.len()];
+        for (i,cues) in &self.requirements{
+            let ancestors=cues.iter().all(|&cue|qualified[cue]);
+            qualified[*i]=ancestors&&present[*i];
+            eligible[*i]=ancestors&&!present[*i];
         }
-        (eligible,present.count_ones()as usize)
+        Frontier{eligible,present:present.into_iter().filter(|&p|p).count()}
     }
-    pub(crate) fn remaining(&self,raw:&[u8],frontier:(u128,usize))->usize{
+    pub(crate) fn remaining(&self,raw:&[u8],frontier:&Frontier)->usize{
         let Some(colon)=raw.iter().position(|&x|x==b':')else{return 49};
         let suffix=raw[colon+1..].rsplit(|x|x.is_ascii()&&!x.is_ascii_alphanumeric()).next().unwrap_or_default();
-        let base=(self.targets.len()-frontier.1)*50;
-        if suffix.is_empty(){return base+49}
-        base+self.targets.iter().enumerate().filter(|(i,t)|frontier.0&(1u128<<*i)!=0&&
+        let base=(self.targets.len()-frontier.present).saturating_mul(50);
+        if suffix.is_empty(){return base.saturating_add(49)}
+        base.saturating_add(self.targets.iter().enumerate().filter(|(i,t)|frontier.eligible[*i]&&
             t.as_bytes().get(..suffix.len()).is_some_and(|v|v.eq_ignore_ascii_case(suffix)))
-            .map(|(_,t)|t.len()-suffix.len()).min().unwrap_or(49)
+            .map(|(_,t)|t.len()-suffix.len()).min().unwrap_or(49))
+    }
+    pub(crate) fn annotation_budget(&self,results:usize,capacity:usize,budget:&mut crate::owned_inference::Budget,cancel:&std::sync::atomic::AtomicBool)->Result<()>{
+        // All activated paths and evidence pins are retained in each result;
+        // charge their actual extent instead of assuming 32 rules per role.
+        let mut bytes=65536u64;
+        for v in self.pins.iter().chain(self.paths.iter()){
+            bytes=bytes.checked_add(crate::native_program::value_bytes(v,budget.max_bytes,0)?.checked_mul(4).ok_or("E_LIMIT: guidance annotation extent")?).ok_or("E_LIMIT: guidance annotation extent")?;
+        }
+        bytes=bytes.checked_add((self.targets.len()as u64).checked_add(self.withheld.len()as u64).and_then(|n|n.checked_mul(512)).ok_or("E_LIMIT: guidance annotations")?).ok_or("E_LIMIT: guidance annotations")?;
+        budget.reserve(bytes.checked_mul(results as u64).ok_or("E_LIMIT: guidance result bytes")?)?;
+        let per=(capacity as u64).checked_add(1024).and_then(|n|n.checked_mul(32)).and_then(|n|n.checked_add(bytes)).ok_or("E_LIMIT: guidance result work")?;
+        budget.charge(per.checked_mul(results as u64).ok_or("E_LIMIT: guidance result work")?,cancel)
     }
     pub(crate) fn annotate(&self,results:&mut [Value]){
         if self.pins.is_empty(){return}
@@ -245,7 +322,7 @@ impl Guidance{
             let missing=self.paths.iter().filter(|path|{
                 let present=|s:&Value|s.as_str().is_some_and(|v|words.contains(v));
                 present(&path["associate"])&&path["when"].as_array().is_some_and(|cues|cues.iter().any(|cue|
-                    cue.as_str().is_some_and(|s|self.targets.iter().any(|t|t==s))&&!present(cue)))
+                    cue.as_str().is_some_and(|s|self.targets.binary_search_by(|t|t.as_str().cmp(s)).is_ok())&&!present(cue)))
             }).collect::<Vec<_>>();
             row["knowledge"]=json!({"missingBridges":missing,"sources":self.pins,"matched":used,"activated":self.targets,"paths":self.paths,"withheld":self.withheld,"canonicalClaim":false});
         }
@@ -376,4 +453,22 @@ mod population_tests{
         assert!(Guidance::bind(&rows,"dawn",&mut budget,&cancel)?.targets.contains(&"mist".to_string()));
         Ok(())
     }
+    #[test]
+    fn full_graph_progress_has_no_128_bit_boundary()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let rules=(0..180).map(|i|json!({"when":["dawn"],"associate":format!("term{i:03}"),
+            "recurrent":2,"exceptions":0,"supportMask":3,"exceptionMask":0})).collect::<Vec<_>>();
+        let roots=(1..=3).map(|i|format!("{:064x}",i)).collect::<Vec<_>>();
+        let mut budget=crate::owned_inference::Budget::new(64<<20,100_000_000);
+        let rows=json!([{"profile":"K02","relations":{"canonical":false,"schema":observations::LEGACY,
+            "originals":roots,"rules":rules}}]);
+        let guidance=Guidance::bind(&rows,"dawn",&mut budget,&cancel)?;
+        assert_eq!(guidance.targets.len(),180);
+        let frontier=guidance.frontier(b"{\"text\":\"term179 ");
+        assert_eq!(frontier.present,1);
+        assert!(frontier.eligible[178]);assert!(!frontier.eligible[179]);
+        assert!(guidance.remaining(b"{\"text\":\"term179 term178",&frontier)<guidance.remaining(b"{\"text\":\"term179 xyz",&frontier));
+        Ok(())
+    }
+
 }

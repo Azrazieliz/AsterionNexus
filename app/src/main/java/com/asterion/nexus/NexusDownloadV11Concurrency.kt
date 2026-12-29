@@ -9,6 +9,7 @@ import java.util.concurrent.Executors
 internal object NexusDownloadV11Concurrency {
     class FirstTurns(modules:Collection<String>){
         private val waiting=ConcurrentHashMap.newKeySet<String>().apply{addAll(modules)}
+        fun admitted(module:String){waiting.add(module)}
         fun attempted(module:String){waiting.remove(module)}
         // Each module can open its own second lane after its own first
         // attempt. An unrelated stalled first claim is not a global barrier.
@@ -30,6 +31,129 @@ internal object NexusDownloadV11Concurrency {
             val tasks=modules.map{module->pool.submit<T>{try{run(module,first)}finally{first.attempted(module)}}}
             return tasks.map{task->runCatching{task.get()}}
         }finally{pool.shutdownNow()}
+    }
+    /** Wake-local lifecycle admission only. Signals coalesce to the most
+     * recent requested generation per module; no work, transfer or provider
+     * selection enters this monitor. Closing and a concurrent request are
+     * atomic, so an unaccepted nudge can request the next Android wake. */
+    class WakeAdmission{
+        data class Snapshot(val sequence:Long,val global:Long,val targeted:Map<String,Long>){
+            fun generation(module:String)=maxOf(global,targeted[module]?:0L)
+        }
+        private val monitor=java.lang.Object()
+        private var sequence=0L
+        private var global=0L
+        private var closed=false
+        private val targeted=hashMapOf<String,Long>()
+        fun request(module:String?=null):Boolean=synchronized(monitor){
+            if(closed)return@synchronized false
+            sequence=Math.addExact(sequence,1L)
+            if(module==null){global=sequence;targeted.clear()}else targeted[module]=sequence
+            monitor.notifyAll();true
+        }
+        fun snapshot():Snapshot=synchronized(monitor){Snapshot(sequence,global,HashMap(targeted))}
+        fun signalCompletion(){synchronized(monitor){monitor.notifyAll()}}
+        fun await(sequence:Long,ms:Long){synchronized(monitor){if(!closed&&this.sequence==sequence)monitor.wait(ms)}}
+        fun closeIfUnchanged(sequence:Long):Boolean=synchronized(monitor){
+            if(this.sequence!=sequence||closed)return@synchronized false
+            closed=true;monitor.notifyAll();true
+        }
+        fun close(){synchronized(monitor){closed=true;monitor.notifyAll()}}
+    }
+    /** The existing Android job owns the lifetime; independently admitted
+     * module agents own their own discovery and two byte paths. An inactive
+     * newly registered/resumed module can enter immediately without waiting
+     * for an unrelated running Future. One agent per module, and a stopped
+     * module cannot restart until its previous lifetime actually settled. */
+    fun runAdmittedModules(admission:WakeAdmission,modules:()->Collection<String>,enabled:(String)->Boolean,
+                           stop:()->Boolean,cancel:()->Unit,onFailure:(String,Throwable)->Unit={_,_->},
+                           run:(String,FirstTurns)->Boolean):Boolean{
+        val first=FirstTurns(emptyList())
+        val pool=Executors.newCachedThreadPool{r->Thread(r,"nexus-v11-module").apply{isDaemon=true}}
+        val active=linkedMapOf<String,java.util.concurrent.Future<Result<Boolean>>>()
+        val launched=hashMapOf<String,Long>()
+        val deferred=hashMapOf<String,Pair<Long,Long>>()
+        var available=emptyList<String>();var loaded=Long.MIN_VALUE
+        var progress=false;var interrupted=false;var stopping=false;var refreshFailed=false
+        try{
+            while(true){
+                // Reap only settled lifetimes. No wait on one particular
+                // module or collection-wide transfer result.
+                for((module,task) in active.entries.toList())if(task.isDone){
+                    active.remove(module)
+                    val result=runCatching{task.get()}.fold({it},{Result.failure<Boolean>(it)})
+                    if(result.getOrDefault(false))progress=true
+                    result.exceptionOrNull()?.let{onFailure(module,it)}
+                }
+                if(stop()&&!stopping){stopping=true;cancel();admission.close()}
+                if(stopping){
+                    if(active.isEmpty())return progress
+                }else{
+                    val requested=admission.snapshot()
+                    if(loaded!=requested.sequence){
+                        val observed=runCatching{modules().distinct()}
+                        if(observed.isSuccess){available=observed.getOrThrow();loaded=requested.sequence;refreshFailed=false}
+                        else{
+                            val failure=checkNotNull(observed.exceptionOrNull())
+                            if(active.isEmpty())throw failure
+                            // A failed catalogue of module names must not
+                            // cancel unrelated active transfers. Retry on
+                            // the same still-pending admission generation.
+                            onFailure("module-admission",failure);refreshFailed=true
+                        }
+                    }
+                    if(loaded==requested.sequence){
+                        for(module in available){
+                            if(stop())break
+                            val generation=requested.generation(module)
+                            if(module in active||launched[module]?.let{it>=generation}==true)continue
+                            val retry=deferred[module]
+                            if(retry!=null&&retry.first==generation&&System.nanoTime()-retry.second<0L)continue
+                            val admitted=runCatching{enabled(module)}
+                            if(admitted.isFailure){onFailure(module,checkNotNull(admitted.exceptionOrNull()));continue}
+                            if(!admitted.getOrThrow())continue
+                            first.admitted(module)
+                            try{
+                                active[module]=pool.submit<Result<Boolean>>{
+                                    try{runCatching{run(module,first)}}finally{
+                                        first.attempted(module);admission.signalCompletion()
+                                    }
+                                }
+                                launched[module]=generation;deferred.remove(module)
+                            }catch(t:Throwable){
+                                first.attempted(module)
+                                // Resource admission for one module is not
+                                // permission to cancel other modules already
+                                // acquiring. Retry while the wake/resources
+                                // still exist, without a tight launch loop.
+                                deferred[module]=generation to (System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(2))
+                                if(retry?.first!=generation)onFailure(module,t)
+                            }
+                        }
+                        if(active.isEmpty()&&!stop()&&admission.closeIfUnchanged(requested.sequence))return progress
+                    }
+                }
+                try{admission.await(if(refreshFailed)admission.snapshot().sequence else loaded,if(stopping)100L else if(refreshFailed)1000L else 250L)}
+                catch(_:InterruptedException){interrupted=true;stopping=true;cancel();admission.close()}
+                // During cancellation a closed admission does not wait;
+                // allow the already-running transfer threads to unwind
+                // cooperatively before releasing their wake.
+                if(stopping&&active.isNotEmpty()){
+                    try{Thread.sleep(100L)}catch(_:InterruptedException){interrupted=true;cancel()}
+                }
+            }
+        }finally{
+            admission.close()
+            if(active.isNotEmpty())cancel()
+            // Do not release module admission while any exact worker is
+            // still settling its private stage or publication journal.
+            pool.shutdown()
+            while(!pool.isTerminated){
+                try{pool.awaitTermination(250L,java.util.concurrent.TimeUnit.MILLISECONDS)}
+                catch(_:InterruptedException){interrupted=true;cancel()}
+            }
+            if(interrupted)Thread.currentThread().interrupt()
+        }
     }
     /** A work with many independent members may borrow its module's unused
      * second byte lane. A waiting sibling has priority; there are never more

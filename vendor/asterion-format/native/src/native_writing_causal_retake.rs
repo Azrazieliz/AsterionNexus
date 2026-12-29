@@ -4,6 +4,7 @@
 //! remain untouched. No story fact is promoted to canonical truth.
 use super::*;
 #[path="native_writing_access_retake.rs"]mod access_retake;
+#[path="native_writing_scoped_fact_retake.rs"]mod scoped_fact;
 use std::collections::{BTreeMap,BTreeSet,VecDeque};
 type Edge=(String,String,String,String); // scope, relation family, from, to
 type Graph=BTreeMap<(String,String),BTreeMap<String,BTreeMap<String,Value>>>;
@@ -143,20 +144,34 @@ fn reading_policy(obs:&Value,prior:&Graph,joint:bool,b:&mut Budget<'_>)->Result<
     }
     Ok(out)
 }
-pub(super) struct Diagnosis{parser:Value,prior:Graph,current:Reading,pub feedback:Value,joint:bool,access:Option<(access_retake::Prior,access_retake::Conflicts)>}
+pub(super) struct Diagnosis{parser:Value,prior:Graph,current:Reading,pub feedback:Value,joint:bool,access:Option<(access_retake::Prior,access_retake::Conflicts)>,
+    scoped:Option<(scoped_fact::Prior,scoped_fact::Conflicts)>}
 pub(super) fn diagnose(row:&Value,carriage:&Value,joint:bool,access_enabled:bool,b:&mut Budget<'_>)->Result<Option<Diagnosis>>{
+    diagnose_version(row,carriage,joint,access_enabled,false,None,b)
+}
+pub(super) fn diagnose_version(row:&Value,carriage:&Value,joint:bool,access_enabled:bool,scoped_enabled:bool,
+    revised_source:Option<String>,b:&mut Budget<'_>)->Result<Option<Diagnosis>>{
     if carriage["schema"]!="asterion.writing-narrative-carriage/1"||carriage["independentAcceptance"]!=false||carriage["canonicalWrite"]!=false{return Ok(None)}
     let literal=text(&row["value"],"text")?;
     let Some(observation)=compact_narrative_observation(literal,&row["semanticReadback"],b)?else{return Ok(None)};
     let parser=observation["parserProgramDigest"].clone();
-    let prior=prior_graph(carriage,&parser,b)?;
+    // A contextual owner revision uses the explicitly revised source as
+    // the authority for the scoped comparator. Do not repair unrelated
+    // causal paths against older narration merely because it was retained.
+    let prior=if revised_source.is_some(){Graph::new()}else{prior_graph(carriage,&parser,b)?};
     let current=reading_policy(&observation,&prior,joint,b)?;
     let access=if access_enabled{
         let prior=access_retake::prior(carriage,&parser,b)?;
         let conflicts=access_retake::diagnose(&prior,&observation,b)?;
         Some((prior,conflicts))
     }else{None};
-    if current.conflicts.is_empty()&&current.joint.is_empty()&&access.as_ref().is_none_or(|(_,c)|c.is_empty()){return Ok(None)}
+    let scoped=if scoped_enabled{
+        let prior=scoped_fact::prior(carriage,&parser,revised_source,b)?;
+        let conflicts=scoped_fact::diagnose(&prior,&observation,b)?;
+        Some((prior,conflicts))
+    }else{None};
+    if current.conflicts.is_empty()&&current.joint.is_empty()&&access.as_ref().is_none_or(|(_,c)|c.is_empty())&&
+        scoped.as_ref().is_none_or(|(_,c)|c.is_empty()){return Ok(None)}
     let mut conflicts=Vec::new();
     for(e,reverse)in &current.conflicts{
         let links=&prior[&(e.0.clone(),e.1.clone())];
@@ -178,7 +193,20 @@ pub(super) fn diagnose(row:&Value,carriage:&Value,joint:bool,access_enabled:bool
         feedback["schema"]=json!("asterion.writing-scoped-causal-retake-diagnosis/3");
         feedback["unexplainedCharacterAccessChanges"]=access_retake::feedback(conflicts);
     }
-    Ok(Some(Diagnosis{parser,prior,current,feedback,joint,access}))
+    if let Some((_,conflicts))=&scoped{
+        feedback["schema"]=json!("asterion.writing-scoped-causal-retake-diagnosis/4");
+        feedback["explicitSameTimeOrUniqueOccurrenceContradictions"]=scoped_fact::feedback(conflicts);
+    }
+    Ok(Some(Diagnosis{parser,prior,current,feedback,joint,access,scoped}))
+}
+/// Independent actual selected literal recheck; unavailable parser or
+/// resource evidence is not a measured zero. Prior effective source
+/// custody remains the same as the comparator used for actual selection.
+pub(super) fn remaining_scoped(row:&Value,carriage:&Value,revision_anchor:Option<String>,b:&mut Budget<'_>)->Result<Option<usize>>{
+    let literal=text(&row["value"],"text")?;
+    let Some(observation)=compact_narrative_observation(literal,&row["semanticReadback"],b)?else{return Ok(None)};
+    let prior=scoped_fact::prior(carriage,&observation["parserProgramDigest"],revision_anchor,b)?;
+    Ok(Some(scoped_fact::diagnose(&prior,&observation,b)?.len()))
 }
 /// Keep the *complete* diagnosed invariants as the actual comparator; only
 /// the acquired Writer's corrective context is focused on one exact witness.
@@ -189,7 +217,9 @@ pub(super) fn focused_feedback(d:&Diagnosis)->Value{
     // addresses an exact access discrepancy before event order, then repeats
     // diagnosis on the selected actual draft. This is a strategy, not an
     // additional artistic or narrative score.
-    for key in ["unexplainedCharacterAccessChanges","opposingEarlierScopedRelations","jointTemporalConflicts"]{
+    let keys:&[&str]=if d.scoped.is_some(){&["explicitSameTimeOrUniqueOccurrenceContradictions","unexplainedCharacterAccessChanges","opposingEarlierScopedRelations","jointTemporalConflicts"]}
+        else{&["unexplainedCharacterAccessChanges","opposingEarlierScopedRelations","jointTemporalConflicts"]};
+    for &key in keys{
         if let Some(rows)=feedback[key].as_array_mut(){
             if selected{rows.clear();}
             else if !rows.is_empty(){rows.truncate(1);selected=true;}
@@ -239,6 +269,7 @@ fn compare_observation(d:&Diagnosis,obs:&Value,b:&mut Budget<'_>)->Result<Value>
     let mut missing=Vec::new();let mut opposing_unrelated=Vec::new();
     for(key,claim)in &d.current.claims{
         b.branch()?;
+        if d.scoped.as_ref().is_some_and(|(_,c)|c.contains_key(key)){continue}
         if let Some(e)=edge(claim){if d.current.conflicts.contains_key(&e)||d.current.joint.contains_key(&e){continue}}
         if let Some(negative)=claim["atom"]["negative"].as_bool(){
             let mut contrary=claim.clone();contrary["atom"]["negative"]=json!(!negative);
@@ -280,7 +311,14 @@ fn compare_observation(d:&Diagnosis,obs:&Value,b:&mut Budget<'_>)->Result<Value>
         newly_access=comparison.newly_unexplained;
         Some((initial.len(),comparison))
     }else{None};
-    let mut result=json!({"improved":repaired>0&&newly_opposing==0&&newly_joint==0&&newly_access==0&&missing.is_empty()&&opposing_unrelated.is_empty()&&unsupported_removal==0&&unsupported_access==0&&next_count<initial_count,
+    let mut newly_scoped=0;let mut unsupported_scoped=0;
+    let scoped_comparison=if let Some((prior,initial))=&d.scoped{
+        let comparison=scoped_fact::compare(prior,initial,obs,b)?;
+        initial_count+=initial.len();next_count+=comparison.remaining;repaired+=comparison.repaired;
+        newly_scoped=comparison.newly_opposing;unsupported_scoped=comparison.unsupported_removal;
+        Some((initial.len(),comparison))
+    }else{None};
+    let mut result=json!({"improved":repaired>0&&newly_opposing==0&&newly_joint==0&&newly_access==0&&newly_scoped==0&&missing.is_empty()&&opposing_unrelated.is_empty()&&unsupported_removal==0&&unsupported_access==0&&unsupported_scoped==0&&next_count<initial_count,
         "initialOpposingRelations":d.current.conflicts.len(),"remainingOpposingRelations":next.conflicts.len(),"explicitlyRepaired":repaired,
         "unverifiedRemovedRelations":unsupported_removal,"newOpposingRelations":newly_opposing,"missingUnrelatedClaimDigests":missing,"newlyNegatedUnrelatedClaimDigests":opposing_unrelated,
         "causalOrderDoesNotEstablishChronology":true,"canonicalTruthEstablished":false,"qualityAccepted":false});
@@ -296,6 +334,14 @@ fn compare_observation(d:&Diagnosis,obs:&Value,b:&mut Budget<'_>)->Result<Value>
         result["explicitlyExplainedAccessChanges"]=json!(comparison.repaired);
         result["unverifiedRemovedAccessChanges"]=json!(comparison.unsupported_removal);
         result["characterAccessChangeReversalAccepted"]=json!(false);
+    }
+    if let Some((initial,comparison))=scoped_comparison{
+        result["initialExplicitScopedContradictions"]=json!(initial);
+        result["remainingExplicitScopedContradictions"]=json!(comparison.remaining);
+        result["newExplicitScopedContradictions"]=json!(comparison.newly_opposing);
+        result["explicitlyRepairedScopedContradictions"]=json!(comparison.repaired);
+        result["unverifiedRemovedScopedContradictions"]=json!(comparison.unsupported_removal);
+        result["untimedStatePersistenceOrEventUniquenessAssumed"]=json!(false);
     }
     Ok(result)
 }

@@ -99,7 +99,7 @@ object NexusMediaActions {
         operation(activity,"Inspect audio tracks","Checking selected original",
             work={NexusAudioExtraction.tracks(activity.applicationContext,item(activity,uri))}){tracks->
             tracks.onSuccess{available->
-                if(available.isEmpty()){message(activity,"Audio extraction","No supported AAC track. Original retained.");return@onSuccess}
+                if(available.isEmpty()){message(activity,"Audio extraction","No supported lossless audio track. Original retained.");return@onSuccess}
                 AlertDialog.Builder(activity).setTitle("Select audio track")
                     .setItems(available.map{it.description}.toTypedArray()){_,which->
                         val selected=available[which]
@@ -120,9 +120,9 @@ object NexusMediaActions {
         }
     }
     fun trimAudio(activity:Activity,uri:Uri){
-        operation(activity,"Inspect original audio","Checking selected recording",work={NexusAudioExtraction.tracks(activity.applicationContext,item(activity,uri))}){tracks->
+        operation(activity,"Inspect original audio","Checking selected recording",work={NexusAudioExtraction.tracks(activity.applicationContext,item(activity,uri)).filter{it.intervalSupported}}){tracks->
             tracks.onSuccess{available->
-                if(available.isEmpty()){message(activity,"Trim audio","This lossless trim currently requires an AAC original. No original changed.");return@onSuccess}
+                if(available.isEmpty()){message(activity,"Trim audio","No exact packet interval without unresolved priming or pre-roll. Whole-track extraction remains available where supported. Original retained.");return@onSuccess}
                 AlertDialog.Builder(activity).setTitle("Select audio track").setItems(available.map{it.description}.toTypedArray()){_,which->
                     val box=LinearLayout(activity).apply{orientation=LinearLayout.VERTICAL;setPadding(24,12,24,0)}
                     val start=EditText(activity).apply{hint="Start (seconds)";inputType=android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL;setText("0")}

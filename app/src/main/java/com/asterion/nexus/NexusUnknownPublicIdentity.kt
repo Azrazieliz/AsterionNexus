@@ -97,21 +97,30 @@ internal object NexusUnknownPublicIdentity {
         }finally{db.endTransaction()}
         return true
     }
-    private fun lead(db:SQLiteDatabase,group:String):Lead?{
+    private fun lead(db:SQLiteDatabase,group:String,s:CancellationSignal):Lead?{
         val pairs=db.rawQuery("SELECT DISTINCT work,character FROM nx_unknown_public_claim WHERE group_id=? LIMIT 2",arrayOf(group)).use{r->buildList{
             while(r.moveToNext())add(NexusPublicIdentityLead.Pairing(r.getString(0),r.getString(1)))
         }}
         val pair=pairs.singleOrNull()?:return null
-        val supporting=db.rawQuery("""SELECT a.image,a.proof,a.publisher,a.publication,a.sha,a.raster,b.image,b.proof,b.publisher,b.publication,b.sha,b.raster
-            FROM nx_unknown_public_claim a JOIN nx_unknown_public_claim b ON b.group_id=a.group_id AND b.image>a.image
-            WHERE a.group_id=? AND a.publisher<>b.publisher AND a.publication<>b.publication AND a.sha<>b.sha AND a.raster<>b.raster
-            ORDER BY a.image,b.image,a.publisher,b.publisher,a.publication,b.publication LIMIT 1""",arrayOf(group)).use{r->
-            if(!r.moveToFirst())null else listOf(0,6).map{i->Stored(r.getInt(i),r.getString(i+1),NexusPublicIdentityLead.Claim(pair,r.getString(i+2),r.getString(i+3),r.getString(i+4),r.getString(i+5)))}
-        }?:return null
-        return Lead(pair,p.digest(p.canonical(JSONArray(supporting.map{it.proof}))),supporting)
+        var offset=0
+        var supporting:List<Stored>?=null
+        while(supporting==null){
+            s.throwIfCanceled()
+            val candidates=db.rawQuery("""SELECT a.image,a.proof,a.publisher,a.publication,a.sha,a.raster,b.image,b.proof,b.publisher,b.publication,b.sha,b.raster
+                FROM nx_unknown_public_claim a JOIN nx_unknown_public_claim b ON b.group_id=a.group_id AND b.image>a.image
+                WHERE a.group_id=? AND a.publisher<>b.publisher AND a.publication<>b.publication AND a.sha<>b.sha AND a.raster<>b.raster
+                ORDER BY a.image,b.image,a.publisher,b.publisher,a.publication,b.publication LIMIT 32 OFFSET ?""",arrayOf(group,offset.toString())).use{r->buildList{
+                    while(r.moveToNext())add(listOf(0,6).map{i->Stored(r.getInt(i),r.getString(i+1),NexusPublicIdentityLead.Claim(pair,r.getString(i+2),r.getString(i+3),r.getString(i+4),r.getString(i+5)))})
+                }}
+            if(candidates.isEmpty())return null
+            offset+=candidates.size
+            supporting=candidates.firstOrNull{rows->s.throwIfCanceled();rows.map{StandaloneRuntime.e08ReviewSourceFamily(it.claim.original)}.distinct().size==rows.size}
+        }
+        val exact=checkNotNull(supporting)
+        return Lead(pair,p.digest(p.canonical(JSONArray(exact.map{it.proof}))),exact)
     }
     private fun stillCurrent(c:Context,db:SQLiteDatabase,cursor:Cursor,ref:CoreOwnerArtworkAnalysis.Ref,lead:Lead,s:CancellationSignal):Boolean{
-        if(!cursorCurrent(db,cursor))return false
+        if(!cursorCurrent(db,cursor)||lead.supporting.map{StandaloneRuntime.e08ReviewSourceFamily(it.claim.original)}.distinct().size!=lead.supporting.size)return false
         return NexusDownloadV11Store(c).use{catalogue->lead.supporting.all{stored->
             val witness=witnesses(db,cursor.group,ref,0,stored.image).singleOrNull()?:return@all false
             stored in observe(c,catalogue,witness,s)
@@ -269,7 +278,7 @@ internal object NexusUnknownPublicIdentity {
         fun defer(delay:Long){db.execSQL("UPDATE nx_unknown_public_eligibility SET due=? WHERE group_id=? AND token=?",arrayOf<Any?>(System.currentTimeMillis()+delay,group,cursor.token))}
         try{
             if(!cursor.complete)return advance(c,db,cursor,ref,s)
-            val candidate=lead(db,group)?:run{consume();return true}
+            val candidate=lead(db,group,s)?:run{consume();return true}
             if(!stillCurrent(c,db,cursor,ref,candidate,s)){consume();return true}
             val opening=NexusK07LivingIndex.opening(c,s);val pair=candidate.pairing
             if(paused(c,opening.identity,pair.work)){defer(24L*60*60*1000);return false}

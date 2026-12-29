@@ -183,4 +183,62 @@ class NexusDownloadV11ConcurrencyTest {
         }
         assertTrue(result.isFailure);assertEquals(1,siblingCompleted.get())
     }
+
+    @Test fun activeWakeAdmitsNewAndResumedModulesWithoutWaitingForStalledOriginal(){
+        val admission=NexusDownloadV11Concurrency.WakeAdmission()
+        val registered=java.util.concurrent.CopyOnWriteArrayList(listOf("Books","Audio","Paused"))
+        val enabled=java.util.concurrent.ConcurrentHashMap.newKeySet<String>().apply{addAll(listOf("Books","Audio"))}
+        val stop=java.util.concurrent.atomic.AtomicBoolean(false)
+        val counts=java.util.concurrent.ConcurrentHashMap<String,AtomicInteger>()
+        val simultaneous=java.util.concurrent.ConcurrentHashMap<String,AtomicInteger>()
+        val booksStarted=CountDownLatch(1);val releaseBooks=CountDownLatch(1)
+        val audioFirst=CountDownLatch(1);val audioAgain=CountDownLatch(1)
+        val customBoth=CountDownLatch(2);val customRelease=CountDownLatch(1);val customAgain=CountDownLatch(1)
+        val resumed=CountDownLatch(1)
+        val failure=java.util.concurrent.atomic.AtomicReference<Throwable?>()
+        val result=java.util.concurrent.atomic.AtomicBoolean(false)
+        val controller=Thread{
+            try{
+                result.set(NexusDownloadV11Concurrency.runAdmittedModules(admission,{registered.toList()},
+                    {it in enabled},{stop.get()},{stop.set(true)},{_,error->failure.compareAndSet(null,error)}){module,first->
+                    val active=simultaneous.computeIfAbsent(module){AtomicInteger()}
+                    check(active.incrementAndGet()==1){"Two active agents for one module"}
+                    val turn=counts.computeIfAbsent(module){AtomicInteger()}.incrementAndGet()
+                    try{
+                        when(module){
+                            "Books"->{first.attempted(module);booksStarted.countDown();check(releaseBooks.await(10,TimeUnit.SECONDS))}
+                            "Audio"->{first.attempted(module);if(turn==1)audioFirst.countDown()else audioAgain.countDown()}
+                            "Custom"->if(turn==1){
+                                NexusDownloadV11Concurrency.runAgent(module,discover={},lane={lane->
+                                    if(lane==1)first.attempted(module)else first.awaitSecondary(module){stop.get()}
+                                    customBoth.countDown();check(customRelease.await(8,TimeUnit.SECONDS))
+                                })
+                            }else{first.attempted(module);customAgain.countDown()}
+                            "Paused"->{first.attempted(module);resumed.countDown()}
+                        }
+                        true
+                    }finally{active.decrementAndGet()}
+                })
+            }catch(t:Throwable){failure.set(t)}
+        }
+        controller.start()
+        try{
+            assertTrue(booksStarted.await(3,TimeUnit.SECONDS))
+            assertTrue(audioFirst.await(3,TimeUnit.SECONDS))
+            registered.add("Custom");enabled.add("Custom")
+            assertTrue(admission.request("Custom"))
+            assertTrue("Both custom lanes must enter before unrelated Books settles",customBoth.await(3,TimeUnit.SECONDS))
+            assertTrue(admission.request("Audio"))
+            assertTrue("An already idle ordinary module can re-enter",audioAgain.await(3,TimeUnit.SECONDS))
+            assertTrue(admission.request("Paused"));assertEquals(1L,resumed.count)
+            enabled.add("Paused");assertTrue(admission.request("Paused"));assertTrue(resumed.await(3,TimeUnit.SECONDS))
+            assertTrue(admission.request("Custom"));assertEquals(1,simultaneous.getValue("Custom").get())
+            customRelease.countDown();assertTrue(customAgain.await(3,TimeUnit.SECONDS))
+            assertEquals(1L,releaseBooks.count)
+            releaseBooks.countDown();controller.join(6000)
+            assertTrue(!controller.isAlive&&result.get())
+            assertEquals(null,failure.get())
+            assertTrue(!admission.request("After closed wake"))
+        }finally{stop.set(true);releaseBooks.countDown();customRelease.countDown();admission.signalCompletion();controller.join(6000)}
+    }
 }

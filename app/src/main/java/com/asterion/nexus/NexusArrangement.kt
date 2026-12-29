@@ -261,7 +261,7 @@ internal object NexusArrangement {
             val artistMacro=artistModel?.optString("macroAccentPolicy")=="asterion.artist-macro-accent-relation/1"||
                 artistModel?.optString("macroTransitionPolicy")=="asterion.artist-acoustic-transition-grammar/1"
             val macroRecordMaximum=Math.addExact(
-                Math.addExact((if(macroLanguageAvailable)5120 else 4096)+(if(artistMacro)512 else 0)+(if(ensembleTrajectory!=null)512 else 0)+(if(songClock?.harmony!=null)2048 else 0)+(if(autoPartition)512 else 0)+(if(autoGoal&&macroAvailable)1024 else 0)+(if(harmonicVocabulary)1792 else 0)+(if(timbreVocabulary)2048 else 0)+(if(globalForm)512 else 0),
+                Math.addExact((if(macroLanguageAvailable)5120 else 4096)+(if(artistMacro)512 else 0)+(if(dynamicsSource?.has("ordinaryExpressionRelation")==true)1024 else 0)+(if(ensembleTrajectory!=null)512 else 0)+(if(songClock?.harmony!=null)2048 else 0)+(if(autoPartition)512 else 0)+(if(autoGoal&&macroAvailable)1024 else 0)+(if(harmonicVocabulary)1792 else 0)+(if(timbreVocabulary)2048 else 0)+(if(globalForm)512 else 0),
                     if(autoPartition)Math.addExact(1536,Math.multiplyExact(6,p.utf8(brief).size)) else 0),
                 learnedRoute?.let{p.utf8(p.canonical(it)).size}?:0)
             val edition=NexusSoundEstimate.edition(layout,pin.revision)
@@ -487,6 +487,13 @@ internal object NexusArrangement {
             if(harmonicJoin){record.put("harmonicJoinPolicy",HARMONIC_JOIN);selected=select(record)}
             val causalArtist=causalHistoryAvailable&&artist!=null&&!barMemory&&!retained(selected.work)
             if(causalArtist){record.put("artistDynamicsPolicy",CAUSAL_ARTIST);selected=select(record)}
+            // Only ordinary independent instrumental creation with the exact
+            // selected K05 source and no approved incumbent acoustic operator.
+            // Retained work remains bound to its old request.
+            val ordinaryExpression=dynamicsSource?.optJSONObject("ordinaryExpressionRelation")?.takeIf{
+                route==null&&approvedTask==null&&!barMemory&&songClock==null&&originalRoleContexts==null&&knowledge.length()==0&&causalHistoryAvailable&&sidecarAvailable&&!retained(selected.work)
+            }
+            ordinaryExpression?.let{record.put("ordinaryArtistExpressionPolicy",it.getString("schema"));selected=select(record)}
             val sectionRelation=autoPartition&&macroAvailable&&causalHistoryAvailable&&macroLanguageAvailable&&!retained(selected.work)
             if(sectionRelation){record.put("actualSectionRelationPolicy",SECTION_RELATION);selected=select(record)}
             val headroomBridge=route==null&&approvedTask==null&&!barMemory&&!retained(selected.work)
@@ -662,6 +669,35 @@ internal object NexusArrangement {
                             pcm.seek(44L+(position-macroSpan)*stride);pcm.readFully(bytes)
                             q.put("macroPriorPcm24Hex",p.hex(bytes))
                         }
+                        var expressionWindows=0L;var expressionFrames=0L;var expressionGain=0.0
+                        fun expressionReceipt(proof:JSONObject?,data:ByteArray){
+                            if(proof==null)return
+                            require(ordinaryExpression!=null&&proof.getString("policy")==ordinaryExpression.getString("schema")&&proof.optBoolean("quantizedReadback")&&
+                                !proof.optBoolean("sourceAudioReplayed",true)&&!proof.optBoolean("qualityAccepted",true)&&
+                                proof.getString("pcmSha256")==p.hex(MessageDigest.getInstance("SHA-256").digest(data)))
+                            val offset=proof.getInt("deliveryOffset");val frames=proof.getInt("measuredFrames");val hop=maxOf(1,(rate+50)/100)
+                            require(offset>=0&&frames/hop>=20&&offset.toLong()+frames<=data.size.toLong()/stride)
+                            // Read the delivered PCM independently, never the
+                            // producer's prediction, and recover the same
+                            // quantized 10-ms energy relation on restart.
+                            var count=0L;var rises=0L;var sum=0.0;var square=0.0;var prior:Double?=null
+                            for(k in 0 until frames/hop){
+                                signal.throwIfCanceled();var energy=0.0
+                                for(ch in 0 until channels)for(i in 0 until hop){
+                                    val at=(offset+k*hop+i)*stride+ch*3
+                                    val code=(data[at].toInt() and 255) or ((data[at+1].toInt() and 255) shl 8) or (data[at+2].toInt() shl 16)
+                                    val v=code/8388608.0;energy+=v*v
+                                }
+                                energy/=hop*channels;prior?.let{if(energy>it)rises++};prior=energy;count++;sum+=energy;square+=energy*energy
+                            }
+                            require(square>0&&count>1)
+                            val observed=doubleArrayOf(rises.toDouble()/(count-1),(1-sum*sum/(square*count)).coerceIn(0.0,1.0))
+                            val after=proof.getJSONArray("after")
+                            require((0..1).all{kotlin.math.abs(observed[it]-after.getDouble(it))<=1e-10})
+                            val before=proof.getJSONArray("before");val target=proof.getDouble("target");val residual=proof.getDouble("afterResidual")
+                            val initial=kotlin.math.abs(before.getDouble(1)-target);require(residual>=0&&residual+1e-6<initial)
+                            expressionWindows++;expressionFrames+=frames;expressionGain+=initial-residual
+                        }
                         var realizedMacros=0L;var matchedMacros=0L;var replannedMacros=0L;var totalMacroDistance=0L
                         var artistRealized=0L;var artistMatched=0L;var artistReplanned=0L;var artistDistance=0L
                         var artistThrough=0L;var artistKnowledgeDigest:String?=null
@@ -790,6 +826,7 @@ internal object NexusArrangement {
                                 chain=hash(data,proof,macroBytes)
                                 require(chain.contentEquals(expected)){"Arrangement journal differs from recorded samples"}
                                 recordReceipts(macroRow?.optJSONObject("receipts"))
+                                expressionReceipt(macroRow?.optJSONObject("ordinaryArtistExpression"),data)
                                 harmonicReceipt(macroRow?.optJSONObject("harmonicGoal"),n,macroPcmSha.orEmpty())
                                 harmonicRetake(macroRow?.optJSONObject("harmonicContinuityRetake"),position,n,macroPcmSha.orEmpty())
                                 timbreRetakeReceipt(macroRow?.optJSONObject("timbreRetake"),position,n,macroPcmSha.orEmpty())
@@ -857,6 +894,7 @@ internal object NexusArrangement {
                                     if(emergentRhythm)put("emergentRhythmPolicy",EMERGENT_RHYTHM)
                                     if(transitionDraw)put("transitionDrawPolicy",TRANSITION_DRAW)
                                     if(causalArtist)put("artistDynamicsPolicy",CAUSAL_ARTIST)
+                                    ordinaryExpression?.let{put("ordinaryArtistExpression",it)}
                                     if(sectionRelation)put("sectionClock",sectionClock(section))
                                 }
                                     .put("knowledge",knowledge)
@@ -952,6 +990,8 @@ internal object NexusArrangement {
                                         "The collected samples differ from the native Sound window"
                                     }
                                 }
+                                val expressionProof=r.optJSONObject("ordinaryArtistExpression")
+                                expressionReceipt(expressionProof,data)
                                 harmonicReceipt(harmonicProof,n,if(harmonicProof!=null)r.getJSONObject("delivery").getString("sha256") else "")
                                 val retuneProof=r.optJSONObject("harmonicContinuityRetake")
                                 harmonicRetake(retuneProof,position,n,if(retuneProof!=null)r.getJSONObject("delivery").getString("sha256") else "")
@@ -976,6 +1016,7 @@ internal object NexusArrangement {
                                         .put("pcmSha256",p.hex(MessageDigest.getInstance("SHA-256").digest(data)))
                                         .put("plan",r.optJSONObject("acousticMacroPlan")?:JSONObject.NULL)
                                     history?.let{row.put("historyDigest",it.getString("digest"))}
+                                    if(expressionProof!=null)row.put("ordinaryArtistExpression",expressionProof)
                                     if(sectionProof!=null)row.put("sectionRelation",sectionProof)
                                     if(harmonicProof!=null)row.put("harmonicGoal",harmonicProof)
                                     if(retuneProof!=null)row.put("harmonicContinuityRetake",retuneProof)
@@ -1023,6 +1064,9 @@ internal object NexusArrangement {
                         }
                         pcm.setLength(waveBytes);pcm.fd.sync();log.fd.sync()
                         signal.throwIfCanceled()
+                        if(ordinaryExpression!=null)record.put("ordinaryArtistExpressionSummary",JSONObject().put("policy",ordinaryExpression.getString("schema"))
+                            .put("source",dynamicsSource?.getString("source")).put("measuredDeliveryWindows",expressionWindows)
+                            .put("measuredDeliveryFrames",expressionFrames).put("verifiedResidualGain",expressionGain).put("qualityAccepted",false))
                         if(sectionFeedback!=null)record.put("actualAcousticSectionOutcomes",sectionFeedback.complete())
                         if(ensembleMacro)record.put("actualEnsembleMacroDecisions",ensembleMacroDecisions)
                         songClock?.harmony?.let{record.put("measuredSongHarmony",JSONObject().put("policy",NexusOriginalSongClock.HARMONY)

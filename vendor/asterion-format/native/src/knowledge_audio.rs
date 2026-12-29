@@ -10,6 +10,7 @@ use serde_json::{json,Value};
 #[path="knowledge_voice_register.rs"] pub(crate) mod register;
 #[path="knowledge_artist_macro.rs"] pub(crate) mod macro_grammar;
 #[path="knowledge_audio_stream.rs"] pub(crate) mod stream;
+#[path="knowledge_artist_ordinary_expression.rs"] pub(crate) mod ordinary_expression;
 type Bands=[f64;4];
 pub(crate) struct Recording{pub samples:Vec<f64>,pub rate:u32}
 pub(crate) fn read(raw:&[u8],b:&mut Budget<'_>)->Result<Recording>{

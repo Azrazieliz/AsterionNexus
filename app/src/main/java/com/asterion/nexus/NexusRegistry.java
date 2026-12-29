@@ -663,6 +663,21 @@ public final class NexusRegistry {
         });
     }
 
+    /** Exact verified private audio extraction only. The operation's
+     * derived path and full digest are rechecked beneath the existing
+     * publication lock; originals cannot be substituted as stages. */
+    Item adoptAudio(String identity,String extension,String name,String mime,NexusMediaOutputProof.Proof proof,
+                    java.util.function.BooleanSupplier stopped)throws IOException{
+        String expected=switch(extension){case "m4a","mp4"->"audio/mp4";case "ogg"->"audio/ogg";case "webm"->"audio/webm";default->"";};
+        if(name==null||!name.endsWith("."+extension)||name.contains("/")||name.contains("\\")||!expected.equals(mime)||expected.isEmpty()||proof==null)
+            throw new IOException("Invalid verified audio edition");
+        return NexusPublicationLock.withLock(app.getFilesDir(),()->{
+            NexusOriginalStore.VerifiedFile bytes=NexusOriginalStore.adoptAudio(privateRoot,identity,extension,proof.bytes(),proof.sha256(),stopped);
+            if(stopped.getAsBoolean())throw new InterruptedIOException("Audio registration paused");
+            return registerVerified(bytes,name,mime,"nexus-derivative","device",NexusOriginalStore.sourceKey(identity),true,null,null,null);
+        });
+    }
+
     /** The caller supplies no file or URI. Only the translation worker's
      * private scratch name for this exact source, revision and format is
      * eligible for a zero-copy transfer. Other intake paths still copy. */

@@ -12,6 +12,7 @@ internal class NexusWritingStateFrontier(private val policy:String=POLICY,privat
     companion object {
         const val POLICY="source-character-state/1"
         const val RELATIONAL_POLICY="source-character-relations/2"
+        const val SCOPED_EVENT_POLICY="source-character-event-relations/3"
         private val predicates=setOf("knows","learns","discovers","forgets")
         private val actors=setOf("character","person","agent","speaker","recipient")
         private val p=NexusCorpusProtocol
@@ -37,7 +38,7 @@ internal class NexusWritingStateFrontier(private val policy:String=POLICY,privat
          * arguments, rather than a fixed vocabulary of names or actions.
          * Different predicates/polarities sharing exact arguments remain
          * distinct observations; no inferred transition/exclusive state. */
-        internal fun relationalTracks(parser:String,claim:JSONObject):List<Track>{
+        internal fun relationalTracks(parser:String,claim:JSONObject,scopedEvent:Boolean=false):List<Track>{
             if(claim.optString("commitment")!="asserted"||!claim.isNull("speaker"))return emptyList()
             val atom=claim.optJSONObject("atom")?:return emptyList()
             val predicate=atom.optString("predicate").takeIf(String::isNotBlank)?:return emptyList()
@@ -50,10 +51,24 @@ internal class NexusWritingStateFrontier(private val policy:String=POLICY,privat
                     term.has("literal")&&!term.isNull("literal")&&term.get("literal") !is JSONObject&&term.get("literal") !is org.json.JSONArray)})return emptyList()
             val relation=p.digest(JSONObject().put("parser",parser).put("scope",scope).put("typedArguments",args))
             val variant=p.digest(JSONObject().put("predicate",predicate).put("negative",atom.getBoolean("negative")))
-            return actual.filter{it.optString("type") in actors&&it.optString("entity").isNotBlank()}.map{actor->
+            val out=actual.filter{it.optString("type") in actors&&it.optString("entity").isNotBlank()}.map{actor->
                 val actorKey=p.digest(JSONObject().put("parser",parser).put("scope",scope).put("actor",actor))
                 Track(p.digest(relation+":"+actorKey),actorKey,false,false,variant)
-            }.distinctBy{it.key}
+            }.toMutableList()
+            if(scopedEvent){
+                fun time(term:JSONObject)=term.optString("type") in setOf("time","instant")
+                // Explicit time anchors and typed event identities remain
+                // actual acquired roles. Never group every occurrence of a
+                // similar action or infer uniqueness from an event name.
+                val temporal=actual.any(::time)
+                val unique=predicate=="occurs-once"&&actual.size==1&&actual[0].optString("type")=="event"
+                if(temporal||unique)for(term in actual.filter{time(it)||it.optString("type")=="event"&&it.optString("entity").isNotBlank()}){
+                    val role=p.digest(JSONObject().put("parser",parser).put("scope",scope).put("actualRole",term))
+                    val key=p.digest("scoped-event-role:"+role)
+                    out+=Track(key,role,false,false,p.digest(relation+":"+variant))
+                }
+            }
+            return out.distinctBy{it.key}
         }
 
     }
@@ -67,7 +82,8 @@ internal class NexusWritingStateFrontier(private val policy:String=POLICY,privat
     private var exhausted=false
     private val sourcePins=linkedMapOf<Int,String>()
     private var retainedBytes=0L
-    private fun tracks(parser:String,claim:JSONObject)=if(policy==RELATIONAL_POLICY)relationalTracks(parser,claim)
+    private fun openPolicy()=policy==RELATIONAL_POLICY||policy==SCOPED_EVENT_POLICY
+    private fun tracks(parser:String,claim:JSONObject)=if(openPolicy())relationalTracks(parser,claim,policy==SCOPED_EVENT_POLICY)
         else listOfNotNull(track(parser,claim))
     private fun sourcePin(row:JSONObject)=row.getString("literalSha256")+":"+
         row.optJSONObject("narrativeObservation")?.let{p.digest(it)}.orEmpty()
@@ -78,7 +94,7 @@ internal class NexusWritingStateFrontier(private val policy:String=POLICY,privat
     fun select(index:Int,resolved:(Int)->JSONObject,included:Set<Int>,budget:Long,pins:Map<Int,String>?=null):List<Int>{
         if(index<=1||budget<=0)return emptyList()
         if(through>index||through>0&&resolved(through).getString("literalSha256")!=lastSha||
-            policy==RELATIONAL_POLICY&&sourcePins.any{(number,pin)->(pins?.get(number)?:sourcePin(resolved(number)))!=pin})reset()
+            openPolicy()&&sourcePins.any{(number,pin)->(pins?.get(number)?:sourcePin(resolved(number)))!=pin})reset()
         if(exhausted&&(available()/32)>maxOf(retainedBytes,byTrack.size*640L))reset()
         if(exhausted)return emptyList()
         for(section in through+1..index){
@@ -112,7 +128,7 @@ internal class NexusWritingStateFrontier(private val policy:String=POLICY,privat
             }
             activeActors=recent
             through=section;lastSha=row.getString("literalSha256")
-            if(policy==RELATIONAL_POLICY){
+            if(openPolicy()){
                 if(retainedBytes+192L>available()/32){exhausted=true;return emptyList()}
                 retainedBytes+=192L;sourcePins[section]=pins?.get(section)?:sourcePin(row)
             }
@@ -127,7 +143,7 @@ internal class NexusWritingStateFrontier(private val policy:String=POLICY,privat
             val row=resolved(section);val observation=checkNotNull(row.optJSONObject("narrativeObservation"))
             Math.addExact(Math.addExact(row.getLong("bytes"),p.utf8(p.canonical(observation)).size.toLong()),512L)
         }
-        val recalledActors=if(policy==RELATIONAL_POLICY)included.flatMap{number->
+        val recalledActors=if(openPolicy())included.flatMap{number->
             val row=resolved(number);val observed=row.optJSONObject("narrativeObservation")?:return@flatMap emptyList()
             val claims=observed.getJSONArray("claims");val parser=observed.getString("parserProgramDigest")
             (0 until claims.length()).flatMap{tracks(parser,claims.getJSONObject(it)).map{t->t.actor}}
@@ -135,7 +151,7 @@ internal class NexusWritingStateFrontier(private val policy:String=POLICY,privat
         val ordered=byTrack.values.sortedWith(compareByDescending<History>{it.actor in activeActors}
             .thenByDescending{it.actor in recalledActors}.thenByDescending{it.latest}.thenBy{it.actor})
         for(track in ordered){
-            val variantSources=if(policy==RELATIONAL_POLICY)track.variants.values.flatMap{listOf(it.first,it.second)}else emptyList()
+            val variantSources=if(openPolicy())track.variants.values.flatMap{listOf(it.first,it.second)}else emptyList()
             val group=(listOfNotNull(track.previous,track.latest,track.lastTransition,track.lastKnown,track.lastUnknown)+variantSources)
                 .distinct().filter{it !in included&&it !in selected}
             val amount=group.fold(0L){total,section->Math.addExact(total,cost(section))}

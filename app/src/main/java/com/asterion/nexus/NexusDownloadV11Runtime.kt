@@ -54,6 +54,7 @@ internal object NexusDownloadV11Runtime {
     private val reservations=ConcurrentHashMap<String,Long>()
     private val wakeRunning=AtomicBoolean(false)
     private val nudge=AtomicBoolean(false)
+    private var wakeAdmission:NexusDownloadV11Concurrency.WakeAdmission?=null
     private val commonDeliveryHold=AtomicLong(0L)
     private val inFlightContent=ConcurrentHashMap<String,String>()
     private class SharedContentPending:IOException("Another module is delivering these exact bytes; staged original retained")
@@ -87,7 +88,7 @@ internal object NexusDownloadV11Runtime {
         val probe=transient("https://www.bing.com/",objective.module,"Objective discovery")
         val edit=prefs(c).edit().remove(pollKey(probe,Scope.OBJECTIVE,objective.id)).remove("alias:"+pollKey(probe,Scope.OBJECTIVE,objective.id))
         NexusDownloadV11Store(c).use{store->for(source in store.sources(objective.module)){val key=pollKey(source,Scope.OBJECTIVE,objective.id);edit.remove(key).remove("alias:"+key)}}
-        edit.apply();kick(c)
+        edit.apply();kick(c,objective.module)
     }
     /** Retry only the selected entry following an explicit refresh or
      * account recovery; other sites and history checkpoints are untouched. */
@@ -101,7 +102,7 @@ internal object NexusDownloadV11Runtime {
             for(objective in db.objectives(module))edit.remove(pollKey(source,Scope.OBJECTIVE,objective.id))
             edit.apply()
         }
-        kick(c)
+        kick(c,module)
     }
     fun searchCanContinue(context:Context,module:String?,sourceId:String?,query:String):Boolean{
         val term=query.trim()
@@ -119,11 +120,24 @@ internal object NexusDownloadV11Runtime {
     fun paused(c:Context,module:String)=prefs(c).getBoolean("paused:"+module,false)
     fun pause(c:Context,module:String,paused:Boolean){
         check(prefs(c).edit().putBoolean("paused:"+module,paused).commit())
-        if(paused)current[module]?.set(true) else kick(c)
+        if(paused)current[module]?.set(true) else kick(c,module)
     }
-    fun kick(context:Context){
-        if(wakeRunning.get()){nudge.set(true);return}
+    fun kick(context:Context)=kickModules(context,null)
+    fun kick(context:Context,module:String)=kickModules(context,listOf(module))
+    @Synchronized private fun kickModules(context:Context,modules:List<String>?){
+        if(wakeRunning.get()){
+            // A live Android wake can admit the actual module now. Only
+            // a nudge racing its admission closure needs the next OS wake.
+            if(modules==null){
+                if(wakeAdmission?.request()!=true)nudge.set(true)
+            }else for(module in modules.distinct())if(wakeAdmission?.request(module)!=true)nudge.set(true)
+            return
+        }
         schedule(context,0L)
+    }
+    fun kickReceiving(context:Context,module:String){
+        val agents=runCatching{NexusDownloadV11Store(context.applicationContext).use{it.receivingAgents(module)}}.getOrNull()
+        kickModules(context,agents?.let{listOf(module)+it})
     }
     @Synchronized internal fun schedule(context:Context,delay:Long){
         val c=context.applicationContext
@@ -162,8 +176,17 @@ internal object NexusDownloadV11Runtime {
         // Avoid a spin when a deadline lands exactly on job shutdown.
         return delay.coerceAtLeast(1_000L)
     }
-    internal fun beginWake():Boolean=wakeRunning.compareAndSet(false,true)
-    internal fun endWake():Boolean{wakeRunning.set(false);return nudge.getAndSet(false)}
+    @Synchronized internal fun beginWake():Boolean{
+        if(!wakeRunning.compareAndSet(false,true))return false
+        wakeAdmission=NexusDownloadV11Concurrency.WakeAdmission()
+        return true
+    }
+    @Synchronized internal fun signalWakeStop(){wakeAdmission?.signalCompletion()}
+    @Synchronized internal fun endWake():Boolean{
+        wakeAdmission?.close();wakeAdmission=null
+        wakeRunning.set(false);return nudge.getAndSet(false)
+    }
+    @Synchronized private fun currentWakeAdmission()=checkNotNull(wakeAdmission){"Download wake admission is unavailable"}
 
     /** Source registration always registers a website, never a pasted work. */
     private fun site(url:String):String{
@@ -236,7 +259,7 @@ internal object NexusDownloadV11Runtime {
                 result
             }
         }
-        kick(c);return source
+        kick(c,m);return source
     }
 
     private fun transient(url:String,module:String,title:String):Source=Source(digest("work-source\u0000$module\u0000$url"),url,title,module,
@@ -378,7 +401,7 @@ internal object NexusDownloadV11Runtime {
             // observed job, and let its separate metadata worker resolve
             // it. No original member is selected simply by pasting a page.
             NexusDownloadV11Store(c).use{it.recordPage(s,Scope.SEARCH,url,page)}
-            if(page.works.isNotEmpty())kick(c)
+            if(page.works.isNotEmpty())kick(c,module)
             return page.works
         }
         val candidates=page.works.filter{it.members.isNotEmpty()}
@@ -389,7 +412,7 @@ internal object NexusDownloadV11Runtime {
             store.recordPage(s,Scope.SEARCH,url,page)
             for(w in chosen)if(w.module!="Torrents"&&w.kind!="torrent")selectTransfer(c,store,w.id,userInitiated=userInitiated)
         }
-        if(chosen.isNotEmpty())kick(c)
+        if(chosen.isNotEmpty())kick(c,module)
         return if(chosen.isNotEmpty())chosen else candidates
     }
     fun selectUser(context:Context,work:Work,stop:()->Boolean):List<Work> = selectExact(context,work,stop,true)
@@ -400,7 +423,7 @@ internal object NexusDownloadV11Runtime {
         if(work.kind=="torrent"||work.module=="Torrents")return if(work.members.isEmpty())resolveTorrent(c,work,stop,ownerSelection=true) else listOf(work)
         if(work.members.isEmpty()||json(work.metadata).optBoolean("searchCandidate"))
             return acquireExact(c,json(work.metadata).optString("workUrl",work.identity),work.module,work.title,null,stop,userInitiated)
-        NexusDownloadV11Store(c).use{selectTransfer(c,it,work.id,userInitiated=userInitiated)};kick(c);return listOf(work)
+        NexusDownloadV11Store(c).use{selectTransfer(c,it,work.id,userInitiated=userInitiated)};kick(c,work.module);return listOf(work)
     }
     fun selectUserMembers(context:Context,work:Work,memberIds:List<String>,stop:()->Boolean):List<Work> =
         selectExactMembers(context,work,memberIds,stop,true)
@@ -424,7 +447,7 @@ internal object NexusDownloadV11Runtime {
                 chosen.copy(relativePath=relative)
             }
             exact.copy(members=members).also{store.putWork(it);selectTransfer(c,store,it.id,memberIds,userInitiated)}
-        };kick(c);return listOf(updated)
+        };kick(c,updated.module);return listOf(updated)
     }
     fun resolveTorrent(context:Context,work:Work,stop:()->Boolean,ownerSelection:Boolean=false):List<Work>{
         val c=context.applicationContext;checkActive(stop)
@@ -465,7 +488,7 @@ internal object NexusDownloadV11Runtime {
     }
     private fun retainTorrent(context:Context,source:Source,page:Page):List<Work>{
         NexusDownloadV11Store(context).use{it.recordPage(source,Scope.SEARCH,null,page)}
-        kick(context);return page.works
+        kick(context,"Torrents");return page.works
     }
 
     /** The shared personal understanding supplies item predictions and
@@ -1471,11 +1494,13 @@ internal object NexusDownloadV11Runtime {
             if(full&&w.module=="Books"&&!claim.referenceOnly&&!claim.controlOnly){
                 for(target in NexusDownloadV11Specialist.relatedTargets(w)){
                     val id="related:"+digest(w.identity+"\u0000"+target.module+"\u0000"+target.relation+"\u0000"+target.address)
-                    if(store.objectives(target.module).none{it.id==id})store.putObjective(NexusDownloadV11Store.Objective(id,target.module,target.title,
-                        emptyList(),"past+future",when(target.module){"Books"->"maintain";"Games"->"recommend";else->"related"},
-                        JSONObject().put("relatedOrigin",w.id).put("relatedAddress",target.address).put("relation",target.relation).toString()))
+                    if(store.objectives(target.module).none{it.id==id}){
+                        store.putObjective(NexusDownloadV11Store.Objective(id,target.module,target.title,
+                            emptyList(),"past+future",when(target.module){"Books"->"maintain";"Games"->"recommend";else->"related"},
+                            JSONObject().put("relatedOrigin",w.id).put("relatedAddress",target.address).put("relation",target.relation).toString()))
+                        kick(c,target.module)
+                    }
                 }
-                nudge.set(true)
             }
             if(full&&w.module=="Artworks"&&!claim.referenceOnly&&!claim.controlOnly){
                 if(runCatching{NexusDownloadV11Artworks.afterOwned(c,claim.source,w,agentStop)}.getOrDefault(false))
@@ -1629,13 +1654,19 @@ internal object NexusDownloadV11Runtime {
             if(now>=last&&nextPower.compareAndSet(last,now+500L))powered.set(AppPower.current(c,ticket))
             cancelled.get()||!powered.get()||Thread.currentThread().isInterrupted
         }
-        val modules=NexusDownloadV11Store(c).use{db->
+        NexusDownloadV11Store(c).use{db->
             val owner=com.openlocal.office.core.FgPermanentStorage.current(c)?.browser
             commonDeliveryHold.set(owner?.let{db.deliveryHold(it)?.until}?:0L)
-            db.modules()
-        }.filterNot{paused(c,it)}
-        return try{NexusDownloadV11Concurrency.runModules(modules){module,first->runModule(c,module,stop,first)}
-            .any{it.getOrDefault(false)}}finally{cancelled.set(true)}
+        }
+        val admission=currentWakeAdmission()
+        return try{NexusDownloadV11Concurrency.runAdmittedModules(admission,
+            modules={NexusDownloadV11Store(c).use{it.modules()}},enabled={module->!paused(c,module)},stop=stop,
+            cancel={cancelled.set(true)},onFailure={module,e->
+                if(e is java.util.concurrent.RejectedExecutionException||e is OutOfMemoryError)nudge.set(true)
+                android.util.Log.w("NexusDownload","Independent $module agent deferred: "+e.javaClass.simpleName)
+            }
+        ){module,first->runModule(c,module,stop,first)}}
+        finally{cancelled.set(true)}
     }
 }
 
@@ -1662,5 +1693,5 @@ class NexusDownloadV11WakeJob:JobService(){
         },"nexus-download-v11-wake").apply{isDaemon=true;start()}
         return true
     }
-    override fun onStopJob(params:JobParameters):Boolean{active.remove(params)?.set(true);return true}
+    override fun onStopJob(params:JobParameters):Boolean{active.remove(params)?.set(true);NexusDownloadV11Runtime.signalWakeStop();return true}
 }

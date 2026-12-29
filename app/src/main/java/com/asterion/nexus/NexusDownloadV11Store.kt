@@ -421,6 +421,13 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         return changed||ids.isNotEmpty()
     }
     fun customModules()=query(readableDatabase,"SELECT * FROM modules ORDER BY name"){EntryModule(it.s("name"),it.s("description"),it.s("policy"))}
+    /** A receiving folder/policy change may also release work held by
+     * Torrents or another actual source module. Wake just those agents. */
+    fun receivingAgents(module:String):List<String> = query(readableDatabase,
+        """SELECT DISTINCT w.module FROM members m JOIN works w ON w.id=m.work_id
+            WHERE m.destination=? AND w.module<>? AND m.active=1 AND m.removed=0 AND w.removed=0""",
+        listOf(module,module)){it.s("module")}
+
     private fun source(db:SQLiteDatabase,id:String,module:String):Source?=
         query(db,"SELECT * FROM sources WHERE id=? AND module=?",listOf(id,module),::source).singleOrNull()
     private fun putSource(db:SQLiteDatabase,source:Source){

@@ -107,7 +107,6 @@ internal fun NexusDownloadV11PasteDialog(initialAddress:String="",initialModule:
                         isMagnet->NexusDownloadV11Runtime.importMagnet(app,input,chosen?.takeUnless{it=="Torrents"})
                         else->NexusDownloadV11Runtime.acquireUser(app,input,checkNotNull(chosen),title.ifBlank{null}){Thread.currentThread().isInterrupted}
                     }
-                    NexusDownloadV11Runtime.kick(app)
                     result
                 }
                 if(register)done(chosen)
@@ -498,7 +497,7 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
         if(uri!=null){
             scope.launch{
                 try{
-                    val imported=withContext(Dispatchers.IO){NexusDownloadV11Runtime.importTorrent(app,uri,moduleFilter?.takeUnless{it=="Torrents"}).also{NexusDownloadV11Runtime.kick(app)}}
+                    val imported=withContext(Dispatchers.IO){NexusDownloadV11Runtime.importTorrent(app,uri,moduleFilter?.takeUnless{it=="Torrents"})}
                     if(imported.size==1&&imported.single().members.isNotEmpty())selectedWork=imported.single()
                     refreshData();resetCatalogue()
                 }catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
@@ -542,7 +541,7 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
             try{
                 val admission=withContext(Dispatchers.IO){com.azrael.pixivdumpsync.TorrentSafetyGate.ownerReviewedRetry(app)}
                 torrentHold=!admission.allowed
-                if(admission.allowed)withContext(Dispatchers.IO){NexusDownloadV11Runtime.kick(app)}
+                if(admission.allowed)withContext(Dispatchers.IO){NexusDownloadV11Runtime.kick(app,"Torrents")}
                 else error=admission.reason
                 refreshData()
             }catch(_:Exception){error="Couldn't release the reviewed torrent hold. Saved work remains intact."}
@@ -566,7 +565,7 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
                 val existing=withContext(Dispatchers.IO){NexusDownloadV11Store(app).use{store->
                     store.putModule(naming.trim(),description.trim(),customPolicy?:NexusDownloadModulePolicy.infer(description))
                     store.destination(naming.trim(),"default")
-                }.also{NexusDownloadV11Runtime.kick(app)}}
+                }.also{NexusDownloadV11Runtime.kickReceiving(app,naming.trim())}}
                 custom=false
                 // Editing acquisition policy does not reopen or replace an
                 // already owner-selected permanent receiving folder.
@@ -660,7 +659,6 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
                         })
                         NexusDownloadV11Runtime.selectUserMembers(app,exact,selectedIds){Thread.currentThread().isInterrupted}
                     }else NexusDownloadV11Runtime.selectUser(app,work.copy(module=chosen)){Thread.currentThread().isInterrupted}
-                    NexusDownloadV11Runtime.kick(app)
                 };refreshData()}
                 catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
                 catch(_:Exception){error="Could not select the work. Retry from its catalogue."}
@@ -695,7 +693,6 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
                 val objective=NexusDownloadV11Store.Objective(id,chosen,subject,aliases,objectiveScope,"maintain",facts.toString(),editingObjective?.enabled?:true)
                 NexusDownloadV11Store(app).use{it.putObjective(objective)}
                 NexusDownloadV11Runtime.objectiveChanged(app,objective)
-                NexusDownloadV11Runtime.kick(app)
             };objectiveOpen=false;editingObjective=null;refreshData()
         }
     }){Text("Maintain")}},dismissButton={TextButton(onClick={objectiveOpen=false}){Text("Cancel")}})
@@ -798,10 +795,10 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
                                 scope.launch{
                                     try{
                                         withContext(Dispatchers.IO){
-                                            NexusDownloadV11Store(app).use{store->
+                                            val updated=NexusDownloadV11Store(app).use{store->
                                                 store.toggleSource(source.id,source.module)
                                             }
-                                            if(!source.enabled)NexusDownloadV11Runtime.refreshSource(app,source.id,source.module)
+                                            if(updated.enabled)NexusDownloadV11Runtime.refreshSource(app,updated.id,updated.module)
                                         }
                                         refreshData()
                                     }catch(_:Exception){error="Could not change this website's acquisition preference."}
@@ -1059,7 +1056,7 @@ internal object NexusDownloadModulePolicy {
         busy=true;scope.launch{
             try{
                 val binding=runInterruptible(Dispatchers.IO){
-                    NexusDownloadV11Library.bindFolder(app,module,path).also{NexusDownloadV11Runtime.kick(app)}
+                    NexusDownloadV11Library.bindFolder(app,module,path).also{NexusDownloadV11Runtime.kickReceiving(app,module)}
                 }
                 saved(binding)
             }catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}

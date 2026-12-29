@@ -1200,6 +1200,16 @@ impl NativeSession{
                     pcm[ch][start+i]+=(1.-t).powi(2)*((1.+2.*t)*correction+taper as f64*t*delta.clamp(-0.02,0.02));}
             }}
         }
+        let ordinary_expression=if q["stream"].is_object()&&!q["ordinaryArtistExpression"].is_null()&&q["knowledge"].as_array().is_some_and(|v|v.is_empty())&&
+            song_witness.is_none()&&continuity_retake.is_none()&&song_retake.is_none()&&timbre_receipt.is_none(){
+            // Measure and change only this delivery's actual PCM after any
+            // splice. Leave the start and tail unchanged to protect joins.
+            let delivered=(frames-start).min(q["stream"]["remaining"].as_u64().and_then(|n|usize::try_from(n).ok()).unwrap_or(frames-start));
+            let guard=(rate as usize/50).max(1);let end=(start+delivered).saturating_sub(guard);
+            if start.saturating_add(guard)<end{
+                crate::knowledge_audio::ordinary_expression::apply(&mut pcm,start+guard,end,rate,&q["ordinaryArtistExpression"],b)?
+            }else{None}
+        }else{None};
         let mut codes=Vec::new();codes.try_reserve_exact((frames-start)*channels)?;
         for i in start..frames{b.charge(channels as u64*4,0)?;
             for row in &pcm{codes.push((row[i]*8388608.).round().clamp(-8388608.,8388607.)as i32);}}
@@ -1248,6 +1258,11 @@ impl NativeSession{
         }
         if let Some(receipt)=section_receipt{result["sectionRelationConditioning"]=receipt;}
         controls::receipt(q,&mut result,channels,b)?;
+        if let Some(mut proof)=ordinary_expression{
+            let offset=dimension(&proof["measuredStart"])?.checked_sub(start).ok_or("E_CLOCK: exact measured ordinary expression offset")?;let count=dimension(&proof["measuredFrames"])?;
+            if offset.checked_add(count).is_none_or(|z|z>result["delivery"]["frames"].as_u64().unwrap_or(0)as usize){return Err("E_CLOCK: exact measured ordinary expression delivery".into())}
+            proof["deliveryOffset"]=json!(offset);proof["pcmSha256"]=result["delivery"]["sha256"].clone();result["ordinaryArtistExpression"]=proof;
+        }
         if let Some(mut proof)=continuity_retake{
             let offset=interior_start.checked_sub(start).ok_or("E_CLOCK: selected interior Sound harmonic continuation")?;
             let delivered=dimension(&result["delivery"]["frames"])?;

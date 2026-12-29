@@ -1293,7 +1293,27 @@ internal object NexusIntegratedResults {
         val receipt=File(directory,"receipt.json")
         require(directory.canonicalFile==directory&&directory.isDirectory&&receipt.canonicalFile==receipt&&
             receipt.isFile&&NexusJournalWire.admitLocal(receipt.length()))
-        return readFiles(JSONObject(receipt.readText()),directory.name)
+        // Observe the actual immutable receipt, not a second pathname open
+        // after checking its extent. This also prevents a changed receipt
+        // from qualifying a descriptor with an older metadata snapshot.
+        val raw=Os.open(receipt.path,OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or
+            OsConstants.O_NONBLOCK or OsConstants.O_CLOEXEC,0)
+        val fd=try{android.os.ParcelFileDescriptor.dup(raw)}finally{Os.close(raw)}
+        val body=fd.use{held->
+            val before=NexusPrivateFileStamp(Os.fstat(held.fileDescriptor))
+            require(OsConstants.S_ISREG(before.mode)&&before.bytes>0&&
+                NexusJournalWire.admitLocal(before.bytes)&&
+                before==NexusPrivateFileStamp(Os.lstat(receipt.path))){"Retained generated receipt changed"}
+            val bytes=ByteArray(Math.toIntExact(before.bytes))
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(android.os.ParcelFileDescriptor.dup(held.fileDescriptor)).use{input->
+                java.io.DataInputStream(input).readFully(bytes)
+                require(input.read()==-1){"Retained generated receipt extent changed"}
+            }
+            require(before==NexusPrivateFileStamp(Os.fstat(held.fileDescriptor))&&
+                before==NexusPrivateFileStamp(Os.lstat(receipt.path))){"Retained generated receipt changed"}
+            bytes
+        }
+        return readFiles(JSONObject(body.toString(Charsets.UTF_8)),directory.name)
     }
     internal fun observationReceipt(c:Context,id:String):ByteArray?{
         require(p.uuid.matches(id))
@@ -1423,16 +1443,30 @@ internal object NexusIntegratedResults {
     }
     fun uri(c:Context,saved:Saved)=Uri.Builder().scheme("content").authority(c.packageName+".generated-content")
         .appendPath(saved.profile).appendPath(saved.id).appendPath(saved.file).build()
-    fun resolve(c:Context,uri:Uri):Pair<Saved,File>{
+    fun metadata(c:Context,uri:Uri):Saved{
         require(uri.scheme=="content"&&uri.authority==c.packageName+".generated-content"&&uri.pathSegments.size==3)
         val (profile,id,name)=uri.pathSegments
         require(p.uuid.matches(id)&&name.matches(Regex("output-[0-9]+\\.(png|apng|wav|flac|glb|txt|json)")))
         val directory=File(root(c),id)
         val saved=receiptRows(directory).single{it.profile==profile&&it.file==name}
         require(NexusIntegratedResults.uri(c,saved)==uri){"Expected the exact generated-content locator"}
-        val file=File(File(root(c),id),name)
+        return saved
+    }
+    /** A local pathname is not a byte-acquisition lease. Existing native
+     * consumers still require it; descriptor consumers use the separately
+     * verified acquisition below instead. Metadata may outlive local bytes. */
+    internal fun localFile(c:Context,saved:Saved):File{
+        require(metadata(c,uri(c,saved))==saved){"The generated content receipt changed"}
+        return selectedLocalFile(c,saved)
+    }
+    private fun selectedLocalFile(c:Context,saved:Saved):File{
+        val file=File(File(root(c),saved.id),saved.file)
         require(file.canonicalFile==file&&file.isFile&&file.length()==saved.bytes)
-        return saved to file
+        return file
+    }
+    fun resolve(c:Context,uri:Uri):Pair<Saved,File>{
+        val saved=metadata(c,uri)
+        return saved to selectedLocalFile(c,saved)
     }
     private fun verifyGeometryState(directory:File,receipt:JSONObject,state:JSONObject,signal:CancellationSignal?):Saved{
         require(state.getString("file")=="geometry-state.json"&&state.getString("mime")=="application/json")

@@ -86,8 +86,9 @@ pub(super) fn prior(carriage:&Value,parser:&Value,b:&mut Budget<'_>)->Result<Pri
     let source=carriage["sources"].as_array().into_iter().flatten().find(|row|
         row["section"].as_u64()==last&&last.is_some()&&row["parserProgramDigest"]==*parser);
     let Some(source)=source else{return Ok(Prior{states:BTreeMap::new()})};
-    let mut observations=local(source,carriage["characterStatePolicy"]=="source-character-state/1",b)?;
-    if carriage["characterStatePolicy"]=="source-character-state/1"{
+    let effects=carriage["characterStatePolicy"]=="source-character-state/1"||carriage["characterStatePolicy"]=="source-character-event-relations/3";
+    let mut observations=local(source,effects,b)?;
+    if effects{
         // A directly preceding, explicitly asserted acquisition/loss is a
         // meaningful transition even without another "knows" statement.
         // Never elect a resulting state when the source has conflicting
