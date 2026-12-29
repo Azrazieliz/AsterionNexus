@@ -462,7 +462,14 @@ impl NativeSession{
                 let identity=&root["payload"]["data"]["character"]["identity"]["canonicalForm"];
                 if !identity.is_string()||q["identity"]!=*identity{return Err("E_IDENTITY: retained Character identity required".into())}
                 if !measurement_only&&manifest.exports.contains_key("knowledge.reconcile"){
-                    return Err("E_SCOPE: complete Character uses its own acquired signed reconciliation law".into())
+                    // A complete file may already own the three sparse
+                    // appearance clauses. Only an independently confirmed
+                    // comparison can use the existing extension writer;
+                    // there is no replacement of the richer profile.
+                    if !q["characterStudyEvidence"].is_array()||!manifest.dependencies.is_empty()||
+                        !["character.appearance","character.compare","character.observations"].iter().all(|name|manifest.exports.contains_key(*name)){
+                        return Err("E_SCOPE: complete Character requires its own compatible signed sparse appearance extension".into())
+                    }
                 }
                 if !measurement_only&&manifest.exports.contains_key("character.observations"){
                     previous_study=self.invoke_metered(&json!({"operation":"character.observations","inputs":{}}),b,cancel.clone())?["result"]["observations"].clone();

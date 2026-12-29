@@ -17,12 +17,15 @@ internal object NexusCharacterVariationStudy {
     const val POSITIVE="heldout-positive"
     const val NEGATIVE="heldout-negative"
     data class Selection(val originals:List<Uri>,val proof:JSONArray)
-    /** A complete signed Character owns its richer revision law. Do not
-     * replace it with a smaller historical appearance study. */
+    /** Both initially studied and richly constructed Characters may own
+     * the exact three sparse appearance operations. The native Character
+     * extension writer preserves their entire other signed profile. Its
+     * existing dependency-free constraint is not silently bypassed. */
     fun eligible(row:JSONObject):Boolean{
         if(!row.optBoolean("visual")||!NexusKnowledgeCapabilities.current(row))return false
         val exports=row.getJSONObject("signedCapabilities").getJSONArray("exports").let{a->(0 until a.length()).map(a::getString).toSet()}
-        return exports.containsAll(setOf("character.appearance","character.observations"))&&"knowledge.reconcile" !in exports
+        val dependencies=row.getJSONObject("signedCapabilities").optJSONArray("signedDependencies")?:return false
+        return exports.containsAll(setOf("character.appearance","character.compare","character.observations"))&&dependencies.length()==0
     }
 
     fun select(needs:NexusCharacterNeeds,need:NexusCharacterNeeds.Need,retained:JSONObject,history:JSONArray,signal:CancellationSignal,

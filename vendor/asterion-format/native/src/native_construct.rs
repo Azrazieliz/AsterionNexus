@@ -339,6 +339,11 @@ fn construct_variant(q:&Value,path:&Path,cancel:&AtomicBool,key:&SigningKey,budg
             let(_,root,_)=stored_record(&writer,&manifest,&object,memory)?;
             crate::canonical_catalog::require_mutable_native_view(&root["payload"]["data"]["taxonomy"])?;
         }
+        // A complete K01 may have other closures that actually refer to its
+        // existing appearance programs. Rebind only those exact changed
+        // semantic digests; preserve every unrelated record and export.
+        let mut character_previous=BTreeMap::<String,Digest>::new();
+        let mut character_profile_previous=None;
         // A region study is a sparse extension. It may add its own three
         // programs, but cannot replace a profile, existing asset or voice.
         if q["characterObservation"]==true{
@@ -355,7 +360,8 @@ fn construct_variant(q:&Value,path:&Path,cancel:&AtomicBool,key:&SigningKey,budg
                 return Err("E_PERMISSION: isolated Character appearance extension".into())
             }
             let profile_id=prior.exports.get("asterion.profile").ok_or("E_INCOMPLETE: signed Character profile")?.object.to_string();
-            let (_,root,_)=stored_record(&writer,prior,&profile_id,memory)?;
+            let (_,root,profile_hash)=stored_record(&writer,prior,&profile_id,memory)?;
+            character_profile_previous=Some(profile_hash);
             let content=&root["payload"]["content"];
             let canonical=content["character.canonical"][0].as_str().ok_or("E_INCOMPLETE: canonical view")?;
             let (_,illustration,_)=stored_record(&writer,prior,canonical,memory)?;
@@ -365,7 +371,7 @@ fn construct_variant(q:&Value,path:&Path,cancel:&AtomicBool,key:&SigningKey,budg
             let digest=operative::field(&descriptor["payload"],"sha256")?.to_owned();
             let identity=operative::field(&root["payload"]["data"]["character"]["identity"],"canonicalForm")?;
             let mut keys=BTreeSet::new();
-            let mut appearance=None;
+            let mut appearance=None;let mut regional=None;
             for name in names{
                 let id=operative::field(&q["exports"][name],"object")?;
                 let record=&q["records"]["mechanisms"][id];
@@ -413,16 +419,21 @@ fn construct_variant(q:&Value,path:&Path,cancel:&AtomicBool,key:&SigningKey,budg
                         return Err("E_IDENTITY: appearance must belong to this Character".into())
                     }
                     appearance=Some(model);
+                    regional=body["condition"]["fields"].get("regional");
                 }else{
                     let op=&body["media"];
                     let fields=&op["models"]["items"][0]["fields"];
                     if op["op"]!="appearance.compare"||fields["namespace"]["value"]!=namespace.to_string()||
-                        op["models"]["items"].as_array().is_none_or(|v|v.len()!=1)||appearance!=Some(&fields["model"]){
+                        op["models"]["items"].as_array().is_none_or(|v|v.len()!=1)||appearance!=Some(&fields["model"])||
+                        regional!=fields.get("regional"){
                         return Err("E_CONFLICT: comparison must use the exact Character mechanism".into())
                     }
                 }
                 if let Some(old)=prior.exports.get(name){
-                    let (_,row,_)=stored_record(&writer,prior,id,memory)?;
+                    let (_,row,mechanism_hash)=stored_record(&writer,prior,id,memory)?;
+                    let (_,_,program_hash)=stored_record(&writer,prior,program,memory)?;
+                    character_previous.insert(id.to_owned(),mechanism_hash);
+                    character_previous.insert(program.to_owned(),program_hash);
                     if old.object.to_string()!=id||row["payload"]["program"]!=program||
                         row["payload"]["contract"]!=record["payload"]["contract"]||projection(&old.policy)?!=q["exports"][name]["policy"]{
                         return Err("E_CONFLICT: Character extension binding changed".into())
@@ -718,6 +729,24 @@ fn construct_variant(q:&Value,path:&Path,cancel:&AtomicBool,key:&SigningKey,budg
         }
         if let Some((_,old_hash))=canonical_profile_replacement{
             crate::canonical_catalog::refresh_changed_closures(&mut writer,&mut manifest,&canonical_replacements,old_hash)?;
+        }
+        if let Some(old)=character_profile_previous{
+            if !character_previous.is_empty(){
+                let mut replacements=BTreeMap::new();
+                for (id,previous) in character_previous{
+                    let (_,_,next)=records.get(&id).ok_or("E_INTEGRITY: sparse Character record replacement")?;
+                    if previous!=*next{
+                        let chunk=writer.get(*next)?;
+                        replacements.insert(previous,ChunkRef::from_chunk(&chunk));
+                    }
+                }
+                if !replacements.is_empty(){
+                    // The existing exact closure relinker changes only
+                    // operative edges to those actual six replacements.
+                    // An unrelated export keeps its existing digest.
+                    crate::canonical_catalog::refresh_changed_closures(&mut writer,&mut manifest,&replacements,old)?;
+                }
+            }
         }
         if let Some((_,old))=learned_profile_replacement{
             if learned_replacements.len()!=1{return Err("E_INTEGRITY: actual learned profile replacement missing".into());}

@@ -954,7 +954,10 @@ internal object NexusVisualKnowledge {
         val independent=producer.kind=="knowledge"
         require(intakeBatch==null||independent&&p.sha.matches(intakeBatch))
         val studyBase=prior?.let{files.requireStudySelection(c,it)}
-        val measurementOnly=if(independent&&prior!=null){
+        // The exact independent appearance comparison uses the existing
+        // Character sparse extension, not the generic enrolled numerical
+        // field update. All richer signed profile laws remain untouched.
+        val measurementOnly=if(independent&&prior!=null&&independentCharacter==null){
             val descriptor=NexusKnowledgeEvolution.describe(c,prior,signal)
             val fields=descriptor.optJSONObject("fields")
             descriptor.optJSONObject("evolutionOperations")?.has("measured-domain")==true&&fields!=null&&
