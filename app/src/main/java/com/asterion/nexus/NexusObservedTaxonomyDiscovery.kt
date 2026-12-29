@@ -55,12 +55,17 @@ internal object NexusObservedTaxonomyDiscovery {
     private fun currentLabel(db:SQLiteDatabase,t:Tag):Boolean=tag(db,t.id)?.let{
         it.name==t.name&&it.updated==t.updated&&p.same(it.metadata,t.metadata)
     }==true
-    private data class Source(val image:StandaloneRuntime.E08SemanticOriginal,val location:StandaloneRuntime.NexusRatingSource,val witness:JSONObject)
+    private data class Source(val image:StandaloneRuntime.E08SemanticOriginal,val location:StandaloneRuntime.NexusRatingSource,
+                              val group:String,val lineage:NexusDepictionIndependence.Lineage?,val witness:JSONObject)
     private fun current(c:Context,db:SQLiteDatabase,t:Tag,ref:CoreOwnerArtworkAnalysis.Ref,scope:String,s:Source):Boolean{
         if(!currentLabel(db,t)||!StandaloneRuntime.e08SemanticOriginalCurrent(s.image)||
             !s.location.matchesRevision(StandaloneRuntime.nexusRatingSource(s.image.imageId)))return false
         if((NexusCoreRecognitionNative(c).selection() as? CoreOwnerArtworkAnalysis.Selection.Selected)?.ref!=ref)return false
-        return db.rawQuery("""SELECT 1 FROM fusion_e08_concept_review WHERE edition=? AND authority=? AND source_sha=? AND term=? AND scope=? AND positive=1 AND proof=?""",
+        if(StandaloneRuntime.e08ReviewSourceFamily(s.image.sha)!=s.group||
+            NexusDownloadV11Store(c).use{it.publicDepictionLineage(s.image.sha,s.image.bytes)}!=s.lineage)return false
+        return db.rawQuery("""SELECT 1 FROM fusion_e08_concept_review r WHERE r.edition=? AND r.authority=? AND r.source_sha=? AND r.term=? AND r.scope=? AND r.positive=1 AND r.proof=?
+            AND NOT EXISTS(SELECT 1 FROM fusion_e08_concept_review z WHERE z.source_sha=r.source_sha AND z.term=r.term AND z.scope=r.scope AND z.positive=0)
+            AND EXISTS(SELECT 1 FROM fusion_native_recognition_evidence n WHERE n.edition=r.edition AND n.authority=r.authority AND n.proof=r.proof)""",
             arrayOf(ref.edition,ref.authority.toString(),s.image.sha,t.id,scope,s.witness.getString("proof"))).use{it.moveToFirst()}
     }
     private fun cohort(c:Context,db:SQLiteDatabase,t:Tag,family:NexusCreatorTaxonomyDraft.Family,ref:CoreOwnerArtworkAnalysis.Ref,signal:CancellationSignal):List<Source>{
@@ -82,11 +87,14 @@ internal object NexusObservedTaxonomyDiscovery {
                 val location=StandaloneRuntime.nexusRatingSource(source.imageId)?:continue
                 val place=(location.account.orEmpty()+":"+location.remoteId).takeIf{location.remoteId!=null}?:location.uri
                 if(place in locations)continue
+                val group=StandaloneRuntime.e08ReviewSourceFamily(sha)
+                val lineage=NexusDownloadV11Store(c).use{it.publicDepictionLineage(sha,source.bytes)}
+                if(sources.any{!NexusObservedTaxonomyWitness.separate(it.group,it.lineage,group,lineage)})continue
                 val evidence=JSONObject(rows.getString(2));val proof=rows.getString(1)
                 if(!p.sha.matches(proof)||evidence.optJSONObject("original")?.optString("sha256")!=sha||
                     evidence.getJSONObject("original").getLong("size")!=source.bytes)continue
                 val witness=try{
-                    NexusCoreRecognitionNative(c).verifyTaxonomyStudySource(ref,proof,evidence,signal){
+                    NexusCoreRecognitionNative(c).verifyTaxonomyStudySource(ref,proof,evidence,family.code,family.scope,signal){
                         require(currentLabel(db,t)&&StandaloneRuntime.e08SemanticOriginalCurrent(source)&&
                             location.matchesRevision(StandaloneRuntime.nexusRatingSource(source.imageId)))
                     }
@@ -107,10 +115,11 @@ internal object NexusObservedTaxonomyDiscovery {
                     val same=(0 until regions.length()).map(regions::getJSONObject).filter{it.optString("family")==family.code}
                     if(same.isNotEmpty())witness.put("provisionalSameFamilyLocalContrasts",p.copy(study).put("regions",JSONArray(same)))
                 }
-                witness.put("label",t.name).put("legacyTerm",t.id).put("family",family.code).put("scope",family.scope)
+                witness.put("reviewSourceGroup",group).put("attributedDepictionLineage",lineage?.wire()?:JSONObject.NULL)
+                    .put("independentAuthorshipEstablished",false).put("label",t.name).put("legacyTerm",t.id).put("family",family.code).put("scope",family.scope)
                     .put("ownerCorrected",true).put("independentlyAccepted",false)
                     .put("localDefinitionDigest",p.digest(JSONObject().put("id",t.id).put("name",t.name).put("metadata",t.metadata).put("updated",t.updated)))
-                val member=Source(source,location,witness)
+                val member=Source(source,location,group,lineage,witness)
                 if(current(c,db,t,ref,family.scope,member))sources.add(member)
             }
         }
@@ -143,11 +152,16 @@ internal object NexusObservedTaxonomyDiscovery {
             val ref=(NexusCoreRecognitionNative(c).selection() as? CoreOwnerArtworkAnalysis.Selection.Selected)?.ref
                 ?:run{finish(db,id,epoch,"pending-e08","Native Analysis unavailable");return@use false}
             val witnesses=cohort(c,db,definition,family,ref,signal)
-            if(witnesses.size<2){finish(db,id,epoch,"pending-originals","Two distinct exact native owner-corrected originals not established");return@use false}
+            if(witnesses.size<2){finish(db,id,epoch,"pending-originals","Two source-separated exact native owner-corrected originals not established");return@use false}
             fun checkCurrent(){
                 signal.throwIfCanceled()
                 require(witnesses.all{current(c,db,definition,ref,family.scope,it)}&&
-                    NexusCreatorTaxonomyDraft.families(c,signal).any{it==family}){"Source correction or signed family changed"}
+                    NexusObservedTaxonomyWitness.separate(witnesses[0].group,witnesses[0].lineage,witnesses[1].group,witnesses[1].lineage)&&
+                    witnesses.all{member->member.witness.optJSONObject("provisionalSameFamilyLocalContrasts")?.let{study->
+                        // This filtered view still has the exact source pin
+                        // and model qualification; no term is promoted.
+                        NexusE08RawApertures.currentProvisional(c,study,signal)
+                    }!=false}&&NexusCreatorTaxonomyDraft.families(c,signal).any{it==family}){"Source correction or signed family changed"}
             }
             checkCurrent()
             val sourceRows=witnesses.map{it.witness}
@@ -174,7 +188,7 @@ internal object NexusObservedTaxonomyDiscovery {
                 .put("sources",JSONArray(sourceRows)).put("producerRevision",draft.producerRevision).put("producerSha256",draft.producerSha).put("decoderDigest",draft.decoderDigest)
                 .put("proposals",proposals).put("complete",draft.complete).put("unresolved",draft.unresolved)
                 .put("proposalOnly",true).put("canonicalWrite",false).put("qualityAccepted",false).put("ownerAccepted",false)
-            finish(db,id,epoch,"draft-retained","Actual native draft; visual concept validation and canonical authority remain unresolved",study)
+            finish(db,id,epoch,"draft-retained","Actual native draft with retained family context; visual concept validation and canonical authority remain unresolved",study)
             true
         }catch(cancel:OperationCanceledException){throw cancel}
         catch(failure:Exception){signal.throwIfCanceled();finish(db,id,epoch,"pending",failure.message.orEmpty(),wait=30*60*1000L);false}

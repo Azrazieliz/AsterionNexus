@@ -79,7 +79,15 @@ internal object NexusCreatorTaxonomyDraft {
      * decoder-generated label or authority over the signed K07 family. */
     fun createObserved(c:Context,family:Family,label:String,sources:List<JSONObject>,signal:CancellationSignal):Draft {
         require(sources.size>=2&&sources.map{it.getJSONObject("source").getString("sha256")}.distinct().size==sources.size&&
-            sources.map{it.getString("raster")}.distinct().size==sources.size)
+            sources.map{it.getString("raster")}.distinct().size==sources.size&&
+            sources.map{it.getString("reviewSourceGroup")}.distinct().size==sources.size&&sources.all{source->
+                p.sha.matches(source.getString("reviewSourceGroup"))&&source.get("independentAuthorshipEstablished")==false&&
+                source.getJSONObject("nativeFamilyContext").let{context->
+                    context.getString("schema")=="nexus.retained-taxonomy-family-context/1"&&context.getString("family")==family.code&&
+                        context.getString("scope")==family.scope&&p.same(context.getJSONObject("source"),source.getJSONObject("source"))&&
+                        context.get("canonicalWrite")==false&&context.get("newTermRecognitionEstablished")==false
+                }
+            })
         return study(c,family,label,sources,signal)
     }
 

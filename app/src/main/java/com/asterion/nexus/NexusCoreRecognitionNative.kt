@@ -424,7 +424,7 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
     /** Reopen exact retained native recognition custody without refitting or
      * executing E08 again. Owner taxonomy observations can reuse this witness. */
     fun verifyTaxonomyStudySource(ref:CoreOwnerArtworkAnalysis.Ref,proof:String,evidence:JSONObject,
-                                  signal:CancellationSignal,current:()->Unit):JSONObject =
+                                  family:String,scope:String,signal:CancellationSignal,current:()->Unit):JSONObject =
         open(ref,signal,current){native,pin,_,_,_->
             require(p.digest(evidence)==proof&&evidence.getString("schema")=="nexus.core-native-recognition/1")
             val original=evidence.getJSONObject("original")
@@ -444,8 +444,45 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
             val raster=query(native,pin,id,"/payload/measurements/decodedRasterWitness") as? JSONObject
             val key=checkNotNull(com.ailm.android.runtime.CoreE08RasterWitness.key(raster,original.getString("sha256")))
             require(key==com.ailm.android.runtime.CoreE08RasterWitness.key(evidence.optJSONObject("decodedRasterWitness"),original.getString("sha256")))
+            val state=query(native,pin,id,"/payload/interpretationState") as String
+            val taxonomy=query(native,pin,id,"/payload/taxonomy") as JSONObject
+            require(state==evidence.getString("interpretation")&&p.same(taxonomy,evidence.getJSONObject("taxonomy")))
+            val subjects=query(native,pin,id,"/payload/identifications") as JSONArray
+            val scene=query(native,pin,id,"/payload/scene") as? JSONObject
+            if(state=="grounded-interpretation")require(p.canonical(subjects)==p.canonical(evidence.getJSONArray("subjects")))
+            val context=checkNotNull(NexusObservedTaxonomyWitness.project(scope,family,original,taxonomy,state,subjects,scene)){
+                "Owner correction has no exact retained native observation scope"
+            }
+            // The new local term may have no native family value at all.
+            // Supply genuine measured color/shape/texture from the exact
+            // sole-subject regions as contextual data, not a local semantic
+            // segmentation or proof of the new owner's label.
+            if(scope=="subject"){
+                val groups=query(native,pin,id,"/payload/subjects") as JSONArray
+                require(groups.length()==1&&groups.getJSONObject(0).getString("identity")==subjects.getJSONObject(0).getString("subject"))
+                val regions=groups.getJSONObject(0).getJSONArray("regions")
+                val measures=JSONArray();val seen=hashSetOf<Int>()
+                for(i in 0 until regions.length()){
+                    signal.throwIfCanceled();current()
+                    val region=regions.getInt(i);require(region>=0&&seen.add(region))
+                    val root="/payload/measurements/measurements/$region"
+                    val source=try{query(native,pin,id,"$root/source") as? JSONObject}
+                    catch(cancel:android.os.OperationCanceledException){throw cancel}
+                    catch(_:Exception){signal.throwIfCanceled();current();null}?:continue
+                    if(source.optString("sha256")!=original.getString("sha256"))continue
+                    val observation=JSONObject()
+                    for(field in listOf("color","shape","texture"))try{
+                        query(native,pin,id,"$root/$field")?.let{observation.put(field,it)}
+                    }catch(cancel:android.os.OperationCanceledException){throw cancel}
+                    catch(_:Exception){signal.throwIfCanceled();current()}
+                    if(observation.length()>0)measures.put(JSONObject().put("region",region).put("source",source)
+                        .put("scope","whole-retained-region-context").put("actualMeasurements",observation)
+                        .put("attributeLocal",false).put("semanticGroundTruth",false))
+                }
+                context.put("wholeSubjectRegionMeasures",measures)
+            }
             current()
-            JSONObject().put("source",original).put("proof",proof).put("nativeCheckpoint",witness)
+            JSONObject().put("source",original).put("proof",proof).put("nativeCheckpoint",witness).put("nativeFamilyContext",context)
                 .put("producer",pin.namespace).put("producerRevision",pin.revision).put("producerSha256",pin.sha)
                 .put("object",id).put("raster",key)
         }
