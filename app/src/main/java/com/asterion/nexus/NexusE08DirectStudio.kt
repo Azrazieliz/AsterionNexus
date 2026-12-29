@@ -93,7 +93,7 @@ internal object NexusE08DirectEvidence {
             ?:return NexusE08RawApertures.train(c,signal)
         if(!engine.hasAcquiredContinuation(signal))return NexusE08RawApertures.train(c,signal)
         val examples=StandaloneRuntime.reviewedE08ConceptExamples(selected.ref)
-            ?:return "There are no verified Review corrections for this E08 edition yet. Analyze images and correct their results in Review."
+            ?:return "Ordinary Library visual learning can continue without Review labels. Explicit Review corrections add separate named semantic evidence; none are retained for this edition yet."
         fun current(){signal.throwIfCanceled();require(engine.selection()==selected){"Identification edition changed."}}
         val model=engine.trainReviewed(selected.ref,examples,signal,::current)
         val rows=model.getJSONArray("concepts")
@@ -188,6 +188,15 @@ internal object NexusE08DirectEvidence {
                 contrast.opt("exclusionAuthority")==false&&contrast.optDouble("margin",0.0)<0.0)continue
             val at=if(row.getString("scope")=="image")"Illustration" else "Subject "+(row.optInt("subjectIndex")+1)
             add(at+" · learned suggestion: "+row.getString("term"))
+        }
+        val motifs=body.optJSONObject("ordinaryVisualMotifs")?.optJSONArray("observations")?:JSONArray()
+        for(i in 0 until motifs.length()){
+            val row=motifs.getJSONObject(i)
+            val topics=row.optJSONArray("associatedPublicationTopics")?.let{a->(0 until a.length()).mapNotNull{j->
+                a.optJSONObject(j)?.takeIf{it.opt("sourceLevelOnly")==true}?.optString("topic")?.takeIf(String::isNotBlank)}
+            }.orEmpty()
+            add("Recurring visual pattern · region "+(row.optInt("region")+1)+" · "+row.getString("id").take(12)+
+                if(topics.isEmpty())" · unnamed"else " · source-topic associations (not local labels): "+topics.joinToString(", "))
         }
         if(names==null)add("No verified automatic filing decision. Original retained.")
     }

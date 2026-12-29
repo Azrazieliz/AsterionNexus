@@ -278,7 +278,7 @@ internal object NexusLibraryStyleDiscovery {
         if(previousAttempt==batch&&db.rawQuery("SELECT state FROM ${prefix}groups WHERE cohort=?",arrayOf(cohort)).use{it.moveToFirst();it.getString(0)=="inconclusive"}){
             // The identical inadequate population is not another learning
             // event. The next batch tries new distinct sources when present.
-            done();return@use changed
+            done();return@use true
         }
         val provenance=JSONObject().put("schema","nexus.observed-knowledge-study/1").put("profile",profile).put("namespace",ns)
             .put("group",cohort).put("qualityAccepted",false).put(proofKey,proof)
@@ -309,6 +309,10 @@ internal object NexusLibraryStyleDiscovery {
                 // historical observation, not an accepted Style. The next
                 // ordinary originals form a different learning attempt.
                 state("inconclusive",0,batch)
+                // A failed independent trial is real progress along the
+                // source frontier, not a learned file. Continue to the
+                // next distinct population in the same idle activation.
+                return@use true
             }else state("retry",PAUSE,batch)
             changed
         }

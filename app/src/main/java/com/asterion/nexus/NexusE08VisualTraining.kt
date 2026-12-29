@@ -173,6 +173,7 @@ internal object NexusE08VisualTraining {
     internal fun ordinaryRawScope(c:Context)=scope(c).key
     internal fun ordinaryRawAccount(c:Context)=scope(c).account
     internal fun ordinaryRawComplete(c:Context)=complete(c,scope(c).key)
+    internal fun ordinaryRawPaused(c:Context)=preferences(c).getBoolean(scope(c).key+":paused",false)
     fun enrolledTier(c:Context):String?=Store(c).use{store->
         val key=scope(c).key
         store.get(key,"capacityTier")?:if(store.get(key,"head")!=null||store.get(key,"active")!=null)"historic" else null
@@ -204,6 +205,7 @@ internal object NexusE08VisualTraining {
     fun begin(c:Context):String{
         val key=scope(c).key
         val prefs=preferences(c)
+        check(prefs.edit().putBoolean("$key:paused",false).commit())
         // A completed visual pass already owns its native parent. Resume
         // an approved pending semantic population directly after process loss.
         if(prefs.getBoolean("$key:complete",false)&&NexusE08SemanticBootstrap.running(c)){
@@ -215,7 +217,8 @@ internal object NexusE08VisualTraining {
         schedule(c,key,false);return key
     }
     fun stop(c:Context,key:String){
-        preferences(c).edit().putBoolean("$key:running",false).putString("$key:message","Paused; signed visual encoder checkpoint retained.").commit()
+        preferences(c).edit().putBoolean("$key:running",false).putBoolean("$key:paused",true)
+            .putString("$key:message","Paused; signed visual encoder checkpoint retained.").commit()
         WorkManager.getInstance(c).cancelUniqueWork(WORK+key)
     }
     fun retry(c:Context,key:String){if(status(c,key).running)preferences(c).edit().putString("$key:message",

@@ -252,7 +252,7 @@ internal object NexusRawOrdinaryE08Motifs {
      * global stall. The sample is from ordinary already studied originals. */
     @Synchronized fun runSlice(c:Context,signal:CancellationSignal):Boolean=LocalDatabase(c).use{local->
         val db=local.writableDatabase
-        if(NexusE08VisualTraining.head(c)==null)return@use false
+        if(NexusE08VisualTraining.head(c)==null||NexusE08VisualTraining.ordinaryRawPaused(c))return@use false
         install(db)
         val scope=NexusE08VisualTraining.ordinaryRawScope(c)
         val b=select(c,db,scope)?:return@use false
@@ -270,7 +270,8 @@ internal object NexusRawOrdinaryE08Motifs {
         try{
             signal.throwIfCanceled()
             NexusPhoneBudget.exclusive(c,signal){
-                fun check(){signal.throwIfCanceled();require(scope==NexusE08VisualTraining.ordinaryRawScope(c)&&current(s)&&sample(db,scope,image)==s)}
+                fun check(){signal.throwIfCanceled();if(NexusE08VisualTraining.ordinaryRawPaused(c))throw OperationCanceledException()
+                    require(scope==NexusE08VisualTraining.ordinaryRawScope(c)&&current(s)&&sample(db,scope,image)==s)}
                 check()
                 val old=projection(db,scope,b.key,image)
                 if(old?.done==true){finish();return@exclusive}
