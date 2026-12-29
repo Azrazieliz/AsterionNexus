@@ -125,6 +125,18 @@ internal class NexusGltfSurvey private constructor(
             options.inJustDecodeBounds=false;options.inSampleSize=sample;options.inScaled=false
             return Texture(label,stream(bytes,start,size).use{BitmapFactory.decodeStream(it,null,options)})
         }
+        fun verifyTextureWorkspace(doc:NexusGltfAdmission.Document,bytes:ByteBuffer,signal:CancellationSignal,renderBudget:Long){
+            val images=doc.json().optJSONArray("images");val views=doc.json().optJSONArray("bufferViews")
+            var remaining=(renderBudget-doc.geometryBytes()).coerceAtLeast(0L)
+            for(index in 0 until images.count()){
+                signal.throwIfCanceled()
+                val image=checkNotNull(images).getJSONObject(index)
+                val view=checkNotNull(views).getJSONObject(image.getInt("bufferView"))
+                texturePreview(bytes,doc.offset()+view.optInt("byteOffset",0),view.getInt("byteLength"),image.getString("mimeType"),0){pixels->
+                    require(pixels<=remaining/12L){"Texture memory workspace exceeded"};remaining-=pixels*12L
+                }
+            }
+        }
         fun read(doc:NexusGltfAdmission.Document,bytes:ByteBuffer,signal:CancellationSignal,renderBudget:Long):NexusGltfSurvey{
             val root=doc.json()
             val images=root.optJSONArray("images")

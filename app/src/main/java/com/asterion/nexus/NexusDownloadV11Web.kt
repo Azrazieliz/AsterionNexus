@@ -1064,11 +1064,36 @@ internal object NexusDownloadV11Web : Adapter {
                     if(additional.unresolved)learnedNext=AdaptiveProviderEngine.Continuation(blocked=true)
                 }
             }
+            var scrollCounts=emptySet<Long>()
+            var scrollConflict=false;var scrollUsed=false
+            val initialNext=learnedNext?:opt(r,"nextSelector")?.let{selector->
+                val links=doc.select(selector).mapNotNull{stable(doc.location(),it.attr("href"))}.distinct()
+                if(links.size>1)AdaptiveProviderEngine.Continuation(blocked=true)else AdaptiveProviderEngine.Continuation(links.singleOrNull())
+            }?:observedContinuation(doc,source,true,pagination)
+            val scrollPending=opt(state,"scrollAddress")==address
+            if(exactSelection==null&&source.module!="Unassigned"&&initialNext.address==null&&
+                (scrollPending||found.any{!AdaptiveProviderUrl.sameSelection(address,it.url)}&&NexusDownloadV11Rendered.scrollRequested(doc))){
+                scrollUsed=true
+                val learned=AdaptiveProviderEngine(transport(context,source,stop),null,{samePublisher(source.url,it)})
+                val observed=NexusDownloadV11ScrollCatalogue.observe(context,source,address,doc,found,ledger.observedCount,if(scrollPending)state.optLong("scrollTop",0L)else 0L,
+                    {ledger.observed(it)},{digest(it.url)},
+                    extract={visible->(cards(visible,source,r)+learned.observedCards(visible,recipes.candidates()).map{
+                        Card(it.url,it.title,cover=it.preview?.takeIf(::safe))
+                    }).distinctBy(Card::url)},next={visible->observedContinuation(visible,source,true,pagination)},
+                    counts=::declaredCatalogueCounts,stop=stop)
+                found=observed.rows
+                learnedNext=observed.continuation
+                scrollCounts=observed.counts;scrollConflict=observed.contradictory
+                if(observed.continuation.blocked){
+                    state.put("scrollAddress",address)
+                    observed.viewport?.let{state.put("scrollTop",maxOf(state.optLong("scrollTop",0L),it.top)).put("scrollExtent",it.extent)}
+                }else{state.remove("scrollAddress");state.remove("scrollTop");state.remove("scrollExtent")}
+            }
             val signature=digest(found.map{it.url}.distinct().sorted().joinToString("\n"))
             val pageKey=digest(address)
             val repeatedPage=ledger.has("visitedPages",pageKey)
-            val observedCounts=declaredCatalogueCounts(doc)
-            if(observedCounts.size>1||NexusDownloadV11CatalogueEvidence.observe(doc).contradictory)totalConflict=true
+            val observedCounts=if(scrollUsed)scrollCounts else declaredCatalogueCounts(doc)
+            if(observedCounts.size>1||scrollConflict||NexusDownloadV11CatalogueEvidence.observe(doc).contradictory)totalConflict=true
             else observedCounts.singleOrNull()?.let{total->
                 if(declaredTotal!=null&&declaredTotal!=total)totalConflict=true else declaredTotal=total
             }
@@ -1111,6 +1136,7 @@ internal object NexusDownloadV11Web : Adapter {
                     ledger.remember("visitedPages",pageKey)
                     ledger.remember("seen",signature)
                     state.put("next",following?:JSONObject.NULL)
+                    state.remove("scrollAddress");state.remove("scrollTop");state.remove("scrollExtent")
                     if(following!=null&&opaqueKey!=null)state.put("publisherCursorKey",opaqueKey)
                 }
             }

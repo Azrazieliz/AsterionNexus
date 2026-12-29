@@ -25,6 +25,7 @@ internal object NexusGltfWorkspace {
         return Admission(minOf(heap/2,device/5,Int.MAX_VALUE-16L),minOf(heap/10,device/20),
             minOf(device/3,Int.MAX_VALUE-16L))
     }
+    fun bridgeBytes(c:Context):Long=minOf(nativeRoom(c)/6,Int.MAX_VALUE-16L)
     @JvmStatic fun conversionLimit(c:Context):Int=minOf(heapRoom()/5,nativeRoom(c)/8,Int.MAX_VALUE-16L).coerceAtLeast(0L).toInt()
     @JvmStatic fun conversionLimit():Int=(heapRoom()/5).coerceIn(0L,Int.MAX_VALUE-16L).toInt()
 }

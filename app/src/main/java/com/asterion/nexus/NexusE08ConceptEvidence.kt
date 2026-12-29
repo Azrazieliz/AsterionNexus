@@ -63,7 +63,8 @@ internal object NexusE08ConceptEvidence {
             it.optString("state")=="identity-metric-resource-pending"||
                 it.optJSONObject("descriptor")?.optString("state")=="descriptor-resource-pending"||
                 it.optJSONObject("apertureMetric")?.optString("state")=="aperture-resource-pending"||
-                it.optJSONObject("viewInterpolation")?.optString("state")=="interpolation-resource-pending"
+                it.optJSONObject("viewInterpolation")?.optString("state")=="interpolation-resource-pending"||
+                it.optJSONObject("identityTransferMetric")?.optString("state")=="identity-transfer-resource-pending"
         }==true)
 
     /** Same-process immutable reviewed row text, never digest-only. This

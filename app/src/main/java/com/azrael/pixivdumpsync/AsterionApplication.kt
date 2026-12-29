@@ -27,6 +27,9 @@ class AsterionApplication:Application() {
     }
     override fun onCreate() {
         super.onCreate()
+        // The private model renderer process receives only shared in-memory
+        // admitted geometry. Never start Library agents or provider sessions.
+        if(Application.getProcessName()==packageName+":model_preview")return
         CrashDiagnostics.install(this)
         if(Application.getProcessName()==packageName){
             com.asterion.nexus.NexusCloudPublication.restoreAsync(this)

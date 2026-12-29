@@ -56,7 +56,7 @@ public final class NexusBookIndex {
         db.execSQL("ALTER TABLE books ADD COLUMN plain_stamp BLOB");
     }
     static final class DB extends SQLiteOpenHelper {
-        DB(Context c){super(c,"nexus_book_index_v1.sqlite",null,14);setWriteAheadLoggingEnabled(true);}
+        DB(Context c){super(c,"nexus_book_index_v1.sqlite",null,15);setWriteAheadLoggingEnabled(true);}
         @Override public void onCreate(SQLiteDatabase db){
             db.execSQL("CREATE TABLE books(sha TEXT PRIMARY KEY,title TEXT NOT NULL,mime TEXT NOT NULL,chapter_count INTEGER NOT NULL DEFAULT 0,next_chapter INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'queued',error TEXT,updated INTEGER NOT NULL)");
             db.execSQL("CREATE TABLE chapters(rowid INTEGER PRIMARY KEY AUTOINCREMENT,sha TEXT NOT NULL REFERENCES books(sha),chapter INTEGER NOT NULL,title TEXT NOT NULL,characters INTEGER NOT NULL,UNIQUE(sha,chapter))");
@@ -79,7 +79,7 @@ public final class NexusBookIndex {
         }
         private void addWordProjection(SQLiteDatabase db){
             db.execSQL("CREATE TABLE word_index_projection(sha TEXT PRIMARY KEY,location INTEGER NOT NULL,bytes INTEGER NOT NULL,mime TEXT NOT NULL,kind TEXT NOT NULL,account TEXT NOT NULL,blocks INTEGER NOT NULL,first_page INTEGER NOT NULL,page_count INTEGER NOT NULL)");
-            db.execSQL("CREATE TABLE word_index_pages(sha TEXT NOT NULL,page INTEGER NOT NULL,pieces INTEGER NOT NULL,characters INTEGER NOT NULL,bytes INTEGER NOT NULL,PRIMARY KEY(sha,page))");
+            db.execSQL("CREATE TABLE word_index_pages(sha TEXT NOT NULL,page INTEGER NOT NULL,pieces INTEGER NOT NULL,characters INTEGER NOT NULL,bytes INTEGER NOT NULL,body_sha256 TEXT NOT NULL,PRIMARY KEY(sha,page))");
             db.execSQL("CREATE TABLE word_index_text(sha TEXT NOT NULL,page INTEGER NOT NULL,ordinal INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(sha,page,ordinal))");
             db.execSQL("CREATE TRIGGER word_index_removed AFTER DELETE ON books BEGIN DELETE FROM word_index_projection WHERE sha=old.sha; DELETE FROM word_index_pages WHERE sha=old.sha; DELETE FROM word_index_text WHERE sha=old.sha; END");
             db.execSQL("CREATE TRIGGER word_index_failed AFTER UPDATE OF state ON books WHEN new.state IN ('failed','unsupported') BEGIN DELETE FROM word_index_projection WHERE sha=new.sha; DELETE FROM word_index_pages WHERE sha=new.sha; DELETE FROM word_index_text WHERE sha=new.sha; END");
@@ -147,7 +147,27 @@ public final class NexusBookIndex {
             if(before==10&&after>=11){addPlainOffset(db);before=11;}
             if(before==11&&after>=12){addEpubStreaming(db);before=12;}
             if(before==12&&after>=13){NexusDocumentTextIndex.install(db);before=13;}
-            if(before==13&&after>=14){addWordProjection(db);before=14;}
+            if(before==13&&after>=14){
+                addWordProjection(db);
+                // Older ordinary page readers stopped at demo-sized text,
+                // Word package and archive limits. They retained only the
+                // exception class, not its detailed reason. Give the exact
+                // improved formats one source-bound retry, preserving every
+                // completed chapter and the durable continuation cursor.
+                // Never revive deliberate pauses or known identity failures.
+                db.execSQL("UPDATE books SET state='queued',error='Updated index reader; retrying retained original',updated=? "+
+                    "WHERE state='failed' AND error IN ('IOException','IllegalArgumentException','Not enough working memory for this document. Saved sections were kept.') "+
+                    "AND lower(mime) IN ('application/epub+zip','application/pdf','application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/zip','application/vnd.comicbook+zip','application/x-cbz')",
+                    new Object[]{System.currentTimeMillis()});
+                before=14;
+            }
+            if(before==14&&after>=15){
+                boolean hash=false;try(Cursor columns=db.rawQuery("PRAGMA table_info(word_index_pages)",null)){
+                    while(columns.moveToNext())if("body_sha256".equals(columns.getString(1)))hash=true;
+                }
+                if(!hash)db.execSQL("ALTER TABLE word_index_pages ADD COLUMN body_sha256 TEXT");
+                before=15;
+            }
             if(before==after)return;
             throw new IllegalStateException("No destructive book-index migration");
         }
@@ -922,6 +942,11 @@ public final class NexusBookIndex {
             NexusCloudRetention.openProcessingDescriptor(app,item));
     }
     private record WordPrepared(int blocks,int first,int count){}
+    private static String hexDigest(byte[] bytes){
+        StringBuilder result=new StringBuilder(bytes.length*2);
+        for(byte b:bytes)result.append(Character.forDigit((b>>>4)&15,16)).append(Character.forDigit(b&15,16));
+        return result.toString();
+    }
     private static void clearWord(SQLiteDatabase db,String sha){
         db.delete("word_index_projection","sha=?",new String[]{sha});db.delete("word_index_pages","sha=?",new String[]{sha});db.delete("word_index_text","sha=?",new String[]{sha});
     }
@@ -929,7 +954,14 @@ public final class NexusBookIndex {
         try(Cursor row=db.rawQuery("SELECT blocks,first_page,page_count FROM word_index_projection WHERE sha=? AND location=? AND bytes=? AND mime=? AND kind=? AND account=?",new String[]{p.sha,Long.toString(item.locationId),Long.toString(item.length),item.mime,item.sourceKind,item.accountKey})){
             if(!row.moveToFirst())return null;
             WordPrepared ready=new WordPrepared(row.getInt(0),row.getInt(1),row.getInt(2));
-            if(ready.blocks()<1||ready.count()!=Math.toIntExact(((long)ready.blocks()+35L)/36L)||p.next<ready.first()||p.next>ready.count())throw new IOException("Stored Word projection extent changed");
+            if(ready.blocks()<1||ready.count()!=Math.toIntExact(((long)ready.blocks()+35L)/36L)||p.next>ready.count())throw new IOException("Stored Word projection extent changed");
+            // Explicit rebuild can move the FTS cursor behind the prepared
+            // start, or behind parts already consumed. Reobserve the exact
+            // original instead of treating absent staged rows as empty text.
+            if(p.next<ready.first())return null;
+            try(Cursor remaining=db.rawQuery("SELECT count(*) FROM word_index_pages WHERE sha=? AND page>=? AND page<? AND length(body_sha256)=64",new String[]{p.sha,Integer.toString(p.next),Integer.toString(ready.count())})){
+                if(!remaining.moveToFirst()||remaining.getInt(0)!=ready.count()-p.next)return null;
+            }
             return ready;
         }
     }
@@ -956,6 +988,7 @@ public final class NexusBookIndex {
                     db.beginTransactionNonExclusive();
                     try{
                         StringBuilder buffer=new StringBuilder(65536);
+                        java.security.MessageDigest bodyDigest=java.security.MessageDigest.getInstance("SHA-256");
                         class Stage implements TextPiece{
                             int pieces,characters;long bytes;
                             @Override public void append(String body)throws IOException{
@@ -969,7 +1002,7 @@ public final class NexusBookIndex {
                             }
                             void flush()throws IOException{
                                 if(buffer.length()==0)return;String body=buffer.toString();buffer.setLength(0);
-                                long actual=body.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+                                byte[] utf8=body.getBytes(java.nio.charset.StandardCharsets.UTF_8);long actual=utf8.length;bodyDigest.update(utf8);
                                 if(NexusPhoneBudget.INSTANCE.spendable(app.getFilesDir())<indexHeadroom(actual,0,0,db.getPageSize()))throw new TextIndexStorage();
                                 db.execSQL("INSERT INTO word_index_text VALUES(?,?,?,?)",new Object[]{p.sha,chapter,pieces++,body});
                                 bytes=Math.addExact(bytes,actual);characters=Math.addExact(characters,body.length());
@@ -984,7 +1017,7 @@ public final class NexusBookIndex {
                             if(row.getInt(0)!=block)throw new IOException("Word block order changed");
                             stage.append(Jsoup.parseBodyFragment(row.getString(1)).text());stage.append("\n");
                         }
-                        stage.flush();db.execSQL("INSERT INTO word_index_pages VALUES(?,?,?,?,?)",new Object[]{p.sha,chapter,stage.pieces,stage.characters,stage.bytes});db.setTransactionSuccessful();
+                        stage.flush();db.execSQL("INSERT INTO word_index_pages(sha,page,pieces,characters,bytes,body_sha256) VALUES(?,?,?,?,?,?)",new Object[]{p.sha,chapter,stage.pieces,stage.characters,stage.bytes,hexDigest(bodyDigest.digest())});db.setTransactionSuccessful();
                     }finally{db.endTransaction();}
                 }
                 if(interrupted(stop))throw new InterruptedIOException("Word projection paused before seal");
@@ -1017,18 +1050,19 @@ public final class NexusBookIndex {
                 final int page=i,first=Math.multiplyExact(i,36),last=(int)Math.min((long)ready.blocks(),(long)first+36L);
                 final int count=ready.count();
                 indexPageText(p,item,page,"Blocks "+(first+1)+"–"+last,count,stop,"native_text","","",null,null,false,consumer->{
-                    int pieces,characters;long bytes;
-                    try(Cursor summary=db.rawQuery("SELECT pieces,characters,bytes FROM word_index_pages WHERE sha=? AND page=?",new String[]{p.sha,Integer.toString(page)})){
-                        if(!summary.moveToFirst())throw new IOException("Prepared Word page unavailable");pieces=summary.getInt(0);characters=summary.getInt(1);bytes=summary.getLong(2);
+                    int pieces,characters;long bytes;String bodySha;
+                    try(Cursor summary=db.rawQuery("SELECT pieces,characters,bytes,body_sha256 FROM word_index_pages WHERE sha=? AND page=?",new String[]{p.sha,Integer.toString(page)})){
+                        if(!summary.moveToFirst())throw new IOException("Prepared Word page unavailable");pieces=summary.getInt(0);characters=summary.getInt(1);bytes=summary.getLong(2);bodySha=summary.getString(3);
                     }
+                    java.security.MessageDigest digest=java.security.MessageDigest.getInstance("SHA-256");
                     int observed=0,units=0;long encoded=0;
                     try(Cursor rows=db.rawQuery("SELECT ordinal,body FROM word_index_text WHERE sha=? AND page=? ORDER BY ordinal",new String[]{p.sha,Integer.toString(page)})){
                         while(rows.moveToNext()){
                             if(rows.getInt(0)!=observed++)throw new IOException("Prepared Word fragment order changed");
-                            String body=rows.getString(1);units=Math.addExact(units,body.length());encoded=Math.addExact(encoded,body.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);consumer.append(body);
+                            String body=rows.getString(1);units=Math.addExact(units,body.length());byte[] utf8=body.getBytes(java.nio.charset.StandardCharsets.UTF_8);encoded=Math.addExact(encoded,utf8.length);digest.update(utf8);consumer.append(body);
                         }
                     }
-                    if(observed!=pieces||units!=characters||encoded!=bytes)throw new IOException("Prepared Word fragment coverage changed");
+                    if(observed!=pieces||units!=characters||encoded!=bytes||!hexDigest(digest.digest()).equals(bodySha))throw new IOException("Prepared Word fragment coverage or digest changed");
                 });
                 db.delete("word_index_text","sha=? AND page=?",new String[]{p.sha,Integer.toString(page)});db.delete("word_index_pages","sha=? AND page=?",new String[]{p.sha,Integer.toString(page)});
             }

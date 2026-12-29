@@ -299,11 +299,23 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
                 require(AdaptiveProviderUrl.samePublisher(source.url,next)&&GalleryListing.retainable(next)&&pagination.admitsCurrent(next))
                 val doc=NexusDownloadV11Web.publisherCataloguePage(c,source,next,stop){genericCards(it,source).isNotEmpty()||
                     NexusDownloadV11CatalogueEvidence.observe(it).exactEmpty}
-                val cards=genericCards(doc,source)
+                var cards=genericCards(doc,source)
                 val pageKey=key(next)
                 val explicit=transient&&AdaptiveProviderUrl.sameSelection(source.url,next)
-                val continuation=if(explicit)AdaptiveProviderEngine.Continuation(explicitEnd=cards.isNotEmpty())
+                var continuation=if(explicit)AdaptiveProviderEngine.Continuation(explicitEnd=cards.isNotEmpty())
                     else NexusDownloadV11Web.publisherCatalogueContinuation(doc,source,pagination)
+                fun counts(visible:Document):Set<Long> =(visible.select("[data-total-torrents]").filter{it.closest(excluded)==null}
+                    .mapNotNull{it.attr("data-total-torrents").toLongOrNull()?.takeIf{n->n>=0L}}+NexusDownloadV11CatalogueEvidence.observe(visible).counts).toSet()
+                var scrollCounts=emptySet<Long>();var scrollConflict=false;var scrollUsed=false
+                if(!explicit&&continuation.address==null&&(NexusDownloadV11Rendered.scrollRequested(doc)||state.optString("scrollAddress")==next)){
+                    scrollUsed=true
+                    val observed=NexusDownloadV11ScrollCatalogue.observe(c,source,next,doc,cards,ledger.observedCount,if(state.optString("scrollAddress")==next)state.optLong("scrollTop",0L)else 0L,
+                        ledger::observed,Card::id,{visible->genericCards(visible,source)},
+                        {visible->NexusDownloadV11Web.publisherCatalogueContinuation(visible,source,pagination)},::counts,stop)
+                    cards=observed.rows;continuation=observed.continuation;scrollCounts=observed.counts;scrollConflict=observed.contradictory
+                    if(continuation.blocked){state.put("scrollAddress",next);observed.viewport?.let{state.put("scrollTop",maxOf(state.optLong("scrollTop",0L),it.top)).put("scrollExtent",it.extent)}}
+                    else{state.remove("scrollAddress");state.remove("scrollTop");state.remove("scrollExtent")}
+                }
                 val repeat=ledger.has("visitedPages",pageKey)
                 if(!repeat){
                     for(item in cards){
@@ -315,10 +327,9 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
                 val opaqueKey=following?.takeUnless{pagination.knownSuccessor(next,it)}?.let{pagination.observedKey(next,it)}
                 // An unrecognized or empty listing is never complete.
                 val evidence=NexusDownloadV11CatalogueEvidence.observe(doc)
-                val declared=(doc.select("[data-total-torrents]").filter{it.closest(excluded)==null}
-                    .mapNotNull{it.attr("data-total-torrents").toLongOrNull()?.takeIf{n->n>=0L}}+evidence.counts).distinct()
+                val declared=if(scrollUsed)scrollCounts else counts(doc)
                 val count=state.optLong("declaredTotal",-1L).takeIf{it>=0}
-                if(evidence.contradictory||declared.size>1||declared.singleOrNull()?.let{count!=null&&it!=count}==true)state.put("totalConflict",true)
+                if(evidence.contradictory||scrollConflict||declared.size>1||declared.singleOrNull()?.let{count!=null&&it!=count}==true)state.put("totalConflict",true)
                 if(count==null&&declared.size==1)state.put("declaredTotal",declared.single())
                 val exactCount=!state.optBoolean("totalConflict")&&state.optLong("declaredTotal",-1L)==ledger.observedCount
                 listingBlocked=repeat||continuation.blocked||cards.isEmpty()&&!exactCount||
@@ -327,6 +338,7 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
                     following==null&&(state.optBoolean("totalConflict")||state.has("declaredTotal")&&!exactCount)
                 if(!listingBlocked){
                     ledger.remember("visitedPages",pageKey);state.put("next",following?:JSONObject.NULL)
+                    state.remove("scrollAddress");state.remove("scrollTop");state.remove("scrollExtent")
                     if(following!=null&&opaqueKey!=null)state.put("publisherCursorKey",opaqueKey)
                 }
                 // A user paste/search sees the actual first descriptor

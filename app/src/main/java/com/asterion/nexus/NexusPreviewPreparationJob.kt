@@ -44,7 +44,7 @@ internal object NexusPreviewPreparation {
     }
     private var running=false
     private var followup=false
-    private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-preview-preparation-v1.db",null,4){
+    private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-preview-preparation-v1.db",null,5){
         override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE jobs(scope TEXT NOT NULL,folder TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,generation INTEGER NOT NULL DEFAULT 0,revision INTEGER NOT NULL DEFAULT -1,path TEXT NOT NULL DEFAULT '',ready INTEGER NOT NULL DEFAULT 0,visited INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'queued',next_at INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(scope,folder))")
@@ -75,6 +75,11 @@ internal object NexusPreviewPreparation {
             }
             if(old<4){
                 db.execSQL("CREATE TABLE IF NOT EXISTS legacy_preview_model_frontiers AS SELECT * FROM jobs WHERE folder='/'")
+                db.execSQL("UPDATE jobs SET revision=-1,path='',state='queued',next_at=0,ready=0,visited=0 WHERE folder='/'")
+                db.execSQL("UPDATE registry_frontier SET cursor=0 WHERE id=1")
+            }
+            if(old<5){
+                db.execSQL("CREATE TABLE IF NOT EXISTS legacy_preview_rendered_model_frontiers AS SELECT * FROM jobs WHERE folder='/'")
                 db.execSQL("UPDATE jobs SET revision=-1,path='',state='queued',next_at=0,ready=0,visited=0 WHERE folder='/'")
                 db.execSQL("UPDATE registry_frontier SET cursor=0 WHERE id=1")
             }
@@ -176,23 +181,26 @@ internal object NexusPreviewPreparation {
         val audio=m.kind=="audio"
         val embedded=com.openlocal.office.core.FgEmbeddedPackagePreview.supported(m.name)
         val mesh=NexusMeshPreview.supports(m.name)
+        val renderedModel=NexusFilamentPreview.supports(m.name)
         // A text-only document has no native cover decoder; its ordinary
         // typed file presentation is not an acquisition failure.
         val book=m.kind in setOf("book","comic","pdf")||
             (m.name.endsWith(".zip",true)||m.name.endsWith(".rar",true)||m.name.endsWith(".cbr",true))&&
             NexusFolderPolicy.visible("Books",m.path,mime,false)
-        if(m.kind!="image"&&m.kind!="video"&&!book&&!audio&&!embedded&&!mesh)return false
+        if(m.kind!="image"&&m.kind!="video"&&!book&&!audio&&!embedded&&!mesh&&!renderedModel)return false
         if(m.modified<=0||m.objectId=="0"||m.objectId.isBlank())throw IOException("Exact provider revision not yet observed")
         client.requireScope(j.scope)
         val current=index.previewExact(j.generation,m.path)
         if(current==null||current.revision!=item.revision||current.media.objectId!=m.objectId)
             throw IOException("Preview revision changed before preparation")
-        val kind=if(mesh)NexusMeshPreview.KIND else if(embedded)com.openlocal.office.core.FgEmbeddedPackagePreview.CACHE_KIND else if(audio)"audio-cover" else if(book)"book-cover" else if(m.kind=="image")"original-still" else "visible"
+        val kind=if(renderedModel)NexusFilamentPreview.KIND else if(mesh)NexusMeshPreview.KIND else if(embedded)com.openlocal.office.core.FgEmbeddedPackagePreview.CACHE_KIND else if(audio)"audio-cover" else if(book)"book-cover" else if(m.kind=="image")"original-still" else "visible"
         val checksum=m.checksum?.takeIf{it.matches(Regex("[0-9a-f]{32}"))}
         val key=FgDerivedPreviewCache.cloudPreparedIdentity(j.scope,m.path,m.objectId,m.size,m.modified,kind,checksum)
         val oldKey=FgDerivedPreviewCache.cloudIdentity(j.scope,m.path,m.objectId,m.size,m.modified,kind)
         if(!FgDerivedPreviewCache.hasVerifiedDurable(c,key)&&!FgDerivedPreviewCache.hasVerifiedDurable(c,oldKey)){
-            if(mesh){
+            if(renderedModel){
+                if(NexusFilamentPreview.prepareCloud(c,client,m.path,m.name,m.size,m.modified,m.objectId,checksum)==null)return false
+            }else if(mesh){
                 if(NexusMeshPreview.prepareCloud(c,client,m.path,m.name,m.size,m.modified,m.objectId,checksum)==null)return false
             }else if(embedded){
                 if(com.openlocal.office.core.FgEmbeddedPackagePreview.prepareCloud(c,client,m.path,m.name,m.size,m.modified,m.objectId,checksum)==null)return false

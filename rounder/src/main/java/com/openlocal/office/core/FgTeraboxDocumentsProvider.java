@@ -346,7 +346,7 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
             size=indexed.size;modified=indexed.modified;id=indexed.objectId;md5=indexed.checksum;
         }
         if(size<0||modified<=0||id.isEmpty()||"0".equals(id))throw new IOException("Exact preview revision unavailable");
-        String kind=geometryThumbnail(cloud)?"native-mesh-geometry-v1":FgEmbeddedPackagePreview.supported(cloud)?FgEmbeddedPackagePreview.CACHE_KIND:
+        String kind=renderedModelThumbnail(cloud)?"filament-rest-preview-v1":geometryThumbnail(cloud)?"native-mesh-geometry-v1":FgEmbeddedPackagePreview.supported(cloud)?FgEmbeddedPackagePreview.CACHE_KIND:
             FgRounderSources.classify(cloud).equals("audio")?"audio-cover":
             FgRounderSources.classify(cloud).equals("video")?"visible":
             FgRounderSources.classify(cloud).matches("book|comic|pdf")?"book-cover":"original-still";
@@ -366,6 +366,10 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
         }
     }
 
+    private static boolean renderedModelThumbnail(String name){
+        String lower=name.toLowerCase(java.util.Locale.ROOT);
+        return lower.matches(".*\\.(glb|gltf|pmx|pmd)(\\.zip)?$");
+    }
     private static boolean geometryThumbnail(String name){
         String lower=name.toLowerCase(java.util.Locale.ROOT);
         return lower.endsWith(".obj")||lower.endsWith(".stl");
@@ -374,7 +378,7 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
         if(FgTeraboxClient.image(name))return true;
         if(!getContext().getPackageName().startsWith("com.asterion.nexus"))return false;
         String lower=name.toLowerCase(java.util.Locale.ROOT);
-        return geometryThumbnail(name)||FgEmbeddedPackagePreview.supported(name)||FgRounderSources.classify(name).matches("audio|video|pdf")||
+        return renderedModelThumbnail(name)||geometryThumbnail(name)||FgEmbeddedPackagePreview.supported(name)||FgRounderSources.classify(name).matches("audio|video|pdf")||
             lower.endsWith(".epub")||lower.endsWith(".cbz")||lower.endsWith(".cbr");
     }
 

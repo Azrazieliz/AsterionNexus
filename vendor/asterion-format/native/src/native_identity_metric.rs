@@ -10,6 +10,7 @@ use std::sync::atomic::AtomicBool;
 
 #[path="native_identity_descriptor.rs"]mod descriptor;
 #[path="native_identity_interpolation.rs"]mod interpolation;
+#[path="native_identity_transfer_metric.rs"]mod transfer;
 
 const SCHEMA:&str="asterion.e08-identity-metric/1";
 
@@ -305,6 +306,14 @@ pub(super) fn fit(samples:&[Sample<'_>],population:&Value,b:&mut Budget,c:&Atomi
             Ok(promoted)
         }else{Ok(receipt)}
     })
+}
+
+pub(super) fn fit_identity_transfer(samples:&[Sample<'_>],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    transfer::fit(samples,b,c)
+}
+pub(super) fn identity_transfer_priority(model:&Value,embedding:&[f64],source:&str,b:&mut Budget,c:&AtomicBool)->Result<Vec<(String,f64)>>{
+    let group=model["reviewSourceGroupAliases"][source].as_str().unwrap_or(source);
+    transfer::priority(&model["identityMetric"]["identityTransferMetric"],embedding,group,b,c)
 }
 
 pub(super) fn interpolation_priority(model:&Value,embedding:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Vec<(String,f64)>>{

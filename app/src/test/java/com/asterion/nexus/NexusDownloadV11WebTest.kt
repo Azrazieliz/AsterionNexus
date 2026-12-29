@@ -177,4 +177,15 @@ class NexusDownloadV11WebTest {
         assertTrue(selected.none{it.locator.endsWith("chapter.html")})
     }
 
+    @Test fun infiniteScrollNeedsActualSelectedEndNotAQuietOrUnrelatedMarker(){
+        val url="https://publisher.example.org/catalogue"
+        fun doc(body:String)=Jsoup.parse(body,url)
+        assertTrue(NexusDownloadV11Rendered.scrollRequested(doc("<main data-infinite-scroll='true' data-has-more='true'><article>Item</article></main>")))
+        assertFalse(NexusDownloadV11Rendered.scrollEnd(doc("<main data-infinite-scroll='true'><article>Item</article></main>")))
+        val end=doc("<main data-infinite-scroll='true' data-has-more='false'><article>Item</article></main>")
+        assertFalse(NexusDownloadV11Rendered.scrollRequested(end));assertTrue(NexusDownloadV11Rendered.scrollEnd(end))
+        assertFalse(NexusDownloadV11Rendered.scrollEnd(doc("<main><article>Item</article><aside data-has-more='false'>Other list</aside></main>")))
+        assertFalse(NexusDownloadV11Rendered.scrollEnd(doc("<main data-has-more='false'><div data-next-cursor='present'></div></main>")))
+    }
+
 }

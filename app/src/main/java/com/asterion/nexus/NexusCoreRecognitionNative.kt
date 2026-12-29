@@ -955,6 +955,32 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                 // the catalog opening for every revised teaching concept.
                 return semanticTerm(active,catalog,family,term,signal,current)
             }
+            fun identity(term:String):JSONObject?{
+                val active=reader?:openCatalog(catalog,signal).also{reader=it}
+                signal.throwIfCanceled();current()
+                val q=JSONObject().put("method","nativeQuery").put("operation","canonicalCatalog").put("mode","get")
+                    .put("namespace",catalog.namespace).put("revision",catalog.revision)
+                    .put("canonicalNamespace","CH").put("canonicalId",term)
+                val response=JSONObject(active.request(q.toString()))
+                require(response.getString("canonicalAuthority")=="pinned-signed-K07"&&response.getString("namespace")==catalog.namespace&&
+                    response.getString("revision")==catalog.revision&&response.getBoolean("complete")&&!response.getBoolean("ownerWrite"))
+                val entries=response.getJSONArray("entries")
+                val entry=entries.optJSONObject(0)?.takeIf{entries.length()==1&&it.optString("canonicalId")==term&&
+                    it.optString("lifecycle")=="active"&&it.optString("canonicalName").isNotBlank()}?:return null
+                val link=entry.optJSONObject("character")
+                val retainedLink=if(entry.optString("associationStatus")=="associated"&&link!=null&&rows.any{it.profile=="K01"&&
+                    it.namespace==link.optString("namespace")&&it.revision==link.optString("revision")})link else null
+                // Stable meaning identity, not a new numerical revision for
+                // unrelated K07 edits. Current exact K01 compatibility is
+                // checked above, but graph matches never become training labels.
+                val meaning=JSONObject().put("canonicalId",term).put("canonicalName",entry.getString("canonicalName"))
+                    .put("characterNamespace",link?.optString("namespace").orEmpty())
+                    .put("characterLocalIdentity",link?.optString("localIdentity").orEmpty())
+                return JSONObject().put("schema","nexus.e08-current-reviewed-character-scope/1")
+                    .put("canonicalId",term).put("taxonomyNamespace",catalog.namespace)
+                    .put("semanticDigest",p.digest(meaning)).put("currentK01Linked",retainedLink!=null)
+                    .put("ownerReviewedOnly",true).put("canonicalWrite",false)
+            }
             return NexusE08TaxonomyReviewScope.project(snapshot,head,::lookup,{pin->
                 try{
                     val retained=NexusK07Transfer.resolve(c,pin.getString("namespace"),pin.getString("sha256"))
@@ -962,7 +988,7 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                     require(historical.profile=="K07"&&historical.namespace==pin.getString("namespace")&&historical.sha==pin.getString("sha256")&&historical.revision==pin.getString("revision"))
                     readCatalog(historical,signal){r->semanticTerm(r,historical,pin.getString("family"),pin.getString("term"),signal,current)}
                 }catch(cancel:android.os.OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();current();null}
-            },{signal.throwIfCanceled()})
+            },{signal.throwIfCanceled()},identity=::identity,identityProjection=true,identityContext=rosterDigest(rows.filter{it.profile=="K01"}))
         }finally{reader?.close()}
     }
 

@@ -581,9 +581,11 @@ internal class AdaptiveProviderEngine(
     /** Observe the exact previously verified listing scope without fetching
      * or asserting that any selected original is available. Used to decide
      * whether a generic catalogue observation missed publisher rows. */
-    internal fun observedListing(page:Document,saved:List<AdaptiveRecipe>):Set<String> =
+    internal fun observedCards(page:Document,saved:List<AdaptiveRecipe>):List<AdaptiveCard> =
         saved.filter(::allowed).mapNotNull{it.listingSelector}.distinct()
-            .flatMap{cards(page,it)}.map{it.url}.filter(GalleryListing::retainable).toSet()
+            .flatMap{cards(page,it)}.filter{GalleryListing.retainable(it.url)}.distinctBy{it.url}
+    internal fun observedListing(page:Document,saved:List<AdaptiveRecipe>):Set<String> =
+        observedCards(page,saved).map{it.url}.toSet()
 
     private fun cards(page: Document, selector: String): List<AdaptiveCard> {
         // Discovery sampling is bounded independently of catalogue emission.

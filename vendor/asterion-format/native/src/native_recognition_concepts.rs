@@ -236,6 +236,7 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut aperture_hash=Sha256::new();
     let mut attribute_aperture_hashes=BTreeMap::<(String,String),Sha256>::new();
     let mut qualification_groups=BTreeMap::<String,String>::new();
+    let mut transfer_eligible=BTreeMap::<(String,String),(String,bool)>::new();
     for row in rows{
         b.charge(1,c)?;
         let term=text(&row["term"])?;
@@ -249,6 +250,19 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         }
         let aperture=row["aperture"].as_str().filter(|v|!v.is_empty()).unwrap_or("sole-observation");
         let positive=row["positive"].as_bool().ok_or("E_TYPE: explicit owner observation")?;
+        if sc=="subject"&&positive&&identity_metric::identity(term){
+            let live=&row["identityTransferScope"];
+            if live["schema"]=="nexus.e08-current-reviewed-character-scope/1"&&live["canonicalId"]==term&&
+                live["ownerReviewedOnly"]==true&&live["canonicalWrite"]==false&&live["taxonomyNamespace"].as_str().is_some_and(|s|!s.is_empty()){
+                let meaning=sha(&live["semanticDigest"])?;
+                let linked=live["currentK01Linked"].as_bool().ok_or("E_EVIDENCE: current reviewed character association scope")?;
+                let key=(term.to_owned(),source.to_owned());
+                if !transfer_eligible.contains_key(&key){b.reserve(256)?;}
+                if transfer_eligible.insert(key,(meaning.to_owned(),linked)).is_some_and(|v|v!=(meaning.to_owned(),linked)){
+                    return Err("E_EVIDENCE: conflicting current canonical teaching scope".into());
+                }
+            }
+        }
         let key=(sc.to_owned(),term.to_owned(),source.to_owned(),aperture.to_owned());
         if let Some(prior)=seen.get(&key){if *prior!=positive{
             return Err("E_EVIDENCE: conflicting exact-aperture concept supervision".into());
@@ -307,7 +321,11 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         }
     }
     fit_cache::wire(&mut identity_hash,&population["subject"],b,c)?;
-    fit_cache::field(&mut identity_hash,"reviewed-aperture-priority/v4-view-interpolation");
+    fit_cache::field(&mut identity_hash,"reviewed-aperture-priority/v5-unseen-identity-transfer");
+    for ((id,source),(meaning,linked)) in &transfer_eligible{
+        b.charge(1,c)?;fit_cache::field(&mut identity_hash,id);fit_cache::field(&mut identity_hash,source);
+        fit_cache::field(&mut identity_hash,meaning);fit_cache::field(&mut identity_hash,if *linked{"linked-k01"}else{"unassociated"});
+    }
     fit_cache::field(&mut identity_hash,&fit_cache::finish(aperture_hash));
     let identity_digest=fit_cache::finish(identity_hash);
     for (key,hash) in attribute_aperture_hashes {
@@ -378,7 +396,8 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let identity_result=(||->Result<Value>{
         let old=&prior_model["identityMetric"];
         if prior_ok&&prior["retryIdentity"]!=true&&old["state"]!="identity-metric-resource-pending"&&
-            old["descriptor"]["state"]!="descriptor-resource-pending"&&old["apertureMetric"]["state"]!="aperture-resource-pending"&&old["viewInterpolation"]["state"]!="interpolation-resource-pending"{
+            old["descriptor"]["state"]!="descriptor-resource-pending"&&old["apertureMetric"]["state"]!="aperture-resource-pending"&&old["viewInterpolation"]["state"]!="interpolation-resource-pending"&&
+            old["identityTransferMetric"]["state"]!="identity-transfer-resource-pending"{
             let mut verify=Budget::new(metric_budget.max_bytes.saturating_sub(metric_budget.live_bytes),metric_budget.max_work.saturating_sub(metric_budget.work)/4);
             let accepted=fit_cache::valid(&cache_scope,"identity",&identity_digest,old,&prior_cache["identity"],&mut verify,c);
             metric_budget.charge(verify.work,c)?;
@@ -388,12 +407,18 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
                 }
             }else if let Err(e)=accepted{if !e.to_string().starts_with("E_BUDGET"){return Err(e);}}
         }
-        let mut samples=Vec::new();
+        let mut samples=Vec::new();let mut transfer_samples=Vec::new();let mut linked_transfer_sources=BTreeSet::new();
         for ((sc,term,source,positive),(embedding,count)) in &grouped{
             metric_budget.charge(1,c)?;
             if sc=="subject"&&*positive&&*count>0&&identity_metric::identity(term){
                 metric_budget.reserve(128)?;
-                samples.push(identity_metric::Sample{identity:term,source:qualification_groups.get(source).ok_or("E_INTEGRITY: missing reviewed source group")?,embedding});
+                let group=qualification_groups.get(source).ok_or("E_INTEGRITY: missing reviewed source group")?;
+                samples.push(identity_metric::Sample{identity:term,source:group,embedding});
+                if let Some((_,linked))=transfer_eligible.get(&(term.clone(),source.clone())){
+                    metric_budget.reserve(128)?;
+                    transfer_samples.push(identity_metric::Sample{identity:term,source:group,embedding});
+                    if *linked{linked_transfer_sources.insert(group);}
+                }
             }
         }
         let mut metric=identity_metric::fit(&samples,&population["subject"],&mut metric_budget,c)?;
@@ -407,6 +432,18 @@ pub(crate) fn fit(payload:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
                 json!({"state":"aperture-resource-pending","canonicalWrite":false,"confidenceCalibrated":false,"exclusionAuthority":false}),Err(e)=>return Err(e)}
         }else{json!({"state":"aperture-resource-pending","canonicalWrite":false,"confidenceCalibrated":false,"exclusionAuthority":false})};
         metric["apertureMetric"]=aperture;
+        let extent=crate::native_program::value_bytes(&metric,metric_budget.max_bytes.saturating_sub(metric_budget.live_bytes),0);
+        let transfer=if let Ok(bytes)=extent{
+            let mut independent=Budget::new(metric_budget.max_bytes.saturating_sub(metric_budget.live_bytes).saturating_sub(bytes),
+                metric_budget.max_work.saturating_sub(metric_budget.work));
+            let result=identity_metric::fit_identity_transfer(&transfer_samples,&mut independent,c);
+            metric_budget.charge(independent.work,c)?;
+            match result{Ok(v)=>v,Err(e) if e.to_string().starts_with("E_BUDGET")||e.to_string().starts_with("E_RESOURCE")=>
+                json!({"state":"identity-transfer-resource-pending","canonicalWrite":false,"confidenceCalibrated":false,"exclusionAuthority":false}),Err(e)=>return Err(e)}
+        }else{json!({"state":"identity-transfer-resource-pending","canonicalWrite":false,"confidenceCalibrated":false,"exclusionAuthority":false})};
+        let mut transfer=transfer;
+        if transfer.is_object(){transfer["ownerReviewedCurrentK07Only"]=json!(true);transfer["currentK01LinkedSourceGroups"]=json!(linked_transfer_sources.len());}
+        metric["identityTransferMetric"]=transfer;
         Ok(metric)
     })();
     b.charge(metric_budget.work,c)?;
@@ -818,6 +855,11 @@ fn predict_with_model(q:&Value,model:&Value,prepared:Option<&QueryRoster<'_>>,b:
         let result=identity_aperture::priority(model,&raw,source,&mut sub,c);b.charge(sub.work,c)?;
         match result{Ok(v)=>v,Err(e) if e.to_string().starts_with("E_BUDGET")||e.to_string().starts_with("E_RESOURCE")=>Vec::new(),Err(e)=>return Err(e)}
     }else{Vec::new()};
+    let identity_transfer_priorities=if sc=="subject"{
+        let mut sub=Budget::new(b.max_bytes.saturating_sub(b.live_bytes),b.max_work.saturating_sub(b.work));
+        let result=identity_metric::identity_transfer_priority(model,&raw,source,&mut sub,c);b.charge(sub.work,c)?;
+        match result{Ok(v)=>v,Err(e) if e.to_string().starts_with("E_BUDGET")||e.to_string().starts_with("E_RESOURCE")=>Vec::new(),Err(e)=>return Err(e)}
+    }else{Vec::new()};
     let mut x=raw.clone();
     if !adapt(&mut x,&model["population"][sc])?{return Ok(json!([]));}
     if model["dimensions"][sc]!=json!(x.len()) {return Ok(json!([]));}
@@ -974,6 +1016,16 @@ fn predict_with_model(q:&Value,model:&Value,prepared:Option<&QueryRoster<'_>>,b:
             proposals.push(json!({"term":term,"scope":sc,"positiveSimilarity":score,"negativeSimilarity":null,
                 "margin":null,"status":"learned-positive-retrieval","calibrated":false,
                 "retrievalBasis":"held-out-reviewed-aperture-multi-original-support","aperturePrioritySimilarity":score,"exclusionAuthority":false}));
+        }
+    }
+    for(term,score)in identity_transfer_priorities{
+        if let Some(row)=proposals.iter_mut().find(|r|r["term"]==term){
+            row["identityDisjointTransferSimilarity"]=json!(score);
+        }else if prepared.map_or_else(||all.iter().any(|r|r["term"]==term&&r["scope"]==sc
+            &&!familiar_class(model,r,source)),|roster|roster.terms.contains(term.as_str())){
+            proposals.push(json!({"term":term,"scope":sc,"positiveSimilarity":score,"negativeSimilarity":null,
+                "margin":null,"status":"learned-positive-retrieval","calibrated":false,
+                "retrievalBasis":"held-unseen-character-one-shot-transfer","identityDisjointTransferSimilarity":score,"exclusionAuthority":false}));
         }
     }
     if sc=="subject"{

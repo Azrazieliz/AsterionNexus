@@ -83,8 +83,9 @@ internal object NexusMediaPreviews {
     }
 
     internal fun embeddedPackage(path:String)=com.openlocal.office.core.FgEmbeddedPackagePreview.supported(path)
-    internal fun optionalVisual(path:String)=embeddedPackage(path)||NexusMeshPreview.supports(path)
+    internal fun optionalVisual(path:String)=embeddedPackage(path)||NexusMeshPreview.supports(path)||NexusFilamentPreview.supports(path)
     private fun cacheKind(path:String,book:Boolean):String=when{
+        NexusFilamentPreview.supports(path)->NexusFilamentPreview.KIND
         NexusMeshPreview.supports(path)->NexusMeshPreview.KIND
         embeddedPackage(path)->com.openlocal.office.core.FgEmbeddedPackagePreview.CACHE_KIND
         com.openlocal.office.core.FgRounderSources.classify(path)=="audio"->"audio-cover"

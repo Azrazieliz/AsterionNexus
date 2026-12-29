@@ -53,6 +53,14 @@ internal class NexusDownloadV11CatalogueLedger(context:Context,val state:JSONObj
         return persisted
     }
     fun has(kind:String,key:String)=row(kind,key)!=null
+    /** A replayed virtualized scroll may examine many old exact cards.
+     * Do not accumulate a memory cache of every prior observation. */
+    fun observed(key:String):Boolean{
+        val id=LedgerKey("observedWorks",key)
+        if(id in removed)return false
+        if(id in changes)return true
+        return existingEpoch?.let{store.catalogueRow(it,id.kind,id.key)}!=null
+    }
     fun remember(kind:String,key:String):Boolean{
         if(has(kind,key))return false
         val identity=LedgerKey(kind,key)

@@ -33,6 +33,20 @@ import java.util.concurrent.atomic.AtomicReference
 internal object NexusDownloadV11Rendered {
     private const val CHUNK_CHARS=32*1024
     private const val TIMEOUT=40_000L
+    data class Viewport(val top:Long,val extent:Long,val height:Long)
+    private const val SCROLL_EXCLUDED="aside,.related,.recommended,.recommendations,.preview,.trailer,.ads,.advertisement,[data-ad],.carousel,.slider,[hidden]"
+    private fun selectedScrollMarker(element:org.jsoup.nodes.Element):Boolean=element.closest(SCROLL_EXCLUDED)==null&&
+        (element.closest("main,[role=main],.pagination,.pager,[data-pagination]")!=null||element.hasAttr("data-infinite-scroll"))
+    internal fun explicitMore(doc:Document):Boolean=doc.select("[data-has-more],[data-next-cursor]").any{e->
+        selectedScrollMarker(e)&&(e.attr("data-has-more").lowercase() in setOf("true","1")||e.attr("data-next-cursor").isNotBlank())
+    }
+    internal fun scrollRequested(doc:Document):Boolean=!scrollEnd(doc)&&(explicitMore(doc)||doc.select("[data-infinite-scroll]").any{e->
+        selectedScrollMarker(e)&&e.attr("data-infinite-scroll").lowercase() !in setOf("false","0")
+    })
+    internal fun scrollEnd(doc:Document):Boolean=!explicitMore(doc)&&doc.select("[data-has-more]").any{e->
+        e.closest(SCROLL_EXCLUDED)==null&&e.attr("data-has-more").lowercase() in setOf("false","0")&&
+            (e.matches("main,[role=main],.pagination,.pager,[data-pagination],[data-infinite-scroll]")||e.closest(".pagination,.pager,[data-pagination]")!=null)
+    }
     private fun active(stop:()->Boolean){
         if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Publisher observation paused")
     }
@@ -113,7 +127,13 @@ internal object NexusDownloadV11Rendered {
         })()
     """.trimIndent()
 
-    fun page(context:Context,publisher:String,address:String,stop:()->Boolean,ready:(Document)->Boolean={positiveEvidence(it)}):Document?{
+    fun page(context:Context,publisher:String,address:String,stop:()->Boolean,ready:(Document)->Boolean={positiveEvidence(it)}):Document?=
+        observePage(context,publisher,address,stop,ready,null)
+    fun scrollPage(context:Context,publisher:String,address:String,stop:()->Boolean,ready:(Document)->Boolean,
+                   observeViewport:(Document,Viewport?)->Boolean):Document?=
+        observePage(context,publisher,address,stop,ready,observeViewport)
+    private fun observePage(context:Context,publisher:String,address:String,stop:()->Boolean,ready:(Document)->Boolean,
+                            observeViewport:((Document,Viewport?)->Boolean)?):Document?{
         active(stop)
         val app=context.applicationContext
         if(!AdaptiveProviderUrl.samePublisher(publisher,address)||!SiteSession.bound(app,address)||
@@ -160,6 +180,17 @@ internal object NexusDownloadV11Rendered {
                 browser.settings.allowContentAccess=false
                 browser.settings.loadsImagesAutomatically=false
                 browser.settings.setSupportMultipleWindows(false)
+                if(observeViewport!=null){
+                    // A detached read-only WebView still needs an actual
+                    // measured viewport. Use the handset's current display
+                    // geometry, never a fabricated infinite-height page.
+                    val metrics=app.resources.displayMetrics
+                    if(metrics.widthPixels>0&&metrics.heightPixels>0){
+                        browser.measure(android.view.View.MeasureSpec.makeMeasureSpec(metrics.widthPixels,android.view.View.MeasureSpec.EXACTLY),
+                            android.view.View.MeasureSpec.makeMeasureSpec(metrics.heightPixels,android.view.View.MeasureSpec.EXACTLY))
+                        browser.layout(0,0,metrics.widthPixels,metrics.heightPixels)
+                    }
+                }
                 CookieManager.getInstance().setAcceptThirdPartyCookies(browser,false)
                 browser.webViewClient=object:WebViewClient(){
                     override fun onPageFinished(v:WebView,url:String){
@@ -239,7 +270,7 @@ internal object NexusDownloadV11Rendered {
             }
             var previousDigest:String?=null
             var previous:Document?=null
-            val stableDeadline=android.os.SystemClock.elapsedRealtime()+TIMEOUT
+            var stableDeadline=android.os.SystemClock.elapsedRealtime()+TIMEOUT
             while(true){
                 requireLive()
                 val maximum=AdaptiveCatalogueResources.projectionCharacters()
@@ -282,7 +313,22 @@ internal object NexusDownloadV11Rendered {
                         requireLive();route.checkCurrent()
                         if(!SiteSession.bound(app,address)||SiteSession.explicitlyDisconnected(app,address))
                             throw IOException("Publisher session was disconnected during catalogue observation")
-                        return previous
+                        if(observeViewport==null)return previous
+                        val rawViewport=evaluate("""(function(){const s=document.scrollingElement;if(!s)return null;
+                            return {top:Math.max(0,Math.floor(s.scrollTop)),extent:Math.floor(s.scrollHeight),height:Math.floor(s.clientHeight)};})()""") as? JSONObject
+                        val viewport=rawViewport?.let{v->Viewport(v.optLong("top",-1),v.optLong("extent",-1),v.optLong("height",-1))}
+                            ?.takeIf{it.top>=0L&&it.height>0L&&it.extent>=it.height&&it.top<=it.extent}
+                        val stable=checkNotNull(previous)
+                        if(!observeViewport(stable,viewport)||viewport==null)return stable
+                        // Only the selected document's scroll root. No
+                        // clicks, event dispatch, credentials, navigation,
+                        // hidden panel selection or synthesized API calls.
+                        // Overlapping viewports preserve virtualized rows.
+                        evaluate("""(function(){const s=document.scrollingElement;if(!s||s.clientHeight<=0)return false;
+                            s.scrollTop=Math.min(Math.max(0,s.scrollHeight-s.clientHeight),s.scrollTop+Math.max(1,Math.floor(s.clientHeight*0.8)));return true;})()""")
+                        previous=null;previousDigest=null;stableDeadline=android.os.SystemClock.elapsedRealtime()+TIMEOUT
+                        if(done.await(650,TimeUnit.MILLISECONDS))requireLive()
+                        continue
                     }
                     val hadPrevious=previous!=null
                     previous=null;previousDigest=null

@@ -13,7 +13,7 @@ import org.json.JSONObject
 internal object NexusE08TaxonomyReviewScope {
     private val p=NexusCorpusProtocol
     internal data class Head(val namespace:String,val revision:String,val sha:String)
-    private data class Cached(val head:Head,val original:String,val projected:String,val digest:String)
+    private data class Cached(val head:Head,val original:String,val projected:String,val digest:String,val identityProjection:Boolean,val identityContext:String)
     @Volatile private var cached:Cached?=null
 
     /** Exclude maintenance, display aliases and broader retrieval edges.
@@ -49,16 +49,31 @@ internal object NexusE08TaxonomyReviewScope {
         val old=exact(historical(),term,family)?:return false
         return old.getString("entryDigest")==pin.getString("entryDigest")&&semanticDigest(old)==semanticDigest(entry)
     }
-    @Synchronized fun project(snapshot:ConceptSnapshot,head:Head,current:(String,String)->JSONObject?,historical:(JSONObject)->JSONObject?,check:()->Unit={}):ConceptSnapshot{
+    @Synchronized fun project(snapshot:ConceptSnapshot,head:Head,current:(String,String)->JSONObject?,historical:(JSONObject)->JSONObject?,check:()->Unit={},identity:(String)->JSONObject?={null},identityProjection:Boolean=false,identityContext:String=""):ConceptSnapshot{
         check()
-        cached?.takeIf{it.head==head&&it.original==snapshot.reviewedRows}?.let{return ConceptSnapshot(it.projected,it.digest,snapshot.population)}
+        cached?.takeIf{it.head==head&&it.original==snapshot.reviewedRows&&it.identityProjection==identityProjection&&it.identityContext==identityContext}?.let{return ConceptSnapshot(it.projected,it.digest,snapshot.population)}
         val rows=JSONArray(snapshot.reviewedRows);val result=JSONArray();val live=hashMapOf<Pair<String,String>,JSONObject?>();val history=hashMapOf<String,JSONObject?>()
+        val identities=hashMapOf<String,JSONObject?>();var changed=false
         for(i in 0 until rows.length()){
             check();val row=rows.getJSONObject(i);val pin=row.optJSONObject("taxonomyTermPin")
             // Preexisting review contracts without an explicit taxonomy
             // pin retain their incumbent exact scope. Do not manufacture
             // a historical meaning for them.
-            if(pin==null){result.put(row);continue}
+            if(pin==null){
+                // Existing explicit reviewed CH teaching is enough for the
+                // new transfer route when the current signed K07 still has
+                // that canonical identity. No manual pixel annotation or
+                // automatic predicted label is imported. A missing K01 does
+                // not retroactively invalidate an owner-reviewed identity.
+                val term=row.getString("term")
+                if(identityProjection&&row.optString("scope")=="subject"&&row.optBoolean("positive")&&term.matches(Regex("CH[0-9]+"))){
+                    if(!identities.containsKey(term))identities[term]=identity(term)
+                    identities[term]?.let{liveIdentity->
+                        result.put(p.copy(row).put("identityTransferScope",liveIdentity));changed=true
+                    }?:result.put(row)
+                }else result.put(row)
+                continue
+            }
             val term=row.getString("term");val family=pin.optString("family");val scope=row.getString("scope")
             val key=family to term
             if(!live.containsKey(key))live[key]=if(family.matches(Regex("[A-Za-z]+"))&&family !in setOf("CH","SE")&&term.startsWith(family)&&pin.optString("schema")=="nexus.signed-k07-subject-term/1"&&pin.optString("namespace")==head.namespace)current(family,term) else null
@@ -68,9 +83,9 @@ internal object NexusE08TaxonomyReviewScope {
         }
         // Unchanged rows are deliberately byte-identical to the existing
         // fit input, so the model group reuse does not rerun acquisition.
-        val projected=if(result.length()==rows.length())snapshot.reviewedRows else result.toString()
+        val projected=if(!changed&&result.length()==rows.length())snapshot.reviewedRows else result.toString()
         val digest=if(projected==snapshot.reviewedRows)snapshot.reviewDigest else p.digest(projected)
-        cached=Cached(head,snapshot.reviewedRows,projected,digest)
+        cached=Cached(head,snapshot.reviewedRows,projected,digest,identityProjection,identityContext)
         return ConceptSnapshot(projected,digest,snapshot.population)
     }
 }

@@ -97,6 +97,9 @@ internal object NexusComicLetteringMask {
         }?:NexusComicDirectionalBackground.estimate(source,width,height,blocked,stop)?.let{
             Estimate(it.pixels,it.heldOut,it.heldOutMean,it.heldOutMaximum,
                 "local-directional-ink-mask/1",direction=it.direction)
+        }?:NexusComicDirectionalBackground.estimateOblique(source,width,height,blocked,stop)?.let{
+            Estimate(it.pixels,it.heldOut,it.heldOutMean,it.heldOutMaximum,
+                "local-oblique-ink-mask/1",direction=it.direction)
         }?:return null
         val background=estimate.pixels
         val area=eligible.count{it}
