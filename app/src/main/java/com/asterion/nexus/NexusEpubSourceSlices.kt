@@ -15,7 +15,7 @@ import java.util.zip.ZipFile
  * grants access to the original or permits publishing from a partial stream.
  */
 internal object NexusEpubSourceSlices {
-    private const val MAX_MARKUP=8L*1024*1024 // existing single DOM processing envelope
+    internal const val DOM_MARKUP=8L*1024*1024 // bounded ordinary small-member DOM route
 
     fun install(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE epub_source_parts(
@@ -38,8 +38,8 @@ internal object NexusEpubSourceSlices {
                       val crc:Long,val sha:String) {
         val path:String=Normalizer.normalize(exactName,Normalizer.Form.NFC)
         init{
-            require(index in 0 until count && count<=10_000 && exactName.isNotBlank() &&
-                length in 0..MAX_MARKUP && crc in 0..0xffffffffL && sha.matches(Regex("[0-9a-f]{64}")))
+            require(index in 0 until count && count<=250_000 && exactName.isNotBlank() &&
+                length>=0 && crc in 0..0xffffffffL && sha.matches(Regex("[0-9a-f]{64}")))
         }
     }
 
@@ -66,7 +66,7 @@ internal object NexusEpubSourceSlices {
 
     fun markup(entry:ZipEntry,exactName:String,length:Long,crc:Long,expected:String?,
                input:InputStream,stop:()->Boolean):ByteArray {
-        require(length in 0..MAX_MARKUP){"EPUB chapter exceeds translation budget"}
+        require(length in 0..DOM_MARKUP){"EPUB chapter exceeds translation budget"}
         val bytes=ByteArray(length.toInt())
         var at=0
         val digest=stream(entry,exactName,length,crc,input,stop){buffer,n->
@@ -79,13 +79,12 @@ internal object NexusEpubSourceSlices {
 
     fun retain(db:SQLiteDatabase,source:String,revision:String,token:String,scope:Scope,
                files:List<NexusZipExtraction.Entry>,zip:ZipFile,stop:()->Boolean) {
-        require(files.size in 1..10_000)
+        require(files.size in 1..250_000)
         val run=NexusProseReview.run(source,revision)
         // Hash outside the queue writer. A pause must be able to invalidate
         // this invocation before the complete new map becomes visible.
         val rows=files.mapIndexed{index,file->
             active(stop)
-            require(file.length in 0..MAX_MARKUP){"EPUB chapter exceeds translation budget"}
             val entry=zip.getEntry(file.originalPath)?:throw IOException("Missing EPUB markup")
             val digest=zip.getInputStream(entry).use{
                 stream(entry,file.originalPath,file.length,file.crc,it,stop){_,_->}

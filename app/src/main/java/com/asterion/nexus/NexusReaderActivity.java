@@ -83,6 +83,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private boolean fixedChapter=false;
     private int textScale=100;
     private volatile BookArchive book;
+    private final java.util.concurrent.atomic.AtomicReference<NexusLargeEpubReader> largeEpub=new java.util.concurrent.atomic.AtomicReference<>();
+    private void closeLargeEpub(){NexusLargeEpubReader projection=largeEpub.getAndSet(null);if(projection!=null)projection.close();}
     private volatile NexusRarBook rar;
     private final java.util.concurrent.atomic.AtomicReference<NexusPdfSession> pdfSession=
         new java.util.concurrent.atomic.AtomicReference<>();
@@ -343,6 +345,9 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     BookArchive currentBook=book;
                     if(currentBook==null)return denied();
                     verifyOriginalRevision();verifyPageScope();
+                    NexusLargeEpubReader projection=largeEpub.get();
+                    if(request.isForMainFrame()&&projection!=null&&projection.generation==renderGeneration&&projection.url.equals(uri.toString()))
+                        return checkedAsset(projection.response(),()->book==currentBook&&largeEpub.get()==projection);
                     WebResourceResponse asset=currentBook.response(uri.getEncodedPath());
                     return checkedAsset(asset,()->book==currentBook);
                 }catch(Exception e){return denied();}
@@ -1933,10 +1938,21 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     html.append("</html>");
                     showHtml(html.toString(),"https://fg-assets.invalid/",index,generation);
                 } else {
-                    JSONObject chapter=book.chapter(index);
-                    String base=chapter.optString("base","https://fg-assets.invalid/");
-                    boolean fixed=chapter.optBoolean("fixed_layout",false);
-                    showHtml(epubReadingHtml(chapter.optString("html",""),base,fixed,horizontalProse),base,index,generation,fixed);
+                    BookArchive opened=book;
+                    if(opened==null)throw new IOException("EPUB unavailable");
+                    if(opened.chapterBytes(index)>2L*1024*1024){
+                        String base=opened.assetUrl(opened.chapterMember(index));
+                        boolean fixed=opened.chapterFixedLayout(index);
+                        String url=Uri.parse(base).buildUpon().appendQueryParameter("nexus_read",Integer.toString(generation)).build().toString();
+                        NexusLargeEpubReader projection=NexusLargeEpubReader.prepare(this,opened,index,url,generation,
+                            epubFlowStyle(fixed,horizontalProse),fixed,horizontalProse,()->readerClosed||renderGeneration!=generation);
+                        showLargeEpub(projection,index,generation,fixed);
+                    }else{
+                        JSONObject chapter=opened.chapter(index);
+                        String base=chapter.optString("base","https://fg-assets.invalid/");
+                        boolean fixed=chapter.optBoolean("fixed_layout",false);
+                        showHtml(epubReadingHtml(chapter.optString("html",""),base,fixed,horizontalProse),base,index,generation,fixed);
+                    }
                 }
             }catch(Exception|OutOfMemoryError e){
                 if(Thread.currentThread().isInterrupted()||readerClosed)return;
@@ -2002,6 +2018,34 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         }
         return html.outerHtml();
     }
+    private static String epubFlowStyle(boolean fixed,boolean horizontal){
+        if(fixed)return "";
+        String css="html{width:100%!important;max-width:100%!important;overflow-x:hidden}"+
+            "body{box-sizing:border-box!important;width:auto!important;max-width:100%!important;"+
+            "min-width:0!important;height:auto!important;min-height:0!important;margin:0!important;"+
+            "padding:1em!important;overflow-wrap:break-word;column-count:auto!important;"+
+            "column-width:auto!important;line-height:1.55}"+
+            "img,svg,video{max-width:100%!important;height:auto!important;object-fit:contain}"+
+            "pre,table{max-width:100%;overflow:auto}p,li,blockquote{max-width:100%;overflow-wrap:break-word}";
+        return horizontal?css+HORIZONTAL_COLUMNS+"img,svg,video{max-width:100%!important;max-height:calc(100vh - 2em)!important;"+
+            "height:auto!important;object-fit:contain;break-inside:avoid}h1,h2,h3{break-after:avoid-column}":css;
+    }
+    private void showLargeEpub(NexusLargeEpubReader projection,int index,int generation,boolean fixed)throws IOException{
+        try{verifyOriginalRevision();}catch(IOException issue){projection.close();throw issue;}
+        runOnUiThread(()->{
+            if(readerClosed||isDestroyed()||requestedPage!=index||renderGeneration!=generation||rasterContinuous()){
+                projection.close();return;
+            }
+            closeLargeEpub();largeEpub.set(projection);
+            image.setVisibility(View.GONE);web.setVisibility(View.VISIBLE);
+            fixedChapter=fixed;
+            web.getSettings().setSupportZoom(fixed||!proseContinuous());
+            web.getSettings().setBuiltInZoomControls(fixed||!proseContinuous());
+            web.getSettings().setLoadWithOverviewMode(fixed);web.getSettings().setTextZoom(fixed?100:textScale);
+            htmlIndex=index;htmlGeneration=generation;expectedHtmlUrl=projection.url;
+            web.loadUrl(expectedHtmlUrl);
+        });
+    }
     private void showHtml(String html,String base,int index,int generation)throws IOException{
         showHtml(html,base,index,generation,false);
     }
@@ -2017,6 +2061,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             web.getSettings().setTextZoom(fixed?100:textScale);
             htmlIndex=index;htmlGeneration=generation;
             expectedHtmlUrl=Uri.parse(base).buildUpon().appendQueryParameter("nexus_read",Integer.toString(generation)).build().toString();
+            closeLargeEpub();
             web.loadDataWithBaseURL(expectedHtmlUrl,html,"text/html","UTF-8",expectedHtmlUrl);
         });
     }
@@ -2077,7 +2122,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         if(web!=null){ReaderWebView previous=web;web=null;disposePreview(previous);}
         NexusPdfSession pdf=pdfSession.getAndSet(null);
         if(pdf!=null)try{pdf.close();}catch(Exception ignored){}
-        closeWord();closeSpreadsheet();closeOfficeText();
+        closeWord();closeSpreadsheet();closeOfficeText();closeLargeEpub();
         if(book!=null)try{book.close();}catch(Exception ignored){}
         if(rar!=null)try{rar.close();}catch(Exception ignored){}
         super.onDestroy();

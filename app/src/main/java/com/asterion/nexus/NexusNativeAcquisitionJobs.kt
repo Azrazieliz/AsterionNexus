@@ -629,11 +629,16 @@ internal object NexusNativeAcquisitionJobs {
             }
     internal fun batchRoster(rows:List<JSONObject>,selected:List<String>,operation:String):List<JSONObject>{
         require(operation in setOf("resume","pause"))
-        require(selected.size in 1..16&&selected.distinct().size==selected.size&&selected.all{ids.matches(it)}){
-            "Select one to sixteen distinct retained jobs"
+        val wanted=selected.toHashSet()
+        require(selected.isNotEmpty()&&wanted.size==selected.size&&selected.all{ids.matches(it)}){
+            "Select distinct retained jobs"
         }
-        val roster=selected.map{id->rows.singleOrNull{it.optString("id")==id}
-            ?:error("Selected retained job unavailable")}
+        val found=HashMap<String,JSONObject>()
+        for(row in rows){
+            val id=row.optString("id")
+            if(id in wanted)require(found.put(id,row)==null){"Ambiguous retained job"}
+        }
+        val roster=selected.map{id->found[id]?:error("Selected retained job unavailable")}
         require(roster.all{batchEligible(it,operation)}){"One selected job changed state; inspect the current selection"}
         if(operation=="resume")require(roster.map{it.getString("family")}.distinct().size==roster.size){
             "Select only one continuation per exact signed job"
@@ -643,12 +648,18 @@ internal object NexusNativeAcquisitionJobs {
     /** An explicit batch action over existing host records. Each activation
      * remains independently pinned, verified and bounded by the existing
      * native worker. A partial failure never relabels other jobs successful. */
-    @Synchronized fun applyBatch(c:Context,selected:List<String>,operation:String):JSONObject{
+    fun applyBatch(c:Context,selected:List<String>,operation:String):JSONObject{
         val roster=batchRoster(records(c),selected,operation)
         val results=JSONObject()
         for(row in roster){
             val id=row.getString("id")
             try{
+                // Authorize each explicitly selected activation against its
+                // exact current row. Do not retain the global monitor across
+                // the entire arbitrary-size batch; unrelated jobs progress.
+                synchronized(this){
+                val current=read(c,id)?:error("Selected retained job unavailable")
+                require(P.same(current,row)&&batchEligible(current,operation)){"Selected retained activation changed"}
                 if(operation=="resume"){
                     // Verify the live public grant and retained dependencies
                     // before scheduling; the worker independently reopens it.
@@ -660,6 +671,7 @@ internal object NexusNativeAcquisitionJobs {
                     resume(c,id)
                 }else pause(c,id)
                 results.put(id,JSONObject().put("requested",operation).put("state",read(c,id)?.optString("state")?:"unavailable"))
+                }
             }catch(e:Exception){
                 if(e is InterruptedException){Thread.currentThread().interrupt();throw e}
                 results.put(id,JSONObject().put("requested",operation).put("error",e.message?:"Retained activation unavailable"))

@@ -302,12 +302,13 @@ internal object NexusBookEnglishStaging {
         }
     }
 
-    private data class StreamMarkup(val shape:String,val languages:Set<String>,val bodyLatin:Long,val changed:Boolean)
+    private data class StreamMarkup(val shape:String,val languages:Set<String>,val bodyLatin:Long,val changed:Boolean,val matchedBody:Int)
     /** Strict streaming XHTML transform. We compare the ordered namespace-
      * resolved element/attribute shape and every protected text byte against
      * independent output parsing. Active content is never interpreted. */
     private fun streamingXhtml(input:java.io.InputStream,out:java.io.OutputStream?,path:String,edition:String?,
-                               passages:Passages?,stop:()->Boolean):StreamMarkup{
+                               passages:Passages?,stop:()->Boolean,ordinary:Boolean=false,
+                               transform:((String,String?)->String)?=null,expected:(()->String?)?=null):StreamMarkup{
         val parser=android.util.Xml.newPullParser()
         parser.setFeature(org.xmlpull.v1.XmlPullParser.FEATURE_PROCESS_NAMESPACES,true)
         parser.setFeature(org.xmlpull.v1.XmlPullParser.FEATURE_PROCESS_DOCDECL,false)
@@ -318,6 +319,7 @@ internal object NexusBookEnglishStaging {
         data class Scope(val local:String,val language:String?,val excluded:Boolean)
         val stack=ArrayList<Scope>();val scripts=linkedSetOf<String>()
         val pending=StringBuilder();var occurrence=0L;var bodyLatin=0L;var changed=false
+        var phrase=expected?.invoke();var matched=0
         fun flush(){
             if(pending.isEmpty())return
             active(stop)
@@ -330,9 +332,11 @@ internal object NexusBookEnglishStaging {
                 return
             }
             val script=NexusTranslationQueue.scriptEvidence(text)
-            if(script.mixed)throw Incomplete("A readable source passage combines incompatible scripts")
+            if(script.mixed&&!ordinary)throw Incomplete("A readable source passage combines incompatible scripts")
             script.language?.let(scripts::add)
-            val translated=if(passages!=null&&NexusTranslationQueue.hasCjk(text)){
+            val translated=if(transform!=null){
+                transform(text,stack.lastOrNull()?.language).also{if(it!=text)changed=true}
+            }else if(passages!=null&&NexusTranslationQueue.hasCjk(text)){
                 val lang=sourceLanguage(text,stack.lastOrNull()?.language,edition)
                 val result=passages.translate(text,lang,"stream-epub:"+path+":"+(occurrence++))
                 if(NexusTranslationQueue.hasCjk(result)||unreadable(result)||!latin(result))throw Incomplete("A streamed translated passage remains incomplete")
@@ -342,7 +346,17 @@ internal object NexusBookEnglishStaging {
                 if(passages!=null&&latin(text))passages.reset()
                 text
             }
-            if(stack.any{it.local=="body"}&&latin(translated))bodyLatin++
+            val body=stack.any{it.local=="body"}
+            if(body&&latin(translated))bodyLatin++
+            var from=0
+            while(true){
+                val target=phrase?:break
+                check(target.isNotBlank())
+                val at=translated.indexOf(target,from)
+                if(at<0)break
+                if(body)matched++
+                from=at+target.length;phrase=expected?.invoke()
+            }
             writer?.text(translated)
         }
         while(true){
@@ -358,7 +372,8 @@ internal object NexusBookEnglishStaging {
                     val lang=attrs.firstOrNull{(n,k,_)->k=="lang"&&(n.isBlank()||n=="http://www.w3.org/XML/1998/namespace")}?.third
                     val parent=stack.lastOrNull()
                     stack.add(Scope(name.lowercase(Locale.ROOT),lang?:parent?.language,
-                        parent?.excluded==true||name.lowercase(Locale.ROOT) in setOf("script","style","code","rt","rp")))
+                        parent?.excluded==true||name.lowercase(Locale.ROOT) in setOf("script","style","code","rt","rp")||
+                            ordinary&&name.equals("pre",true)))
                     for((n,k,v) in attrs.sortedWith(compareBy<Triple<String,String,String>>{it.first}.thenBy{it.second})){
                         if(k=="lang"&&(n.isBlank()||n=="http://www.w3.org/XML/1998/namespace"))continue
                         field("attr");field(n);field(k);field(v)
@@ -368,7 +383,8 @@ internal object NexusBookEnglishStaging {
                             writer.setPrefix(parser.getNamespacePrefix(n).orEmpty(),parser.getNamespaceUri(n).orEmpty())
                         writer.startTag(ns,name)
                         for((n,k,v) in attrs){
-                            val value=if(passages!=null&&k=="lang"&&(n.isBlank()||n=="http://www.w3.org/XML/1998/namespace")&&language(v) in supported){
+                            val value=if((passages!=null||transform!=null)&&k=="lang"&&(n.isBlank()||n=="http://www.w3.org/XML/1998/namespace")&&
+                                (if(ordinary)NexusEpubLanguage.unspecified(v)||NexusEpubLanguage.matches(v,checkNotNull(edition)) else language(v) in supported)){
                                 if(v!="en")changed=true;"en"
                             }else v
                             writer.attribute(n,k,value)
@@ -400,10 +416,30 @@ internal object NexusBookEnglishStaging {
                     flush()
                     if(stack.isNotEmpty())throw Incomplete("Incomplete reading markup")
                     writer?.endDocument();writer?.flush()
-                    return StreamMarkup(digest.digest().joinToString(""){"%02x".format(it.toInt()and 255)},scripts,bodyLatin,changed)
+                    check(phrase==null){"Some translated wording was not found in the reopened chapter"}
+                    return StreamMarkup(digest.digest().joinToString(""){"%02x".format(it.toInt()and 255)},scripts,bodyLatin,changed,matched)
                 }
             }
         }
+    }
+    internal fun ordinaryStreamTranslate(input:java.io.InputStream,out:java.io.OutputStream,path:String,lang:String,
+                                          translate:(String)->String,stop:()->Boolean){
+        streamingXhtml(input,out,path,lang,null,stop,ordinary=true,transform={text,declared->
+            if(!NexusTranslationQueue.hasCjk(text))text
+            else{
+                require(declared==null||!NexusEpubLanguage.mixedDeclaration(declared))
+                if(declared!=null&&!NexusEpubLanguage.unspecified(declared)&&!NexusEpubLanguage.matches(declared,lang))text
+                else{
+                    val detected=NexusTranslationQueue.scriptEvidence(text)
+                    require(!detected.mixed&&(detected.language==null||detected.language==lang))
+                    translate(text)
+                }
+            }
+        })
+    }
+    internal fun ordinaryStreamInspect(input:java.io.InputStream,path:String,expected:(()->String?)?,stop:()->Boolean):NexusEpubReadback.Evidence{
+        val state=streamingXhtml(input,null,path,null,null,stop,ordinary=true,expected=expected)
+        return NexusEpubReadback.Evidence(state.shape,state.matchedBody)
     }
     private fun verifyMarkup(zip:ZipFile,entry:NexusZipExtraction.Entry,stop:()->Boolean):Long{
         // For ordinary modest HTML, retain the established tolerant parser.

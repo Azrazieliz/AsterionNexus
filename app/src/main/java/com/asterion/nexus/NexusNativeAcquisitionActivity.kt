@@ -718,7 +718,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                         Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
                             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
                                 if(!showingTraining&&(NexusNativeAcquisitionJobs.batchEligible(job,"resume")||NexusNativeAcquisitionJobs.batchEligible(job,"pause")))
-                                    Checkbox(checked=id in batchSelection,enabled=!batchBusy&&(id in batchSelection||batchSelection.size<16),onCheckedChange={
+                                    Checkbox(checked=id in batchSelection,enabled=!batchBusy,onCheckedChange={
                                         batchSelection=if(it)batchSelection+id else batchSelection-id
                                     })
                                 Column(Modifier.weight(1f)){
@@ -865,7 +865,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                         }
                     }
                 }
-                if(filtered.size>jobLimit)TextButton(onClick={jobLimit+=12}){Text("Show more jobs")}
+                if(filtered.size>jobLimit)TextButton(onClick={jobLimit=Math.addExact(jobLimit,12)}){Text("Show more jobs")}
                 }
             }
             if(pane=="configure"&&!researchOnly){

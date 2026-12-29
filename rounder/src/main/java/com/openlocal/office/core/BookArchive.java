@@ -264,6 +264,9 @@ public final class BookArchive implements Closeable {
         if(entry==null||entry.getSize()<0)throw new IOException("Missing chapter extent");
         return entry.getSize();
     }
+    public boolean chapterFixedLayout(int index){
+        return index>=0&&index<chapters.size()&&chapters.get(index).fixed;
+    }
     /** Exact member identity, not a TOC label or a positional guess. */
     public String chapterMember(int index){
         return index>=0&&index<chapters.size()?chapters.get(index).name:null;

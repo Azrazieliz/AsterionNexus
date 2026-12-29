@@ -104,15 +104,23 @@ internal object NexusEpubReadback {
                     active()
                     val name=checkNotNull(original.chapterMember(i))
                     check(name==draft.chapterMember(i)){"Translated chapter order changed."}
-                    val sourceChapter=original.chapter(i)
-                    val shape=inspect(sourceChapter.getString("html"),stop=stop).shape
+                    val streamed=original.chapterBytes(i)>NexusEpubSourceSlices.DOM_MARKUP
+                    val shape=if(streamed)original.chapterStream(i).use{
+                        NexusBookEnglishStaging.ordinaryStreamInspect(it,name,null,stop).shape
+                    }else original.chapterStream(i).use{stream->
+                        val bytes=stream.readBytes();inspect(bytes.toString(Charsets.UTF_8),stop=stop).shape
+                    }
                     active()
-                    val result=draft.chapter(i)
-                    check(sourceChapter.getBoolean("fixed_layout")==result.getBoolean("fixed_layout")) {
+                    check(original.chapterFixedLayout(i)==draft.chapterFixedLayout(i)){
                         "Translated chapter layout mode changed."
                     }
                     val readback=review.readWording(member(name)){next->
-                        inspect(result.getString("html"),next,stop)
+                        if(streamed)draft.chapterStream(i).use{NexusBookEnglishStaging.ordinaryStreamInspect(it,name,next,stop)}
+                        else draft.chapterStream(i).use{stream->
+                            val vm=Runtime.getRuntime();val free=vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())
+                            require(draft.chapterBytes(i)<=free/12){"Waiting for chapter readback working memory"}
+                            inspect(stream.readBytes().toString(Charsets.UTF_8),next,stop)
+                        }
                     }
                     check(shape==readback.shape){"Chapter structure or references changed during translation."}
                     if(readback.matchedInBody>0)anyBody=true

@@ -839,7 +839,7 @@ class NexusTranslationQueue(context:Context){
         val selected=scope?.let { binding->
             DB(app).use{helper->NexusEpubSourceSlices.selected(helper.readableDatabase,p.sha,run,binding.key,p.next)}
         }
-        if(scope!=null && selected!=null && selected.index+1<selected.count){
+        if(scope!=null && selected!=null && selected.length<=NexusEpubSourceSlices.DOM_MARKUP && selected.index+1<selected.count){
             val part=partIdentity(p,p.next,selected.path)
             val retained=NexusTranslationCheckpoint.retained(work,part,stop)
             val bytes=if(retained)null else try {
@@ -873,7 +873,7 @@ class NexusTranslationQueue(context:Context){
             memory:NexusLoreStore.Snapshot,stop:()->Boolean,review:NexusProseReview.Recorder,
             scope:NexusEpubSourceSlices.Scope?,needsProofs:Boolean):File? {
         val plan=NexusZipExtraction.open(source){stop()}.use{it.plan}
-        require(plan.files.size<=10000)
+        require(plan.files.size<=250_000)
         // Do not touch signed/encrypted EPUBs, scripts or external entities.
         require(plan.files.none{it.path in setOf("META-INF/encryption.xml","META-INF/signatures.xml")}){"Protected EPUB cannot be translated"}
         ZipFile(source).use{zip->
@@ -893,11 +893,33 @@ class NexusTranslationQueue(context:Context){
                     continue
                 }
                 val member=zip.getEntry(entry.originalPath)?:throw IOException("Missing EPUB markup")
-                val bytes=zip.getInputStream(member).use{
-                    NexusEpubSourceSlices.markup(member,entry.originalPath,entry.length,entry.crc,null,it,stop)
+                if(entry.length>NexusEpubSourceSlices.DOM_MARKUP&&entry.path.substringAfterLast('.').lowercase(java.util.Locale.ROOT) in setOf("xhtml","html","htm")){
+                    // Verify the exact selected member before streaming its
+                    // original body through the existing review recorder.
+                    zip.getInputStream(member).use{NexusEpubSourceSlices.stream(member,entry.originalPath,entry.length,entry.crc,it,stop){_,_->}}
+                    review.begin(i,entry.path)
+                    NexusTranslationCheckpoint.writeBlock(work,part){out->
+                        val guarded=object:java.io.FilterOutputStream(out){
+                            var remaining=NexusPhoneBudget.spendable(work)
+                            override fun write(bytes:ByteArray,offset:Int,count:Int){
+                                checkStop(stop);if(count>remaining)throw InterruptedIOException("Waiting for EPUB translation workspace")
+                                this.out.write(bytes,offset,count);remaining-=count
+                            }
+                            override fun write(value:Int){write(byteArrayOf(value.toByte()),0,1)}
+                        }
+                        zip.getInputStream(member).use{NexusBookEnglishStaging.ordinaryStreamTranslate(it,guarded,entry.path,p.language,
+                            {value->translated(value,engine,memory,stop,review)},stop)}
+                        // Publish the exact completed review inventory before
+                        // the output part is permitted to become resumable.
+                        review.seal()
+                    }
+                }else{
+                    val bytes=zip.getInputStream(member).use{
+                        NexusEpubSourceSlices.markup(member,entry.originalPath,entry.length,entry.crc,null,it,stop)
+                    }
+                    val changed=translatedMarkup(entry.path,utf8(bytes),i,p,engine,memory,stop,review)
+                    NexusTranslationCheckpoint.write(work,part,changed)
                 }
-                val changed=translatedMarkup(entry.path,utf8(bytes),i,p,engine,memory,stop,review)
-                NexusTranslationCheckpoint.write(work,part,changed)
                 if(!update(p,"running",next=i+1,total=content.size,model=p.model))throw InterruptedException()
             }
             if(limit<content.size)return null
