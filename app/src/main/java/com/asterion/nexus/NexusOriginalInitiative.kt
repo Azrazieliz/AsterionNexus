@@ -882,15 +882,6 @@ internal object NexusOriginalInitiative {
         var record=NexusWritingSequence.runOriginal(c,pin,project,plan,signal){}
         var saved=exactWriting(c,pin,record,project,signal)
         val edits=w.optJSONArray("edits")?:JSONArray()
-        for(i in 0 until edits.length()){
-            val edit=edits.getJSONObject(i)
-            require(edit.getString("parent")==saved.sha)
-            if(edit.has("failureType"))continue
-            val proposed=NexusWritingSequence.plan(c,pin,project,edit.getString("plan"))
-            val observed=NexusWritingSequence.runOriginal(c,pin,project,proposed,signal){}
-            val artifact=exactWriting(c,pin,observed,project,signal);require(artifact.sha==edit.getString("sha"))
-            if(edit.getBoolean("improved")){plan=proposed;record=observed;saved=artifact}
-        }
         // A complete output with precisely repeated whole sections despite
         // distinct planned directions is not independently established as a
         // finished novel. Attempt an exact corrective revision, preserving
@@ -926,16 +917,86 @@ internal object NexusOriginalInitiative {
             assessedSha=artifact.sha;assessedIssues=issues
             return issues
         }
+        // A selected E07 section may only have recalled a small part of the
+        // earlier story. Reopen exact native readback for the full manuscript
+        // and each previous volume in the actual working (not accepted) lineage.
+        // Missing semantic observations contribute no invented claims.
+        var coherenceSha=""
+        var coherenceCache:NexusOriginalWritingCoherence.Assessment?=null
+        fun chronology(artifact:NexusIntegratedResults.Saved):NexusOriginalWritingCoherence.Assessment{
+            if(artifact.sha==coherenceSha)return checkNotNull(coherenceCache)
+            if(request.kind!=NexusWritingCreative.Kind.NOVEL||w.has("explicitBrief"))
+                return NexusOriginalWritingCoherence.Assessment(emptyMap(),emptyList())
+            val vm=Runtime.getRuntime();var checks=0L
+            val ledger=NexusOriginalWritingCoherence.Ledger{
+                signal.throwIfCanceled()
+                if(checks++%256L==0L&&vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())<vm.maxMemory()/16)
+                    throw NexusResidentBudget.MemoryPressure()
+            }
+            w.optJSONObject("source")?.optJSONObject("series")?.getJSONArray("volumes")?.let{volumes->
+                validateSeries(c,w,signal)
+                for(i in 0 until volumes.length()){
+                    val volume=volumes.getJSONObject(i)
+                    val draft=priorNovel(c,checkNotNull(load(c,volume.getString("work"))),signal)
+                    require(draft.saved.sha==volume.getJSONObject("exact").getString("sha"))
+                    for(n in draft.sections.indices){
+                        signal.throwIfCanceled()
+                        draft.observedNarrative(n,signal)?.let{observation->
+                            ledger.prior(NexusOriginalWritingCoherence.section(draft.saved.sha,n+1,observation))
+                        }
+                    }
+                }
+            }
+            val draft=NexusWritingEditorial.open(c,artifact,signal)
+            for(n in draft.sections.indices){
+                signal.throwIfCanceled()
+                draft.observedNarrative(n,signal)?.let{observation->
+                    ledger.current(NexusOriginalWritingCoherence.section(artifact.sha,n+1,observation))
+                }
+            }
+            return ledger.finish().also{coherenceSha=artifact.sha;coherenceCache=it}
+        }
+        // Replay a previously selected exact editorial retake without
+        // treating its journaled boolean as a new independent observation.
+        for(i in 0 until edits.length()){
+            val edit=edits.getJSONObject(i)
+            require(edit.getString("parent")==saved.sha)
+            if(edit.has("failureType"))continue
+            val proposed=NexusWritingSequence.plan(c,pin,project,edit.getString("plan"))
+            val observed=NexusWritingSequence.runOriginal(c,pin,project,proposed,signal){}
+            val artifact=exactWriting(c,pin,observed,project,signal);require(artifact.sha==edit.getString("sha"))
+            if(edit.has("chronologyBefore")){
+                val before=chronology(saved);val after=chronology(artifact)
+                require(p.same(before.wire(),edit.getJSONObject("chronologyBefore"))&&p.same(after.wire(),edit.getJSONObject("chronologyAfter")))
+                if(edit.getBoolean("improved")){
+                    require(NexusOriginalWritingCoherence.noNewIssues(before,after))
+                    if(edit.optString("reason")=="observed-opposing-chronology"){
+                        val target=checkNotNull(proposed.section)
+                        val old=NexusWritingSequence.effectiveSections(record);val next=NexusWritingSequence.effectiveSections(observed)
+                        require(old.size==next.size&&target in 1..old.size&&old.indices.all{it==target-1||old[it].getString("literalSha256")==next[it].getString("literalSha256")}&&
+                            NexusOriginalWritingCoherence.methodologyNoRegression(old[target-1],next[target-1])&&
+                            NexusOriginalWritingCoherence.explicitRepair(before,after,target,signal::throwIfCanceled))
+                    }
+                }
+            }
+            if(edit.getBoolean("improved")){plan=proposed;record=observed;saved=artifact}
+        }
         while(plan.outline.all{it.complete}){
             signal.throwIfCanceled()
             val old=NexusWritingSequence.effectiveSections(record)
             val incomplete=old.indexOfFirst{!it.getBoolean("complete")}
             val duplicates=repeated(record,plan,saved)
-            val target=if(incomplete>=0)incomplete else duplicates.firstOrNull()?:break
+            val priorChronology=chronology(saved)
+            val opposing=priorChronology.conflicts.firstOrNull()
+            val temporalCorrection=incomplete<0&&duplicates.isEmpty()&&opposing!=null
+            val target=if(incomplete>=0)incomplete else duplicates.firstOrNull()?:opposing?.current?.source?.section?.minus(1)?:break
             if(edits.length()>0&&!edits.getJSONObject(edits.length()-1).getBoolean("improved"))break
             val correction=if(incomplete>=0)"Finish this incomplete section and resolve its actual narrative development. Preserve prior events, character knowledge, continuity and originally planned conclusion."
+                else if(temporalCorrection)NexusOriginalWritingCoherence.correction(checkNotNull(opposing))
                 else "This section repeats substantial wording from another section planned for a different narrative purpose. Develop this section's own intended events and consequences instead. Preserve established facts, character information and unrelated prose."
-            val revised=NexusWritingSequence.ExactPassage(NexusWritingSequence.Parent.from(saved),plan,target+1).revision(correction,carry=true)
+            // A chronology repair has an exact implicated section. Do not
+            // change any downstream wording to hide an opposing assertion.
+            val revised=NexusWritingSequence.ExactPassage(NexusWritingSequence.Parent.from(saved),plan,target+1).revision(correction,carry=!temporalCorrection)
             val candidate=try{NexusWritingSequence.runOriginal(c,pin,project,revised,signal){}}
             catch(e:OperationCanceledException){throw e}
             catch(e:Exception){
@@ -947,21 +1008,32 @@ internal object NexusOriginalInitiative {
             val sections=NexusWritingSequence.effectiveSections(candidate)
             val noLoss=sections.size==old.size&&old.indices.none{old[it].getBoolean("complete")&&!sections[it].getBoolean("complete")}
             val revisedDuplicates=repeated(candidate,revised,observed)
-            val improved=noLoss&&revisedDuplicates.size<=duplicates.size&&candidate.optInt("unresolvedContinuity")<=record.optInt("unresolvedContinuity")&&
+            val nextChronology=chronology(observed)
+            val chronologyNoRegression=NexusOriginalWritingCoherence.noNewIssues(priorChronology,nextChronology)
+            val improved=noLoss&&revisedDuplicates.size<=duplicates.size&&candidate.optInt("unresolvedContinuity")<=record.optInt("unresolvedContinuity")&&chronologyNoRegression&&
                 if(incomplete>=0)sections.count{it.getBoolean("complete")}>old.count{it.getBoolean("complete")}||candidate.getBoolean("complete")
+                else if(temporalCorrection)candidate.getBoolean("complete")&&old.indices.all{it==target||old[it].getString("literalSha256")==sections[it].getString("literalSha256")}&&
+                    NexusOriginalWritingCoherence.methodologyNoRegression(old[target],sections[target])&&
+                    NexusOriginalWritingCoherence.explicitRepair(priorChronology,nextChronology,target+1,signal::throwIfCanceled)
                 else candidate.getBoolean("complete")&&revisedDuplicates.size<duplicates.size
             edits.put(JSONObject().put("parent",saved.sha).put("plan",candidate.getString("plan")).put("sha",observed.sha)
-                .put("improved",improved).put("reason",if(incomplete>=0)"incomplete"else "repeated-section"))
+                .put("improved",improved).put("reason",if(incomplete>=0)"incomplete"else if(temporalCorrection)"observed-opposing-chronology"else "repeated-section")
+                .put("chronologyBefore",priorChronology.wire()).put("chronologyAfter",nextChronology.wire()))
             w.put("edits",edits);put(c,w)
             if(!improved)break
             plan=revised;record=candidate;saved=observed
         }
         val unresolvedRepeat=repeated(record,plan,saved).isNotEmpty()
-        if(!record.getBoolean("complete")||unresolvedRepeat){
+        val finalChronology=chronology(saved)
+        val unresolvedChronology=finalChronology.conflicts.isNotEmpty()
+        w.put("manuscriptChronology",finalChronology.wire().put("totalSections",NexusWritingSequence.effectiveSections(record).size))
+        if(!record.getBoolean("complete")||unresolvedRepeat||unresolvedChronology){
             w.put("result",output(saved))
-            failure(c,w,if(unresolvedRepeat)"writing-repeated-sections"else "writing-native-incomplete",
-                JSONObject().put("source",saved.sha).put("plan",record.getString("plan")).put("complete",record.getBoolean("complete")).put("edits",edits))
+            failure(c,w,if(unresolvedRepeat)"writing-repeated-sections"else if(unresolvedChronology)"writing-opposing-chronology"else "writing-native-incomplete",
+                JSONObject().put("source",saved.sha).put("plan",record.getString("plan")).put("complete",record.getBoolean("complete")).put("edits",edits)
+                    .put("chronology",w.getJSONObject("manuscriptChronology")))
             phase(c,w,"unfinished",if(unresolvedRepeat)"Repeated sections remain unresolved despite revision; exact editable source retained"
+                else if(unresolvedChronology)"Acquired opposing scoped chronology remains unresolved, including possible intentional ambiguity; editable draft retained, not an accepted finished edition"
                 else "Incomplete native manuscript retained; excluded from finished book edition")
             return
         }

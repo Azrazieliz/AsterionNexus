@@ -983,7 +983,7 @@ internal object NexusPersonalUnderstanding {
             }
         }
         private fun List<Double>.averageOrZero()=if(isEmpty())0.0 else average()
-        private data class Fitted(val rating:Double,val support:Int,val weight:Double,val variance:Double,val refs:List<String>)
+        private data class Fitted(val rating:Double,val support:Int,val weight:Double,val variance:Double,val refs:List<String>,val conditionalReason:String?=null)
         private fun weighted(rows:List<Example>,weights:DoubleArray):Fitted? {
             // Each cohort contributes at most one unit, regardless of crops,
             // reposts, page count or repeated versions in the working set.
@@ -1008,7 +1008,35 @@ internal object NexusPersonalUnderstanding {
             val mean=total/weight
             return Fitted(mean,support,weight,max(0.0,square/weight-mean*mean),refs.sortedByDescending{it.second}.take(12).map{it.first})
         }
-        private data class Qualification(val mode:Int,val error:Double,val baseline:Double,val groups:Int)
+        private const val CONDITIONAL_MODE=7
+        private fun interactionAxes(w:Work):Map<NexusConditionalPreference.Axis,String> {
+            // Identity is a local moderator only, not a transferable taste
+            // across characters. Ambiguous multi-valued observations abstain.
+            return (contrastFacets(w)+w.facets.filter{it.role in setOf("identity","subject")&&
+                it.key in setOf("character","subject","canonical-identity","identity")})
+                .groupBy(::family).values.mapNotNull{it.distinct().singleOrNull()}
+                .associate{NexusConditionalPreference.Axis(family(it),contrastAxis(it)) to it.value}
+        }
+        private fun conditionalFit(query:Work,rows:List<Example>):Fitted? {
+            val available=rows.filter{it.work.cohort!=query.cohort&&it.work.identity!=query.identity&&compatible(query,it.work)}
+            val fit=NexusConditionalPreference.estimate(interactionAxes(query),available.map{
+                NexusConditionalPreference.Observation(it.work.cohort,it.event,it.score,interactionAxes(it.work))
+            })?:return null
+            val axes=interactionAxes(query)
+            val pair=listOf(fit.axisPair.first,fit.axisPair.second).joinToString(" and "){axis->
+                val roleKey=JSONArray(axis.key.removePrefix("family:"))
+                roleKey.getString(1)+"="+axes.getValue(axis)
+            }
+            return Fitted(fit.score,fit.support,fit.weight,fit.variance,fit.references,
+                "observed combination %s (difference-in-differences %+.1f; noncausal)".format(Locale.ROOT,pair,fit.effect))
+        }
+        private fun predictionFit(query:Work,rows:List<Example>,mode:Int,metric:Map<Space,Metric>):Fitted? =
+            if(mode==CONDITIONAL_MODE)conditionalFit(query,rows)
+            else weighted(rows,DoubleArray(rows.size){i->similarity(query,rows[i].work,mode,metric)})
+
+        private data class Qualification(val mode:Int,val error:Double,val baseline:Double,val groups:Int,
+                                         val incumbentError:Double?=null,val fallback:Qualification?=null)
+
         // Small reusable model cache keyed by immutable evidence and actual
         // descriptor values; no persistent assumption of previous calibration.
         private val qualifications=object:LinkedHashMap<String,Qualification?>(16,0.75f,true){
@@ -1063,8 +1091,43 @@ internal object NexusPersonalUnderstanding {
                     if(control>0&&error<control*0.95)Qualification(mode.mode,error,control,tests.size)else null
                 }
             }
-            synchronized(qualifications){qualifications[key]=qualified}
-            return qualified
+            // The new interaction model is a separate challenger, not
+            // another score blended into the incumbent. Select its eligibility
+            // with leave-one-cohort-out calibration, then accept only if the
+            // untouched held-out cohorts improve against BOTH the neutral
+            // estimate and the unchanged incumbent on the same examples.
+            data class ConditionalError(val candidate:Double,val neutral:Double,val incumbent:Double)
+            fun conditionalErrors(train:List<Example>,test:List<Example>,neutral:Double,
+                                  metric:Map<Space,Metric>):ConditionalError? {
+                val errors=test.mapNotNull{item->
+                    val candidate=conditionalFit(item.work,train)?:return@mapNotNull null
+                    val existing=winner?.let{predictionFit(item.work,train,it.mode,metric)}?.rating?:neutral
+                    ConditionalError(abs(candidate.rating-item.score),abs(neutral-item.score),abs(existing-item.score))
+                }
+                if(errors.isEmpty())return null
+                return ConditionalError(errors.map{it.candidate}.average(),errors.map{it.neutral}.average(),
+                    errors.map{it.incumbent}.average())
+            }
+            fun improved(errors:List<ConditionalError>,population:Int,minimum:Int)=
+                errors.size>=minimum&&errors.size*2>=population&&
+                    errors.sumOf{it.candidate}<0.95*errors.sumOf{it.neutral}&&
+                    errors.sumOf{it.candidate}<0.95*errors.sumOf{it.incumbent}
+            val trial=if(calibration.none{interactionAxes(it.work).size>=2})emptyList()else
+                trainGroups.mapNotNull{(group,held)->
+                    val training=calibration.filter{it.work.cohort!=group}
+                    val neutral=trainGroups.filterKeys{it!=group}.values.map{items->items.map{it.score}.average()}.average()
+                    conditionalErrors(training,held,neutral,metricsByGroup[group].orEmpty())
+                }
+            val conditional=if(improved(trial,trainGroups.size,5)){
+                val neutral=trainGroups.values.map{items->items.map{it.score}.average()}.average()
+                val metric=if(winner?.mode?.let{it in 5..6}==true)metrics(calibration)else emptyMap()
+                val sealed=holdout.mapNotNull{group->conditionalErrors(calibration,groups.getValue(group),neutral,metric)}
+                if(improved(sealed,holdout.size,3))Qualification(CONDITIONAL_MODE,sealed.map{it.candidate}.average(),
+                    sealed.map{it.neutral}.average(),sealed.size,sealed.map{it.incumbent}.average())else null
+            }else null
+            val chosen=conditional?.copy(fallback=qualified)?:qualified
+            synchronized(qualifications){qualifications[key]=chosen}
+            return chosen
         }
         private data class OrdinalSignal(val direction:Double,val support:Int,val refs:List<String>,val explicit:Boolean=false)
         private fun ordinalSignal(query:Work,pairs:List<OrdinalExample>,mode:Int,metric:Map<Space,Metric>,
@@ -1078,7 +1141,8 @@ internal object NexusPersonalUnderstanding {
                 p.preferred.identity!=query.identity&&p.other.identity!=query.identity&&
                 compatible(query,p.preferred)&&compatible(query,p.other)
             }.map{p->
-                val a=similarity(query,p.preferred,mode,metric);val b=similarity(query,p.other,mode,metric)
+                val ordinalMode=if(mode==CONDITIONAL_MODE)1 else mode
+                val a=similarity(query,p.preferred,ordinalMode,metric);val b=similarity(query,p.other,ordinalMode,metric)
                 Triple(p,a,b)
             }.filter{it.second+it.third>=0.05}.sortedByDescending{it.second+it.third}
             for((p,a,b) in candidates){
@@ -1145,9 +1209,9 @@ internal object NexusPersonalUnderstanding {
             val calibration=rows.filter{it.work.cohort !in held}
             var cross=0.0;var square=0.0;var support=0
             calibration.groupBy{it.work.cohort}.forEach{(group,items)->
-                val train=calibration.filter{it.work.cohort!=group};val metric=if(q.mode>=5)metrics(train)else emptyMap()
+                val train=calibration.filter{it.work.cohort!=group};val metric=if(q.mode in 5..6)metrics(train)else emptyMap()
                 val values=items.mapNotNull{item->
-                    val base=weighted(train,DoubleArray(train.size){i->similarity(item.work,train[i].work,q.mode,metric)})?:return@mapNotNull null
+                    val base=predictionFit(item.work,train,q.mode,metric)?:return@mapNotNull null
                     val signal=signalFor(item.work,metric,held+group)?:return@mapNotNull null
                     signal.direction to (item.score-base.rating)
                 }
@@ -1158,10 +1222,10 @@ internal object NexusPersonalUnderstanding {
             }
             val coefficient=if(support>=5&&cross>0&&square>0)cross/(square+1.0)else 0.0
             val accepted=if(coefficient<=0)null else {
-                val metric=if(q.mode>=5)metrics(calibration)else emptyMap()
+                val metric=if(q.mode in 5..6)metrics(calibration)else emptyMap()
                 val errors=held.mapNotNull{group->
                     val values=groups.getValue(group).mapNotNull{item->
-                        val base=weighted(calibration,DoubleArray(calibration.size){i->similarity(item.work,calibration[i].work,q.mode,metric)})?:return@mapNotNull null
+                        val base=predictionFit(item.work,calibration,q.mode,metric)?:return@mapNotNull null
                         val signal=signalFor(item.work,metric,held)?:return@mapNotNull null
                         abs((base.rating+coefficient*signal.direction).coerceIn(0.0,100.0)-item.score) to abs(base.rating-item.score)
                     }
@@ -1271,8 +1335,8 @@ internal object NexusPersonalUnderstanding {
                 val training=ordered.take(index).filter{k->dated.getValue(k).maxOf{it.observedAt}<boundary}
                     .flatMap{dated.getValue(it)}
                 // Requalify model choice without any future observations.
-                val q=qualify(training)?:return@mapNotNull null
-                val metric=if(q.mode>=5)metrics(training)else emptyMap()
+                val q=qualify(training)?.takeUnless{it.mode==CONDITIONAL_MODE}?:return@mapNotNull null
+                val metric=if(q.mode in 5..6)metrics(training)else emptyMap()
                 val tests=held.mapNotNull{row->
                     val similarities=DoubleArray(training.size){i->similarity(row.work,training[i].work,q.mode,metric)}
                     val plain=weighted(training,similarities)?:return@mapNotNull null
@@ -1298,15 +1362,20 @@ internal object NexusPersonalUnderstanding {
         fun predict(query:Work,rows:List<Example>,revision:Long,pairs:List<OrdinalExample> = emptyList(),
             features:List<FeatureConstraint> = emptyList(),crossMedia:List<Example> = emptyList()):Estimate? {
             val eligible=rows.filter{it.work.identity!=query.identity&&it.work.cohort!=query.cohort&&compatible(query,it.work)}.sortedBy{it.event}
-            val q=qualify(eligible)?:return null
-            val metric=if(q.mode>=5)metrics(eligible)else emptyMap()
-            val fit=weighted(eligible,DoubleArray(eligible.size){similarity(query,eligible[it].work,q.mode,metric)})?:return null
+            val selected=qualify(eligible)?:return null
+            // A qualified interaction still abstains if this particular
+            // work has incomplete/ambiguous cells. Use the independently
+            // qualified predecessor when available, not invented contrasts.
+            val conditional=if(selected.mode==CONDITIONAL_MODE)conditionalFit(query,eligible)else null
+            val q=if(selected.mode==CONDITIONAL_MODE&&conditional==null)selected.fallback?:return null else selected
+            val metric=if(q.mode in 5..6)metrics(eligible)else emptyMap()
+            val fit=conditional?:predictionFit(query,eligible,q.mode,metric)?:return null
             val concordance=(1.0-sqrt(fit.variance)/50).coerceIn(0.0,1.0)
             val confidence=(min(1.0,fit.weight/4)*min(1.0,q.groups/12.0)*
                 (1.0-q.error/50).coerceIn(0.0,1.0)*(0.5+0.5*concordance)).coerceIn(0.0,0.99)
             val names=listOf("contextual facets","treatment transfer","native observed representation","joint treatment/representation","interaction",
-                "variance-normalized native representation","learned feature relevance in native representation")
-            val families=listOf("contextual-facets","treatment-transfer","native-cosine","joint-treatment-native","interaction","native-normalized","native-learned-relevance")
+                "variance-normalized native representation","learned feature relevance in native representation","independent factorial conditional contrasts")
+            val families=listOf("contextual-facets","treatment-transfer","native-cosine","joint-treatment-native","interaction","native-normalized","native-learned-relevance","factorial-conditional")
             val ordinal=fitOrdinal(eligible,pairs,q)
             val ordSignal=ordinal?.let{ordinalSignal(query,pairs,q.mode,metric,setOf(query.cohort))}
             val feature=fitFeature(eligible,features,q)
@@ -1328,12 +1397,14 @@ internal object NexusPersonalUnderstanding {
             // baselines. Explicit feature/ordinal/cross-domain corrections
             // retain their established priority. Temporal adaptation is an
             // independently competing alternative only.
-            val chronology=if(adjustment==null)fitChronology(eligible)else null
+            val chronology=if(adjustment==null&&q.mode!=CONDITIONAL_MODE)fitChronology(eligible)else null
             val temporal=chronology?.let{weighted(eligible,temporalWeights(eligible,it.fraction,
                 DoubleArray(eligible.size){i->similarity(query,eligible[i].work,q.mode,metric)}))}
             val score=if(adjustment!=null&&signal!=null)fit.rating+adjustment.coefficient*signal.direction else temporal?.rating?:fit.rating
             val kind=if(selectedFeature)"scoped feature/statement judgments"else if(useOrdinal)"owner comparisons"else "cross-medium treatment contrasts"
             val reason="Independent held-out cohort validation: mean error %.1f (baseline %.1f); %s".format(Locale.ROOT,q.error,q.baseline,names[q.mode])+
+                (q.incumbentError?.let{"; unchanged competing-family comparison %.1f".format(Locale.ROOT,it)}?:"")+
+                (fit.conditionalReason?.let{"; "+it}?:"")+
                 if(adjustment!=null)"; calibrated %s improve paired sealed error %.1f → %.1f".format(Locale.ROOT,kind,adjustment.baseError,adjustment.adjustedError)
                 else if(temporal!=null&&chronology!=null)"; chronological held-out adaptation improved %.1f → %.1f".format(Locale.ROOT,chronology.base,chronology.error)else ""
             val finalFit=temporal?:fit

@@ -42,7 +42,8 @@ internal object NexusWritingEditorial{
     }
 
     class Draft internal constructor(val saved:NexusIntegratedResults.Saved,private val file:File,
-                                     val sections:List<E04Writing.Passage>,val scope:String,val memory:List<List<Earlier>> = emptyList()){
+                                     val sections:List<E04Writing.Passage>,val scope:String,val memory:List<List<Earlier>> = emptyList(),
+                                     private val observations:List<JSONObject?> = emptyList()){
         private val stamp=file.lastModified()
         private fun current(){
             require(file.canonicalFile==file&&file.isFile&&file.length()==saved.bytes&&file.lastModified()==stamp){
@@ -80,6 +81,21 @@ internal object NexusWritingEditorial{
             signal.throwIfCanceled();current()
             return displayed
         }
+        /** The actual acquired semantic observation is usable for an editorial
+         * comparison only after its complete literal and individual claimed
+         * scalar offsets have been bound to this exact private draft. */
+        internal fun observedNarrative(section:Int,signal:CancellationSignal):JSONObject?{
+            val row=observations.getOrNull(section)?:return null
+            signal.throwIfCanceled();current()
+            val passage=sections[section]
+            require(row.getString("schema")=="asterion.writing-narrative-observation/1"&&
+                row.getString("literalSha256")==passage.sha&&p.sha.matches(row.getString("parserProgramDigest"))&&
+                !row.getBoolean("canonicalWrite")&&!row.getBoolean("independentAcceptance"))
+            val claims=row.getJSONArray("claims")
+            NexusOriginalStoryState.verified(file,passage,(0 until claims.length()).map(claims::getJSONObject),signal)
+            current();signal.throwIfCanceled()
+            return p.copy(row)
+        }
         fun verify(signal:CancellationSignal){
             current()
             NexusIntegratedResults.verify(file,saved,signal)
@@ -98,8 +114,9 @@ internal object NexusWritingEditorial{
         val scope=p.digest(JSONObject().put("namespace",saved.namespace).put("producer",saved.producer)
             .put("revision",saved.revision).put("locator",saved.locator).put("project",saved.project)
             .put("sha256",saved.sha).put("index",index))
-        val memory=NexusWritingSequence.effectiveSections(record).mapIndexed{index,row->earlier(row,index)}
-        return Draft(saved,file,List(sections.length()){E04Writing.Passage.read(sections.getJSONObject(it))},scope,memory)
+        val effective=NexusWritingSequence.effectiveSections(record)
+        val memory=effective.mapIndexed{index,row->earlier(row,index)}
+        return Draft(saved,file,List(sections.length()){E04Writing.Passage.read(sections.getJSONObject(it))},scope,memory,effective.map{it.optJSONObject("narrativeObservation")})
             .also{it.verify(signal)}
     }
 

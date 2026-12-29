@@ -7,11 +7,6 @@ import android.database.sqlite.SQLiteOpenHelper
 import android.os.CancellationSignal
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.InputStream
-import java.io.InputStreamReader
-import java.io.RandomAccessFile
-import java.nio.charset.CodingErrorAction
-import java.security.MessageDigest
 
 /** The existing native Writer's acquired semantic readback, not a second
  * fictional universe generator. Preserve exact character/event scope and
@@ -29,54 +24,8 @@ internal object NexusOriginalStoryState {
         }
         override fun onUpgrade(db:SQLiteDatabase,a:Int,b:Int)=error("No migration defined")
     }
-    private data class Span(val claim:JSONObject,val start:Long,val end:Long,val digest:MessageDigest=MessageDigest.getInstance("SHA-256"))
-    /** Verify native scalar offsets against actual retained UTF-8 bytes,
-     * including surrogate pairs, without loading a chapter into memory. */
-    private fun verified(file:java.io.File,section:E04Writing.Passage,claims:List<JSONObject>,signal:CancellationSignal):List<JSONObject>{
-        if(claims.isEmpty())return emptyList()
-        val spans=claims.map{claim->
-            val range=claim.getJSONArray("span");require(range.length()==2)
-            val a=range.getLong(0);val b=range.getLong(1);require(a>=0&&b>a&&p.sha.matches(claim.getString("spanSha256")))
-            Span(claim,a,b)
-        }.sortedBy{it.start}
-        var index=0L;var next=0;val active=mutableListOf<Span>()
-        RandomAccessFile(file,"r").use{source->
-            source.seek(section.offset)
-            val bounded=object:InputStream(){
-                var remaining=section.bytes
-                override fun read():Int {if(remaining==0L)return -1;val n=source.read();require(n>=0);remaining--;return n}
-                override fun read(buffer:ByteArray,off:Int,len:Int):Int{
-                    if(len==0)return 0
-                    if(remaining==0L)return -1
-                    val n=source.read(buffer,off,minOf(len.toLong(),remaining).toInt())
-                    require(n>0);remaining-=n;return n
-                }
-            }
-            val decoder=Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
-            InputStreamReader(bounded,decoder).buffered().use{reader->
-                while(true){
-                    if(index%1024==0L)signal.throwIfCanceled()
-                    val first=reader.read();if(first<0)break
-                    val ch=first.toChar()
-                    val cp=if(ch.isHighSurrogate()){val low=reader.read();require(low>=0&&low.toChar().isLowSurrogate());Character.toCodePoint(ch,low.toChar())}
-                        else{require(!ch.isLowSurrogate());first}
-                    while(next<spans.size&&spans[next].start==index){active.add(spans[next]);next++}
-                    if(active.isNotEmpty()){
-                        val bytes=p.utf8(String(Character.toChars(cp)))
-                        active.forEach{it.digest.update(bytes)}
-                    }
-                    index++
-                    val iterator=active.iterator()
-                    while(iterator.hasNext()){
-                        val span=iterator.next()
-                        if(span.end==index){require(p.hex(span.digest.digest())==span.claim.getString("spanSha256")){"Native story claim differs from retained manuscript span"};iterator.remove()}
-                    }
-                }
-            }
-        }
-        require(next==spans.size&&active.isEmpty()){"Native story claim exceeds exact chapter"}
-        return spans.map{it.claim}
-    }
+    internal fun verified(file:java.io.File,section:E04Writing.Passage,claims:List<JSONObject>,signal:CancellationSignal):List<JSONObject> =
+        NexusOriginalLiteralWitness.verified(file,section.offset,section.bytes,section.sha,claims,signal::throwIfCanceled)
     fun capture(c:Context,source:NexusIntegratedResults.Saved,record:JSONObject,signal:CancellationSignal){
         require(source.profile=="E07"&&source.project!=null&&record.getBoolean("complete"))
         val project=checkNotNull(source.project)
