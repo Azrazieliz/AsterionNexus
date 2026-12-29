@@ -108,6 +108,16 @@ internal object NexusOriginalInitiative {
             NexusOriginalSceneDialogue.validate(scene)
             val id=work.getString("id");require(work.getString("profile")=="E06"&&!work.has("source")&&!work.has("explicitBrief")&&!work.has("projectNarrativeSpeaker"))
             val key=scene.getString("key")
+            scene.optJSONObject("correctiveReattempt")?.let{proof->
+                val priorId=proof.getString("priorWork")
+                val owner=db.rawQuery("SELECT initiative FROM visual_reference_uses WHERE source=? AND profile='E06'",arrayOf(key)).use{if(it.moveToFirst())it.getString(0)else null}
+                if(owner!=id){
+                    require(owner==priorId)
+                    val prior=checkNotNull(rows(db,"id=?",arrayOf(priorId),limit="1").singleOrNull())
+                    require(sceneFailed(db,prior)&&NexusSceneVoiceReattempt.valid(prior,scene,proof))
+                    db.execSQL("UPDATE visual_reference_uses SET initiative=? WHERE source=? AND profile='E06' AND initiative=?",arrayOf(id,key,priorId))
+                }
+            }
             db.execSQL("INSERT OR IGNORE INTO visual_reference_uses(source,profile,initiative) VALUES(?,'E06',?)",arrayOf(key,id))
             require(db.rawQuery("SELECT initiative FROM visual_reference_uses WHERE source=? AND profile='E06'",arrayOf(key)).use{it.moveToFirst()&&it.getString(0)==id})
         }
@@ -2373,6 +2383,15 @@ internal object NexusOriginalInitiative {
             after=page.last().getLong("updated");afterId=page.last().getString("id")
         }
     }
+    private fun sceneFailed(db:SQLiteDatabase,prior:JSONObject):Boolean{
+        if(prior.optString("phase")!="unfinished"||prior.has("originalSceneQualification"))return false
+        return rowsForSceneFailure(db,prior.getString("id"))
+    }
+    private fun rowsForSceneFailure(db:SQLiteDatabase,id:String):Boolean=
+        db.rawQuery("SELECT body FROM failure_events WHERE work=?",arrayOf(id)).use{r->
+            while(r.moveToNext())if(JSONObject(r.getString(0)).optString("failureCode")=="native-original-scene-dialogue-unqualified")return@use true
+            false
+        }
     private fun sceneDialogueContinuation(c:Context,signal:CancellationSignal):JSONObject?{
         var after=0L;var afterId="";val seen=hashSetOf<String>()
         while(true){
@@ -2392,7 +2411,9 @@ internal object NexusOriginalInitiative {
                     if(keys.size<2)continue
                     val narratives=group.map{it.getJSONObject("projectNarrativeSpeaker")}
                     val key=NexusOriginalSceneDialogue.keyFor(narratives)
-                    if(read(c){db->db.rawQuery("SELECT 1 FROM visual_reference_uses WHERE source=? AND profile='E06'",arrayOf(key)).use{it.moveToFirst()}})continue
+                    val previous=read(c){db->db.rawQuery("SELECT initiative FROM visual_reference_uses WHERE source=? AND profile='E06'",arrayOf(key)).use{r->
+                        if(r.moveToFirst())checkNotNull(rows(db,"id=?",arrayOf(r.getString(0)),limit="1").singleOrNull()) else null}}
+                    if(previous!=null&&!read(c){sceneFailed(it,previous)})continue
                     try{
                         val definitions=group.map{it.getJSONObject("originalVoiceIdentity")}.distinctBy{it.getString("identity")}
                         val actors=definitions.map{definition->val row=checkNotNull(NexusOriginalArtistVoice.projectSelection(c,definition,signal))
@@ -2403,7 +2424,13 @@ internal object NexusOriginalInitiative {
                             require(prior.getJSONObject("characterVoiceDelivered").getString("sha256")==source.getString("sha"))
                             NexusOriginalSceneDialogue.observed(c,narrative,prior.getString("id"),source,signal)
                         }
-                        return NexusOriginalSceneDialogue.make(turns,actors).also{require(it.getString("key")==key)}
+                        val next=NexusOriginalSceneDialogue.make(turns,actors).also{require(it.getString("key")==key)}
+                        if(previous!=null){
+                            val proof=NexusSceneVoiceReattempt.proof(previous,next){old,replacement->
+                                NexusOriginalVoiceRepair.qualifiedTransition(c,old,replacement,signal)}?:continue
+                            next.put("correctiveReattempt",proof)
+                        }
+                        return next
                     }catch(e:OperationCanceledException){throw e}catch(_:Exception){signal.throwIfCanceled()}
                 }
             }

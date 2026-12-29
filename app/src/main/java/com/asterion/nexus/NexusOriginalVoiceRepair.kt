@@ -40,6 +40,22 @@ internal object NexusOriginalVoiceRepair {
         catch(_:Exception){signal.throwIfCanceled();null}
         return selected?:NexusOriginalArtistVoice.selection(c,definition,prior,signal)
     }
+    /** Exact already activated native downstream improvement for scene retry.
+     * An independently unavailable prior/candidate remains unproven. */
+    fun qualifiedTransition(c:Context,old:JSONObject,next:JSONObject,signal:CancellationSignal):String?{
+        val definition=old.getJSONObject("definition")
+        require(p.same(definition,next.getJSONObject("definition")))
+        val value=NexusPhoneReview.load(pointer(c,definition))?:return null
+        val before=value.getJSONObject("incumbent");val after=value.getJSONObject("candidate")
+        if(before.getString("sha256")!=old.getString("sha256")||before.getString("manifest")!=old.getString("manifest")||
+            after.getString("sha256")!=next.getString("sha256")||after.getString("manifest")!=next.getString("manifest"))return null
+        val selected=active(c,definition,signal)?:return null
+        if(!p.same(exact(selected),after))return null
+        // The global project choice is checked again after the exact native
+        // reopen so concurrent change cannot qualify stale provenance.
+        if(NexusPhoneReview.load(pointer(c,definition))?.let{p.same(it,value)}!=true)return null
+        return p.digest(value.getJSONObject("comparison"))
+    }
     fun compare(c:Context,prior:NexusIntegratedResults.Saved,next:NexusIntegratedResults.Saved,
                 priorRow:JSONObject,nextRow:JSONObject,literal:String,initiative:String,
                 candidateDecision:JSONObject,signal:CancellationSignal):JSONObject{
