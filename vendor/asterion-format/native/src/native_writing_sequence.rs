@@ -12,6 +12,7 @@ use unicode_normalization::{char::is_combining_mark,UnicodeNormalization};
 #[path="native_writing_future_outline.rs"]mod future_outline;
 #[path="native_writing_temporal_frontier.rs"]mod temporal_frontier;
 #[path="native_writing_causal_retake.rs"]mod causal_retake;
+#[path="native_writing_state_frontier.rs"]mod state_frontier;
 #[path="native_personal_literary_relations.rs"]mod personal_literary_relations;
 
 fn text<'a>(q:&'a Value,key:&str)->Result<&'a str>{
@@ -296,9 +297,14 @@ fn compact_narrative_observation(literal:&str,readback:&Value,b:&mut Budget<'_>)
 /// store, and a retained readback is not a new independent observation.
 fn narrative_carriage(q:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
     use std::collections::BTreeMap;
-    let Some(rows)=q.get("manuscriptSemantic")else{return Ok(None)};
-    let rows=rows.as_array().ok_or("E_TYPE: earlier semantic observations")?;
-    if rows.is_empty(){return Ok(None);}
+    let state_policy=q["characterStatePolicy"]==state_frontier::POLICY;
+    if q.get("characterStateHistory").is_some()&&!state_policy{return Err("E_PERMISSION: state history policy required".into())}
+    let rows=match q.get("manuscriptSemantic"){
+        Some(rows)=>rows.as_array().ok_or("E_TYPE: earlier semantic observations")?.as_slice(),
+        None if state_policy&&q.get("characterStateHistory").is_some()=>&[],
+        None=>return Ok(None),
+    };
+    if rows.is_empty()&&!state_policy{return Ok(None);}
     let ordinal=q["sectionOrdinal"].as_u64().filter(|n|*n>1).ok_or("E_TYPE: narrative section ordinal")?;
     if !matches!(q["mode"].as_str(),Some("continue"|"revise-context")){return Err("E_SCOPE: narrative carry is continuation-only".into());}
     let mut sources=BTreeMap::new();sources.insert(1,text(q,"opening")?);sources.insert(ordinal-1,text(q,"previous")?);
@@ -332,17 +338,28 @@ fn narrative_carriage(q:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
         if !checked.is_empty(){output.push(json!({"section":section,"literalSha256":observation["literalSha256"],
             "parserProgramDigest":observation["parserProgramDigest"],"claims":checked}));}
     }
-    if output.is_empty(){return Ok(None);}
+    let state_sources=if state_policy{
+        // Optional state custody must not consume the full producer grant.
+        // On resource pressure preserve the ordinary retained sources.
+        let work=b.limits.work;b.limits.work=b.work.saturating_add(work.saturating_sub(b.work)/12);
+        let result=b.with_memory_cap(b.limits.memory_bytes/4,|b|state_frontier::history(q,ordinal,&sources,b));
+        b.limits.work=work;
+        match result{Ok(rows)=>rows,
+            Err(error)if ["E_RESOURCE","E_BUDGET","E_LIMIT"].iter().any(|prefix|error.to_string().starts_with(prefix))=>{b.check()?;vec![]},
+            Err(error)=>return Err(error)}
+    }else{vec![]};
+    if output.is_empty()&&state_sources.is_empty(){return Ok(None);}
     let mut carriage=json!({"schema":"asterion.writing-narrative-carriage/1","currentSection":ordinal,"sources":output,
         "epistemic":"source-bound-retained-producer-readback","independentAcceptance":false,"canonicalWrite":false});
     if q["manuscriptTrajectoryPolicy"]=="source-state-trajectories/1"{carriage["trajectoryPolicy"]=q["manuscriptTrajectoryPolicy"].clone();}
+    if state_policy{carriage["characterStatePolicy"]=json!(state_frontier::POLICY);carriage["characterStateSources"]=json!(state_sources);}
     Ok(Some(carriage))
 }
 
 impl NativeSession{
     // Keep the complete owner's brief, directions, and replacement target.
     // Only the explicitly identified continuity excerpts may contract.
-    fn writing_capture(&self,q:&Value,b:&mut Budget<'_>)->Result<(String,[usize;3],Vec<Value>)>{
+    fn writing_capture(&self,q:&Value,state_reserve:Option<&str>,b:&mut Budget<'_>)->Result<(String,[usize;3],Vec<Value>)>{
         let brief=text(q,"brief")?;
         let mode=text(q,"mode")?;
         let bound=self.probe_input_slots("produce/document","tokens",b)?;
@@ -399,6 +416,7 @@ impl NativeSession{
         // schedule. This preserves an approved detail when the signed
         // tokenizer has space, even with multiple earlier passages.
         let mut try_all=memory.len()>1;
+        let mut fallback=None;
         while keep!=0{
             let workload=[opening.len(),previous.len(),brief.len(),direction.len(),
                 revised.map_or(0,|(change,_)|change.len()),revised.map_or(0,|(_,draft)|draft.len())]
@@ -412,6 +430,7 @@ impl NativeSession{
                 Err(error) if retrieval&&!focus.is_empty()&&!memory.is_empty()&&error.to_string().starts_with("E_CAPACITY:")=>{
                     memory.clear();keep=base_keep;try_all=false;continue;
                 },
+                Err(error) if fallback.is_some()&&error.to_string().starts_with("E_CAPACITY:")=>break,
                 Err(error)=>return Err(error),
             };
             let (capture,change_len)=if let Some((change,draft))=revised{
@@ -420,13 +439,19 @@ impl NativeSession{
             }else if opening==previous&&start==end{
                 (format!("{prefix}\nPrevious:\n{end}\nContinue: {direction}"),0)
             }else{(format!("{prefix}\nOpening:\n{start}\nLast:\n{end}\nContinue: {direction}"),0)};
-            if fit(&capture,b)?{return Ok((capture,[start.len(),end.len(),change_len],observed))}
+            if fit(&capture,b)?{
+                if let Some(reserve)=state_reserve{
+                    if fit(&format!("{capture}{reserve}"),b)?{return Ok((capture,[start.len(),end.len(),change_len],observed))}
+                    if fallback.is_none(){fallback=Some((capture,[start.len(),end.len(),change_len],observed));}
+                }else{return Ok((capture,[start.len(),end.len(),change_len],observed))}
+            }
             if try_all{try_all=false;}else{keep/=2;}
             // Automatically retrieved memory is opportunistic; unlike an
             // explicitly selected passage, it may be absent when the signed
             // context cannot hold it alongside required literal directives.
             if keep==0&&retrieval&&!memory.is_empty(){memory.clear();keep=base_keep;}
         }
+        if let Some(fallback)=fallback{return Ok(fallback)}
         if revised.is_some(){return Err("E_CAPACITY: the complete section and its revised continuity do not fit".into());}
         Err("E_CAPACITY: no room for both continuity excerpts and the full new direction".into())
     }
@@ -930,7 +955,7 @@ Complete draft:
         // Validate the repaired control separately. It may never influence
         // capture, prompt, source facts or the actual candidate decoder.
         causal_retake::compare_control(&diagnosis,&baseline_row,&control_row,b)?;
-        let(base,_,_)=self.writing_capture(&q,b)?;
+        let(base,_,_)=self.writing_capture(&q,None,b)?;
         let bound=self.probe_input_slots("produce/document","tokens",b)?;
         let(capture,guidance)=methodology::condition_capture(&q,base,b,|text,b|{
             match self.probe_text("produce/document",&serde_json::to_string(text)?,bound,true,b){
@@ -1118,7 +1143,30 @@ Complete draft:
         let free=b.limits.memory_bytes.checked_sub(reserve).ok_or("E_RESOURCE_EXHAUSTED: Writing context")?;
         let _held=self.reserve_external(reserve)?;
         b.with_memory_cap(free,|b|{
-            let (base,carry,earlier)=self.writing_capture(q,b)?;
+            let state_policy=q["characterStatePolicy"]==state_frontier::POLICY&&q["mode"]=="continue";
+            let early_carriage=if state_policy{narrative_carriage(q,b)?}else{None};
+            // Reserve room for the first actual compact state group by
+            // contracting optional prose excerpts. The signed tokenizer
+            // checks the exact combined byte sequence, not a fixed quota.
+            // If no combined capture fits, the original base is preserved.
+            let state_reserve=if let Some(carriage)=&early_carriage{
+                if q.get("characterStateReplay").is_some()&&q["characterStateReplay"]["reserveDigest"].is_null(){None}else{
+                    let work=b.limits.work;b.limits.work=b.work.saturating_add(work.saturating_sub(b.work)/12);
+                    let result=b.with_memory_cap(b.limits.memory_bytes/4,|b|
+                        state_frontier::condition(String::new(),carriage,true,None,b,|_,_|Ok(true)));
+                    b.limits.work=work;
+                    match result{
+                        Ok((text,_))if !text.is_empty()=>Some(text),Ok(_)=>None,
+                        Err(error)if ["E_RESOURCE","E_BUDGET","E_LIMIT"].iter().any(|p|error.to_string().starts_with(p))=>{b.check()?;None},
+                        Err(error)=>return Err(error)
+                    }
+                }
+            }else{None};
+            let reserve_digest=state_reserve.as_deref().map(sha_text);
+            if let Some(replay)=q.get("characterStateReplay"){
+                if replay["reserveDigest"]!=json!(reserve_digest){return Err("E_INTEGRITY: exact retained state context reservation changed".into())}
+            }
+            let (base,carry,earlier)=self.writing_capture(q,state_reserve.as_deref(),b)?;
             let (capture,methodology_guidance)=if q["knowledge"].as_array().is_some_and(|rows|rows.iter().any(|row|row["writtenPolicy"].is_object())){
                 let bound=self.probe_input_slots("produce/document","tokens",b)?;
                 methodology::condition_capture(q,base,b,|text,b|{
@@ -1147,6 +1195,32 @@ Complete draft:
             if q.get("sourceProcedurePreparationReplay").is_some_and(|r|r!=&bound_preparation){
                 return Err("E_INTEGRITY: exact retained bound procedure preparation changed".into())
             }
+            let carriage=if state_policy{early_carriage}else{None};
+            // Reserve a small independent portion of the actual graph
+            // budget for compact character states BEFORE general relation
+            // guidance uses the remaining learned context capacity.
+            let (capture,mut character_state_receipt)=if q["characterStatePolicy"]==state_frontier::POLICY&&q["mode"]=="continue"{
+                if let Some(carriage)=&carriage{
+                    let work=b.limits.work;b.limits.work=b.work.saturating_add(work.saturating_sub(b.work)/10);
+                    let result=b.with_memory_cap(b.limits.memory_bytes/4,|b|{
+                        let bound=self.probe_input_slots("produce/document","tokens",b)?;
+                        state_frontier::condition(capture.clone(),carriage,false,q.get("characterStateReplay"),b,|value,b|{
+                            match self.probe_text("produce/document",&serde_json::to_string(value)?,bound,true,b){
+                                Ok(_)=>Ok(true),Err(e)if e.to_string().starts_with("E_BUDGET: actual native token sequence exceeds")=>Ok(false),Err(e)=>Err(e)
+                            }
+                        })
+                    });
+                    b.limits.work=work;
+                    match result{
+                        Ok(v)=>v,
+                        Err(error)if ["E_RESOURCE","E_BUDGET","E_LIMIT"].iter().any(|p|error.to_string().starts_with(p))=>{
+                            b.check()?;(capture,json!({"schema":"asterion.writing-character-state-context/1","state":"resource-pending","qualityAccepted":false,"canonicalWrite":false}))
+                        },Err(error)=>return Err(error)
+                    }
+                }else{(capture,Value::Null)}
+            }else{(capture,Value::Null)};
+            if !character_state_receipt.is_null(){character_state_receipt["reserveDigest"]=json!(reserve_digest);}
+            if q.get("characterStateReplay").is_some_and(|r|r!=&character_state_receipt){return Err("E_INTEGRITY: exact retained character state context changed".into())}
             let (capture,future_receipt)=if q["plannedFuturePolicy"]=="actual-outline-intent/1"&&matches!(q["mode"].as_str(),Some("open"|"continue")){
                 let old=b.limits.work;
                 b.limits.work=b.work.saturating_add(old.saturating_sub(b.work)/8);
@@ -1166,7 +1240,7 @@ Complete draft:
                     },Err(e)=>return Err(e)
                 }
             }else{(capture,Value::Null)};
-            let carriage=narrative_carriage(q,b)?;
+            let carriage=if state_policy{carriage}else{narrative_carriage(q,b)?};
             let (capture,agenda_receipt)=if matches!(q["manuscriptAgendaPolicy"].as_str(),Some("same-scope-questions/1"|"attributed-perspectives/2"|"scoped-event-dependencies/3"|"focused-event-recall/4"|"character-objective-recall/5"|"character-information-access/6"|"open-relational-recall/7"))&&q["mode"]=="continue"{
                 if let Some(carriage)=&carriage{
                     // Optional agenda preparation cannot consume the
@@ -1308,6 +1382,7 @@ Complete draft:
                 if let Some(report)=result["semanticProduction"].get("manuscriptNarrative"){answer["narrativeConditioning"]=report.clone();}
             }
             if !agenda_receipt.is_null(){answer["narrativeAgenda"]=agenda_receipt;}
+            if !character_state_receipt.is_null(){answer["characterStateContext"]=character_state_receipt;}
             if !future_receipt.is_null(){answer["futureOutlineConditioning"]=future_receipt;}
             if !temporal_receipt.is_null(){answer["temporalFrontierSelection"]=temporal_receipt;}
             if !procedure_receipt.is_null(){answer["sourceProcedureExecution"]=procedure_receipt;}

@@ -21,18 +21,42 @@ internal object NexusSoundOriginalReturn {
             return -1
         }
         val source=decision.getInt("selectedSource");val goal=row.getString("goal")
-        require(source in prior.indices&&evaluated>0&&goal!=proposed&&gesture(goal)!=null&&gesture(goal)==gesture(prior[source])&&
-            prior.drop(source+1).any{gesture(it)?.let{g->g!=gesture(goal)}==true})
+        require(source in prior.indices&&evaluated>0&&goal!=proposed)
+        val shape=requireNotNull(gesture(prior[source]))
+        require(prior.drop(source+1).any{gesture(it)?.let{g->g!=shape}==true})
         val levels=listOf("very quiet","quiet","moderate level","high level")
         val relations=listOf("lower level than preceding","similar level to preceding","higher level than preceding")
         val old=prior[source].split(", ");val proposalParts=proposed.split(", ");val last=prior.last().split(", ")
         require(old.size>=3&&proposalParts.size>=3&&last.size>=3)
         val level=levels.indexOf(proposalParts[1]);val preceding=levels.indexOf(last[1]);require(level>=0&&preceding>=0)
         val relation=relations[if(level<preceding)0 else if(level>preceding)2 else 1]
-        require(goal==(listOf("Sound",proposalParts[1],old[2],relation)+old.drop(3).filter{it !in relations}).joinToString(", "))
+        // Old signed arrangements retain their exact prior grammar. New
+        // native decisions preserve the present context and describe which
+        // part of the earlier original acoustic gesture actually returned.
+        val component=decision.optString("selectedMotifComponent","")
+        if(component.isEmpty()){
+            require(!decision.has("selectedMotifComponent")&&gesture(goal)==shape)
+            require(goal==(listOf("Sound",proposalParts[1],old[2],relation)+old.drop(3).filter{it !in relations}).joinToString(", "))
+        }else{
+            require(component in setOf("paired","dynamics","accent"))
+            val dynamic=if(component=="accent")proposalParts[2] else shape.dynamic
+            val parts=(listOf("Sound",proposalParts[1],dynamic,relation)+proposalParts.drop(3).filter{it !in relations}).toMutableList()
+            if(component!="dynamics"){
+                val at=parts.indexOfFirst{it in accents}
+                if(at>=0)parts[at]=shape.accent
+                else{
+                    val before=parts.indexOfFirst{it in setOf("rapid sample variation","smooth sample variation",
+                        "narrow stereo difference","broad stereo difference")}
+                    parts.add(if(before<0)parts.size else before,shape.accent)
+                }
+            }
+            require(goal==parts.joinToString(", "))
+        }
         val before=decision.getDouble("originalConditionalNll");val after=decision.getDouble("selectedConditionalNll")
         require(before.isFinite()&&after.isFinite()&&after>=0.0&&after+1e-9<before)
-        return source
+        // Partial motif transfer changes the actual lexical production
+        // goal but cannot trigger the whole-gesture acoustic reprise path.
+        return if(component.isEmpty()||component=="paired")source else -1
     }
     private val dynamics=setOf("rising dynamics","falling dynamics","steady dynamics")
     private val accents=setOf("frequent level rises","occasional level rises")

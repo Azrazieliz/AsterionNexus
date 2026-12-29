@@ -613,10 +613,17 @@ impl NativeSession{
                     let evaluated=(||->Result<f64>{
                         let prior=self.sound_sequence_tokens(layout,prefix,layout.form,false,b)?;
                         let full=self.sound_sequence_tokens(layout,&format!("{prefix}\n{phrase}"),layout.form,false,b)?;
-                        let skip=prior.targets.iter().take(prior.targets.len().saturating_sub(1)).zip(&full.targets).take_while(|(a,z)|a==z).count();
+                        let skip=prior.targets.len().checked_sub(1).ok_or("E_MODEL: original recurrence prefix")?;
+                        // Score complete candidate tokens only under the
+                        // identical tokenized causal history. A merge that
+                        // changes that history is incomparable, not better.
+                        if full.targets.get(..skip)!=Some(&prior.targets[..skip]){
+                            return Err("E_CAPACITY: exact original recurrence tokenizer prefix".into());
+                        }
+                        let end=full.targets.len().checked_sub(1).filter(|n|*n>skip).ok_or("E_CAPACITY: complete original recurrence suffix")?;
                         let mut input=ctx.clone();input["tokens"]=full.input;
                         let output=call("long-form",input,b)?;
-                        evidence(&output["outputs"]["logits"],&full.targets,layout.form,skip,b)
+                        evidence(&output["outputs"]["logits"],&full.targets[..end],layout.form,skip,b)
                     })();
                     b.limits=old;
                     match evaluated{
