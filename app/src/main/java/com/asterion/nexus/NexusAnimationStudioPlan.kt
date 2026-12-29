@@ -143,15 +143,28 @@ internal object NexusAnimationStudioPlan {
         shot.surface==null&&shot.originalKeys.isEmpty()&&shot.keyIn==null&&
             !independentScene.containsMatchIn(shot.instruction.trimStart())
     }.map{it.id}
+    private fun soundMatch(clock:JSONObject,sounds:List<E04Sound>)=sounds==listOf(E04Sound.read(clock.getJSONObject("sound")))
     fun build(project:String?,mode:Mode,plan:String,knowledge:List<JSONObject>,references:List<E04Original>,seconds:Int,fps:Int,loop:Boolean,
-              sounds:List<E04Sound> = emptyList(),surface:E04Surface?=null,contextCapacity:Int?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null,rigGuidance:String?=null,automaticTransport:Boolean=false,rigAuthoredClock:Boolean=false):E04Take{
-        require(seconds>0&&fps in 1..65535);val total=Math.multiplyExact(seconds,fps)
+              sounds:List<E04Sound> = emptyList(),surface:E04Surface?=null,contextCapacity:Int?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null,rigGuidance:String?=null,automaticTransport:Boolean=false,rigAuthoredClock:Boolean=false,authoredDialogueClock:JSONObject?=null):E04Take{
+        require(seconds>0&&fps in 1..65535)
+        val total=if(authoredDialogueClock==null)Math.multiplyExact(seconds,fps)else{
+            val clock=authoredDialogueClock
+            require(mode==Mode.PLANNED&&!loop&&surface==null&&references.isEmpty()&&project==clock.getString("project")&&
+                plan==NexusOriginalAnimationDialogue.direction(clock)&&soundMatch(clock,sounds)&&seconds==NexusOriginalAnimationDialogue.seconds(clock,fps))
+            NexusOriginalAnimationDialogue.frames(clock,fps)
+        }
         val exact=knowledge.map{it.getString("sha256")};require(exact.all(p.sha::matches)&&exact.distinct().size==exact.size)
         require(knowledge.map{it.getString("namespace")}.distinct().size==knowledge.size)
         require((mode==Mode.RIG)==(surface!=null));require(mode!=Mode.REFERENCE||references.isNotEmpty()){ "Choose at least one illustration to animate" }
         val authoredMotion=mode==Mode.REFERENCE&&knowledge.any(NexusResponsiveMotion::accepts)
         if(authoredMotion)require(references.size==1&&knowledge.all(NexusResponsiveMotion::accepts)&&plan.isBlank()&&steps==null){"For direct authored screen Motion, choose one original illustration and its Motion files. Use a learned animation for additional scene generation."}
-        val clock=authoredClock(mode,plan,knowledge,references,total,loop,if(authoredMotion)null else contextCapacity,mode==Mode.RIG&&surface?.generalRigClip!=null,rigAuthoredClock)
+        val clock=if(authoredDialogueClock==null)authoredClock(mode,plan,knowledge,references,total,loop,if(authoredMotion)null else contextCapacity,mode==Mode.RIG&&surface?.generalRigClip!=null,rigAuthoredClock)else{
+            val labels=knowledge.joinToString("; "){it.optString("title").ifBlank{it.getString("profile")}}
+            val full=if(labels.isBlank())""else " Selected Knowledge: $labels."
+            val cap=contextCapacity?.let{it-2};val direction=if(cap==null||full.toByteArray(Charsets.UTF_8).size<cap/3)full else ""
+            val actual=NexusOriginalAnimationDialogue.shots(authoredDialogueClock,fps){instruction->if(cap==null)1 else directionMinimum(instruction+direction,cap)}
+            AuthoredClock(plan,direction,actual.map{it.instruction},List(actual.size){ArrayList<E04Original>()},actual.map{it.frames},false)
+        }
         val brief=clock.brief;val direction=clock.direction;val sections=clock.sections;val assigned=clock.assigned;val frames=clock.frames;val lastExtra=clock.lastExtra
         val shots=sections.mapIndexed{i,section->
             val items=assigned[i]
@@ -165,7 +178,7 @@ internal object NexusAnimationStudioPlan {
         // cut, preserving its samples; an overlong input is a visible timing
         // error rather than silent trimming or fake synchronized audio.
         var start=0;val starts=shots.map{val n=start;start=Math.addExact(start,it.frames);n}
-        val rawCues=sounds.mapIndexed{i,sound->E04Cue(sound,starts[if(sounds.size<=1)0 else
+        val rawCues=if(authoredDialogueClock!=null)listOf(NexusOriginalAnimationDialogue.cue(authoredDialogueClock))else sounds.mapIndexed{i,sound->E04Cue(sound,starts[if(sounds.size<=1)0 else
             (i.toLong()*(starts.size-1)/(sounds.size-1)).toInt()])}
         val mixRate=maxOf(48000,sounds.maxOfOrNull{it.rate}?:0)
         // A normal single cue keeps its real level; overlapping selected

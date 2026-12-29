@@ -40,8 +40,15 @@ internal object NexusAnimationStudioJobs {
         WorkManager.getInstance(c).enqueueUniqueWork(name(id,generation),ExistingWorkPolicy.KEEP,request).result.get(30,TimeUnit.SECONDS)
     }
     @Synchronized fun enqueue(c:Context,project:String?,mode:NexusAnimationStudioPlan.Mode,plan:String,knowledge:List<JSONObject>,references:List<E04Original>,seconds:Int,fps:Int,loop:Boolean,
-                              format:NexusAnimationStudioPlan.Format,sounds:List<E04Sound>,signal:CancellationSignal,rigModel:NexusIntegratedResults.Saved?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null,originalModel:E04OriginalModel?=null,motionSource:E04OriginalModel?=null,motionClip:Int?=null,originalInitiative:String?=null,originalProducer:NexusPrivateReviewSource.Binding?=null,authoredReferenceSource:String?=null,authoredRigSource:String?=null,authoredScreenSource:JSONObject?=null):String{
+                              format:NexusAnimationStudioPlan.Format,sounds:List<E04Sound>,signal:CancellationSignal,rigModel:NexusIntegratedResults.Saved?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null,originalModel:E04OriginalModel?=null,motionSource:E04OriginalModel?=null,motionClip:Int?=null,originalInitiative:String?=null,originalProducer:NexusPrivateReviewSource.Binding?=null,authoredReferenceSource:String?=null,authoredRigSource:String?=null,authoredScreenSource:JSONObject?=null,authoredDialogueClock:JSONObject?=null):String{
         require((originalInitiative==null)==(originalProducer==null))
+        authoredDialogueClock?.let{clock->
+            NexusOriginalAnimationDialogue.validate(clock)
+            require(originalInitiative!=null&&mode==NexusAnimationStudioPlan.Mode.PLANNED&&format==NexusAnimationStudioPlan.Format.VIDEO&&
+                authoredReferenceSource==null&&authoredRigSource==null&&authoredScreenSource==null&&references.isEmpty()&&!loop&&
+                project==clock.getString("project")&&plan==NexusOriginalAnimationDialogue.direction(clock)&&
+                seconds==NexusOriginalAnimationDialogue.seconds(clock,fps)&&sounds==listOf(E04Sound.read(clock.getJSONObject("sound"))))
+        }
         if(authoredReferenceSource!=null)require(p.sha.matches(authoredReferenceSource)&&originalInitiative!=null&&references.size==1)
         if(authoredRigSource!=null)require(p.sha.matches(authoredRigSource)&&originalInitiative!=null&&
             mode==NexusAnimationStudioPlan.Mode.RIG&&rigModel!=null&&originalModel==null&&motionSource==null&&references.isEmpty()&&authoredReferenceSource==null)
@@ -57,7 +64,8 @@ internal object NexusAnimationStudioJobs {
             read(c,id)?.let{row->val q=row.getJSONObject("request")
                 require(q.optString("originalInitiative")==id&&q.optString("originalBrief")==plan&&q.getString("project")==project.orEmpty()&&
                     q.optString("authoredReferenceSource")==authoredReferenceSource.orEmpty()&&q.optString("authoredRigSource")==authoredRigSource.orEmpty()&&q.getString("producer")==NexusPrivateReviewSource.uri(c,checkNotNull(originalProducer)).toString())
-                require(q.optJSONObject("authoredScreenSource")?.let(p::digest)==authoredScreenSource?.let(p::digest))
+                require(q.optJSONObject("authoredScreenSource")?.let(p::digest)==authoredScreenSource?.let(p::digest)&&
+                    q.optJSONObject("authoredDialogueClock")?.let(p::digest)==authoredDialogueClock?.let(p::digest))
                 if(authoredRigSource!=null){val pending=q.getJSONObject("pendingRig");require(pending.getString("modelSha256")==checkNotNull(rigModel).sha&&pending.getString("model")==NexusIntegratedResults.uri(c,rigModel).toString())}
                 return id
             }
@@ -90,6 +98,7 @@ internal object NexusAnimationStudioJobs {
         authoredReferenceSource?.let{q.put("authoredReferenceSource",it)}
         authoredRigSource?.let{q.put("authoredRigSource",it)}
         authoredScreenSource?.let{q.put("authoredScreenSource",it)}
+        authoredDialogueClock?.let{q.put("authoredDialogueClock",it)}
         if(mode==NexusAnimationStudioPlan.Mode.RIG){
             // Do not generate any motion synchronously in Create. Bind the
             // exact selected rig and authored request before durable worker
@@ -104,7 +113,7 @@ internal object NexusAnimationStudioJobs {
             q.put("pendingRig",pending)
         }else{
             val take=NexusAnimationStudioPlan.build(project,mode,if(authoredScreenSource!=null)"" else plan,knowledge,references,seconds,fps,loop,sounds,null,layout.getInt("contextCapacity"),steps,detail,
-                automaticTransport=layout.optBoolean("automaticDrawingTransport"))
+                automaticTransport=layout.optBoolean("automaticDrawingTransport"),authoredDialogueClock=authoredDialogueClock)
             q.put("take",NexusAnimationTakes.save(NexusAnimationTakes.base(c,producer),take))
         }
         val row=JSONObject().put("schema","nexus.animation-studio-job/1").put("id",id).put("request",q).put("requestDigest",p.digest(q))

@@ -16,8 +16,8 @@ internal object NexusGeometryLabDiagnosis {
         rows(observation.optJSONArray("localMeasuredOpportunities")?:JSONArray()).groupBy{it.getString("defect")}
             .mapValues{(_,rows)->rows.maxOf(::metric)}
     private fun actualFamily(defect:String)=when(defect){
-        "zero-area-face","unreferenced-vertex","nonmanifold-edge-incidence"->"surface-construction"
-        "unweighted-skinned-vertex","out-of-palette-weighted-joint"->"geometry-reconstruction"
+        "zero-area-face","unreferenced-vertex","nonmanifold-edge-incidence","unbound-texture-coordinate"->"surface-construction"
+        "unweighted-skinned-vertex","out-of-palette-weighted-joint","invalid-skin-weight","world-transform-collapsed-face","default-skin-collapsed-face"->"geometry-reconstruction"
         else->null
     }
     /** Keep one uniquely implicated mechanism. Two tied different families
