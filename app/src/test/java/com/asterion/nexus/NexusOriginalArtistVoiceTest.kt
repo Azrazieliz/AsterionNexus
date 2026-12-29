@@ -37,4 +37,14 @@ class NexusOriginalArtistVoiceTest {
         assertFalse(voice.admissible(p.copy(exact).put("knowledge",org.json.JSONArray().put(JSONObject())),root,script,wave))
         assertFalse(voice.admissible(exact,project,script,wave))
     }
+    @Test fun heldOutSingingMustPreserveActuallyMeasuredNotes(){
+        fun take(hz:Double?)=JSONObject().put("originalSingingPlan",JSONObject().put("plan","independently authored"))
+            .put("noteObservations",org.json.JSONArray().put(JSONObject().put("targetHz",440.0)
+                .put("state",if(hz==null)"unresolved"else "periodic").put("observedHz",hz?:JSONObject.NULL)))
+        val first=listOf(take(439.0),take(440.0));val next=listOf(take(440.0),take(440.0))
+        assertTrue(voice.noteNonRegression(first,next).getBoolean("nonregressive"))
+        assertFalse(voice.noteNonRegression(first,listOf(take(440.0),take(450.0))).getBoolean("nonregressive"))
+        assertFalse(voice.noteNonRegression(first,listOf(take(440.0),take(null))).getBoolean("nonregressive"))
+        assertFalse(voice.noteNonRegression(listOf(take(null)),listOf(take(440.0))).getBoolean("nonregressive"))
+    }
 }

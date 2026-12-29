@@ -5,7 +5,6 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusObservedPreferenceRegressorTest {
-    private val u=NexusPersonalUnderstanding
     private fun work(i:Int,x:Double,y:Double,revision:String="native-fixture-revision",
                      domain:String="audio",cohort:String="native-cohort-$i"):NexusPersonalUnderstanding.Work {
         val sha=i.toString(16).padStart(64,'0')
@@ -43,6 +42,21 @@ class NexusObservedPreferenceRegressorTest {
         // Repeated editions cannot supply independent qualification groups.
         val repetitions=actual.map{it.copy(work=it.work.copy(cohort="one-owned-work"))}
         assertNull(NexusPersonalUnderstanding.Transfer.predict(work(403,0.8,0.75),repetitions,1))
+    }
+    @Test fun incomparableContextsDoNotBecomeOneLearnedAbsolutePreference(){
+        val purpose=mapOf("purpose" to "relaxation")
+        val project=mapOf("project" to "technical study")
+        val first=rows().map{it.copy(work=it.work.copy(context=purpose))}
+        val other=rows().mapIndexed{i,example->
+            val values=example.work.representations.single().values
+            example.copy(work=work(800+i,values[0],values[1]).copy(context=project),score=100-example.score,event="technical-$i")
+        }
+        val query=work(403,0.8,0.75)
+        val a=NexusPersonalUnderstanding.Transfer.predict(query.copy(context=purpose),first+other,1)!!
+        assertEquals("native-signed-interaction-regression",a.family)
+        assertTrue(a.rating>65)
+        val conflict=NexusPersonalUnderstanding.Transfer.predict(query.copy(context=purpose+project),first+other,1)
+        assertFalse(conflict?.family=="native-signed-interaction-regression")
     }
     @Test fun exactRegressorBalancesCohortsAndDeclinesOutOfSupport(){
         val data=rows().map{

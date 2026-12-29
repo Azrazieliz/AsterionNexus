@@ -782,7 +782,9 @@ internal object NexusOriginalInitiative {
                 val continuity=w.optJSONObject("source")
                 if(continuity!=null){
                     if(w.getString("profile")=="E05"){
-                        append("\nContinue an existing original musical project with a distinct newly composed work, without reproducing the earlier score or recording. ")
+                        if(continuity.has("originalVoiceIdentity")&&!continuity.has("musicalPlan")){
+                            append("\nCreate a new independently composed original song for this existing fictional project voice, preserving its local expressive identity but never copying the earlier monologue, song or recording. ")
+                        }else append("\nContinue an existing original musical project with a distinct newly composed work, without reproducing the earlier score or recording. ")
                         continuity.optJSONObject("originalMusicalIdentity")?.getJSONObject("definition")?.let{definition->
                             append("The working project identity remains ").append(definition.getString("name")).append("; broad character: ").append(definition.getString("character")).append(". Create new form and arrangement. ")
                         }
@@ -1213,21 +1215,7 @@ internal object NexusOriginalInitiative {
             return NexusOriginalArtistVoice.selection(c,definition,retained,signal)
         }
         if(w.optBoolean("originalVoiceSelectionClosed"))return null
-        // Search only this project's indexed K05 revisions; no artist-name
-        // resemblance or full Library scan. Open the actual native envelope.
-        var cursor:NexusResultIndex.Cursor?=null
-        do{
-            signal.throwIfCanceled()
-            val page=NexusResultIndex.page(c,NexusResultIndex.Filter(project=project,profile="K05",knowledgeOnly=true),cursor,16)
-            for(item in page.items){
-                val row=NexusKnowledgeFiles.current(c,item.ref.id)?:continue
-                val current=try{NexusOriginalArtistVoice.selection(c,definition,row,signal)}
-                    catch(e:OperationCanceledException){throw e}catch(_:Exception){signal.throwIfCanceled();null}
-                if(current!=null)return current
-            }
-            cursor=page.next
-            if(cursor==null)require(!page.incomplete)
-        }while(cursor!=null)
+        NexusOriginalArtistVoice.projectSelection(c,definition,signal)?.let{return it}
         // Per-project journal traversal. Three real source works
         // are the existing native Artist reference-construction admission,
         // not a creative production quota. Different output/text/route
@@ -1331,7 +1319,13 @@ internal object NexusOriginalInitiative {
                     "Write the actual words of an original English song for this newly invented composition. Develop distinct phrases and a meaningful lyrical progression. Do not copy song lyrics, melodies, artist voices or any existing song. Original direction: "+idea,signal).also{
                     w.put("lyricsReceipt",it);put(c,w)
                 }
-                if(lyric.getBoolean("complete"))lyric.getString("text")else null
+                if(lyric.getBoolean("complete")){
+                    val actor=binding(c,w,"ideation");val text=lyric.getString("text")
+                    require(actor.profile=="E07"&&lyric.getString("schema")=="asterion.writing-section/1"&&
+                        lyric.getString("revision")==actor.revision&&lyric.getString("namespace")==actor.namespace&&
+                        p.digest(text)==lyric.getString("literalSha256")&&!lyric.getBoolean("canonicalWrite")&&!lyric.getBoolean("qualityAccepted"))
+                    text
+                }else null
             }else null
             // A complete original song uses the existing E06 vocal performance
             // and its measured clock. If the lyric proposal is unfinished, do
@@ -1396,9 +1390,20 @@ internal object NexusOriginalInitiative {
                 // A source-derived independent piece may retain the prior
                 // authored clock/roles as a starting point, but always has
                 // a fresh native seed and no copied score or performance.
+                val singer=if(originalLyrics!=null&&!w.has("explicitBrief")&&!w.has("derivedBrief")){
+                    val source=w.optJSONObject("source")
+                    if(source?.has("originalVoiceIdentity")==true){
+                        val definition=source.getJSONObject("originalVoiceIdentity")
+                        val exact=checkNotNull(load(c,source.getString("id")))
+                        require(p.same(exactOriginalVoiceWork(c,exact,definition,signal),source.getJSONObject("source")))
+                        val frozen=source.getJSONObject("originalSinger")
+                        try{NexusOriginalArtistVoice.reopenSinger(c,project,frozen,signal);frozen}
+                        catch(e:OperationCanceledException){throw e}catch(_:Exception){signal.throwIfCanceled();null}
+                    }else readyProjectSinger(c,project,signal)
+                }else null
                 NexusOriginalEnsemble.Plan(idea,proposed?.roles?:priorPlan?.roles?:listOf("melodic lead","harmonic development","rhythmic foundation"),
                     proposed?.bpm?:priorPlan?.bpm?:108,proposed?.beats?:priorPlan?.beats?:4,proposed?.bars?:priorPlan?.bars?:16,
-                    w.getString("id"),null,lyrics=originalLyrics,musicalContext=context).also{
+                    w.getString("id"),null,lyrics=originalLyrics,musicalContext=context,authoredSinger=singer).also{
                     w.put("soundPlan",it.wire());put(c,w)
                 }
             }
@@ -1424,6 +1429,12 @@ internal object NexusOriginalInitiative {
             }
             if(inherited!=null)require(p.same(checkNotNull(authored.musicalContext),inherited))
             val native=NexusOriginalEnsemble.run(c,pin,project,authored,signal,verifyOriginalMaster=true){}
+            native.authoredSingerUse?.let{observed->
+                require(authored.authoredSinger!=null&&observed.getString("knowledge")==authored.authoredSinger.getString("sha256"))
+                if(observed.getBoolean("selected"))require(native.stems.single{it.profile=="E06"}.sha==observed.getString("candidate"))
+                else require(native.stems.single{it.profile=="E06"}.sha==observed.getString("baseline"))
+                w.put("originalSingerUse",observed);put(c,w)
+            }
             native.originalMusicalObservation?.let{observation->
                 // Only real retained independent compositions contribute;
                 // this is a working authored identity, not a K05 voice or a
@@ -1932,6 +1943,48 @@ internal object NexusOriginalInitiative {
         require(previous?.getString("work")==source.getString("id")&&p.same(checkNotNull(previous).getJSONObject("exact"),source.getJSONObject("source")))
         return series.getString("projection")
     }
+    /** A project singer is selected only from a real earlier finished
+     * authored voice and its operative native K05. This is separate from
+     * instrumental composition style, and shares no earlier recording/score. */
+    private fun readyProjectSinger(c:Context,project:String,signal:CancellationSignal):JSONObject?{
+        val prior=read(c){rows(it,"project=? AND profile='E06' AND phase='finished'",arrayOf(project),"updated DESC,id DESC")}
+        for(work in prior){
+            val definition=work.optJSONObject("originalVoiceIdentity")?:continue
+            signal.throwIfCanceled()
+            try{
+                exactOriginalVoiceWork(c,work,definition,signal)
+                val known=NexusOriginalArtistVoice.projectSelection(c,definition,signal)?:continue
+                return NexusOriginalArtistVoice.singer(c,definition,known)
+            }catch(e:OperationCanceledException){throw e}catch(_:Exception){signal.throwIfCanceled()}
+        }
+        return null
+    }
+    private fun originalSingerProject(c:Context,producer:NexusPrivateReviewSource.Binding,signal:CancellationSignal):JSONObject?{
+        var after=0L;var afterId=""
+        while(true){
+            val page=read(c){rows(it,"profile='E06' AND phase='finished' AND (updated>? OR (updated=? AND id>?))",
+                arrayOf(after.toString(),after.toString(),afterId),"updated,id","24")}
+            if(page.isEmpty())return null
+            for(work in page){
+                signal.throwIfCanceled()
+                val definition=work.optJSONObject("originalVoiceIdentity")?:continue
+                val project=work.getString("project")
+                val history=read(c){rows(it,"project=? AND profile='E05'",arrayOf(project))}
+                if(history.any{it.getString("phase")=="finished"||it.getString("phase") !in terminal})continue
+                try{
+                    val known=NexusOriginalArtistVoice.projectSelection(c,definition,signal)?:continue
+                    val uri=NexusPrivateReviewSource.uri(c,producer).toString()
+                    if(history.any{it.optString("producer")==uri&&it.optJSONObject("source")?.optJSONObject("originalSinger")?.optString("sha256")==known.getString("sha256")})continue
+                    val exact=exactOriginalVoiceWork(c,work,definition,signal)
+                    val literal=authoredBrief(work)
+                    return JSONObject().put("id",work.getString("id")).put("project",project).put("source",exact)
+                        .put("excerpt",literal).put("excerptSha",p.digest(literal)).put("originalVoiceIdentity",definition)
+                        .put("originalSinger",NexusOriginalArtistVoice.singer(c,definition,known))
+                }catch(e:OperationCanceledException){throw e}catch(_:Exception){signal.throwIfCanceled()}
+            }
+            after=page.last().getLong("updated");afterId=page.last().getString("id")
+        }
+    }
     private fun voiceContinuation(c:Context,signal:CancellationSignal):JSONObject?{
         // Oldest eligible project voice progresses fairly rather than a
         // permanent newest-project bias that would strand the source cohort.
@@ -2360,7 +2413,8 @@ internal object NexusOriginalInitiative {
                         validateDerivedSource(app,new,signal);put(app,new);return true
                     }
                 }
-                if(ideation==null||history>0&&!explore)continuation(app,profile,signal,derivedOnly=ideation==null)?.let{context->
+                val singerProject=if(profile=="E05"&&new.optBoolean("song")&&ideation!=null)originalSingerProject(app,pin,signal)else null
+                if(ideation==null||history>0&&!explore)(singerProject?:continuation(app,profile,signal,derivedOnly=ideation==null))?.let{context->
                     new.put("source",context)
                     if(profile in setOf("E01","E02")){
                         val identity=context.optJSONObject("workingIdentity")

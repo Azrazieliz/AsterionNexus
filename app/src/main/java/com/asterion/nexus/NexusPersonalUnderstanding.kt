@@ -710,11 +710,12 @@ internal object NexusPersonalUnderstanding {
      * source and the affected representation namespace. Caller owns the
      * independent protected-holdout/conflict verification and supplies its
      * receipt. Rating, factual observations and other spaces stay intact. */
-    fun retractRepresentationsForSource(c:Context,sha:String,spacePrefix:String,reasonReceipt:String,observedAt:Long):Long {
+    fun retractRepresentationsForSource(c:Context,sha:String,spacePrefix:String,reasonReceipt:String,observedAt:Long,
+        keep:Set<Pair<String,String>> = emptySet()):Long {
         val raw=norm(sha);require(rawSha.matches(raw)&&spacePrefix.isNotBlank()&&reasonReceipt.isNotBlank()&&observedAt>0)
         val current=read(c){db->last(db,"sha:"+raw)}
         if(current==null)return revision(c)
-        val slots=current.representations.filter{it.sourceSha256==raw&&it.space.startsWith(spacePrefix)}
+        val slots=current.representations.filter{it.sourceSha256==raw&&it.space.startsWith(spacePrefix)&&(it.space to it.revision) !in keep}
         // Each exact vector slot is independently transactional and replay
         // safe. If interrupted, the same receipt retries the remaining
         // slots; a newly verified later observation wins an older event.
@@ -1609,20 +1610,37 @@ internal object NexusPersonalUnderstanding {
             return fit
         }
         private fun observedEstimate(query:Work,rows:List<Example>,revision:Long):Estimate?{
-            // Prefer a space with the widest current independent owner
-            // evidence. Do not select among spaces by a sealed error score.
-            val spaces=query.representations.map{r->r to space(r)}.map{(r,key)->
-                Triple(r,key,rows.filter{representation(it.work,key)!=null}.map{it.work.cohort}.distinct().size)
-            }.sortedWith(compareByDescending<Triple<Representation,Space,Int>>{it.third}.thenBy{it.second.id}.thenBy{it.second.revision})
-            for((r,key,_) in spaces){
-                val qualified=qualifyObserved(rows,key)?:continue
-                val result=qualified.model.predict(r.values)?:continue
-                val confidence=(min(1.0,result.weight/4)*min(1.0,qualified.groups/12.0)*
-                    (1.0-qualified.error/50).coerceIn(0.0,1.0)).coerceIn(0.0,0.99)
-                return Estimate(result.rating.roundToInt().coerceIn(0,100),confidence,revision,result.support,
-                    "Independent held-out native representation regression: mean error %.1f (neutral %.1f; competing family %.1f); learned continuous effects and interactions".format(
-                        Locale.ROOT,qualified.error,qualified.neutral,qualified.incumbent),result.references,
-                    family="native-signed-interaction-regression")
+            // A richer query can match several independent owner scopes.
+            // Never pool incomparable contexts into a new absolute score.
+            // Prefer a supported narrower cell; broader same-cell learning
+            // remains possible if the narrower scope has not been measured.
+            val contexts=rows.groupBy{it.work.context}.entries.sortedWith(
+                compareByDescending<Map.Entry<Map<String,String>,List<Example>>>{it.key.size}
+                    .thenByDescending{it.value.map{e->e.work.cohort}.distinct().size}
+                    .thenBy{JSONObject(it.key.toSortedMap()).toString()})
+            if(contexts.isEmpty())return null
+            for((scope,scoped) in contexts){
+                if(!contextApplies(scope,query.context))continue
+                // Two unrelated maximal contexts with adequate numerical
+                // support cannot be ranked as if one were an owner priority.
+                val incomparable=contexts.any{other->other.key!=scope&&other.key.size==scope.size&&
+                    !contextApplies(other.key,scope)&&!contextApplies(scope,other.key)&&
+                    other.value.any{e->query.representations.any{r->
+                        representation(e.work,space(r))!=null}}&&other.value.map{e->e.work.cohort}.distinct().size>=18}
+                if(incomparable)continue
+                val spaces=query.representations.map{r->r to space(r)}.map{(r,key)->
+                    Triple(r,key,scoped.filter{representation(it.work,key)!=null}.map{it.work.cohort}.distinct().size)
+                }.sortedWith(compareByDescending<Triple<Representation,Space,Int>>{it.third}.thenBy{it.second.id}.thenBy{it.second.revision})
+                for((r,key,_) in spaces){
+                    val qualified=qualifyObserved(scoped,key)?:continue
+                    val result=qualified.model.predict(r.values)?:continue
+                    val confidence=(min(1.0,result.weight/4)*min(1.0,qualified.groups/12.0)*
+                        (1.0-qualified.error/50).coerceIn(0.0,1.0)*(if(scope==query.context)1.0 else 0.75)).coerceIn(0.0,0.99)
+                    return Estimate(result.rating.roundToInt().coerceIn(0,100),confidence,revision,result.support,
+                        "Independent held-out native representation regression: mean error %.1f (neutral %.1f; competing family %.1f); learned continuous effects and interactions".format(
+                            Locale.ROOT,qualified.error,qualified.neutral,qualified.incumbent),result.references,
+                        family="native-signed-interaction-regression")
+                }
             }
             return null
         }

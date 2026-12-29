@@ -18,13 +18,13 @@ import java.util.concurrent.TimeUnit
 internal object NexusLiterarySemantics {
     private const val AUTHORITY="nexus-native-literary-observation/1"
     private val p=NexusCorpusProtocol
-    private class Db(c:Context):SQLiteOpenHelper(c,"nexus-literary-semantic-study.db",null,4){
+    private class Db(c:Context):SQLiteOpenHelper(c,"nexus-literary-semantic-study.db",null,5){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE work(sha TEXT PRIMARY KEY,phase TEXT NOT NULL,due INTEGER NOT NULL,updated INTEGER NOT NULL,body TEXT NOT NULL)")
             db.execSQL("CREATE INDEX literary_semantic_due ON work(phase,due,updated)")
             db.execSQL("CREATE TABLE windows(study TEXT NOT NULL,chapter INTEGER NOT NULL,start INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(study,chapter,start))")
             db.execSQL("CREATE TABLE patterns(study TEXT NOT NULL,category TEXT NOT NULL,count INTEGER NOT NULL,PRIMARY KEY(study,category))")
-            snapshots(db);relationships(db);publications(db)
+            snapshots(db);relationships(db);publications(db);representationUpgrade(db)
         }
         private fun snapshots(db:SQLiteDatabase){db.execSQL("CREATE TABLE IF NOT EXISTS studies(study TEXT PRIMARY KEY,phase TEXT NOT NULL,body TEXT NOT NULL)")}
         private fun relationships(db:SQLiteDatabase){
@@ -36,8 +36,15 @@ internal object NexusLiterarySemantics {
         private fun publications(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE IF NOT EXISTS publications(sha TEXT PRIMARY KEY,stamp INTEGER NOT NULL,body TEXT NOT NULL)")
         }
+        private fun representationUpgrade(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE IF NOT EXISTS representation_frontier(slot INTEGER PRIMARY KEY CHECK(slot=1),after_sha TEXT NOT NULL,complete INTEGER NOT NULL)")
+            db.execSQL("INSERT OR IGNORE INTO representation_frontier VALUES(1,'',0)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS representation_retry(sha TEXT PRIMARY KEY,due INTEGER NOT NULL)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS representation_retry_due ON representation_retry(due,sha)")
+        }
         override fun onUpgrade(db:SQLiteDatabase,a:Int,b:Int){
-            require(a in 1..3&&b==4);snapshots(db);relationships(db);publications(db)
+            require(a in 1..4&&b==5);snapshots(db);relationships(db);publications(db);representationUpgrade(db)
+            if(a==4)return
             // Old completed studies actually submitted complete observations.
             // Retain the latest stamped one without reprocessing its windows.
             db.rawQuery("SELECT body FROM studies WHERE phase='done' UNION SELECT body FROM work WHERE phase='done'",null).use{cursor->
@@ -100,6 +107,21 @@ internal object NexusLiterarySemantics {
                 // historic study snapshots immutable on index replacement.
                 db.update("work",values(sha,"pending",if(changed)fresh()else retained.second,0),
                     "sha=? AND phase=? AND body=?",arrayOf(sha,retained.first,p.canonical(retained.second)))
+            }
+            else if(retained.first=="done"&&!changed){
+                // If this receipt was skipped during the one-time bank
+                // upgrade for lack of current support, a later actual
+                // rating/comparison can wake just its retained metadata.
+                val published=publication(c,sha)?.second
+                val receipt=published?.optJSONObject("receipt")
+                if(published?.optBoolean("submitted")==true&&receipt!=null&&
+                    sameIndex(receipt,current.location,current.stamp,current.mime)&&
+                    NexusPreferenceEvidence.literaryStudyAllowed(c,sha)){
+                    val vectors=NexusLiteraryRepresentation.from(receipt)
+                    val work=NexusPersonalUnderstanding.Work("Books","sha:"+sha)
+                    if(vectors.any{!NexusPersonalUnderstanding.hasRepresentation(c,work,it.space,it.revision)})
+                        write(c){db->db.execSQL("INSERT OR IGNORE INTO representation_retry VALUES(?,0)",arrayOf(sha))}
+                }
             }
         }
     }
@@ -207,6 +229,59 @@ internal object NexusLiterarySemantics {
         write(c){db->db.execSQL("INSERT OR REPLACE INTO publications(sha,stamp,body) VALUES(?,?,?)",
             arrayOf<Any>(sha,stamp,p.canonical(JSONObject().put("receipt",receipt).put("submitted",submitted))))}
     }
+    /** The new representation bank consumes only the exact *previously
+     * verified* complete native descriptor. It never opens a missing book,
+     * parses its text again or attributes an owner score. */
+    private fun retainRepresentation(c:Context,sha:String,receipt:JSONObject,stamp:Long){
+        require(receipt.getString("source")==sha)
+        val vectors=NexusLiteraryRepresentation.from(receipt)
+        if(receipt.optBoolean("wholeBookObservationAvailable")&&vectors.isEmpty())return
+        val evidence=p.digest(receipt)
+        NexusPersonalUnderstanding.retractRepresentationsForSource(c,sha,NexusLiteraryRepresentation.PREFIX,
+            "native-literary-profile-superseded:"+evidence,stamp,vectors.map{it.space to it.revision}.toSet())
+        for(v in vectors){
+            val work=NexusPersonalUnderstanding.Work("Books","sha:"+sha)
+            NexusPersonalUnderstanding.recordRepresentation(c,work,
+                NexusPersonalUnderstanding.Representation(v.space,v.revision,sha,v.values,evidence),
+                "native-literary-vector:"+evidence+":"+v.space+":"+v.revision+":"+stamp,stamp)
+        }
+        NexusPreferenceEvidence.markLibraryChanged(c,sha)
+    }
+    private var upgradeTurn=true
+    /** One exact publication per alternate semantic slice. A one-way
+     * indexed migration of retained receipt metadata only; no Library
+     * traversal or repeated native observation. Transient failures get
+     * their own due key so they cannot block later independent books. */
+    private fun advanceRepresentationUpgrade(c:Context,signal:CancellationSignal):Boolean{
+        val now=System.currentTimeMillis()
+        val retry=read(c){db->db.rawQuery("SELECT sha FROM representation_retry WHERE due<=? ORDER BY due,sha LIMIT 1",
+            arrayOf(now.toString())).use{if(it.moveToFirst())it.getString(0)else null}}
+        val cursor=if(retry!=null)null else read(c){db->db.rawQuery("SELECT after_sha,complete FROM representation_frontier WHERE slot=1",null).use{
+            if(it.moveToFirst()&&it.getInt(1)==0)it.getString(0)else null
+        }}
+        val sha=retry?:cursor?.let{after->read(c){db->db.rawQuery("SELECT sha FROM publications WHERE sha>? ORDER BY sha LIMIT 1",arrayOf(after)).use{
+            if(it.moveToFirst())it.getString(0)else null
+        }}}
+        if(sha==null){
+            if(cursor!=null)write(c){db->db.execSQL("UPDATE representation_frontier SET complete=1 WHERE slot=1 AND after_sha=?",arrayOf(cursor))}
+            return false
+        }
+        signal.throwIfCanceled()
+        try{
+            val row=publication(c,sha);val receipt=row?.second?.optJSONObject("receipt")
+            if(row!=null&&receipt!=null&&row.second.optBoolean("submitted")&&receipt.optBoolean("wholeBookObservationAvailable")&&
+                NexusPreferenceEvidence.literaryStudyAllowed(c,sha)&&currentIndex(c,sha,receipt.getLong("sourceLocation"),
+                    receipt.getLong("indexStamp"),receipt.optString("sourceMime",NexusLiteraryIndex.EPUB))){
+                signal.throwIfCanceled()
+                retainRepresentation(c,sha,receipt,row.first)
+            }
+            write(c){it.delete("representation_retry","sha=?",arrayOf(sha))}
+        }catch(e:OperationCanceledException){throw e}
+        catch(_:Exception){write(c){db->db.execSQL("INSERT OR REPLACE INTO representation_retry VALUES(?,?)",
+            arrayOf<Any>(sha,now+TimeUnit.MINUTES.toMillis(30)))}}
+        if(cursor!=null)write(c){db->db.execSQL("UPDATE representation_frontier SET after_sha=? WHERE slot=1 AND after_sha=?",arrayOf(sha,cursor))}
+        return true
+    }
     internal fun partialFacets(patterns:List<JSONObject>):List<NexusPersonalUnderstanding.Facet> =
         patterns.filter{it.getLong("count")>0}.map{pattern->
             val category=JSONObject().put("predicate",pattern.getString("predicate"))
@@ -239,6 +314,7 @@ internal object NexusLiterarySemantics {
         if(!currentIndex(c,sha,book.getLong("location"),book.getLong("stamp"),book.optString("sourceMime",NexusLiteraryIndex.EPUB)))return true
         NexusPersonalUnderstanding.recordObservedFacets(c,"sha:"+sha,"Books",emptyList(),AUTHORITY,p.canonical(receipt),
             "native-literary:"+p.digest(receipt)+":"+stamp,stamp)
+        retainRepresentation(c,sha,receipt,stamp)
         savePublication(c,sha,stamp,receipt,true)
         return true
     }
@@ -339,6 +415,7 @@ internal object NexusLiterarySemantics {
             if(!NexusPreferenceEvidence.literaryStudyAllowed(c,sha)){defer(c,sha,body,"Current owner judgment or independent book support unavailable",720);return false}
             NexusPersonalUnderstanding.recordObservedFacets(c,"sha:"+sha,"Books",facets+relationshipFacets,AUTHORITY,p.canonical(receipt),
                 "native-literary:"+p.digest(receipt)+":"+stamp,stamp)
+            retainRepresentation(c,sha,receipt,stamp)
             savePublication(c,sha,stamp,receipt,true)
         }
         body.put("semanticPublicationVersion",2)
@@ -348,8 +425,11 @@ internal object NexusLiterarySemantics {
     }
     fun advance(c:Context,signal:CancellationSignal):Boolean{
         signal.throwIfCanceled()
+        val migrate=upgradeTurn;upgradeTurn=!upgradeTurn
+        if(migrate&&advanceRepresentationUpgrade(c,signal))return true
         val queued=read(c){db->db.rawQuery("SELECT sha,body,phase FROM work WHERE due<=? AND phase<>'done' ORDER BY updated LIMIT 1",
-            arrayOf(System.currentTimeMillis().toString())).use{if(it.moveToFirst())Triple(it.getString(0),JSONObject(it.getString(1)),it.getString(2))else null}}?:return false
+            arrayOf(System.currentTimeMillis().toString())).use{if(it.moveToFirst())Triple(it.getString(0),JSONObject(it.getString(1)),it.getString(2))else null}}
+            ?:return if(!migrate)advanceRepresentationUpgrade(c,signal)else false
         val (sha,prior,phase)=queued
         if(!NexusPreferenceEvidence.literaryStudyAllowed(c,sha)){defer(c,sha,prior,"Current owner judgment or independent book support unavailable",720);return false}
         val source=NexusLiteraryIndex.current(c,sha)

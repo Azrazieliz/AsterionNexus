@@ -45,9 +45,9 @@ internal object NexusOriginalSongClock {
             .apply{harmony?.let{put("measuredHarmonyPolicy",HARMONY).put("measuredHarmonySourceDigest",it.sourceDigest)}}
     }
     data class Performance(val saved:NexusIntegratedResults.Saved,val sound:E04Sound,val clock:Clock,
-                           val sections:JSONArray,val trajectory:JSONObject)
+                           val sections:JSONArray,val trajectory:JSONObject,val authoredSingerUse:JSONObject?=null)
     fun produce(c:Context,voice:NexusPrivateReviewSource.Binding,lyrics:String,artist:JSONObject?,owned:Boolean,
-                seed:String,project:String,targetRate:Int,harmonic:Boolean,signal:CancellationSignal,progress:(String)->Unit):Performance{
+                seed:String,project:String,targetRate:Int,harmonic:Boolean,signal:CancellationSignal,authoredSinger:JSONObject?=null,progress:(String)->Unit):Performance{
         require(voice.profile=="E06"&&voice.kind=="integrated"&&lyrics.isNotBlank())
         fun current(){signal.throwIfCanceled();require(NexusControlAssetWork.general(c,"E06")==voice){"The selected Voice edition changed."}}
         current()
@@ -71,8 +71,32 @@ internal object NexusOriginalSongClock {
             proposed
         }
         val plan=NexusOriginalSingingPlan.read(composition,lyrics,voice.sha,voice.revision)
-        val saved=NexusVoicePhrases.produce(c,voice,lyrics,seed,0,artist,false,signal,project=project,
+        require(authoredSinger==null||artist==null&&!owned)
+        val baseline=NexusVoicePhrases.produce(c,voice,lyrics,seed,0,artist,false,signal,project=project,
             literalText=true,singingPlan=composition,ownedArtist=owned,progress=progress)
+        var saved=baseline;var singerUse:JSONObject?=null
+        if(authoredSinger!=null){
+            // Exactly the same independently authored lyrics and newly
+            // acquired native score. The project voice changes only the
+            // vocal mechanism; the original ensemble never reads its audio.
+            try{
+                val row=NexusOriginalArtistVoice.reopenSinger(c,project,authoredSinger,signal)
+                val candidate=NexusVoicePhrases.produce(c,voice,lyrics,seed,0,row,false,signal,project=project,
+                    literalText=true,singingPlan=composition,progress=progress)
+                val observed=NexusOriginalArtistVoice.compareSinging(c,row,baseline,candidate,p.digest(lyrics),plan.digest,signal)
+                singerUse=observed
+                if(observed.getBoolean("selected")){
+                    NexusOriginalArtistVoice.reopenSinger(c,project,authoredSinger,signal)
+                    saved=candidate
+                }
+            }catch(e:android.os.OperationCanceledException){throw e}catch(e:Exception){
+                if(NexusResidentBudget.retryablePressure(e))throw e
+                signal.throwIfCanceled()
+                singerUse=JSONObject().put("schema","nexus.authored-original-singer-use/1").put("baseline",baseline.sha)
+                    .put("knowledge",authoredSinger.getString("sha256")).put("selected",false)
+                    .put("comparisonUnavailable",e.javaClass.simpleName).put("identityEstablished",false).put("independentQualityAccepted",false)
+            }
+        }
         current()
         val sound=E04Sound.approve(c,saved,signal,project)
         val wave=sound.source(c,signal,project)
@@ -148,7 +172,7 @@ internal object NexusOriginalSongClock {
         NexusPhoneReview.load(observations,Int.MAX_VALUE.toLong(),true)?.let{cached->
             require(p.same(cached.getJSONObject("clock"),clock.wire())&&cached.getString("waveSha256")==saved.sha)
             current()
-            return Performance(saved,sound,clock,cached.getJSONArray("sections"),cached.getJSONObject("trajectory"))
+            return Performance(saved,sound,clock,cached.getJSONArray("sections"),cached.getJSONObject("trajectory"),singerUse)
         }
         // The ordinary section companion and macro contexts need coarse
         // measured vocal activity aligned to the actual generated phrases.
@@ -195,7 +219,7 @@ internal object NexusOriginalSongClock {
         require(NexusJournalWire.admitLocal(extent.toLong(),3))
         current()
         NexusPhoneReview.save(observations,retainedActivity,Math.addExact(Math.multiplyExact(extent,2),4096))
-        return Performance(saved,sound,clock,sections,measured)
+        return Performance(saved,sound,clock,sections,measured,singerUse)
     }
     fun verifyHarmony(row:JSONObject,witness:JSONObject,position:Long,frames:Int,sha:String):Boolean{
         require(row.getString("policy")==HARMONY&&row.getString("sourceDigest")==witness.getString("sourceDigest")&&

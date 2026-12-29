@@ -156,6 +156,109 @@ internal object NexusOriginalArtistVoice {
             evidence.get("operativeVoiceIdentityClaimed")==false&&envelope.getString("attributedArtist")==definition.getString("name"))
         return current
     }
+    /** A project singer pin has separate custody from instrumental Artist
+     * laws. It never gives arbitrary external performers access to this voice. */
+    const val SINGER="nexus.authored-original-project-singer/1"
+    fun singer(c:Context,definition:JSONObject,row:JSONObject):JSONObject{
+        validateIdentity(definition)
+        val exact=NexusKnowledgeFiles.requireStudySelection(c,row)
+        return JSONObject().put("schema",SINGER).put("definition",definition)
+            .put("uri",NexusPrivateReviewSource.uri(c,exact).toString()).put("manifest",row.getString("manifestChunk"))
+            .put("sha256",row.getString("sha256")).put("ownerAccepted",false).put("independentIdentityAccepted",false)
+    }
+    fun validateSinger(value:JSONObject){
+        require(value.getString("schema")==SINGER&&p.sha.matches(value.getString("manifest"))&&p.sha.matches(value.getString("sha256"))&&
+            value.getString("uri").isNotBlank()&&value.get("ownerAccepted")==false&&value.get("independentIdentityAccepted")==false)
+        validateIdentity(value.getJSONObject("definition"))
+    }
+    fun reopenSinger(c:Context,project:String,pin:JSONObject,signal:CancellationSignal):JSONObject{
+        validateSinger(pin);val definition=pin.getJSONObject("definition")
+        require(definition.getString("project")==project)
+        val binding=NexusPrivateReviewSource.parse(c,Uri.parse(pin.getString("uri")))
+        require(binding.profile=="K05"&&binding.sha==pin.getString("sha256"))
+        val row=NexusKnowledgeFiles.metadata(c,binding)
+        require(row.getString("manifestChunk")==pin.getString("manifest"))
+        return checkNotNull(selection(c,definition,row,signal))
+    }
+    fun projectSelection(c:Context,definition:JSONObject,signal:CancellationSignal):JSONObject?{
+        validateIdentity(definition)
+        val project=definition.getString("project");var cursor:NexusResultIndex.Cursor?=null
+        do{
+            signal.throwIfCanceled()
+            val page=NexusResultIndex.page(c,NexusResultIndex.Filter(project=project,profile="K05",knowledgeOnly=true),cursor,16)
+            for(item in page.items){
+                val row=NexusKnowledgeFiles.current(c,item.ref.id)?:continue
+                val known=try{selection(c,definition,row,signal)}catch(e:android.os.OperationCanceledException){throw e}
+                catch(_:Exception){signal.throwIfCanceled();null}
+                if(known!=null)return known
+            }
+            cursor=page.next
+            if(cursor==null)require(!page.incomplete)
+        }while(cursor!=null)
+        return null
+    }
+    /** The held-out vocal text and its newly authored score are identical in
+     * both performances. Comparison uses actual note observations; never
+     * invent a pitch reading from a score or count unavailable evidence as
+     * successful transfer. */
+    internal fun noteNonRegression(baseline:List<JSONObject>,candidate:List<JSONObject>):JSONObject {
+        require(baseline.size==candidate.size)
+        var oldSupport=0L;var newSupport=0L;var regressed=0L;var oldTotal=0.0;var newTotal=0.0
+        for(i in baseline.indices){
+            val a=baseline[i];val b=candidate[i]
+            val aa=a.getJSONArray("noteObservations");val bb=b.getJSONArray("noteObservations")
+            require(aa.length()==bb.length()&&aa.length()>0&&p.same(a.getJSONObject("originalSingingPlan"),b.getJSONObject("originalSingingPlan")))
+            for(j in 0 until aa.length()){
+                val x=aa.getJSONObject(j);val y=bb.getJSONObject(j);val target=x.getDouble("targetHz")
+                require(target.isFinite()&&target>0&&target==y.getDouble("targetHz"))
+                fun cents(row:JSONObject):Double?{
+                    if(row.optString("state")!="periodic"||row.isNull("observedHz"))return null
+                    val hz=row.getDouble("observedHz");require(hz.isFinite()&&hz>0)
+                    return kotlin.math.abs(1200.0*kotlin.math.log2(hz/target))
+                }
+                val old=cents(x);val new=cents(y)
+                if(new!=null)newSupport++
+                if(old!=null){
+                    oldSupport++;oldTotal+=old
+                    if(new==null||new>old+10.0)regressed++
+                    if(new!=null)newTotal+=new
+                }
+            }
+        }
+        return JSONObject().put("baselineSupportedNotes",oldSupport).put("candidateSupportedNotes",newSupport)
+            .put("regressedNotes",regressed).put("baselineSharedErrorCents",oldTotal)
+            .put("candidateSharedErrorCents",newTotal).put("nonregressive",oldSupport>0&&newSupport>=oldSupport&&regressed==0L&&newTotal<=oldTotal+10.0*oldSupport)
+    }
+    fun compareSinging(c:Context,row:JSONObject,baseline:NexusIntegratedResults.Saved,candidate:NexusIntegratedResults.Saved,
+                       lyricsSha:String,planSha:String,signal:CancellationSignal):JSONObject{
+        val first=NexusVoiceRetake.inspect(c,baseline,signal);val next=NexusVoiceRetake.inspect(c,candidate,signal)
+        require(first.data.getString("scriptDigest")==lyricsSha&&next.data.getString("scriptDigest")==lyricsSha&&
+            first.data.getString("originalSingingPlanDigest")==planSha&&next.data.getString("originalSingingPlanDigest")==planSha&&
+            first.data.getString("seed")==next.data.getString("seed")&&first.saved.project==next.saved.project&&
+            first.saved.producer==next.saved.producer&&first.saved.revision==next.saved.revision&&
+            first.rate==next.rate&&first.channels==next.channels&&first.frames==next.frames&&first.phrases.size==next.phrases.size&&
+            first.data.getJSONArray("knowledge").length()==0)
+        val proof=row.getJSONObject("originalArtistIdentity");validateProof(proof)
+        val original=proof.getJSONArray("sources")
+        require((0 until original.length()).none{original.getJSONObject(it).getString("literalSha256")==lyricsSha})
+        val raw=checkNotNull(NexusIntegratedResults.observationReceipt(c,candidate.id));val digest=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(raw))
+        val receipt=NexusIntegratedResults.evolutionReceipt(c,candidate.id,digest,signal)
+        require(p.same(receipt.getJSONObject("nativeResult"),next.data))
+        val measure=NexusCreatorArtistVoiceUseCore.measure(NexusKnowledgeFiles.binding(row),row.getString("manifestChunk"),receipt,digest)
+        fun rows(take:NexusVoiceRetake.Take)=object:AbstractList<JSONObject>(){
+            override val size:Int get()=take.phrases.size
+            override fun get(index:Int):JSONObject{signal.throwIfCanceled();return take.phrases[index].row}
+        }
+        val notes=noteNonRegression(rows(first),rows(next))
+        val old=runCatching{quality(first,signal)}.getOrNull();signal.throwIfCanceled()
+        val new=runCatching{quality(next,signal)}.getOrNull();signal.throwIfCanceled()
+        val supported=measure?.let{it.getLong("observedPhrases")==next.phrases.size.toLong()&&it.optBoolean("verifiedPositiveUse")&&!it.optBoolean("diagnosticFailure")}==true
+        return JSONObject().put("schema","nexus.authored-original-singer-use/1").put("baseline",baseline.sha).put("candidate",candidate.sha)
+            .put("knowledge",row.getString("sha256")).put("manifest",row.getString("manifestChunk")).put("lyrics",lyricsSha).put("authoredScore",planSha)
+            .put("selected",supported&&new!=null&&new.second==0L&&notes.getBoolean("nonregressive"))
+            .put("notes",notes).put("baselineClipped",old?.second?:JSONObject.NULL).put("candidateClipped",new?.second?:JSONObject.NULL)
+            .put("measurement",measure?:JSONObject.NULL).put("identityEstablished",false).put("ownerAccepted",false).put("independentQualityAccepted",false)
+    }
     /** Accept only an actually measured conditioned candidate. The same
      * literal ordinary baseline remains usable, and a failed envelope or
      * actual PCM regression can never supersede it. This is measured acoustic
