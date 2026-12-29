@@ -1,0 +1,106 @@
+package com.asterion.nexus
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.MessageDigest
+import java.util.Locale
+
+/** Receipts describe question presentation, not personal judgement. The
+ * revision and exact scope prevent obsolete or fabricated questions from
+ * contaminating the authority. Control chooses delivery timing; Nexus does
+ * not initiate a dialogue or copy the owner's whole profile. */
+internal object NexusPreferencePeer {
+    private val p=NexusPreferencePeerContract
+    private val model=NexusPersonalUnderstanding
+    private class Notifications(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-preference-calibration-receipts.db",null,1){
+        override fun onCreate(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE receipt(candidate TEXT PRIMARY KEY, scope TEXT NOT NULL, disposition TEXT NOT NULL, observed INTEGER NOT NULL)")
+            db.execSQL("CREATE TABLE offered(candidate TEXT NOT NULL, scope TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(candidate,scope,revision)) WITHOUT ROWID")
+        }
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("Unsupported calibration migration")
+        fun prior(id:String,scope:String):String?=readableDatabase.rawQuery("SELECT disposition FROM receipt WHERE candidate=? AND scope=?",arrayOf(id,scope)).use{if(it.moveToFirst())it.getString(0)else null}
+        fun offer(id:String,scope:String,revision:Long){
+            writableDatabase.insertWithOnConflict("offered",null,ContentValues().apply{
+                put("candidate",id);put("scope",scope);put("revision",revision)
+            },SQLiteDatabase.CONFLICT_REPLACE)
+        }
+        fun offered(id:String,scope:String,revision:Long):Boolean=readableDatabase.rawQuery(
+            "SELECT 1 FROM offered WHERE candidate=? AND scope=? AND revision=?",arrayOf(id,scope,revision.toString())
+        ).use{it.moveToFirst()}
+        fun save(id:String,scope:String,result:String):Boolean{
+            val db=writableDatabase;db.beginTransaction()
+            try{
+                val previous=db.rawQuery("SELECT scope,disposition FROM receipt WHERE candidate=?",arrayOf(id)).use{
+                    if(it.moveToFirst())it.getString(0) to it.getString(1)else null}
+                require(previous==null||previous.first==scope)
+                // A dismissal after presentation is permissible. Never turn
+                // a prior dismissal into another pending request.
+                if(previous==null||previous.second=="presented"&&result!="presented")db.insertWithOnConflict("receipt",null,ContentValues().apply{
+                    put("candidate",id);put("scope",scope);put("disposition",result);put("observed",System.currentTimeMillis())
+                },SQLiteDatabase.CONFLICT_REPLACE)
+                db.delete("offered","candidate=? AND scope=?",arrayOf(id,scope))
+                db.setTransactionSuccessful();return true
+            }finally{db.endTransaction()}
+        }
+    }
+    private fun scopeKey(scope:NexusPreferencePeerContract.Scope):String{
+        fun norm(s:String)=s.trim().lowercase(Locale.ROOT)
+        val canonical=JSONArray().put(norm(scope.domain)).put(JSONArray(scope.context.entries
+            .associate{norm(it.key) to norm(it.value)}.toSortedMap().map{JSONArray().put(it.key).put(it.value)})).toString()
+        return MessageDigest.getInstance("SHA-256").digest(canonical.toByteArray()).joinToString(""){"%02x".format(it.toInt()and 255)}
+    }
+    fun apply(c:Context,method:String,raw:String):JSONObject{
+        val request=p.parse(raw)
+        return when(method){
+            p.SNAPSHOT->p.read(request).let{model.snapshot(c,it.domain,it.context,it.offset,it.limit)}
+            p.EVIDENCE->p.read(request).let{model.evidence(c,it.domain,it.context,it.offset,it.limit)}
+            p.STATEMENT->{
+                val command=p.statement(request,System.currentTimeMillis())
+                val revision=model.recordStatement(c,command.scope.domain,NexusPersonalUnderstanding.Facet(command.role,command.key,command.value),command.score,
+                    command.scope.context,"control:"+command.eventId,command.observedAt,command.expected)
+                JSONObject().put("revision",revision).put("eventId",command.eventId)
+            }
+            p.RETRACT->{
+                val command=p.retract(request)
+                val revision=model.retract(c,"control:"+command.eventId,command.expected)
+                JSONObject().put("revision",revision).put("eventId",command.eventId)
+            }
+            p.CALIBRATION->{
+                val scope=p.read(request)
+                val row=model.calibrationCandidates(c,scope.domain,scope.context,scope.offset,scope.limit)
+                val candidates=row.getJSONArray("candidates");val active=JSONArray()
+                val key=scopeKey(scope)
+                val db=Notifications(c)
+                try{for(i in 0 until candidates.length()){
+                    val entry=candidates.getJSONObject(i)
+                    if(db.prior(entry.getString("id"),key)==null){
+                        db.offer(entry.getString("id"),key,row.getLong("revision"));active.put(entry)
+                    }
+                }}finally{db.close()}
+                row.put("candidates",active)
+            }
+            p.CALIBRATION_RECEIPT->{
+                val command=p.receipt(request)
+                val key=scopeKey(command.scope)
+                val db=Notifications(c)
+                try{
+                    if(db.prior(command.candidateId,key)==null){
+                        // This acknowledges an actual previous presentation,
+                        // not permission to ask a now-stale question. The peer
+                        // must recheck the current candidate before presenting
+                        // it. Unrelated later ratings must not erase the fact
+                        // of delivery or trigger the same interruption twice.
+                        require(db.offered(command.candidateId,key,command.revision))
+                    }
+                    db.save(command.candidateId,key,command.disposition)
+                }finally{db.close()}
+                JSONObject().put("revision",model.revision(c)).put("candidateId",command.candidateId)
+            }
+            else->throw IllegalArgumentException("Unsupported preference method")
+        }
+    }
+}

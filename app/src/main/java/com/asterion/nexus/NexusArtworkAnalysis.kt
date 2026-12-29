@@ -167,7 +167,7 @@ internal object NexusArtworkAnalysis {
                 val native=StandaloneRuntime.manualArtworkRating(id)
                 if(native<0){
                     ensureActive()
-                    val adopted=StandaloneRuntime.adoptNexusRatingIfUnset(id,saved){
+                    val adopted=StandaloneRuntime.adoptNexusRatingIfUnset(id,saved,registry.fileRatingObservedAt(sha,saved)){
                         when{
                             remote==null->localSource!=null&&StandaloneRuntime.nexusRatingSource(id)==localSource
                             StandaloneRuntime.nexusArtworkCatalogStore().matchesVerifiedBoundOriginal(id,coreUri,

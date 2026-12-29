@@ -31,6 +31,7 @@ class AsterionApplication:Application() {
         if(Application.getProcessName()==packageName){
             com.asterion.nexus.NexusCloudPublication.restoreAsync(this)
             com.asterion.nexus.NexusBackgroundLearningDemand.install(this)
+            com.asterion.nexus.NexusInitiativeWorker.install(this)
             AcquisitionSchedules.observeStops(this)
             // A service/provider process start is not a foreground reopen.
             // Restore a lost Android wake once, only after an Activity resumes.
@@ -110,6 +111,8 @@ class AsterionApplication:Application() {
                 runCatching{com.asterion.nexus.NexusReviewWorker.recover(applicationContext)}
                     .onSuccess{profiles->if(profiles.isNotEmpty())Log.w("NexusReview","Some sealed continuation checks were deferred")}
                     .onFailure{Log.w("NexusReview","Sealed continuation recovery deferred")}
+                runCatching{com.asterion.nexus.NexusInitiativeWorker.ensure(applicationContext)}
+                    .onFailure{Log.w("NexusInitiative","Autonomous continuation scheduling deferred")}
                 runCatching{com.asterion.nexus.NexusImprovementWorker.recover(applicationContext)}
                     .onSuccess{profiles->if(profiles.isNotEmpty())Log.w("NexusImprovement","Some signed continuation checks were deferred")}
                     .onFailure{Log.w("NexusImprovement","Signed campaign recovery deferred",it)}

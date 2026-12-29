@@ -1,0 +1,31 @@
+package com.asterion.nexus
+
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class NexusPreferencePeerContractTest{
+    private val p=NexusPreferencePeerContract
+    private fun statement()=JSONObject().put("schema",p.SCHEMA).put("domain","literary").put("eventId","123e4567-e89b-12d3-a456-426614174000")
+        .put("ownerConfirmed",true).put("facet",JSONObject().put("role","work").put("key","pacing").put("value","measured"))
+        .put("score",0).put("observedAt",200L).put("expectedRevision",7L)
+    @Test fun zeroAndScopedCorrectionRemainExact(){
+        val row=statement().put("context",JSONObject().put("project","current novel"))
+        val parsed=p.statement(p.parse(row.toString()),300L)
+        assertEquals(0,parsed.score);assertEquals(7L,parsed.expected);assertEquals("current novel",parsed.scope.context["project"])
+    }
+    @Test fun rejectsUnknownAndUnauthenticatedMutationFields(){
+        for(row in listOf(statement().put("score",JSONObject.NULL),statement().put("ownerConfirmed",false),statement().put("score","0"),statement().put("rawChat","private"),statement().put("expectedRevision",1.1)))
+            assertTrue(runCatching{p.statement(row,300L)}.isFailure)
+    }
+    @Test fun noUnscopedDumpOrArbitraryAction(){
+        assertTrue(runCatching{p.read(JSONObject().put("schema",p.SCHEMA))}.isFailure)
+        assertTrue(runCatching{p.read(JSONObject().put("schema",p.SCHEMA).put("domain","music").put("limit",1000))}.isFailure)
+        assertTrue(runCatching{p.read(JSONObject().put("schema",p.SCHEMA).put("domain","music").put("path","/private"))}.isFailure)
+    }
+    @Test fun skippedCalibrationHasNoJudgement(){
+        val row=JSONObject().put("schema",p.SCHEMA).put("domain","artistic").put("candidateId","test").put("disposition","skipped").put("revision",4L)
+        assertEquals("skipped",p.receipt(row).disposition)
+        assertTrue(runCatching{p.receipt(row.put("score",100))}.isFailure)
+    }
+}

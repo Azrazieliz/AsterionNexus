@@ -85,6 +85,7 @@ internal object NexusCoreAnalysisSelection {
     /** Install only the same-process runtime port, never a choice or trust. */
     fun install(context:Context) {
         val c = context.applicationContext
+        NexusPreferenceEvidence.install(c)
         val nativeRecognition = NexusCoreRecognitionNative(c)
         StandaloneRuntime.installOwnerArtworkAnalysis(object : CoreOwnerArtworkAnalysis {
             private fun appRef(ref:CoreOwnerArtworkAnalysis.Ref) = Ref(ref.edition,ref.authority)

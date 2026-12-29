@@ -96,7 +96,7 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
     private data class NewCharacterRoster(val scope:String,val admitted:Set<String>)
     private val newCharacterRoster=java.util.concurrent.atomic.AtomicReference<NewCharacterRoster?>(null)
     private fun recognitionRows(roots:JSONObject,signal:CancellationSignal):List<NexusPrivateReviewSource.Binding>{
-        val installed=knowledge.entries(c,signal).filter{it.optString("profile") in setOf("K01","K07")}
+        val installed=knowledge.entries(c,signal).filter{it.optString("profile") in setOf("K01","K07")&&!NexusKnowledgeAutonomy.contradicted(c,it,signal)}
         // The transferred canonical K07 and the first signed taxonomy are
         // stored separately from ordinary generated Character Knowledge.
         val indexed=NexusK07Transfer.catalogs(c,signal)

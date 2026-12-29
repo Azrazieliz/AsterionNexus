@@ -1,0 +1,43 @@
+package com.asterion.nexus
+
+/** Personal appreciation is not acquisition authority. Each module makes
+ * its own discretionary decision using confirmed or uncertain estimates;
+ * explicit objectives, exhaustive intake and mandatory content are handled
+ * independently by the ordinary acquisition rules. */
+internal object NexusDownloadPreferenceChoice {
+    data class Value(val rating:Int,val confidence:Double,val confirmed:Boolean=false){
+        init {require(rating in 0..100 && confidence.isFinite()&&confidence in 0.0..1.0)}
+    }
+    data class Opportunity(val value:Value?,val memberBytes:Long?,val typicalBytes:Long?,val followedArtist:Boolean=false)
+    enum class Result { ACQUIRE, EXPLORE, DEFER }
+    fun evaluate(o:Opportunity):Result{
+        val value=o.value?:return Result.EXPLORE
+        if(value.confirmed&&value.rating<50)return Result.DEFER
+        val confidence=if(value.confirmed)1.0 else value.confidence
+        val benefit=(value.rating-50.0)*confidence
+        if(benefit<=0.0)return if(confidence<0.5&&!value.confirmed)Result.EXPLORE else Result.DEFER
+        // Unknown transfer cost contributes uncertainty, never a false
+        // zero-cost acquisition. Relative cost adjusts opportunity cost;
+        // it does not permanently cap allowed original size.
+        val ordinary=o.typicalBytes?.takeIf{it>0}
+        val relative=if(ordinary!=null&&o.memberBytes!=null&&o.memberBytes>0)
+            o.memberBytes.toDouble()/ordinary.toDouble() else null
+        val effort=relative?.let{3.0*kotlin.math.ln(1.0+it)}?:5.0
+        val uncertainty=(1.0-confidence)*12.0
+        val follow=if(o.followedArtist&&benefit>0.0)2.0 else 0.0
+        return when {
+            benefit+follow>effort+uncertainty->Result.ACQUIRE
+            confidence<0.7->Result.EXPLORE
+            else->Result.DEFER
+        }
+    }
+    /** A project-specific requirement must actually exist even for an
+     * unrated candidate; no speculative transfer is created by a taste
+     * query, an estimate, or a putative future use. Independent obligations
+     * are evaluated elsewhere and do not need a reference exception. */
+    data class ReferenceNeed(val project:String,val revision:String,val detail:String,val exactWork:String,
+                             val active:Boolean,val required:Boolean,val ownedAlternative:Boolean)
+    fun projectNeedsOriginal(need:ReferenceNeed):Boolean=
+        listOf(need.project,need.revision,need.detail,need.exactWork).all{it.isNotBlank()}&&
+            need.active&&need.required&&!need.ownedAlternative
+}

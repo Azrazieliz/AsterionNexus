@@ -196,7 +196,7 @@ object NexusFileDetails {
      * A remote alias is accepted only with its current authorized binding.
      * This second check is local: no network call or automatic acquisition. */
     private fun suggestion(activity:Activity,uri:Uri,identity:Target):String{
-        val id=identity.coreId?:return "Suggested rating unavailable · no verified artwork link"
+        val id=identity.coreId?:return identity.sha?.let{NexusPreferenceEvidence.suggestion(activity,it)} ?: "Suggested rating: unknown · exact original not yet verified"
         val remote=identity.remote
         val label=StandaloneRuntime.nexusRetainedRatingSuggestion(activity,id,identity.coreUri?:uri.toString())
         identity.localSource?.let{check(StandaloneRuntime.nexusRatingSource(id)==it)}
@@ -235,7 +235,7 @@ object NexusFileDetails {
         }
         return buildString{
             append(rating)
-            if(mime.startsWith("image/"))append("\n"+try{
+            append("\n"+try{
                 suggestion(activity,uri,identity)
             }catch(_:Exception){"Suggested rating unavailable · open Rate to retry"})
             fun group(title:String,values:List<String>,empty:String?=null){
@@ -383,7 +383,7 @@ object NexusFileDetails {
             contentDescription="Your personal rating"
         }
         val scoreDenominator=design.text(activity,"/100",16f,design.secondary).apply{includeFontPadding=false}
-        val suggestionText=if(type.startsWith("image/")&&(panel==null||ratingOnly))
+        val suggestionText=if(panel==null||ratingOnly)
             design.text(activity,"Checking the suggested rating…",14f,design.secondary).apply{
                 setPadding(0,design.px(activity,4),0,design.px(activity,4))
                 setSingleLine(false)
@@ -848,7 +848,7 @@ object NexusFileDetails {
                         if(visible()&&target===identity&&!activity.isFinishing&&!activity.isDestroyed)
                             view.text=label
                         val id=identity.coreId
-                        if(id!=null&&identity.boundCloud&&!label.startsWith("Learned preference:")){
+                        if(id!=null&&identity.boundCloud&&!label.startsWith("Learned preference:")&&!label.startsWith("Suggested personal rating:")){
                             val updated=try{
                                 kotlinx.coroutines.runInterruptible(kotlinx.coroutines.Dispatchers.IO){
                                     val expected=StandaloneRuntime.nexusRatingSource(id)

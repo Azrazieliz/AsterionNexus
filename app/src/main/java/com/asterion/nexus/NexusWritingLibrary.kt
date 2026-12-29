@@ -49,22 +49,63 @@ internal object NexusWritingLibrary {
             runCatching{enqueue(c,f.name.removeSuffix(".bak").removeSuffix(".json"))}
         }
     }
-    @Synchronized fun publish(c:Context,value:Pending,signal:CancellationSignal){
+    @Synchronized fun publish(c:Context,value:Pending,signal:CancellationSignal):NexusRegistry.Item?{
         val (saved,source)=resolve(c,value.id)
         require(saved.sha==value.sha)
         val receipt=File(source.parentFile,"receipt.json");require(receipt.isFile&&receipt.canonicalFile==receipt&&receipt.length() in 1..8L*1024*1024)
         val record=JSONObject(receipt.readText());require(pending(record)==value)
-        NexusAnimationWriting.index(record.getJSONObject("nativeResult"),saved)
+        val native=record.getJSONObject("nativeResult")
+        val index=NexusAnimationWriting.index(native,saved)
         NexusIntegratedResults.verify(source,saved,signal)
-        val registry=NexusRegistry(c);val key="writing/1/${saved.locator}/${saved.sha}"
+        val registry=NexusRegistry(c)
         val kind=NexusWritingCreative.Request.read(record.getJSONObject("nativeResult").getJSONObject("creative")).kind
-        val item=registry.findSourceIdentity(KIND,"device",key)?:source.inputStream().use{stream->
+        // Preserve the old owner's ordinary text workflow; original autonomous
+        // books are delivered as reader editions only when the exact work is finished.
+        val autonomous=NexusOriginalInitiative.ownsManuscript(c,saved,native)
+        if(autonomous&&kind==NexusWritingCreative.Kind.NOVEL&&!native.getBoolean("complete")){
+            file(c,value.id).delete();return null
+        }
+        val key=if(autonomous&&kind==NexusWritingCreative.Kind.NOVEL)"writing/book/1/"+saved.locator+"/"+saved.sha
+            else "writing/1/"+saved.locator+"/"+saved.sha
+        val item=if(autonomous&&kind==NexusWritingCreative.Kind.NOVEL){
+            val rows=index.getJSONArray("sections")
+            val chapters=List(rows.length()){i->
+                val section=E04Writing.Passage.read(rows.getJSONObject(i));require(section.complete)
+                NexusAuthoredBookEdition.Chapter(section.offset,section.bytes,section.sha)
+            }
+            require(chapters.size==NexusWritingCreative.Request.read(native.getJSONObject("creative")).sections)
+            val title=NexusOriginalInitiative.bookTitle(c,saved,native)
+            val mark=AtomicFile(File(root(c),saved.id+".book"))
+            val prior=NexusPhoneReview.load(mark)
+            val already=registry.findSourceIdentity(KIND,"device",key)
+            if(prior!=null&&already!=null){
+                require(prior.getString("source")==saved.sha&&prior.getString("sha")==already.sha256&&prior.getLong("bytes")==already.length&&
+                    already.mime=="application/epub+zip"&&registry.retainedOutput(already));already
+            }else{
+                val stage=File(root(c),saved.id+".epub.part")
+                try{
+                    val edition=NexusAuthoredBookEdition.build(source,stage,chapters,title,saved.sha,saved.created,
+                        com.openlocal.office.core.BookArchive.MAX_CHAPTER_BYTES,{NexusPhoneBudget.spendable(root(c))},signal::throwIfCanceled)
+                    val proof=JSONObject().put("source",saved.sha).put("sha",edition.sha).put("bytes",edition.bytes)
+                    if(prior!=null)require(p.same(prior,proof))else NexusPhoneReview.save(mark,proof)
+                    com.openlocal.office.core.BookArchive(c,Uri.fromFile(stage),true,null,
+                        com.openlocal.office.core.BookArchive.DescriptorSource{android.os.ParcelFileDescriptor.open(stage,android.os.ParcelFileDescriptor.MODE_READ_ONLY)}).use{book->
+                        require(book.chapterCount()==edition.parts.size)
+                        edition.parts.forEachIndexed{i,part->signal.throwIfCanceled();require(book.chapterMember(i)==part.path)}
+                    }
+                    val name=title.replace(Regex("[\\p{Cntrl}/\\\\:*?\"<>|]")," ").trim().ifBlank{"Original novel"}
+                    val retained=already?:stage.inputStream().use{registry.ingest(it,name+"-"+saved.sha.take(12)+".epub","application/epub+zip",KIND,"device",key,edition.bytes,edition.sha)}
+                    require(retained.sha256==edition.sha&&retained.length==edition.bytes&&registry.retainedOutput(retained));retained
+                }finally{stage.delete()}
+            }
+        }else registry.findSourceIdentity(KIND,"device",key)?:source.inputStream().use{stream->
             val checked=object:FilterInputStream(stream){override fun read():Int{signal.throwIfCanceled();return super.read()};override fun read(b:ByteArray,off:Int,len:Int):Int{signal.throwIfCanceled();return super.read(b,off,len)}}
             registry.ingest(checked,"${kind.title.replace(" / ","-")}-${saved.sha.take(12)}.txt","text/plain",KIND,"device",key,saved.bytes,saved.sha)
         }
-        require(item.sha256==saved.sha&&item.length==saved.bytes&&item.mime=="text/plain"&&registry.retainedOutput(item))
+        if(!autonomous||kind!=NexusWritingCreative.Kind.NOVEL)require(item.sha256==saved.sha&&item.length==saved.bytes&&item.mime=="text/plain"&&registry.retainedOutput(item))
+        else require(item.mime=="application/epub+zip"&&registry.retainedOutput(item))
         signal.throwIfCanceled();NexusCloudPublication.enqueueIfConnected(c,item)
-        file(c,value.id).delete()
+        file(c,value.id).delete();return item
     }
 }
 class NexusWritingLibraryWorker(c:Context,p:WorkerParameters):Worker(c,p){

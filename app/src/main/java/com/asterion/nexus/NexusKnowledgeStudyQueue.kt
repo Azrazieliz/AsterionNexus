@@ -170,12 +170,22 @@ internal object NexusKnowledgeStudyQueue{
         return newest?.getString("id")
     }
     fun enqueue(c:Context,row:JSONObject,purpose:String,originals:List<Uri>,documents:List<Uri>,shapes:List<Uri>,
-                fps:Int,artist:String,project:String?,signal:CancellationSignal):String{
+                fps:Int,artist:String,project:String?,signal:CancellationSignal,libraryProof:JSONArray?=null):String{
         val pin=NexusKnowledgeFiles.requireStudySelection(c,row)
         require(pin.kind=="knowledge"&&NexusKnowledgeFiles.canEvolveLocally(c,row))
         NexusKnowledgeIntake.problem(pin.profile,purpose,row,originals.size,documents.size,shapes.size,0,artist,fps)
             ?.let{throw IllegalArgumentException(it)}
-        val id=p.digest(UUID.randomUUID().toString()+":"+pin.namespace)
+        val id=if(libraryProof==null)p.digest(UUID.randomUUID().toString()+":"+pin.namespace)
+            else p.digest(JSONObject().put("parent",pin.sha).put("proof",libraryProof))
+        if(libraryProof!=null){
+            require(pin.profile=="K01"&&libraryProof.length()==originals.size)
+            NexusKnowledgeAutonomy.checkEvidence(c,libraryProof,signal)
+            read(c,id)?.let{previous->
+                require(p.same(JSONObject().put("proof",previous.getJSONArray("libraryProof")),JSONObject().put("proof",libraryProof)))
+                if(previous.optString("state") in setOf("queued","running","retrying"))runCatching{dispatch(c,id)}
+                return id
+            }
+        }
         val admission=NexusKnowledgeFiles.studyEvolutionAdmission(c,pin)
         var remaining=NexusNativeTaskOptions.positiveInteger(admission.resources,"read_bytes")
         val sealed=linkedMapOf<Uri,JSONObject>()
@@ -186,12 +196,23 @@ internal object NexusKnowledgeStudyQueue{
             }
         })
         RandomAccessFile(lock(c,id),"rw").use{lockFile->checkNotNull(lockFile.channel.tryLock()).use{
+        if(libraryProof!=null)read(c,id)?.let{previous->
+            require(p.same(JSONObject().put("proof",previous.getJSONArray("libraryProof")),JSONObject().put("proof",libraryProof)))
+            if(previous.optString("state") in setOf("queued","running","retrying"))runCatching{dispatch(c,id)}
+            return id
+        }
         try{
             val batch=JSONObject().put("schema",schema).put("id",id).put("namespace",pin.namespace).put("profile",pin.profile)
                 .put("parent",pin.revision).put("parentSha",pin.sha).put("purpose",purpose).put("originals",exact(originals))
                 .put("documents",exact(documents)).put("shapes",exact(shapes)).put("fps",fps).put("artist",artist)
                 .put("project",project.orEmpty()).put("state","queued").put("detail","Exact new source bytes retained")
                 .put("created",System.currentTimeMillis())
+            if(libraryProof!=null){
+                NexusKnowledgeAutonomy.checkEvidence(c,libraryProof,signal)
+                val captured=batch.getJSONArray("originals")
+                for(i in 0 until captured.length())require(captured.getJSONObject(i).getString("sha256")==libraryProof.getJSONObject(i).getString("sha"))
+                batch.put("libraryProof",libraryProof)
+            }
             save(c,id,batch)
         }catch(e:Throwable){
             if(!path(c,id).exists())release(c,id)
@@ -245,6 +266,14 @@ class NexusKnowledgeStudyWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 val prior=NexusKnowledgeFiles.resolve(c,namespace,q.getString("parentSha"))
                 require(prior.getString("revision")==q.getString("parent")&&prior.getString("profile")==profile)
                 val head=checkNotNull(NexusKnowledgeFiles.current(c,namespace))
+                val proof=q.optJSONArray("libraryProof")
+                fun current(){
+                    if(proof!=null){
+                        require(NexusKnowledgeFiles.current(c,namespace)?.optString("sha256")==q.getString("parentSha"))
+                        NexusKnowledgeAutonomy.checkEvidence(c,proof,signal)
+                    }
+                }
+                current()
                 require(head.getString("profile")==profile)
                 fun refs(key:String):List<Uri>{
                     val rows=q.getJSONArray(key)
@@ -254,7 +283,7 @@ class NexusKnowledgeStudyWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 NexusKnowledgeStudyQueue.state(c,id,"running","Reopening the current Knowledge")
                 val next=NexusVisualKnowledge.create(c,profile,q.getString("purpose"),originals,head,emptyList(),signal,
                     q.getInt("fps"),q.getString("artist"),documents,shapes,NexusKnowledgeFiles.binding(head),q.optString("project"),
-                    intakeBatch=id){step->NexusKnowledgeStudyQueue.state(c,id,"running",step)}
+                    intakeBatch=id,beforeCommit=::current){step->NexusKnowledgeStudyQueue.state(c,id,"running",step)}
                 NexusKnowledgeStudyQueue.state(c,id,if(next.optBoolean("selected"))"complete" else "comparison-retained",
                     if(next.optBoolean("measurementNoChange"))"No supported new measurement; the current Knowledge is unchanged"
                     else if(next.optBoolean("selected"))"New Knowledge revision selected" else "Comparison retained; previous revision remains selected",

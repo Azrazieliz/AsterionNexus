@@ -14,12 +14,13 @@ internal object NexusKnowledgeEvolution {
         require(NexusKnowledgeFiles.binding(row).profile in setOf("K01","K02","K03","K04","K05","K06"))
         NexusRetainedRead.retain(c,uri)
         check(prefs(c).edit().putString(row.getString("namespace"),uri.toString()).commit())
+        runCatching{NexusKnowledgeObservationQueue.signerAvailable(c,row.getString("namespace"))}
     }
     fun describe(c:Context,row:JSONObject,s:CancellationSignal)=NexusKnowledgeFiles.directEvolution(c,row,
         JSONObject().put("operation","describe"),null,s)
-    fun apply(c:Context,row:JSONObject,request:JSONObject,s:CancellationSignal)=
+    fun apply(c:Context,row:JSONObject,request:JSONObject,s:CancellationSignal,beforeCommit:()->Unit={})=
         NexusKnowledgeFiles.directEvolution(c,row,request,
-            key(c,row.getString("namespace")),s)
+            key(c,row.getString("namespace")),s,beforeCommit)
     fun learn(c:Context,row:JSONObject,law:String,observation:JSONObject,evidence:String,s:CancellationSignal)=
         apply(c,row,JSONObject().put("operation","learn").put("law",law).put("observations",observation)
             .put("evidence",org.json.JSONArray().put(evidence)),s)

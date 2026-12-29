@@ -47,7 +47,7 @@ internal object NexusKnowledgeRatings {
             }
         }else require(NexusOriginalStore.matches(file,pin.bytes,pin.sha){s.throwIfCanceled()}){"This exact Knowledge file changed."}
         s.throwIfCanceled()
-        NexusRegistry(c).setFileRating(pin.sha,score)
+        NexusRegistry(c).setKnowledgeRating(pin.sha,score)
         require(get(c,pin)==score)
         if(score>=0)runCatching{NexusCreatorLabFeedback.enqueue(c,pin)}
     }

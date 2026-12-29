@@ -300,6 +300,11 @@ internal object NexusK07Transfer {
         }
         if(published.optBoolean("published")){
             notifyRecognition(c)
+            if(request.optString("operation")=="register-character"){
+                val receipt=published.optJSONObject("canonicalMaintenance")?:published
+                if(receipt.optString("state") in setOf("added","existing","update"))
+                    runCatching{NexusKnowledgeAutonomy.rosterRegistered(c,listOf(request.getString("series") to receipt.getString("canonicalId")))}
+            }
             if(request.optString("operation")=="add-series")enrollSeries(c,g,published,request.optString("name"),
                 request.optJSONObject("source")?.optString("work"))
         }
@@ -312,6 +317,7 @@ internal object NexusK07Transfer {
     fun livingBatch(c:Context,file:File,g:NexusNativeMigration.Grant,key:Uri,requests:List<JSONObject>,s:CancellationSignal,
                     onResult:(JSONObject,JSONObject)->Unit){
         var advanced=false
+        val rosterNeeds=linkedSetOf<Pair<String,String>>()
         try{exclusive(c){
         val saved=reservation(c,file,g)
         require(saved.getString("phase")=="local-k07"&&retainedFile(c,saved,s)==file)
@@ -321,6 +327,9 @@ internal object NexusK07Transfer {
                 require(request.getString("operation")=="register-character")
                 val result=native.living(c,file,g,key,request,s)
                 if(result.optBoolean("published"))advanced=true
+                val receipt=result.optJSONObject("canonicalMaintenance")?:result
+                if(receipt.optString("state") in setOf("added","existing","update")&&receipt.optString("canonicalId").isNotBlank())
+                    rosterNeeds.add(request.getString("series") to receipt.getString("canonicalId"))
                 onResult(request,result)
             }
         }finally{
@@ -337,7 +346,10 @@ internal object NexusK07Transfer {
             }
         }
     }
-        }finally{if(advanced)notifyRecognition(c)}
+        }finally{
+            if(advanced)notifyRecognition(c)
+            runCatching{NexusKnowledgeAutonomy.rosterRegistered(c,rosterNeeds)}
+        }
     }
     /** Consume the current signed reverse association rather than rewriting the
      * immutable K01 receipt or treating a local queue flag as canonical fact. */

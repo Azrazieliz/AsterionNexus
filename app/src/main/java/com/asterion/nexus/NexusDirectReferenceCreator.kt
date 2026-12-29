@@ -23,7 +23,7 @@ internal object NexusDirectReferenceCreator {
     data class Source(val file:File,val name:String,val sha:String,val mime:String,val bytes:Long,
                       val observation:JSONObject,val pages:List<JSONObject>,val provenance:String="owner-selected-original",val publicProof:JSONObject?=null,val decodedAudio:File?=null)
     class Sources internal constructor(val title:String,val profile:String,val series:String?,val identity:String?,
-                                      val evidence:List<Source>,val written:List<JSONObject>){
+                                      val evidence:List<Source>,val written:List<JSONObject>,val observedLibrary:Boolean=false,val recheck:()->Unit={}){
         val roots get()=evidence.flatMap{source->source.pages.map{it.getString("expectedDigest")}}
         private fun descriptor(source:Source)=JSONArray(source.pages.map{page->JSONObject()
             .put("chunk",page.getString("expectedDigest")).put("kind",6).put("bytes",page.getLong("length"))})
@@ -229,10 +229,12 @@ internal object NexusDirectReferenceCreator {
 
     fun run(c:Context,profile:String,title:String,brief:String,series:String?,identity:String?,
             originals:List<Uri>,character:NexusDirectCharacterLookup.Member?,selected:NexusPrivateReviewSource.Binding?,
-            project:String,signal:CancellationSignal):JSONObject=NexusIntegratedExecutables.learningLease(c,"E09"){
+            project:String,signal:CancellationSignal,libraryRoots:Map<Uri,String>?=null,recheck:()->Unit={}):JSONObject=NexusIntegratedExecutables.learningLease(c,"E09"){
         NexusPhoneBudget.exclusive(c,signal){
             require(profile in setOf("K01","K03","K04","K05")&&title.isNotBlank()&&(profile=="K01"||originals.isNotEmpty()))
             require(profile!="K01"||!series.isNullOrBlank()&&!identity.isNullOrBlank())
+            if(libraryRoots!=null)require(profile=="K01"&&libraryRoots.keys==originals.toSet()&&libraryRoots.values.all(p.sha::matches))
+            recheck()
             val pin=NexusApprovedCreateEdition.open(c,"E09",selected,signal)
             val admission=NexusIntegratedExecutables.retained(c,pin).admission
             // Original resource pages are durable file bytes, not a single
@@ -244,7 +246,10 @@ internal object NexusDirectReferenceCreator {
                 var remaining=maximum
                 val publicEvidence=ArrayList<NexusK07Wikidata.Source>()
                 val refs=originals.distinct().mapIndexed{index,uri->
-                    acquire(c,uri,lease.directory,index,profile,remaining,signal).also{remaining-=it.bytes}
+                    acquire(c,uri,lease.directory,index,profile,remaining,signal).also{
+                        remaining-=it.bytes
+                        require(libraryRoots==null||it.sha==libraryRoots[uri]){"Recognized original changed"}
+                    }.let{if(libraryRoots==null)it else it.copy(provenance="verified-library-original")}
                 }.toMutableList()
                 if(profile=="K01"){
                     require(character!=null&&character.name==title&&character.series==series&&character.reference==identity)
@@ -253,7 +258,7 @@ internal object NexusDirectReferenceCreator {
                         publicEvidence.add(NexusK07Wikidata.Source(row,NexusCreatorIntake.hash(raw),raw))
                     }
                     val locale=java.util.Locale.getDefault().language
-                    val public=character.publicMember?:try{
+                    val public=if(libraryRoots!=null)null else character.publicMember?:try{
                         val work=NexusK07Wikidata.work(c,setOf(character.series),locale,null,signal)
                         NexusK07Wikidata.findCharacter(c,work,character.name,locale,signal).singleOrNull()
                     }catch(stop:android.os.OperationCanceledException){throw stop}
@@ -274,6 +279,7 @@ internal object NexusDirectReferenceCreator {
                     require(refs.isNotEmpty()){"No attributed public image was found. Add an exact Character reference from the Library or device."}
                 }
                 val uniqueRefs=refs.distinctBy{it.sha}
+                if(libraryRoots!=null){require(uniqueRefs.size>=2);recheck()}
                 val sourceText=buildString{append(title);series?.let{append("\nSeries: ").append(it)};if(brief.isNotBlank())append("\n").append(brief)}
                 val journal=NexusDirectCreationJournal.open(c,pin,profile,project,JSONObject()
                     .put("title",title).put("briefSha256",p.digest(sourceText)).put("identity",identity?:JSONObject.NULL)
@@ -292,7 +298,7 @@ internal object NexusDirectReferenceCreator {
                         .put("native",observed.put("claimsCanonicalTruth",false))
                 }
                 val author=p.utf8(sourceText)
-                evidence.put(row(NexusCreatorIntake.hash(author),author.size.toLong(),"text/plain","owner-authored-reference-brief",
+                evidence.put(row(NexusCreatorIntake.hash(author),author.size.toLong(),"text/plain",if(libraryRoots==null)"owner-authored-reference-brief" else "library-identity-observation",
                     JSONObject().put("modality","text").put("observations",JSONArray().put(JSONObject().put("selection",JSONObject().put("text",sourceText))))))
                 for(ref in uniqueRefs){
                     val original=row(ref.sha,ref.bytes,ref.mime,ref.provenance,
@@ -355,7 +361,7 @@ internal object NexusDirectReferenceCreator {
                     .put("operation","construct/file/$profile/main").put("revision",pin.revision).put("seed",seed).put("inputs",inputs).toString())
                 }},{validate(it)})
                 val native=validate(raw)
-                val sources=Sources(title,profile,series,identity,uniqueRefs,written)
+                val sources=Sources(title,profile,series,identity,uniqueRefs,written,libraryRoots!=null,recheck)
                 val assembled=NexusDirectWrittenCreator.assembleEvidence(native,profile,written,sources.roots)
                 NexusKnowledgeFiles.materialize(c,pin,assembled,raw,signal,
                     delivery=NexusIntegratedResults.Delivery(pin,project),referenceSources=sources).also(journal::finish)

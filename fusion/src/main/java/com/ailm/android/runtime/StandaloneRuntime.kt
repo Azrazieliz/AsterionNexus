@@ -7976,33 +7976,115 @@ object StandaloneRuntime {
         if(readNexusRatingSource(db,imageId)!=source)return null
         return PersonalInput(source,data.manual,tags,data.pixels)
     }
+    private fun preferenceWork(db:SQLiteDatabase,image:Int,uri:String):CorePreferenceEvidence.Work? {
+        val pin=readNexusRatingSource(db,image)?.takeIf{it.uri==uri&&it.sha256?.matches(Regex("[0-9a-f]{64}"))==true}?:return null
+        val reviewed=db.rawQuery("""SELECT ${FusionArtworkOrder.reviewedOriginal} FROM images i
+            LEFT JOIN fusion_automation_state s ON s.image_id=i.image_id
+            LEFT JOIN fusion_image_fingerprints f ON f.image_id=i.image_id
+            WHERE i.image_id=? AND i.uri=?""",arrayOf(image.toString(),uri)).use{it.moveToFirst()&&it.getInt(0)==1}
+        val facets=mutableListOf<CorePreferenceEvidence.Facet>()
+        db.rawQuery("""SELECT DISTINCT tag_name,tag_scope FROM fusion_image_canonical_tags
+            WHERE image_id=? AND tag_scope NOT IN ('character_reference','content_rating') AND tag_id NOT LIKE 'RT%'
+            AND (source='manual' OR (?='1' AND confidence BETWEEN 0.65 AND 1.0))""",
+            arrayOf(image.toString(),if(reviewed)"1" else "0")).use{r->
+            while(r.moveToNext())r.getString(0)?.takeIf{it.isNotBlank()}?.let{
+                facets+=CorePreferenceEvidence.Facet("observed",if(r.getString(1)=="character_observed")"attribute" else "tag",it)
+            }
+        }
+        if(reviewed)db.rawQuery("""SELECT DISTINCT c.canonical_name,series.canonical_title FROM fusion_image_subjects s
+            JOIN fusion_characters c ON c.character_id=s.resolved_character_id
+            LEFT JOIN fusion_series series ON series.series_code=c.primary_series_code
+            WHERE s.image_id=?""",arrayOf(image.toString())).use{r->
+            while(r.moveToNext()){
+                r.getString(0)?.takeIf{it.isNotBlank()}?.let{facets+=CorePreferenceEvidence.Facet("subject","character",it)}
+                r.getString(1)?.takeIf{it.isNotBlank()}?.let{facets+=CorePreferenceEvidence.Facet("subject","series",it)}
+            }
+        }
+        return if(readNexusRatingSource(db,image)==pin)CorePreferenceEvidence.Work(checkNotNull(pin.sha256),facets.distinct()) else null
+    }
+
+    /** Durable bounded preference ingress; no classifier, original download
+     * or personal approval is created by the historical pass. */
+    fun runCorePreferenceEvidence(context:Context,stop:()->Boolean):Boolean {
+        val port=CorePreferenceEvidence.port?:return false
+        val db=libraryDatabase(context).writableDatabase
+        if(stop())return false
+        val events=db.rawQuery("SELECT id,sha,score,observed_at,dimension FROM core_preference_events ORDER BY id LIMIT 32",null).use{r->
+            buildList{while(r.moveToNext())add(r.getLong(0) to CorePreferenceEvidence.OwnerEvent(
+                CorePreferenceEvidence.Work(r.getString(1),emptyList()),r.getInt(2).takeIf{it>=0},r.getLong(3),
+                r.getString(4).takeIf{it.isNotBlank()}))}
+        }
+        var progress=false
+        for((id,event) in events){
+            if(stop())return progress
+            port.record(event)
+            db.delete("core_preference_events","id=?",arrayOf(id.toString()))
+            progress=true
+        }
+        val pending=db.rawQuery("SELECT image_id,revision,observed_at FROM core_preference_dirty ORDER BY revision LIMIT 48",null).use{r->
+            buildList{while(r.moveToNext())add(Triple(r.getInt(0),r.getLong(1),r.getLong(2)))}
+        }
+        for((image,revision,observedAt) in pending){
+            if(stop())return progress
+            db.beginTransactionNonExclusive()
+            try {
+                val row=db.rawQuery("""SELECT i.uri,p.rating,p.metadata_json FROM images i
+                    JOIN fusion_image_profiles p ON p.image_id=i.image_id AND p.source_uri=i.uri
+                    WHERE i.image_id=? AND i.active=1""",arrayOf(image.toString())).use{r->
+                    if(r.moveToFirst())Triple(r.getString(0),r.getInt(1),r.getString(2)) else null}
+                if(row!=null){
+                    val work=preferenceWork(db,image,row.first)
+                    val json=runCatching{JSONObject(row.third.orEmpty())}.getOrNull()
+                    if(work!=null&&json!=null&&!json.optBoolean(ArtworkAutomaticEvidence.REAPPROVAL,false)){
+                        val stamp=json.optLong("precision_overall_updated_at_ms",0)
+                        val score=ArtworkAutomaticEvidence.currentOwnerScore(json,row.second)
+                        if(stamp>0&&score!=null)
+                            port.record(CorePreferenceEvidence.OwnerEvent(work,score,stamp))
+                        port.correct(work,revision,observedAt)
+                    }
+                }
+                db.delete("core_preference_dirty","image_id=? AND revision=?",arrayOf(image.toString(),revision.toString()))
+                db.setTransactionSuccessful()
+                progress=true
+            }finally{db.endTransaction()}
+        }
+        if(stop())return progress
+        // Keyset bootstrap visits existing profile rows once. New owner
+        // events/corrections use the queue; no repeated full-library sweep.
+        val cursor=db.rawQuery("SELECT last_id FROM core_preference_cursor WHERE singleton=1",null).use{if(it.moveToFirst())it.getLong(0) else 0L}
+        if(cursor<0)return progress
+        val rows=db.rawQuery("SELECT image_id,metadata_json FROM fusion_image_profiles WHERE image_id>? ORDER BY image_id LIMIT 128",
+            arrayOf(cursor.toString())).use{r->buildList{while(r.moveToNext())add(r.getInt(0) to r.getString(1))}}
+        db.beginTransactionNonExclusive()
+        try {
+            for((image,raw) in rows)if(raw?.contains("precision_overall_updated_at_ms")==true||raw?.contains("rating_dimensions_updated_at_ms")==true)
+                CorePreferenceEvidence.dirty(db,image)
+            db.execSQL("INSERT OR REPLACE INTO core_preference_cursor(singleton,last_id) VALUES(1,?)",arrayOf(rows.lastOrNull()?.first?.toLong()?:-1L))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        return true
+    }
+
     /** Shared numeric suggestion for both the ordinary Rate sheet and discard
      * Review. Never parses captions, treats an abstention as zero, or fetches
      * pixels. The selected Analysis evidence is pinned to the exact original. */
     private fun currentPreferenceSuggestion(context:Context,db:SQLiteDatabase,imageId:Int,uri:String,
                                             owner:OwnerRatingRead,verifySelection:Boolean=true):FusionPreferenceReview.Suggested? {
+        preferenceWork(db,imageId,uri)?.let{work->
+            CorePreferenceEvidence.port?.prediction(work)?.takeIf{it.confidence>=0.5}?.let{estimate->
+                return FusionPreferenceReview.Suggested(estimate.score,
+                    "Suggested personal rating: ${estimate.score}/100 · ${estimate.examples} independent examples",
+                    50,estimate.examples,0,estimate.confidence,"owner-preference:${estimate.revision}")
+            }
+        }
         personalEstimate(context,db,imageId,uri)?.let{estimate->
             return FusionPreferenceReview.Suggested(estimate.score,
                 "Learned preference: ${estimate.score}/100 · ${estimate.examples} rated examples",
                 50,estimate.examples,estimate.confirmedTags,estimate.visualConfidence,
                 "personal:${estimate.revision}")
         }
-        val selected=owner.choice as? CoreOwnerArtworkAnalysis.Selection.Selected ?: return null
-        val base=owner.project().score ?: return null
-        val features=FusionResolutionStore(libraryDatabase(context)).preferenceTagIds(imageId)
-        val learner=nativeRatingLearner(context,selected)
-        val revision=learner.revision()
-        val (tags,pixels)=learner.predictionEvidence(features,emptyList())
-        val score=ArtworkPrecisionRatingPolicy.personalizedScore(base,tags,pixels)
-        check(FusionResolutionStore(libraryDatabase(context)).preferenceTagIds(imageId)==features&&
-            learner.revision()==revision&&retainedOwnerArtworkRating(db,imageId,uri,owner.choice,verifySelection)==owner){
-            "The approved Analysis evidence changed. Retry from the original."
-        }
-        return FusionPreferenceReview.Suggested(score,
-            if(tags.matchingTags>0)"Learned suggestion: $score/100 · confirmed tag preferences"
-                else "Analysis score: $base/100 · awaiting matching personal ratings",
-            base,learner.examples(),tags.establishedTags,pixels.confidence,
-            "analysis:${selected.ref}:${owner.evidence?.receipt}:$revision")
+        // A selected technical Analysis is not by itself a personal estimate.
+        return null
     }
 
     private data class PreferenceEstimate(val score:Int,val examples:Int,val visualConfidence:Double,
@@ -8147,7 +8229,7 @@ object StandaloneRuntime {
                 retainedOwnerArtworkRating(db,id,uri,edition,verifySelection=false),verifySelection=false)},
             suggestionRevision={
                 val selected=selectedArtworkRatingEdition() as? CoreOwnerArtworkAnalysis.Selection.Selected
-                "${personalLearner(appContext).revision()}:${legacy.revision()}:${selected?.let{nativeRatingLearner(appContext,it).revision()}}"
+                "${CorePreferenceEvidence.port?.revision()}:${personalLearner(appContext).revision()}:${legacy.revision()}:${selected?.let{nativeRatingLearner(appContext,it).revision()}}"
             },selectedEdition=::selectedArtworkRatingEdition)
     }
 
@@ -8190,6 +8272,7 @@ object StandaloneRuntime {
             // learning. Keep the profile, fingerprint, tags and current
             // original in one readback epoch while updating the tiny model.
             database.writableDatabase.transaction(exclusive=false){
+                if(rawQuery("SELECT 1 FROM fusion_image_profiles WHERE image_id=? AND (metadata_json LIKE '%precision_overall_updated_at_ms%' OR metadata_json LIKE '%rating_dimensions_updated_at_ms%')",arrayOf(imageId.toString())).use{it.moveToFirst()}) CorePreferenceEvidence.dirty(this,imageId)
                 val original=readNexusRatingSource(this,imageId)
                 val revision=ReviewProcessing.revision(imageId,original)
                 val personal=personalLearner(appContext)
@@ -8264,7 +8347,7 @@ object StandaloneRuntime {
 
     /** 0 is a real rating. -1 clears the manual overall override. */
     fun setArtworkRating(imageId: Int, score: Int): Boolean =
-        setArtworkRatingChecked(imageId,score,null)
+        setArtworkRatingChecked(imageId,score,sourceCheck=null)
 
     fun selectedRatingSource(imageId:Int,uri:String,bytes:Long?,modified:Long?):NexusRatingSource =
         checkNotNull(nexusRatingSource(imageId)?.takeIf {
@@ -8288,8 +8371,8 @@ object StandaloneRuntime {
 
     /** Automatic migration may populate an empty preference, never override a
      * concurrently saved or explicitly cleared Core rating. */
-    fun adoptNexusRatingIfUnset(imageId:Int,score:Int,sourceCheck:()->Boolean):Boolean =
-        setArtworkRatingChecked(imageId,score) {
+    fun adoptNexusRatingIfUnset(imageId:Int,score:Int,observedAt:Long?=null,sourceCheck:()->Boolean):Boolean =
+        setArtworkRatingChecked(imageId,score,observedAt) {
             val json=database.readableDatabase.rawQuery(
                 "SELECT metadata_json FROM fusion_image_profiles WHERE image_id=?",
                 arrayOf(imageId.toString())).use{row->
@@ -8299,7 +8382,7 @@ object StandaloneRuntime {
                 !json.has("precision_overall_updated_at_ms")&&sourceCheck()
         }
 
-    private fun setArtworkRatingChecked(imageId: Int, score: Int, sourceCheck:(()->Boolean)?): Boolean {
+    private fun setArtworkRatingChecked(imageId: Int, score: Int, observedAt:Long?=null, sourceCheck:(()->Boolean)?): Boolean {
         ensureInitialized()
         if (imageId <= 0 || !ArtworkPrecisionRatingPolicy.validManual(score) ||
             !ensureArtworkRatingProfile(imageId)) return false
@@ -8315,10 +8398,10 @@ object StandaloneRuntime {
             val previousSource = json.optBoolean(ArtworkAutomaticEvidence.REAPPROVAL,false)
             json.remove(ArtworkAutomaticEvidence.REAPPROVAL)
             json.put("precision_overall_set", score >= 0)
-            json.put("precision_overall_updated_at_ms", System.currentTimeMillis())
+            json.put("precision_overall_updated_at_ms", observedAt?:System.currentTimeMillis())
             if (score >= 0) json.put("precision_overall_score", score)
             else json.remove("precision_overall_score")
-            val editedOriginal=if(score<0)null else try{readNexusRatingSource(db,imageId)}catch(_:Exception){null}
+            val editedOriginal=try{readNexusRatingSource(db,imageId)}catch(_:Exception){null}
             db.beginTransaction()
             val ok = try {
                 if(sourceCheck!=null&&!sourceCheck())return@synchronized false
@@ -8334,10 +8417,17 @@ object StandaloneRuntime {
                     put("metadata_json", json.toString())
                     put("updated_at_ms", System.currentTimeMillis())
                 }, "image_id=?", arrayOf(imageId.toString())) == 1
-                if (a && b) db.setTransactionSuccessful()
+                if (a && b) {
+                    CorePreferenceEvidence.capture(db,imageId,readNexusRatingSource(db,imageId)?.sha256,score,
+                        json.getLong("precision_overall_updated_at_ms"))
+                    db.setTransactionSuccessful()
+                }
                 a && b
             } finally { db.endTransaction() }
-            if(ok)refreshArtworkPreference(imageId,edit=PreferenceEdit(score,previousSource,editedOriginal))
+            if(ok){
+                refreshArtworkPreference(imageId,edit=PreferenceEdit(score,previousSource,editedOriginal))
+                runCatching{CorePreferenceEvidence.port?.nudge()}
+            }
             ok
         }
     }
@@ -8345,7 +8435,7 @@ object StandaloneRuntime {
     /** Never write a computed preview or dimension over a concurrent profile
      * refresh. Check the original and perform the compare-and-set together. */
     private fun updateRatingMetadata(imageId:Int,expected:NexusRatingSource,previous:String,
-                                     json:JSONObject,ownerEdit:Boolean):Boolean {
+                                     json:JSONObject,ownerEdit:Boolean,dimension:String?=null,dimensionScore:Int?=null):Boolean {
         val db=database.writableDatabase
         db.beginTransaction()
         try {
@@ -8354,7 +8444,11 @@ object StandaloneRuntime {
                 put("metadata_json",json.toString())
                 if(ownerEdit)put("updated_at_ms",System.currentTimeMillis())
             }, "image_id=? AND COALESCE(metadata_json,'')=?",arrayOf(imageId.toString(),previous))==1
-            if(ok)db.setTransactionSuccessful()
+            if(ok){
+                if(dimension!=null&&dimensionScore!=null)CorePreferenceEvidence.capture(db,imageId,expected.sha256,dimensionScore,
+                    json.getLong("rating_dimensions_updated_at_ms"),dimension)
+                db.setTransactionSuccessful()
+            }
             return ok
         } finally { db.endTransaction() }
     }
@@ -8381,7 +8475,7 @@ object StandaloneRuntime {
             if (score < 0) dimensions.remove(key) else dimensions.put(key, score)
             json.put("rating_dimensions_v2", dimensions)
             json.put("rating_dimensions_updated_at_ms", System.currentTimeMillis())
-            updateRatingMetadata(imageId,expected,previous,json,true)
+            updateRatingMetadata(imageId,expected,previous,json,true,key,score).also{if(it)runCatching{CorePreferenceEvidence.port?.nudge()}}
         }
     }
 

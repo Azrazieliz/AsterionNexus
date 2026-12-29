@@ -55,6 +55,7 @@ internal object NexusSelfTraining {
             if(profile=="E09")prior.put("creatorFutureEnabled",true)
             save(c,profile,prior);schedule(c,prior);return prior.getString("id")
         }
+        if(profile=="E09"&&prior?.optString("phase")=="complete")NexusCreatorAutoStudy.noteCompletion(c,prior)
         val id=UUID.randomUUID().toString();val at=System.currentTimeMillis()
         val row=JSONObject().put("schema","nexus.self-training/1").put("id",id).put("profile",profile)
             .put("phase","queued").put("message","Preparing independent local exercises and tested outputs").put("requestedAt",at)
@@ -91,8 +92,8 @@ internal object NexusSelfTraining {
             (pin.kind=="knowledge"&&pin.profile in setOf("K01","K02","K03","K04","K05","K06")&&source==pin.sha&&taxonomyFamily==null&&taxonomyTerm==null||
                 pin.kind=="first"&&pin.profile=="K07"&&!taxonomyFamily.isNullOrBlank()&&!taxonomyTerm.isNullOrBlank()))
         val prior=status(c,"E09")?:return false
-        if(!prior.optBoolean("creatorFutureEnabled")||prior.optString("phase")!="complete"||
-            (prior.optString("creatorAutoEvidenceSha")==source&&!prior.optBoolean("creatorAutoCourseDeferred"))||creatorAlreadyStudied(c,source))return false
+        if(!prior.optBoolean("creatorFutureEnabled")||prior.optString("phase")!="complete"||creatorAlreadyStudied(c,source))return false
+        NexusCreatorAutoStudy.noteCompletion(c,prior)
         signal.throwIfCanceled()
         // A source-triggered semantic course must not train seven unrelated
         // marker/tone teachers. Bind it to the exact authenticated acquisition
@@ -108,6 +109,8 @@ internal object NexusSelfTraining {
         if(NexusIntegratedExecutables.focus(c,"E09")!=null||NexusIntegratedExecutables.expansion(c,"E09")!=null)
             return deferred("the selected architecture work must finish first.")
         val parentRequest=retained.getString("requestSha256")
+        if(prior.optString("creatorAutoEvidenceSha")==source&&prior.optJSONObject("creatorAutoCourseFocus")?.optString("parentRequest")==parentRequest&&
+            prior.has("fullCreatorComparison")&&!prior.optBoolean("fullCreatorImproved"))return false
         val parentJob=retained.getString("job")
         val authority=NexusCreatorTraining.creatorRequest(c,parentJob,parentRequest,signal)
         val roles=checkNotNull(NexusFullAcquisition.route("E09")).roles
@@ -157,6 +160,7 @@ internal object NexusSelfTraining {
         if(row.getString("profile")=="E09")status(c,"E09")?.opt("creatorFutureEnabled")?.let{row.put("creatorFutureEnabled",it)}
         row.put("phase",phase).put("message",message)
         save(c,row.getString("profile"),row)
+        if(row.getString("profile")=="E09"&&phase=="complete")runCatching{NexusCreatorAutoStudy.noteCompletion(c,row)}
     }
     @Synchronized fun failure(c:Context,profile:String,id:String,message:String){
         val row=status(c,profile)?:return

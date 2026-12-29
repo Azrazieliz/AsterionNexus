@@ -51,18 +51,26 @@ internal object NexusGeometryJobs {
         WorkManager.getInstance(c).enqueueUniqueWork(name(id,generation),ExistingWorkPolicy.KEEP,request)
             .result.get(30,TimeUnit.SECONDS)
     }
-    @Synchronized fun enqueue(c:Context,project:String?,rows:List<JSONObject>,signal:CancellationSignal,reviewJob:String?=null,instruction:String="",originals:List<E04Original> = emptyList()):String{
+    @Synchronized fun enqueue(c:Context,project:String?,rows:List<JSONObject>,signal:CancellationSignal,reviewJob:String?=null,instruction:String="",originals:List<E04Original> = emptyList(),originalInitiative:String?=null):String{
         require((rows.isNotEmpty()||reviewJob==null&&(instruction.isNotBlank()||originals.isNotEmpty()))&&rows.map{it.getString("namespace")}.distinct().size==rows.size)
         require((reviewJob==null||originals.isEmpty())&&originals.distinctBy{it.sha}.size==originals.size)
+        originalInitiative?.let{id->
+            require(p.uuid.matches(id)&&reviewJob==null&&instruction.isNotBlank())
+            read(c,id)?.let{row->val q=row.getJSONObject("request")
+                require(q.optString("originalInitiative")==id&&q.optString("instruction")==instruction&&q.getString("project")==project.orEmpty())
+                return id
+            }
+        }
         val producer=if(reviewJob==null)NexusOrdinaryVisualEdition.open(c,"E03",signal) else NexusArtworkPrivateReview.open(c,reviewJob,signal).pin.also{require(it.profile=="E03")}
-        val id=UUID.randomUUID().toString()
+        val id=originalInitiative?:UUID.randomUUID().toString()
         val knowledge=JSONArray(rows.map{row->
             val source=NexusKnowledgeFiles.requireStudySelection(c,row)
             JSONObject().put("uri",NexusPrivateReviewSource.uri(c,source).toString())
                 .put("manifest",row.getString("manifestChunk"))
         })
         val request=JSONObject().put("id",id).put("producer",NexusPrivateReviewSource.uri(c,producer).toString())
-            .put("knowledge",knowledge).put("project",project.orEmpty()).put("seed",UUID.randomUUID().toString())
+            .put("knowledge",knowledge).put("project",project.orEmpty()).put("seed",originalInitiative?:UUID.randomUUID().toString())
+        originalInitiative?.let{request.put("originalInitiative",it)}
         reviewJob?.let{request.put("privateReviewJob",it)}
         if(instruction.isNotBlank()&&reviewJob==null)request.put("instruction",instruction)
         if(originals.isNotEmpty())request.put("originalReferences",JSONArray(originals.map{it.json()}))
@@ -155,7 +163,8 @@ class NexusGeometryWorker(c:Context,parameters:WorkerParameters):Worker(c,parame
     override fun doWork():Result{
         val c=applicationContext;val id=inputData.getString("id")?:return Result.failure()
         val generation=inputData.getLong("generation",-1)
-        if(NexusGeometryJobs.current(c,id,generation)==null)return Result.success()
+        val admitted=NexusGeometryJobs.current(c,id,generation)?:return Result.success()
+        val background=if(admitted.getJSONObject("request").has("originalInitiative"))NexusBackgroundLearningDemand.observe(c,signal)else null
         return try{
             setForegroundAsync(foreground(id)).get()
             NexusGeometryJobs.locked(c,id){
@@ -210,6 +219,6 @@ class NexusGeometryWorker(c:Context,parameters:WorkerParameters):Worker(c,parame
             }else{NexusGeometryJobs.update(c,id,generation,"blocked",e.message?:"Model production unavailable");Result.failure()}
         }catch(failure:LinkageError){
             NexusGeometryJobs.update(c,id,generation,"blocked","Native Geometry runtime unavailable");Result.failure()
-        }
+        }finally{background?.close()}
     }
 }

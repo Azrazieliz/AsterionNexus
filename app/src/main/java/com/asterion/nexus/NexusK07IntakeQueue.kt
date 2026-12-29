@@ -9,6 +9,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
+import androidx.work.workDataOf
 import org.json.JSONObject
 import java.io.File
 
@@ -46,12 +47,28 @@ internal object NexusK07IntakeQueue {
         val row=current(c) ?: return
         check(prefs(c).edit().putString("opening",row.put("enabled",false).toString()).commit())
         WorkManager.getInstance(c).cancelUniqueWork(WORK)
+        WorkManager.getInstance(c).cancelAllWorkByTag(WORK)
     }
     fun wake(c: Context) {
         if(current(c)?.optBoolean("enabled") != true) return
         val work=OneTimeWorkRequestBuilder<NexusK07IntakeWorker>()
             .setConstraints(Constraints.Builder().setRequiresStorageNotLow(true).setRequiresBatteryNotLow(true).build()).build()
         WorkManager.getInstance(c).enqueueUniqueWork(WORK,ExistingWorkPolicy.APPEND_OR_REPLACE,work)
+    }
+    /** New Character publication needs one exact source projection, not a
+     * sweep through every K01, K05 and other retained Knowledge file. */
+    fun characterChanged(c:Context,row:JSONObject){
+        val writer=current(c)?.takeIf{it.optBoolean("enabled")}?:return
+        val pin=NexusKnowledgeFiles.binding(row)
+        require(pin.profile=="K01")
+        val request=OneTimeWorkRequestBuilder<NexusK07IntakeWorker>()
+            .setInputData(workDataOf("characterNamespace" to pin.namespace,"characterSha" to pin.sha,
+                "writerGrant" to writer.getString("grantHash"))).addTag(WORK)
+            .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true).build()).build()
+        // Each source is independently schedulable. Native K07 owns the
+        // existing exclusive transactional/CAS mutation authority.
+        WorkManager.getInstance(c).enqueueUniqueWork("$WORK:${writer.getString("grantHash")}:${pin.sha}",
+            ExistingWorkPolicy.KEEP,request)
     }
     fun report(c: Context, status: String) { prefs(c).edit().putString("status",status).apply() }
     fun report(c: Context): String = prefs(c).getString("status","").orEmpty()
@@ -67,6 +84,15 @@ class NexusK07IntakeWorker(context: Context, parameters: WorkerParameters) : Wor
         val c = applicationContext
         val row = NexusK07IntakeQueue.current(c) ?: return Result.success()
         if (!row.optBoolean("enabled")) return Result.success()
+        val power=com.azrael.pixivdumpsync.AppPower.ticket(c)
+        if(!com.azrael.pixivdumpsync.AppPower.current(c,power))return Result.retry()
+        val watcher=Thread{
+            try{while(!Thread.currentThread().isInterrupted&&!signal.isCanceled){
+                if(!com.azrael.pixivdumpsync.AppPower.current(c,power)){signal.cancel();return@Thread}
+                Thread.sleep(150)
+            }}catch(_:InterruptedException){}
+        }.apply{isDaemon=true;start()}
+
         try {
             val uri = Uri.parse(row.getString("grant"))
             val key = Uri.parse(row.getString("key"))
@@ -77,7 +103,16 @@ class NexusK07IntakeWorker(context: Context, parameters: WorkerParameters) : Wor
             require(g.namespace == row.getString("namespace") && g.baseline == row.getString("baseline"))
             require(row.getString("file") == NexusNativeMigration.exactWorkingName("K07", g.baseline))
             val file = File(File(c.filesDir, "asterion-documents").canonicalFile, row.getString("file"))
-            val pending = NexusK01IdentificationIntake.pending(c, signal)
+            val ns=inputData.getString("characterNamespace")
+            val sha=inputData.getString("characterSha")
+            val pending = if(ns==null&&sha==null)NexusK01IdentificationIntake.pending(c,signal) else {
+                require(ns!=null&&sha!=null)
+                if(inputData.getString("writerGrant")!=row.getString("grantHash"))return Result.success()
+                val current=NexusKnowledgeFiles.current(c,ns)
+                if(current==null||current.optString("sha256")!=sha)return Result.success()
+                val source=NexusK01IdentificationIntake.inspect(c,current,signal).getJSONObject("source")
+                if(NexusK07Transfer.associated(c,source,signal))emptyList()else listOf(source)
+            }
             var registered = 0
             var unresolved = 0
             var retryPending=false
@@ -93,7 +128,8 @@ class NexusK07IntakeWorker(context: Context, parameters: WorkerParameters) : Wor
                     throw e
                 } catch (e: Exception) {
                     unresolved++
-                    retryPending=retryPending||NexusK07IntakePlan.retryable(e)
+                    retryPending=retryPending||NexusK07IntakePlan.retryable(e)||
+                        e.message.orEmpty().contains("Another K07 transfer operation")
                 }
             }
             NexusK07IntakeQueue.report(c, "$registered registered · $unresolved need identity or writer review")
@@ -103,6 +139,6 @@ class NexusK07IntakeWorker(context: Context, parameters: WorkerParameters) : Wor
         } catch (e: Exception) {
             NexusK07IntakeQueue.report(c, e.message ?: "K07 writer unavailable")
             return Result.retry()
-        }
+        }finally{watcher.interrupt();signal.cancel()}
     }
 }

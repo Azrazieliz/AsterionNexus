@@ -1,0 +1,645 @@
+package com.asterion.nexus
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.MessageDigest
+import java.util.Locale
+import kotlin.math.*
+
+/**
+ * Private, revisioned owner Knowledge authority, not a specialist K-profile.
+ * The underlying Work descriptors are factual observations, never votes. Only
+ * explicit owner judgements enter the learning set. Existing specialist
+ * extractors remain authoritative for their numerical representations.
+ */
+internal object NexusPersonalUnderstanding {
+    data class Facet(val role:String,val key:String,val value:String)
+    data class Representation(val space:String,val revision:String,val sourceSha256:String,
+        val values:List<Double>,val receipt:String)
+    data class Work(val domain:String,val identity:String,val cohort:String=identity,
+        val facets:List<Facet> = emptyList(),val context:Map<String,String> = emptyMap(),
+        val representations:List<Representation> = emptyList())
+    data class Estimate(val rating:Int,val confidence:Double,val revision:Long,val support:Int,
+        val reason:String="",val evidenceReferences:List<String> = emptyList())
+    internal data class Example(val work:Work,val score:Int,val event:String)
+    private fun norm(s:String)=s.trim().lowercase(Locale.ROOT)
+    private fun sha(s:String)=MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it)}
+    private val rawSha=Regex("[0-9a-f]{64}")
+    private fun canonical(f:Facet)=Facet(norm(f.role),norm(f.key),norm(f.value)).also{
+        require(it.role.isNotEmpty()&&it.key.isNotEmpty()&&it.value.isNotEmpty())
+    }
+    private fun canonicalContext(c:Map<String,String>)=c.entries.associate{norm(it.key) to norm(it.value)}.toSortedMap()
+    private fun canonical(w:Work):Work {
+        val id=w.identity.trim().let{if(it.startsWith("sha:",true)) "sha:"+norm(it.substring(4)) else it}
+        require(id.isNotBlank()&&w.domain.isNotBlank()&&w.cohort.isNotBlank())
+        if(id.startsWith("sha:")) require(rawSha.matches(id.substring(4)))
+        val vectors=w.representations.map{r->
+            require(id=="sha:"+norm(r.sourceSha256)&&r.space.isNotBlank()&&r.revision.isNotBlank()&&
+                r.receipt.isNotBlank()&&r.values.isNotEmpty()&&r.values.all(Double::isFinite))
+            r.copy(sourceSha256=norm(r.sourceSha256))
+        }.distinctBy{it.space to it.revision}
+        return w.copy(domain=norm(w.domain),identity=id,cohort=w.cohort.trim(),
+            facets=w.facets.map(::canonical).distinct().sortedWith(compareBy({it.role},{it.key},{it.value})),
+            context=canonicalContext(w.context),representations=vectors)
+    }
+    private fun workKey(w:Work)=if(w.identity.startsWith("sha:")) w.identity else sha(w.domain+"\u001f"+w.identity)
+    private fun facetJson(f:Facet)=JSONObject().put("role",f.role).put("key",f.key).put("value",f.value)
+    private fun facet(j:JSONObject)=Facet(j.getString("role"),j.getString("key"),j.getString("value"))
+    private fun vectorJson(r:Representation)=JSONObject().put("space",r.space).put("revision",r.revision)
+        .put("sourceSha256",r.sourceSha256).put("values",JSONArray(r.values)).put("receipt",r.receipt)
+    private fun vector(j:JSONObject)=Representation(j.getString("space"),j.getString("revision"),j.getString("sourceSha256"),
+        j.getJSONArray("values").let{a->(0 until a.length()).map(a::getDouble)},j.getString("receipt"))
+    private fun workJson(w:Work)=JSONObject().put("domain",w.domain).put("identity",w.identity).put("cohort",w.cohort)
+        .put("facets",JSONArray(w.facets.map(::facetJson))).put("context",JSONObject(w.context))
+        .put("representations",JSONArray(w.representations.map(::vectorJson)))
+    private fun work(j:JSONObject)=Work(j.getString("domain"),j.getString("identity"),j.getString("cohort"),
+        j.getJSONArray("facets").let{a->(0 until a.length()).map{facet(a.getJSONObject(it))}},
+        j.getJSONObject("context").let{c->c.keys().asSequence().associateWith{c.getString(it)}},
+        j.getJSONArray("representations").let{a->(0 until a.length()).map{vector(a.getJSONObject(it))}})
+    private fun term(f:Facet)=JSONArray(listOf(f.role,f.key,f.value)).toString()
+    private fun parseTerm(s:String)=JSONArray(s).let{Facet(it.getString(0),it.getString(1),it.getString(2))}
+    private fun vectorTerm(r:Representation)="representation:"+sha(r.space+"\u001f"+r.revision)
+    private fun keys(w:Work)=w.facets.map(::term)+w.representations.map(::vectorTerm)
+    private fun contextApplies(scope:Map<String,String>,actual:Map<String,String>)=scope.all{actual[it.key]==it.value}
+    private fun Context.database()=Db(applicationContext)
+    private class Db(c:Context):SQLiteOpenHelper(c,"nexus-owner-knowledge.sqlite",null,1) {
+        override fun onCreate(db:SQLiteDatabase) {
+            db.execSQL("CREATE TABLE state(revision INTEGER NOT NULL)")
+            db.execSQL("INSERT INTO state VALUES(0)")
+            db.execSQL("CREATE TABLE works(id TEXT PRIMARY KEY,domain TEXT NOT NULL,cohort TEXT NOT NULL,descriptor TEXT NOT NULL,base_descriptor TEXT NOT NULL,changed INTEGER NOT NULL,stamp INTEGER NOT NULL)")
+            db.execSQL("CREATE TABLE facts(domain TEXT NOT NULL,term TEXT NOT NULL,work TEXT NOT NULL,PRIMARY KEY(domain,term,work))")
+            db.execSQL("CREATE INDEX facts_work ON facts(work)")
+            db.execSQL("CREATE TABLE observed_facets(work TEXT NOT NULL,authority TEXT NOT NULL,domain TEXT NOT NULL,facets TEXT NOT NULL,receipt TEXT NOT NULL,PRIMARY KEY(work,authority))")
+            db.execSQL("CREATE TABLE events(id TEXT PRIMARY KEY,revision INTEGER NOT NULL,stamp INTEGER NOT NULL,kind TEXT NOT NULL,slot TEXT NOT NULL,domain TEXT NOT NULL,work TEXT NOT NULL,score INTEGER,payload TEXT NOT NULL,active INTEGER NOT NULL)")
+            db.execSQL("CREATE INDEX event_slot ON events(slot,active,stamp)")
+            db.execSQL("CREATE TABLE slot_state(slot TEXT PRIMARY KEY,revision INTEGER NOT NULL,stamp INTEGER NOT NULL)")
+            db.execSQL("CREATE INDEX event_work ON events(work,active,kind)")
+            db.execSQL("CREATE INDEX event_domain ON events(domain,kind,active,revision)")
+            db.execSQL("CREATE TABLE event_facts(term TEXT NOT NULL,event TEXT NOT NULL,PRIMARY KEY(term,event))")
+            db.execSQL("CREATE TABLE comparison_works(work TEXT NOT NULL,event TEXT NOT NULL,PRIMARY KEY(work,event))")
+            db.execSQL("CREATE INDEX comparison_event ON comparison_works(event)")
+            db.execSQL("CREATE TABLE changed(domain TEXT NOT NULL,term TEXT NOT NULL,revision INTEGER NOT NULL,PRIMARY KEY(domain,term))")
+            db.execSQL("CREATE INDEX changed_revision ON changed(domain,revision)")
+        }
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("Unsupported preference Knowledge migration")
+    }
+    private inline fun <T> read(c:Context,block:(SQLiteDatabase)->T):T {
+        val helper=c.database();try{return block(helper.readableDatabase)}finally{helper.close()}
+    }
+    private inline fun <T> write(c:Context,block:(SQLiteDatabase)->T):T {
+        val helper=c.database();try {
+            val db=helper.writableDatabase;db.beginTransaction()
+            try { val result=block(db);db.setTransactionSuccessful();return result } finally {db.endTransaction()}
+        }finally{helper.close()}
+    }
+    private fun revision(db:SQLiteDatabase)=db.rawQuery("SELECT revision FROM state",null).use{it.moveToFirst();it.getLong(0)}
+    fun revision(c:Context)=read(c,::revision)
+    private fun last(db:SQLiteDatabase,id:String):Work?=db.rawQuery("SELECT descriptor FROM works WHERE id=?",arrayOf(id)).use{
+        if(it.moveToFirst())work(JSONObject(it.getString(0)))else null
+    }
+    private fun changed(db:SQLiteDatabase,w:Work,r:Long) {
+        (keys(w)+listOf("work:"+workKey(w),"cohort:"+w.cohort)).forEach{
+            db.execSQL("INSERT OR REPLACE INTO changed(domain,term,revision) VALUES(?,?,?)",arrayOf<Any>(w.domain,it,r))
+        }
+    }
+    private fun changedFacet(db:SQLiteDatabase,domain:String,f:Facet,r:Long)=readTermChanged(db,domain,term(f),r)
+    private fun readTermChanged(db:SQLiteDatabase,domain:String,k:String,r:Long) {
+        db.execSQL("INSERT OR REPLACE INTO changed(domain,term,revision) VALUES(?,?,?)",arrayOf<Any>(domain,k,r))
+    }
+    internal fun preserveCohort(identity:String,prior:String?,incoming:String):String {
+        // A verified group learned from an extractor must survive later
+        // rating-only callbacks. A shared unknown group is conservative; a
+        // default exact SHA never breaks that group into independent copies.
+        if(prior!=null&&prior!=identity)return prior
+        return incoming
+    }
+    private fun merge(db:SQLiteDatabase,w:Work,r:Long,stamp:Long,replace:Boolean=false,remove:Pair<String,String>?=null):Work {
+        val id=workKey(w); val old=last(db,id)
+        val oldStamp=db.rawQuery("SELECT stamp FROM works WHERE id=?",arrayOf(id)).use{if(it.moveToFirst())it.getLong(0)else Long.MIN_VALUE}
+        val descriptive=!(w.domain=="library"&&old!=null&&old.domain!="library")
+        val fresh=old==null||((stamp>=oldStamp||old.domain=="library")&&descriptive)
+        val priorBase=db.rawQuery("SELECT base_descriptor FROM works WHERE id=?",arrayOf(id)).use{
+            if(it.moveToFirst())work(JSONObject(it.getString(0)))else null
+        }
+        val chosen=if(fresh&&replace) w else priorBase ?: w
+        val base=chosen.copy(cohort=preserveCohort(chosen.identity,old?.cohort,w.cohort))
+        val observed=db.rawQuery("SELECT facets FROM observed_facets WHERE work=? AND domain=?",arrayOf(id,base.domain)).use{q->
+            buildList{while(q.moveToNext()){val a=JSONArray(q.getString(0));for(i in 0 until a.length())add(facet(a.getJSONObject(i)))}}
+        }
+        val vectors=((old?.representations.orEmpty()+w.representations).distinctByLatest{it.space to it.revision})
+            .filterNot{remove!=null&&(it.space to it.revision)==remove}
+        // Descriptor correction is separate from rating: retain exact native
+        // vectors, and never let a late-delivered older rating undo the correction.
+        val next=canonical(base.copy(facets=(base.facets+observed).distinct(),representations=vectors))
+        if(old==next&&base.copy(representations=emptyList())==priorBase&&!(replace&&fresh&&stamp>oldStamp))return next
+        old?.let{changed(db,it,r)}
+        if(old!=null&&old.domain!=next.domain){
+            db.rawQuery("SELECT ef.term FROM event_facts ef JOIN events e ON ef.event=e.id WHERE e.work=? AND e.active=1",arrayOf(id)).use{q->
+                while(q.moveToNext()){readTermChanged(db,old.domain,q.getString(0),r);readTermChanged(db,next.domain,q.getString(0),r)}
+            }
+        }
+        changed(db,next,r)
+        db.execSQL("INSERT OR REPLACE INTO works(id,domain,cohort,descriptor,base_descriptor,changed,stamp) VALUES(?,?,?,?,?,?,?)",
+            arrayOf<Any>(id,next.domain,next.cohort,workJson(next).toString(),workJson(base.copy(representations=emptyList())).toString(),r,if(replace&&fresh)stamp else if(old==null)stamp else oldStamp))
+        db.execSQL("DELETE FROM facts WHERE work=?",arrayOf(id))
+        keys(next).distinct().forEach{db.execSQL("INSERT INTO facts(domain,term,work) VALUES(?,?,?)",arrayOf(next.domain,it,id))}
+        db.rawQuery("SELECT event FROM comparison_works WHERE work=?",arrayOf(id)).use{q->
+            while(q.moveToNext())refreshComparisonTerms(db,q.getString(0),r)
+        }
+        return next
+    }
+    private fun refreshComparisonTerms(db:SQLiteDatabase,event:String,r:Long){
+        val pair=db.rawQuery("SELECT work FROM comparison_works WHERE event=?",arrayOf(event)).use{q->
+            buildList{while(q.moveToNext())last(db,q.getString(0))?.let(::add)}
+        }
+        if(pair.size!=2)return
+        db.execSQL("DELETE FROM event_facts WHERE event=?",arrayOf(event))
+        pair.flatMap{w->w.facets.map{w.domain to it}}.distinct().forEach{(domain,f)->
+            db.execSQL("INSERT OR IGNORE INTO event_facts(term,event) VALUES(?,?)",arrayOf(term(f),event))
+            changedFacet(db,domain,f,r)
+        }
+    }
+    private fun <T,K> List<T>.distinctByLatest(key:(T)->K)=asReversed().distinctBy(key).asReversed()
+    private fun submit(c:Context,eventId:String,stamp:Long,kind:String,slot:String,domain:String,key:String,score:Int?,
+        payload:JSONObject,expectedRevision:Long?=null,apply:(SQLiteDatabase,Long,Boolean)->Unit):Long {
+        require(eventId.isNotBlank()&&stamp>0&&(score==null||score in 0..100))
+        val encoded=payload.toString()
+        return write(c){db->
+            db.rawQuery("SELECT revision,payload,kind,slot,score,stamp FROM events WHERE id=?",arrayOf(eventId)).use{q->
+                if(q.moveToFirst()){
+                    require(q.getString(1)==encoded&&q.getString(2)==kind&&q.getString(3)==slot&&
+                        (if(q.isNull(4))null else q.getInt(4))==score&&q.getLong(5)==stamp){"Preference event ID collision"}
+                    return@write q.getLong(0)
+                }
+            }
+            val latest=revision(db)
+            val previous=db.rawQuery("SELECT revision,stamp FROM slot_state WHERE slot=?",arrayOf(slot)).use{
+                if(it.moveToFirst())it.getLong(0) to it.getLong(1) else null
+            }
+            if(expectedRevision!=null&&(expectedRevision>latest||(previous?.first?:0)>expectedRevision))
+                throw IllegalStateException("PREFERENCE_REVISION_CONFLICT")
+            val r=Math.addExact(latest,1)
+            val effective=previous==null||stamp>=previous.second
+            if(effective){
+                db.execSQL("UPDATE events SET active=0 WHERE slot=? AND active=1",arrayOf(slot))
+                db.execSQL("INSERT OR REPLACE INTO slot_state(slot,revision,stamp) VALUES(?,?,?)",arrayOf<Any>(slot,r,stamp))
+            }
+            apply(db,r,effective)
+            val cv=ContentValues().apply{put("id",eventId);put("revision",r);put("stamp",stamp);put("kind",kind);put("slot",slot)
+                put("domain",domain);put("work",key);if(score==null)putNull("score")else put("score",score);put("payload",encoded);put("active",if(effective)1 else 0)}
+            db.insertOrThrow("events",null,cv)
+            if(kind=="statement"||kind=="feature")db.execSQL("INSERT INTO event_facts(term,event) VALUES(?,?)",
+                arrayOf(term(facet(payload.getJSONObject("facet"))),eventId))
+            if(kind=="comparison"&&effective){
+                listOf("preferred","other").forEach{k->db.execSQL("INSERT INTO comparison_works(work,event) VALUES(?,?)",
+                    arrayOf(workKey(work(payload.getJSONObject(k))),eventId))}
+                refreshComparisonTerms(db,eventId,r)
+            }
+            db.execSQL("UPDATE state SET revision=?",arrayOf(r))
+            r
+        }
+    }
+    fun recordRating(c:Context,work:Work,score:Int?,eventId:String,observedAt:Long):Long {
+        val w=canonical(work);val id=workKey(w)
+        return submit(c,eventId,observedAt,"rating","rating:"+id,w.domain,id,score,workJson(w)){db,r,effective->
+            if(effective){val next=merge(db,w,r,observedAt,true);changed(db,next,r)}
+        }
+    }
+    fun correctDescriptor(c:Context,work:Work,eventId:String,observedAt:Long):Long {
+        val w=canonical(work);val id=workKey(w)
+        return submit(c,eventId,observedAt,"descriptor","descriptor:"+id,w.domain,id,null,workJson(w)){db,r,effective->
+            if(effective)merge(db,w,r,observedAt,true)
+        }
+    }
+    fun recordObservedFacets(c:Context,workIdentity:String,domain:String,facets:List<Facet>,
+        authority:String,receipt:String,eventId:String,observedAt:Long):Long {
+        require(authority.isNotBlank()&&receipt.isNotBlank())
+        val w=canonical(Work(domain,workIdentity,facets=facets));val id=workKey(w)
+        val facts=JSONArray(w.facets.map(::facetJson))
+        return submit(c,eventId,observedAt,"observed-facets","observed:"+id+":"+authority,w.domain,id,null,
+            JSONObject().put("authority",authority).put("receipt",receipt).put("work",workJson(w))){db,r,effective->
+            if(effective){
+                db.execSQL("INSERT OR REPLACE INTO observed_facets(work,authority,domain,facets,receipt) VALUES(?,?,?,?,?)",
+                    arrayOf(id,authority,w.domain,facts.toString(),receipt))
+                val existing=last(db,id)
+                // Never promote unverified observations to owner evidence.
+                merge(db,w.copy(facets=emptyList()),r,observedAt,
+                    replace=existing?.domain=="library")
+            }
+        }
+    }
+    fun recordRepresentation(c:Context,work:Work,representation:Representation,eventId:String,observedAt:Long):Long {
+        val w=canonical(work.copy(representations=listOf(representation)));val id=workKey(w)
+        val v=w.representations.single()
+        val receipt=vectorJson(v).apply{remove("values");put("vectorDigest",sha(JSONArray(v.values).toString()))}
+        return submit(c,eventId,observedAt,"representation","vector:"+id+":"+vectorTerm(v),w.domain,id,null,
+            JSONObject().put("work",id).put("cohort",w.cohort).put("representation",receipt)){db,r,effective->
+            if(effective)merge(db,w,r,observedAt)
+        }
+    }
+    fun retractRepresentation(c:Context,work:Work,space:String,revision:String,eventId:String,observedAt:Long):Long {
+        val w=canonical(work.copy(representations=emptyList()));val id=workKey(w)
+        val vectorKey="representation:"+sha(space+"\u001f"+revision)
+        return submit(c,eventId,observedAt,"vector-retraction","vector:"+id+":"+vectorKey,w.domain,id,null,
+            JSONObject().put("space",space).put("revision",revision).put("work",id)){db,r,effective->
+            if(effective&&last(db,id)!=null)merge(db,w,r,observedAt,remove=space to revision)
+        }
+    }
+    fun recordFeatureRating(c:Context,work:Work,feature:Facet,score:Int?,eventId:String,observedAt:Long):Long {
+        val w=canonical(work);val f=canonical(feature);val id=workKey(w)
+        return submit(c,eventId,observedAt,"feature","feature:"+id+":"+term(f),w.domain,id,score,
+            JSONObject().put("work",workJson(w)).put("facet",facetJson(f))){db,r,effective->
+            if(effective){val next=merge(db,w,r,observedAt,true);changedFacet(db,next.domain,f,r)}
+        }
+    }
+    fun recordComparison(c:Context,preferred:Work,other:Work,eventId:String,observedAt:Long):Long {
+        val a=canonical(preferred);val b=canonical(other)
+        require(a.domain==b.domain&&workKey(a)!=workKey(b))
+        val slot="comparison:"+listOf(workKey(a),workKey(b)).sorted().joinToString(":")
+        return submit(c,eventId,observedAt,"comparison",slot,a.domain,workKey(a),null,
+            JSONObject().put("preferred",workJson(a)).put("other",workJson(b))){db,r,effective->
+            if(effective){changed(db,merge(db,a,r,observedAt,true),r);changed(db,merge(db,b,r,observedAt,true),r)}
+        }
+    }
+    fun recordStatement(c:Context,domain:String,facet:Facet,score:Int,context:Map<String,String>,
+        eventId:String,observedAt:Long,expectedRevision:Long?=null):Long {
+        val d=norm(domain);val f=canonical(facet);val ctx=canonicalContext(context);require(d.isNotBlank())
+        return submit(c,eventId,observedAt,"statement","statement:"+sha(d+term(f)+JSONObject(ctx)),d,"",score,
+            JSONObject().put("facet",facetJson(f)).put("context",JSONObject(ctx)),expectedRevision){db,r,effective->
+            if(effective)changedFacet(db,d,f,r)
+        }
+    }
+    fun retract(c:Context,eventId:String,expectedRevision:Long?=null):Long=write(c){db->
+        db.rawQuery("SELECT revision,kind,active,slot,domain,work,payload FROM events WHERE id=?",arrayOf(eventId)).use{q->
+            require(q.moveToFirst()){"Unknown owner evidence"}
+            require(q.getString(1) in setOf("rating","feature","comparison","statement")){"Not retractable owner evidence"}
+            if(q.getInt(2)==0)return@write revision(db)
+            val slot=q.getString(3)
+            val slotRev=db.rawQuery("SELECT revision FROM slot_state WHERE slot=?",arrayOf(slot)).use{if(it.moveToFirst())it.getLong(0)else q.getLong(0)}
+            if(expectedRevision!=null&&(expectedRevision>revision(db)||slotRev>expectedRevision))
+                throw IllegalStateException("PREFERENCE_REVISION_CONFLICT")
+            val r=Math.addExact(revision(db),1)
+            db.execSQL("UPDATE events SET active=0 WHERE id=?",arrayOf(eventId))
+            db.execSQL("UPDATE slot_state SET revision=? WHERE slot=?",arrayOf<Any>(r,slot))
+            val d=q.getString(4);val id=q.getString(5);last(db,id)?.let{changed(db,it,r)}
+            if(q.getString(1) in setOf("statement","feature"))changedFacet(db,last(db,id)?.domain?:d,facet(JSONObject(q.getString(6)).getJSONObject("facet")),r)
+            if(q.getString(1)=="comparison"){val p=JSONObject(q.getString(6));listOf("preferred","other").forEach{k->
+                last(db,workKey(work(p.getJSONObject(k))))?.let{changed(db,it,r)}
+            }}
+            db.execSQL("UPDATE state SET revision=?",arrayOf(r));r
+        }
+    }
+    fun ownerRating(c:Context,work:Work):Int?=read(c){db->
+        db.rawQuery("SELECT score FROM events WHERE slot=? AND active=1",arrayOf("rating:"+workKey(canonical(work)))).use{
+            if(it.moveToFirst()&&!it.isNull(0))it.getInt(0)else null
+        }
+    }
+    fun dependencyTerms(work:Work):Set<String>{
+        val w=canonical(work);return (keys(w)+listOf("work:"+workKey(w),"cohort:"+w.cohort)).toSet()
+    }
+    fun dependencyTerms(c:Context,work:Work):Set<String> =read(c){db->
+        val w=canonical(work);dependencyTerms(w)+last(db,workKey(w))?.let(::dependencyTerms).orEmpty()
+    }
+    fun dependencyRevision(c:Context,work:Work):Long=read(c){db->
+        val w=canonical(work);val stored=last(db,workKey(w));var r=0L
+        val all=(keys(w)+stored?.let(::keys).orEmpty()+listOf("work:"+workKey(w),"cohort:"+w.cohort,
+            "cohort:"+(stored?.cohort?:w.cohort))).distinct()
+        val domain=stored?.domain?:w.domain
+        all.forEach{k->
+            db.rawQuery("SELECT revision FROM changed WHERE domain=? AND term=?",arrayOf(domain,k)).use{
+                if(it.moveToFirst())r=max(r,it.getLong(0))
+            }
+        };r
+    }
+    fun changedDependencies(c:Context,domain:String,sinceRevision:Long,afterTerm:String="",limit:Int=200):List<String> =read(c){db->
+        db.rawQuery("SELECT term FROM changed WHERE domain=? AND revision>? AND term>? ORDER BY term LIMIT ?",
+            arrayOf(norm(domain),sinceRevision.toString(),afterTerm,limit.coerceIn(1,1000).toString())).use{q->
+            buildList{while(q.moveToNext())add(q.getString(0))}
+        }
+    }
+
+    /**
+     * Non-parametric native (on-device) nonlinear regression. The model learns
+     * only from actual rated cohort examples. Every mode competes on genuinely
+     * unseen cohorts against an intercept-only baseline. Interaction kernels
+     * use joint feature/representation similarity, not independent tag votes.
+     * Absolute ratings never derive solely from relative comparisons.
+     */
+    internal object Transfer {
+        private fun compatible(a:Work,b:Work)=a.domain==b.domain&&contextApplies(b.context,a.context)&&
+            a.context.all{(k,v)->b.context[k]?.let{it==v}?:true}&&
+            b.context.all{(k,v)->a.context[k]?.let{it==v}?:true}
+        private fun similarity(a:Work,b:Work,mode:Int):Double {
+            if(!compatible(a,b))return 0.0
+            // Explicitly separated roles: character identity can explain one
+            // work without spreading its score to every depiction.
+            val left=a.facets.groupBy{it.role};val right=b.facets.groupBy{it.role}
+            val roles=left.keys.intersect(right.keys)
+            val roleScores=roles.map{r->
+                val x=left.getValue(r).toSet();val y=right.getValue(r).toSet()
+                val j=x.intersect(y).size.toDouble()/x.union(y).size
+                r to j
+            }
+            val identity=roleScores.filter{it.first=="identity"||it.first=="subject"}.map{it.second}
+            val treatment=roleScores.filterNot{it.first=="identity"||it.first=="subject"}.map{it.second}
+            val semantic=if(mode==1)treatment.averageOrZero()else roleScores.map{it.second}.averageOrZero()
+            // Cosine is calibrated on correct model space/revision and shape.
+            // A squared angular-distance kernel learns smooth transfer without
+            // requiring the same subject, artist or tag.
+            val visual=a.representations.flatMap{x->b.representations.filter{
+                it.space==x.space&&it.revision==x.revision&&it.values.size==x.values.size
+            }.map{y->
+                val sx=x.values.maxOf{abs(it)};val sy=y.values.maxOf{abs(it)}
+                if(sx==0.0||sy==0.0)0.0 else {
+                    val u=x.values.map{it/sx};val v=y.values.map{it/sy}
+                    val cosine=(u.indices.sumOf{u[it]*v[it]}/sqrt(u.sumOf{it*it}*v.sumOf{it*it})).coerceIn(-1.0,1.0)
+                    ((cosine-0.60)/0.40).coerceIn(0.0,1.0).pow(2)
+                }
+            }}.maxOrNull()?:0.0
+            val contextual=if(a.context==b.context)1.0 else if(contextApplies(b.context,a.context))0.75 else 0.0
+            return contextual*when(mode){
+                0->semantic
+                1->semantic.pow(2)
+                2->visual
+                3->max(0.70*visual,0.65*semantic.pow(2)+0.35*identity.averageOrZero()*treatment.averageOrZero())
+                4->if(roleScores.size>=2) roleScores.map{it.second}.reduce{u,v->u*v} else 0.0
+                else->0.0
+            }
+        }
+        private fun List<Double>.averageOrZero()=if(isEmpty())0.0 else average()
+        private data class Fitted(val rating:Double,val support:Int,val weight:Double,val variance:Double,val refs:List<String>)
+        private fun weighted(rows:List<Example>,weights:DoubleArray):Fitted? {
+            // Each cohort contributes at most one unit, regardless of crops,
+            // reposts, page count or repeated versions in the working set.
+            val groups=rows.indices.groupBy{rows[it].work.cohort}
+            var weight=0.0;var total=0.0;var square=0.0;var support=0
+            val refs=mutableListOf<Pair<String,Double>>()
+            groups.values.forEach{indices->
+                val w=indices.sumOf{weights[it]}
+                if(w>0.000001){
+                    val cap=min(1.0,w)
+                    val mean=indices.sumOf{weights[it]*rows[it].score}/w
+                    weight+=cap;total+=cap*mean
+                    square+=cap*indices.sumOf{weights[it]*rows[it].score.toDouble().pow(2)}/w
+                    support++
+                    val best=indices.maxByOrNull{weights[it]}!!
+                    refs+=rows[best].event to cap
+                }
+            }
+            if(support<2||weight<=0.05)return null
+            val mean=total/weight
+            return Fitted(mean,support,weight,max(0.0,square/weight-mean*mean),refs.sortedByDescending{it.second}.take(12).map{it.first})
+        }
+        private data class Qualification(val mode:Int,val error:Double,val baseline:Double,val groups:Int)
+        // Small reusable model cache keyed by immutable evidence and actual
+        // descriptor values; no persistent assumption of previous calibration.
+        private val qualifications=object:LinkedHashMap<String,Qualification?>(16,0.75f,true){
+            override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,Qualification?>?)=size>48
+        }
+        private fun qualify(rows:List<Example>):Qualification? {
+            val key=sha(rows.joinToString("\u001e"){it.event+":"+sha(workJson(it.work).toString())+":"+it.score})
+            synchronized(qualifications){if(qualifications.containsKey(key))return qualifications[key]}
+            val groups=rows.groupBy{it.work.cohort}
+            // Model selection and final evaluation use disjoint groups.
+            // Neither exact copies nor near-duplicate cohorts can leak
+            // across this boundary; unstable small populations abstain.
+            if(groups.size<8){synchronized(qualifications){qualifications[key]=null};return null}
+            val ordered=groups.keys.sortedBy{sha("preference-validation-v1:"+it)}
+            val holdout=ordered.filterIndexed{i,_->i%4==0}.toSet()
+            val calibration=rows.filter{it.work.cohort !in holdout}
+            val trainGroups=calibration.groupBy{it.work.cohort}
+            val candidates=(0..4).mapNotNull{mode->
+                var error=0.0;var baseline=0.0;var tested=0
+                val sims=Array(calibration.size){i->DoubleArray(calibration.size){j->
+                    if(calibration[i].work.cohort==calibration[j].work.cohort)0.0
+                    else similarity(calibration[i].work,calibration[j].work,mode)
+                }}
+                trainGroups.forEach{(group,held)->
+                    val base=trainGroups.filterKeys{it!=group}.values.map{items->items.map{it.score}.average()}.average()
+                    val comparisons=held.mapNotNull{item->
+                        val i=calibration.indexOf(item)
+                        weighted(calibration,sims[i])?.let{p->abs(p.rating-item.score) to abs(base-item.score)}
+                    }
+                    if(comparisons.isNotEmpty()){tested++;error+=comparisons.map{it.first}.average();baseline+=comparisons.map{it.second}.average()}
+                }
+                if(tested>=5&&tested*2>=trainGroups.size&&baseline>0.0&&error<baseline*0.95)
+                    Qualification(mode,error/tested,baseline/tested,tested)else null
+            }
+            val winner=candidates.minByOrNull{it.error}
+            val qualified=winner?.let{mode->
+                val baseline=trainGroups.values.map{items->items.map{it.score}.average()}.average()
+                val tests=holdout.mapNotNull{cohort->
+                    val held=groups.getValue(cohort)
+                    val errors=held.mapNotNull{item->
+                        weighted(calibration,DoubleArray(calibration.size){i->similarity(item.work,calibration[i].work,mode.mode)})
+                            ?.let{prediction->abs(prediction.rating-item.score) to abs(baseline-item.score)}
+                    }
+                    if(errors.isEmpty())null else errors.map{it.first}.average() to errors.map{it.second}.average()
+                }
+                if(tests.size<2||tests.size*2<holdout.size)null else {
+                    val error=tests.map{it.first}.average();val control=tests.map{it.second}.average()
+                    if(control>0&&error<control*0.95)Qualification(mode.mode,error,control,tests.size)else null
+                }
+            }
+            synchronized(qualifications){qualifications[key]=qualified}
+            return qualified
+        }
+        fun predict(query:Work,rows:List<Example>,revision:Long):Estimate? {
+            val eligible=rows.filter{it.work.identity!=query.identity&&it.work.cohort!=query.cohort&&compatible(query,it.work)}
+            val q=qualify(eligible)?:return null
+            val fit=weighted(eligible,DoubleArray(eligible.size){similarity(query,eligible[it].work,q.mode)})?:return null
+            val concordance=(1.0-sqrt(fit.variance)/50).coerceIn(0.0,1.0)
+            val confidence=(min(1.0,fit.weight/4)*min(1.0,q.groups/12.0)*
+                (1.0-q.error/50).coerceIn(0.0,1.0)*(0.5+0.5*concordance)).coerceIn(0.0,0.99)
+            return Estimate(fit.rating.roundToInt().coerceIn(0,100),confidence,revision,fit.support,
+                "Independent held-out cohort validation: mean error %.1f (baseline %.1f); %s".format(Locale.ROOT,q.error,q.baseline,
+                    listOf("contextual facets","treatment transfer","native observed representation","joint treatment/representation","interaction")[q.mode]),fit.refs)
+        }
+    }
+
+    private fun examples(db:SQLiteDatabase,w:Work):List<Example> {
+        val found=linkedMapOf<String,Pair<Int,String>>()
+        // A bounded reusable neighbourhood, not a population or training cap.
+        // Pull IDs only first. Dense native vectors are read just once per
+        // selected independent representative, rather than once per tag.
+        val terms=keys(w).distinct()
+        val byTerm=terms.map{k->
+            db.rawQuery("""SELECT w.id,e.score,e.id,MAX(e.stamp) FROM facts f JOIN works w ON w.id=f.work
+                JOIN events e ON e.work=w.id AND e.kind='rating' AND e.active=1 AND e.score IS NOT NULL
+                WHERE f.domain=? AND f.term=? AND w.cohort<>? AND w.id<>?
+                GROUP BY w.cohort ORDER BY MAX(e.stamp) DESC,w.cohort LIMIT 64""",arrayOf(w.domain,k,w.cohort,workKey(w))).use{q->
+                buildList{while(q.moveToNext())add(q.getString(0) to (q.getInt(1) to q.getString(2)))}
+            }
+        }
+        for(i in 0 until (byTerm.maxOfOrNull{it.size}?:0)){
+            for(bucket in byTerm){
+                bucket.getOrNull(i)?.let{(id,row)->if(found.size<96)found.putIfAbsent(id,row)}
+            }
+            if(found.size>=96)break
+        }
+        return found.mapNotNull{(id,row)->last(db,id)?.let{Example(it,row.first,row.second)}}
+    }
+    fun predict(c:Context,work:Work):Estimate? {
+        val w=canonical(work)
+        val data=read(c){db->val stored=last(db,workKey(w));val query=w.copy(
+            facets=(stored?.facets.orEmpty()+w.facets).distinct(),
+            representations=(stored?.representations.orEmpty()+w.representations).distinctByLatest{it.space to it.revision},
+            cohort=if(w.cohort==w.identity)stored?.cohort?:w.cohort else w.cohort)
+            Triple(query,examples(db,query),revision(db))
+        }
+        return Transfer.predict(data.first,data.second,data.third)
+    }
+
+    private data class Evidence(val id:String,val rev:Long,val stamp:Long,val kind:String,val score:Int?,val payload:JSONObject,val work:Work?,val active:Boolean)
+    private fun scopedEvidence(db:SQLiteDatabase,domain:String,ctx:Map<String,String>,offset:Int,limit:Int):List<Evidence> {
+        val out=mutableListOf<Evidence>()
+        db.rawQuery("""SELECT e.id,e.revision,e.stamp,e.kind,e.score,e.payload,w.descriptor,e.active
+            FROM events e LEFT JOIN works w ON e.work=w.id WHERE e.kind IN ('rating','feature','comparison','statement') AND COALESCE(w.domain,e.domain)=?
+            ORDER BY e.revision DESC""",arrayOf(domain)).use{q->
+            var skipped=0
+            while(q.moveToNext()&&out.size<limit){
+                val p=JSONObject(q.getString(5));val w=if(q.isNull(6))null else work(JSONObject(q.getString(6)))
+                val scope=if(q.getString(3)=="statement")p.getJSONObject("context").let{a->a.keys().asSequence().associateWith{a.getString(it)}}else w?.context.orEmpty()
+                if(!contextApplies(scope,ctx))continue
+                if(skipped++<offset)continue
+                out+=Evidence(q.getString(0),q.getLong(1),q.getLong(2),q.getString(3),if(q.isNull(4))null else q.getInt(4),p,w,q.getInt(7)!=0)
+            }
+        };return out
+    }
+    fun evidence(c:Context,domain:String,context:Map<String,String> = emptyMap(),offset:Int=0,limit:Int=50):JSONObject=read(c){db->
+        val n=limit.coerceIn(1,100);val rows=scopedEvidence(db,norm(domain),canonicalContext(context),offset.coerceAtLeast(0),n+1)
+        JSONObject().put("revision",revision(db)).put("evidence",JSONArray(rows.take(n).map{e->
+            JSONObject().put("id",e.id).put("revision",e.rev).put("observedAt",e.stamp).put("kind",e.kind)
+                .put("active",e.active).put("score",e.score?:JSONObject.NULL).put("identity",e.work?.identity?:JSONObject.NULL)
+                .put("facet",e.payload.optJSONObject("facet")?:JSONObject.NULL).put("context",e.payload.optJSONObject("context")?:JSONObject(e.work?.context.orEmpty()))
+                .put("cohort",e.work?.cohort?:JSONObject.NULL)
+                .put("preferred",e.payload.optJSONObject("preferred")?.optString("identity")?:JSONObject.NULL)
+                .put("other",e.payload.optJSONObject("other")?.optString("identity")?:JSONObject.NULL)
+        })).put("nextOffset",if(rows.size>n)offset+n else JSONObject.NULL)
+    }
+    private fun conclusion(f:Facet,strength:Double,confidence:Double,positive:Int,negative:Int,refs:List<String>,
+        ctx:Map<String,String>,last:Long,kind:String,relations:List<Facet> = emptyList()):JSONObject =
+        facetJson(f).put("strength",strength.coerceIn(-1.0,1.0)).put("confidence",confidence.coerceIn(0.0,1.0))
+            .put("support",positive).put("contradiction",negative).put("specificity",ctx.size+1+relations.size)
+            .put("context",JSONObject(ctx)).put("evidenceReferences",JSONArray(refs.distinct().take(12)))
+            .put("lastConfirmation",last).put("kind",kind).put("relationships",JSONArray(relations.map(::facetJson)))
+
+    fun snapshot(c:Context,domain:String,context:Map<String,String> = emptyMap(),offset:Int=0,limit:Int=50):JSONObject=read(c){db->
+        val d=norm(domain);val ctx=canonicalContext(context);val n=limit.coerceIn(1,100)
+        // Keyset-indexed persistent observations, with direct statements at
+        // their exact scope taking precedence over broader inferences.
+        val terms=db.rawQuery("""SELECT term FROM changed WHERE domain=? AND term LIKE '[%' ORDER BY term LIMIT ? OFFSET ?""",
+            arrayOf(d,(n+1).toString(),offset.coerceAtLeast(0).toString())).use{q->buildList{while(q.moveToNext())add(q.getString(0))}}
+        val conclusions=terms.take(n).mapNotNull{k->
+            val f=parseTerm(k)
+            val explicit=db.rawQuery("""SELECT e.id,e.stamp,e.score,e.payload FROM event_facts ef JOIN events e ON e.id=ef.event WHERE ef.term=? AND e.domain=? AND e.kind='statement' AND e.active=1 AND e.score IS NOT NULL ORDER BY e.stamp DESC""",arrayOf(k,d)).use{q->
+                buildList{while(q.moveToNext()){
+                    val p=JSONObject(q.getString(3));if(facet(p.getJSONObject("facet"))!=f)continue
+                    val s=p.getJSONObject("context").let{a->a.keys().asSequence().associateWith{a.getString(it)}}
+                    if(contextApplies(s,ctx))add(Triple(q.getString(0),q.getLong(1),q.getInt(2) to s))
+                }}.maxWithOrNull(compareBy({it.third.second.size},{it.second}))
+            }
+            if(explicit!=null)return@mapNotNull conclusion(f,(explicit.third.first-50)/50.0,1.0,
+                if(explicit.third.first>=50)1 else 0,if(explicit.third.first<50)1 else 0,listOf(explicit.first),
+                explicit.third.second,explicit.second,"owner-statement")
+            // Feature-specific judgements are not whole-work votes. Preserve
+            // distinct work contexts and group copies. Never infer that a 94
+            // whole-work rating means 94 for every feature.
+            val direct=db.rawQuery("""SELECT e.id,e.stamp,e.score,e.payload,w.descriptor FROM event_facts ef JOIN events e ON ef.event=e.id
+                JOIN works w ON w.id=e.work WHERE ef.term=? AND w.domain=? AND e.kind='feature' AND e.active=1 AND e.score IS NOT NULL""",arrayOf(k,d)).use{q->
+                buildList{while(q.moveToNext()){
+                    val p=JSONObject(q.getString(3));if(facet(p.getJSONObject("facet"))!=f)continue
+                    val w=work(JSONObject(q.getString(4)));if(!contextApplies(w.context,ctx))continue
+                    add(Triple(w.cohort,q.getInt(2),q.getString(0) to q.getLong(1)))
+                }}
+            }
+            val groups=direct.groupBy{it.first}.values.map{a->a.map{it.second}.average() to a.maxBy{it.third.second}.third}
+            if(groups.isNotEmpty()){
+                val mean=groups.map{it.first}.average();val positive=groups.count{it.first>=50};val negative=groups.count{it.first<50}
+                return@mapNotNull conclusion(f,(mean-50)/50.0,min(0.95,groups.size/4.0),positive,negative,
+                    groups.map{it.second.first},ctx,groups.maxOf{it.second.second},
+                    if(f.role=="owner-quality-dimension")"owner-quality-dimension" else "owner-feature")
+            }
+            // Owner comparisons are ordinal, never converted into absolute
+            // work ratings. A direct preference for one configuration over
+            // another supplies a conditional effect only when competing
+            // observed factors are held fixed (or nearly identical).
+            val comparisons=db.rawQuery("""SELECT e.id,e.stamp,e.payload FROM event_facts ef
+                JOIN events e ON e.id=ef.event WHERE ef.term=? AND e.kind='comparison' AND e.active=1""",arrayOf(k)).use{q->
+                buildList{while(q.moveToNext()){
+                    val p=JSONObject(q.getString(2));val a=last(db,workKey(work(p.getJSONObject("preferred"))))?:continue
+                    val b=last(db,workKey(work(p.getJSONObject("other"))))?:continue
+                    if(a.domain!=d||b.domain!=d||!contextApplies(a.context,ctx)||!contextApplies(b.context,ctx))continue
+                    val plus=f in a.facets;val minus=f in b.facets
+                    if(plus==minus)continue
+                    val alternative=(if(plus)b else a).facets.any{it.role==f.role&&it.key==f.key&&it.value!=f.value}
+                    if(!alternative)continue
+                    val af=a.facets.filterNot{it.role==f.role&&it.key==f.key}.toSet()
+                    val bf=b.facets.filterNot{it.role==f.role&&it.key==f.key}.toSet()
+                    if(af.union(bf).isEmpty()||af.intersect(bf).size*4<af.union(bf).size*3)continue
+                    val pair=listOf(a.cohort,b.cohort).sorted().joinToString("\u001f")
+                    add(pair to Contrast(if(plus)1.0 else -1.0,listOf(q.getString(0)),q.getLong(1),af.intersect(bf).toList()))
+                }}.distinctBy{it.first}.map{it.second}
+            }
+            if(comparisons.isNotEmpty()){
+                val positive=comparisons.count{it.effect>0};val negative=comparisons.count{it.effect<0}
+                val agreement=abs(positive-negative).toDouble()/comparisons.size
+                if(agreement>0.0)return@mapNotNull conclusion(f,(positive-negative).toDouble()/comparisons.size,
+                    min(0.9,comparisons.size/5.0)*agreement,positive,negative,comparisons.flatMap{it.refs},ctx,
+                    comparisons.maxOf{it.stamp},"owner-comparison",comparisons.flatMap{it.shared}.groupingBy{it}
+                        .eachCount().entries.sortedByDescending{it.value}.take(3).map{it.key})
+            }
+            // Evidence for inferred effects requires matched alternatives at
+            // the same role/key and compatible observed context. Compare within
+            // cohort as well as across unrelated cohorts, without unknown-as-no.
+            val candidates=contrast(db,d,f,ctx)
+            if(candidates.size<3)return@mapNotNull null
+            val effect=candidates.map{it.effect}.average()
+            val agreement=candidates.count{it.effect*effect>0}.toDouble()/candidates.size
+            if(abs(effect)<5||agreement<0.6)return@mapNotNull null
+            conclusion(f,effect/100.0,min(0.9,candidates.size/10.0)*agreement,candidates.count{it.effect>0},
+                candidates.count{it.effect<0},candidates.flatMap{it.refs},ctx,candidates.maxOf{it.stamp},
+                "matched-context-contrast",candidates.flatMap{it.shared}.groupingBy{it}.eachCount().entries.sortedByDescending{it.value}.take(3).map{it.key})
+        }
+        JSONObject().put("schema","asterion.owner-knowledge/1").put("revision",revision(db))
+            .put("domain",d).put("conclusions",JSONArray(conclusions))
+            .put("nextOffset",if(terms.size>n)offset+n else JSONObject.NULL)
+    }
+    private data class Contrast(val effect:Double,val refs:List<String>,val stamp:Long,val shared:List<Facet>)
+    private fun contrast(db:SQLiteDatabase,domain:String,f:Facet,ctx:Map<String,String>):List<Contrast>{
+        val rows=db.rawQuery("""SELECT e.id,MAX(e.stamp),e.score,w.descriptor FROM facts z JOIN works w ON z.work=w.id
+            JOIN events e ON w.id=e.work AND e.kind='rating' AND e.active=1 AND e.score IS NOT NULL
+            WHERE z.domain=? AND z.term=? GROUP BY w.cohort ORDER BY MAX(e.stamp) DESC,w.cohort LIMIT 16""",arrayOf(domain,term(f))).use{q->
+            buildList{while(q.moveToNext()){val w=work(JSONObject(q.getString(3)));if(contextApplies(w.context,ctx))add(Triple(w,q.getInt(2),q.getString(0) to q.getLong(1)))}}
+        }
+        val comparisons=mutableListOf<Pair<String,Contrast>>()
+        for((w,score,receipt) in rows){
+            val related=w.facets.filter{it!=f&&it.key!=f.key}
+            if(related.isEmpty())continue
+            val alternatives=examples(db,w.copy(facets=related,representations=emptyList()))
+            val matched=alternatives.filter{other->
+                other.work.facets.any{it.role==f.role&&it.key==f.key&&it.value!=f.value}&&contextApplies(other.work.context,ctx)&&
+                    related.intersect(other.work.facets.toSet()).size>=max(1,related.size*2/3)
+            }.maxByOrNull{other->related.intersect(other.work.facets.toSet()).size}?:continue
+            comparisons+=w.cohort to Contrast((score-matched.score).toDouble(),listOf(receipt.first,matched.event),receipt.second,related.intersect(matched.work.facets.toSet()).toList())
+        }
+        return comparisons.distinctBy{it.first}.map{it.second}.distinctBy{it.refs.sorted()}
+    }
+    fun calibrationCandidates(c:Context,domain:String,context:Map<String,String> = emptyMap(),offset:Int=0,limit:Int=50):JSONObject=read(c){db->
+        val d=norm(domain);val ctx=canonicalContext(context);val n=limit.coerceIn(1,100)
+        val terms=db.rawQuery("SELECT term FROM changed WHERE domain=? AND term LIKE '[%' ORDER BY term LIMIT ? OFFSET ?",
+            arrayOf(d,(n+1).toString(),offset.coerceAtLeast(0).toString())).use{q->buildList{while(q.moveToNext())add(q.getString(0))}}
+        val candidates=terms.take(n).mapNotNull{k->
+            val f=parseTerm(k);val matches=contrast(db,d,f,ctx)
+            if(matches.size<2||matches.none{it.effect>10}||matches.none{it.effect< -10})return@mapNotNull null
+            val a=matches.maxBy{it.effect};val b=matches.minBy{it.effect};val examples=(a.refs+b.refs).distinct().sorted()
+            facetJson(f).put("id","calibration:"+sha(d+k+JSONObject(ctx)+examples.joinToString(":")))
+                .put("context",JSONObject(ctx)).put("examples",JSONArray(examples)).put("reason","Contradictory independent matched observations; clarify treatment or combination")
+        }
+        JSONObject().put("revision",revision(db)).put("candidates",JSONArray(candidates)).put("nextOffset",if(terms.size>n)offset+n else JSONObject.NULL)
+    }
+}

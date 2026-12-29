@@ -1,0 +1,137 @@
+package com.ailm.android.runtime
+
+import android.os.CancellationSignal
+
+/** Incremental demand projection over authoritative Core identity membership.
+ * A Character demand is not itself a recognition or admission. */
+class NexusCharacterNeeds(private val store:LocalDatabase){
+    data class Need(val series:String,val character:String,val event:Long,val namespace:String?)
+    data class Source(val image:Int,val series:String,val character:String,val seriesName:String,
+                      val name:String,val sha:String,val proof:String,val uri:String,val size:Long,
+                      val modified:Long,val account:String?,val path:String?,val fileId:String?,val md5:String?)
+    fun install(){
+        val db=store.writableDatabase
+        if(db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='nexus_character_need_original'",null).use{it.moveToFirst()})return
+        db.beginTransactionNonExclusive()
+        try{
+            db.execSQL("""CREATE TABLE IF NOT EXISTS nexus_character_need(sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                series TEXT NOT NULL,character TEXT NOT NULL,UNIQUE(series,character))""")
+            db.execSQL("""CREATE TABLE IF NOT EXISTS nexus_character_knowledge_task(series TEXT NOT NULL,character TEXT NOT NULL,
+                namespace TEXT,state TEXT NOT NULL DEFAULT 'pending',next_attempt INTEGER NOT NULL DEFAULT 0,
+                evidence TEXT NOT NULL DEFAULT '',detail TEXT NOT NULL DEFAULT '',PRIMARY KEY(series,character))""")
+            db.execSQL("""CREATE TABLE IF NOT EXISTS nexus_character_need_frontier(slot INTEGER PRIMARY KEY CHECK(slot=1),
+                series TEXT NOT NULL,character TEXT NOT NULL,complete INTEGER NOT NULL)""")
+            db.execSQL("INSERT OR IGNORE INTO nexus_character_need_frontier VALUES(1,'','',0)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS nexus_character_task_due ON nexus_character_knowledge_task(next_attempt,state)")
+            for(event in listOf("INSERT","UPDATE","DELETE")){
+                val membership=buildString{
+                    if(event!="INSERT")append("INSERT OR REPLACE INTO nexus_character_need(series,character) VALUES(OLD.series_code,OLD.character_id);")
+                    if(event!="DELETE")append("INSERT OR REPLACE INTO nexus_character_need(series,character) VALUES(NEW.series_code,NEW.character_id);")
+                }
+                val reset=buildString{
+                    if(event!="INSERT")append("UPDATE nexus_character_knowledge_task SET next_attempt=0 WHERE series=OLD.series_code AND character=OLD.character_id;")
+                    if(event!="DELETE")append("UPDATE nexus_character_knowledge_task SET next_attempt=0 WHERE series=NEW.series_code AND character=NEW.character_id;")
+                }
+                db.execSQL("CREATE TRIGGER IF NOT EXISTS nexus_character_need_membership_$event AFTER $event ON fusion_native_series_membership BEGIN $membership $reset END")
+                for(table in listOf("fusion_image_fingerprints","fusion_image_subjects","nexus_artwork_catalog_bindings")){
+                    val ref=if(event=="DELETE")"OLD" else "NEW"
+                    db.execSQL("""CREATE TRIGGER IF NOT EXISTS nexus_character_need_${table}_$event AFTER $event ON $table
+                        BEGIN INSERT OR REPLACE INTO nexus_character_need(series,character)
+                        SELECT series_code,character_id FROM fusion_native_series_membership WHERE image_id=$ref.image_id; END""")
+                }
+            }
+            db.execSQL("""CREATE TRIGGER IF NOT EXISTS nexus_character_need_original
+                AFTER UPDATE OF active,uri,size_bytes,modified_at_ms,last_modified_ms ON images
+                WHEN OLD.active IS NOT NEW.active OR OLD.uri IS NOT NEW.uri OR OLD.size_bytes IS NOT NEW.size_bytes OR
+                     OLD.modified_at_ms IS NOT NEW.modified_at_ms OR OLD.last_modified_ms IS NOT NEW.last_modified_ms
+                BEGIN INSERT OR REPLACE INTO nexus_character_need(series,character)
+                SELECT series_code,character_id FROM fusion_native_series_membership WHERE image_id=NEW.image_id; END""")
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
+    /** A signed roster registration is a concrete identity gap candidate,
+     * not evidence of its appearance. Existing resolved work stays resolved. */
+    fun roster(entries:Collection<Pair<String,String>>){
+        val db=store.writableDatabase;db.beginTransactionNonExclusive()
+        try{
+            db.compileStatement("""INSERT OR IGNORE INTO nexus_character_need(series,character)
+                SELECT ?,? WHERE NOT EXISTS(SELECT 1 FROM nexus_character_knowledge_task WHERE series=? AND character=?)""").use{sql->
+                for((series,character) in entries){
+                    require(series.matches(Regex("SE[0-9]+(?:-[0-9]+)?"))&&character.matches(Regex("CH[0-9]+(?:-[0-9]+)?")))
+                    sql.bindString(1,series);sql.bindString(2,character);sql.bindString(3,series);sql.bindString(4,character)
+                    sql.executeInsert()
+                }
+            }
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
+    fun discover(limit:Int):Boolean{
+        val db=store.writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            val cursor=db.rawQuery("SELECT series,character,complete FROM nexus_character_need_frontier WHERE slot=1",null).use{
+                check(it.moveToFirst());Triple(it.getString(0),it.getString(1),it.getInt(2)!=0)
+            }
+            if(cursor.third){db.setTransactionSuccessful();return false}
+            val subjects=db.rawQuery("""SELECT DISTINCT series_code,character_id FROM fusion_native_series_membership
+                WHERE series_code>? OR (series_code=? AND character_id>?) ORDER BY series_code,character_id LIMIT ?""",
+                arrayOf(cursor.first,cursor.first,cursor.second,limit.toString())).use{rows->buildList{
+                while(rows.moveToNext())add(rows.getString(0) to rows.getString(1))
+            }}
+            for((series,character) in subjects)
+                db.execSQL("INSERT OR IGNORE INTO nexus_character_need(series,character) VALUES(?,?)",arrayOf(series,character))
+            val last=subjects.lastOrNull()?: (cursor.first to cursor.second)
+            db.execSQL("UPDATE nexus_character_need_frontier SET series=?,character=?,complete=? WHERE slot=1",
+                arrayOf<Any>(last.first,last.second,if(subjects.size<limit)1 else 0))
+            db.setTransactionSuccessful()
+            return subjects.isNotEmpty()
+        }finally{db.endTransaction()}
+    }
+    fun next():Need?=store.readableDatabase.rawQuery("""SELECT q.series,q.character,q.sequence,t.namespace
+        FROM nexus_character_need q LEFT JOIN nexus_character_knowledge_task t
+          ON t.series=q.series AND t.character=q.character
+        WHERE COALESCE(t.next_attempt,0)<=? ORDER BY q.sequence LIMIT 1""",arrayOf(System.currentTimeMillis().toString())).use{
+        if(it.moveToFirst())Need(it.getString(0),it.getString(1),it.getLong(2),it.getString(3))else null
+    }
+    private val sourceSql="""SELECT n.image_id,n.series_code,n.character_id,n.series_name,n.character_name,n.source_sha,n.proof,
+         i.uri,i.size_bytes,COALESCE(i.modified_at_ms,i.last_modified_ms,0),b.account,b.path,CAST(b.remote_id AS TEXT),b.checksum
+         FROM fusion_native_series_membership n JOIN images i ON i.image_id=n.image_id
+         JOIN fusion_image_fingerprints f ON f.image_id=n.image_id AND f.sha256=n.source_sha
+         LEFT JOIN nexus_artwork_catalog_bindings b ON b.image_id=n.image_id
+         WHERE i.active=1 AND (${FusionArtworkOrder.currentFingerprint}) AND (${NexusArtworkCatalogStore.ELIGIBLE_SCOPE})
+         AND (${NexusArtworkCatalogStore.VISUAL_BINDING}) AND i.mime_type LIKE 'image/%'
+         AND (b.image_id IS NULL OR (b.remote_id>0 AND COALESCE(i.modified_at_ms,i.last_modified_ms,0)>0
+             AND length(b.checksum)=32 AND lower(b.checksum) NOT GLOB '*[^a-f0-9]*'))
+         AND NOT EXISTS(SELECT 1 FROM fusion_native_series_membership m WHERE m.image_id=n.image_id AND m.subject_index<>n.subject_index)
+         AND NOT EXISTS(SELECT 1 FROM fusion_image_subjects x WHERE x.image_id=n.image_id AND
+             (x.subject_index<>n.subject_index OR x.status NOT IN ('resolved','corrected','identified-inferred')))"""
+    private fun read(sql:String,args:Array<String>,s:CancellationSignal):List<Source> =
+        store.readableDatabase.rawQuery(sql,args,s).use{rows->buildList{
+            while(rows.moveToNext())add(Source(rows.getInt(0),rows.getString(1),rows.getString(2),
+                rows.getString(3),rows.getString(4),rows.getString(5),rows.getString(6),rows.getString(7),
+                rows.getLong(8),rows.getLong(9),rows.getString(10),rows.getString(11),rows.getString(12),rows.getString(13)))
+        }}
+    fun sources(need:Need,after:Int,limit:Int,s:CancellationSignal)=read(
+        "$sourceSql AND n.series_code=? AND n.character_id=? AND n.image_id>? ORDER BY n.image_id LIMIT ?",
+        arrayOf(need.series,need.character,after.toString(),limit.toString()),s)
+    fun current(image:Int,s:CancellationSignal)=read("$sourceSql AND n.image_id=?",arrayOf(image.toString()),s).singleOrNull()
+    fun contradiction(sha:String,character:String,s:CancellationSignal):Boolean=
+        read("$sourceSql AND n.source_sha=? AND n.character_id<>? AND n.owner_confirmed=1",arrayOf(sha,character),s).isNotEmpty()
+    fun evidenceForNamespace(namespace:String):List<String> = store.readableDatabase.rawQuery(
+        "SELECT evidence FROM nexus_character_knowledge_task WHERE namespace=?",arrayOf(namespace)).use{r->buildList{
+            while(r.moveToNext())add(r.getString(0))
+        }}
+    fun evidence(need:Need)=store.readableDatabase.rawQuery(
+        "SELECT evidence FROM nexus_character_knowledge_task WHERE series=? AND character=?",arrayOf(need.series,need.character)).use{if(it.moveToFirst())it.getString(0)else ""}
+    fun finish(need:Need,state:String,namespace:String?,evidence:String,detail:String,delay:Long?){
+        val db=store.writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            db.execSQL("""INSERT OR REPLACE INTO nexus_character_knowledge_task(series,character,namespace,state,next_attempt,evidence,detail)
+                VALUES(?,?,?,?,?,?,?)""",arrayOf<Any?>(need.series,need.character,namespace,state,
+                if(delay==null)0L else System.currentTimeMillis()+delay,evidence,detail))
+            if(delay==null)db.delete("nexus_character_need","sequence=?",arrayOf(need.event.toString()))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
+}

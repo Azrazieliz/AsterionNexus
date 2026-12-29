@@ -211,7 +211,7 @@ class LocalDatabase @JvmOverloads constructor(
         // have missing artifacts despite a current SQLite user_version.
         db.transaction {
             FusionDatabaseSchema.ensureArtifacts(this)
-            if (!isReadOnly) FusionTaxonomyLookup.install(this)
+            if (!isReadOnly) { FusionTaxonomyLookup.install(this); CorePreferenceEvidence.install(this) }
         }
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_review_pending_page ON review_items(status,last_updated_ms DESC,review_id DESC)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_review_image_type ON review_items(image_id,review_type)")

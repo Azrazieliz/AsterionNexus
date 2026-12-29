@@ -17,7 +17,7 @@ import java.security.MessageDigest
 internal object NexusDirectWrittenCreator {
     private val p=NexusCorpusProtocol
     const val OPERATION="construct/file/K02/main"
-    data class Source(val name:String,val text:String,val sha:String)
+    data class Source(val name:String,val text:String,val sha:String,val originalReceipt:String?=null)
     internal fun contract(profile:String):JSONObject{
         val code=profile.lowercase(java.util.Locale.ROOT)
         val role=JSONObject().put("semantic_id","asterion:$code/native").put("native_type","$code:native")
@@ -123,6 +123,30 @@ internal object NexusDirectWrittenCreator {
             }
         }
 
+    /** A generated project proposal is a source with its own exact
+     * provenance; it never becomes a personal approval or owner brief. */
+    fun fromAutonomousOriginal(c:Context,profile:String,title:String,description:String,project:String,
+                               conceptId:String,signal:CancellationSignal):JSONObject=
+        NexusIntegratedExecutables.learningLease(c,"E09"){
+            NexusPhoneBudget.exclusive(c,signal){
+                require(profile in setOf("K03","K06")&&title.isNotBlank()&&description.isNotBlank())
+                val receipt=NexusOriginalInitiative.conceptReceipt(c,project,conceptId,title,description,signal)
+                val digest=p.digest(receipt)
+                fun current(){
+                    signal.throwIfCanceled()
+                    require(p.digest(NexusOriginalInitiative.conceptReceipt(c,project,conceptId,title,description,signal))==digest)
+                }
+                val pin=NexusApprovedCreateEdition.open(c,"E09",null,signal)
+                val allowance=NexusWrittenStudyAllowance.open(c,NexusIntegratedExecutables.retained(c,pin).admission,
+                    JSONArray(),JSONArray(),signal)
+                val bytes=p.utf8(description)
+                val source=Source(title,description,hash(bytes),digest)
+                allowance.record(source.sha,bytes.size)
+                current()
+                construct(c,pin,source,"text/plain",profile,project,signal,beforeCommit=::current)
+            }
+        }
+
     /** A Theme Creation draft is the real complete native K03 proposal. It
      * is retained privately until the owner selects it, then materialized
      * from the same journal without rerunning the constructor. */
@@ -183,10 +207,10 @@ internal object NexusDirectWrittenCreator {
     }
     private fun construct(c:Context,pin:NexusPrivateReviewSource.Binding,source:Source,mime:String,profile:String,
                           project:String,signal:CancellationSignal,themePlan:JSONObject?=null,
-                          preview:Boolean=false,expectedResult:String?=null):JSONObject{
+                          preview:Boolean=false,expectedResult:String?=null,beforeCommit:()->Unit={}):JSONObject{
                 val bytes=p.utf8(source.text).size.toLong()
                 val journal=NexusDirectCreationJournal.open(c,pin,profile,project,JSONObject().put("name",source.name)
-                    .put("sourceSha256",source.sha).put("mime",mime),signal)
+                    .put("sourceSha256",source.sha).put("mime",mime).apply{source.originalReceipt?.let{put("generatedReceipt",it)}},signal)
                 journal.completed(c,pin,profile,project,signal)?.let{
                     if(expectedResult!=null)require(it.getString("creationResultSha256")==expectedResult)
                     return it
@@ -196,6 +220,7 @@ internal object NexusDirectWrittenCreator {
                 val approval=JSONObject().put("schema","nexus.local-written-authoring/1").put("sourceSha256",source.sha)
                     .put("producer",pin.namespace).put("revision",pin.revision).put("target",namespace)
                     .put("purpose","private-knowledge-construction")
+                    .apply{source.originalReceipt?.let{put("generatedReceipt",it).put("personalApproval",false)}}
                 val signature=p.hex(NexusExecutableKeys.sign(p.utf8(p.canonical(approval))))
                 val native=JSONObject().put("observations",JSONArray().put(JSONObject().put("selection",JSONObject().put("text",source.text)
                         .put("start",0).put("end",source.text.codePointCount(0,source.text.length)).put("units","Unicode scalar positions"))))
@@ -208,7 +233,7 @@ internal object NexusDirectWrittenCreator {
                     .put("encoding","UTF-8").put("offsetUnit","original-byte"))
                 val evidence=JSONObject().put("root",source.sha).put("sha256",source.sha).put("mime",mime).put("bytes",bytes)
                     .put("rightsReceipt",signature).put("groups",JSONArray().put(source.sha))
-                    .put("provenance",JSONObject().put("kind",if(profile=="K02")"user-selected-local-document" else "owner-authored-concept").put("receipt",approval)).put("native",native)
+                    .put("provenance",JSONObject().put("kind",if(profile=="K02")"user-selected-local-document" else if(source.originalReceipt!=null)"native-autonomous-concept" else "owner-authored-concept").put("receipt",approval)).put("native",native)
                 val goals=if(profile=="K02")JSONObject().put("writtenMethodology",true).put("authoredDocumentSha256",source.sha)
                     else JSONObject().put("authoredConceptSha256",source.sha)
                         .put(if(profile=="K03")"textualTheme" else "motionDescription",true)
@@ -320,6 +345,6 @@ internal object NexusDirectWrittenCreator {
                 val assembled=assemble(actual,source,profile)
                 return NexusKnowledgeFiles.materialize(c,pin,assembled,result,signal,
                     delivery=NexusIntegratedResults.Delivery(pin,project),
-                    writtenSource=source.takeIf{profile=="K02"},conceptSource=source.takeIf{profile!="K02"}).also(journal::finish)
+                    writtenSource=source.takeIf{profile=="K02"},conceptSource=source.takeIf{profile!="K02"},beforeCommit=beforeCommit).also(journal::finish)
     }
 }

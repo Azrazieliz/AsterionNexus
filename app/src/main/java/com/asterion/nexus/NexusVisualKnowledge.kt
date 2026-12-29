@@ -23,7 +23,7 @@ internal object NexusVisualKnowledge {
         if(pin.kind=="knowledge")files.studyEvolutionAdmission(c,pin)else NexusIntegratedExecutables.retained(c,pin).admission
     private fun measurementPredecessor(pin:NexusPrivateReviewSource.Binding)=JSONObject()
         .put("profile",pin.profile).put("namespace",pin.namespace).put("revision",pin.revision)
-    private fun applyMeasuredReport(c:Context,prior:JSONObject,raw:String,signal:CancellationSignal,intakeBatch:String?):JSONObject{
+    private fun applyMeasuredReport(c:Context,prior:JSONObject,raw:String,signal:CancellationSignal,intakeBatch:String?,beforeCommit:()->Unit={}):JSONObject{
         val pin=files.binding(prior)
         val packet=JSONObject(raw)
         require(packet.getString("schema")=="asterion.knowledge-measured-batch/1"&&
@@ -36,7 +36,7 @@ internal object NexusVisualKnowledge {
         val request=JSONObject().put("operation","learn").put("law","measured-domain")
             .put("observations",packet).put("evidence",evidence)
         intakeBatch?.let{request.put("intakeBatch",it)}
-        val result=NexusKnowledgeEvolution.apply(c,prior,request,signal)
+        val result=NexusKnowledgeEvolution.apply(c,prior,request,signal,beforeCommit)
         if(result.optString("state")=="no-change")return p.copy(prior).put("selected",true).put("measurementNoChange",true)
         require(result.optString("state")=="evolved")
         return result.getJSONObject("row").put("selected",true)
@@ -917,7 +917,7 @@ internal object NexusVisualKnowledge {
     fun create(c:Context,type:String,brief:String,uris:List<Uri>,prior:JSONObject?,reuse:List<JSONObject>,signal:CancellationSignal,fps:Int,artist:String,documents:List<Uri>,shapes:List<Uri>,
                producer:NexusPrivateReviewSource.Binding,project:String?=null,reviewed:NexusMeasuredProduction.Route?=null,
                motion:NexusMotionAreas?=null,signedCreator:NexusSignedCreatorTask.Authority?=null,
-               intakeBatch:String?=null,progress:(String)->Unit):JSONObject{
+               intakeBatch:String?=null,beforeCommit:()->Unit={},progress:(String)->Unit):JSONObject{
         if(signedCreator!=null){
             val exact=signedCreator.task
             require(reviewed==null&&motion==null&&prior==null&&documents.isEmpty()&&shapes.isEmpty()&&reuse.isEmpty()&&
@@ -1120,7 +1120,7 @@ internal object NexusVisualKnowledge {
         if(independent)require(files.requireStudySelection(c,checkNotNull(prior))==creator.binding)
         else if(reviewed!=null)reviewed.check(c) else NexusIntegratedExecutables.creatorStudyPin(c,producer)
         val raw=readStudy(c,creator.binding,signal){it.request(request.toString())}
-        if(measurementOnly)return applyMeasuredReport(c,checkNotNull(prior),raw,signal,intakeBatch)
+        if(measurementOnly)return applyMeasuredReport(c,checkNotNull(prior),raw,signal,intakeBatch,beforeCommit)
         if(type=="K06")NexusMotionCapacity.beforeParse(raw,signal)
         if(scalable)NexusSurveyCapacity.beforeParse(raw,signal)
         val candidate=Json.parseToJsonElement(raw).jsonObject.toMutableMap()
@@ -1132,6 +1132,6 @@ internal object NexusVisualKnowledge {
         }
         progress("Signing and reopening the native candidate")
         return files.materialize(c,creator.binding,JsonObject(candidate),raw,signal,parents,
-            NexusIntegratedResults.Delivery(creator.binding,project,reviewed),studyBase=studyBase,signedCreator=signedCreator)
+            NexusIntegratedResults.Delivery(creator.binding,project,reviewed),studyBase=studyBase,signedCreator=signedCreator,beforeCommit=beforeCommit)
     }
 }

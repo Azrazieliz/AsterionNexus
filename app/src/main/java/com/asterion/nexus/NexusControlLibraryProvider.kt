@@ -133,6 +133,18 @@ class NexusControlLibraryProvider : ContentProvider() {
         val who = NexusControlCaller.check(app(), uid)
         if (method == NexusCoreApproval.REQUEST || method == NexusCoreApproval.APPROVE)
             return coreApproval(method, arg, extras, uid, who)
+        if(method in NexusPreferencePeerContract.operations){
+            if(who!=NexusControlGrants.OWNER||arg!=null||extras?.keySet()!=setOf("request_json"))return failure("OUT_OF_SCOPE")
+            val raw=extras.getString("request_json")?:return failure("INVALID_REQUEST")
+            return try{
+                if(NexusControlCaller.check(app(),uid)!=who)return failure("CALLER_DENIED")
+                val result=asNexus{NexusPreferencePeer.apply(app(),method,raw)}.toString()
+                if(result.toByteArray(Charsets.UTF_8).size>NexusPreferencePeerContract.RESPONSE_BYTES)return failure("PAGE_TOO_LARGE")
+                Bundle().apply{putBoolean("ok",true);putString("result_json",result)}
+            }catch(e:IllegalStateException){
+                failure(if(e.message=="PREFERENCE_REVISION_CONFLICT")"REVISION_CONFLICT" else "UNREADABLE")
+            }catch(_:Exception){failure("INVALID_REQUEST")}
+        }
         val required = when (method) {
             LIST, CLOSE -> setOf(SCOPE)
             CREATE -> setOf(SCOPE, "request_json", "source")

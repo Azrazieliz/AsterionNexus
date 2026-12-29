@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.os.CancellationSignal
+import org.json.JSONObject
 
 /** Exact new teaching evidence can wake an already owner-enabled local
  * Creator campaign. No library scan, repeated old lesson, external model
@@ -12,28 +13,85 @@ import android.os.CancellationSignal
 internal object NexusCreatorAutoStudy {
     private val p=NexusCorpusProtocol
     private data class Entry(val sha:String,val namespace:String,val revision:String,val profile:String,val family:String?,val term:String?)
-    private class Queue(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-creator-new-verified-study.db",null,2){
+    private class Queue(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-creator-new-verified-study.db",null,3){
         override fun onCreate(db:SQLiteDatabase){
-            db.execSQL("CREATE TABLE evidence(sha TEXT PRIMARY KEY, namespace TEXT NOT NULL, revision TEXT NOT NULL, profile TEXT NOT NULL, offered INTEGER NOT NULL, attempted INTEGER NOT NULL DEFAULT 0, family TEXT, term TEXT)")
-            db.execSQL("CREATE INDEX evidence_pending ON evidence(attempted,offered,sha)")
+            db.execSQL("CREATE TABLE evidence(sha TEXT PRIMARY KEY, namespace TEXT NOT NULL, revision TEXT NOT NULL, profile TEXT NOT NULL, offered INTEGER NOT NULL, attempted INTEGER NOT NULL DEFAULT 0, family TEXT, term TEXT, nextAt INTEGER NOT NULL DEFAULT 0, lastCourse TEXT, outcome TEXT NOT NULL DEFAULT 'pending')")
+            db.execSQL("CREATE INDEX evidence_pending ON evidence(attempted,nextAt,offered,sha)")
+            db.execSQL("CREATE TABLE rejected(source TEXT NOT NULL,parent TEXT NOT NULL,course TEXT NOT NULL,PRIMARY KEY(source,parent)) WITHOUT ROWID")
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            require(oldVersion==1&&newVersion==2)
-            db.execSQL("ALTER TABLE evidence ADD COLUMN family TEXT")
-            db.execSQL("ALTER TABLE evidence ADD COLUMN term TEXT")
+            require(oldVersion in 1..2&&newVersion==3)
+            if(oldVersion==1){db.execSQL("ALTER TABLE evidence ADD COLUMN family TEXT");db.execSQL("ALTER TABLE evidence ADD COLUMN term TEXT")}
+            db.execSQL("ALTER TABLE evidence ADD COLUMN nextAt INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE evidence ADD COLUMN lastCourse TEXT")
+            db.execSQL("ALTER TABLE evidence ADD COLUMN outcome TEXT NOT NULL DEFAULT 'pending'")
+            // Old attempted bits are not independently reviewed outcomes.
+            // Preserve their suppression rather than invent acceptance or
+            // blindly retrain an unknown historical experiment.
+            db.execSQL("UPDATE evidence SET outcome='historical-attempt' WHERE attempted=1")
+            db.execSQL("DROP INDEX evidence_pending")
+            db.execSQL("CREATE INDEX evidence_pending ON evidence(attempted,nextAt,offered,sha)")
+            db.execSQL("CREATE TABLE rejected(source TEXT NOT NULL,parent TEXT NOT NULL,course TEXT NOT NULL,PRIMARY KEY(source,parent)) WITHOUT ROWID")
         }
         fun offer(pin:NexusPrivateReviewSource.Binding,source:String=pin.sha,family:String?=null,term:String?=null){
             writableDatabase.insertWithOnConflict("evidence",null,ContentValues().apply{
                 put("sha",source);put("namespace",pin.namespace);put("revision",pin.revision);put("profile",pin.profile);put("offered",System.currentTimeMillis());put("family",family);put("term",term)
             },SQLiteDatabase.CONFLICT_IGNORE)
         }
-        fun next():Entry?=readableDatabase.rawQuery(
-            "SELECT sha,namespace,revision,profile,family,term FROM evidence WHERE attempted=0 ORDER BY offered,sha LIMIT 1",null
+        fun next(parent:String):Entry?=readableDatabase.rawQuery(
+            "SELECT sha,namespace,revision,profile,family,term FROM evidence WHERE attempted=0 AND nextAt<=? AND NOT EXISTS(SELECT 1 FROM rejected WHERE source=evidence.sha AND parent=?) ORDER BY offered,sha LIMIT 1",
+            arrayOf(System.currentTimeMillis().toString(),parent)
         ).use{r->if(r.moveToFirst())Entry(r.getString(0),r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getString(5))else null}
-        fun attempted(sha:String){
-            require(p.sha.matches(sha))
-            writableDatabase.execSQL("UPDATE evidence SET attempted=1 WHERE sha=?",arrayOf(sha))
+        fun resolved(sha:String,outcome:String){
+            require(p.sha.matches(sha)&&outcome in setOf("accepted","superseded"))
+            writableDatabase.execSQL("UPDATE evidence SET attempted=1,outcome=? WHERE sha=?",arrayOf(outcome,sha))
         }
+        fun defer(sha:String,reason:String){
+            require(p.sha.matches(sha)&&reason in setOf("source-unavailable","not-admitted"))
+            writableDatabase.execSQL("UPDATE evidence SET nextAt=?,outcome=? WHERE sha=? AND attempted=0",
+                arrayOf(System.currentTimeMillis()+900_000L,reason,sha))
+        }
+        fun complete(sha:String,id:String,parent:String,outcome:String){
+            require(p.sha.matches(sha)&&p.uuid.matches(id)&&p.sha.matches(parent))
+            require(outcome in setOf("accepted","regressed","deferred"))
+            // Exactly one signed course outcome, even if the worker dies
+            // after committing its native ledger but before its callback.
+            val values=ContentValues().apply{
+                put("lastCourse",id);put("outcome",outcome)
+                when(outcome){
+                    "accepted"->put("attempted",1)
+                    "regressed"->put("nextAt",0L)
+                    else->put("nextAt",System.currentTimeMillis()+900_000L)
+                }
+            }
+            val db=writableDatabase
+            db.beginTransaction()
+            try{
+                val changed=db.update("evidence",values,"sha=? AND attempted=0 AND (lastCourse IS NULL OR lastCourse<>?)",arrayOf(sha,id))
+                if(changed>0&&outcome=="regressed")db.insertWithOnConflict("rejected",null,ContentValues().apply{
+                    put("source",sha);put("parent",parent);put("course",id)
+                },SQLiteDatabase.CONFLICT_IGNORE)
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
+    }
+
+    /** The signed laboratory's actual independent holdout, never queue
+     * admission, decides whether the course improved. A negative comparison
+     * retains the existing numerical edition; a genuinely different acquired
+     * parent may revisit the same still-current source later. */
+    fun noteCompletion(c:Context,status:JSONObject){
+        if(status.optString("profile")!="E09"||status.optString("phase")!="complete")return
+        val source=status.optString("creatorAutoEvidenceSha").takeIf(p.sha::matches)?:return
+        val parent=status.optJSONObject("creatorAutoCourseFocus")?.optString("parentRequest")?.takeIf(p.sha::matches)?:return
+        val id=status.optString("id").takeIf(p.uuid::matches)?:return
+        val accepted=NexusSelfTraining.creatorAlreadyStudied(c,source)
+        val outcome=when{
+            accepted->"accepted"
+            status.has("fullCreatorComparison")&&status.has("fullCreatorImproved")&&!status.optBoolean("fullCreatorImproved")->"regressed"
+            else->"deferred"
+        }
+        Queue(c).use{it.complete(source,id,parent,outcome)}
     }
     /** Called only after the existing verifier has checked the exact source
      * and confirmed it provides an independently admissible native lesson. */
@@ -54,42 +112,45 @@ internal object NexusCreatorAutoStudy {
         Queue(c).use{it.offer(pin,source,family,term)}
         wake(c,s)
     }
-    @Synchronized fun wake(c:Context,s:CancellationSignal){
-        if(!NexusSelfTraining.creatorFutureAllowed(c))return
-        val status=NexusSelfTraining.status(c,"E09")?:return
+    fun wake(c:Context,s:CancellationSignal){advance(c,s)}
+
+    /** Ordinary idle continuation, not a second training authority. Only the
+     * verified retained source and the already enabled Creator course are
+     * eligible. A started course is not an accepted improvement. */
+    @Synchronized fun advance(c:Context,s:CancellationSignal):Boolean{
+        if(!NexusSelfTraining.creatorFutureAllowed(c))return false
+        val status=NexusSelfTraining.status(c,"E09")?:return false
+        noteCompletion(c,status)
         Queue(c).use{queue->
-            // Fresh isolated source courses remain pending until actually
-            // attempted to completion. A deferred parent is not evidence
-            // consumed. Preserve historical course accounting.
-            if(!status.has("creatorAutoCourseFocus")||status.optString("phase")=="complete"&&!status.optBoolean("creatorAutoCourseDeferred"))
-                status.optString("creatorAutoEvidenceSha").takeIf(p.sha::matches)?.let(queue::attempted)
             if(status.optString("phase")!="complete"){
                 NexusSelfTraining.recoverCreatorAutomatic(c)
-                return
+                return false
             }
-            while(true){
-                s.throwIfCanceled()
-                val row=queue.next()?:return
-                if(NexusSelfTraining.creatorAlreadyStudied(c,row.sha)){queue.attempted(row.sha);continue}
-                if(row.profile=="K07"){
-                    val family=checkNotNull(row.family);val term=checkNotNull(row.term)
-                    val catalog=NexusK07Transfer.catalogs(c,s).singleOrNull{it.optString("namespace")==row.namespace}
-                    if(catalog==null){queue.attempted(row.sha);continue}
-                    val pin=NexusFirstFiles.binding(catalog)
-                    val current=NexusCreatorTaxonomyLessons.exact(c,pin,family,term,s)
-                    if(current?.optString("sourceSha256")!=row.sha){queue.attempted(row.sha);continue}
-                    if(!NexusSelfTraining.creatorFutureAllowed(c))return
-                    NexusSelfTraining.startCreatorFromEvidence(c,pin,row.sha,family,term,s)
-                    return
-                }
-                val current=NexusKnowledgeFiles.current(c,row.namespace)
-                if(current==null){queue.attempted(row.sha);continue}
-                val pin=NexusKnowledgeFiles.binding(current)
-                if(pin.sha!=row.sha||pin.revision!=row.revision||pin.profile!=row.profile){queue.attempted(row.sha);continue}
-                if(!NexusSelfTraining.creatorFutureAllowed(c))return
-                NexusSelfTraining.startCreatorFromEvidence(c,pin,signal=s)
-                return
+            s.throwIfCanceled()
+            val parent=NexusIntegratedExecutables.acquisition(c,"E09")?.optString("requestSha256")?.takeIf(p.sha::matches)?:return false
+            val row=queue.next(parent)?:return false
+            if(NexusSelfTraining.creatorAlreadyStudied(c,row.sha)){queue.resolved(row.sha,"accepted");return true}
+            if(row.profile=="K07"){
+                val family=checkNotNull(row.family);val term=checkNotNull(row.term)
+                val catalog=NexusK07Transfer.catalogs(c,s).singleOrNull{it.optString("namespace")==row.namespace}
+                if(catalog==null){queue.defer(row.sha,"source-unavailable");return true}
+                val pin=NexusFirstFiles.binding(catalog)
+                val current=NexusCreatorTaxonomyLessons.exact(c,pin,family,term,s)
+                if(current==null){queue.defer(row.sha,"source-unavailable");return true}
+                if(current.optString("sourceSha256")!=row.sha){queue.resolved(row.sha,"superseded");return true}
+                if(!NexusSelfTraining.creatorFutureAllowed(c))return false
+                if(NexusSelfTraining.startCreatorFromEvidence(c,pin,row.sha,family,term,s))return true
+                if(NexusSelfTraining.creatorFutureAllowed(c)){queue.defer(row.sha,"not-admitted");return true}
+                return false
             }
+            val current=NexusKnowledgeFiles.current(c,row.namespace)
+            if(current==null){queue.defer(row.sha,"source-unavailable");return true}
+            val pin=NexusKnowledgeFiles.binding(current)
+            if(pin.sha!=row.sha||pin.revision!=row.revision||pin.profile!=row.profile){queue.resolved(row.sha,"superseded");return true}
+            if(!NexusSelfTraining.creatorFutureAllowed(c))return false
+            if(NexusSelfTraining.startCreatorFromEvidence(c,pin,signal=s))return true
+            if(NexusSelfTraining.creatorFutureAllowed(c)){queue.defer(row.sha,"not-admitted");return true}
+            return false
         }
     }
 }

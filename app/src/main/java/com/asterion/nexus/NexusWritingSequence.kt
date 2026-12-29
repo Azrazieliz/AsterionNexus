@@ -241,7 +241,7 @@ internal object NexusWritingSequence {
                             val readback:(NativePackage?)->Unit,val saved:(NexusIntegratedResults.Saved)->Unit)
 
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,plan:Plan,signal:CancellationSignal,
-            permit:String?=null,progress:(String)->Unit):String=runInternal(c,pin,project,plan,signal,permit,null,progress)
+            permit:String?=null,progress:(String)->Unit):String=runInternal(c,pin,project,plan,signal,permit,null,null,progress)
 
     internal fun runSigned(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,
         task:NexusSignedWritingContract.Accepted,signal:CancellationSignal,check:()->Unit,
@@ -249,12 +249,21 @@ internal object NexusWritingSequence {
         var saved:NexusIntegratedResults.Saved?=null
         val plan=task.revision?.let{signedRevision(c,pin,project,it,task.opening,signal)}
             ?:Plan(task.opening,task.continuations,null,"")
-        val notice=runInternal(c,pin,project,plan,signal,null,SignedRun(task,check,readback){saved=it},progress)
+        val notice=runInternal(c,pin,project,plan,signal,null,SignedRun(task,check,readback){saved=it},null,progress)
         return SignedResult(checkNotNull(saved){"The exact Writing result could not be reopened."},notice)
     }
 
+    /** Exact ordinary native result, for the persistent original initiative.
+     * This observes the existing result rather than creating another output. */
+    internal fun runOriginal(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,plan:Plan,
+                             signal:CancellationSignal,progress:(String)->Unit):JSONObject {
+        require(plan.creative!=null)
+        var record:JSONObject?=null
+        runInternal(c,pin,project,plan,signal,null,null,{record=p.copy(it)},progress)
+        return checkNotNull(record){"Native manuscript was not retained"}
+    }
     private fun runInternal(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,plan:Plan,signal:CancellationSignal,
-            permit:String?,signed:SignedRun?,progress:(String)->Unit):String=NexusPhoneBudget.exclusive(c,signal){
+            permit:String?,signed:SignedRun?,retainedOriginal:((JSONObject)->Unit)?,progress:(String)->Unit):String=NexusPhoneBudget.exclusive(c,signal){
         val route=NexusMeasuredProduction.current(c,pin,permit)
         if(route!=null){
             require(plan.parent==null&&(plan.earlier.isEmpty()||route.earlierWriting&&NexusWritingContinuity.supports(plan))){
@@ -331,6 +340,7 @@ internal object NexusWritingSequence {
                 val resultId=java.util.UUID.nameUUIDFromBytes(p.utf8("E07/"+pin.sha+"/"+result.getString("plan"))).toString()
                 NexusWritingLibrary.enqueue(c,resultId)
             }
+            retainedOriginal?.invoke(result)
         }
         route?.mark(receipt)
         val specialistJournal=if(signed!=null||route!=null)null else (plan.creative?.let{NexusTextSpecialistRouting.creative(c,pin,project,it)}

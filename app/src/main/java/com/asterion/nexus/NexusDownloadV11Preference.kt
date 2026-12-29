@@ -3,65 +3,138 @@ package com.asterion.nexus
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.MessageDigest
 import java.text.Normalizer
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.Locale
+import com.asterion.nexus.NexusDownloadV11Contract.Work
+import com.asterion.nexus.NexusDownloadV11Contract.Member
+import com.asterion.nexus.NexusPersonalUnderstanding as Understanding
 
-/** Actual subjective Nexus ratings only. Automatic acquisition, owned
- * population, suggested scores and external likes/bookmarks are never labels.
- * Each rated exact digest contributes at most once to a module/feature, even
- * when several aliases or package memberships refer to the same original. */
+/** The download engine consumes the authoritative personal understanding.
+ * Catalogue facts are query descriptors, not ratings. No external likes,
+ * ownership, automatic acquisition or model predictions train this layer. */
 internal object NexusDownloadV11Preference {
+    const val SCHEMA="asterion.nexus.acquisition-preference/1"
     data class Topics(val prefer:List<String>,val avoid:List<String>)
-    private val updating=AtomicBoolean(false)
-    private fun prefs(c:Context)=c.getSharedPreferences("nexus-v11-explicit-media-preferences",Context.MODE_PRIVATE)
+    private fun json(raw:String)=runCatching{JSONObject(raw)}.getOrDefault(JSONObject())
+    private fun hash(raw:String)=MessageDigest.getInstance("SHA-256").digest(raw.toByteArray()).joinToString(""){"%02x".format(it)}
     private fun clean(raw:String)=Normalizer.normalize(raw,Normalizer.Form.NFKC).trim().takeIf{
         it.isNotBlank()&&!it.contains("://")&&!it.contains("magnet:",true)&&it.none(Char::isISOControl)
     }
-    private fun features(raw:String):List<String>{
-        val data=runCatching{JSONObject(raw)}.getOrDefault(JSONObject())
-        val keys=listOf("tags","genres","genre","creator","creators","artist","artists","author","authors","series","character","theme","studio","performer","franchise")
-        return keys.flatMap{key->when(val value=data.opt(key)){
-            is String->listOf(value)
-            is JSONArray->List(value.length()){value.optString(it)}
+    fun cohort(module:String,identity:String)= "download-group:"+hash(module.lowercase(Locale.ROOT)+"\u0000"+identity)
+    private val keys=mapOf("tags" to "tag","tag" to "tag","genres" to "genre","genre" to "genre",
+        "creator" to "creator","creators" to "creator","artist" to "artist","artists" to "artist",
+        "author" to "author","authors" to "author","series" to "series","character" to "character",
+        "characters" to "character","theme" to "theme","studio" to "studio","performer" to "performer",
+        "creditedNames" to "performer","franchise" to "franchise","style" to "style","materials" to "material",
+        "material" to "material","attribute" to "attribute","attributes" to "attribute","situation" to "situation",
+        "relationship" to "relationship","composition" to "composition","title" to "title",
+        "arrangement" to "arrangement","narrativePerspective" to "narrativePerspective",
+        "bookKind" to "bookKind","bookFormat" to "bookFormat","form" to "form","language" to "language")
+    fun facets(raw:String):List<Understanding.Facet>{
+        val metadata=json(raw)
+        return keys.flatMap{(key,canonical)->when(val item=metadata.opt(key)){
+            is String->listOf(item)
+            is JSONArray->List(item.length()){i->item.opt(i) as? String}.filterNotNull()
             else->emptyList()
-        }}.mapNotNull(::clean).distinctBy{it.lowercase()}
+        }.mapNotNull(::clean).map{Understanding.Facet(if(canonical in setOf("character","series"))"subject"else "observed",canonical,it)}}.distinct()
     }
+    fun descriptor(w:Work,m:Member?=null,verifiedSha:String?=null):Understanding.Work{
+        val module=m?.destinationModule?:w.module
+        val raw=json(m?.metadata?:w.metadata)
+        if(m==null&&!raw.has("title"))raw.put("title",w.title)
+        val members=if(m!=null)listOf(m)else w.members
+        val digest=(verifiedSha?:members.singleOrNull()?.sha256)?.lowercase(Locale.ROOT)?.takeIf{it.matches(Regex("[0-9a-f]{64}"))}
+        return Understanding.Work(module,digest?.let{"sha:"+it}
+            ?:"download:"+hash(w.sourceId+"\u0000"+w.identity+"\u0000"+w.edition+"\u0000"+m?.id.orEmpty()),
+            cohort(module,w.identity),facets(raw.toString()))
+    }
+    private fun bytes(members:List<Member>):Long?{
+        if(members.isEmpty()||members.any{it.bytes==null||it.bytes<=0})return null
+        return runCatching{members.fold(0L){sum,m->Math.addExact(sum,m.bytes!!)}}.getOrNull()
+    }
+    fun unknown(w:Work):Work{
+        fun clear(raw:String)=json(raw).apply{
+            listOf("preferenceFingerprint","preferenceIdentity","preferenceCohort","preferenceMatched","preferenceAvoided",
+                "personalRating","suggestedRating","suggestedRatingConfidence","suggestedRatingRevision","suggestedRatingSupport","suggestedRatingReason")
+                .forEach(::remove)
+            put("preferenceProjection",SCHEMA);put("preferenceEligible",false);put("preferenceDecision","UNKNOWN")
+        }.toString()
+        return w.copy(metadata=clear(w.metadata),members=if(w.module=="Torrents"||w.kind=="torrent")
+            w.members.map{it.copy(metadata=clear(it.metadata))}else w.members)
+    }
+    fun projection(c:Context,w:Work,typical:(String)->Long?,verifiedDigest:(Member?)->String?={null}):Work{
+        if(w.module=="Torrents"||w.kind=="torrent"){
+            return w.copy(members=w.members.map{m->
+                if(m.destinationModule==null)m else m.copy(metadata=project(c,w,m,typical(m.destinationModule),verifiedDigest(m)))
+            })
+        }
+        if(w.module=="Unassigned")return w
+        return w.copy(metadata=project(c,w,null,typical(w.module),verifiedDigest(null)))
+    }
+    private fun project(c:Context,w:Work,m:Member?,typical:Long?,verifiedSha:String?):String{
+        val d=descriptor(w,m,verifiedSha);val metadata=json(m?.metadata?:w.metadata)
+        val size=bytes(if(m!=null)listOf(m)else w.members)
+        val follow=m==null&&w.module=="Audio"&&w.followed
+        val revision=Understanding.dependencyRevision(c,d)
+        val fingerprint=hash(d.toString()+"\u0000"+revision+"\u0000"+size+"\u0000"+typical+"\u0000"+follow+"\u0000"+w.completeInventory)
+        if(metadata.optString("preferenceProjection")==SCHEMA&&metadata.optString("preferenceFingerprint")==fingerprint)return metadata.toString()
+        val actual=Understanding.ownerRating(c,d)
+        val estimate=if(actual==null)Understanding.predict(c,d)else null
+        val value=actual?.let{NexusDownloadPreferenceChoice.Value(it,1.0,true)}
+            ?:estimate?.let{NexusDownloadPreferenceChoice.Value(it.rating,it.confidence)}
+        val choice=NexusDownloadPreferenceChoice.evaluate(NexusDownloadPreferenceChoice.Opportunity(value,size,typical,follow))
+        listOf("preferenceMatched","preferenceAvoided","personalRating","suggestedRating","suggestedRatingConfidence",
+            "suggestedRatingRevision","suggestedRatingSupport","suggestedRatingReason").forEach(metadata::remove)
+        if(actual!=null)metadata.put("personalRating",actual)
+        if(estimate!=null)metadata.put("suggestedRating",estimate.rating).put("suggestedRatingConfidence",estimate.confidence)
+            .put("suggestedRatingRevision",estimate.revision).put("suggestedRatingSupport",estimate.support)
+            .put("suggestedRatingReason",estimate.reason)
+        return metadata.put("preferenceProjection",SCHEMA).put("preferenceFingerprint",fingerprint)
+            .put("preferenceIdentity",d.identity).put("preferenceCohort",d.cohort)
+            .put("preferenceEligible",w.completeInventory&&choice==NexusDownloadPreferenceChoice.Result.ACQUIRE)
+            .put("preferenceDecision",choice.name).toString()
+    }
+    private fun readTopics(p:android.content.SharedPreferences,module:String):Topics{
+        fun list(k:String)=runCatching{val a=JSONArray(p.getString("$module:$k","[]"));List(a.length()){a.getString(it)}}.getOrDefault(emptyList())
+        return Topics(list("prefer"),list("avoid"))
+    }
+    /** Topics are learned discovery directions only; no topic list can
+     * authorize a transfer. Refresh one bounded conclusion page at a time
+     * rather than rescanning the entire rated Library. */
     fun current(c:Context,module:String):Topics{
-        fun read(key:String)=runCatching{val a=JSONArray(prefs(c).getString("$module:$key","[]"));List(a.length()){a.getString(it)}}.getOrDefault(emptyList())
-        return Topics(read("prefer"),read("avoid"))
+        val p=c.getSharedPreferences("nexus-v11-shared-preference-topics",Context.MODE_PRIVATE)
+        val revision=Understanding.revision(c)
+        val changed=p.getLong("$module:revision",-1L)!=revision
+        val from=if(changed)0 else p.getInt("$module:offset",0)
+        if(from<0&&!changed)return readTopics(p,module)
+        val batch=Understanding.snapshot(c,module,offset=from,limit=12)
+        val arr=batch.optJSONArray("conclusions")?:JSONArray()
+        val old=if(changed)Topics(emptyList(),emptyList())else readTopics(p,module)
+        val yes=old.prefer.toMutableList();val no=old.avoid.toMutableList()
+        for(i in 0 until arr.length()){
+            val v=arr.optJSONObject(i)?:continue
+            val word=clean(v.optString("value"))?:continue
+            if(v.optString("key")=="title")continue
+            val strength=v.optDouble("strength",0.0);val confidence=v.optDouble("confidence",0.0)
+            if(confidence>0.0&&strength>0)yes.add(word)
+            if(confidence>0.0&&strength<0)no.add(word)
+        }
+        val topics=Topics(yes.distinctBy{it.lowercase()},no.distinctBy{it.lowercase()})
+        p.edit().putLong("$module:revision",revision).putInt("$module:offset",batch.optInt("nextOffset",-1))
+            .putString("$module:prefer",JSONArray(topics.prefer).toString()).putString("$module:avoid",JSONArray(topics.avoid).toString()).apply()
+        return topics
     }
-    private data class Statistic(var name:String,var sum:Long=0L,var count:Long=0L)
-    fun refresh(c:Context){
-        if(!updating.compareAndSet(false,true))return
-        try{
-            val registry=NexusRegistry(c)
-            val ratings=registry.retainedResultIndex().use{helper->helper.readableDatabase.rawQuery(
-                "SELECT sha256,score FROM file_ratings WHERE score BETWEEN 0 AND 100 ORDER BY sha256",null).use{r->
-                buildList{while(r.moveToNext())add(r.getString(0) to r.getInt(1))}
-            }}
-            val stats=linkedMapOf<String,MutableMap<String,Statistic>>()
-            NexusDownloadV11Store(c).use{store->
-                for((sha,score) in ratings){
-                    if(Thread.currentThread().isInterrupted)return
-                    val contexts=store.workContextsForDigest(sha)
-                    for((module,rows) in contexts.groupBy{it.module}){
-                        val distinct=rows.flatMap{features(it.metadata)}.distinctBy{it.lowercase()}
-                        for(feature in distinct){
-                            val item=stats.getOrPut(module){linkedMapOf()}.getOrPut(feature.lowercase()){Statistic(feature)}
-                            item.sum+=score-50L;item.count++
-                        }
-                    }
-                }
-                val editor=prefs(c).edit()
-                for(module in store.modules()){
-                    val evidence=stats[module]?.values.orEmpty()
-                    fun ranked(positive:Boolean)=evidence.filter{if(positive)it.sum>0 else it.sum<0}
-                        .sortedByDescending{kotlin.math.abs(it.sum).toDouble()/(it.count+2.0)}.map{it.name}
-                    editor.putString("$module:prefer",JSONArray(ranked(true)).toString())
-                    editor.putString("$module:avoid",JSONArray(ranked(false)).toString())
-                }
-                check(editor.commit()){"Explicit preference projection could not be retained"}
-            }
-        }finally{updating.set(false)}
+    fun recordUsed(c:Context,w:Work){
+        val items=if(w.module=="Torrents"||w.kind=="torrent")w.members.filter{it.destinationModule!=null}.map{it as Member?}else listOf(null)
+        for(m in items){
+            val data=json(m?.metadata?:w.metadata)
+            if(data.optString("preferenceProjection")!=SCHEMA||!data.optBoolean("preferenceEligible")||!data.has("suggestedRating"))continue
+            val base=descriptor(w,m)
+            val d=base.copy(identity=data.optString("preferenceIdentity").ifBlank{base.identity})
+            val estimate=Understanding.Estimate(data.getInt("suggestedRating"),data.getDouble("suggestedRatingConfidence"),
+                data.getLong("suggestedRatingRevision"),data.getInt("suggestedRatingSupport"),data.optString("suggestedRatingReason"))
+            NexusPreferencePredictionJournal.remember(c,d,estimate)
+        }
     }
 }

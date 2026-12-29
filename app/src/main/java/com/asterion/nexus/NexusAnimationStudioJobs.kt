@@ -40,7 +40,14 @@ internal object NexusAnimationStudioJobs {
         WorkManager.getInstance(c).enqueueUniqueWork(name(id,generation),ExistingWorkPolicy.KEEP,request).result.get(30,TimeUnit.SECONDS)
     }
     @Synchronized fun enqueue(c:Context,project:String?,mode:NexusAnimationStudioPlan.Mode,plan:String,knowledge:List<JSONObject>,references:List<E04Original>,seconds:Int,fps:Int,loop:Boolean,
-                              format:NexusAnimationStudioPlan.Format,sounds:List<E04Sound>,signal:CancellationSignal,rigModel:NexusIntegratedResults.Saved?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null,originalModel:E04OriginalModel?=null,motionSource:E04OriginalModel?=null,motionClip:Int?=null):String{
+                              format:NexusAnimationStudioPlan.Format,sounds:List<E04Sound>,signal:CancellationSignal,rigModel:NexusIntegratedResults.Saved?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null,originalModel:E04OriginalModel?=null,motionSource:E04OriginalModel?=null,motionClip:Int?=null,originalInitiative:String?=null):String{
+        originalInitiative?.let{id->
+            require(p.uuid.matches(id)&&mode==NexusAnimationStudioPlan.Mode.PLANNED&&plan.isNotBlank())
+            read(c,id)?.let{row->val q=row.getJSONObject("request")
+                require(q.optString("originalInitiative")==id&&q.optString("originalBrief")==plan&&q.getString("project")==project.orEmpty())
+                return id
+            }
+        }
         require(knowledge.all{NexusVisualKnowledge.accepts(it,"E04")&&it.optString("project").let{p->p.isBlank()||p==project.orEmpty()}})
         require(mode!=NexusAnimationStudioPlan.Mode.PLANNED||knowledge.none(NexusResponsiveMotion::accepts)){"Choose an illustration or rig for authored screen Motion."}
         require(mode==NexusAnimationStudioPlan.Mode.RIG||knowledge.none(NexusSignedRigMotion::accepts)){"Choose a 3D model for signed local joint Motion."}
@@ -62,8 +69,9 @@ internal object NexusAnimationStudioJobs {
         require(format!=NexusAnimationStudioPlan.Format.APNG||sounds.isEmpty()){"Choose video format to keep the selected synchronized sound"}
         val chosen=JSONArray(knowledge.map{row->val selected=NexusKnowledgeFiles.requireStudySelection(c,row)
             JSONObject().put("uri",NexusPrivateReviewSource.uri(c,selected).toString()).put("manifest",row.getString("manifestChunk"))})
-        val id=UUID.randomUUID().toString();val q=JSONObject().put("id",id).put("producer",NexusPrivateReviewSource.uri(c,producer).toString())
+        val id=originalInitiative?:UUID.randomUUID().toString();val q=JSONObject().put("id",id).put("producer",NexusPrivateReviewSource.uri(c,producer).toString())
             .put("project",project.orEmpty()).put("knowledge",chosen).put("format",format.name)
+        originalInitiative?.let{q.put("originalInitiative",it).put("originalBrief",plan)}
         if(mode==NexusAnimationStudioPlan.Mode.RIG){
             // Do not generate any motion synchronously in Create. Bind the
             // exact selected rig and authored request before durable worker
@@ -132,7 +140,8 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
     }
     override fun doWork():Result{
         val c=applicationContext;val id=inputData.getString("id")?:return Result.failure();val generation=inputData.getLong("generation",-1)
-        if(NexusAnimationStudioJobs.current(c,id,generation)==null)return Result.success()
+        val admitted=NexusAnimationStudioJobs.current(c,id,generation)?:return Result.success()
+        val background=if(admitted.getJSONObject("request").has("originalInitiative"))NexusBackgroundLearningDemand.observe(c,signal)else null
         return try{setForegroundAsync(foreground(id)).get();NexusAnimationStudioJobs.locked(c,id){
             val row=NexusAnimationStudioJobs.current(c,id,generation)?:return@locked Result.success();val q=row.getJSONObject("request")
             fun progress(message:String){signal.throwIfCanceled();if(!NexusAnimationStudioJobs.update(c,id,generation,"running",message))throw android.os.OperationCanceledException()}
@@ -235,5 +244,6 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 Result.retry()
             }else{NexusAnimationStudioJobs.update(c,id,generation,"blocked",e.message?:"Animation production unavailable");Result.failure()}
         }catch(e:LinkageError){NexusAnimationStudioJobs.update(c,id,generation,"blocked","The matching Animation runtime is unavailable");Result.failure()}
+        finally{background?.close()}
     }
 }

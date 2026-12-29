@@ -101,6 +101,7 @@ internal object NexusIntegratedResults {
         check(pending.renameTo(File(dir,"receipt.json")))
         sync(dir)
         beforeRename()
+        NexusKnowledgeObservationQueue.prepare(c,id,bytes)
         val published=File(root(c),id)
         check(dir.renameTo(published))
         sync(root(c))
@@ -1220,6 +1221,13 @@ internal object NexusIntegratedResults {
             receipt.isFile&&NexusJournalWire.admitLocal(receipt.length()))
         return readFiles(JSONObject(receipt.readText()),directory.name)
     }
+    internal fun observationReceipt(c:Context,id:String):ByteArray?{
+        require(p.uuid.matches(id))
+        val dir=File(root(c),id);val receipt=File(dir,"receipt.json")
+        if(dir.canonicalFile!=dir||receipt.canonicalFile!=receipt||!receipt.isFile||
+            !NexusJournalWire.admitLocal(receipt.length()))return null
+        return receipt.readBytes()
+    }
     internal fun evolutionReceipt(c:Context,id:String,sha:String,signal:CancellationSignal):JSONObject{
         require(p.uuid.matches(id)&&p.sha.matches(sha))
         val directory=File(root(c),id);val receipt=File(directory,"receipt.json")
@@ -1300,6 +1308,7 @@ internal object NexusIntegratedResults {
                 if(row.optString("profile") in setOf("E05","E06"))NexusSoundLibrary.markPending(c,row)
                 if(row.optString("profile")=="E07")NexusWritingLibrary.markPending(c,row)
                 val target=File(base,id)
+                NexusKnowledgeObservationQueue.prepare(c,id,receipt.readBytes())
                 require(!target.exists()&&directory.renameTo(target));sync(base)
                 NexusResultIndex.published(c){receiptRows(target).map(NexusResultIndex::media)}
                 runCatching{NexusKnowledgeObservationQueue.enqueue(c,id,File(target,"receipt.json").readBytes())}

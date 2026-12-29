@@ -37,6 +37,7 @@ public final class NexusRegistry {
             }
             if(!db.isReadOnly()&&!sourceLinks)db.execSQL("CREATE TABLE IF NOT EXISTS acquisition_sources(source_key TEXT NOT NULL CHECK(length(source_key)=64),location_id INTEGER NOT NULL REFERENCES locations(id) ON DELETE CASCADE,sha256 TEXT NOT NULL CHECK(length(sha256)=64),PRIMARY KEY(source_key,location_id))");
             if(!db.isReadOnly())db.execSQL("CREATE TABLE IF NOT EXISTS cloud_object_ratings(account TEXT NOT NULL,fs_id INTEGER NOT NULL,bytes INTEGER NOT NULL,modified INTEGER NOT NULL,md5 TEXT NOT NULL,score INTEGER NOT NULL CHECK(score BETWEEN -1 AND 100),updated_at INTEGER NOT NULL,PRIMARY KEY(account,fs_id,bytes,modified,md5))");
+            if(!db.isReadOnly())createPreferenceEvidence(db);
             if(!db.isReadOnly()&&!NexusCollectionRevision.installed(db)){
                 db.beginTransactionNonExclusive();
                 try{
@@ -80,7 +81,7 @@ public final class NexusRegistry {
             db.execSQL("CREATE INDEX idx_nexus_library_names ON locations(display_name COLLATE NOCASE)");
             db.execSQL("CREATE INDEX idx_nexus_library_sources ON locations(source_kind,account_key)");
             db.execSQL("CREATE TABLE jobs(job_key TEXT PRIMARY KEY,stage TEXT NOT NULL,received INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,error_code TEXT)");
-            createFileRatings(db);createRemoteLocations(db);createCollections(db);createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);createCloudProgress(db);createOrganizationReview(db);createCleanupAttempts(db);createGalleryRoutes(db);createDeviceProgress(db);createDeviceContentProofs(db);createPdfSourceReceipts(db);NexusRelationRevision.install(db);NexusRegistryInventoryRevision.install(db);NexusCorpusProofRevision.install(db);createRecognitionReviews(db);
+            createFileRatings(db);createPreferenceEvidence(db);createRemoteLocations(db);createCollections(db);createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);createCloudProgress(db);createOrganizationReview(db);createCleanupAttempts(db);createGalleryRoutes(db);createDeviceProgress(db);createDeviceContentProofs(db);createPdfSourceReceipts(db);NexusRelationRevision.install(db);NexusRegistryInventoryRevision.install(db);NexusCorpusProofRevision.install(db);createRecognitionReviews(db);
         }
         private void createRecognitionReviews(SQLiteDatabase db){
             // Owner observations only, never a new taxonomy, canonical
@@ -102,6 +103,13 @@ public final class NexusRegistry {
         private void createOrganizationReview(SQLiteDatabase db){
             db.execSQL("CREATE TABLE IF NOT EXISTS organization_review(account TEXT NOT NULL,path TEXT NOT NULL,fs_id INTEGER NOT NULL,bytes INTEGER NOT NULL,reason TEXT NOT NULL,proposed_folder TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',updated_at INTEGER NOT NULL,PRIMARY KEY(account,path))");
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_organization_review_pending ON organization_review(state,updated_at,account)");
+        }
+        private void createPreferenceEvidence(SQLiteDatabase db){
+            db.execSQL("CREATE TABLE IF NOT EXISTS preference_owner_events(id INTEGER PRIMARY KEY AUTOINCREMENT,sha256 TEXT NOT NULL,score INTEGER NOT NULL CHECK(score BETWEEN -1 AND 100),observed_at INTEGER NOT NULL,UNIQUE(sha256,observed_at,score))");
+            db.execSQL("CREATE TABLE IF NOT EXISTS preference_rating_clock(sha256 TEXT PRIMARY KEY,score INTEGER NOT NULL,observed_at INTEGER NOT NULL)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS preference_nonmedia_ratings(sha256 TEXT PRIMARY KEY)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS preference_rating_ingress_state(name TEXT PRIMARY KEY,cursor TEXT NOT NULL)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS preference_unresolved_ratings(sha256 TEXT PRIMARY KEY,score INTEGER NOT NULL,observed_at INTEGER NOT NULL,retry_after INTEGER NOT NULL DEFAULT 0)");
         }
         private void createFileRatings(SQLiteDatabase db){
             db.execSQL("CREATE TABLE IF NOT EXISTS file_ratings(sha256 TEXT PRIMARY KEY CHECK(length(sha256)=64),score INTEGER NOT NULL CHECK(score BETWEEN 0 AND 100),updated_at INTEGER NOT NULL)");
@@ -3814,17 +3822,21 @@ public final class NexusRegistry {
             try(Cursor c=db.rawQuery("SELECT score,updated_at FROM cloud_object_ratings WHERE account=? AND fs_id=? AND bytes=? AND modified=? AND md5=?",args)){
                 if(c.moveToFirst()){
                     int score=c.getInt(0);long stamp=c.getLong(1);
-                    if(score<0)db.delete("file_ratings","sha256=? AND updated_at<=?",new String[]{sha,Long.toString(stamp)});
-                    else{
+                    enqueuePreferenceRating(db,sha,score,stamp);
+                    boolean current=!exists(db,"SELECT 1 FROM preference_rating_clock WHERE sha256=? AND observed_at>?",sha,Long.toString(stamp));
+                    if(current&&score<0)db.delete("file_ratings","sha256=? AND updated_at<=?",new String[]{sha,Long.toString(stamp)});
+                    else if(current){
                         db.execSQL("INSERT OR IGNORE INTO file_ratings(sha256,score,updated_at) VALUES(?,?,?)",new Object[]{sha,score,stamp});
                         db.execSQL("UPDATE file_ratings SET score=?,updated_at=? WHERE sha256=? AND updated_at<=?",new Object[]{score,stamp,sha,stamp});
                     }
+                    if(current)db.execSQL("INSERT OR REPLACE INTO preference_rating_clock(sha256,score,observed_at) VALUES(?,?,?)",new Object[]{sha,score,stamp});
                     db.delete("cloud_object_ratings","account=? AND fs_id=? AND bytes=? AND modified=? AND md5=? AND updated_at=?",
                         new String[]{args[0],args[1],args[2],args[3],args[4],Long.toString(stamp)});
                 }
             }
             db.setTransactionSuccessful();
         }finally{db.endTransaction();helper.close();}
+        NexusPreferenceEvidence.nudge(app);
     }
     public int fileRating(String sha){
         requireRatingIdentity(sha);
@@ -3833,6 +3845,12 @@ public final class NexusRegistry {
             "SELECT score FROM file_ratings WHERE sha256=?",new String[]{sha})){
             return c.moveToFirst()?c.getInt(0):-1;
         }finally{helper.close();}
+    }
+    public Long fileRatingObservedAt(String sha,int score){
+        requireRatingIdentity(sha);
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery("SELECT updated_at FROM file_ratings WHERE sha256=? AND score=?",
+            new String[]{sha,Integer.toString(score)})){return c.moveToFirst()?c.getLong(0):null;}finally{helper.close();}
     }
     public boolean clearFileRatingIf(String sha,int expected){
         requireRatingIdentity(sha);
@@ -3843,18 +3861,38 @@ public final class NexusRegistry {
                 new String[]{sha,Integer.toString(expected)})==1;
         }finally{helper.close();}
     }
-    public void setFileRating(String sha,int score){
+    /** Only explicit owner writes and independently resolved exact cloud
+     * owner ratings use this journal. Publication inheritance and technical
+     * metadata updates intentionally do not. */
+    private static void enqueuePreferenceRating(SQLiteDatabase db,String sha,int score,long stamp){
+        db.execSQL("INSERT OR IGNORE INTO preference_owner_events(sha256,score,observed_at) VALUES(?,?,?)",
+            new Object[]{sha,score,stamp});
+    }
+    public void setFileRating(String sha,int score){setFileRating(sha,score,true);}
+    public void setKnowledgeRating(String sha,int score){setFileRating(sha,score,false);}
+    private void setFileRating(String sha,int score,boolean mediaPreference){
         requireRatingIdentity(sha);
         if(score < -1 || score > 100)throw new IllegalArgumentException("Invalid manual rating");
         Database helper=new Database(app);
+        SQLiteDatabase db=helper.getWritableDatabase();
+        db.beginTransactionNonExclusive();
         try{
-            SQLiteDatabase db=helper.getWritableDatabase();
-            if(score==-1){db.delete("file_ratings","sha256=?",new String[]{sha});return;}
-            ContentValues row=new ContentValues();
-            row.put("sha256",sha);row.put("score",score);row.put("updated_at",System.currentTimeMillis());
-            if(db.insertWithOnConflict("file_ratings",null,row,SQLiteDatabase.CONFLICT_REPLACE)<0)
-                throw new IllegalStateException("File rating was not stored");
-        }finally{helper.close();}
+            long stamp=System.currentTimeMillis();
+            if(score==-1)db.delete("file_ratings","sha256=?",new String[]{sha});
+            else{
+                ContentValues row=new ContentValues();
+                row.put("sha256",sha);row.put("score",score);row.put("updated_at",stamp);
+                if(db.insertWithOnConflict("file_ratings",null,row,SQLiteDatabase.CONFLICT_REPLACE)<0)
+                    throw new IllegalStateException("File rating was not stored");
+            }
+            if(mediaPreference){
+                db.execSQL("INSERT OR REPLACE INTO preference_rating_clock(sha256,score,observed_at) VALUES(?,?,?)",new Object[]{sha,score,stamp});
+                db.delete("preference_nonmedia_ratings","sha256=?",new String[]{sha});
+                enqueuePreferenceRating(db,sha,score,stamp);
+            }else db.execSQL("INSERT OR IGNORE INTO preference_nonmedia_ratings(sha256) VALUES(?)",new Object[]{sha});
+            db.setTransactionSuccessful();
+        }finally{db.endTransaction();helper.close();}
+        if(mediaPreference)NexusPreferenceEvidence.nudge(app);
     }
     public File original(Item item) throws IOException{
         if(item==null||!item.sha256.matches("[0-9a-f]{64}"))

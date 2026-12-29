@@ -210,7 +210,7 @@ internal object NexusKnowledgeFiles {
         val recovered=operationalMetadata(c,pin,signal)
         if(head!=null&&binding(head)==pin){
             NexusResultIndex.published(c){listOf(NexusResultIndex.knowledge(recovered))}
-            if(profile=="K01")runCatching{NexusK07IntakeQueue.wake(c)}
+            if(profile=="K01")runCatching{NexusK07IntakeQueue.characterChanged(c,recovered)}
         }
         return recovered
     }
@@ -419,7 +419,7 @@ internal object NexusKnowledgeFiles {
                 save(c,head,row)
             }
         }
-        if(pin.profile=="K01")runCatching{NexusK07IntakeQueue.wake(c)}
+        if(pin.profile=="K01")runCatching{current(c,pin.namespace)?.let{NexusK07IntakeQueue.characterChanged(c,it)}}
     }
     private fun fullEvolutionOpening(admission:NexusNativeTaskOptions.Admission)=p.copy(admission.trust)
         .put("resources",admission.resources).put("maximumStoreBytes",admission.maximumStoreBytes)
@@ -465,7 +465,7 @@ internal object NexusKnowledgeFiles {
         }
         return null
     }
-    fun directEvolution(c:Context,selectedRow:JSONObject,request:JSONObject,key:android.net.Uri?,signal:CancellationSignal):JSONObject{
+    fun directEvolution(c:Context,selectedRow:JSONObject,request:JSONObject,key:android.net.Uri?,signal:CancellationSignal,beforeCommit:()->Unit={}):JSONObject{
         val pin=binding(selectedRow)
         require(pin.profile in setOf("K01","K02","K03","K04","K05","K06"))
         val dir=folder(c,pin.namespace)
@@ -605,12 +605,13 @@ internal object NexusKnowledgeFiles {
                     }
                     NexusKnowledgeCapabilities.apply(row,verified.getJSONObject("signedCapabilities"))
                     val target=File(dir,sha+".asterion");require(target.canonicalFile==target)
+                    beforeCommit()
                     if(!target.exists())require(stage.renameTo(target))
                     else require(target.length()==bytes)
                     save(c,File(dir,sha+".json"),row)
                     save(c,File(dir,"head.json"),row)
                     NexusResultIndex.published(c){listOf(NexusResultIndex.knowledge(row))}
-                    if(pin.profile=="K01")runCatching{NexusK07IntakeQueue.wake(c)}
+                    if(pin.profile=="K01")runCatching{NexusK07IntakeQueue.characterChanged(c,row)}
                     return JSONObject().put("state","evolved").put("row",row).put("qualityAccepted",false).apply{
                         response.optJSONObject("themeImpact")?.let{put("themeImpact",it)}
                     }
@@ -1114,7 +1115,7 @@ internal object NexusKnowledgeFiles {
                     if(exact!==retained)save(c,rowFile,exact)
                     if(old==null)save(c,File(directory,"head.json"),exact)
                     NexusResultIndex.published(c){listOf(NexusResultIndex.knowledge(exact))}
-                    if(old==null)runCatching{NexusK07IntakeQueue.wake(c)}
+                    if(old==null)runCatching{NexusK07IntakeQueue.characterChanged(c,exact)}
                     return exact
                 }
                 val missing=receipt.optJSONArray("missingObligations")
@@ -1135,7 +1136,7 @@ internal object NexusKnowledgeFiles {
                 // independently admitted Character files have an exact head.
                 if(old==null)save(c,File(directory,"head.json"),row)
                 NexusResultIndex.published(c){listOf(NexusResultIndex.knowledge(row))}
-                if(old==null)runCatching{NexusK07IntakeQueue.wake(c)}
+                if(old==null)runCatching{NexusK07IntakeQueue.characterChanged(c,row)}
                 return row
             }finally{stage.delete()}
         }}
@@ -1149,7 +1150,7 @@ internal object NexusKnowledgeFiles {
                     signedCreator:NexusSignedCreatorTask.Authority?=null,
                     writtenSource:NexusDirectWrittenCreator.Source?=null,
                     conceptSource:NexusDirectWrittenCreator.Source?=null,
-                    referenceSources:NexusDirectReferenceCreator.Sources?=null):JSONObject{
+                    referenceSources:NexusDirectReferenceCreator.Sources?=null,beforeCommit:()->Unit={}):JSONObject{
         require(studyBase==null||parents!=null)
         if(proposal!=null)require(parents==null&&proposal.ordinal in 0 until 256&&p.sha.matches(proposal.digest))
         val independent=producer.kind=="knowledge"
@@ -1431,10 +1432,16 @@ internal object NexusKnowledgeFiles {
                     signedCreator?.let{row.put("signedCreator",it.task.receipt())}
                     writtenSource?.let{row.put("title",it.name).put("writtenSourceSha256",it.sha)
                         .put("authoredWrittenMethodology",true).put("writtenPolicyInspected",true)}
-                    conceptSource?.let{row.put("title",it.name).put("conceptSourceSha256",it.sha).put("conceptAuthored",true);if(motionPhaseIntent)row.put("motionPhaseIntent",true)}
+                    conceptSource?.let{
+                        row.put("title",it.name).put("conceptSourceSha256",it.sha).put("conceptAuthored",true)
+                        it.originalReceipt?.let{proof->row.put("conceptAuthorship","native-autonomous").put("conceptSourceReceipt",proof).put("personalApproval",false)}
+                        if(motionPhaseIntent)row.put("motionPhaseIntent",true)
+                    }
                     referenceSources?.let{source->
                         row.put("title",source.title).put("referenceConstruction",true)
                             .put("referenceCount",source.evidence.size)
+                        if(source.observedLibrary)row.put("autonomousLibrarySource",true)
+                            .put("sourceOriginals",JSONArray(source.evidence.map{it.sha}))
                         if(artistReferenceDynamics)row.put("artistReferenceDynamics",true)
                         if(artistAcquiredDescriptions)row.put("artistAcquiredDescriptions",true)
                         source.identity?.let{row.put("directReferenceIdentity",it)}
@@ -1513,6 +1520,8 @@ internal object NexusKnowledgeFiles {
                     // manifest, exact namespace, closure and file extent. Do
                     // not expose a new file under its stable name before that.
                     fun retainExact(){
+                        beforeCommit()
+                        referenceSources?.recheck?.invoke()
                         if(checked==stage)java.nio.file.Files.createLink(target.toPath(),stage.toPath())
                         save(c,File(directory,sha+".json"),row)
                         if(old==null||advanceIndependent)save(c,head,row)
@@ -1528,7 +1537,7 @@ internal object NexusKnowledgeFiles {
                         runCatching{NexusCreatorLabFeedback.enqueue(c,binding(row))}
                     }
                     row.put("selected",old==null||advanceIndependent)
-                    if(profile=="K01"&&(old==null||advanceIndependent))runCatching{NexusK07IntakeQueue.wake(c)}
+                    if(profile=="K01"&&(old==null||advanceIndependent))runCatching{NexusK07IntakeQueue.characterChanged(c,row)}
                     if(comparison!=null)row.put("comparison",comparison)
                     row
                 }

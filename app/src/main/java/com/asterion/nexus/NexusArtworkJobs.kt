@@ -82,8 +82,11 @@ internal object NexusArtworkJobs {
             request.optString("subjectLocalizerDigest").takeIf(p.sha::matches))
     }
     @Synchronized fun enqueue(c:Context,pin:NexusPrivateReviewSource.Binding,selected:List<JSONObject>,w:Int,h:Int,seed:String,
-                              project:String?,plan:NexusArtworkPlan,signal:CancellationSignal,variation:Variation?=null,privateReview:NexusArtworkPrivateReview.Opening?=null):String{
+                              project:String?,plan:NexusArtworkPlan,signal:CancellationSignal,variation:Variation?=null,privateReview:NexusArtworkPrivateReview.Opening?=null,
+                              originalInitiative:String?=null,originalBrief:String?=null):String{
         require(pin.profile in setOf("E01","E02")&&(if(privateReview==null)pin.kind=="integrated" else pin.kind=="candidate"&&privateReview.pin==pin&&variation==null))
+        require((originalInitiative==null)==(originalBrief==null))
+        if(originalInitiative!=null)require(p.uuid.matches(originalInitiative)&&!originalBrief.isNullOrBlank()&&privateReview==null&&variation==null)
         privateReview?.let{NexusArtworkPrivateReview.requireSame(c,it,signal)}
         NexusCanvasCapacity.pixels(w,h)
         val knowledge=JSONArray(selected.map{row->
@@ -106,6 +109,7 @@ internal object NexusArtworkJobs {
             .put("knowledge",knowledge).put("width",w).put("height",h).put("seed",seed).put("project",project.orEmpty())
             .put("plan",requestedPlan.wire()).put("head",checkNotNull(grid.artworkHead)).put("gridWidth",grid.w).put("gridHeight",grid.h)
             .also{if(grid.packedTexture)it.put("packedTexture",true)}
+        originalInitiative?.let{request.put("originalInitiative",it).put("originalBrief",checkNotNull(originalBrief))}
         privateReview?.let{request.put("privateReviewJob",it.job).put("privateReviewGrant",it.targetGrantPin)}
         // Pin only a previously retained exact specialist. Old jobs and
         // controlled variations cannot silently acquire a later sidecar.
@@ -243,9 +247,10 @@ class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){
             var saved:NexusIntegratedResults.Saved?=null
             var privateSaved:NexusArtworkPrivateReview.Result?=null
             var last=0L
-            val production=if(privateReview==null)NexusBackgroundLearningDemand.production(c)else null
+            val production=if(q.has("originalInitiative"))NexusBackgroundLearningDemand.observe(c,signal)
+                else if(privateReview==null)NexusBackgroundLearningDemand.production(c)else null
             production.use{NexusIntegratedExecutables.learningLease(c,pin.profile){
-                NexusProgressiveCanvas.run(c,pin,if(pin.profile=="E02")"Original realistic photograph" else "Original anime illustration",width,height,q.getString("seed"),knowledge,null,null,signal,
+                NexusProgressiveCanvas.run(c,pin,q.optString("originalBrief").takeIf{it.isNotBlank()} ?: if(pin.profile=="E02")"Original realistic photograph" else "Original anime illustration",width,height,q.getString("seed"),knowledge,null,null,signal,
                     approved=frame,project=if(privateReview==null)project else null,artwork=plan,
                     subjectLocalizerDigest=q.optString("subjectLocalizerDigest").takeIf(p.sha::matches),
                     onSaved=if(privateReview==null)({saved=it})else null,privateReview=privateReview,

@@ -70,6 +70,8 @@ object AppPower {
                 step{AsterionDownloadWorker.schedule(app)}
                 step{RounderDispatch.scanAsync(app)}
                 step{com.asterion.nexus.NexusOrganizationJob.schedule(app,immediate=true)}
+                step{com.asterion.nexus.NexusInitiativeWorker.ensure(app)}
+                step{com.asterion.nexus.NexusInitiativeWorker.wakeAll(app)}
                 step{com.asterion.nexus.NexusCloudPublication.restoreAsync(app)}
                 step{NduCloudScheduler.restoreAfterPowerOn(app)}
             }

@@ -1,0 +1,198 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.net.Uri
+import android.os.CancellationSignal
+import android.os.OperationCanceledException
+import com.ailm.android.runtime.LocalDatabase
+import com.ailm.android.runtime.NexusCharacterNeeds
+import com.ailm.android.runtime.StandaloneRuntime
+import com.azrael.pixivdumpsync.AppPower
+import com.azrael.pixivdumpsync.NduSettings
+import com.openlocal.office.core.FgTeraboxDocumentsProvider
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** A bounded native work slice over durable, identity-keyed Library needs.
+ * File existence and independent downstream quality remain separate facts. */
+internal object NexusKnowledgeAutonomy {
+    private val p=NexusCorpusProtocol
+    internal fun rosterRegistered(c:Context,entries:Collection<Pair<String,String>>){
+        if(entries.isEmpty())return
+        val valid=entries.filter{(series,character)->series.matches(Regex("SE[0-9]+(?:-[0-9]+)?"))&&
+            character.matches(Regex("CH[0-9]+(?:-[0-9]+)?"))}
+        if(valid.isEmpty())return
+        StandaloneRuntime.initialize(c)
+        LocalDatabase(c).use{db->NexusCharacterNeeds(db).apply{install();roster(valid)}}
+    }
+    private fun original(c:Context,s:NexusCharacterNeeds.Source):Uri?{
+        if(s.account==null)return Uri.parse(s.uri).takeUnless{it.authority==FgTeraboxDocumentsProvider.AUTHORITY}
+        if(!NduSettings.hasAccount(c,s.account))return null
+        return FgTeraboxDocumentsProvider.uriForAccountVersion(s.account,checkNotNull(s.path),s.size,
+            checkNotNull(s.fileId),s.modified,checkNotNull(s.md5))
+    }
+    private fun existing(c:Context,s:NexusCharacterNeeds.Source,signal:CancellationSignal):JSONObject?{
+        val filter=NexusResultIndex.Filter(profile="K01",knowledgeOnly=true,query=s.name)
+        var cursor:NexusResultIndex.Cursor?=null
+        do{
+            signal.throwIfCanceled()
+            val page=NexusResultIndex.page(c,filter,cursor,32)
+            for(item in page.items){
+                val row=NexusKnowledgeFiles.current(c,item.ref.id)?:continue
+                if(row.optString("directReferenceIdentity")==s.character&&row.optString("directReferenceSeries")==s.seriesName)return row
+            }
+            cursor=page.next
+            if(cursor==null)require(!page.incomplete){"Incomplete retained Knowledge inventory"}
+        }while(cursor!=null)
+        return null
+    }
+    internal fun checkEvidence(c:Context,proof:JSONArray,signal:CancellationSignal){
+        LocalDatabase(c).use{db->
+            val source=NexusCharacterNeeds(db)
+            for(i in 0 until proof.length()){
+                signal.throwIfCanceled()
+                val row=proof.getJSONObject(i);val live=source.current(row.getInt("image"),signal)
+                require(live!=null&&live.sha==row.getString("sha")&&live.character==row.getString("character")&&
+                    live.series==row.getString("series")&&original(c,live)!=null){"Autonomous study source identity or original changed"}
+            }
+        }
+    }
+    internal fun contradicted(c:Context,row:JSONObject,signal:CancellationSignal):Boolean{
+        if(!row.optBoolean("autonomousLibrarySource")||row.optBoolean("independentCreatorAdmitted")||
+            row.optBoolean("collectionIndependentlyAdmitted"))return false
+        val roots=row.optJSONArray("sourceOriginals")?:return false
+        return LocalDatabase(c).use{db->
+            val query=NexusCharacterNeeds(db)
+            val studied=runCatching{query.evidenceForNamespace(row.getString("namespace"))}.getOrDefault(emptyList())
+                .flatMap{raw->val array=if(raw.isBlank())JSONArray()else JSONArray(raw)
+                    (0 until array.length()).map(array::getJSONObject).filter{it.optString("studyOutcome")=="evolved"}.map{it.getString("sha")}}
+            ((0 until roots.length()).map(roots::getString)+studied).distinct().any{
+                query.contradiction(it,row.getString("directReferenceIdentity"),signal)
+            }
+        }
+    }
+    fun runSlice(c:Context,stop:()->Boolean):Boolean{
+        val power=AppPower.ticket(c)
+        if(stop()||!AppPower.current(c,power))return false
+        val signal=CancellationSignal()
+        val watcher=Thread{
+            try{while(!Thread.currentThread().isInterrupted&&!signal.isCanceled){
+                if(stop()||!AppPower.current(c,power)){signal.cancel();return@Thread}
+                Thread.sleep(150)
+            }}catch(_:InterruptedException){}
+        }.apply{isDaemon=true;start()}
+        try{
+            StandaloneRuntime.initialize(c)
+            val observations=try{NexusKnowledgeObservationQueue.advance(c,signal)}
+                catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){false}
+            return LocalDatabase(c).use{db->
+                val needs=NexusCharacterNeeds(db);needs.install()
+                val scanned=needs.discover(128)||observations
+                val need=needs.next()?:return@use scanned
+                val history=needs.evidence(need)
+                val prior=if(history.isBlank())JSONArray()else JSONArray(history)
+                val unobserved=(0 until prior.length()).map(prior::getJSONObject)
+                    .filter{it.has("study")&&!it.has("studyOutcome")}.groupBy{it.getString("study")}
+                for((id,entries) in unobserved){
+                    val journal=NexusKnowledgeStudyQueue.read(c,id)
+                    val state=journal?.optString("state")
+                    if(state !in setOf("complete","comparison-retained","failed")){
+                        needs.finish(need,"awaiting-study",need.namespace,prior.toString(),"Exact independent study remains pending",15L*60*1000)
+                        return@use scanned
+                    }
+                    val outcome=if(state=="complete"&&journal?.optString("detail")?.startsWith("No supported new measurement")!=true)
+                        "evolved" else state.orEmpty()
+                    entries.forEach{it.put("studyOutcome",outcome)}
+                    // Study completion, no-change and failed comparisons are
+                    // independent facts. A failed trial is never a revision.
+                    needs.finish(need,"study-$outcome",need.namespace,prior.toString(),"Actual independent study result: $outcome",0L)
+                    return@use true
+                }
+                // Corrections of the exact source revoke use of the unaccepted
+                // autonomous recognition hypothesis, not private file custody.
+                val saved=need.namespace?.let{NexusKnowledgeFiles.current(c,it)}
+                if(need.namespace!=null&&saved==null){
+                    needs.finish(need,"withdrawn",need.namespace,history,"Previously selected Knowledge removed",null)
+                    return@use true
+                }
+                if(saved!=null&&contradicted(c,saved,signal)){
+                    needs.finish(need,"awaiting-correction",need.namespace,history,"Owner corrected an exact source identity",null)
+                    return@use true
+                }
+                val selected=linkedMapOf<Uri,NexusCharacterNeeds.Source>()
+                var after=0
+                try{
+                    do{
+                        val batch=needs.sources(need,after,32,signal)
+                        for(s in batch){
+                            val uri=original(c,s)?:continue
+                            if(!p.sha.matches(s.sha)||selected.values.any{it.sha==s.sha})continue
+                            if((0 until prior.length()).any{prior.getJSONObject(it).optString("sha")==s.sha})continue
+                            selected[uri]=s
+                            if(selected.size>=2)break
+                        }
+                        after=batch.lastOrNull()?.image?:after
+                    }while(batch.isNotEmpty()&&selected.size<2)
+                    if(selected.isEmpty()){
+                        needs.finish(need,"awaiting-evidence",need.namespace,history,"No new exact usable original",null)
+                        return@use true
+                    }
+                    val first=selected.values.first()
+                    val match=NexusK07Transfer.characterLookup(c,first.name,first.seriesName,signal).singleOrNull{
+                        it.optJSONObject("character")?.optString("canonicalId")==need.character&&
+                            it.optJSONObject("series")?.optString("canonicalId")==need.series
+                    }
+                    if(match==null){
+                        needs.finish(need,"waiting-taxonomy",need.namespace,history,"Exact signed identity not resolved",30L*60*1000)
+                        return@use scanned
+                    }
+                    val associated=NexusKnowledgeQuestions.characterLink(match.getJSONObject("character"))?.let{
+                        NexusKnowledgeFiles.resolveAssociatedCharacter(c,it,signal)
+                    }
+                    val retained=associated?.let{NexusKnowledgeFiles.current(c,it.getString("namespace"))}
+                        ?:need.namespace?.let{NexusKnowledgeFiles.current(c,it)}?:existing(c,first,signal)
+                    if(retained!=null){
+                        val ns=retained.getString("namespace")
+                        // Do not infer new native facts from a selected
+                        // Character: the existing file-owned study performs
+                        // independently measured updates, never E09 replacement.
+                        if(selected.size>=2&&NexusKnowledgeFiles.canEvolveLocally(c,retained)){
+                            val proof=JSONArray(selected.values.map{JSONObject().put("image",it.image).put("sha",it.sha)
+                                .put("character",it.character).put("series",it.series)})
+                            val id=NexusKnowledgeStudyQueue.enqueue(c,retained,"Previously unresolved exact Library observations",
+                                selected.keys.toList(),emptyList(),emptyList(),0,"",null,signal,proof)
+                            for(i in 0 until proof.length())prior.put(proof.getJSONObject(i).put("study",id))
+                            needs.finish(need,"study-submitted",ns,prior.toString(),"File-owned study queued: $id",15L*60*1000)
+                        }else needs.finish(need,"existing",ns,history,"Existing signed Character; no qualified new study",null)
+                        return@use true
+                    }
+                    if(selected.size<2){
+                        needs.finish(need,"waiting-independent-original",null,history,"Insufficient distinct exact originals",null)
+                        return@use true
+                    }
+                    fun current(){
+                        signal.throwIfCanceled()
+                        require(selected.all{(uri,old)->
+                            val live=needs.current(old.image,signal)
+                            live!=null&&live.sha==old.sha&&live.character==need.character&&live.series==need.series&&original(c,live)==uri
+                        }){"Source identity, original or authorization changed"}
+                    }
+                    current()
+                    val member=NexusDirectCharacterLookup.Member(first.name,first.seriesName,first.character,null,indexed=match)
+                    val row=NexusDirectReferenceCreator.run(c,"K01",first.name,"Corroborated current Library identity observations.",
+                        first.seriesName,first.character,selected.keys.toList(),member,null,"",signal,selected.mapValues{it.value.sha},::current)
+                    require(row.optString("profile")=="K01"&&row.optString("directReferenceIdentity")==need.character)
+                    for(s in selected.values)prior.put(JSONObject().put("image",s.image).put("sha",s.sha).put("proof",s.proof))
+                    needs.finish(need,"retained-native",row.getString("namespace"),prior.toString(),
+                        "Signed native closure; independent downstream acceptance remains separate",null)
+                    true
+                }catch(cancel:OperationCanceledException){throw cancel}
+                catch(e:Exception){
+                    signal.throwIfCanceled()
+                    needs.finish(need,"retry",need.namespace,history,e.javaClass.simpleName,30L*60*1000)
+                    scanned
+                }
+            }
+        }finally{watcher.interrupt();signal.cancel()}
+    }
+}

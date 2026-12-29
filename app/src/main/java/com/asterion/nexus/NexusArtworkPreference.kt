@@ -19,22 +19,30 @@ internal object NexusArtworkPreference {
     private const val DIM=12
     private const val LATENT="nexus.e01-learned-visual-preference/1"
     private const val LATENT_BANK="nexus.e01-learned-visual-preference-bank/1"
-    private class Database(c:Context):SQLiteOpenHelper(c,"nexus-e01-preference.sqlite",null,4){
+    private class Database(c:Context):SQLiteOpenHelper(c,"nexus-e01-preference.sqlite",null,5){
         private fun library(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE library_observations(id TEXT PRIMARY KEY, sha TEXT NOT NULL, source TEXT NOT NULL, cohort TEXT NOT NULL, embedding TEXT NOT NULL)")
         }
+        private fun shared(db:SQLiteDatabase){
+            db.execSQL("""CREATE TABLE personal_vectors(k TEXT PRIMARY KEY, sha TEXT NOT NULL, cohort TEXT NOT NULL,
+                space TEXT NOT NULL, revision TEXT NOT NULL, receipt TEXT NOT NULL, event TEXT NOT NULL,
+                source TEXT, observed INTEGER NOT NULL, exported INTEGER NOT NULL DEFAULT 0, revoked INTEGER NOT NULL DEFAULT 0,
+                retry_at INTEGER NOT NULL DEFAULT 0, issue TEXT, withdraw_at INTEGER NOT NULL DEFAULT 0)""")
+            db.execSQL("CREATE INDEX personal_vectors_revocation ON personal_vectors(revoked,k)")
+        }
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE observations(sha TEXT PRIMARY KEY, rating_sha TEXT NOT NULL, cohort TEXT NOT NULL, score INTEGER NOT NULL CHECK(score BETWEEN 0 AND 100), features TEXT NOT NULL,embedding TEXT)")
-            library(db)
+            library(db);shared(db)
         }
         override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){
-            require(old in 1..3&&new==4)
+            require(old in 1..4&&new==5)
             if(old==1){
                 db.execSQL("ALTER TABLE observations ADD COLUMN rating_sha TEXT NOT NULL DEFAULT ''")
                 db.execSQL("UPDATE observations SET rating_sha=sha")
             }
             if(old<3)db.execSQL("ALTER TABLE observations ADD COLUMN embedding TEXT")
-            library(db)
+            if(old<4)library(db)
+            shared(db)
         }
     }
     private fun file(c:Context)=AtomicFile(File(c.noBackupFilesDir,"e01-preference-model.json"))
@@ -171,6 +179,182 @@ internal object NexusArtworkPreference {
             put("id",id);put("sha",asset.getString("originalSha256"));put("source",evidence.toString())
             put("cohort",JSONArray(keys.sorted()).toString());put("embedding",embedding.toString())
         },SQLiteDatabase.CONFLICT_REPLACE)}
+    }
+    /** Bridge already acquired E01 observations into the single personal
+     * understanding, without generating a second opinion event or running
+     * image generation. The original owner rating remains owned by the
+     * ordinary rating/evidence path. Native vectors are bound to their
+     * exact encoder revision, byte source and independently retained receipt.
+     * Revoked source grants retract only their corresponding representation. */
+    private data class SharedVector(val key:String,val sha:String,val cohort:String,val source:JSONObject?,
+                                    val embedding:JSONObject,val event:String?=null,val observed:Long=0)
+    private fun sharedCohort(source:JSONObject?,raw:String,sha:String):String{
+        val exact=source?.optJSONObject("provenance")?.optString("sourceWork")?.takeIf{it.isNotBlank()}
+        if(exact!=null)return "publisher-work:"+NexusCorpusProtocol.digest(exact)
+        val groups=runCatching{JSONArray(raw)}.getOrDefault(JSONArray())
+        val stable=(0 until groups.length()).mapNotNull{groups.optString(it).takeIf{key->key.isNotBlank()&&key!=sha}}
+            .distinct().sorted()
+        // Source observations lacking a defensible independent group
+        // cannot become singleton holdouts merely because hashes differ.
+        return if(stable.isEmpty())"visual:unlocalized" else "visual-group:"+NexusCorpusProtocol.digest(stable.first())
+    }
+    private fun visualSpace(row:JSONObject)=
+        "E01.artwork.latent/"+NexusCorpusProtocol.digest(latentBinding(row).apply{remove("revision")})
+    private fun visualReceipt(sha:String,source:JSONObject?,row:JSONObject)=NexusCorpusProtocol.digest(
+        JSONObject().put("schema","nexus.personal.native-artwork-representation/1")
+            .put("sourceSha256",sha).put("observation",row).put("sourceGrant",source?:JSONObject.NULL))
+    private fun workFor(sha:String,cohort:String)=NexusPersonalUnderstanding.Work("Artworks","sha:$sha",cohort)
+    private fun sharedBatch(c:Context,stop:()->Boolean):List<SharedVector>{
+        val result=ArrayList<SharedVector>()
+        Database(c).use{h->
+            val db=h.readableDatabase
+            db.rawQuery("""SELECT o.sha,o.rating_sha,o.cohort,o.embedding,v.event,v.observed FROM observations o
+                LEFT JOIN personal_vectors v ON v.k='generated:'||o.sha
+                WHERE o.embedding IS NOT NULL AND o.sha=o.rating_sha AND (v.exported IS NULL OR v.exported=0)
+                AND COALESCE(v.revoked,0)=0 AND COALESCE(v.retry_at,0)<=?
+                ORDER BY o.sha LIMIT 16""",arrayOf(System.currentTimeMillis().toString())).use{rows->
+                while(rows.moveToNext()&&!stop()){
+                    val sha=rows.getString(0);val row=JSONObject(rows.getString(3))
+                    result.add(SharedVector("generated:$sha",sha,sharedCohort(null,rows.getString(2),sha),null,row,
+                        if(rows.isNull(4))null else rows.getString(4),rows.getLong(5)))
+                }
+            }
+            db.rawQuery("""SELECT o.id,o.sha,o.source,o.cohort,o.embedding,v.event,v.observed FROM library_observations o
+                LEFT JOIN personal_vectors v ON v.k='library:'||o.id
+                WHERE (v.exported IS NULL OR v.exported=0) AND (v.revoked IS NULL OR v.revoked=0)
+                AND COALESCE(v.retry_at,0)<=? ORDER BY o.id LIMIT 16""",arrayOf(System.currentTimeMillis().toString())).use{rows->
+                while(rows.moveToNext()&&!stop()){
+                    val sha=rows.getString(1);val evidence=JSONObject(rows.getString(2))
+                    result.add(SharedVector("library:"+rows.getString(0),sha,sharedCohort(evidence,rows.getString(3),sha),evidence,
+                        JSONObject(rows.getString(4)),if(rows.isNull(5))null else rows.getString(5),rows.getLong(6)))
+                }
+            }
+        }
+        return result
+    }
+    private fun liveSource(c:Context,source:JSONObject):Boolean=try{NexusCorpusEvidence.checkPinned(c,source);true}
+        catch(e:NexusCorpusProtocol.Denied){if(e.code=="REVOKED")false else throw e}
+    private fun liveSource(reader:NexusCorpusEvidence.Reader,source:JSONObject):Boolean=try{NexusCorpusEvidence.checkPinned(reader,source);true}
+        catch(e:NexusCorpusProtocol.Denied){if(e.code=="REVOKED")false else throw e}
+    private fun revokeVector(c:Context,key:String,sha:String,cohort:String,space:String,revision:String,event:String){
+        // Durably reserve a distinct withdrawal event before crossing the
+        // authority DB boundary. A replay after process death is identical.
+        val withdrawnAt=Database(c).use{h->
+            val db=h.writableDatabase
+            db.execSQL("UPDATE personal_vectors SET withdraw_at=? WHERE k=? AND event=? AND withdraw_at=0",
+                arrayOf(System.currentTimeMillis(),key,event))
+            db.rawQuery("SELECT withdraw_at FROM personal_vectors WHERE k=? AND event=?",arrayOf(key,event)).use{
+                if(it.moveToFirst())it.getLong(0)else 0L
+            }
+        }
+        if(withdrawnAt==0L)return
+        if(event.isNotBlank()&&space.isNotBlank()&&revision.isNotBlank())
+            NexusPersonalUnderstanding.retractRepresentation(c,workFor(sha,cohort),space,revision,
+                "native-e01-withdraw:"+NexusCorpusProtocol.digest(event+":"+withdrawnAt),withdrawnAt)
+        Database(c).use{h->
+            val db=h.writableDatabase;db.beginTransactionNonExclusive()
+            try{
+                db.execSQL("UPDATE personal_vectors SET revoked=1 WHERE k=? AND event=?",arrayOf(key,event))
+                // Alternative currently verified grants can recover the same
+                // source representation; they never add another rating.
+                db.execSQL("UPDATE personal_vectors SET exported=0,event='',observed=0,retry_at=0,withdraw_at=0 WHERE sha=? AND space=? AND revision=? AND revoked=0",
+                    arrayOf(sha,space,revision))
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
+    }
+    /** Short durable export/revalidation slices. Existing E01 retained
+     * records can be reused even if its numerical training is not running. */
+    @Synchronized internal fun syncPersonal(c:Context,stop:()->Boolean):Boolean{
+        if(stop()||Thread.currentThread().isInterrupted)return false
+        var progressed=false
+        val prefs=c.getSharedPreferences("nexus-personal-visual-frontier",Context.MODE_PRIVATE)
+        val evidenceRevision=NexusCorpusEvidence.revision(c)
+        // Recheck stored grants only on source-evidence changes. Scan the
+        // bounded retained-vector ledger, never enumerate the Library.
+        if(prefs.getString("checked",null)!=evidenceRevision){
+            val marker=if(prefs.getString("target",null)==evidenceRevision)prefs.getString("after","").orEmpty()else ""
+            val rows=Database(c).use{h->h.readableDatabase.rawQuery("""SELECT k,sha,cohort,space,revision,event,source
+                FROM personal_vectors WHERE source IS NOT NULL AND revoked=0 AND k>? ORDER BY k LIMIT 32""",arrayOf(marker)).use{r->
+                buildList{while(r.moveToNext())add(List(7){i->r.getString(i)})}
+            }}
+            var after=marker
+            NexusCorpusEvidence.Reader(c).use{reader->
+                for(row in rows){
+                    if(stop()||Thread.currentThread().isInterrupted)break
+                    val live=liveSource(reader,JSONObject(row[6]))
+                    if(!live){
+                        // Removing the vector cannot delete an independently
+                        // recorded rating, preference, or other observation.
+                        revokeVector(c,row[0],row[1],row[2],row[3],row[4],row[5])
+                        progressed=true
+                    }
+                    after=row[0]
+                    check(prefs.edit().putString("target",evidenceRevision).putString("after",after).commit())
+                }
+            }
+            if(rows.size<32&&(rows.isEmpty()||after==rows.last()[0])&&!stop()&&NexusCorpusEvidence.revision(c)==evidenceRevision){
+                check(prefs.edit().putString("checked",evidenceRevision).remove("target").remove("after").commit())
+            }
+            if(rows.isNotEmpty())progressed=true
+        }
+        for(value in sharedBatch(c,stop)){
+            if(stop()||Thread.currentThread().isInterrupted)break
+            // No opinion is emitted. A cleared rating stays unknown in
+            // the authority; the existing verified representation can
+            // still describe that work for a future supported prediction.
+            val source=value.source
+            var event=""
+            var space=""
+            var revision=""
+            var receipt=""
+            try{
+                val row=checkNotNull(latent(JSONObject().put("rgbaSha256",value.embedding.getString("fullRasterSha256"))
+                    .put("latentPreference",value.embedding)))
+                space=visualSpace(row);revision=row.getString("revision");receipt=visualReceipt(value.sha,source,row)
+                val prefix="native-e01:"+NexusCorpusProtocol.digest(value.key+":"+revision+":"+receipt)+":"
+                val observed=value.observed.takeIf{value.event?.startsWith(prefix)==true&&it>0}?:System.currentTimeMillis()
+                event=prefix+observed
+                val pendingWithdrawal=Database(c).use{h->h.readableDatabase.rawQuery(
+                    "SELECT withdraw_at FROM personal_vectors WHERE k=? AND event=?",arrayOf(value.key,event)).use{
+                        if(it.moveToFirst())it.getLong(0)else 0L
+                    }}
+                if(pendingWithdrawal>0){revokeVector(c,value.key,value.sha,value.cohort,space,revision,event);progressed=true;continue}
+                Database(c).use{h->h.writableDatabase.execSQL("""INSERT OR REPLACE INTO personal_vectors
+                    (k,sha,cohort,space,revision,receipt,event,source,observed,exported,revoked)
+                    VALUES(?,?,?,?,?,?,?,?,?,0,0)""",arrayOf(value.key,value.sha,value.cohort,space,revision,receipt,event,source?.toString(),observed))}
+                if(source!=null){
+                    val rights=source.optJSONObject("memoryRights")
+                    val authorized=rights!=null&&rights.opt("remember")==true&&rights.opt("learn")==true&&
+                        rights.optString("rightsReceipt").isNotBlank()&&row.optString("sourceOriginalSha256")==value.sha
+                    if(!authorized||!liveSource(c,source)){
+                        revokeVector(c,value.key,value.sha,value.cohort,space,revision,event)
+                        progressed=true;continue
+                    }
+                }
+                val array=row.getJSONArray("features")
+                val representation=NexusPersonalUnderstanding.Representation(space,revision,value.sha,
+                    (0 until array.length()).map{array.getDouble(it)},receipt)
+                NexusPersonalUnderstanding.recordRepresentation(c,workFor(value.sha,value.cohort),representation,event,observed)
+                // A rights change between export and commit is reconciled
+                // immediately rather than leaving a stale active vector.
+                if(source!=null&&!liveSource(c,source))revokeVector(c,value.key,value.sha,value.cohort,space,revision,event)
+                else Database(c).use{h->h.writableDatabase.execSQL("UPDATE personal_vectors SET exported=1 WHERE k=? AND event=?",arrayOf(value.key,event))}
+                progressed=true
+            }catch(e:Exception){
+                if(stop()||Thread.currentThread().isInterrupted)break
+                // Park only the failed source. Other independent native
+                // representations can continue; no success or evidence is
+                // invented for this export.
+                val retry=System.currentTimeMillis()+60_000L
+                Database(c).use{h->h.writableDatabase.execSQL("""INSERT INTO personal_vectors
+                    (k,sha,cohort,space,revision,receipt,event,source,observed,retry_at,issue)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(k) DO UPDATE SET retry_at=excluded.retry_at,issue=excluded.issue""",
+                    arrayOf(value.key,value.sha,value.cohort,space,revision,receipt,event,source?.toString(),
+                        event.substringAfterLast(':').toLongOrNull()?:value.observed.takeIf{it>0}?:System.currentTimeMillis(),retry,e.javaClass.simpleName))}
+            }
+        }
+        return progressed
     }
     @Synchronized internal fun rebuildLibraryPreferences(c:Context){rebuild(c)}
 
