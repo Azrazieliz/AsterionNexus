@@ -245,7 +245,7 @@ internal object NexusOriginalInitiative {
     }
     private fun chosen(w:JSONObject)=w.getJSONArray("ideas").getJSONObject(w.getInt("selected"))
     private fun authoredBrief(w:JSONObject):String{
-        w.optJSONObject("projectDuetSeed")?.let{source->return "Develop one independently composed original alternating vocal work for this established project cast, preserving each fictional performer's own voice."}
+        w.optJSONObject("projectDuetSeed")?.let{source->return if(source.optBoolean("parallel"))"Develop one independently composed original simultaneous a-cappella vocal work for this established project cast, preserving both fictional performers' distinct voices." else "Develop one independently composed original alternating vocal work for this established project cast, preserving each fictional performer's own voice."}
         val idea=w.optString("explicitBrief").takeIf{it.isNotBlank()}?:w.optString("derivedBrief").takeIf{it.isNotBlank()}?:chosen(w).getString("text")
         val design=w.optJSONObject("characterDesign")?:return idea
         return design.getString("designInstruction")+"\n"+idea
@@ -1586,7 +1586,7 @@ internal object NexusOriginalInitiative {
         NexusIntegratedResults.verify(file,saved,signal)
         val raw=checkNotNull(NexusIntegratedResults.observationReceipt(c,saved.id));val digest=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(raw))
         val native=NexusIntegratedResults.evolutionReceipt(c,saved.id,digest,signal).getJSONObject("nativeResult")
-        require(p.digest(NexusOriginalSceneDialogue.verified(native,scene))==source.getString("qualification")&&source.getString("key")==p.digest("original-duet/"+saved.sha+"/"+p.digest(scene)))
+        require(p.digest(NexusOriginalSceneDialogue.verified(native,scene))==source.getString("qualification")&&source.getString("key")==p.digest((if(source.optBoolean("parallel"))"original-parallel-duet/" else "original-duet/")+saved.sha+"/"+p.digest(scene)))
         return scene
     }
     private fun duetSound(c:Context,w:JSONObject,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal){
@@ -1594,8 +1594,19 @@ internal object NexusOriginalInitiative {
         require(source.getString("project")==project&&!w.has("explicitBrief")&&!w.has("derivedBrief"))
         try{
             val scene=duetSource(c,source,signal);val ideator=binding(c,w,"ideation")
-            val authored=w.optJSONObject("duetAuthorshipReceipt")?:nativeIdea(c,ideator,NexusOriginalDuet.request(scene),signal).also{
+            val authored=w.optJSONObject("duetAuthorshipReceipt")?:nativeIdea(c,ideator,if(source.optBoolean("parallel"))NexusOriginalParallelSong.request(scene)else NexusOriginalDuet.request(scene),signal).also{
                 w.put("duetAuthorshipReceipt",it);put(c,w)
+            }
+            if(source.optBoolean("parallel")){
+                val parallel=NexusOriginalParallelSong.source(scene,authored,ideator)
+                w.optJSONObject("parallelSongSource")?.let{require(p.same(it,parallel))}
+                w.put("parallelSongSource",parallel);put(c,w);checkInitiative(c,id,signal)
+                val result=NexusOriginalParallelSong.produce(c,parallel,id,project,pin,signal)
+                require(result.evidence.getBoolean("simultaneousHarmony")&&!result.evidence.getBoolean("independentQualityAccepted")&&result.evidence.getString("mixSha256")==result.mix.item.sha256)
+                w.put("originalParallelSongUse",result.evidence).put("actualMasterCorrection",checkNotNull(result.mix.correction));put(c,w)
+                checkInitiative(c,id,signal)
+                finish(c,w,JSONObject().put("stems",JSONArray(result.stems.map(::output))).put("mix",delivery(result.mix.item)),result.mix.item)
+                return
             }
             val duet=NexusOriginalDuet.proof(scene,authored,ideator)
             val arrangement=checkNotNull(NexusOriginalMusicDirection.parse(authored.getString("text")))
@@ -1616,7 +1627,7 @@ internal object NexusOriginalInitiative {
             finish(c,w,JSONObject().put("stems",JSONArray(result.stems.map(::output))).put("mix",delivery(result.mix.item)),result.mix.item)
         }catch(e:OperationCanceledException){throw e}catch(e:Exception){
             if(NexusResidentBudget.retryablePressure(e))throw e
-            signal.throwIfCanceled();failure(c,w,"native-original-alternating-duet-unqualified",JSONObject().put("source",source.getString("key")).put("failureType",e.javaClass.simpleName))
+            signal.throwIfCanceled();failure(c,w,if(source.optBoolean("parallel"))"native-original-parallel-duet-unqualified" else "native-original-alternating-duet-unqualified",JSONObject().put("source",source.getString("key")).put("failureType",e.javaClass.simpleName))
             phase(c,w,"unfinished","Exact acquired joint role-score or measured performer/master delivery could not qualify; earlier works and actual private parts preserved")
         }
     }
@@ -2492,11 +2503,14 @@ internal object NexusOriginalInitiative {
                 signal.throwIfCanceled();val scene=prior.optJSONObject("projectSceneDialogue")?:continue
                 if(scene.getJSONArray("actors").length()!=2)continue
                 val proof=prior.optJSONObject("originalSceneQualification")?:continue;val result=prior.getJSONObject("result")
-                val key=p.digest("original-duet/"+result.getString("sha")+"/"+p.digest(scene))
-                if(read(c){db->db.rawQuery("SELECT 1 FROM visual_reference_uses WHERE source=? AND profile='E05'",arrayOf(key)).use{it.moveToFirst()}})continue
+                val keyA=p.digest("original-duet/"+result.getString("sha")+"/"+p.digest(scene))
+                val keyB=p.digest("original-parallel-duet/"+result.getString("sha")+"/"+p.digest(scene))
+                fun reserved(key:String)=read(c){db->db.rawQuery("SELECT 1 FROM visual_reference_uses WHERE source=? AND profile='E05'",arrayOf(key)).use{it.moveToFirst()}}
+                val parallel=reserved(keyA);val key=if(parallel)keyB else keyA
+                if(reserved(key))continue
                 try{
                     val source=JSONObject().put("schema","nexus.original-duet-seed/1").put("project",prior.getString("project")).put("work",prior.getString("id"))
-                        .put("scene",scene).put("result",result).put("qualification",p.digest(proof)).put("key",key)
+                        .put("scene",scene).put("result",result).put("qualification",p.digest(proof)).put("key",key).apply{if(parallel)put("parallel",true)}
                     duetSource(c,source,signal);NexusOriginalSceneDialogue.currentVoices(c,scene,signal)
                     return source
                 }catch(e:OperationCanceledException){throw e}catch(_:Exception){signal.throwIfCanceled()}
@@ -3270,7 +3284,8 @@ internal object NexusOriginalInitiative {
                 if(profile=="E05"&&new.optBoolean("song")&&ideation!=null){
                     val lastSong=read(app){rows(it,"profile='E05' AND phase IN ('finished','unfinished')",emptyArray(),"updated DESC","24")}.firstOrNull{it.optBoolean("song")}
                     if(lastSong?.has("projectDuetSeed")!=true)duetContinuation(app,signal)?.let{source->
-                        new.put("projectDuetSeed",source).put("title","Original alternating duet").put("workspaceName","Original alternating duet · "+new.getString("id").take(8)).put("phase","workspace")
+                        val title=if(source.optBoolean("parallel"))"Original a-cappella duet" else "Original alternating duet"
+                        new.put("projectDuetSeed",source).put("title",title).put("workspaceName",title+" · "+new.getString("id").take(8)).put("phase","workspace")
                         put(app,new);return true
                     }
                 }

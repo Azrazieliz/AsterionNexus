@@ -126,11 +126,12 @@ internal object NexusVoicePhrases {
 
     fun produce(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,seed:String,gapMs:Int,character:JSONObject?,listening:Boolean,
                 signal:CancellationSignal,maximumWave:Long=1L shl 32,project:String?=null,permit:String?=null,reopenOnly:Boolean=false,
-                literalText:Boolean=false,approvedTask:NexusApprovedAudioTask.RunAuthority?=null,singingPlan:String?=null,backingHarmony:Boolean=false,backingHarmonyPolicy:String=NexusOriginalHarmony.POLICY,delivery:NexusVoiceDelivery?=null,originalSpeechScript:String?=null,ownedArtist:Boolean=false,methodology:JSONObject?=null,originalInitiative:String?=null,
+                literalText:Boolean=false,approvedTask:NexusApprovedAudioTask.RunAuthority?=null,singingPlan:String?=null,backingHarmony:Boolean=false,backingHarmonyPolicy:String=NexusOriginalHarmony.POLICY,delivery:NexusVoiceDelivery?=null,originalSpeechScript:String?=null,ownedArtist:Boolean=false,methodology:JSONObject?=null,originalInitiative:String?=null,privateOriginalSinging:Boolean=false,
                 progress:(String)->Unit):NexusIntegratedResults.Saved=store.learningLease(c,pin.profile){
         require(maximumWave in (1L shl 20)..(1L shl 32)){"Select a WAV limit between 1 and 4,096 MiB"}
         require(pin.kind=="integrated"&&pin.profile=="E06"&&gapMs in 0..5000&&seed.isNotBlank())
-        originalInitiative?.let{require(p.uuid.matches(it)&&project!=null&&literalText&&permit==null&&approvedTask==null&&!listening&&singingPlan==null)}
+        originalInitiative?.let{require(p.uuid.matches(it)&&project!=null&&literalText&&permit==null&&approvedTask==null&&!listening&&(singingPlan==null||privateOriginalSinging))}
+        require(!privateOriginalSinging||originalInitiative!=null&&singingPlan!=null&&character?.optString("profile")=="K05"&&!backingHarmony&&!ownedArtist)
         require(!literalText||permit==null){"Reviewed Voice uses its existing signed phrase format."}
         require(singingPlan==null||literalText&&permit==null&&approvedTask==null){"Use an independently planned original vocal performance in the general Voice edition."}
         require(!backingHarmony||singingPlan!=null&&approvedTask==null&&permit==null&&!listening)

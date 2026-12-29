@@ -46,6 +46,32 @@ fn notes(value:&Value,transcript:&str,rate:usize,capacity:usize,maximum:usize)->
     }Ok(result)
 }
 pub(crate) fn score(value:&Value,transcript:&str,rate:usize,capacity:usize,maximum:usize)->Result<()>{notes(value,transcript,rate,capacity,maximum).map(|_|())}
+/// Select an unchanged acquired second lane against a generated original
+/// first lane. This is a transparent interval/clock admission, not a learned
+/// polyphonic score model or a claim of artistic quality.
+pub(crate) const PARTNER_POLICY:&str="asterion.voice-native-original-paired-score/1";
+pub(crate) fn paired_score(first:&Value,first_text:&str,second:&Value,second_text:&str,rate:usize,capacity:usize,maximum:usize)->Result<Value>{
+    let a=notes(first,first_text,rate,capacity,maximum)?;let z=notes(second,second_text,rate,capacity,maximum)?;
+    if first_text==second_text{return Err("E_EVIDENCE: paired original roles need distinct lyrics".into())}
+    let extent=a.last().unwrap().start+a.last().unwrap().frames;
+    if z.last().unwrap().start+z.last().unwrap().frames!=extent{return Err("E_CLOCK: paired original voices lack a shared extent".into())}
+    let(mut i,mut j,mut overlap,mut distinct)=(0,0,0usize,0usize);let mut intervals=Vec::new();
+    while i<a.len()&&j<z.len(){let x=&a[i];let y=&z[j];let end=x.start+x.frames;let end2=y.start+y.frames;
+        let first=x.start.max(y.start);let last=end.min(end2);
+        if first<last{let cents=1200.*libm::log2(y.hz/x.hz).abs();let pc=(cents/100.).round() as i64%12;
+            // Low-order tempered consonance only; do not claim independent
+            // counterpoint or musical excellence from this narrow admission.
+            if (cents/100.-(cents/100.).round()).abs()>0.35||![0,3,4,5,7,8,9].contains(&pc){return Err("E_EVIDENCE: unsupported simultaneous original harmonic interval".into())}
+            overlap+=last-first;if pc!=0{distinct+=last-first;}
+            intervals.push(json!({"first":first,"end":last,"aHz":x.hz,"bHz":y.hz,"pitchClass":pc}));
+        }
+        if end<=end2{i+=1}if end2<=end{j+=1}
+    }
+    if overlap==0||distinct==0{return Err("E_EVIDENCE: no distinct simultaneous original harmonic support".into())}
+    Ok(json!({"policy":PARTNER_POLICY,"sampleRate":rate,"frames":extent,"overlapFrames":overlap,"distinctFrames":distinct,"intervals":intervals,
+        "firstScore":crate::operative::digest("original-paired-first-score",first)?,"secondScore":crate::operative::digest("original-paired-second-score",second)?,
+        "learnedPolyphonicComposer":false,"independentMusicalQualityAccepted":false}))
+}
 /// Allocate each independently acquired note's exact sample count across
 /// its aligned phone segments. Largest remainder preserves the full literal
 /// score clock including nonintegral weights; no phone disappears.
@@ -89,6 +115,15 @@ pub(crate) fn lower(pronunciation:&Value,score:&Value,alignment:&Value,transcrip
 }
 #[cfg(test)]mod tests{
  use super::*;
+ #[test]fn paired_score_preserves_two_distinct_native_candidates_and_exact_overlap()->Result<()>{
+    let score=|hz:f64,n:usize|json!({"kind":"singing","notes":[{"id":"n","start":{"numerator":0,"denominator":1000},"duration":{"numerator":n,"denominator":1000},"frequency_hz":hz,"text_start":0,"text_end":1,"register":"generic","effort":0.5,"dynamics":0.5}]});
+    // Structural values only, no generated melody or recording.
+    let a=score(200.,80);let b=score(300.,80);let pair=paired_score(&a,"a",&b,"b",1000,8,100)?;
+    assert_eq!(pair["distinctFrames"],80);assert_eq!(pair["intervals"][0]["pitchClass"],7);
+    assert!(paired_score(&a,"a",&a,"b",1000,8,100).is_err());
+    assert!(paired_score(&a,"a",&score(300.,70),"b",1000,8,100).is_err());
+    assert!(paired_score(&a,"a",&b,"a",1000,8,100).is_err());Ok(())
+ }
  #[test]fn exact_weighted_alignment_retains_all_clock_and_refuses_omissions()->Result<()>{
     let p=json!({"language":"en","units":[{"phone":1,"start":0,"end":1,"stress":0.5,"boundary":"none"},{"phone":2,"start":0,"end":1,"stress":0.5,"boundary":"word"}]});
     pronunciation(&p,"a",&BTreeMap::from([(1,"en"),(2,"en")]),8)?;

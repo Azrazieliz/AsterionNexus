@@ -16,7 +16,7 @@ import java.security.MessageDigest
  * Uses the existing exact-clock mixer at 24-bit output depth. */
 internal object NexusRetainedSoundMix {
     data class Layer(val sound:E04Sound,val startUs:Long=0,val level:Double=0.5)
-    data class Saved(val item:NexusRegistry.Item,val queued:Boolean,val correction:JSONObject?=null)
+    data class Saved(val item:NexusRegistry.Item,val queued:Boolean,val correction:JSONObject?=null,val overlapProof:JSONObject?=null)
     data class Timeline(val rate:Int,val frames:Long,val placements:List<E04Cue.Placement>)
     fun timeline(layers:List<Layer>):Timeline{
         require(layers.size>=2){"Choose at least two recording layers."}
@@ -33,7 +33,7 @@ internal object NexusRetainedSoundMix {
         require(frames in 1L..minOf(Int.MAX_VALUE.toLong(),(0xffff_ffffL-36)/6)){"This mix exceeds one standard WAV container."}
         return Timeline(rate,frames,placed)
     }
-    fun publish(c:Context,layers:List<Layer>,project:String?,signal:CancellationSignal,voiceBalance:Boolean=false,automaticMaster:Boolean=false,verifyOriginalMaster:Boolean=false,requireCleanOriginal:Boolean=false):Saved{
+    fun publish(c:Context,layers:List<Layer>,project:String?,signal:CancellationSignal,voiceBalance:Boolean=false,automaticMaster:Boolean=false,verifyOriginalMaster:Boolean=false,requireCleanOriginal:Boolean=false,requiredAudibleSpans:List<Pair<Long,Long>> = emptyList()):Saved{
         require(!requireCleanOriginal||verifyOriginalMaster)
         require(!voiceBalance||layers.any{it.sound.profile=="E05"}&&layers.any{it.sound.profile=="E06"}&&layers.all{it.sound.profile in setOf("E05","E06")})
         val clock=timeline(layers)
@@ -43,6 +43,9 @@ internal object NexusRetainedSoundMix {
             .put("sampleRate",clock.rate).put("frames",clock.frames).put("quantization","pcm24-stereo")
             .put("sources",JSONArray(layers.map{JSONObject().put("sound",it.sound.json()).put("startUs",it.startUs).put("level",it.level)}))
             .apply{if(voiceBalance)put("mixPolicy",NexusVoiceBalance.POLICY)}
+        require(requiredAudibleSpans.isEmpty()||requireCleanOriginal&&requiredAudibleSpans.all{(first,end)->first>=0&&end>first&&end<=clock.frames})
+        val overlapSpans=JSONArray(requiredAudibleSpans.map{(first,end)->JSONObject().put("first",first).put("end",end)})
+        if(requiredAudibleSpans.isNotEmpty())spec.put("requiredAudibleSpans",overlapSpans)
         val extent=44+6*clock.frames
         val registry=NexusRegistry(c)
         val folder=File(c.noBackupFilesDir.canonicalFile,"nexus-sound-mixes")
@@ -71,7 +74,7 @@ internal object NexusRetainedSoundMix {
                 JSONObject(it.readBytes().toString(Charsets.UTF_8))
             }
             val exact=JSONObject(receipt.toString())
-            for(field in listOf("outputSha256","outputBytes","libraryLocation","masterPeak","masterGain","masterCorrection"))exact.remove(field)
+            for(field in listOf("outputSha256","outputBytes","libraryLocation","masterPeak","masterGain","masterCorrection","verifiedOverlapPcm"))exact.remove(field)
             if(mastered){
                 val gain=receipt.getDouble("masterGain")
                 require(if(!receipt.has("masterPeak"))gain==1.0&&!NexusSoundMasterGain.surveyRequired(layers.map{it.level},voiceBalance)
@@ -91,6 +94,10 @@ internal object NexusRetainedSoundMix {
             }else require(correction==null)
             if(requireCleanOriginal){val clean=checkNotNull(correction);val selected=clean.getJSONObject(if(clean.getBoolean("selected"))"after"else "before")
                 require(selected.getLong("nonzero")>0&&selected.getLong("clipped")==0L)}
+            val overlapProof=receipt.optJSONObject("verifiedOverlapPcm")
+            if(requiredAudibleSpans.isNotEmpty())require(overlapProof!=null&&overlapProof.getString("source")==previous.sha256&&
+                overlapProof.getString("spanDigest")==NexusCorpusProtocol.digest(JSONObject().put("spans",overlapSpans))&&overlapProof.getInt("observedSpans")==requiredAudibleSpans.size&&
+                NexusCorpusProtocol.sha.matches(overlapProof.getString("measurements")))else require(overlapProof==null)
             require(NexusCorpusProtocol.digest(exact)==key&&receipt.getString("outputSha256")==previous.sha256&&
                 receipt.getLong("outputBytes")==extent&&previous.length==extent&&previous.mime=="audio/wav"){
                 "The saved mix receipt differs from this exact layer plan."
@@ -99,7 +106,7 @@ internal object NexusRetainedSoundMix {
                 signal.throwIfCanceled()
                 for(layer in layers)if(registry.find(layer.sound.sha)!=null)
                     registry.linkDerivative(previous.sha256,layer.sound.sha,"derived_from",identity)
-                return Saved(previous,runCatching{NexusCloudPublication.enqueueIfConnected(c,previous)}.getOrDefault(false),correction)
+                return Saved(previous,runCatching{NexusCloudPublication.enqueueIfConnected(c,previous)}.getOrDefault(false),correction,overlapProof)
             }
         }
         require(extent<=NexusPhoneBudget.spendable(c.cacheDir)/2){"Free space for the mix and its Library copy."}
@@ -168,6 +175,14 @@ internal object NexusRetainedSoundMix {
             }
             if(requireCleanOriginal){val clean=checkNotNull(correction);val selected=clean.getJSONObject(if(clean.getBoolean("selected"))"after"else "before")
                 require(selected.getLong("nonzero")>0&&selected.getLong("clipped")==0L){"Exact original duet master retained source parts but did not qualify"}}
+            val overlapProof=if(requiredAudibleSpans.isNotEmpty()){
+                val measurements=JSONArray(requiredAudibleSpans.map{(first,end)->signal.throwIfCanceled()
+                    val measured=NexusOriginalVoiceCorrection.measure(dest,Math.addExact(44L,Math.multiplyExact(first,6L)),end-first,2,signal::throwIfCanceled)
+                    require(measured.nonzero>0&&measured.clipped==0L){"Measured simultaneous interval disappeared or clipped in the delivered mix"}
+                    JSONObject().put("first",first).put("end",end).put("actual",measured.json())})
+                JSONObject().put("source",sha).put("spanDigest",NexusCorpusProtocol.digest(JSONObject().put("spans",overlapSpans)))
+                    .put("observedSpans",requiredAudibleSpans.size).put("measurements",NexusCorpusProtocol.digest(JSONObject().put("measured",measurements)))
+            }else null
             layers.forEach{it.sound.source(c,signal,project)}
             signal.throwIfCanceled()
             val item=dest.inputStream().use{stream->
@@ -181,13 +196,14 @@ internal object NexusRetainedSoundMix {
             val receipt=spec.put("outputSha256",sha).put("outputBytes",extent).put("libraryLocation",item.locationId)
             if(mastered){receipt.put("masterGain",masterGain);masterPeak?.let{receipt.put("masterPeak",it)}}
             correction?.let{receipt.put("masterCorrection",it)}
+            overlapProof?.let{receipt.put("verifiedOverlapPcm",it)}
             val out=journal.startWrite()
             try{out.write(NexusCorpusProtocol.utf8(receipt.toString()));journal.finishWrite(out)}
             catch(e:Exception){journal.failWrite(out);throw e}
             for(layer in layers)if(registry.find(layer.sound.sha)!=null)
                 registry.linkDerivative(item.sha256,layer.sound.sha,"derived_from",identity)
             signal.throwIfCanceled()
-            return Saved(item,runCatching{NexusCloudPublication.enqueueIfConnected(c,item)}.getOrDefault(false),correction)
+            return Saved(item,runCatching{NexusCloudPublication.enqueueIfConnected(c,item)}.getOrDefault(false),correction,overlapProof)
         }finally{dest.delete()}
     }
 }
