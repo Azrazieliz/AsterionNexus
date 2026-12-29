@@ -51,6 +51,51 @@ internal object NexusOriginalAnimationDialogue {
             .put("phrases",rows).put("ownerApproved",false).put("independentQualityAccepted",false)
             .also(::validate)
     }
+    /** A completed ordinary native multi-actor dialogue is a distinct
+     * verified source. The visual clock follows its actual turn boundaries
+     * (whose labels are native-attributed fictional characters). */
+    fun captureScene(c:Context,project:String,work:String,scene:JSONObject,source:JSONObject,signal:CancellationSignal):JSONObject{
+        NexusOriginalSceneDialogue.validate(scene);require(scene.getString("project")==project&&p.uuid.matches(work))
+        val item=saved(c,source);require(item.project==project)
+        val raw=checkNotNull(NexusIntegratedResults.observationReceipt(c,item.id));val digest=p.hex(MessageDigest.getInstance("SHA-256").digest(raw))
+        val data=NexusIntegratedResults.evolutionReceipt(c,item.id,digest,signal).getJSONObject("nativeResult")
+        val qualified=NexusOriginalSceneDialogue.verified(data,scene);require(data.getString("waveSha256")==item.sha&&data.getString("originalInitiative")==work)
+        val sound=E04Sound.approve(c,item,signal,project);val file=sound.source(c,signal,project)
+        require(sound.samples.toLong()==qualified.getLong("frames")&&sound.rate==qualified.getInt("sampleRate")&&sound.channels==qualified.getInt("channels"))
+        val clock=data.getJSONObject("dialogueTimeline");val dialogue=data.getString("dialogueWork")
+        val dir=java.io.File(c.noBackupFilesDir.canonicalFile,"nexus-voice-dialogue/$dialogue")
+        val reader=NexusVoiceTimeline.openDirectory(dir,JSONObject().put("audioWork",dialogue).put("chain",data.getString("chain")).put("phraseTimeline",clock),signal::throwIfCanceled)
+        val script=NexusOriginalSceneDialogue.script(scene);val lines=NexusVoiceScript.rows(script,true)
+        val observed=qualified.getJSONArray("observedTurns");require(observed.length()==lines.size)
+        val rows=JSONArray();var fragment=0;var chain=dialogue
+        for(i in lines.indices){
+            signal.throwIfCanceled()
+            val turn=observed.getJSONObject(i);val first=turn.getInt("first");val end=turn.getInt("end")
+            val hash=MessageDigest.getInstance("SHA-256");var previous=first.toLong()
+            repeat(turn.getInt("fragments")){n->
+                val row=reader.row(fragment++);val start=row.getLong("startFrame");val frames=row.getJSONObject("timeline").getLong("end")
+                require(row.getInt("turn")==i&&row.getString("speaker")==turn.getString("speaker")&&row.getString("previous")==chain&&
+                    start>=previous&&frames>0L&&(n!=0||start==first.toLong()))
+                val pcm=NexusOriginalVoiceCorrection.measure(file,Math.addExact(44L,Math.multiplyExact(start,3L*sound.channels)),frames,sound.channels,signal::throwIfCanceled)
+                require(pcm.nonzero>0&&pcm.clipped==0L)
+                hash.update(p.utf8(p.digest(row)));chain=p.digest(row);previous=Math.addExact(start,frames)
+            }
+            require(previous==end.toLong())
+            // Hash the actual entire turn range, not a guessed duration or
+            // an invented per-turn WAV. Any internal pauses stay in it.
+            val pcmDigest=MessageDigest.getInstance("SHA-256")
+            java.io.RandomAccessFile(file,"r").use{wave->wave.seek(44L+3L*sound.channels*first)
+                val scratch=ByteArray(65536);var left=3L*sound.channels*(end-first)
+                while(left>0){signal.throwIfCanceled();val n=minOf(left,scratch.size.toLong()).toInt();wave.readFully(scratch,0,n);pcmDigest.update(scratch,0,n);left-=n}}
+            rows.put(JSONObject().put("first",first).put("end",end).put("text",lines[i].getString("text"))
+                .put("phraseReceipt",p.hex(hash.digest())).put("pcmSha256",p.hex(pcmDigest.digest())))
+        }
+        require(fragment==reader.size&&chain==data.getString("chain"))
+        return JSONObject().put("schema",SCHEMA).put("project",project).put("work",work).put("original",source)
+            .put("script",script).put("scriptSha256",p.digest(script)).put("receiptSha256",digest).put("sound",sound.json())
+            .put("phrases",rows).put("originalScene",p.digest(scene)).put("sceneQualification",p.digest(qualified))
+            .put("ownerApproved",false).put("independentQualityAccepted",false).also(::validate)
+    }
     fun validate(value:JSONObject){
         require(value.getString("schema")==SCHEMA&&p.uuid.matches(value.getString("project"))&&p.uuid.matches(value.getString("work"))&&
             p.sha.matches(value.getString("receiptSha256"))&&p.digest(value.getString("script"))==value.getString("scriptSha256")&&
@@ -65,6 +110,8 @@ internal object NexusOriginalAnimationDialogue {
             require(start>=end&&through>start&&through<=sound.samples&&row.getString("text")==lines[i].getString("text")&&
                 p.sha.matches(row.getString("phraseReceipt"))&&p.sha.matches(row.getString("pcmSha256")));end=through}
         require(end==sound.samples)
+        require(value.has("originalScene")==value.has("sceneQualification"))
+        if(value.has("originalScene"))require(p.sha.matches(value.getString("originalScene"))&&p.sha.matches(value.getString("sceneQualification")))
     }
     fun current(c:Context,clock:JSONObject){
         validate(clock);val exact=saved(c,clock.getJSONObject("original"))

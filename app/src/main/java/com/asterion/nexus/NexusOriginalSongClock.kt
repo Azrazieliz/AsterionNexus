@@ -126,6 +126,7 @@ internal object NexusOriginalSongClock {
             }
         }
         var saved=baseline;var singerUse:JSONObject?=null
+        var pairedSinger:Pair<JSONObject,NexusIntegratedResults.Saved>?=null
         if(authoredSinger!=null){
             // Exactly the same independently authored lyrics and newly
             // acquired native score. The project voice changes only the
@@ -136,6 +137,7 @@ internal object NexusOriginalSongClock {
                     literalText=true,singingPlan=composition,progress=progress)
                 val observed=NexusOriginalArtistVoice.compareSinging(c,row,baseline,candidate,p.digest(lyrics),plan.digest,signal)
                 singerUse=observed
+                pairedSinger=row to candidate
                 if(observed.getBoolean("selected")&&correctionEnabled){
                     val candidateDelivery=NexusSingingDeliveryReadback.observe(c,candidate,plan,lyricsSha,signal)
                     val comparison=NexusSingingDeliverySelection.compare(checkNotNull(baselineDelivery),candidateDelivery,requireGain=false)
@@ -157,6 +159,15 @@ internal object NexusOriginalSongClock {
             }
         }
         current()
+        val paired=pairedSinger
+        val decision=singerUse
+        if(paired!=null&&decision!=null&&!decision.has("comparisonUnavailable")&&
+            (!decision.optBoolean("selected")||saved==paired.second&&baselineDelivery?.silent!=null&&baselineDelivery?.silent==0||
+                !correctionEnabled&&saved==paired.second)){
+            try{NexusCreatorDownstreamFeedback.retainPairedOriginalVoice(c,paired.first,baseline,paired.second,decision,signal)}
+            catch(cancel:android.os.OperationCanceledException){throw cancel}
+            catch(e:Exception){signal.throwIfCanceled();decision.put("pairedEvidenceUnavailable",e.javaClass.simpleName)}
+        }
         val sound=E04Sound.approve(c,saved,signal,project)
         val wave=sound.source(c,signal,project)
         val receipt=File(wave.parentFile,"receipt.json")

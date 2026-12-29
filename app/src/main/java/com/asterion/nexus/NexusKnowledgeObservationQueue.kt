@@ -76,6 +76,7 @@ internal object NexusKnowledgeObservationQueue {
         ledger.defer(id,sha,"dispatched",System.currentTimeMillis()+15L*60*1000)
     }
     fun signerAvailable(c:Context,namespace:String)=Ledger(c).use{it.wake(namespace)}
+    fun pairedVoiceAvailable(c:Context,id:String,sha:String)=Ledger(c).use{it.wakePair(id,sha)}
     fun advance(c:Context,signal:CancellationSignal):Boolean=Ledger(c).use{ledger->
         var progressed=false
         val filter=NexusResultIndex.Filter(mediaOnly=true)
@@ -168,6 +169,9 @@ internal object NexusKnowledgeObservationQueue {
             writableDatabase.execSQL("""UPDATE outbox SET not_before=0 WHERE state='awaiting-witness' AND id!=?
                 AND EXISTS(SELECT 1 FROM observation_dependencies d WHERE d.id=outbox.id AND d.sha=outbox.sha AND d.namespace=?)""",arrayOf(except,ns))
         }
+        fun wakePair(id:String,sha:String){
+            writableDatabase.execSQL("UPDATE outbox SET not_before=0 WHERE id=? AND sha=? AND state IN ('awaiting-pair','awaiting-witness')",arrayOf(id,sha))
+        }
         fun known(id:String)=readableDatabase.rawQuery("SELECT 1 FROM outbox WHERE id=? LIMIT 1",arrayOf(id)).use{it.moveToFirst()}
         fun frontier()=readableDatabase.rawQuery("SELECT cursor,complete FROM scan_frontier WHERE slot=1",null).use{
             check(it.moveToFirst());it.getString(0) to (it.getInt(1)!=0)
@@ -213,6 +217,7 @@ class NexusKnowledgeObservationWorker(c:Context,p:WorkerParameters):Worker(c,p){
             val producer=receipt.getString("profile")
             var retry=false
             var unresolved=false
+            val pairedPending=ArrayList<NexusKnowledgeObservationQueue.Ref>()
             NexusKnowledgeObservationQueue.Ledger(c).use{ledger->
                 val refs=NexusKnowledgeObservationQueue.references(receipt)
                 ledger.add(id,sha,refs.map{it.namespace}.distinct());ledger.published(id,sha)
@@ -231,6 +236,11 @@ class NexusKnowledgeObservationWorker(c:Context,p:WorkerParameters):Worker(c,p){
                         catch(e:Exception){retry=true}
                     }
                     try{
+                        when(NexusCreatorDownstreamFeedback.originalVoicePairState(c,ref,receipt)){
+                            NexusCreatorDownstreamFeedback.OriginalVoicePairState.PENDING->{pairedPending.add(ref);continue}
+                            NexusCreatorDownstreamFeedback.OriginalVoicePairState.UNSELECTED->continue
+                            else->Unit
+                        }
                         if(NexusKnowledgeFiles.current(c,ref.namespace)?.let{NexusKnowledgeFiles.canEvolveLocally(c,it)}!=true){
                             unresolved=true;continue
                         }
@@ -295,8 +305,14 @@ class NexusKnowledgeObservationWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 when{
                     retry->ledger.defer(id,sha,"retryable",System.currentTimeMillis()+60L*60*1000)
                     unresolved->ledger.defer(id,sha,"awaiting-witness",Long.MAX_VALUE)
+                    pairedPending.isNotEmpty()->ledger.defer(id,sha,"awaiting-pair",Long.MAX_VALUE)
                     else->ledger.defer(id,sha,"complete",0)
                 }
+                // A pair could have completed while this worker still held
+                // its previous state. Recheck after the durable deferral;
+                // subsequent arrivals use the exact receipt wake.
+                if(!retry&&pairedPending.any{NexusCreatorDownstreamFeedback.originalVoicePairState(c,it,receipt)!=
+                        NexusCreatorDownstreamFeedback.OriginalVoicePairState.PENDING})ledger.wakePair(id,sha)
             }
             return Result.success()
         }catch(e:android.os.OperationCanceledException){return Result.retry()}

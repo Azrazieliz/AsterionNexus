@@ -79,6 +79,22 @@ internal object NexusCreatorDownstreamFeedback {
             value.getString("outputSha256")==output&&
             !value.getBoolean("productionQualityAccepted")&&!value.getBoolean("causalUtilityEstablished"))
         if(pin.profile=="K01"&&!currentRecognitionReview(c,value.getString("reviewScope"),value.getString("event"),value.getLong("eventRow")))return null
+        if(pin.profile=="K05"&&value.getString("consumerProfile")=="E06"){
+            val row=NexusKnowledgeFiles.metadata(c,pin)
+            val authored=row.optJSONObject("originalArtistIdentity")
+            if(authored!=null){
+                // Old envelope-only observations remain in storage but are
+                // not successful paired downstream evidence for this authored
+                // voice. Only the exact final held-out comparison qualifies.
+                val pair=value.optJSONObject("pairedOriginalVoice")?:return null
+                require(pair.getString("schema")==NexusCreatorPairedVoiceUseCore.SCHEMA&&
+                    pair.getString("sourceCohortSha256")==p.digest(authored)&&pair.getString("candidateSha256")==output&&
+                    pair.getString("candidateReceiptSha256")==value.getString("receiptSha256")&&
+                    pair.getBoolean("selected")==value.getBoolean("verifiedPositiveUse")&&
+                    pair.getBoolean("diagnosticFailure")==value.getBoolean("diagnosticFailure")&&
+                    !pair.getBoolean("independentQualityAccepted"))
+            }
+        }
         return value
     }
     private class Index(c:Context):SQLiteOpenHelper(c,"nexus-creator-downstream-evidence.db",null,1){
@@ -103,13 +119,13 @@ internal object NexusCreatorDownstreamFeedback {
                 put("failure",if(value.optBoolean("diagnosticFailure"))1 else 0)
             },SQLiteDatabase.CONFLICT_REPLACE)
         }
-        fun example(c:Context,pin:NexusPrivateReviewSource.Binding,positive:Boolean):JSONObject?{
+        fun example(c:Context,pin:NexusPrivateReviewSource.Binding,positive:Boolean,pairedVoiceOnly:Boolean=false):JSONObject?{
             val field=if(positive)"positive"else "failure";val flag=if(positive)"verifiedPositiveUse"else "diagnosticFailure"
             for(table in if(pin.profile=="K04")listOf("uses","regional_uses") else listOf("uses"))
             readableDatabase.rawQuery("SELECT output FROM $table WHERE knowledge=? AND $field=1 ORDER BY output",arrayOf(pin.sha)).use{rows->
                 while(rows.moveToNext()){
                     val actual=runCatching{if(table=="regional_uses")checkedRegional(c,pin,rows.getString(0)) else checked(c,pin,rows.getString(0))}.getOrNull()
-                    if(actual?.optBoolean(flag)==true)return actual
+                    if(actual?.optBoolean(flag)==true&&(!pairedVoiceOnly||actual.has("pairedOriginalVoice")))return actual
                 }
             };return null
         }
@@ -117,10 +133,10 @@ internal object NexusCreatorDownstreamFeedback {
     /** Exact positive and negative consumer observations are independent and
      * never converted into a synthetic score. Only a source-qualified
      * positive example can increase the priority of an already tested pair. */
-    fun summary(c:Context,pin:NexusPrivateReviewSource.Binding):JSONObject{
+    fun summary(c:Context,pin:NexusPrivateReviewSource.Binding,pairedVoiceOnly:Boolean=false):JSONObject{
         if(pin.profile !in setOf("K01","K02","K03","K04","K05","K06"))return JSONObject()
         return Index(c).use{index->
-            val positive=index.example(c,pin,true);val failure=index.example(c,pin,false)
+            val positive=index.example(c,pin,true,pairedVoiceOnly);val failure=index.example(c,pin,false,pairedVoiceOnly)
             JSONObject().put("verifiedPositiveUse",positive!=null).put("diagnosticFailure",failure!=null)
                 .apply{
                     if(positive!=null)put("positiveEvidenceSha256",p.digest(positive)).put("positiveOutputSha256",positive.getString("outputSha256"))
@@ -196,6 +212,48 @@ internal object NexusCreatorDownstreamFeedback {
         NexusPhoneReview.save(regionalProof(c,pin.sha,output),measured)
         Index(c).use{it.remember(pin,measured)}
     }
+    /** Reopen both actual retained performances and the exact Knowledge pin
+     * only after the actual paired selection. Generic receipt collection
+     * cannot promote a private rejected conditioned candidate. */
+    fun retainPairedOriginalVoice(c:Context,row:JSONObject,baseline:NexusIntegratedResults.Saved,
+                                  candidate:NexusIntegratedResults.Saved,decision:JSONObject,s:CancellationSignal){
+        val pin=NexusKnowledgeFiles.binding(row);require(pin.profile=="K05")
+        val exact=NexusKnowledgeFiles.metadata(c,pin)
+        require(exact.getString("manifestChunk")==row.getString("manifestChunk")&&
+            p.same(exact.getJSONObject("originalArtistIdentity"),row.getJSONObject("originalArtistIdentity")))
+        NexusOriginalArtistVoice.validateProof(exact.getJSONObject("originalArtistIdentity"))
+        fun read(saved:NexusIntegratedResults.Saved):Pair<JSONObject,String>{
+            s.throwIfCanceled()
+            val raw=checkNotNull(NexusIntegratedResults.observationReceipt(c,saved.id))
+            val sha=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(raw))
+            val receipt=NexusIntegratedResults.evolutionReceipt(c,saved.id,sha,s)
+            require(receipt.getString("executableSha256")==saved.producer&&receipt.getString("revision")==saved.revision&&
+                receipt.getString("namespace")==saved.namespace)
+            return receipt to sha
+        }
+        val (old,oldSha)=read(baseline);val (next,nextSha)=read(candidate)
+        val native=NexusCreatorArtistVoiceUseCore.measure(pin,exact.getString("manifestChunk"),next,nextSha)?:return
+        val paired=NexusCreatorPairedVoiceUseCore.measure(exact,old,oldSha,next,nextSha,native,decision)?:return
+        require(paired.getString("outputSha256")==candidate.sha)
+        paired.put("consumerProfile","E06").put("consumerNamespace",candidate.namespace)
+            .put("consumerRevision",candidate.revision).put("consumerSha256",candidate.producer)
+        retain(c,pin,candidate.sha,paired,s)
+        // The raw receipt might already have arrived before its paired
+        // decision. Allow exactly that deferred observation to be revisited.
+        NexusKnowledgeObservationQueue.pairedVoiceAvailable(c,candidate.id,nextSha)
+    }
+    enum class OriginalVoicePairState{PENDING,SELECTED,UNSELECTED}
+    fun originalVoicePairState(c:Context,ref:NexusKnowledgeObservationQueue.Ref,receipt:JSONObject):OriginalVoicePairState?{
+        if(ref.profile!="K05"||receipt.optString("profile")!="E06")return null
+        val row=NexusKnowledgeFiles.resolve(c,ref.namespace,ref.sha)
+        val pin=NexusKnowledgeFiles.binding(row)
+        require(pin.revision==ref.revision&&pin.sha==ref.sha&&pin.profile==ref.profile)
+        if(!row.has("originalArtistIdentity"))return null
+        val output=receipt.optJSONObject("nativeResult")?.optString("waveSha256").orEmpty()
+        if(!p.sha.matches(output))return OriginalVoicePairState.PENDING
+        val evidence=checked(c,pin,output)?:return OriginalVoicePairState.PENDING
+        return if(evidence.getBoolean("verifiedPositiveUse"))OriginalVoicePairState.SELECTED else OriginalVoicePairState.UNSELECTED
+    }
     fun hasArtistVoiceUse(receipt:JSONObject)=receipt.optString("profile")=="E06"&&
         receipt.optJSONObject("nativeResult")?.has("artistVoiceEnvelopeSummary")==true
     fun hasArtworkUse(receipt:JSONObject)=receipt.optString("profile") in setOf("E01","E02")&&
@@ -248,6 +306,7 @@ internal object NexusCreatorDownstreamFeedback {
             val row=NexusKnowledgeFiles.resolve(c,ref.namespace,ref.sha)
             val pin=NexusKnowledgeFiles.binding(row)
             require(pin.profile==ref.profile&&pin.namespace==ref.namespace&&pin.revision==ref.revision&&pin.sha==ref.sha)
+            if(row.has("originalArtistIdentity"))return // the actual held-out pair records this project voice
             val value=NexusCreatorArtistVoiceUseCore.measure(pin,row.getString("manifestChunk"),receipt,receiptSha)?:return
             val output=value.getString("outputSha256")
             checked(c,pin,output)?.let{Index(c).use{index->index.remember(pin,it)};return}

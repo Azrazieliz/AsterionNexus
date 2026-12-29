@@ -23,11 +23,17 @@ internal object NexusVoiceDialogue{
     private data class Actor(val root:String,val knowledge:JSONArray,val source:JSONObject?,val info:JSONObject,val route:JSONObject?,
                              var state:JSONObject?=null,var ordinal:Int=0,var lastEnd:Long?=null,var observed:Long=0)
     fun produce(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,voices:Map<String,JSONObject?>,seed:String,
-                gapMs:Int,maximum:Long,project:String?,signal:CancellationSignal,progress:(String)->Unit):NexusIntegratedResults.Saved=
+                gapMs:Int,maximum:Long,project:String?,signal:CancellationSignal,originalScene:JSONObject?=null,originalInitiative:String?=null,progress:(String)->Unit):NexusIntegratedResults.Saved=
         NexusIntegratedExecutables.learningLease(c,"E06"){
             require(pin.profile=="E06"&&pin.kind=="integrated"&&seed.isNotBlank()&&gapMs in 0..5000&&maximum in (1L shl 20)..(1L shl 32))
             val turns=NexusVoiceDialoguePlan.parse(script);val names=turns.map{it.speaker}.distinct()
             require(voices.keys.all{it in names})
+            require((originalScene==null)==(originalInitiative==null))
+            originalScene?.let{scene->
+                require(p.uuid.matches(checkNotNull(originalInitiative))&&project==scene.getString("project")&&script==NexusOriginalSceneDialogue.script(scene)&&voices.keys==names.toSet()&&voices.values.all{it!=null})
+                val selected=NexusOriginalSceneDialogue.currentVoices(c,scene,signal)
+                require(selected.keys==voices.keys&&selected.keys.all{name->p.same(checkNotNull(selected[name]),checkNotNull(voices[name]))})
+            }
             fun current(){
                 signal.throwIfCanceled();NexusIntegratedExecutables.ordinaryOpening(c,pin,signal)
                 voices.values.filterNotNull().forEach{NexusKnowledgeFiles.requireStudySelection(c,it)}
@@ -44,6 +50,7 @@ internal object NexusVoiceDialogue{
             val specification=JSONObject().put("schema",NexusVoiceDialoguePlan.POLICY).put("revision",pin.revision).put("executable",pin.sha)
                 .put("scriptDigest",p.digest(script)).put("seed",p.digest(seed)).put("pauseMs",gapMs)
                 .put("project",project.orEmpty()).put("productionProject",project.orEmpty()).put("actors",JSONArray(names.map{name->JSONObject().put("name",name).put("source",sources[name]?:JSONObject.NULL)}))
+            originalScene?.let{specification.put("originalScene",it).put("originalInitiative",checkNotNull(originalInitiative))}
             // Existing dialogue journals keep their original exact seed and
             // context. New generic actors can retain matched-phone production
             // evidence only when the actual signed native path exposes it.
@@ -82,6 +89,7 @@ internal object NexusVoiceDialogue{
                     NexusPhoneReview.load(publication,Int.MAX_VALUE.toLong(),true)?.let{saved->
                         require(saved.getString("dialogueWork")==work&&specification.keys().asSequence().all{p.canonical(specification.get(it))==p.canonical(saved.get(it))})
                         require(NexusSoundWaveContainer.alignedBytes(saved.getLong("frames"),saved.getInt("channels"))<=maximum)
+                        originalScene?.let{NexusOriginalSceneDialogue.verified(saved,it)}
                         current()
                         val output=NexusIntegratedResults.retainDialogue(c,pin,wave,saved,signal,project,::current)
                         NexusAudioPublication.releaseWorkAlias(wave)
@@ -120,6 +128,10 @@ internal object NexusVoiceDialogue{
                                 "The selected Voice edition has no acquired independent dialogue continuity. Upgrade its native controller."
                             }
                             if(sources[name]!=null)NexusVoiceConditionReadback.requirePolicy(info)
+                            if(originalScene!=null)require(sources[name]?.getString("profile")=="K05"&&
+                                info.optString("artistVoiceEnvelopePolicy")==NexusVoiceArtistEnvelope.POLICY&&
+                                knowledge.getValue(name).optJSONObject(0)?.optJSONObject("model")?.optString("periodicLaw")=="asterion.knowledge-vocal-periodic-envelope/1"){
+                                "The acquired Voice edition has no actual project-actor envelope readback"}
                             Actor(p.digest("$work/actor/$name"),knowledge.getValue(name),sources[name],info,route.takeIf{sources[name]==null})
                         }
                         val rate=actors.values.first().info.getInt("sampleRate")
@@ -175,6 +187,7 @@ internal object NexusVoiceDialogue{
                                 if(actor.info.optString("spectralRealizationPolicy")==NexusVoiceSpectralRealization.POLICY)
                                     q.put("spectralRealizationPolicy",NexusVoiceSpectralRealization.POLICY)
                                 actor.route?.let{q.put("audioSpecialistRoute",it)}
+                                if(originalScene!=null)q.put("artistVoiceEnvelopePolicy",NexusVoiceArtistEnvelope.POLICY)
                                 val exact=p.copy(q).put("method","nativeVoicePhrase").put("expected",pin.revision).put("knowledge",actor.knowledge)
                                 actor.source?.let{exact.put("requiredVocalSource",it).put("knowledgeContinuityPolicy",KNOWLEDGE)}
                                 val request=p.digest(exact)
@@ -243,6 +256,8 @@ internal object NexusVoiceDialogue{
                                 if(actor.ordinal>0)require(row.getJSONObject("continuityConditioning").getString("previousDigest")==checkNotNull(actor.state).getString("digest"))
                                 if(actor.info.optString("pauseConditioningPolicy")==PAUSE)require(body.getLong("pauseBeforeFrames")==elapsed)
                                 actor.source?.let{NexusVoiceConditionReadback.requirePhrase(row,it,actor.knowledge)}
+                                if(originalScene!=null){val proof=checkNotNull(NexusVoiceArtistEnvelope.verify(row,checkNotNull(actor.source),actor.knowledge))
+                                    require(proof.getBoolean("verifiedPositiveUse")&&!proof.getBoolean("diagnosticFailure")){"The actual scene actor vocal-envelope observation did not qualify"}}
                                 actor.route?.let{require(p.same(row.getJSONObject("audioSpecialistSelection"),it))}
                                 if(q.has("pronunciationChoicePolicy"))NexusVoicePronunciationChoice.verify(row,part.text,row.getString("language"),row.getJSONObject("timeline").getJSONArray("segments").length())
                                 if(q.has("pitchRealizationPolicy"))NexusVoicePitchRealization.verify(row,n.toInt(),channels)
@@ -290,6 +305,9 @@ internal object NexusVoiceDialogue{
                         if(specification.has("dialogueJoinPolicy"))record.put("dialogueJoinUsed",globalJoin).put("actualDialogueBoundariesObserved",joined)
                             .put("selectedBoundaryImprovements",selectedJoins)
                         if(finalDigest.second!=0)record.put("wavePadBytes",finalDigest.second)
+                        originalScene?.let{scene->record.put("originalSceneQualification",NexusOriginalSceneDialogue.qualify(scene,parts,sources,knowledge,
+                            {i->NexusVoiceTimeline.read(dir,i)},wave,rate,channels,frame,chain,finalDigest.first,signal))
+                            NexusOriginalSceneDialogue.verified(record,scene)}
                         current()
                         NexusPhoneReview.save(publication,record,NexusJournalWire.residentLimit(8))
                         val output=NexusIntegratedResults.retainDialogue(c,pin,wave,record,signal,project,::current)

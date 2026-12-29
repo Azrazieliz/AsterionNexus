@@ -104,6 +104,13 @@ internal object NexusOriginalInitiative {
                     it.moveToFirst()&&it.getString(0)==id}){"This retained original rig already has an Animation adaptation"}
             }
         }
+        work.optJSONObject("projectSceneDialogue")?.let{scene->
+            NexusOriginalSceneDialogue.validate(scene)
+            val id=work.getString("id");require(work.getString("profile")=="E06"&&!work.has("source")&&!work.has("explicitBrief")&&!work.has("projectNarrativeSpeaker"))
+            val key=scene.getString("key")
+            db.execSQL("INSERT OR IGNORE INTO visual_reference_uses(source,profile,initiative) VALUES(?,'E06',?)",arrayOf(key,id))
+            require(db.rawQuery("SELECT initiative FROM visual_reference_uses WHERE source=? AND profile='E06'",arrayOf(key)).use{it.moveToFirst()&&it.getString(0)==id})
+        }
         work.optJSONObject("projectNarrativeSpeaker")?.let{source->
             NexusOriginalNarrativeSpeaker.validate(source)
             val id=work.getString("id");require(work.getString("profile")=="E06"&&!work.has("source")&&!work.has("explicitBrief"))
@@ -920,7 +927,7 @@ internal object NexusOriginalInitiative {
     }
     private fun workspace(c:Context,w:JSONObject):Boolean{
         val space=DurableWorkspace(File(c.filesDir,"art-reconstruction-v1"))
-        val parent=w.optString("requestedProject").takeIf{it.isNotBlank()}?:w.optJSONObject("projectVisualSource")?.getString("project")?:w.optJSONObject("projectRigSource")?.getString("project")?:w.optJSONObject("projectDialogueSource")?.getString("project")?:w.optJSONObject("projectNarrativeSpeaker")?.getString("project")?:w.optJSONObject("projectCompositionSource")?.getString("project")?:w.optJSONObject("source")?.getString("project")
+        val parent=w.optString("requestedProject").takeIf{it.isNotBlank()}?:w.optJSONObject("projectVisualSource")?.getString("project")?:w.optJSONObject("projectRigSource")?.getString("project")?:w.optJSONObject("projectDialogueSource")?.getString("project")?:w.optJSONObject("projectNarrativeSpeaker")?.getString("project")?:w.optJSONObject("projectSceneDialogue")?.getString("project")?:w.optJSONObject("projectCompositionSource")?.getString("project")?:w.optJSONObject("source")?.getString("project")
         val name=w.getString("workspaceName")
         val project=if(parent!=null)checkNotNull(space.projects().singleOrNull{it.id==parent})
             else space.projects().singleOrNull{it.name==name}?:space.createProject(name)
@@ -1360,6 +1367,25 @@ internal object NexusOriginalInitiative {
     private fun sound(c:Context,w:JSONObject,signal:CancellationSignal){
         val pin=binding(c,w,"producer");val project=w.getString("project");val idea=authoredBrief(w)
         if(w.getString("profile")=="E06"){
+            w.optJSONObject("projectSceneDialogue")?.let{scene->
+                validateDerivedSource(c,w,signal)
+                try{
+                    val voices=NexusOriginalSceneDialogue.currentVoices(c,scene,signal)
+                    val saved=NexusVoiceDialogue.produce(c,pin,idea,voices,scene.getString("key"),180,1L shl 32,project,signal,originalScene=scene,originalInitiative=w.getString("id")){}
+                    val raw=checkNotNull(NexusIntegratedResults.observationReceipt(c,saved.id));val digest=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(raw))
+                    val native=NexusIntegratedResults.evolutionReceipt(c,saved.id,digest,signal).getJSONObject("nativeResult")
+                    val proof=NexusOriginalSceneDialogue.verified(native,scene);require(proof.getString("waveSha256")==saved.sha)
+                    w.put("originalSceneQualification",proof).put("audioCandidate",saved.sha);put(c,w)
+                    checkInitiative(c,w.getString("id"),signal)
+                    finish(c,w,output(saved),NexusSoundLibrary.publish(c,saved,signal).item)
+                }catch(e:OperationCanceledException){throw e}catch(e:Exception){
+                    if(NexusResidentBudget.retryablePressure(e))throw e
+                    signal.throwIfCanceled()
+                    failure(c,w,"native-original-scene-dialogue-unqualified",JSONObject().put("scene",scene.getString("key")).put("reason",e.javaClass.simpleName))
+                    phase(c,w,"unfinished","Complete distinct native actor envelope/PCM not established; exact earlier utterances and incomplete private journals preserved")
+                }
+                return
+            }
             val definition=originalVoiceDefinition(c,w,signal)
             val knowledge=if(definition==null)null else{
                 w.put("originalVoiceIdentity",definition);put(c,w)
@@ -1387,6 +1413,12 @@ internal object NexusOriginalInitiative {
                         project=project,literalText=true,originalInitiative=w.getString("id"),progress={})
                     val measurement=NexusOriginalArtistVoice.compare(c,knowledge,result,candidate,p.digest(idea),w.getString("id"),signal)
                     w.put("originalVoiceUse",measurement);put(c,w)
+                    fun retainPair(){
+                        try{NexusCreatorDownstreamFeedback.retainPairedOriginalVoice(c,knowledge,result,candidate,measurement,signal)}
+                        catch(cancel:OperationCanceledException){throw cancel}
+                        catch(e:Exception){signal.throwIfCanceled();w.put("originalVoicePairEvidenceUnavailable",e.javaClass.simpleName);put(c,w)}
+                    }
+                    if(!measurement.getBoolean("selected"))retainPair()
                     if(measurement.getBoolean("selected")){
                         checkInitiative(c,w.getString("id"),signal)
                         NexusKnowledgeFiles.requireStudySelection(c,knowledge)
@@ -1395,7 +1427,9 @@ internal object NexusOriginalInitiative {
                             .put("voiceDefinition",checkNotNull(definition).getString("identity")).put("sha256",candidate.sha)
                             .put("measuredEnvelopeUse",true).put("independentIdentityAccepted",false))}
                         w.put("audioCandidate",candidate.sha).put("unresolvedClipping",false).put("unresolvedSilentPhrase",false);put(c,w)
-                        finish(c,w,output(candidate),NexusSoundLibrary.publish(c,candidate,signal).item);return
+                        val delivered=NexusSoundLibrary.publish(c,candidate,signal).item
+                        retainPair()
+                        finish(c,w,output(candidate),delivered);return
                     }
                 }catch(e:OperationCanceledException){throw e}catch(e:Exception){
                     if(NexusResidentBudget.retryablePressure(e))throw e
@@ -2174,6 +2208,43 @@ internal object NexusOriginalInitiative {
             after=page.last().getLong("updated");afterId=page.last().getString("id")
         }
     }
+    private fun sceneDialogueContinuation(c:Context,signal:CancellationSignal):JSONObject?{
+        var after=0L;var afterId="";val seen=hashSetOf<String>()
+        while(true){
+            val page=read(c){db->rows(db,"profile='E06' AND phase='finished' AND (updated>? OR (updated=? AND id>?)) " +
+                "AND NOT EXISTS(SELECT 1 FROM work active WHERE active.project=work.project AND active.phase NOT IN ('finished','unfinished','withdrawn'))",
+                arrayOf(after.toString(),after.toString(),afterId),"updated,id","24")}
+            if(page.isEmpty())return null
+            for(work in page){
+                signal.throwIfCanceled()
+                if(!work.has("projectNarrativeSpeaker")||!work.has("characterVoiceDelivered"))continue
+                val project=work.getString("project");if(!seen.add(project))continue
+                val possible=read(c){db->rows(db,"project=? AND profile='E06' AND phase='finished'",arrayOf(project),"updated,id")}
+                    .filter{it.has("projectNarrativeSpeaker")&&it.has("characterVoiceDelivered")&&!it.optBoolean("unresolvedClipping")&&!it.optBoolean("unresolvedSilentPhrase")}
+                val grouped=possible.groupBy{NexusOriginalSceneDialogue.sceneKey(it.getJSONObject("projectNarrativeSpeaker"))}
+                for(group in grouped.values){
+                    val keys=group.map{it.getJSONObject("originalVoiceIdentity").getString("identity")}.distinct()
+                    if(keys.size<2)continue
+                    val narratives=group.map{it.getJSONObject("projectNarrativeSpeaker")}
+                    val key=NexusOriginalSceneDialogue.keyFor(narratives)
+                    if(read(c){db->db.rawQuery("SELECT 1 FROM visual_reference_uses WHERE source=? AND profile='E06'",arrayOf(key)).use{it.moveToFirst()}})continue
+                    try{
+                        val definitions=group.map{it.getJSONObject("originalVoiceIdentity")}.distinctBy{it.getString("identity")}
+                        val actors=definitions.map{definition->val row=checkNotNull(NexusOriginalArtistVoice.projectSelection(c,definition,signal))
+                            NexusOriginalSceneDialogue.actor(c,definition,row)}
+                        val turns=group.map{prior->
+                            val definition=prior.getJSONObject("originalVoiceIdentity");val source=exactOriginalVoiceWork(c,prior,definition,signal)
+                            val narrative=prior.getJSONObject("projectNarrativeSpeaker")
+                            require(prior.getJSONObject("characterVoiceDelivered").getString("sha256")==source.getString("sha"))
+                            NexusOriginalSceneDialogue.observed(c,narrative,prior.getString("id"),source,signal)
+                        }
+                        return NexusOriginalSceneDialogue.make(turns,actors).also{require(it.getString("key")==key)}
+                    }catch(e:OperationCanceledException){throw e}catch(_:Exception){signal.throwIfCanceled()}
+                }
+            }
+            after=page.last().getLong("updated");afterId=page.last().getString("id")
+        }
+    }
     private fun narrativeSpeakerContinuation(c:Context,signal:CancellationSignal):JSONObject?{
         var after=0L;var afterId=""
         while(true){
@@ -2195,13 +2266,13 @@ internal object NexusOriginalInitiative {
             after=stories.last().getLong("updated");afterId=stories.last().getString("id")
         }
     }
-    private fun lastNarrativeVoiceContinuation(c:Context):Boolean{
+    private fun lastVoiceContinuation(c:Context):String?{
         var before=Long.MAX_VALUE;var beforeId=""
         while(true){
             val page=read(c){db->rows(db,"profile='E06' AND (updated<? OR (updated=? AND id<?))",arrayOf(before.toString(),before.toString(),beforeId),"updated DESC,id DESC","24")}
-            if(page.isEmpty())return false
-            val adapt=page.firstOrNull{!it.optBoolean("explore")&&!it.has("explicitBrief")&&(it.has("projectNarrativeSpeaker")||it.has("source"))}
-            if(adapt!=null)return adapt.has("projectNarrativeSpeaker")
+            if(page.isEmpty())return null
+            val adapt=page.firstOrNull{!it.has("explicitBrief")&&(it.has("projectSceneDialogue")||it.has("projectNarrativeSpeaker")||it.has("source"))}
+            if(adapt!=null)return if(adapt.has("projectSceneDialogue"))"scene"else if(adapt.has("projectNarrativeSpeaker"))"narrative"else "project"
             before=page.last().getLong("updated");beforeId=page.last().getString("id")
         }
     }
@@ -2557,11 +2628,19 @@ internal object NexusOriginalInitiative {
             if(candidates.isEmpty())return null
             for(prior in candidates){
                 signal.throwIfCanceled()
-                val definition=prior.optJSONObject("originalVoiceIdentity")?:continue
-                if(prior.optBoolean("unresolvedClipping")||prior.optBoolean("unresolvedSilentPhrase"))continue
+                val multi=prior.optJSONObject("projectSceneDialogue")
+                val definition=prior.optJSONObject("originalVoiceIdentity")
+                if(multi==null&&definition==null||prior.optBoolean("unresolvedClipping")||prior.optBoolean("unresolvedSilentPhrase"))continue
                 try{
-                    val source=exactOriginalVoiceWork(c,prior,definition,signal)
-                    val clock=NexusOriginalAnimationDialogue.capture(c,prior.getString("project"),prior.getString("id"),authoredBrief(prior),source,signal)
+                    val clock=if(multi!=null){
+                        require(prior.has("originalSceneQualification"));val result=prior.getJSONObject("result");val d=prior.getJSONObject("delivery")
+                        val registry=NexusRegistry(c);val item=checkNotNull(registry.findLocation(d.getLong("location"),d.getString("sha")))
+                        require(registry.retainedOutput(item)&&item.sha256==result.getString("sha")&&item.length==result.getLong("bytes"))
+                        NexusOriginalAnimationDialogue.captureScene(c,prior.getString("project"),prior.getString("id"),multi,result,signal)
+                    }else{
+                        val source=exactOriginalVoiceWork(c,prior,checkNotNull(definition),signal)
+                        NexusOriginalAnimationDialogue.capture(c,prior.getString("project"),prior.getString("id"),authoredBrief(prior),source,signal)
+                    }
                     // A complete actual native clock must fit the current
                     // admitted visual context before a project is reserved.
                     NexusOriginalAnimationDialogue.shots(clock,24){NexusAnimationStudioPlan.directionMinimum(it,capacity-2)}
@@ -2625,6 +2704,21 @@ internal object NexusOriginalInitiative {
     }
     private fun validateDerivedSource(c:Context,w:JSONObject,signal:CancellationSignal){
         signal.throwIfCanceled()
+        w.optJSONObject("projectSceneDialogue")?.let{scene->
+            require(w.getString("profile")=="E06"&&!w.has("explicitBrief")&&!w.has("ideation")&&!w.has("source")&&!w.has("projectNarrativeSpeaker")&&
+                w.getJSONObject("derivedOrigin").getString("schema")=="nexus.authored-original-adaptation/1"&&
+                w.getJSONObject("derivedOrigin").getString("sourceDigest")==p.digest(scene)&&
+                w.optString("project").ifBlank{scene.getString("project")}==scene.getString("project")&&w.getString("derivedBrief")==NexusOriginalSceneDialogue.script(scene))
+            val turns=scene.getJSONArray("turns")
+            for(i in 0 until turns.length()){
+                signal.throwIfCanceled();val turn=turns.getJSONObject(i);val prior=checkNotNull(load(c,turn.getString("work")))
+                require(prior.getString("phase")=="finished"&&prior.getString("profile")=="E06"&&prior.getString("project")==scene.getString("project")&&
+                    p.same(prior.getJSONObject("projectNarrativeSpeaker"),turn.getJSONObject("narrative"))&&p.same(prior.getJSONObject("result"),turn.getJSONObject("source"))&&
+                    p.same(prior.getJSONObject("originalVoiceIdentity"),turn.getJSONObject("voiceDefinition")))
+                NexusOriginalSceneDialogue.currentTurn(c,turn)
+            }
+            return
+        }
         w.optJSONObject("projectNarrativeSpeaker")?.let{source->
             require(w.getString("profile")=="E06"&&!w.has("explicitBrief")&&!w.has("ideation")&&!w.has("source")&&
                 w.getJSONObject("derivedOrigin").getString("schema")=="nexus.authored-original-adaptation/1"&&
@@ -2647,7 +2741,11 @@ internal object NexusOriginalInitiative {
             val prior=checkNotNull(load(c,source.getString("work")))
             require(prior.getString("phase")=="finished"&&prior.getString("profile")=="E06"&&prior.getString("project")==source.getString("project")&&
                 !prior.has("explicitBrief")&&authoredBrief(prior)==source.getString("script")&&p.same(prior.getJSONObject("result"),source.getJSONObject("original")))
-            if(prior.has("projectNarrativeSpeaker")){
+            if(prior.has("projectSceneDialogue")){
+                val scene=prior.getJSONObject("projectSceneDialogue")
+                require(source.getString("originalScene")==p.digest(scene)&&source.getString("sceneQualification")==p.digest(prior.getJSONObject("originalSceneQualification"))&&
+                    source.getString("script")==NexusOriginalSceneDialogue.script(scene))
+            }else if(prior.has("projectNarrativeSpeaker")){
                 val original=prior.getJSONObject("projectNarrativeSpeaker")
                 require(original.getString("literal")==authoredBrief(prior)&&p.same(NexusOriginalArtistVoice.characterIdentity(prior.getString("project"),original),prior.getJSONObject("originalVoiceIdentity")))
                 NexusOriginalNarrativeSpeaker.current(c,original)
@@ -2809,8 +2907,20 @@ internal object NexusOriginalInitiative {
                 val shouldContinue=ideation==null||history>0&&!explore
                 var context:JSONObject?=null
                 if(profile=="E06"&&shouldContinue){
-                    val preferNarrative=!lastNarrativeVoiceContinuation(app)
+                    val last=lastVoiceContinuation(app)
+                    fun admitScene():Boolean{
+                        val scene=sceneDialogueContinuation(app,signal)?:return false
+                        new.remove("ideation")
+                        new.put("projectSceneDialogue",scene).put("derivedBrief",NexusOriginalSceneDialogue.script(scene))
+                            .put("derivedOrigin",JSONObject().put("schema","nexus.authored-original-adaptation/1")
+                                .put("sourceDigest",p.digest(scene)).put("ownerAuthored",false).put("newNativeIdeation",false))
+                            .put("title","Original scene dialogue").put("workspaceName","Original scene dialogue · "+new.getString("id").take(8)).put("phase","workspace")
+                        validateDerivedSource(app,new,signal);put(app,new);return true
+                    }
+                    if(last!="scene"&&last!="narrative"&&admitScene())return true
+                    val preferNarrative=last!="narrative"
                     if(!preferNarrative)context=continuation(app,profile,signal,derivedOnly=ideation==null)
+                    if(last=="narrative"&&context==null&&admitScene())return true
                     if(preferNarrative||context==null)narrativeSpeakerContinuation(app,signal)?.let{source->
                         val actor=source.getJSONObject("character");val title=actor.getString("speaker")+" · Original utterance"
                         new.remove("ideation")

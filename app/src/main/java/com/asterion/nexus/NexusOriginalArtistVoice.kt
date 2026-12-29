@@ -209,6 +209,7 @@ internal object NexusOriginalArtistVoice {
     fun projectSelection(c:Context,definition:JSONObject,signal:CancellationSignal):JSONObject?{
         validateIdentity(definition)
         val project=definition.getString("project");var cursor:NexusResultIndex.Cursor?=null
+        var best:JSONObject?=null;var bestRank=Int.MIN_VALUE
         do{
             signal.throwIfCanceled()
             val page=NexusResultIndex.page(c,NexusResultIndex.Filter(project=project,profile="K05",knowledgeOnly=true),cursor,16)
@@ -216,12 +217,23 @@ internal object NexusOriginalArtistVoice {
                 val row=NexusKnowledgeFiles.current(c,item.ref.id)?:continue
                 val known=try{selection(c,definition,row,signal)}catch(e:android.os.OperationCanceledException){throw e}
                 catch(_:Exception){signal.throwIfCanceled();null}
-                if(known!=null)return known
+                if(known!=null){
+                    val summary=try{NexusCreatorDownstreamFeedback.summary(c,NexusKnowledgeFiles.binding(known),pairedVoiceOnly=true)}
+                        catch(e:android.os.OperationCanceledException){throw e}
+                        catch(_:Exception){signal.throwIfCanceled();JSONObject()}
+                    // An actually successful held-out pair outranks an
+                    // untested alternative; a measured rejection alone does
+                    // not permanently prohibit that voice on new material.
+                    val rank=if(summary.optBoolean("verifiedPositiveUse"))NexusCreatorDownstreamFeedback.priority(summary)
+                        else if(summary.optBoolean("diagnosticFailure"))-1 else 0
+                    if(rank>bestRank){best=known;bestRank=rank}
+                    if(rank==2)return best
+                }
             }
             cursor=page.next
             if(cursor==null)require(!page.incomplete)
         }while(cursor!=null)
-        return null
+        return best
     }
     /** The held-out vocal text and its newly authored score are identical in
      * both performances. Comparison uses actual note observations; never
