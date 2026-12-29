@@ -1658,6 +1658,15 @@ internal object NexusIntegratedExecutables {
         }
         DiagnosisPage(end,observations,live)
     }
+    /** Reopen one known historical receipt under the current retained roster
+     * and evaluator enrollment. Never return a live binding from this route. */
+    internal fun retryRetiredDiagnosis(c:Context,profile:String,sha:String):NexusRetiredDiagnosisRetry.Result=locked(c,profile){dir->
+        require(p.sha.matches(sha))
+        val s=state(dir,profile)
+        fun has(key:String)=s.optJSONArray(key)?.let{rows->(0 until rows.length()).any{rows.getString(it)==sha}}==true
+        NexusRetiredDiagnosisRetry.inspect(profile,sha,has("retainedTrials"),has("candidates"),
+            {diagnosisRecord(dir,sha)},NexusReviewStatements::same){envelope->NexusJointActivation.requireAuthority(envelope,s.optJSONObject("competenceAuthorities"))}
+    }
     fun attachDiagnosis(c:Context,pin:NexusPrivateReviewSource.Binding,envelope:JSONObject,verified:JSONObject,
                         signal:CancellationSignal)=locked(c,pin.profile){dir->
         val trial=revision(dir,pin.sha,pin.profile);val row=read(File(dir,pin.sha+".json"))

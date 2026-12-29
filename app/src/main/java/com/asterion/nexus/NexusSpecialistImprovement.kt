@@ -17,22 +17,24 @@ import org.json.JSONObject
 internal object NexusSpecialistImprovement {
     private val p=NexusCorpusProtocol
     private val store=NexusIntegratedExecutables
-    private class Ledger(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-specialist-improvement.db",null,3){
+    private class Ledger(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-specialist-improvement.db",null,4){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE observations(profile TEXT NOT NULL,signature TEXT NOT NULL,source TEXT NOT NULL,event TEXT NOT NULL,producer TEXT NOT NULL,receipt TEXT NOT NULL,seen INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(profile,signature,source,event)) WITHOUT ROWID")
             db.execSQL("CREATE INDEX issue_profile ON observations(profile,signature,producer,seen)")
             db.execSQL("CREATE TABLE frontier(profile TEXT PRIMARY KEY,position INTEGER NOT NULL,checked INTEGER NOT NULL)")
             db.execSQL("CREATE TABLE creative_frontier(slot INTEGER PRIMARY KEY CHECK(slot=1),updated INTEGER NOT NULL,id TEXT NOT NULL)")
             db.execSQL("INSERT INTO creative_frontier VALUES(1,0,'')")
-            db.execSQL("CREATE TABLE unreadable(profile TEXT NOT NULL,trial TEXT NOT NULL,PRIMARY KEY(profile,trial)) WITHOUT ROWID")
+            db.execSQL("CREATE TABLE unreadable(profile TEXT NOT NULL,trial TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,next_retry INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'unreadable',PRIMARY KEY(profile,trial)) WITHOUT ROWID")
+            createRetryIndex(db)
             db.execSQL("CREATE TABLE interventions(profile TEXT NOT NULL,trial TEXT NOT NULL,diagnosis TEXT NOT NULL,action TEXT NOT NULL,observed INTEGER NOT NULL,PRIMARY KEY(profile,trial,diagnosis)) WITHOUT ROWID")
             createReports(db)
         }
         private fun createReports(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE control_report(profile TEXT NOT NULL,id TEXT NOT NULL,offered INTEGER NOT NULL,disposition TEXT,acknowledged INTEGER,PRIMARY KEY(profile,id)) WITHOUT ROWID")
         }
+        private fun createRetryIndex(db:SQLiteDatabase){db.execSQL("CREATE INDEX unreadable_due ON unreadable(profile,next_retry,trial)")}
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            require(oldVersion in 1..2&&newVersion==3)
+            require(oldVersion in 1..3&&newVersion==4)
             if(oldVersion==1)createReports(db)
             // Old in-progress journals attributed incomplete native E07
             // concept receipts to the downstream producer. Preserve those
@@ -40,9 +42,15 @@ internal object NexusSpecialistImprovement {
             // Replay only the bounded retained failure journal (never the
             // Library), which can recover a frozen ideation binding where
             // the actual work still exists. Unrecoverable rows stay held.
-            val legacy=p.digest(JSONObject().put("failureCode","native-idea-incomplete").put("failureKind","native-output"))
-            db.execSQL("UPDATE observations SET source='legacy-production' WHERE source='production' AND signature=?",arrayOf(legacy))
-            db.execSQL("UPDATE creative_frontier SET updated=0,id='' WHERE slot=1")
+            if(oldVersion<3){
+                val legacy=p.digest(JSONObject().put("failureCode","native-idea-incomplete").put("failureKind","native-output"))
+                db.execSQL("UPDATE observations SET source='legacy-production' WHERE source='production' AND signature=?",arrayOf(legacy))
+                db.execSQL("UPDATE creative_frontier SET updated=0,id='' WHERE slot=1")
+            }
+            db.execSQL("ALTER TABLE unreadable ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE unreadable ADD COLUMN next_retry INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE unreadable ADD COLUMN state TEXT NOT NULL DEFAULT 'unreadable'")
+            createRetryIndex(db)
         }
     }
     private inline fun <T> read(c:Context,block:(SQLiteDatabase)->T):T{
@@ -168,6 +176,42 @@ internal object NexusSpecialistImprovement {
         }
         return before.phase!=after.phase||before.id!=after.id
     }
+    private data class PendingRetry(val trial:String,val attempts:Int,val nextRetry:Long)
+    /** Process only exact due rows, after fresh inventory. Unavailable older
+     * receipts cannot starve the ordinary cursor or another specialist. */
+    private fun retryRetired(c:Context,profile:String,signal:CancellationSignal):Boolean{
+        val now=System.currentTimeMillis()
+        val rows=read(c){db->db.rawQuery("SELECT trial,attempts,next_retry FROM unreadable WHERE profile=? AND next_retry<=? ORDER BY next_retry,trial LIMIT ?",
+            arrayOf(profile,now.toString(),NexusRetiredDiagnosisRetry.LIMIT.toString())).use{r->buildList{
+                while(r.moveToNext())add(PendingRetry(r.getString(0),r.getInt(1),r.getLong(2)))
+            }}}
+        var changed=false
+        for(row in rows){
+            signal.throwIfCanceled()
+            val result=try{store.retryRetiredDiagnosis(c,profile,row.trial)}catch(cancel:OperationCanceledException){throw cancel}
+                catch(_:Exception){NexusRetiredDiagnosisRetry.Result.Held(NexusRetiredDiagnosisRetry.State.UNREADABLE)}
+            signal.throwIfCanceled()
+            val held=when(result){
+                is NexusRetiredDiagnosisRetry.Result.Verified->try{
+                    // Normal observer retains the historical measurement and
+                    // deduplicates by exact candidate/signature. Crash before
+                    // deletion only causes harmless replay, not another vote.
+                    changed=observeDiagnosis(c,result.receipt)||changed
+                    changed=write(c){db->db.delete("unreadable","profile=? AND trial=? AND attempts=? AND next_retry=?",
+                        arrayOf(profile,row.trial,row.attempts.toString(),row.nextRetry.toString()))>0}||changed
+                    null
+                }catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){NexusRetiredDiagnosisRetry.State.UNREADABLE}
+                is NexusRetiredDiagnosisRetry.Result.Held->result.state
+            }
+            if(held!=null){
+                val deferred=NexusRetiredDiagnosisRetry.defer(System.currentTimeMillis(),row.attempts)
+                write(c){db->db.update("unreadable",ContentValues().apply{
+                    put("state",held.wire);put("attempts",deferred.attempts);put("next_retry",deferred.nextRetry)
+                },"profile=? AND trial=? AND attempts=? AND next_retry=?",arrayOf(profile,row.trial,row.attempts.toString(),row.nextRetry.toString()))}
+            }
+        }
+        return changed
+    }
     fun advance(c:Context,signal:CancellationSignal):Boolean{
         signal.throwIfCanceled();var changed=try{creative(c)}catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){false}
         val pending=store.profiles.toMutableSet();var joined=false
@@ -186,6 +230,7 @@ internal object NexusSpecialistImprovement {
                     if(receipt.optString("schema")=="nexus.unreadable-diagnosis-receipt/1"){
                         write(c){db->db.insertWithOnConflict("unreadable",null,ContentValues().apply{
                             put("profile",profile);put("trial",receipt.getString("candidateSha256"))
+                            put("next_retry",NexusRetiredDiagnosisRetry.defer(System.currentTimeMillis(),0).nextRetry)
                         },SQLiteDatabase.CONFLICT_IGNORE)}
                     }else{
                         changed=observeDiagnosis(c,receipt)||changed
@@ -206,6 +251,9 @@ internal object NexusSpecialistImprovement {
             write(c){db->db.insertWithOnConflict("frontier",null,ContentValues().apply{
                 put("profile",profile);put("position",next);put("checked",System.currentTimeMillis())
             },SQLiteDatabase.CONFLICT_REPLACE)}
+            // Historical recovery has no path to joinCampaign and never
+            // resets or advances the normal append-only retired frontier.
+            changed=try{retryRetired(c,profile,signal)||changed}catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){changed}
             changed=next>position||changed
         }
         return changed
@@ -271,9 +319,13 @@ internal object NexusSpecialistImprovement {
             }
             row.put("reportId",id).put("communicationReceipt",acknowledgment?:JSONObject.NULL)
         }
-        val unreadable=db.rawQuery("SELECT COUNT(*) FROM unreadable WHERE profile=?",arrayOf(profile)).use{it.moveToFirst();it.getLong(0)}
+        val unavailable=db.rawQuery("SELECT state,COUNT(*) FROM unreadable WHERE profile=? GROUP BY state",arrayOf(profile)).use{r->buildMap{while(r.moveToNext())put(r.getString(0),r.getLong(1))}}
+        val unreadable=listOf("unreadable","missing","live").sumOf{unavailable[it]?:0L}
         JSONObject().put("schema","nexus.specialist-improvement/1").put("profile",profile).put("issues",JSONArray(output))
             .put("unreadableRetainedReceipts",unreadable)
+            .put("missingRetainedReceipts",unavailable["missing"]?:0L)
+            .put("authorityHeldRetainedReceipts",unavailable["authority-held"]?:0L)
+            .put("noLongerRetainedReceipts",unavailable["not-retained"]?:0L)
             .put("nextOffset",if(rows.size>limit)offset+limit else JSONObject.NULL)
         }
     }
