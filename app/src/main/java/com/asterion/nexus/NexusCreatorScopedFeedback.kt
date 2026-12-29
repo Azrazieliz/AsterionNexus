@@ -135,6 +135,120 @@ internal object NexusCreatorScopedFeedback {
     }.getOrNull()
 
     const val SOURCE_COURSE="asterion.creator-masked-original-relation-course/1"
+    const val SOURCE_COMPLETION="asterion.creator-masked-cross-original-completion-course/1"
+    fun sourceScope(schema:String?)=schema==SOURCE_COURSE||schema==SOURCE_COMPLETION
+
+    // Candidate selection uses only exact current retained source
+    // observations. Native independently recomputes all incidence and
+    // original byte anchors before any selected field contributes loss.
+    private fun sourceBridgePresent(tree:JsonObject,context:JsonObject):Boolean{
+        if(tree["derivative"]?.jsonPrimitive?.contentOrNull=="K05")return false
+        val evidence=context["task"]?.jsonObject?.get("evidence")?.jsonArray?:return false
+        val rows=evidence.mapNotNull{it as? JsonObject}
+        val sources=rows.groupBy{it["root"]?.jsonPrimitive?.contentOrNull}
+            .mapNotNull{(root,values)->if(root!=null&&values.size==1&&NexusCorpusProtocol.sha.matches(root)&&
+                values[0]["sha256"]?.jsonPrimitive?.contentOrNull==root&&values[0]["rightsReceipt"]?.jsonPrimitive?.contentOrNull?.isNotEmpty()==true)
+                root to values[0] else null}.toMap()
+        val family=mutableMapOf<String,String>();val parent=mutableMapOf<String,String>()
+        fun ancestor(start:String):String{
+            var at=start
+            val visited=mutableListOf<String>()
+            while(parent[at]!=null&&parent[at]!=at){visited.add(at);at=checkNotNull(parent[at])}
+            for(member in visited)parent[member]=at
+            return at
+        }
+        for(row in rows){
+            val root=row["root"]?.jsonPrimitive?.contentOrNull?:continue
+            val groups=row["groups"]?.jsonArray?.map{it.jsonPrimitive.contentOrNull?.takeIf(String::isNotEmpty)?:return false}
+                ?.toMutableSet()?.takeIf{it.isNotEmpty()}?:continue
+            for(key in listOf("source_group","work_group","sourceWork")){
+                row["provenance"]?.jsonObject?.get(key)?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotEmpty)?.let(groups::add)
+            }
+            val first=groups.minOrNull()?:continue
+            family.put(root,first)?.let(groups::add)
+            for(group in groups){val a=ancestor(first);val z=ancestor(group);if(a!=z)parent[maxOf(a,z)]=minOf(a,z)}
+        }
+        val nodes=tree["nodes"]?.jsonArray?:return false
+        fun children(row:JsonObject)=row["entries"]?.jsonArray.orEmpty().associate{entry->
+            val child=entry.jsonObject;child.getValue("key").jsonPrimitive.content to child.getValue("value").jsonPrimitive.int
+        }
+        fun leaf(i:Int?)=i?.let{nodes.getOrNull(it)?.jsonObject?.get("value")?.jsonPrimitive?.contentOrNull}
+        val rawBytes=mutableMapOf<String,ByteArray?>()
+        fun record(root:String,field:String,index:Int?,literal:String?):Pair<Int,String>?{
+            val row=sources[root]?:return null;val native=row["native"]?.jsonObject?:return null
+            val report=native["learnedInterpretation"]?.jsonObject?:return null
+            if(report["schema"]?.jsonPrimitive?.contentOrNull!="nexus.creator-acquired-observation/1"||
+                report["sourceSha256"]?.jsonPrimitive?.contentOrNull!=root||
+                report["modality"]?.jsonPrimitive?.contentOrNull!="text"||
+                report["independentlyAccepted"]?.jsonPrimitive?.booleanOrNull!=false)return null
+            val bytes=rawBytes.getOrPut(root){
+                val text=native["observations"]?.jsonArray.orEmpty().mapNotNull{
+                    it.jsonObject["selection"]?.jsonObject?.get("text")?.jsonPrimitive?.contentOrNull
+                }.singleOrNull()
+                text?.let(NexusCorpusProtocol::utf8)?.takeIf{it.size.toLong()==row["bytes"]?.jsonPrimitive?.longOrNull&&NexusCreatorIntake.hash(it)==root}
+            }?:return null
+            val records=native["semanticRelations"]?.jsonObject?.get("textual")?.jsonObject?.get("jointSourceIncidence")?.jsonArray?:return null
+            var found:Pair<Int,String>?=null
+            for((i,element) in records.withIndex()){
+                if(index!=null&&i!=index)continue
+                val value=element.jsonObject["jointFields"]?.jsonObject?.get(field)?.jsonPrimitive?.contentOrNull?.takeIf{
+                    it.isNotEmpty()&&(literal==null||literal==it)
+                }?:continue
+                val spans=element.jsonObject["exactRoleSpans"]?.jsonObject?.get(field)?.jsonArray?.takeIf{it.isNotEmpty()}?:continue
+                val literalBytes=NexusCorpusProtocol.utf8(value)
+                if(spans.any{
+                    val pair=it.jsonArray
+                    val a=pair.getOrNull(0)?.jsonPrimitive?.intOrNull?:return@any true
+                    val z=pair.getOrNull(1)?.jsonPrimitive?.intOrNull?:return@any true
+                    a<0||a>=z||z>bytes.size||z-a!=literalBytes.size||literalBytes.indices.any{j->literalBytes[j]!=bytes[a+j]}
+                })continue
+                if(found!=null)return null
+                found=i to value
+            }
+            return found
+        }
+        val rootFields=children(nodes.first().jsonObject)
+        val pending=ArrayDeque<Int>()
+        listOf("data","relations").mapNotNull(rootFields::get).forEach(pending::add)
+        val visited=mutableSetOf<Int>()
+        while(pending.isNotEmpty()){
+            val index=pending.removeLast()
+            if(!visited.add(index))return false
+            val node=nodes.getOrNull(index) as? JsonObject?:continue
+            if(node["kind"]?.jsonPrimitive?.content=="array"){node["items"]?.jsonArray.orEmpty().forEach{pending.add(it.jsonPrimitive.int)};continue}
+            if(node["kind"]?.jsonPrimitive?.content!="object")continue
+            val row=children(node);row.values.forEach(pending::add)
+            if(leaf(row["basis"])!="same-exact-literal-in-separate-acquired-joint-records")continue
+            val left=row["leftRecord"]?.let{nodes.getOrNull(it)?.jsonObject}?.let(::children)?:continue
+            val right=row["rightRecord"]?.let{nodes.getOrNull(it)?.jsonObject}?.let(::children)?:continue
+            val ar=leaf(left["sourceRoot"])?:continue;val zr=leaf(right["sourceRoot"])?:continue
+            val af=family[ar]?:continue;val zf=family[zr]?:continue
+            if(ar==zr||ancestor(af)==ancestor(zf))continue
+            val al=leaf(left["anchorField"])?:continue;val zl=leaf(right["anchorField"])?:continue
+            fun kind(i:Int?)=i?.let{nodes.getOrNull(it)?.jsonObject?.get("kind")?.jsonPrimitive?.contentOrNull}
+            val ai=leaf(left["recordIndex"])?.toIntOrNull()?.takeIf{it>=0&&kind(left["recordIndex"])=="integer"}
+            val zi=leaf(right["recordIndex"])?.toIntOrNull()?.takeIf{it>=0&&kind(right["recordIndex"])=="integer"}
+            if(kind(left["recordIndex"]) !in setOf(null,"null")&&ai==null||
+                kind(right["recordIndex"]) !in setOf(null,"null")&&zi==null||
+                kind(row["literal"]) !in setOf(null,"null","string"))continue
+            val given=leaf(row["literal"])?.takeIf(String::isNotEmpty)
+            val a=ai?.let{record(ar,al,it,null)};val z=zi?.let{record(zr,zl,it,null)}
+            if(ai!=null&&a==null||zi!=null&&z==null)continue
+            val literal=when{
+                a!=null&&z!=null&&a.second==z.second->a.second
+                a!=null&&z==null&&(given==null||given==a.second)->a.second
+                a==null&&z!=null&&(given==null||given==z.second)->z.second
+                a==null&&z==null&&given!=null->given
+                else->continue
+            }
+            if(ai!=null&&zi!=null&&given==literal)continue
+            val actualA=a?:record(ar,al,null,literal)?:continue
+            val actualZ=z?:record(zr,zl,null,literal)?:continue
+            if(actualA.second==actualZ.second)return true
+        }
+        return false
+    }
+
     /** The native lesson recomputes a target from the exact observation.
      * The raw construction remains provisional, not whole-file acceptance. */
     fun sourceCourse(proof:JsonObject):JsonObject?=runCatching{
@@ -142,10 +256,14 @@ internal object NexusCreatorScopedFeedback {
         if(pair["schema"]?.jsonPrimitive?.content!="asterion.creator-construction-pair/1")return null
         val context=pair["context"] as? JsonObject?:return null
         val tree=pair["tree"] as? JsonObject?:return null
-        if(!sourceRelationPresent(tree,context))return null
+        val selected=when{
+            sourceBridgePresent(tree,context)->SOURCE_COMPLETION
+            sourceRelationPresent(tree,context)->SOURCE_COURSE
+            else->return null
+        }
         buildJsonObject{
             put("schema",PAIR);put("tree",tree);put("context",context)
-            put("scope",buildJsonObject{put("schema",SOURCE_COURSE)})
+            put("scope",buildJsonObject{put("schema",selected)})
         }
     }.getOrNull()
 
@@ -255,8 +373,9 @@ internal object NexusCreatorScopedFeedback {
         val tree=pair.getValue("tree").jsonObject
         val context=pair.getValue("context").jsonObject
         val scope=pair.getValue("scope").jsonObject
-        if(scope["schema"]?.jsonPrimitive?.contentOrNull!=SOURCE_COURSE||
-            tree["derivative"]?.jsonPrimitive?.contentOrNull!=pin.profile||!sourceRelationPresent(tree,context))return null
+        val schema=scope["schema"]?.jsonPrimitive?.contentOrNull
+        if(!sourceScope(schema)||tree["derivative"]?.jsonPrimitive?.contentOrNull!=pin.profile||
+            !(if(schema==SOURCE_COMPLETION)sourceBridgePresent(tree,context) else sourceRelationPresent(tree,context)))return null
         val sourceBinding=buildJsonObject{
             put("fileSha256",pin.sha);put("workSha256",NexusCorpusProtocol.digest(pin.namespace))
             put("observationSha256",NexusCorpusProtocol.digest(test));put("nativeClosureVerified",true)

@@ -360,6 +360,15 @@ pub(crate) fn borrowed_motion_regions(w:usize,h:usize,read:&dyn Fn(usize,usize)-
     Ok(result)
 }
 
+pub(crate) fn borrowed_motion_anchors(w:usize,h:usize,read:&dyn Fn(usize,usize)->Option<[f32;4]>,b:&mut Budget<'_>)->Result<Value>{
+    let raster=MotionRaster{pixels:MotionPixels::Reader(read),frames:2,h,w};
+    let mut rows=Vec::new();
+    for k in 0..16{
+        rows.push(raster.region(0,1,k,b)?.map_or(Value::Null,|(vector,margin,anchor)|
+            json!({"displacement":vector,"distinctMatchMargin":margin,"sourceAnchorPixels":anchor})));
+    }
+    Ok(json!(rows))
+}
 /// The actual learned E04 rig guide is interpreted with the same pixel
 /// evidence as E04 corpus training. Borrow the generated RGBA directly;
 /// no resizing, second full tensor or invented independent capture.
@@ -590,10 +599,15 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
                     let labels=usize::try_from(profile["construction"]["label_tokens"].as_u64().ok_or("E_MODEL: E04 typed appearance labels")?)?;
                     let paired=role=="native-conditioning"&&graph["inputs"].get("next_image").is_some()&&pair_lesson;
                     let plane=h*w;let known=1+usize::from(paired&&valid.values[plane..2*plane].contains(&1.));
-                    appearance_memory::graph(w,h,known,nodes,labels,&|t,i|{
+                    let motion_graph=known==2&&a["source"]["objective"]["goals"]["animationCausalMotionGraph"]==appearance_memory::MOTION_MARKER;
+                    let known_links=if motion_graph{tracks["intervals"].as_array().and_then(|rows|rows.first()).map(|r|&r["regions"])}else{None};
+                    let (typed,linked)=appearance_memory::graph_with_motion(w,h,known,nodes,labels,&|t,i|{
                         if valid.values[t*plane+i]!=1.{return None;}
                         Some(std::array::from_fn(|ch|((media.values[(ch*f+t)*plane+i]+1.)*127.5).round().clamp(0.,255.)as u8))
-                    },b)?
+                    },known_links,b)?;
+                    if linked>0{direction["causalMotionTeacher"]=json!({"schema":appearance_memory::MOTION_MARKER,"crossCellRelations":linked,
+                        "knownPrefixOnly":true,"futureFramesUsedAsContext":false});}
+                    typed
                 }else{
                     let construction=json!({"kind":"observed-raster","width":w,"height":h});
                     let mut profile=profile["construction"].clone();profile["maximum_depth"]=json!(8);

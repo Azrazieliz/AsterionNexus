@@ -3632,6 +3632,10 @@ impl NativeSession{
 
             }
             if state["request"]["derivative"]=="E04"{
+                if let Some(teacher)=crate::owned_animation_corpus::appearance_memory::retained_teacher(
+                    &prior["consumedCorpus"]["causalMotionTeacher"],&prior["incrementalLineage"]["retainedCausalMotionTeacher"],checkpoint){
+                    state["incrementalLineage"]["retainedCausalMotionTeacher"]=teacher;
+                }
                 let current=&prior["consumedCorpus"]["authoredSpatialMotion"];
                 let retained=&prior["incrementalLineage"]["retainedAuthoredSpatialTeacher"];
                 let evidence=&checkpoint["parameters"]["parameter/spatial_plan.logits.weight"]["acquisition"]["evidence"];

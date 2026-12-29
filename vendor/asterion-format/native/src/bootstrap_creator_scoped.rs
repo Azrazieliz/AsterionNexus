@@ -19,12 +19,14 @@ fn independent_test(test:&Value)->Result<()>{
     Ok(())
 }
 pub(super) const PARTIAL_SOURCE:&str="asterion.creator-masked-original-relation-course/1";
+pub(super) const PARTIAL_COMPLETION:&str="asterion.creator-masked-cross-original-completion-course/1";
+pub(super) fn partial_scope(scope:&Value)->bool{matches!(scope["schema"].as_str(),Some(PARTIAL_SOURCE|PARTIAL_COMPLETION))}
 /// This scope has no independent Knowledge operation pass or owner
 /// acceptance. The signed source allocation permits study of its exact
 /// original observations, not the uninterpreted remainder of the model.
 pub(super) fn partial_target(context:&Value,target:&Value,scope:&Value,b:&mut Budget<'_>)->Result<(Value,BTreeSet<String>)>{
     exact(scope,&["schema","sourceBinding"])?;
-    if scope["schema"]!=PARTIAL_SOURCE{return Err("E_EVIDENCE: exact partial-original construction course".into())}
+    if !partial_scope(scope){return Err("E_EVIDENCE: exact partial-original construction course".into())}
     let binding=&scope["sourceBinding"];
     exact(binding,&["fileSha256","workSha256","observationSha256","nativeClosureVerified","operationalAcceptanceGranted"])?;
     if binding["nativeClosureVerified"]!=true||binding["operationalAcceptanceGranted"]!=false{return Err("E_PERMISSION: partial Creator lesson is not qualified Knowledge".into())}
@@ -33,7 +35,9 @@ pub(super) fn partial_target(context:&Value,target:&Value,scope:&Value,b:&mut Bu
         if value==Digest::default(){return Err("E_EVIDENCE: exact retained original construction identity".into())}
     }
     let mut numeric=Numeric::new(b.limits.memory_bytes.saturating_sub(16<<20),b.limits.work.saturating_sub(b.work));
-    let out=crate::native_program::creator_grounding::partial_relation_targets(target,context,&mut numeric,b.cancellation());
+    let out=if scope["schema"]==PARTIAL_COMPLETION{
+        crate::native_program::creator_grounding::partial_bridge_targets(target,context,&mut numeric,b.cancellation())
+    }else{crate::native_program::creator_grounding::partial_relation_targets(target,context,&mut numeric,b.cancellation())};
     b.record_observed(numeric.work,0,false)?;
     out?.ok_or_else(||"E_EVIDENCE: no independently addressable partial source relation".into())
 }
@@ -119,11 +123,42 @@ fn scoped_rows(rows:&[Value],at:&mut usize,parent:&str,paths:&BTreeSet<String>,a
     }
     Ok(())
 }
+/// A missing scalar is not learned if only its value row is supervised:
+/// the native decoder predicts the object key roster before child rows.
+/// Locate just the independently established key's JSON token bytes inside
+/// that roster. Unverified sibling keys, commas and structural choices are
+/// not target loss. Existing scoped recovery masks keep their exact ABI.
+fn field_rows(rows:&[Value],at:&mut usize,parent:&str,paths:&BTreeSet<String>,
+    selected:&mut std::collections::BTreeMap<usize,BTreeSet<String>>,found:&mut BTreeSet<String>,b:&mut Budget<'_>)->Result<()>{
+    let i=*at;*at=at.checked_add(1).ok_or("E_LIMIT: exact partial field row")?;
+    let node=rows.get(i).ok_or("E_TREE: exact partial field extent")?;
+    b.charge(parent.len()as u64+1,0)?;
+    if let Some(keys)=node["o"].as_array(){
+        for value in keys{
+            let key=value.as_str().ok_or("E_TREE: exact compact object field")?;
+            let next=path(parent,key);
+            if paths.contains(&next){selected.entry(i).or_default().insert(key.into());found.insert(next.clone());}
+            field_rows(rows,at,&next,paths,selected,found,b)?;
+        }
+    }else if let Some(count)=node["a"].as_u64(){
+        for j in 0..count{field_rows(rows,at,&path(parent,&j.to_string()),paths,selected,found,b)?;}
+    }
+    Ok(())
+}
 pub(super) fn masks(compact:&Value,answer:&str,labels:&[i64],lex:&Value,paths:&BTreeSet<String>,b:&mut Budget<'_>)->Result<Vec<i64>>{
+    masks_with_fields(compact,answer,labels,lex,paths,false,b)
+}
+pub(super) fn masks_with_fields(compact:&Value,answer:&str,labels:&[i64],lex:&Value,paths:&BTreeSet<String>,include_fields:bool,b:&mut Budget<'_>)->Result<Vec<i64>>{
     let rows=compact["nodes"].as_array().ok_or("E_TREE: compact Creator node roster")?;
     let mut selected=BTreeSet::new();let mut found=BTreeSet::new();let mut at=0usize;
     scoped_rows(rows,&mut at,"",paths,false,&mut selected,&mut found,b)?;
     if at!=rows.len()||found!=*paths||selected.is_empty(){return Err("E_EVIDENCE: exact scope absent in compact learned target".into())}
+    let mut headers=std::collections::BTreeMap::new();
+    if include_fields{
+        let mut field_found=BTreeSet::new();let mut offset=0usize;
+        field_rows(rows,&mut offset,"",paths,&mut headers,&mut field_found,b)?;
+        if offset!=rows.len()||field_found!=*paths{return Err("E_EVIDENCE: exact missing field roster absent".into())}
+    }
     let prefix=format!("{{\"derivative\":{},\"nodes\":[",serde_json::to_string(&compact["derivative"])?);
     if !answer.starts_with(&prefix){return Err("E_INTEGRITY: exact compact Creator serialization".into())}
     let mut cursor=prefix.len();let mut ranges=Vec::<(usize,usize)>::new();
@@ -135,9 +170,26 @@ pub(super) fn masks(compact:&Value,answer:&str,labels:&[i64],lex:&Value,paths:&B
             if let Some(last)=ranges.last_mut().filter(|p|p.1.checked_add(1)==Some(start)){last.1=end;}
             else{ranges.push((start,end));}
         }
+        if let Some(fields)=headers.get(&i){
+            let mut field_at=start+6; // exact compact object header: {"o":[
+            if answer.as_bytes().get(start..field_at)!=Some(br#"{"o":["#){return Err("E_INTEGRITY: exact missing-field key serialization".into())}
+            for (j,key) in row["o"].as_array().ok_or("E_TREE: missing field object header")?.iter().enumerate(){
+                if j>0{field_at+=1;}
+                let raw=serde_json::to_vec(key)?;let stop=field_at.checked_add(raw.len()).ok_or("E_LIMIT: exact compact field extent")?;
+                if answer.as_bytes().get(field_at..stop)!=Some(raw.as_slice()){return Err("E_INTEGRITY: exact missing-field key bytes".into())}
+                if fields.contains(key.as_str().ok_or("E_TREE: exact compact field key")?){ranges.push((field_at,stop));}
+                field_at=stop;
+            }
+        }
         cursor=end;
     }
     if answer.as_bytes().get(cursor..)!=Some(b"]}"){return Err("E_INTEGRITY: exact compact target ending".into())}
+    if include_fields{
+        ranges.sort_unstable();
+        let mut merged=Vec::<(usize,usize)>::new();
+        for(a,z)in ranges{if let Some(last)=merged.last_mut().filter(|p|p.1>=a){last.1=last.1.max(z);}else{merged.push((a,z));}}
+        ranges=merged;
+    }
     let bos=lex["bos"].as_i64().ok_or("E_MODEL: Creator tokenizer BOS")?;
     let eos=lex["eos"].as_i64().ok_or("E_MODEL: Creator tokenizer EOS")?;
     if labels.first()!=Some(&bos)||labels.last()!=Some(&eos){return Err("E_INTEGRITY: exact scoped Creator token boundaries".into())}
@@ -162,6 +214,23 @@ pub(super) fn targets(context:&Value,target:&Value,scope:&Value,compact:&Value,a
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn missing_source_field_key_and_exact_value_are_trained_without_sibling_keys()->Result<()>{
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=crate::operative::Budget::new(crate::operative::Limits::default(),&cancel);
+        let material=json!({"assertions":[],"content":{},"data":{"theme":{"unknown":"unsupervised-alternative","literal":"gate"}},"derivative":"K03",
+            "discovery":{},"exports":{},"mechanisms":[],"objects":[],"operations":{},"relations":[],"uncertainty":[]});
+        let tree=crate::owned_decode::creator_tree::type_proposal(&material)?;
+        let compact=crate::owned_decode::creator_tree::compact_blueprint(&tree)?;
+        let answer=serde_json::to_string(&compact)?;
+        let pieces=(0..=255u16).map(|v|((8+v).to_string(),json!([v]))).collect::<serde_json::Map<_,_>>();
+        let mut labels=vec![1i64];labels.extend(answer.bytes().map(|v|v as i64+8));labels.push(2);
+        let lex=json!({"bos":1,"eos":2,"pieces":pieces});
+        let paths=BTreeSet::from(["/data/theme/literal".to_owned()]);
+        let masked=masks_with_fields(&compact,&answer,&labels,&lex,&paths,true,&mut b)?;
+        let active=masked.into_iter().filter(|v|*v!=IGNORE).map(|v|(v-8)as u8).collect::<Vec<_>>();
+        assert_eq!(String::from_utf8(active)?,r#""literal"{"s":"gate"}"#);
+        Ok(())
+    }
     #[test]fn only_confirmed_subtree_tokens_receive_loss_including_unicode_and_cross_boundary_merges()->Result<()>{
         let c=std::sync::atomic::AtomicBool::new(false);
         let mut b=crate::operative::Budget::new(crate::operative::Limits::default(),&c);

@@ -21,7 +21,7 @@ internal object NexusCreatorFullPair {
         require(schema in setOf(SCHEMA,NexusCreatorScopedFeedback.PAIR)&&pair["context"] is JsonObject)
         if(schema==NexusCreatorScopedFeedback.PAIR){
             val scope=pair.getValue("scope").jsonObject
-            val partial=scope["schema"]?.jsonPrimitive?.content==NexusCreatorScopedFeedback.SOURCE_COURSE
+            val partial=NexusCreatorScopedFeedback.sourceScope(scope["schema"]?.jsonPrimitive?.contentOrNull)
             val proof=scope.getValue(if(partial)"sourceBinding" else "independentTest").jsonObject
             require(proof["fileSha256"]?.jsonPrimitive?.content==source&&proof["workSha256"]?.jsonPrimitive?.content==work&&
                 proof["observationSha256"]?.jsonPrimitive?.content==receipt&&(if(partial)

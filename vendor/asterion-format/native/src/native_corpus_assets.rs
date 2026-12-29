@@ -571,7 +571,21 @@ impl NativeSession{
             }
         }
         if crate::owned_animation_corpus::enabled(architecture){
-            let heads=crate::native_session::initial_acquisition::animation_corpus_publication_heads(architecture,b)?;
+            let mut heads=crate::native_session::initial_acquisition::animation_corpus_publication_heads(architecture,b)?;
+            if crate::owned_animation_corpus::appearance_memory::retained_teacher(&state["consumedCorpus"]["causalMotionTeacher"],
+                &state["incrementalLineage"]["retainedCausalMotionTeacher"],&state["acquisitionCheckpoint"]).is_some(){
+                // Publish an alias of the actual learned construction
+                // graph, sharing the same admitted numerical assets. The
+                // signed export is the capability marker: older models or
+                // unconsumed teacher objectives never change serving.
+                let mut head=heads.get("native-construction").ok_or("E_MODEL: actual acquired appearance relation projection")?.clone();
+                let previous=operative::field(&head,"operation")?;
+                let prefix=previous.strip_suffix("/native-construction").ok_or("E_MODEL: actual E04 acquired head family")?;
+                let operation=format!("{prefix}/causal-motion-construction");
+                head["operation"]=json!(operation);head["contract"]["id"]=json!(format!("asterion.e04.{operation}/1"));
+                head["contract"]["applicability"]=json!(format!("owned-e04-{operation}"));
+                heads.as_object_mut().ok_or("E_MODEL: actual animation head roster")?.insert("causal-motion-construction".into(),head);
+            }
             let workspace=crate::native_program::value_bytes(&heads,b.limits.memory_bytes,0)?.checked_mul(3).ok_or("E_LIMIT: actual animation production projection")?;
             let _head_workspace=self.reserve_external(workspace)?;
             for(name,head)in heads.as_object().ok_or("E_MODEL: actual acquired animation production roster")?{

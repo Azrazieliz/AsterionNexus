@@ -327,6 +327,7 @@ impl NativeSession{
         let appearance_trained=appearance_label.ends_with(appearance_memory::FAMILY_SUFFIX)||appearance_label.strip_suffix(crate::owned_spatial_rotation::SUFFIX).is_some_and(|v|v.ends_with(appearance_memory::FAMILY_SUFFIX));
         if choices.next().is_some(){return Err("E_AMBIGUOUS: multiple Animation head families".into())}
         let op=|name:&str|format!("owned/{label}/{name}");
+        let causal_motion_trained=appearance_trained&&m.exports.contains_key(&op("causal-motion-construction"));
         if q["mode"]=="general-rig-learned-motion"{
             use crate::owned_spatial_rotation as learned;
             let rotations=m.exports.contains_key(&op("spatial-rotation"));let translations=m.exports.contains_key(&op("spatial-translation"));
@@ -893,8 +894,27 @@ impl NativeSession{
                     let cached=if stable&&multi_key.is_some(){multi_cached.as_ref().and_then(|cache|cache.get(&first_sha).cloned())}else{cache_key.as_ref().and_then(|key|self.e04_opening_appearance_cache.borrow().as_ref().filter(|row|&row.key==key).map(|row|row.primary.clone()))};
                     let reused=cached.is_some();
                     let outputs=if let Some(row)=cached{row}else{
-                        let fields=appearance_memory::from_bytes(w,h,first,next,nodes,tokens,b)?;
-                        let mut encoded=call("native-construction",fields,b)?;encoded["outputs"].take()
+                        // This alias exists only after a real paired
+                        // original taught both relation and conditioning
+                        // heads. Use exactly the same observed two-frame
+                        // patch matcher and graph relation as acquisition.
+                        let (fields,linked)=if causal_motion_trained&&next.is_some(){
+                            // Do not exhaust the real production window's
+                            // work grant before its learned flow runs.
+                            let whole=b.limits.work;
+                            b.limits.work=b.work.saturating_add(whole.saturating_sub(b.work)/8).min(whole);
+                            let observed=appearance_memory::from_bytes_motion(w,h,first,next.unwrap(),nodes,tokens,b);
+                            b.limits.work=whole;
+                            match observed{
+                                Ok(v)=>v,
+                                Err(e) if e.to_string().contains("E_RESOURCE")||e.to_string().contains("E_BUDGET")||e.to_string().contains("E_LIMIT")=>{
+                                    b.check()?;(appearance_memory::from_bytes(w,h,first,next,nodes,tokens,b)?,0)
+                                },
+                                Err(e)=>return Err(e),
+                            }
+                        }else{(appearance_memory::from_bytes(w,h,first,next,nodes,tokens,b)?,0)};
+                        if linked>0{result["causalMotionAppearanceRelations"]=json!(linked);}
+                        let mut encoded=call(if linked>0{"causal-motion-construction"}else{"native-construction"},fields,b)?;encoded["outputs"].take()
                     };
                     if outputs["context"]["shape"]!=json!([1,nodes,width])||outputs["mask"]["shape"]!=json!([1,1,1,nodes]){return Err("E_SHAPE: actual learned appearance memory".into());}
                     if stable&&multi_key.is_some()&&multi_cached.is_none(){multi_retained.insert(first_sha.clone(),outputs.clone());}

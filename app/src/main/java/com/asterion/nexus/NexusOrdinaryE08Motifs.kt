@@ -142,6 +142,19 @@ internal object NexusOrdinaryE08Motifs {
         installTopics(db)
     }
     private fun identityInstalled(db:SQLiteDatabase)=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nx_ordinary_identity_model'",null).use{it.moveToFirst()}
+    private fun legacyScanInvalidation(db:SQLiteDatabase){
+        // Fingerprints without a source clock are current only while their
+        // retained observation is at least as recent as the scan. Normal
+        // rescans with a bound clock should not dirty any statistics.
+        db.execSQL("""CREATE TRIGGER IF NOT EXISTS nx_ordinary_identity_legacy_scan AFTER UPDATE OF scanned_at_ms ON images
+            WHEN OLD.scanned_at_ms IS NOT NEW.scanned_at_ms AND EXISTS(SELECT 1 FROM fusion_image_fingerprints f
+                WHERE f.image_id=NEW.image_id AND f.source_modified_ms IS NULL AND
+                    (f.updated_at_ms>=OLD.scanned_at_ms) IS NOT (f.updated_at_ms>=NEW.scanned_at_ms)) BEGIN
+            UPDATE nx_ordinary_identity_model SET epoch=epoch+1,due=0 WHERE (scope,id) IN(
+                SELECT s.scope,s.id FROM nx_ordinary_motif_support s WHERE s.image=NEW.image_id);
+            INSERT OR REPLACE INTO nx_ordinary_motif_pending(scope,image,due,ticket)
+                SELECT scope,image,0,proof FROM $TABLE WHERE image=NEW.image_id; END""")
+    }
     private fun identityInstall(db:SQLiteDatabase){
         if(identityInstalled(db)){
             // A short-lived earlier local schema may have retained the
@@ -150,6 +163,7 @@ internal object NexusOrdinaryE08Motifs {
             // lazily only if their dependencies actually change.
             if(!db.rawQuery("PRAGMA table_info(nx_ordinary_identity_model)",null).use{r->var found=false;while(r.moveToNext())if(r.getString(1)=="statistics")found=true;found})
                 db.execSQL("ALTER TABLE nx_ordinary_identity_model ADD COLUMN statistics TEXT")
+            legacyScanInvalidation(db)
             return
         }
         db.beginTransactionNonExclusive();try{
@@ -251,6 +265,7 @@ internal object NexusOrdinaryE08Motifs {
             db.execSQL("""CREATE TRIGGER IF NOT EXISTS nx_ordinary_identity_removed AFTER DELETE ON nx_ordinary_motif BEGIN
                 DELETE FROM nx_ordinary_identity_model WHERE scope=OLD.scope AND id=OLD.id;
                 DELETE FROM nx_ordinary_identity_alias WHERE scope=OLD.scope AND id=OLD.id;END""")
+            legacyScanInvalidation(db)
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
     }

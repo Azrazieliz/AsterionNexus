@@ -255,7 +255,7 @@ pub(super) fn full_pair_fields(request: &Value, lesson: &Value, b: &mut Budget<'
         return Err("E_EVIDENCE: actual complete constructor context".into());
     }
     construction("",&original_target,true,b)?;
-    let (target,partial_paths)=if scope.as_ref().is_some_and(|s|s["schema"]==scoped::PARTIAL_SOURCE){
+    let (target,partial_paths)=if scope.as_ref().is_some_and(scoped::partial_scope){
         let (target,paths)=scoped::partial_target(&context,&original_target,scope.as_ref().unwrap(),b)?;
         construction("",&target,true,b)?;
         (target,Some(paths))
@@ -274,7 +274,8 @@ pub(super) fn full_pair_fields(request: &Value, lesson: &Value, b: &mut Budget<'
     let count=labels.len().checked_sub(1).ok_or("E_EVIDENCE: complete target EOS")?;
     let partial=partial_paths.is_some();
     let objectives=if let Some(paths)=partial_paths{
-        scoped::masks(&compact,&answer,&labels,&lex,&paths,b)?
+        scoped::masks_with_fields(&compact,&answer,&labels,&lex,&paths,
+            scope.as_ref().is_some_and(|s|s["schema"]==scoped::PARTIAL_COMPLETION),b)?
     }else if let Some(scope)=scope{
         scoped::targets(&context,&target,&scope,&compact,&answer,&labels,&lex,b)?
     }else{labels[1..].to_vec()};

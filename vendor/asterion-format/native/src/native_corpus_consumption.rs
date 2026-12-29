@@ -131,7 +131,7 @@ fn read_page(session:&NativeSession,work:&Work,state:&Value,reference:&Value,b:&
     resident.shrink(crate::native_program::value_bytes(&page,b.limits.memory_bytes,0)?)?;
     if page["schema"]!=SCHEMA||page["job"]!=state["id"]||page["scope"]!=state["scope"]||page["requestDigest"]!=state["requestDigest"]||
         page["sourceRevision"]!=state["baseline"]||page["firstStep"]!=reference["firstStep"]||page["endStep"]!=reference["endStep"]||
-        page["authoredSpatialMotion"]!=reference["authoredSpatialMotion"]||page["authoredMetricTravel"]!=reference["authoredMetricTravel"]||page["geometryHierarchyTeachers"]!=reference["geometryHierarchyTeachers"]||page["articulatedHierarchyTeachers"]!=reference["articulatedHierarchyTeachers"]||page["semanticDetailTeacher"]!=reference["semanticDetailTeacher"]||page["ordinaryCompositionTeachers"]!=reference["ordinaryCompositionTeachers"]||page["ordinaryCompositionDetailTeachers"]!=reference["ordinaryCompositionDetailTeachers"]||page["globalDetailPositionTeachers"]!=reference["globalDetailPositionTeachers"]{
+        page["authoredSpatialMotion"]!=reference["authoredSpatialMotion"]||page["authoredMetricTravel"]!=reference["authoredMetricTravel"]||page["causalMotionTeacher"]!=reference["causalMotionTeacher"]||page["geometryHierarchyTeachers"]!=reference["geometryHierarchyTeachers"]||page["articulatedHierarchyTeachers"]!=reference["articulatedHierarchyTeachers"]||page["semanticDetailTeacher"]!=reference["semanticDetailTeacher"]||page["ordinaryCompositionTeachers"]!=reference["ordinaryCompositionTeachers"]||page["ordinaryCompositionDetailTeachers"]!=reference["ordinaryCompositionDetailTeachers"]||page["globalDetailPositionTeachers"]!=reference["globalDetailPositionTeachers"]{
         return Err("E_INTEGRITY: committed consumed corpus page is outside its exact signed acquisition scope".into());
     }
     Ok((page,resident))
@@ -142,6 +142,7 @@ pub(super) fn stage_admitted(session:&NativeSession,work:&Work,state:&Value,reci
     let before=&state["acquisitionCheckpoint"];let previous=&state["consumedCorpus"];
     let mut records=Vec::new();let mut reservations=Vec::new();let mut projected=0u64;
     let mut spatial_teacher=previous["authoredSpatialMotion"].clone();let mut travel_teacher=previous["authoredMetricTravel"].clone();
+    let mut causal_motion_teacher=previous["causalMotionTeacher"].clone();
     let mut hierarchy=previous["geometryHierarchyTeachers"].clone();let mut articulated=previous["articulatedHierarchyTeachers"].clone();let mut semantic_detail=previous["semanticDetailTeacher"].clone();
     let mut composition_teachers=previous["ordinaryCompositionTeachers"].clone();
     let mut composition_detail_teachers=previous["ordinaryCompositionDetailTeachers"].clone();
@@ -179,6 +180,7 @@ pub(super) fn stage_admitted(session:&NativeSession,work:&Work,state:&Value,reci
         }
         let graph=recipe["stages"].as_array().and_then(|rows|rows.iter().find(|r|r["name"]==name))
             .and_then(|r|r["graph"].as_str()).unwrap_or("");
+        if let Some(teacher)=crate::owned_animation_corpus::appearance_memory::actual_teacher(sample,graph,step,result)?{causal_motion_teacher=teacher;}
         if let Some((role,teacher))=crate::owned_geometry_hierarchy_evidence::actual_teacher(sample,graph,step,&result["checkpoint"])?{
             if hierarchy.is_null(){hierarchy=json!({});}
             hierarchy[role]=teacher;
@@ -222,6 +224,7 @@ pub(super) fn stage_admitted(session:&NativeSession,work:&Work,state:&Value,reci
         "previous":previous,"occurrences":records});
     if spatial_teacher.is_object(){page["authoredSpatialMotion"]=spatial_teacher.clone();}
     if travel_teacher.is_object(){page["authoredMetricTravel"]=travel_teacher.clone();}
+    if causal_motion_teacher.is_object(){page["causalMotionTeacher"]=causal_motion_teacher.clone();}
     if hierarchy.is_object(){page["geometryHierarchyTeachers"]=hierarchy.clone();}
     if articulated.is_object(){page["articulatedHierarchyTeachers"]=articulated.clone();}
     if semantic_detail.is_object(){page["semanticDetailTeacher"]=semantic_detail.clone();}
@@ -266,6 +269,7 @@ pub(super) fn stage_admitted(session:&NativeSession,work:&Work,state:&Value,reci
     let mut head=json!({"sha256":sha256,"bytes":bytes,"firstStep":first,"endStep":end});
     if spatial_teacher.is_object(){head["authoredSpatialMotion"]=spatial_teacher;}
     if travel_teacher.is_object(){head["authoredMetricTravel"]=travel_teacher;}
+    if causal_motion_teacher.is_object(){head["causalMotionTeacher"]=causal_motion_teacher;}
     if hierarchy.is_object(){head["geometryHierarchyTeachers"]=hierarchy;}
     if articulated.is_object(){head["articulatedHierarchyTeachers"]=articulated;}
     if semantic_detail.is_object(){head["semanticDetailTeacher"]=semantic_detail;}

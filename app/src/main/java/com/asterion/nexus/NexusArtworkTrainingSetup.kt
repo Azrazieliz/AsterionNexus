@@ -678,7 +678,7 @@ internal object NexusArtworkTrainingSetup {
             .put("preparations",JSONArray().put(original).put(metadata)))
         val identity=JSONObject().put("schema",RECORD).put("sourceProfile","E04").put("approval",p.digest(approved)).put("account",scope.account)
             .put("capture",if(lab==null)NexusLibraryPreparedTraining.capture(scope,checkNotNull(catalogue)).capturePin else p.digest(lab)).put("creator",seed.sha).put("revision",seed.revision).put("signer",signer).put("target",target)
-            .put("construction",bindings).put("development",development).put("sealed",sealed).put("trainingSource",animationSelection(c)).put("animationCurriculumRevision",2)
+            .put("construction",bindings).put("development",development).put("sealed",sealed).put("trainingSource",animationSelection(c)).put("animationCurriculumRevision",3)
         if(lab!=null)identity.put("trainingSource","local-self-laboratory").put("lab",verified(approved).getString("lab"))
         if(prior!=null)identity.put("incrementalParent",prior.proof).put("freshConstructionCount",fresh)
         if(bridge!=null)identity.put("sourceEnrollmentSuccessor",bridge)
@@ -708,7 +708,8 @@ internal object NexusArtworkTrainingSetup {
         // according to the actual course, metadata and retained disk grant.
         // Missing/evicted slots still execute the original full teacher.
         preparationCache(configuration,store,trainingCount,stages.size+1)
-        val goals=JSONObject().put("schema","asterion.e04-native-corpus-objective/1").put("corpora",corpora).put("steps",steps).put("numericalSeed",numericalSeed).put("stepsPerCheckpoint",1)
+        val goals=JSONObject().put("schema","asterion.e04-native-corpus-objective/1")
+            .put("animationCausalMotionGraph","observed-reciprocal-causal-motion-regions/1").put("corpora",corpora).put("steps",steps).put("numericalSeed",numericalSeed).put("stepsPerCheckpoint",1)
             .put("learningRate",rate).put("weightDecay",decay).put("gradientClip",clip).put("maximumSampleBytes",sampleBytes).put("device","native")
         val request=JSONObject().put("derivative","E04").put("namespace",target).put("identity","Animation").put("mode","original")
             .put("architectureOperation",seed.profile.getString("architecture")).put("constructionOperation",seed.profile.getString("construction")).put("acquisitionOperation","asterion.acquire.architecture")

@@ -242,6 +242,126 @@ pub(crate) fn partial_relation_targets(tree:&Value,context:&Value,b:&mut Budget,
     if paths.is_empty(){return Ok(None)}
     Ok(Some((creator_tree::type_proposal(&actual)?,paths)))
 }
+/// Complete only an explicit cross-original representational witness from
+/// independently reopened ordinary source bytes. The source pair carries
+/// separate work groups; a shared literal does not establish common identity,
+/// scene, authorship, event chronology or a semantic conclusion.
+pub(crate) fn partial_bridge_targets(tree:&Value,context:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<(Value,BTreeSet<String>)>>{
+    if tree["derivative"]=="K05"{return Ok(None)}
+    let n=crate::native_program::value_bytes(tree,b.max_bytes,0)?;
+    b.reserve(n.checked_mul(4).ok_or("E_LIMIT: partial original bridge tree")?)?;
+    let mut material=creator_tree::materialize_proposal(tree)?;
+    fn collect(v:&Value,path:&str,out:&mut Vec<String>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        b.charge(path.len()as u64+1,c)?;
+        if v["basis"]=="same-exact-literal-in-separate-acquired-joint-records"&&["leftRecord","rightRecord"].iter().all(|side|
+            v[*side]["sourceRoot"].is_string()&&v[*side]["anchorField"].is_string()&&
+            v[*side].get("recordIndex").is_none_or(|x|x.is_null()||x.is_u64())){
+            b.reserve(path.len()as u64+64)?;out.push(path.into());return Ok(())
+        }
+        match v{Value::Object(m)=>for(k,z)in m{collect(z,&format!("{path}/{}",k.replace('~',"~0").replace('/',"~1")),out,b,c)?;},
+            Value::Array(a)=>for(i,z)in a.iter().enumerate(){collect(z,&format!("{path}/{i}"),out,b,c)?;},_=>{}}
+        Ok(())
+    }
+    let mut requests=Vec::new();collect(&material["data"],"/data",&mut requests,b,c)?;collect(&material["relations"],"/relations",&mut requests,b,c)?;
+    if requests.is_empty(){return Ok(None)}
+    let roots=requests.iter().filter_map(|path|material.pointer(path)).flat_map(|v|
+        ["leftRecord","rightRecord"].into_iter().filter_map(move |side|v[side]["sourceRoot"].as_str().map(str::to_owned))).collect::<BTreeSet<_>>();
+    let texts=text_sources(context,b,c)?;
+    let mut source_rows=BTreeMap::<&str,&Value>::new();let mut duplicates=BTreeSet::new();
+    for row in context["task"]["evidence"].as_array().into_iter().flatten(){
+        b.charge(1,c)?;let Some(root)=row["root"].as_str().filter(|s|roots.contains(*s))else{continue};
+        if source_rows.insert(root,row).is_some(){duplicates.insert(root);}
+    }
+    source_rows.retain(|root,row|!duplicates.contains(root)&&texts.contains_key(root)&&row["rightsReceipt"].as_str().is_some_and(|s|!s.is_empty()));
+    // Transitive related-work incidence across the entire currently observed
+    // context. A third source can establish the same family even when two
+    // requested sources expose disjoint direct group tags.
+    let mut family=BTreeMap::<String,String>::new();
+    let mut group_parent=BTreeMap::<String,String>::new();
+    fn ancestor(parents:&BTreeMap<String,String>,mut root:String,b:&mut Budget,c:&AtomicBool)->Result<String>{
+        while let Some(p)=parents.get(&root){b.charge(1,c)?;if *p==root{break}root=p.clone();}Ok(root)
+    }
+    for row in context["task"]["evidence"].as_array().into_iter().flatten(){
+        b.charge(1,c)?;let Some(root)=row["root"].as_str()else{continue};
+        let Some(mut groups)=row["groups"].as_array().and_then(|a|a.iter().map(|v|v.as_str().filter(|s|!s.is_empty()).map(str::to_owned)).collect::<Option<BTreeSet<_>>>()).filter(|v|!v.is_empty())else{continue};
+        for key in ["source_group","work_group","sourceWork"]{
+            if let Some(value)=row["provenance"][key].as_str().filter(|v|!v.is_empty()){groups.insert(value.to_owned());}
+        }
+        b.reserve(groups.iter().map(|k|k.len()as u64+192).sum::<u64>()+128)?;
+        let first=groups.iter().next().unwrap().clone();
+        if let Some(prior)=family.insert(root.into(),first.clone()){groups.insert(prior);}
+        for group in groups{
+            let a=ancestor(&group_parent,first.clone(),b,c)?;let z=ancestor(&group_parent,group.clone(),b,c)?;
+            if a!=z{let(lo,hi)=if a<z{(a,z)}else{(z,a)};group_parent.insert(hi,lo);}
+        }
+    }
+    let mut incidence=BTreeMap::new();
+    for (root,row) in &source_rows{if let Some(value)=crate::native_program::creator_semantics::cross_incidence(row,b,c)?{incidence.insert(*root,value);}}
+    let find=|root:&str,field:&str,requested:Option<u64>,expected:Option<&str>,b:&mut Budget,c:&AtomicBool|->Result<Option<(usize,String)>>{
+        let Some((raw,_))=texts.get(root)else{return Ok(None)};
+        let Some(records)=incidence.get(root).and_then(Value::as_array)else{return Ok(None)};
+        let mut answer=None;
+        for (index,row) in records.iter().enumerate(){
+            b.charge(1,c)?;if requested.is_some_and(|n|n!=index as u64){continue}
+            let Some(literal)=row["jointFields"][field].as_str().filter(|v|!v.is_empty()&&expected.is_none_or(|e|e==*v))else{continue};
+            let Some(spans)=row["exactRoleSpans"][field].as_array().filter(|v|!v.is_empty())else{continue};
+            let mut exact=true;
+            for span in spans{
+                b.charge(1,c)?;
+                let a=span[0].as_u64().and_then(|v|usize::try_from(v).ok());
+                let z=span[1].as_u64().and_then(|v|usize::try_from(v).ok());
+                if !matches!((a,z),(Some(a),Some(z))if a<z&&raw.get(a..z)==Some(literal)){exact=false;break}
+            }
+            if !exact{continue}
+            if answer.is_some(){return Ok(None)} // incomplete address with multiple matches
+            answer=Some((index,literal.to_owned()));
+        }Ok(answer)
+    };
+    let mut paths=BTreeSet::new();
+    for path in requests{
+        b.charge(1,c)?;
+        let v=material.pointer(&path).ok_or("E_INTEGRITY: partial original bridge path")?;
+        let (a,z)=(&v["leftRecord"],&v["rightRecord"]);
+        let (ar,zr)=(a["sourceRoot"].as_str().unwrap(),z["sourceRoot"].as_str().unwrap());
+        if ar==zr{continue}
+        let (Some(af),Some(zf))=(family.get(ar),family.get(zr))else{continue};
+        if ancestor(&group_parent,af.clone(),b,c)?==ancestor(&group_parent,zf.clone(),b,c)?{continue}
+        let (al,zl)=(a["anchorField"].as_str().unwrap(),z["anchorField"].as_str().unwrap());
+        let (ai,zi)=(a["recordIndex"].as_u64(),z["recordIndex"].as_u64());
+        let given=v["literal"].as_str().filter(|s|!s.is_empty());
+        if v.get("literal").is_some_and(|s|!s.is_null()&&!s.is_string()){continue}
+        // Exact selected record references are stronger than a proposed
+        // literal. If only one is selected and the proposed literal conflicts,
+        // however, the intended other record is unresolved rather than guessed.
+        let left=if ai.is_some(){find(ar,al,ai,None,b,c)?}else{None};
+        let right=if zi.is_some(){find(zr,zl,zi,None,b,c)?}else{None};
+        if ai.is_some()&&left.is_none()||zi.is_some()&&right.is_none(){continue}
+        let literal=match(&left,&right,given){
+            (Some((_,a)),Some((_,z)),_)if a==z=>a.as_str(),
+            (Some((_,a)),None,l)if l.is_none_or(|l|l==a.as_str())=>a.as_str(),
+            (None,Some((_,z)),l)if l.is_none_or(|l|l==z.as_str())=>z.as_str(),
+            (None,None,Some(l))=>l,
+            _=>continue
+        }.to_owned();
+        if ai.is_some()&&zi.is_some()&&given==Some(literal.as_str()){continue}
+        let left=if let Some(a)=left{Some(a)}else{find(ar,al,None,Some(&literal),b,c)?};
+        let right=if let Some(z)=right{Some(z)}else{find(zr,zl,None,Some(&literal),b,c)?};
+        let (Some((ali,a)),Some((zli,z)))=(left,right)else{continue};
+        if a!=z{continue}
+        // Only a missing or contradictory representation is targeted.
+        // Never treat endpoints selected by the candidate as identity.
+        let target=material.pointer_mut(&path).and_then(Value::as_object_mut).ok_or("E_INTEGRITY: actual Creator bridge target")?;
+        target.insert("literal".into(),json!(a));paths.insert(format!("{path}/literal"));
+        for(side,index,prior)in [("leftRecord",ali,ai),("rightRecord",zli,zi)]{
+            if prior.is_none(){
+                target.get_mut(side).and_then(Value::as_object_mut).ok_or("E_INTEGRITY: partial original bridge record")?.insert("recordIndex".into(),json!(index));
+                paths.insert(format!("{path}/{side}/recordIndex"));
+            }
+        }
+    }
+    if paths.is_empty(){return Ok(None)}
+    Ok(Some((creator_tree::type_proposal(&material)?,paths)))
+}
 // A generated candidate may copy a source-binding witness from its
 // acquired input. This is a verification of the stated representation,
 // never a verification of inferred truth. The candidate must explicitly
@@ -758,6 +878,25 @@ fn ground_policy(decoded:&Value,context:&Value,cross_original:bool,multimodal:bo
     let mut diagnoses=Vec::new();
     for(i,row)in values.iter().enumerate(){
         let Ok(mut candidate)=creator_tree::materialize_proposal(&row["value"])else{continue};
+        // Complete strictly source-bound representation fields at production
+        // too. The full acquired candidate is still provisional and the
+        // original raw decode stays available for independent masked study.
+        let mut bridge=if cross_original&&decoded["complete"]==true&&candidate["derivative"]!="K05"&&
+            context["task"]["crossOriginalRelationHypotheses"]["schema"]=="asterion.creator-cross-original-relations/1"{
+            match b.with_live_scope(|b|partial_bridge_targets(&row["value"],context,b,c)){
+                Ok(Some((tree,paths)))=>{
+                    let bytes=crate::native_program::value_bytes(&tree,b.max_bytes,0)?;
+                    if b.reserve(bytes.checked_mul(3).ok_or("E_LIMIT: retained source bridge completion")?).is_ok(){
+                        candidate=creator_tree::materialize_proposal(&tree)?;
+                        json!({"schema":"asterion.creator-actual-source-bridge-completion/1","completedExactPaths":paths,
+                            "sourceDerivedRepresentation":true,"independentlyAccepted":false,"sameEntityEstablished":false,"canonicalTruth":false})
+                    }else{Value::Null}
+                },
+                Ok(None)=>Value::Null,
+                Err(error)if !c.load(std::sync::atomic::Ordering::Relaxed)&&["E_BUDGET","E_RESOURCE","E_LIMIT"].iter().any(|prefix|error.to_string().starts_with(prefix))=>Value::Null,
+                Err(error)=>return Err(error)
+            }
+        }else{Value::Null};
         let mut learned=if elaboration{crate::native_program::creator_usability::materialize_theme_scene_elaboration(&mut candidate,context,b,c)?}else{Value::Null};
         let learned_applied=learned["versions"].as_array().is_some_and(|v|!v.is_empty());
         let mut enacted=if elaboration{crate::native_program::creator_usability::materialize_theme_molecules_elaboration(&mut candidate,context,b,c)?}
@@ -767,7 +906,7 @@ fn ground_policy(decoded:&Value,context:&Value,cross_original:bool,multimodal:bo
             // not inferred authority from the earlier decoder context.
             crate::native_program::creator_physical::enact(&mut candidate,context,b,c)?
         }else{Value::Null};
-        if enacted.is_object()||physical.is_object()||learned_applied{
+        if enacted.is_object()||physical.is_object()||learned_applied||bridge.is_object(){
             let bytes=crate::native_program::value_bytes(&candidate,b.max_bytes,0)?;
             b.reserve(bytes.checked_mul(6).ok_or("E_LIMIT: materialized authored K03 molecular proposal")?)?;
             b.charge(bytes.div_ceil(8)+1,c)?;
@@ -792,11 +931,16 @@ fn ground_policy(decoded:&Value,context:&Value,cross_original:bool,multimodal:bo
                 physical["preEnactmentTreeOnlyTrainingPair"]=json!(true);
                 out["values"][i]["authoredPhysicalEnactment"]=physical;
             }
-            out["values"][i]["preEnactmentTree"]=raw;
+            if bridge.is_object(){
+                bridge["preEnactmentTreeDigest"]=json!(crate::operative::digest_metered("creator-source-bridge-precompletion/1",&raw,&mut|n|b.charge(n,c))?);
+                bridge["preEnactmentTreeOnlyTrainingPair"]=json!(true);
+            }
+            if out["values"][i].get("preEnactmentTree").is_none(){out["values"][i]["preEnactmentTree"]=raw;}
             out["values"][i]["value"]=tree;
         }
         if learned.is_object()&&!learned_applied{out["values"][i]["learnedSceneElaborationEnactment"]=learned;}
-        let report=assess(&candidate,context,&locations,&audio,&texts,cross_original,multimodal,methodology_witness,relational_witness,branch_witness,proportional_witness,b,c)?;
+        let mut report=assess(&candidate,context,&locations,&audio,&texts,cross_original,multimodal,methodology_witness,relational_witness,branch_witness,proportional_witness,b,c)?;
+        if bridge.is_object(){report["sourceBridgeCompletion"]=bridge;}
         if out["values"][i]["composition"]["state"]=="compact-cross-source-learned-recovery"{
             if let Some(proof)=crate::native_program::creator_cross_source_teaching::acquire(&out["values"][i],&candidate,context,&report,b,c)?{
                 out["values"][i]["compactCrossSourceTeaching"]["reopen"]=proof;
@@ -1028,6 +1172,42 @@ pub(crate) fn choose(original:&Value,revised:&Value,b:&mut Budget,c:&AtomicBool)
         Ok(())
     }
 
+    #[test]fn incomplete_cross_original_bridge_completes_only_independent_literal_and_address()->Result<()>{
+        use sha2::{Sha256,Digest};
+        let stop=AtomicBool::new(false);
+        let source=|text:&str,subject:&str,object:&str,group:&str|{
+            let root=format!("{:x}",Sha256::digest(text.as_bytes()));
+            let field=|key:&str,literal:&str|{let a=text.find(literal).unwrap();json!({"path":format!("/relation/{key}"),"startByte":a,"endByte":a+literal.len()})};
+            json!({"root":root,"sha256":root,"bytes":text.len(),"groups":[group],"rightsReceipt":"ordinary-original",
+                "native":{"observations":[{"selection":{"text":text}}],"learnedInterpretation":{"schema":"nexus.creator-acquired-observation/1",
+                "sourceSha256":root,"modality":"text","independentlyAccepted":false,"windows":[{"complete":true,
+                "scope":{"startByte":0,"endByte":text.len()},"alternatives":[{"value":{"relation":{"subject":subject,"object":object}},
+                "literalSupport":[field("subject",subject),field("object",object)],"searchComplete":true,"independentlyAccepted":false}]}]}}})
+        };
+        let one=source("雪 feeds gate","雪","gate","first");let two=source("gate alters 🌸","gate","🌸","second");
+        let (a,z)=(one["root"].clone(),two["root"].clone());
+        let mut context=crate::native_program::creator_semantics::structure_cross_original(json!({"task":{"evidence":[one,two]}}),&mut budget(),&stop)?;
+        let decoded=decoded(json!({"basis":"same-exact-literal-in-separate-acquired-joint-records","leftRecord":{"sourceRoot":a,"recordIndex":0,"anchorField":"object"},
+            "rightRecord":{"sourceRoot":z,"anchorField":"subject"},"unverifiedIdentity":"unknown"}))?;
+        let tree=&decoded["values"][0]["value"];
+        let (fixed,paths)=partial_bridge_targets(tree,&context,&mut budget(),&stop)?.unwrap();
+        let actual=creator_tree::materialize_proposal(&fixed)?;
+        assert_eq!(actual["data"]["theme"]["shared"]["literal"],"gate");
+        assert_eq!(actual["data"]["theme"]["shared"]["rightRecord"]["recordIndex"],0);
+        assert_eq!(actual["data"]["theme"]["shared"]["unverifiedIdentity"],"unknown");
+        assert_eq!(paths,BTreeSet::from(["/data/theme/shared/literal".to_owned(),"/data/theme/shared/rightRecord/recordIndex".to_owned()]));
+        let result=ground_cross_original(&decoded,&context,&mut budget(),&stop)?;
+        assert_eq!(result["values"][0]["preEnactmentTree"],*tree);
+        assert_eq!(result["bounded_search"]["sourceGrounding"]["sourceBridgeCompletion"]["sameEntityEstablished"],false);
+        // Same work lineage and changed original bytes are not additional
+        // independent evidence. Missing address remains unresolved.
+        context["task"]["evidence"][1]["groups"]=json!(["first"]);
+        assert!(partial_bridge_targets(tree,&context,&mut budget(),&stop)?.is_none());
+        context["task"]["evidence"][1]["groups"]=json!(["second"]);
+        context["task"]["evidence"][1]["native"]["observations"][0]["selection"]["text"]=json!("unverified");
+        assert!(partial_bridge_targets(tree,&context,&mut budget(),&stop)?.is_none());
+        Ok(())
+    }
     #[test]fn cross_original_witness_rederived_and_corrected_at_exact_source_addresses()->Result<()>{
         use sha2::{Sha256,Digest};
         let cancel=AtomicBool::new(false);

@@ -120,15 +120,20 @@ internal object NexusCreatorLabFeedback {
             ?.let{value.put("scopedPair",it)}
         if(value.has("sourceScopedPairBytes"))reopenPayload(c,pin.sha,"source-scoped",value.getLong("sourceScopedPairBytes"),value.getString("sourceScopedPairSha256"),s)
             ?.let{value.put("sourceScopedPair",it)}
-        else value.optString("trainingPair").takeIf{it.isNotBlank()}?.let{raw->
+        value.optString("trainingPair").takeIf{it.isNotBlank()}?.let{raw->
             // Existing retained files can yield this new independent source
             // course without reconstructing or silently upgrading their
             // original accepted Knowledge.
             val old=runCatching{Json.parseToJsonElement(raw).jsonObject}.getOrNull()
-            if(old!=null)NexusCreatorScopedFeedback.sourceCourse(buildJsonObject{put("trainingPair",old)})?.let{
-                value.put("sourceScopedPair",it.toString()).put("sourceScopedPairSha256",p.digest(it.toString()))
-                    .put("sourceScopedPairBytes",p.utf8(it.toString()).size.toLong())
+            val stored=value.optString("sourceScopedPair").takeIf(String::isNotBlank)?.let{
+                runCatching{Json.parseToJsonElement(it).jsonObject["scope"]?.jsonObject?.get("schema")?.jsonPrimitive?.contentOrNull}.getOrNull()
             }
+            if(old!=null&&stored!=NexusCreatorScopedFeedback.SOURCE_COMPLETION)
+                NexusCreatorScopedFeedback.sourceCourse(buildJsonObject{put("trainingPair",old)})?.let{
+                    if(stored==null||it["scope"]?.jsonObject?.get("schema")?.jsonPrimitive?.contentOrNull==NexusCreatorScopedFeedback.SOURCE_COMPLETION)
+                        value.put("sourceScopedPair",it.toString()).put("sourceScopedPairSha256",p.digest(it.toString()))
+                            .put("sourceScopedPairBytes",p.utf8(it.toString()).size.toLong())
+                }
         }
         return value
     }
