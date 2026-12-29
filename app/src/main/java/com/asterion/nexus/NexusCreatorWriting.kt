@@ -105,8 +105,9 @@ internal object NexusCreatorWriting {
         val text=NexusWritingLibraryTeacher.verify(proof)
         val raw=read(c,refs,signal).map{checkNotNull(it.sample)}
         require(raw.zip(text).all{(bytes,literal)->bytes.contentEquals(NexusCorpusProtocol.utf8(literal))})
-        val boundaries=(if(proof.getString("schema")==NexusWritingNarrativeLesson.SCHEMA)
-            NexusWritingNarrativeLesson.BOUNDARY+" no invented semantic claims or independently verified literary judgment. Evidence "
+        val studyBoundary=NexusWritingNarrativeLesson.boundary(proof.getString("schema"))
+        val boundaries=(if(studyBoundary!=null)
+            studyBoundary+" no invented semantic claims or independently verified literary judgment. Evidence "
             else "Source-derived literal ordering, continuation and reversible repair; no independently verified literary judgment. Evidence ")+
             NexusCorpusProtocol.digest(proof)
         val graph=if(NexusIntegratedExecutables.acquisition(c,"E07")==null)

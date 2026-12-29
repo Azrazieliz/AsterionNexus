@@ -487,6 +487,10 @@ impl NativeSession{
                     &state["consumedCorpus"]["ordinaryCompositionDetailTeachers"],&state["incrementalLineage"]["retainedOrdinaryCompositionDetailTeachers"],
                     &state["acquisitionCheckpoint"],b)?;
             }}
+            let position_context=if !defer_semantic&&detail::positioned(&architecture["source"]["imageProfile"]){
+                detail::position_publication(&state["consumedCorpus"]["globalDetailPositionTeachers"],
+                    &state["incrementalLineage"]["retainedGlobalDetailPositionTeachers"],&state["acquisitionCheckpoint"])
+            }else{None};
             let workspace=crate::native_program::value_bytes(&heads,b.limits.memory_bytes,0)?.checked_mul(3).ok_or("E_LIMIT: actual Artwork production projection")?;
             let _head_workspace=self.reserve_external(workspace)?;
             for(name,head)in heads.as_object().ok_or("E_MODEL: actual acquired Artwork production roster")?{
@@ -510,6 +514,9 @@ impl NativeSession{
                 }
                 if name=="context"{if let Some(vocabulary)=&composition_vocabulary{
                     program["artworkCompositionControls"]=vocabulary.clone();
+                }}
+                if name=="detail-flow"{if let Some(position)=&position_context{
+                    program["artworkIndependentDetailFlow"]["globalDetailPosition"]=position.clone();
                 }}
                 let entry=format!("artwork-production/{name}");
                 graphs.insert(format!("{model}/{entry}"),json!({"program":graph,"contract":head["contract"],"model":model,

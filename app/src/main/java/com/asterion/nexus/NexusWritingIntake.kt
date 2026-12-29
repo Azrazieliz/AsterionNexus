@@ -175,7 +175,7 @@ internal object NexusWritingIntake {
         // The extra exact masked-span field is private to a versioned
         // source-derived lesson. The old manual and V1 course wire is
         // unchanged, including outstanding signed continuations.
-        val narrative=boundaries.startsWith(NexusWritingNarrativeLesson.BOUNDARY)
+        val narrative=NexusWritingNarrativeLesson.maskedBoundary(boundaries)
         val records = studies.mapIndexed { i, role -> lines(role, texts[i],narrative) }
         valid(records.map { it.size }.distinct().size == 1, "The four originals need the same number of records.")
         if(narrative)for(i in records[0].indices)require(records[1][i][3]==NexusWritingNarrativeLesson.parserPrefix(records[0][i][1]))

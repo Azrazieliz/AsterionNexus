@@ -67,12 +67,12 @@ internal object NexusGenesisWriting {
         require(keys(content)==studies.toSet())
         val boundaries=initial.getJSONArray("declaredBoundaries").getString(0)
         val derived=source.optJSONObject("libraryDerivedWriting")
-        if(boundaries.startsWith(NexusWritingNarrativeLesson.BOUNDARY))
-            require(derived?.getString("schema")==NexusWritingNarrativeLesson.SCHEMA)
+        if(NexusWritingNarrativeLesson.maskedBoundary(boundaries))
+            require(NexusWritingNarrativeLesson.boundary(derived?.getString("schema"))?.let{boundaries.startsWith(it)}==true)
         derived?.let{proof->
             val expected=NexusWritingLibraryTeacher.verify(proof)
             require(studies.map{content.getString(it)}==expected&&boundaries.endsWith(p.digest(proof)))
-            require((proof.getString("schema")==NexusWritingNarrativeLesson.SCHEMA)==boundaries.startsWith(NexusWritingNarrativeLesson.BOUNDARY))
+            require(NexusWritingNarrativeLesson.masked(proof.getString("schema"))==NexusWritingNarrativeLesson.maskedBoundary(boundaries))
         }
         val originals=auth.getJSONArray("originals").texts()
         require(originals.toSet().size==4&&originals==studies.map{p.digest(content.get(it) as String)})
@@ -104,7 +104,7 @@ internal object NexusGenesisWriting {
                 NexusGenesisInput.hash(sample.getString("sampleSha256"))
             }else{
                 val fields=sample.getJSONObject("fields")
-                if(ordinal==5&&derived?.getString("schema")==NexusWritingNarrativeLesson.SCHEMA){
+                if(ordinal==5&&NexusWritingNarrativeLesson.masked(derived?.getString("schema"))){
                     val literal=content.getString("language").split('\n')[(i%records)*2+1]
                     val expected=p.utf8(NexusWritingNarrativeLesson.parserPrefix(literal)).map{(it.toInt() and 255)+8}
                     val values=fields.getJSONObject("targets").getJSONArray("values")

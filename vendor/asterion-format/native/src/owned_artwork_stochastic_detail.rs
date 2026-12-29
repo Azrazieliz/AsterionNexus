@@ -193,11 +193,81 @@ pub(crate) fn cues(construction:&Value,whole:bool,local:bool)->Vec<Cue>{
     }
     out
 }
+/// Absolute source-plane location and scale are learned from ordinary
+/// original pixels; no new semantic vocabulary or ground-truth object label.
+pub(crate) const POSITION_POLICY:&str="exact-observed-global-local-detail-position/1";
+pub(crate) fn positioned(p:&Value)->bool{p["corpusFlowProjection"]["selfSupervision"]["detailGlobalCoordinates"]==POSITION_POLICY}
+#[derive(Clone,Copy)]
+pub(crate) struct PositionFrame{
+    view:[usize;4],frame:[usize;4],valid:[usize;2],pixel_cell:usize,orientation:Option<super::orientation::Orientation>
+}
+impl PositionFrame{
+    pub(crate) fn serving(view:[usize;4],frame:[usize;4],pixel_cell:usize)->Result<Self>{
+        if [view[2],view[3],frame[2],frame[3],pixel_cell].contains(&0)||
+            view[0].checked_add(view[2]).is_none()||view[1].checked_add(view[3]).is_none()||
+            frame[0].checked_add(frame[2]).is_none()||frame[1].checked_add(frame[3]).is_none(){
+            return Err("E_SHAPE: exact global detail position scope".into())
+        }
+        Ok(Self{view,frame,valid:[view[2],view[3]],pixel_cell,orientation:None})
+    }
+    fn basis(self,j:usize,i:usize)->Option<[f32;13]>{
+        let [vx,vy,vw,vh]=self.view;let [fx,fy,fw,fh]=self.frame;
+        let f=self.pixel_cell;
+        let (l,t)=(i.checked_mul(f)?,j.checked_mul(f)?);
+        if l>=vw||t>=vh{return None}
+        let (r,z)=(l.checked_add(f)?.min(vw),t.checked_add(f)?.min(vh));
+        let map=|x:usize,y:usize|self.orientation.map_or([x as f64,y as f64],|o|o.source_edge(x as f64,y as f64));
+        let (a,b)=(map(l,t),map(r,z));
+        let left=(vx as f64+a[0].min(b[0]).max(0.)).max(fx as f64);
+        let right=(vx as f64+a[0].max(b[0]).min(self.valid[0]as f64)).min((fx+fw)as f64);
+        let top=(vy as f64+a[1].min(b[1]).max(0.)).max(fy as f64);
+        let bottom=(vy as f64+a[1].max(b[1]).min(self.valid[1]as f64)).min((fy+fh)as f64);
+        if right<=left||bottom<=top{return None}
+        let x=((left+right)*0.5-fx as f64)/fw as f64;
+        let y=((top+bottom)*0.5-fy as f64)/fh as f64;
+        // Continuous, shared coordinate basis: global composition position,
+        // two Fourier frequencies, actual local footprint and frame aspect.
+        // Width and height are only relative scale, never scene identities.
+        let pi=std::f64::consts::PI;
+        Some([2.*x-1.,2.*y-1.,libm::sin(pi*x),libm::cos(pi*x),libm::sin(pi*y),libm::cos(pi*y),
+            libm::sin(2.*pi*x),libm::cos(2.*pi*x),libm::sin(2.*pi*y),libm::cos(2.*pi*y),
+            1./(1.+libm::log(fw as f64/(right-left))),1./(1.+libm::log(fh as f64/(bottom-top))),
+            libm::tanh(libm::log(fw as f64/fh as f64))].map(|v|v as f32))
+    }
+}
+pub(super) fn position_course(seed:&Value)->Result<bool>{
+    let d=Sha256::digest(serde_json::to_vec(seed)?);Ok(d[13]%4!=0)
+}
+/// Use the actual signed original view, not the current tile's dimensions
+/// as a surrogate whole image. Overview's visible aspect-fitted raster is
+/// a different coordinate system from native original detail. Padding
+/// never becomes a positional teacher, including after exact augmentation.
+pub(super) fn training_position(codec:&Value,observed:&Value,orientation:Option<super::orientation::Orientation>)->Result<PositionFrame>{
+    let(g,_)=grid(codec)?;
+    let v=&observed["window"];
+    let triple=|name:&str|->Result<[usize;3]>{Ok(serde_json::from_value(v[name].clone())?)};
+    let [c,h,w]=triple("sourceShape")?;let [zero,y,x]=triple("start")?;
+    let [vc,vh,vw]=triple("validExtent")?;
+    if c!=g.c||vc!=c||zero!=0||[h,w,vh,vw].contains(&0)||vh>g.h||vw>g.w{return Err("E_EVIDENCE: exact original detail position extent".into())}
+    let mut position=if observed["nativeWindowPreserved"]==true&&v["coordinateSystem"]=="original-source-index"{
+        if x.checked_add(vw).is_none_or(|z|z>w)||y.checked_add(vh).is_none_or(|z|z>h){return Err("E_EVIDENCE: native detail outside original plane".into())}
+        PositionFrame::serving([x,y,g.w,g.h],[0,0,w,h],g.f)?
+    }else if observed["nativeWindowPreserved"]==false&&observed["artworkScale"]=="overview"&&
+        v["coordinateSystem"]=="whole-original-aspect-preserving-projection"&&x==0&&y==0&&
+        v["outputCanvas"]==json!([vw,vh])&&observed["nativeMetadata"]["conditioning"]["sourceWindow"]==json!([0,0,w,h])&&
+        observed["nativeMetadata"]["conditioning"]["globalOutputGrid"]["canvas"]==json!([vw,vh]){
+        PositionFrame::serving([0,0,g.w,g.h],[0,0,vw,vh],g.f)?
+    }else{return Err("E_EVIDENCE: exact whole or local original position scope".into())};
+    position.orientation=orientation;position.valid=[vw,vh];Ok(position)
+}
 /// Semantic terms use the same literal direction vocabulary as the main
 /// visual model, on separate stable signed feature coordinates. Spatial
 /// conditioning applies only to fully exclusive actual apertures; mixed
 /// cells remain global. Training and production share this function.
 pub(crate) fn semantic_field(width:usize,lh:usize,lw:usize,cues:&[Cue],window:[usize;4],canvas:[usize;2],b:&mut Budget<'_>)->Result<(Value,Value,usize)>{
+    let (a,z,n,_)=semantic_field_positioned(width,lh,lw,cues,window,canvas,None,b)?;Ok((a,z,n))
+}
+pub(crate) fn semantic_field_positioned(width:usize,lh:usize,lw:usize,cues:&[Cue],window:[usize;4],canvas:[usize;2],position:Option<PositionFrame>,b:&mut Budget<'_>)->Result<(Value,Value,usize,Vec<bool>)>{
     let[x,y,w,h]=window;let[cw,ch]=canvas;
     if [width,lh,lw,w,h,cw,ch].contains(&0){return Err("E_SHAPE: actual semantic detail aperture".into())}
     let area=lh.checked_mul(lw).ok_or("E_LIMIT: semantic detail grid")?;let count=area.checked_mul(width).ok_or("E_LIMIT: semantic detail fields")?;
@@ -212,6 +282,17 @@ pub(crate) fn semantic_field(width:usize,lh:usize,lw:usize,cues:&[Cue],window:[u
     }
     b.charge((count as u64).checked_mul(4).ok_or("E_LIMIT: semantic detail normalization and transport")?,0)?;
     let mut features=vec![0f32;count];let mut support=vec![0f32;area];let mut active=0usize;
+    let mut position_support=if position.is_some(){vec![false;area]}else{Vec::new()};
+    let positions=if position.is_some(){
+        let mut occupied=BTreeSet::new();
+        (0..13).map(|i|{
+            let mut h=Sha256::new();h.update(POSITION_POLICY.as_bytes());h.update((i as u64).to_le_bytes());
+            let hash=h.finalize();let n=u64::from_le_bytes(hash[..8].try_into().unwrap());
+            let mut channel=(n%width as u64)as usize;
+            if occupied.len()<width{while !occupied.insert(channel){channel=(channel+1)%width;}}
+            (channel,if n>>63==0{1f32}else{-1f32})
+        }).collect::<Vec<_>>()
+    }else{Vec::new()};
     for j in 0..lh{b.check()?;for i in 0..lw{
         let bounds=[(x as f64+i as f64*w as f64/lw as f64)/cw as f64,(y as f64+j as f64*h as f64/lh as f64)/ch as f64,
             (x as f64+(i+1)as f64*w as f64/lw as f64)/cw as f64,(y as f64+(j+1)as f64*h as f64/lh as f64)/ch as f64];
@@ -225,18 +306,29 @@ pub(crate) fn semantic_field(width:usize,lh:usize,lw:usize,cues:&[Cue],window:[u
         if local.len()==1{let(v,a)=local[0];if a[0]<=bounds[0]&&a[1]<=bounds[1]&&a[2]>=bounds[2]&&a[3]>=bounds[3]{
             for(p,z)in v{features[*p*area+k]+=*z;}n+=1;
         }}
+        if let Some(basis)=position.and_then(|scope|scope.basis(j,i)){
+            // Existing learned semantic fusion receives a stable new
+            // continuous coordinate vector of comparable norm to one cue.
+            // No position is added when the actual cell has no source extent.
+            b.charge(96,0)?;let norm=libm::sqrt(13.)as f32;
+            for (dim,(channel,sign)) in basis.into_iter().zip(&positions){features[*channel*area+k]+=dim*(*sign)/norm;}
+            position_support[k]=true;n+=1;
+        }
         if n>0{let norm=libm::sqrt(n as f64)as f32;for p in 0..width{features[p*area+k]/=norm;}support[k]=1.;active+=1;}
     }}
-    Ok((crate::native_kernels::compact_f32_record(&[1,width,lh,lw],features)?,crate::native_kernels::compact_f32_record(&[1,1,lh,lw],support)?,active))
+    Ok((crate::native_kernels::compact_f32_record(&[1,width,lh,lw],features)?,crate::native_kernels::compact_f32_record(&[1,1,lh,lw],support)?,active,position_support))
 }
 pub(crate) fn training_semantics(codec:&Value,construction:&Value,whole:bool,local:bool,ordinary_controls:&[String],b:&mut Budget<'_>)->Result<(Value,Value,usize)>{
+    let(a,z,n,_)=training_semantics_positioned(codec,construction,whole,local,ordinary_controls,None,b)?;Ok((a,z,n))
+}
+pub(crate) fn training_semantics_positioned(codec:&Value,construction:&Value,whole:bool,local:bool,ordinary_controls:&[String],position:Option<PositionFrame>,b:&mut Budget<'_>)->Result<(Value,Value,usize,Vec<bool>)>{
     let(g,_)=grid(codec)?;let mut cues=cues(construction,whole,local);
     // Exact measurable whole-image appearance controls work even when no
     // Character/scene attribution is present. The same acquired highband
     // field receives them as independent global appearance cues, not as
     // guessed semantic identities. Existing authored/reviewed cues remain.
     cues.extend(ordinary_controls.iter().map(|term|Cue{term:term.clone(),bounds:None}));
-    semantic_field(semantic_width(g)?,g.lh,g.lw,&cues,[0,0,g.w,g.h],[g.w,g.h],b)
+    semantic_field_positioned(semantic_width(g)?,g.lh,g.lw,&cues,[0,0,g.w,g.h],[g.w,g.h],position,b)
 }
 fn radiance_inputs(g:Grid)->BTreeMap<String,Value>{
     let desc=json!({"shape":[1,3,g.lh,g.lw],"dtype":"f32le"});
@@ -460,6 +552,21 @@ pub(crate) fn semantic_capacity(old:&Value,b:&mut Budget<'_>)->Result<Value>{
         "derivedStateTargetSupportBytes":(semantic_width(g)?as u64+1)*area*8,"qualityVerified":false}))
 }
 
+pub(crate) fn construct_position(old:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    let a=&old["architecture"];let p=&a["source"]["imageProfile"];
+    if !semantic(p)||p["corpusFlowProjection"]["selfSupervision"].get("detailGlobalCoordinates").is_some(){return Ok(None)}
+    verify(a)?;crate::native_session::verify_artwork_corpus_heads(a,b)?;
+    let size=crate::native_program::value_bytes(old,b.limits.memory_bytes,0)?;
+    if size.checked_mul(3).and_then(|n|n.checked_add(65536)).is_none_or(|n|n>b.limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: exact global detail coordinate curriculum".into())}
+    let mut next=old.clone();
+    next["architecture"]["source"]["imageProfile"]["corpusFlowProjection"]["selfSupervision"]["detailGlobalCoordinates"]=json!(POSITION_POLICY);
+    Ok(Some(next))
+}
+pub(crate) fn exact_position_successor(old:&Value,new:&Value,b:&mut Budget<'_>)->Result<BTreeSet<String>>{
+    if construct_position(old,b)?.as_ref()!=Some(new){return Err("E_INCOMPATIBLE: global detail coordinate course changed acquired graph".into())}
+    Ok(BTreeSet::new())
+}
+
 pub(crate) fn construct_radiance(old:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
     let a=&old["architecture"];let p=&a["source"]["imageProfile"];
     if !robust(p)||p["corpusFlowProjection"]["selfSupervision"].get("detailRadianceEndpoint").is_some(){return Ok(None)}
@@ -602,6 +709,43 @@ pub(crate) fn eligible(current:&Value,retained:&Value,checkpoint:&Value)->Option
     [current,retained].into_iter().find(|proof|proof["schema"]==SEMANTIC_POLICY&&proof["actualSourceCellsWithContext"].as_u64().is_some_and(|n|n>0)&&
         proof["sampleDigest"].as_str().is_some_and(|v|v.len()==64)&&actor_proof(&proof["sampleDigest"],checkpoint)).cloned()
 }
+/// A global-coordinate course becomes a serving input only after actual
+/// retained numerical updates in its independent semantic fusion, in both
+/// the whole-original and native-detail coordinate systems. This is exposure
+/// to real pixels, not verified positional accuracy or aesthetic quality.
+fn position_valid(row:&Value,scale:&str,checkpoint:&Value)->bool{
+    row["schema"]==POSITION_POLICY&&row["sourceScale"]==scale&&row["actualObservedPositionCells"].as_u64().is_some_and(|n|n>0)&&
+        row["sampleDigest"].as_str().is_some_and(|s|s.len()==64)&&actor_proof(&row["sampleDigest"],checkpoint)
+}
+pub(crate) fn record_position(bank:&mut Value,sample:&Value,graph:&str,step:u64,checkpoint:&Value)->Result<()>{
+    let p=&sample["artworkIndependentDetailObservation"]["semanticCondition"]["globalDetailPosition"];
+    let Some(scale)=p["sourceScale"].as_str().filter(|v|matches!(*v,"overview"|"detail"))else{return Ok(())};
+    if p["schema"]!=POSITION_POLICY||p["exactOriginalPlane"]!=true||p["claimsCanonicalTruth"]!=false||
+        p["actualObservedPositionCells"].as_u64().is_none_or(|v|v==0){return Ok(())}
+    let Some(actor)=actual_teacher(sample,graph,step,checkpoint)?else{return Ok(())};
+    if actor["originalSha256"]!=p["originalSha256"]||p["actualObservedPositionCells"].as_u64()>actor["actualSourceCellsWithContext"].as_u64(){
+        return Err("E_INTEGRITY: exact consumed original global-detail position".into())
+    }
+    if bank.is_null(){*bank=json!({});}
+    bank[scale]=json!({"schema":POSITION_POLICY,"sourceScale":scale,"actualObservedPositionCells":p["actualObservedPositionCells"],
+        "originalSha256":actor["originalSha256"],"sampleDigest":actor["sampleDigest"],"step":step});
+    Ok(())
+}
+pub(crate) fn retained_position(current:&Value,retained:&Value,checkpoint:&Value)->Value{
+    let mut result=json!({});
+    for scale in ["overview","detail"]{
+        if let Some(row)=[&current[scale],&retained[scale]].into_iter().find(|row|position_valid(row,scale,checkpoint)){
+            result[scale]=row.clone();
+        }
+    }
+    result
+}
+pub(crate) fn position_publication(current:&Value,retained:&Value,checkpoint:&Value)->Option<Value>{
+    let bank=retained_position(current,retained,checkpoint);
+    (bank["overview"].is_object()&&bank["detail"].is_object()).then(||
+        json!({"schema":POSITION_POLICY,"actualWholeOverviewTeacher":true,"actualNativeDetailTeacher":true,
+            "positionAccuracyVerified":false,"qualityAccepted":false,"claimsCanonicalTruth":false}))
+}
 /// Publish only the independently acquired earlier highband graph if the
 /// optional branch lacks actual contextual teacher evidence. The complete
 /// signed numerical architecture and optimizer remain privately recoverable.
@@ -612,6 +756,7 @@ pub(crate) fn publication_base(arch:&Value,b:&mut Budget<'_>)->Result<Value>{
     for name in semantic_names(){out["parameters"].as_object_mut().unwrap().remove(&name);out["source"]["parameterNames"].as_object_mut().unwrap().remove(&name);}
     for key in [SEMANTIC,SEMANTIC_SUPPORT]{out["boundaries"]["codec"]["inputs"].as_object_mut().unwrap().remove(key);}
     out["source"]["imageProfile"]["corpusFlowProjection"]["selfSupervision"].as_object_mut().unwrap().remove("detailSemanticCondition");
+    out["source"]["imageProfile"]["corpusFlowProjection"]["selfSupervision"].as_object_mut().unwrap().remove("detailGlobalCoordinates");
     out["limits"]=super::packed_growth::exact_resource_limits(&out,&out["source"]["imageProfile"]["architectureLimits"],b)?;
     verify(&out)?;crate::native_session::verify_artwork_corpus_heads(&out,b)?;Ok(out)
 }
@@ -722,6 +867,29 @@ pub(crate) fn apply(g:Grid,base:&Tensor,detail:&Tensor,b:&mut Budget<'_>)->Resul
 #[cfg(test)]mod tests{
     use super::*;
     use std::sync::atomic::AtomicBool;
+    #[test]fn global_detail_positions_share_absolute_cells_exclude_padding_and_preserve_transform()->Result<()>{
+        let frame=[0,0,13,9];
+        let a=PositionFrame::serving([0,0,8,8],frame,2)?;
+        let z=PositionFrame::serving([4,0,8,8],frame,2)?;
+        for j in 0..4{for i in 0..2{assert_eq!(a.basis(j,i+2),z.basis(j,i));}}
+        let edge=PositionFrame::serving([10,8,8,8],frame,2)?;
+        assert!(edge.basis(0,0).is_some());assert!(edge.basis(1,0).is_none());assert!(edge.basis(0,2).is_none());
+        let mut cropped=PositionFrame::serving([0,0,8,8],frame,2)?;
+        cropped.valid=[5,3];
+        let mut seen=0usize;
+        for epoch in 0..8{
+            let transform=super::super::orientation::Orientation::select(&[1,4,8,8],&"0".repeat(64),epoch)?;
+            cropped.orientation=Some(transform);
+            let coverage=(0..4).flat_map(|j|(0..4).map(move|i|(j,i))).filter(|&(j,i)|cropped.basis(j,i).is_some()).count();
+            assert_eq!(coverage,6);
+            seen+=1;
+        }
+        assert_eq!(seen,8);
+        let stop=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits::default(),&stop);
+        let (_,_,count,mask)=semantic_field_positioned(24,4,4,&[],[0,0,8,8],[8,8],Some(cropped),&mut b)?;
+        assert_eq!(count,6);assert_eq!(mask.iter().filter(|v|**v).count(),6);
+        Ok(())
+    }
     #[test]fn exact_parent_highband_matches_overlapping_global_cells_and_preserves_coverage()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:10_000_000,..Default::default()},&cancel);
         let g=geometry(&[1,4,4,4],&[1,12,2,2],&[1,2,2,2],2,1)?;

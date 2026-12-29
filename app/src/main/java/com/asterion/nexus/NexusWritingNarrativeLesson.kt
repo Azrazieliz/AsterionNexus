@@ -16,6 +16,24 @@ internal object NexusWritingNarrativeLesson {
     private val p=NexusCorpusProtocol
     const val SCHEMA="nexus.writing-library-derived-course/2"
     const val BOUNDARY="Source-derived transition and masked span studies v2;"
+    const val SCENE_SCHEMA="nexus.writing-library-derived-course/3"
+    const val SCENE_BOUNDARY="Source-derived cross-scene retention and masked span studies v3;"
+    fun masked(schema:String?)=schema==SCHEMA||schema==SCENE_SCHEMA
+    fun boundary(schema:String?)=when(schema){SCHEMA->BOUNDARY;SCENE_SCHEMA->SCENE_BOUNDARY;else->null}
+    fun maskedBoundary(value:String)=value.startsWith(BOUNDARY)||value.startsWith(SCENE_BOUNDARY)
+    /** A later literal need not immediately follow an earlier observed
+     * region. It is not a claim about story time or a causal event. The
+     * source projection proves only presentation order. */
+    fun earlierScene(rows:List<JSONObject>,index:Int):JSONObject?{
+        val current=rows[index];val source=current.getJSONObject("source")
+        return rows.take(index).filter{row->
+            val old=row.getJSONObject("source")
+            old.getString("originalSha256")==source.getString("originalSha256")&&
+                old.getString("projectionSha256")==source.getString("projectionSha256")&&
+                old.getLong("targetEnd")<source.getLong("prefixStart")&&
+                row.getString("second")!=current.getString("first")&&row.getString("second")!=current.getString("second")
+        }.minByOrNull{it.getJSONObject("source").getLong("targetStart")}
+    }
 
     // Exact runs separated by a small, shared punctuation/whitespace wire.
     // These are surface fragments, not claims about entities or tokenized
@@ -96,10 +114,33 @@ internal object NexusWritingNarrativeLesson {
     /** Four role documents. The Narrative record has an additional exact
      * partial-parser target. No literal is copied to another source or
      * normalized in the evidence; only the derived exercises use these cues. */
-    fun documents(rows:List<JSONObject>):List<String>{
+    fun documents(rows:List<JSONObject>,crossScene:Boolean=false):List<String>{
         val roles=List(4){mutableListOf<String>()}
         rows.forEachIndexed{i,row->
             val a=row.getString("first");val z=row.getString("second")
+            val earlier=if(crossScene)earlierScene(rows,i)else null
+            if(earlier!=null){
+                // The exact earlier state is present among competing later
+                // states. This is a determinate cross-scene retrieval and
+                // repair task, not guessing a missing author sentence.
+                val old=earlier.getString("second")
+                val lead="Earlier [$old]; later [$a] [$z]. Recover the earlier complete span."
+                val priorCue=clip(old);val laterCue=clip(a)
+                val plan="Select earlier [$priorCue], not later [$laterCue]."
+                val revised="Restore earlier span ending [${clip(old,true)}]; retain later [${clip(z,true)}] separately."
+                val premise=if(i%3==2)"Observed complete earlier span [$old]; later spans unspecified."
+                    else "Observed complete earlier span [$old], later span [$a]; other complete spans are unspecified."
+                val (statement,label)=when(i%3){
+                    0->"Complete span [$old] precedes complete span [$a]." to "entailed"
+                    1->"Complete span [$a] precedes complete span [$old]." to "contradicted"
+                    else->"Complete span [$old] precedes complete span [$a]." to "unknown"
+                }
+                roles[0].addAll(listOf(lead,old))
+                roles[1].addAll(listOf(lead,plan,revised,parserPrefix(old)))
+                roles[2].addAll(listOf(premise,statement,label))
+                roles[3].addAll(listOf("Earlier [$a]",old,"Earlier [$old]; later [$a] [$z]."))
+                return@forEachIndexed
+            }
             val x=runs(a);val y=runs(z);val repeated=common(x,y)
             val repeatCue=repeated.maxByOrNull{p.utf8(it).size}?.let{clip(it)}?:""
             val first=clip(y.firstOrNull()?:z);val last=clip(y.lastOrNull()?:z,true)

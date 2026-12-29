@@ -23,15 +23,16 @@ internal class NexusWritingLearnedRecall(
     companion object {
         const val POLICY="acquired-context-contrast/1"
         const val SPAN_POLICY="acquired-context-span/2"
-        internal data class Focus(val start:Int,val end:Int,val sha:String){
+        internal data class Focus(val start:Int,val end:Int,val sha:String,val blank:Boolean=false){
             init{require(start>=0&&end>start&&sha.matches(Regex("[0-9a-f]{64}")))}
             fun wire()=JSONObject().put("startByte",start).put("endByte",end).put("sha256",sha)
+            fun state()=wire().apply{if(blank)put("blank",true)}
             fun verify(text:String){
                 val raw=NexusCorpusProtocol.utf8(text);require(end<=raw.size)
                 val piece=raw.copyOfRange(start,end);val literal=String(piece,Charsets.UTF_8)
-                require(NexusCorpusProtocol.utf8(literal).contentEquals(piece)&&NexusCorpusProtocol.digest(literal)==sha)
+                require(NexusCorpusProtocol.utf8(literal).contentEquals(piece)&&NexusCorpusProtocol.digest(literal)==sha&&literal.isBlank()==blank)
             }
-            companion object {fun read(value:JSONObject)=Focus(value.getInt("startByte"),value.getInt("endByte"),value.getString("sha256"))}
+            companion object {fun read(value:JSONObject)=Focus(value.getInt("startByte"),value.getInt("endByte"),value.getString("sha256"),value.optBoolean("blank"))}
         }
         internal data class Match(val scores:Map<Int,Double>,val focus:Map<Int,Focus>)
         internal data class Region(val start:Int,val end:Int,val text:String)
@@ -248,7 +249,7 @@ internal class NexusWritingLearnedRecall(
     }
     private fun saveRegions(passage:NexusWritingMemory.Passage,regions:List<Focus>){
         val row=JSONObject().put("schema",SPAN_POLICY).put("source",passage.sha).put("size",passage.bytes)
-            .put("producer",pin.sha).put("closure",manifestClosure()).put("regions",JSONArray(regions.map(Focus::wire)))
+            .put("producer",pin.sha).put("closure",manifestClosure()).put("regions",JSONArray(regions.map(Focus::state)))
         val bytes=p.utf8(p.canonical(row)).size
         if(bytes.toLong()<=maximum()&&NexusPhoneBudget.spendable(directory)>=bytes+8192L)
             NexusPhoneReview.save(frontier(passage),row,maximumBytes=maximum().toInt())
@@ -270,6 +271,7 @@ internal class NexusWritingLearnedRecall(
             states[candidate.section]=spans
             val acquired=ArrayList<Pair<Focus,Vector>>()
             for(f in spans){
+                if(f.blank)continue
                 val v=cached(f.sha)?:continue
                 if(v.bytes>budget-resident)break
                 acquired+=f to v;resident+=v.bytes
@@ -292,8 +294,8 @@ internal class NexusWritingLearnedRecall(
                 var size=aperture
                 while(size>=4){
                     val part=region(raw,cursor,size);val digest=p.digest(part.text)
-                    val focus=Focus(part.start,part.end,digest)
-                    if(part.text.isBlank()){
+                    val focus=Focus(part.start,part.end,digest,part.text.isBlank())
+                    if(focus.blank){
                         // Literal blank coverage advances without fabricating
                         // model evidence or a retrievable focal state.
                         saveRegions(next,preceding+focus);break

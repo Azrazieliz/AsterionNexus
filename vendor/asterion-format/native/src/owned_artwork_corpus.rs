@@ -58,7 +58,7 @@ fn marker<'a>(architecture:&'a Value)->Result<Option<&'a Value>>{
     }
     if let Some(policy)=value.get("selfSupervision"){
         let schema=if architecture["profile"]=="E02"{"asterion.e02-same-original-interventions/1"}else{"asterion.e01-same-original-interventions/1"};
-        if policy["schema"]!=schema||policy.as_object().is_none_or(|v|!(3..=26).contains(&v.len())||v.keys().any(|k|!matches!(k.as_str(),"schema"|"regions"|"contours"|"localDetail"|"reviewedRegions"|"orientedDetail"|"refinementSource"|"typedObservedFields"|"radiancePyramid"|"foundationEndpoint"|"codecRadiance"|"reviewedSpatialFields"|"foundationNativeContext"|"globalSceneGrid"|"preciseNumericFields"|"hierarchicalCoarseVelocity"|"hierarchicalFineVelocity"|"subjectPartitionFields"|"latentSubpixelDecoder"|"latentDetailEndpoint"|"independentDetailFlow"|"detailConditionCourse"|"detailSemanticCondition"|"detailRadianceEndpoint"|"ordinaryCompositionControls"|"spatialRefinementCourse"))) ||
+        if policy["schema"]!=schema||policy.as_object().is_none_or(|v|!(3..=27).contains(&v.len())||v.keys().any(|k|!matches!(k.as_str(),"schema"|"regions"|"contours"|"localDetail"|"reviewedRegions"|"orientedDetail"|"refinementSource"|"typedObservedFields"|"radiancePyramid"|"foundationEndpoint"|"codecRadiance"|"reviewedSpatialFields"|"foundationNativeContext"|"globalSceneGrid"|"preciseNumericFields"|"hierarchicalCoarseVelocity"|"hierarchicalFineVelocity"|"subjectPartitionFields"|"latentSubpixelDecoder"|"latentDetailEndpoint"|"independentDetailFlow"|"detailConditionCourse"|"detailSemanticCondition"|"detailRadianceEndpoint"|"ordinaryCompositionControls"|"spatialRefinementCourse"|"detailGlobalCoordinates"))) ||
             policy["regions"].as_bool().is_none()||policy["contours"].as_bool().is_none()||
             policy.get("localDetail").is_some_and(|v|v!=LOCAL_DETAIL||architecture["source"]["imageProfile"].get("artworkTextureCurriculum").is_none())||
             policy.get("reviewedRegions").is_some_and(|v|v!=reviewed_regions::POLICY||policy["localDetail"]!=LOCAL_DETAIL)||
@@ -79,6 +79,7 @@ fn marker<'a>(architecture:&'a Value)->Result<Option<&'a Value>>{
             policy.get("foundationEndpoint").is_some_and(|v|v!=foundation::POLICY||policy["regions"]!=true)||
             policy.get("detailRadianceEndpoint").is_some_and(|v|v!=stochastic_detail::RADIANCE_POLICY||policy["detailConditionCourse"]!=stochastic_detail::CONDITION_POLICY)||
             policy.get("detailSemanticCondition").is_some_and(|v|v!=stochastic_detail::SEMANTIC_POLICY||policy["detailConditionCourse"]!=stochastic_detail::CONDITION_POLICY)||
+            policy.get("detailGlobalCoordinates").is_some_and(|v|v!=stochastic_detail::POSITION_POLICY||policy["detailSemanticCondition"]!=stochastic_detail::SEMANTIC_POLICY)||
             policy.get("detailConditionCourse").is_some_and(|v|v!=stochastic_detail::CONDITION_POLICY||policy["independentDetailFlow"]!=stochastic_detail::POLICY)||
             policy.get("independentDetailFlow").is_some_and(|v|v!=stochastic_detail::POLICY||policy["latentSubpixelDecoder"]!=latent_detail::POLICY)||
             policy.get("latentDetailEndpoint").is_some_and(|v|v!=flow_detail::POLICY||policy["latentSubpixelDecoder"]!=latent_detail::POLICY||policy["foundationEndpoint"]!=foundation::POLICY||policy["radiancePyramid"]!=radiance::POLICY||policy["refinementSource"]!=refinement::POLICY)||
@@ -705,16 +706,30 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
                      orientation::Orientation::select(&media.shape,&hash,original["selection"]["artworkVisitEpoch"].as_u64().unwrap_or(0))?.is_identity()){
                         composition::observe(&media,&valid,b)?.map(|v|v.terms).unwrap_or_default()
                 }else{Vec::new()};
-                let (features,semantic_support,_)=stochastic_detail::training_semantics(codec,&construction,whole,local,&ordinary_controls,b)?;
+                let position=if stochastic_detail::positioned(&architecture["source"]["imageProfile"])&&stochastic_detail::position_course(&seed)?{
+                    // The RGB/validity transformation is exact. Transport
+                    // its absolute cell footprint by the same permutation.
+                    let oriented=if row["artworkLocalDetail"]["orientedTrainingGrid"].is_object(){
+                        Some(orientation::Orientation::select(&media.shape,&hash,original["selection"]["artworkVisitEpoch"].as_u64().unwrap_or(0))?)
+                    }else{None};
+                    Some(stochastic_detail::training_position(codec,original,oriented)?)
+                }else{None};
+                let (features,semantic_support,_,position_support)=stochastic_detail::training_semantics_positioned(codec,&construction,whole,local,&ordinary_controls,position,b)?;
                 let mut semantic_support=tensor_for(&semantic_support,&Value::Null)?;
                 let area=semantic_support.values.len();
-                if area==0||support.values.len()%area!=0{return Err("E_SHAPE: semantic detail exact target support".into());}
-                let mut active=0usize;
-                for i in 0..area{b.check()?;if semantic_support.values[i]>0.&&support.values.iter().skip(i).step_by(area).any(|v|*v>0.){active+=1;}
+                if area==0||support.values.len()%area!=0||position.is_some()&&position_support.len()!=area{return Err("E_SHAPE: semantic detail exact target support".into());}
+                let (mut active,mut positioned_cells)=(0usize,0usize);
+                for i in 0..area{b.check()?;if semantic_support.values[i]>0.&&support.values.iter().skip(i).step_by(area).any(|v|*v>0.){active+=1;
+                        if position_support.get(i)==Some(&true){positioned_cells+=1;}}
                     else{semantic_support.values[i]=0.;}}
                 additions.insert(stochastic_detail::SEMANTIC,features);additions.insert(stochastic_detail::SEMANTIC_SUPPORT,record(&semantic_support.shape,semantic_support.values)?);
                 row["artworkIndependentDetailObservation"]["semanticCondition"]=json!({"schema":stochastic_detail::SEMANTIC_POLICY,
                     "actualSourceCellsWithContext":active,"wholeOriginalContext":whole||!ordinary_controls.is_empty(),"unalignedLocalContextExcluded":!local,"originalTargetUnchanged":true});
+                if positioned_cells>0{
+                    row["artworkIndependentDetailObservation"]["semanticCondition"]["globalDetailPosition"]=json!({"schema":stochastic_detail::POSITION_POLICY,
+                        "actualObservedPositionCells":positioned_cells,"sourceScale":original["artworkScale"],"originalSha256":hash,
+                        "sourceWindow":original["window"],"exactOriginalPlane":true,"claimsCanonicalTruth":false});
+                }
                 if !ordinary_controls.is_empty(){
                     row["artworkIndependentDetailObservation"]["ordinaryCompositionControls"]=json!({"schema":composition::POLICY,
                         "originalSha256":hash,"literalControls":ordinary_controls,"actualSupportedCells":active,

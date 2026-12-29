@@ -20,7 +20,7 @@ internal object NexusPersonalUnderstanding {
     // Not an owner evidence revision. A new qualifying implementation
     // changes derivative estimates even if the owner has not judged another
     // original; ordinary caches must recognize that change independently.
-    const val PREDICTION_GENERATION="preference-model-20261229-small-cohort-native-contrasts-v3"
+    const val PREDICTION_GENERATION="preference-model-20261229-local-representation-crossfit-v4"
     const val PROVISIONAL_FAMILY="native-small-cohort-provisional"
     data class Facet(val role:String,val key:String,val value:String)
     data class Representation(val space:String,val revision:String,val sourceSha256:String,
@@ -1871,8 +1871,13 @@ internal object NexusPersonalUnderstanding {
                 NexusObservedPreferenceRegressor.Observation(row.work.cohort,row.event,row.score,it.values)
             }}
             val groups=samples.distinctBy{it.event}.groupBy{it.cohort}
-            if(groups.size !in 3..7)return null
-            val stable=sha("small-native-regression/1:"+key.toString()+samples.joinToString("\u001e"){
+            // A compatible exact acquired representation can have its own
+            // small population even when the Library contains much more
+            // rated evidence in other spaces. Between the first three and
+            // the eighteen-cohort nested test, fixed cross-fit remains
+            // provisional; no evidence-count discontinuity at eight.
+            if(groups.size !in 3..17)return null
+            val stable=sha("small-native-regression/2:"+key.toString()+samples.joinToString("\u001e"){
                 it.event+":"+it.score+":"+it.cohort+":"+JSONArray(it.values).toString()
             })
             synchronized(smallFits){if(smallFits.containsKey(stable))return smallFits[stable]}
@@ -1895,13 +1900,16 @@ internal object NexusPersonalUnderstanding {
             return accepted
         }
         private fun smallEstimate(query:Work,rows:List<Example>,revision:Long):Estimate?{
-            if(rows.map{it.work.cohort}.distinct().size !in 3..7||query.representations.isEmpty())return null
+            if(rows.isEmpty()||query.representations.isEmpty())return null
             val contexts=rows.groupBy{it.work.context}.entries.filter{contextApplies(it.key,query.context)}.mapNotNull{entry->
                 val ordered=query.representations.map{r->Triple(r,space(r),entry.value.filter{
                     representation(it.work,space(r))!=null
-                }.map{it.work.cohort}.distinct().size)}.sortedWith(compareByDescending<Triple<Representation,Space,Int>>{it.third}
-                    .thenBy{it.second.id}.thenBy{it.second.revision})
-                ordered.firstOrNull{it.third>=3}?.let{entry to it}
+                }.map{it.work.cohort}.distinct().size)}.filter{it.third in 3..17}
+                    .sortedWith(compareByDescending<Triple<Representation,Space,Int>>{it.third}
+                        .thenBy{it.second.id}.thenBy{it.second.revision})
+                // Choose only by exact representation coverage, not by
+                // trying models until one happens to predict well.
+                ordered.firstOrNull()?.let{entry to it}
             }.sortedWith(compareByDescending<Pair<Map.Entry<Map<String,String>,List<Example>>,Triple<Representation,Space,Int>>>{it.first.key.size}
                 .thenByDescending{it.second.third}.thenBy{JSONObject(it.first.key.toSortedMap()).toString()})
             val chosen=contexts.firstOrNull()?:return null
@@ -1916,7 +1924,7 @@ internal object NexusPersonalUnderstanding {
             // suggestion or a confident discretionary exclusion.
             val confidence=(fit.evaluated.toDouble()/(fit.evaluated+8.0)*
                 min(1.0,predicted.weight/3.0)*(1.0-fit.error/50.0).coerceIn(0.0,1.0)*
-                (if(scope==query.context)1.0 else 0.75)).coerceAtLeast(0.0)
+                (if(scope==query.context)1.0 else 0.75)).coerceIn(0.0,0.49)
             return Estimate(predicted.rating.roundToInt().coerceIn(0,100),confidence,revision,predicted.support,
                 "Provisional exact native representation regression: %d independent cross-fitted cohorts, mean error %.1f (neutral %.1f); not yet sealed qualification".format(
                     Locale.ROOT,fit.evaluated,fit.error,fit.baseline),predicted.references,family=PROVISIONAL_FAMILY)
@@ -1977,14 +1985,15 @@ internal object NexusPersonalUnderstanding {
         fun predict(query:Work,rows:List<Example>,revision:Long,pairs:List<OrdinalExample> = emptyList(),
             features:List<FeatureConstraint> = emptyList(),crossMedia:List<Example> = emptyList()):Estimate? {
             val eligible=rows.filter{it.work.identity!=query.identity&&it.work.cohort!=query.cohort&&compatible(query,it.work)}.sortedBy{it.event}
-            val selected=qualify(eligible)?:return observedEstimate(query,eligible,revision)?:smallEstimate(query,eligible,revision)
+            fun independentlyObserved()=observedEstimate(query,eligible,revision)?:smallEstimate(query,eligible,revision)
+            val selected=qualify(eligible)?:return independentlyObserved()
             // A qualified interaction still abstains if this particular
             // work has incomplete/ambiguous cells. Use the independently
             // qualified predecessor when available, not invented contrasts.
             val conditional=if(selected.mode==CONDITIONAL_MODE)conditionalFit(query,eligible)else null
-            val q=if(selected.mode==CONDITIONAL_MODE&&conditional==null)selected.fallback?:return observedEstimate(query,eligible,revision) else selected
+            val q=if(selected.mode==CONDITIONAL_MODE&&conditional==null)selected.fallback?:return independentlyObserved() else selected
             val metric=if(q.mode in 5..6)metrics(eligible)else emptyMap()
-            val fit=conditional?:predictionFit(query,eligible,q.mode,metric)?:return observedEstimate(query,eligible,revision)
+            val fit=conditional?:predictionFit(query,eligible,q.mode,metric)?:return independentlyObserved()
             val concordance=(1.0-sqrt(fit.variance)/50).coerceIn(0.0,1.0)
             val confidence=(min(1.0,fit.weight/4)*min(1.0,q.groups/12.0)*
                 (1.0-q.error/50).coerceIn(0.0,1.0)*(0.5+0.5*concordance)).coerceIn(0.0,0.99)

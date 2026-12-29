@@ -205,10 +205,24 @@ internal object NexusWritingLibraryTeacher {
                     if(r.moveToFirst())JSONObject(r.getString(0))else null
                 }
             }
-            repeat(courseExtent){
-                val row=takeOne(true)?:takeOne(false)?:return@use result
+            fun accept(row:JSONObject){
                 val source=row.getJSONObject("source")
                 selectedWorks.add(source.getString("originalSha256"));selectedPairs.add(pair(row));result.add(row)
+            }
+            // Prefer a genuinely separated pair of exact original regions.
+            // One oldest pending root is inspected by index; no all-pairs
+            // scan or reread of the original. Other books retain coverage.
+            val early=takeOne(true)
+            if(early!=null){
+                accept(early)
+                val src=early.getJSONObject("source")
+                val later=db.rawQuery("""SELECT body FROM transitions WHERE account=? AND used=0 AND body IS NOT NULL AND sha=? AND projection=?
+                    AND target_start>? ORDER BY target_start DESC LIMIT 1""",arrayOf(account,src.getString("originalSha256"),
+                    src.getString("projectionSha256"),src.getLong("targetEnd").toString())).use{r->if(r.moveToFirst())JSONObject(r.getString(0))else null}
+                if(later!=null&&NexusWritingNarrativeLesson.earlierScene(listOf(early,later),1)!=null&&result.size<courseExtent)accept(later)
+            }
+            repeat(courseExtent-result.size){
+                accept(takeOne(true)?:takeOne(false)?:return@use result)
             }
             result
         }
@@ -234,7 +248,7 @@ internal object NexusWritingLibraryTeacher {
     }
     internal fun verify(proof:JSONObject):List<String>{
         val schema=proof.getString("schema")
-        require(schema in setOf(SCHEMA,NexusWritingNarrativeLesson.SCHEMA)&&p.uuid.matches(proof.getString("account"))&&
+        require((schema==SCHEMA||NexusWritingNarrativeLesson.masked(schema))&&p.uuid.matches(proof.getString("account"))&&
             p.sha.matches(proof.getString("approval"))&&p.sha.matches(proof.getJSONObject("foundation").getString("checkpointSha256")))
         val raw=proof.getJSONArray("rows");val rows=(0 until raw.length()).map(raw::getJSONObject)
         require(rows.size in 1..courseExtent)
@@ -254,7 +268,9 @@ internal object NexusWritingLibraryTeacher {
             require(region.map{it.getString("projectionSha256")}.distinct().size==1)
             require(region.sortedBy{it.getLong("targetStart")}.zipWithNext().all{(a,z)->a.getLong("targetEnd")<=z.getLong("targetStart")})
         }
-        return NexusWritingNarrativeLesson.documents(rows)
+        val cross=schema==NexusWritingNarrativeLesson.SCENE_SCHEMA
+        require(!cross||rows.indices.any{NexusWritingNarrativeLesson.earlierScene(rows,it)!=null})
+        return NexusWritingNarrativeLesson.documents(rows,cross)
     }
     internal fun requireLive(c:Context,proof:JSONObject,signal:CancellationSignal){
         signal.throwIfCanceled();verify(proof)
@@ -296,7 +312,8 @@ internal object NexusWritingLibraryTeacher {
                 rows=rows(c,account)
             }
             if(rows.isEmpty())return NexusWritingTraining.Status("Library language and available derived Writing exercises are current. Professional qualification remains independent.")
-            val proof=JSONObject().put("schema",NexusWritingNarrativeLesson.SCHEMA).put("account",account).put("approval",p.digest(consent))
+            val schema=if(rows.indices.any{NexusWritingNarrativeLesson.earlierScene(rows,it)!=null})NexusWritingNarrativeLesson.SCENE_SCHEMA else NexusWritingNarrativeLesson.SCHEMA
+            val proof=JSONObject().put("schema",schema).put("account",account).put("approval",p.digest(consent))
                 .put("foundation",foundation).put("rows",JSONArray(rows))
             val texts=verify(proof)
             val refs=NexusPrivateWritingOriginals.saveDerivedLesson(c,texts,signal).map{it.uri}

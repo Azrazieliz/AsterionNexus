@@ -54,13 +54,18 @@ fn summary(state:&Value,b:&mut Budget<'_>)->Result<Value>{
     if matches!(state["request"]["derivative"].as_str(),Some("E01"|"E02")){
         if let Some(fields)=effective_proposal(state)["architecture"]["source"]["imageProfile"]["corpusFlowProjection"]["selfSupervision"].as_object(){
             let markers=["latentSubpixelDecoder","latentDetailEndpoint","independentDetailFlow","detailConditionCourse","detailSemanticCondition","detailRadianceEndpoint","subjectPartitionFields","globalSceneGrid",
-                "hierarchicalCoarseVelocity","hierarchicalFineVelocity","ordinaryCompositionControls","spatialRefinementCourse"].into_iter()
+                "hierarchicalCoarseVelocity","hierarchicalFineVelocity","ordinaryCompositionControls","spatialRefinementCourse","detailGlobalCoordinates"].into_iter()
                 .filter_map(|name|fields.get(name).map(|value|(name.to_owned(),value.clone()))).collect::<serde_json::Map<_,_>>();
             result["visualCurriculum"]=Value::Object(markers);
             if fields.get("detailSemanticCondition").is_some(){
                 result["visualCurriculum"]["detailSemanticContextAcquired"]=json!(
                     crate::owned_artwork_corpus::stochastic_detail::eligible(&state["consumedCorpus"]["semanticDetailTeacher"],
                         &state["incrementalLineage"]["retainedSemanticDetailTeacher"],&state["acquisitionCheckpoint"]).is_some());
+            }
+            if fields.get("detailGlobalCoordinates").is_some(){
+                result["visualCurriculum"]["detailGlobalCoordinatesAcquired"]=json!(
+                    crate::owned_artwork_corpus::stochastic_detail::position_publication(&state["consumedCorpus"]["globalDetailPositionTeachers"],
+                        &state["incrementalLineage"]["retainedGlobalDetailPositionTeachers"],&state["acquisitionCheckpoint"]).is_some());
             }
         }
     }
@@ -2497,6 +2502,35 @@ impl NativeSession{
                 }
             }
         }
+        let mut detail_position_applied=false;
+        if image{
+            let extension=match crate::owned_artwork_corpus::stochastic_detail::construct_position(&base,b){
+                Ok(value)=>value,
+                Err(error) if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_BUDGET")=>{
+                    interior_deferred=Some(error.to_string());None
+                },
+                Err(error)=>return Err(error),
+            };
+            if let Some(candidate)=extension{
+                let(_,enrollment)=self.corpus_enrollment(profile,operative::field(&state["request"],"acquisitionOperation")?,b)?;
+                let checked=(||->Result<()>{
+                    if !crate::owned_artwork_corpus::stochastic_detail::exact_position_successor(&base,&candidate,b)?.is_empty(){
+                        return Err("E_INTEGRITY: global detail position supervision must preserve learned parameters".into());
+                    }
+                    self.admit_corpus_proposal(configuration,profile,&enrollment,&candidate,b)?;Ok(())
+                })();
+                match checked{
+                    Ok(())=>{
+                        let receipt=retention.get_or_insert_with(||json!({"schema":"asterion.retained-executable-topology/1"}));
+                        receipt["detailGlobalCoordinatesSupervision"]=json!({"schema":crate::owned_artwork_corpus::stochastic_detail::POSITION_POLICY,
+                            "learnedParametersUnchanged":true,"servingHeadsUnchanged":true,"qualityVerified":false});
+                        base=candidate;detail_position_applied=true;
+                    }
+                    Err(error) if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_BUDGET")=>interior_deferred=Some(error.to_string()),
+                    Err(error)=>return Err(error)
+                }
+            }
+        }
         if image&&state["request"].get("incrementalParent").is_some()&&earlier_fresh.is_empty()&&
             state["request"].get("specialistCapacityGrowth").is_some(){
             let extension=match crate::owned_artwork_corpus::stochastic_detail::construct_radiance(&base,b){
@@ -2654,7 +2688,7 @@ impl NativeSession{
                     "coarseParentTeacherApplied":refinement_applied,"typedObservationTeacherApplied":typed_observation_applied,
                     "relationalTypedTeacherApplied":relational_typed_applied,"reviewedSpatialTeacherApplied":reviewed_spatial_applied,
                     "radianceTeacherApplied":radiance_applied,"foundationTeacherApplied":foundation_applied,
-                    "foundationNativeContextTeacherApplied":foundation_context_applied,"preciseNumericTeacherApplied":precise_numeric_applied,"subjectPartitionTeacherApplied":subject_partition_applied,"ordinaryCompositionTeacherApplied":ordinary_composition_applied,"spatialRefinementTeacherApplied":spatial_refinement_applied,"plan":plan,"baseProposalDigest":base_digest,
+                    "foundationNativeContextTeacherApplied":foundation_context_applied,"preciseNumericTeacherApplied":precise_numeric_applied,"subjectPartitionTeacherApplied":subject_partition_applied,"ordinaryCompositionTeacherApplied":ordinary_composition_applied,"spatialRefinementTeacherApplied":spatial_refinement_applied,"detailPositionTeacherApplied":detail_position_applied,"plan":plan,"baseProposalDigest":base_digest,
                     "newParameters":combined,"deepParameters":new_slots,"packedParameters":earlier_fresh,
                     "previousDeclaredParameters":current,"actualDeclaredParameters":actual,"target":actual,
                     "branchMasterAndMomentBytes":params.checked_mul(20).ok_or("E_LIMIT: hierarchical numerical storage")?,
@@ -2806,7 +2840,7 @@ impl NativeSession{
         let flow_count=base["architecture"]["programs"].as_object().into_iter().flat_map(|m|m.values())
             .flat_map(|graph|graph["nodes"].as_array().into_iter().flatten()).filter_map(|row|row["attrs"]["optionalSpecialist"].as_str())
             .collect::<BTreeSet<_>>().len().saturating_sub(packed_count);
-        let packed_available=image&&!refinement_applied&&!typed_observation_applied&&!relational_typed_applied&&!reviewed_spatial_applied&&!radiance_applied&&!foundation_applied&&!foundation_context_applied&&!precise_numeric_applied&&!subject_partition_applied&&!ordinary_composition_applied&&!spatial_refinement_applied&&packing.get("interiorWeight").is_some();
+        let packed_available=image&&!refinement_applied&&!typed_observation_applied&&!relational_typed_applied&&!reviewed_spatial_applied&&!radiance_applied&&!foundation_applied&&!foundation_context_applied&&!precise_numeric_applied&&!subject_partition_applied&&!ordinary_composition_applied&&!spatial_refinement_applied&&!detail_position_applied&&packing.get("interiorWeight").is_some();
         if demand_packed==Some(true)&&!packed_available{return Ok((retained(),retention,None,Some("The measured packed-detail role retains its existing teacher until its exact packed route is available".into())));}
         let packed_growth=packed_available&&demand_packed.unwrap_or(interior_applied||packed_count<=flow_count);
         let (channels,positions,packed_factor)=if packed_growth{
@@ -2916,6 +2950,7 @@ impl NativeSession{
         if subject_partition_applied{record["subjectPartitionTeacherApplied"]=json!(true);}
         if ordinary_composition_applied{record["ordinaryCompositionTeacherApplied"]=json!(true);}
         if spatial_refinement_applied{record["spatialRefinementTeacherApplied"]=json!(true);}
+        if detail_position_applied{record["detailPositionTeacherApplied"]=json!(true);}
         if demand{record["demandDrivenExperiment"]=json!(true);}
         Ok((Some(expanded),retention,Some(record),None))
     }
@@ -3581,6 +3616,11 @@ impl NativeSession{
                 if retained.as_object().is_some_and(|m|!m.is_empty()){
                     state["incrementalLineage"]["retainedOrdinaryCompositionDetailTeachers"]=retained;
                 }
+                let retained=crate::owned_artwork_corpus::stochastic_detail::retained_position(&prior["consumedCorpus"]["globalDetailPositionTeachers"],
+                    &prior["incrementalLineage"]["retainedGlobalDetailPositionTeachers"],checkpoint);
+                if retained.as_object().is_some_and(|m|!m.is_empty()){
+                    state["incrementalLineage"]["retainedGlobalDetailPositionTeachers"]=retained;
+                }
             }
             if state["request"]["derivative"]=="E03"{
                 let retained=crate::owned_geometry_hierarchy_evidence::inherited(&prior["consumedCorpus"]["geometryHierarchyTeachers"],
@@ -3765,6 +3805,12 @@ impl NativeSession{
                     if !crate::owned_artwork_corpus::refinement::exact_spatial_successor(&base,&teacher,b)?.is_empty(){return Err("E_INTEGRITY: spatial refinement teacher changed learned slots".into());}
                     base=teacher;
                 }
+                if wish["detailGlobalCoordinates"]==crate::owned_artwork_corpus::stochastic_detail::POSITION_POLICY&&
+                    base.pointer(path).and_then(|v|v.get("detailGlobalCoordinates"))!=Some(&wish["detailGlobalCoordinates"]){
+                    let teacher=crate::owned_artwork_corpus::stochastic_detail::construct_position(&base,b)?.ok_or("E_INTEGRITY: recorded global detail position teacher unavailable")?;
+                    if !crate::owned_artwork_corpus::stochastic_detail::exact_position_successor(&base,&teacher,b)?.is_empty(){return Err("E_INTEGRITY: global detail position course changed learned slots".into());}
+                    base=teacher;
+                }
                 if let Some(proof)=state["topologyRetention"].get("detailRadianceCourse"){
                     let capacity=crate::owned_artwork_corpus::stochastic_detail::radiance_capacity(&base,b)?;
                     let mut next=crate::owned_artwork_corpus::stochastic_detail::construct_radiance(&base,b)?.ok_or("E_INTEGRITY: recorded original radiance teacher unavailable")?;
@@ -3849,9 +3895,12 @@ impl NativeSession{
                 let ordinary=if image&&growth["ordinaryCompositionTeacherApplied"]==true{
                     crate::owned_artwork_corpus::composition::construct(&subject,b)?.ok_or("E_INTEGRITY: recorded ordinary composition teacher unavailable")?
                 }else{subject};
-                derived=if image&&growth["spatialRefinementTeacherApplied"]==true{
+                let spatial=if image&&growth["spatialRefinementTeacherApplied"]==true{
                     crate::owned_artwork_corpus::refinement::construct_spatial(&ordinary,b)?.ok_or("E_INTEGRITY: recorded spatial refinement teacher unavailable")?
                 }else{ordinary};
+                derived=if image&&growth["detailPositionTeacherApplied"]==true{
+                    crate::owned_artwork_corpus::stochastic_detail::construct_position(&spatial,b)?.ok_or("E_INTEGRITY: recorded global detail position teacher unavailable")?
+                }else{spatial};
                 let digest=operative::digest_metered("native-progressive-image-base-proposal",&derived,&mut |n|b.charge(n,0))?;
                 if growth["baseProposalDigest"]!=digest{return Err("E_INTEGRITY: exact reconstructed image specialist base proposal".into());}
                 &derived

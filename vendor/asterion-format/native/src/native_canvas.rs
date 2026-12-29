@@ -1295,7 +1295,14 @@ impl NativeSession{
                 }
                 if complete{cue.extend(local);}
             }
-            independent_detail::semantic_field(width,lh,lw,&cue,[x,y,w,h],[cw,ch],b).map(Some)
+            let position=if declared["globalDetailPosition"]["schema"]==independent_detail::POSITION_POLICY&&
+                declared["globalDetailPosition"]["actualWholeOverviewTeacher"]==true&&declared["globalDetailPosition"]["actualNativeDetailTeacher"]==true{
+                let frame=crop.unwrap_or([0,0,cw,ch]);
+                let f=usize::try_from(declared["pixelCell"].as_u64().ok_or("E_INTEGRITY: actual global detail coordinate stride")?)?;
+                Some(independent_detail::PositionFrame::serving([x,y,w,h],frame,f)?)
+            }else{None};
+            let (features,support,active,_)=independent_detail::semantic_field_positioned(width,lh,lw,&cue,[x,y,w,h],[cw,ch],position,b)?;
+            Ok(Some((features,support,active)))
         };
         let shared_detail=q.get("artworkSharedDetail");
         if let Some(row)=shared_detail{

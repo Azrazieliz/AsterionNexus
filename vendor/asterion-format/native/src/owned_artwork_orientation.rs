@@ -28,6 +28,15 @@ impl Orientation {
         if self.bits&1!=0{x=self.w-1-x;}
         y*self.w+x
     }
+    /// Map continuous destination pixel edges to exact original tile
+    /// coordinates. The same dihedral permutation used for observed RGB
+    /// and validity also transports its absolute original-plane footprint.
+    pub(super) fn source_edge(self,mut x:f64,mut y:f64)->[f64;2]{
+        if self.bits&4!=0{std::mem::swap(&mut y,&mut x);}
+        if self.bits&2!=0{y=self.h as f64-y;}
+        if self.bits&1!=0{x=self.w as f64-x;}
+        [x,y]
+    }
     pub(super) fn is_identity(self)->bool{self.bits==0}
     pub(super) fn apply(self,values:&mut [f32],b:&mut Budget<'_>)->Result<()>{
         let area=self.h.checked_mul(self.w).ok_or("E_LIMIT: oriented Artwork area")?;
