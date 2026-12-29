@@ -21,6 +21,7 @@ use std::{collections::{BTreeMap,BTreeSet},sync::{Arc,atomic::AtomicBool}};
 #[path="native_animation_morph_motion.rs"]mod morph_motion;
 #[path="native_animation_direct_actions.rs"]pub(super) mod direct_actions;
 #[path="native_animation_retarget.rs"]mod retarget;
+#[path="native_animation_observed_cycle.rs"]mod observed_cycle;
 #[path="native_animation_surface_rig.rs"]mod surface_rig;
 #[path="native_animation_morph_transfer.rs"]mod morph_transfer;
 type Vec3=[f64;3];type Quat=[f64;4];
@@ -1172,6 +1173,14 @@ pub(super) fn request(q:&Value,b:&mut Budget<'_>,memory:u64,cached:Option<Arc<cr
             description["directJointContexts"]=direct_joint_contexts(&rig,&doc);
             description["authoredClips"]=json!(doc.animations().filter(|clip|clip.channels().any(|ch|rig.joint_index[ch.target().node().index()].is_some()||morph_transfer::actual_channel(&rig,&ch))).map(|clip|json!({"ordinal":clip.index(),"name":clip.name()})).collect::<Vec<_>>());
             description["directRigDigest"]=json!(crate::operative::digest("e04-actual-direct-rig-contexts/1",&description["directJointContexts"])?);
+            if let Some(assessment)=q.get("observedPeriodicCurve"){
+                let previous=rows(&assessment["previousOrdinals"])?.iter().map(index).collect::<Result<BTreeSet<_>>>()?;
+                let actual=rows(&description["authoredClips"])?.iter().map(|row|index(&row["ordinal"])).collect::<Result<BTreeSet<_>>>()?;
+                let added=actual.difference(&previous).copied().collect::<Vec<_>>();
+                if !previous.is_subset(&actual)||added.len()!=1{return Err("E_BINDING: exact newly produced native rig clip roster".into());}
+                let mut selected=assessment.clone();selected["clip"]=json!(added[0]);
+                description["observedPeriodicCurve"]=observed_cycle::observe(&doc,bin,&rig,&selected,&mut numeric,c)?;
+            }
             if q["includeSpatialTranslation"]==true{
                 let metrics=translation_metrics(&rig,&doc,&mut numeric,c)?;
                 description["directTranslationMetrics"]=metrics;

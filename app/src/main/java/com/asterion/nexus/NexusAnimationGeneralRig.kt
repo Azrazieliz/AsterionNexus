@@ -64,6 +64,34 @@ internal object NexusAnimationGeneralRig {
         verifyBytes(clip.file,clip.bytes,clip.sha,signal)
         return invoke(c,pin,signal,clip.file,clip.sha,clip.bytes,JSONObject().put("mode","general-rig-inspect"))
     }
+    /** Reopen the exact completed derivative and assess its newly produced
+     * GLB's actual local key curves, without fitting or changing the receiver. */
+    fun observeRetainedCycle(c:Context,pin:NexusPrivateReviewSource.Binding,clip:Clip,base:JSONObject,signal:CancellationSignal):JSONObject{
+        verifyBytes(clip.file,clip.bytes,clip.sha,signal)
+        val before=base.getJSONArray("authoredClips")
+        val prior=(0 until before.length()).map(before::getJSONObject).associateBy{it.getInt("ordinal")}
+        require(prior.size==before.length()&&base.getString("sourceSha256")==clip.receipt.getString("sourceSha256"))
+        val frames=clip.receipt.getInt("frames");val fps=clip.receipt.getInt("fps")
+        val actual=invoke(c,pin,signal,clip.file,clip.sha,clip.bytes,JSONObject().put("mode","general-rig-inspect")
+            .put("observedPeriodicCurve",JSONObject().put("previousOrdinals",JSONArray(prior.keys.sorted())).put("frames",frames).put("fps",fps)))
+        val after=actual.getJSONArray("authoredClips")
+        val retained=(0 until after.length()).map(after::getJSONObject).associateBy{it.getInt("ordinal")}
+        require(retained.size==after.length()&&prior.all{(ordinal,row)->p.same(row,retained.getValue(ordinal))})
+        val added=(retained.keys-prior.keys).single()
+        val report=actual.getJSONObject("observedPeriodicCurve")
+        require(report.getString("schema")=="asterion.e04-observed-rig-cycle/1"&&report.getInt("clip")==added&&
+            report.getInt("frames")==frames&&report.getInt("fps")==fps&&report.getString("directRigDigest")==actual.getString("directRigDigest")&&
+            report.get("knowledgeIssued")==false&&report.get("independentlyAccepted")==false&&report.get("declaredLoopUsed")==false&&
+            report.get("contactEstablished")==false&&report.get("skinDeformationClosureEstablished")==false&&
+            report.get("scaleMotionEstablished")==false&&report.get("crossBodyApplicabilityEstablished")==false)
+        if(report.getString("state")=="observed-repeated-local-phase"){
+            val phase=report.getJSONObject("phaseEvidence");val period=phase.getInt("periodFrames")
+            require(period>=2&&phase.getInt("observedCompleteCycles")>=2&&
+                Math.multiplyExact(period,phase.getInt("observedCompleteCycles"))==frames-1&&
+                phase.getJSONArray("channels").length()>0&&phase.get("disjointSourcePhaseComparison")==true&&phase.get("independentCapture")==false)
+        }else require(report.getString("state") in setOf("unsupported-source-curve","no-measured-full-repeated-nonstationary-cycle"))
+        return report
+    }
     fun opening(c:Context,pin:NexusPrivateReviewSource.Binding,source:E04ModelSource,project:String,w:Int,h:Int,signal:CancellationSignal):Opening{
         val file=owner(c,source,project,signal)
         val rendered=invoke(c,pin,signal,file,source.sha,source.bytes,JSONObject().put("mode","general-rig-render").put("rest",true).put("registerOpening",true)

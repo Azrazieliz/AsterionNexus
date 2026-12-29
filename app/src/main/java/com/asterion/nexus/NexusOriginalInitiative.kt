@@ -66,9 +66,16 @@ internal object NexusOriginalInitiative {
      * projects finished before the cycle discovery path was installed. */
     private fun motionOffers(db:SQLiteDatabase){
         val existed=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='finished_motion_offers'",null).use{it.moveToFirst()}
-        if(existed)return
-        db.execSQL("CREATE TABLE IF NOT EXISTS finished_motion_offers(work TEXT PRIMARY KEY,offered INTEGER NOT NULL DEFAULT 0,not_before INTEGER NOT NULL DEFAULT 0)")
-        db.execSQL("INSERT OR IGNORE INTO finished_motion_offers(work) SELECT id FROM work WHERE profile='E04' AND phase='finished'")
+        if(!existed){
+            db.execSQL("CREATE TABLE IF NOT EXISTS finished_motion_offers(work TEXT PRIMARY KEY,offered INTEGER NOT NULL DEFAULT 0,not_before INTEGER NOT NULL DEFAULT 0)")
+            db.execSQL("INSERT OR IGNORE INTO finished_motion_offers(work) SELECT id FROM work WHERE profile='E04' AND phase='finished'")
+        }
+        val rigExists=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='finished_rig_observations'",null).use{it.moveToFirst()}
+        if(!rigExists){
+            db.execSQL("CREATE TABLE IF NOT EXISTS finished_rig_observations(work TEXT PRIMARY KEY,done INTEGER NOT NULL DEFAULT 0,not_before INTEGER NOT NULL DEFAULT 0,receipt TEXT)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS finished_rig_observations_due ON finished_rig_observations(done,not_before)")
+            db.execSQL("INSERT OR IGNORE INTO finished_rig_observations(work) SELECT id FROM work WHERE profile='E04' AND phase='finished'")
+        }
     }
     private fun saveRow(db:SQLiteDatabase,work:JSONObject){
         work.put("updated",System.currentTimeMillis())
@@ -156,6 +163,8 @@ internal object NexusOriginalInitiative {
         if(work.getString("phase")=="finished"&&work.getString("profile")=="E04"&&!work.has("explicitBrief")){
             motionOffers(db)
             db.execSQL("INSERT OR IGNORE INTO finished_motion_offers(work) VALUES(?)",arrayOf(work.getString("id")))
+            if(work.has("projectRigSource")&&!work.has("projectRigDonor"))
+                db.execSQL("INSERT OR IGNORE INTO finished_rig_observations(work) VALUES(?)",arrayOf(work.getString("id")))
         }
     }
     private fun put(c:Context,work:JSONObject){
@@ -1056,6 +1065,65 @@ internal object NexusOriginalInitiative {
             }catch(cancel:OperationCanceledException){throw cancel}
             catch(_:Exception){signal.throwIfCanceled();db.execSQL("UPDATE finished_motion_offers SET not_before=? WHERE work=?",arrayOf<Any>(System.currentTimeMillis()+30*60*1000L,id));return false}
         }finally{store.close()}
+    }
+    /** Separate durable observation, not a K06 admission. This independent
+     * task checks only exact selected finished rig originals; the rendered
+     * APNG and retained derivative GLB must agree with the original project. */
+    private fun recoverRigCycleObservation(c:Context,signal:CancellationSignal):Boolean{
+        val store=Store(c.applicationContext)
+        try{
+            val db=store.writableDatabase
+            db.beginTransactionNonExclusive()
+            val id=try{
+                motionOffers(db)
+                val eligible=db.rawQuery("SELECT f.work FROM finished_rig_observations f JOIN work w ON w.id=f.work WHERE f.done=0 AND f.not_before<=? AND w.phase='finished' ORDER BY w.updated,w.id LIMIT 1",arrayOf(System.currentTimeMillis().toString())).use{if(it.moveToFirst())it.getString(0)else null}
+                db.setTransactionSuccessful();eligible
+            }finally{db.endTransaction()}
+            if(id==null)return false
+            try{
+                signal.throwIfCanceled()
+                val w=checkNotNull(load(c,id))
+                val proof=if(w.has("explicitBrief")||!w.has("projectRigSource")||w.has("projectRigDonor"))null else {
+                    val source=w.getJSONObject("projectRigSource")
+                    val pin=binding(c,w,"producer")
+                    val model=projectRigOriginal(c,w,signal)
+                    val out=w.getJSONObject("result");val result=out.getString("id")
+                    val raw=checkNotNull(NexusIntegratedResults.observationReceipt(c,result))
+                    val receiptSha=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(raw))
+                    val finished=checkNotNull(finishedMotionProof(c,w.getString("project"),result,out.getString("sha"),receiptSha))
+                    val receipt=NexusIntegratedResults.evolutionReceipt(c,result,receiptSha,signal)
+                    val native=receipt.getJSONObject("nativeResult")
+                    val seq=NexusIntegratedResults.sequence(c,pin,native.getString("plan"))
+                    require(seq.saved.id==result&&seq.saved.sha==out.getString("sha")&&NexusProjectRigReference.rendered(source,seq.record,seq.take.json()))
+                    val key=seq.take.shots.map{checkNotNull(it.surface?.generalRigClip)}.distinct().single()
+                    val clip=NexusAnimationGeneralRig.open(c,pin,key,model.sha,signal)
+                    val base=NexusAnimationGeneralRig.inspectRetained(c,pin,model,signal)
+                    require(p.same(source.getJSONObject("rigInspection"),NexusProjectRigReference.observation(model.sha,pin.sha,pin.namespace,pin.revision,base)))
+                    val measured=NexusAnimationGeneralRig.observeRetainedCycle(c,pin,clip,base,signal)
+                    signal.throwIfCanceled()
+                    // Recheck local immutable receipt and finished authority before committing.
+                    require(p.same(finished,checkNotNull(finishedMotionProof(c,w.getString("project"),result,out.getString("sha"),receiptSha))))
+                    JSONObject().put("schema","nexus.finished-original-rig-cycle-observation/1")
+                        .put("finished",finished).put("modelSha256",model.sha).put("rigSourceProofSha256",p.digest(source))
+                        .put("baseRigDigest",base.getString("directRigDigest")).put("clipKey",key).put("clipSha256",clip.sha)
+                        .put("clipBytes",clip.bytes).put("clipReceiptSha256",p.digest(clip.receipt)).put("producer",pin.sha)
+                        .put("producerRevision",pin.revision).put("nativeObservation",measured)
+                        .put("knowledgeIssued",false).put("independentlyAccepted",false)
+                }
+                db.execSQL("UPDATE finished_rig_observations SET done=1,receipt=? WHERE work=?",arrayOf(proof?.let(p::canonical),id))
+                return true
+            }catch(cancel:OperationCanceledException){throw cancel}
+            catch(_:Exception){signal.throwIfCanceled();db.execSQL("UPDATE finished_rig_observations SET not_before=? WHERE work=?",arrayOf<Any>(System.currentTimeMillis()+30*60*1000L,id));return false}
+        }finally{store.close()}
+    }
+    /** Retained observation for future native source-grounded construction;
+     * callers must still reopen the pinned originals and independently verify
+     * the measured law. No authority or accepted Knowledge comes from it. */
+    internal fun finishedRigCycleObservation(c:Context,initiative:String):JSONObject?=read(c){db->
+        val exists=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='finished_rig_observations'",null).use{it.moveToFirst()}
+        if(!exists)null else db.rawQuery("SELECT receipt FROM finished_rig_observations WHERE work=? AND done=1",arrayOf(initiative)).use{
+            if(it.moveToFirst()&&!it.isNull(0))JSONObject(it.getString(0))else null
+        }
     }
     private fun output(saved:NexusIntegratedResults.Saved)=JSONObject().put("profile",saved.profile).put("id",saved.id)
         .put("file",saved.file).put("sha",saved.sha).put("bytes",saved.bytes).put("producer",saved.producer)
@@ -3115,6 +3183,7 @@ internal object NexusOriginalInitiative {
         try{
             if(runCatching{recoverDesignOffer(app,signal)}.getOrDefault(false))return true
             val motionOffered=recoverMotionOffer(app,signal)
+            val rigObserved=recoverRigCycleObservation(app,signal)
             val now=System.currentTimeMillis()
             val active=read(app){rows(it,"phase NOT IN ('finished','unfinished','withdrawn')",emptyArray())}
             // Worker phases are independently scheduled and do not hold the
@@ -3297,7 +3366,7 @@ internal object NexusOriginalInitiative {
                 }
                 put(app,new);return true
             }
-            return motionOffered
+            return motionOffered||rigObserved
         }finally{watcher.interrupt()}
     }
 }

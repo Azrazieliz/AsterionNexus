@@ -1,0 +1,166 @@
+//! Read-only assessment of repeated local pose curves in one exact retained
+//! native GLB. This is measured source evidence, never K06 admission, physical
+//! capture, contact inference or cross-body validation.
+use super::*;
+use crate::{owned_spatial_rotation as rotation,owned_spatial_translation as travel};
+
+const EPS:f64=32.*f32::EPSILON as f64;
+enum Keys{Rotation(Vec<[f32;4]>),Travel(Vec<[f32;3]>)}
+struct Curve{node:usize,times:Vec<f32>,frames:Vec<usize>,keys:Keys,extent:f64}
+impl Curve{
+    fn at(&self,frame:f64,fps:usize)->Result<Vec<f64>>{
+        // Preserve actual accessor knot values at their exact retained
+        // portable times; only compare interpolated phases in between.
+        let t=if frame.fract()==0.{
+            self.frames.binary_search(&(frame as usize)).ok().map_or(frame/fps as f64,|i|f64::from(self.times[i]))
+        }else{frame/fps as f64};
+        match &self.keys{
+            Keys::Rotation(v)=>Ok(rotation::sample_checked(&self.times,v,"LINEAR",t,1)?.to_vec()),
+            Keys::Travel(v)=>Ok(travel::sample_checked(&self.times,v,"LINEAR",t,1)?.to_vec()),
+        }
+    }
+    fn error(&self,a:&[f64],z:&[f64])->f64{
+        match &self.keys{
+            Keys::Rotation(_)=>{
+                let sign=if a.iter().zip(z).map(|(x,y)|x*y).sum::<f64>()<0.{-1.}else{1.};
+                a.iter().zip(z).map(|(x,y)|(x-sign*y).abs()).fold(0.,f64::max)
+            },
+            Keys::Travel(_)=>a.iter().zip(z).map(|(x,y)|(x-y).abs()/self.extent).fold(0.,f64::max),
+        }
+    }
+    fn kind(&self)->&'static str{match &self.keys{Keys::Rotation(_)=>"rotation",Keys::Travel(_)=>"translation"}}
+}
+/// Key clocks must actually be portable E04 frame clock values, not a rounded
+/// inferred clock or a stretched source. Sparse original keys are retained,
+/// so comparison also tests actual original fractional interpolation.
+fn frame_of(t:f32,fps:usize,frames:usize)->Option<usize>{
+    if !t.is_finite()||t<0.{return None;}
+    let x=f64::from(t)*fps as f64;let f=x.round() as usize;
+    if f>=frames{return None;}
+    let exact=f as f64/fps as f64;
+    let floor=retarget::clock_portable(exact,false);
+    let ceil=retarget::clock_portable(exact,true);
+    (t==floor||t==ceil).then_some(f)
+}
+/// Compare disjoint periods using every actual key boundary from either
+/// period and inter-knot probes. This is local numerical phase agreement,
+/// not an independent capture or mathematically continuous error bound.
+fn assess(curves:&[Curve],frames:usize,fps:usize,b:&mut Numeric,c:&AtomicBool)->Result<Option<Value>>{
+    if frames<5||curves.is_empty(){return Ok(None);}
+    let intervals=frames-1;
+    // Confirm nonstationarity independently of candidate periods.
+    let mut moving=false;
+    for curve in curves{
+        let first=curve.at(0.,fps)?;
+        for &f in &curve.frames{b.charge(96,c)?;moving|=curve.error(&first,&curve.at(f as f64,fps)?)>4.*EPS;}
+    }
+    if !moving{return Ok(None);}
+    // Full source extent must consist of at least two entire repetitions.
+    // Start with the smallest eligible observed period, not an asserted loop.
+    for period in 2..=intervals/2{
+        b.charge(1,c)?;if intervals%period!=0{continue;}
+        let cycles=intervals/period;let mut proof=Vec::new();let mut passed=true;let mut changed=false;
+        for curve in curves{
+            let mut phases=BTreeSet::new();phases.insert(0usize);phases.insert(period);
+            for &f in &curve.frames{b.charge(8,c)?;phases.insert(f%period);}
+            let phases=phases.into_iter().collect::<Vec<_>>();
+            let origin=curve.at(0.,fps)?;
+            changed|=phases.iter().try_fold(false,|seen,&phase|->Result<bool>{
+                b.charge(96,c)?;Ok(seen||curve.error(&origin,&curve.at(phase as f64,fps)?)>4.*EPS)
+            })?;
+            let mut key_max=0f64;let mut inter_max=0f64;let mut key_checks=0u64;let mut inter_checks=0u64;
+            for k in 1..cycles{
+                let shift=k*period;
+                for &phase in &phases{b.charge(192,c)?;
+                    key_max=key_max.max(curve.error(&curve.at(phase as f64,fps)?,&curve.at((shift+phase)as f64,fps)?));key_checks+=1;
+                }
+                for w in phases.windows(2){
+                    for u in [0.25,0.5,0.75]{b.charge(192,c)?;
+                        let p=w[0]as f64+u*(w[1]-w[0])as f64;
+                        inter_max=inter_max.max(curve.error(&curve.at(p,fps)?,&curve.at(shift as f64+p,fps)?));inter_checks+=1;
+                    }
+                }
+                if key_max>EPS||inter_max>EPS{passed=false;break;}
+            }
+            if !passed{break;}
+            proof.push(json!({"node":curve.node,"path":curve.kind(),"sourceKeys":curve.frames.len(),
+                "keyPhaseComparisons":key_checks,"interKnotPhaseComparisons":inter_checks,
+                "maximumKeyPhaseError":key_max,"maximumInterKnotPhaseError":inter_max,
+                "errorMetric":if curve.kind()=="rotation"{"sign-invariant-unit-quaternion-max-coordinate"}else{"max-local-coordinate-error-relative-to-retained-extent"},
+                "localExtent":curve.extent}));
+        }
+        if passed&&changed{return Ok(Some(json!({"periodFrames":period,"periodSeconds":[period,fps],
+            "observedCompleteCycles":cycles,"sourceIntervals":intervals,"tolerance":EPS,"channels":proof,
+            "disjointSourcePhaseComparison":true,"exactAccessorKnotsUsed":true,"interKnotSourceSamplesUsed":true,"independentCapture":false,"continuousErrorBoundEstablished":false})));}
+    }
+    Ok(None)
+}
+pub(super) fn observe(doc:&gltf::Document,bin:&[u8],rig:&Rig,query:&Value,b:&mut Numeric,c:&AtomicBool)->Result<Value>{
+    use gltf::animation::{Property,Interpolation,util::ReadOutputs};
+    let ordinal=index(&query["clip"])?;let fps=index(&query["fps"])?;let frames=index(&query["frames"])?;
+    if fps==0||frames<2{return Err("E_CLOCK: exact retained rig trajectory clock".into());}
+    let clip=doc.animations().nth(ordinal).ok_or("E_SCOPE: exact retained rig animation ordinal")?;
+    let contexts=direct_joint_contexts(rig,doc);
+    let base=json!({"schema":"asterion.e04-observed-rig-cycle/1","clip":ordinal,"frames":frames,"fps":fps,
+        "directRigDigest":crate::operative::digest("e04-actual-direct-rig-contexts/1",&contexts)?,
+        "sourceBindResidual":rig.bind_error,"scope":"selected-original-local-linear-joint-curves",
+        "declaredLoopUsed":false,"independentCapture":false,"contactEstablished":false,
+        "scaleMotionEstablished":false,"skinDeformationClosureEstablished":false,"crossBodyApplicabilityEstablished":false,
+        "independentlyAccepted":false,"knowledgeIssued":false});
+    let unsupported=|why:&str|{let mut result=base.clone();result["state"]=json!("unsupported-source-curve");result["reason"]=json!(why);result};
+    let mut curves=Vec::new();let mut seen=BTreeSet::new();
+    for ch in clip.channels(){
+        b.charge(96,c)?;
+        let node=ch.target().node().index();
+        if rig.joint_index.get(node).copied().flatten().is_none(){return Ok(unsupported("channel-outside-active-skin-joints"));}
+        if !matches!(ch.target().property(),Property::Rotation|Property::Translation){return Ok(unsupported("scale-or-morph-channel-not-assessed"));}
+        if ch.sampler().interpolation()!=Interpolation::Linear{return Ok(unsupported("nonlinear-or-step-source-interpolation"));}
+        let reader=ch.reader(|buffer|if buffer.index()==0{Some(bin)}else{None});
+        let inputs=reader.read_inputs().ok_or("E_CLOCK: actual source key clock")?;
+        b.reserve((inputs.len()as u64).checked_mul(64).ok_or("E_LIMIT: actual rig cycle clock")?)?;
+        let times=inputs.collect::<Vec<_>>();
+        let Some(clock)=times.iter().map(|&t|frame_of(t,fps,frames)).collect::<Option<Vec<_>>>()else{return Ok(unsupported("original-key-clock-not-on-retained-frame-clock"));};
+        if clock.first()!=Some(&0)||clock.last()!=Some(&(frames-1))||clock.windows(2).any(|p|p[0]>=p[1]){
+            return Ok(unsupported("incomplete-original-channel-clock"));
+        }
+        b.reserve((ch.sampler().output().count()as u64).checked_mul(16).ok_or("E_LIMIT: actual rig cycle channel samples")?)?;
+        let (keys,extent,path)=match reader.read_outputs(){
+            Some(ReadOutputs::Rotations(v))if ch.target().property()==Property::Rotation=>{
+                let v=v.into_f32().collect::<Vec<_>>();
+                if v.len()!=times.len()||v.iter().any(|q|q.iter().any(|x|!x.is_finite())||(q.iter().map(|&x|f64::from(x).powi(2)).sum::<f64>()-1.).abs()>EPS){
+                    return Ok(unsupported("invalid-original-unit-quaternion-keys"));
+                }
+                (Keys::Rotation(v),1.,"rotation")
+            },
+            Some(ReadOutputs::Translations(v))if ch.target().property()==Property::Translation=>{
+                let v=v.collect::<Vec<_>>();
+                if v.len()!=times.len()||v.iter().flatten().any(|x|!x.is_finite()){return Ok(unsupported("invalid-original-translation-keys"));}
+                let extent=v.iter().flatten().map(|&v|f64::from(v.abs())).chain(rig.animated[node].unwrap().translation.into_iter().map(f64::abs)).fold(f64::MIN_POSITIVE,f64::max);
+                (Keys::Travel(v),extent,"translation")
+            },
+            _=>return Ok(unsupported("missing-actual-local-channel-values"))
+        };
+        if !seen.insert((node,path)){return Ok(unsupported("duplicate-local-channel"));}
+        curves.push(Curve{node,times,frames:clock,keys,extent});
+    }
+    let mut result=base;
+    if let Some(proof)=assess(&curves,frames,fps,b,c)?{
+        result["state"]=json!("observed-repeated-local-phase");result["phaseEvidence"]=proof;
+    }else{result["state"]=json!("no-measured-full-repeated-nonstationary-cycle");}
+    Ok(result)
+}
+
+#[cfg(test)]mod tests{
+    use super::*;
+    #[test]fn complete_repeat_is_not_just_endpoint_closure()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Numeric::new(1<<20,1<<25);
+        let mut v=vec![[0.,0.,0.],[1.,0.,0.],[2.,0.,0.],[1.,0.,0.],[0.,0.,0.],[1.,0.,0.],[2.,0.,0.],[1.,0.,0.],[0.,0.,0.]];
+        let make=|v:Vec<[f32;3]>|Curve{node:1,times:(0..9).map(|i|i as f32/4.).collect(),frames:(0..9).collect(),keys:Keys::Travel(v),extent:2.};
+        let proof=assess(&[make(v.clone())],9,4,&mut b,&c)?.unwrap();
+        assert_eq!(proof["periodFrames"],4);assert_eq!(proof["observedCompleteCycles"],2);
+        assert!(proof["channels"][0]["interKnotPhaseComparisons"].as_u64().unwrap()>0);
+        v[5][0]=0.5;assert!(assess(&[make(v)],9,4,&mut b,&c)?.is_none());
+        assert!(assess(&[make(vec![[0.;3];9])],9,4,&mut b,&c)?.is_none());
+        Ok(())
+    }
+}
