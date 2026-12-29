@@ -22,6 +22,8 @@ internal class NexusDirectCreatorPerception private constructor(
 ){
     private val p=NexusCorpusProtocol
     private val effort=NexusCreatorPerceptionCore.Effort(work)
+    fun supportsThemeEvidence():Boolean = card.operations.keys.containsAll(listOf("text","image"))&&
+        card.windows["image"]?.let{it.size==3&&it.first()==4&&it.drop(1).all{n->n>0}}==true
     private fun report(sha:String,modality:String)=JSONObject().put("schema","nexus.creator-acquired-observation/1")
         .put("sourceSha256",sha).put("producerRevision",pin.revision).put("modality",modality)
         .put("independentlyAccepted",false).put("claimsCanonicalTruth",false)

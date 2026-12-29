@@ -89,7 +89,7 @@ internal object NexusLiterarySemantics {
             val changed=current.stamp!=retained.second.optLong("indexStamp")||current.location!=retained.second.optLong("location")||
                 current.mime!=retained.second.optString("sourceMime",NexusLiteraryIndex.EPUB)
             val needsUpgrade=retained.second.optInt("observationProtocol")<2||retained.first=="partial"&&retained.second.optInt("semanticPublicationVersion")<2
-            if(changed&&retained.first !in setOf("done","partial")){
+            if((changed||retained.second.optString("unavailableReason")=="Current owner judgment or independent book support unavailable"&&NexusPreferenceEvidence.literaryStudyAllowed(c,sha))&&retained.first !in setOf("done","partial")){
                 // A verified index revision wakes a delayed worker immediately;
                 // do not mutate a possibly executing cursor. Its next source
                 // revision gate selects the new study and stale authority.
@@ -243,6 +243,7 @@ internal object NexusLiterarySemantics {
         return true
     }
     private fun finish(c:Context,sha:String,body:JSONObject,signal:CancellationSignal):Boolean{
+        if(!NexusPreferenceEvidence.literaryStudyAllowed(c,sha)){defer(c,sha,body,"Current owner judgment or independent book support unavailable",720);return false}
         if(!currentIndex(c,sha,body.getLong("location"),body.getLong("indexStamp"),body.optString("sourceMime",NexusLiteraryIndex.EPUB))){
             write(c){put(it,sha,"pending",fresh())};return true
         }
@@ -335,6 +336,7 @@ internal object NexusLiterarySemantics {
             if(!currentIndex(c,sha,body.getLong("location"),body.getLong("indexStamp"),body.optString("sourceMime",NexusLiteraryIndex.EPUB))){
                 write(c){put(it,sha,"pending",fresh())};return true
             }
+            if(!NexusPreferenceEvidence.literaryStudyAllowed(c,sha)){defer(c,sha,body,"Current owner judgment or independent book support unavailable",720);return false}
             NexusPersonalUnderstanding.recordObservedFacets(c,"sha:"+sha,"Books",facets+relationshipFacets,AUTHORITY,p.canonical(receipt),
                 "native-literary:"+p.digest(receipt)+":"+stamp,stamp)
             savePublication(c,sha,stamp,receipt,true)
@@ -349,6 +351,7 @@ internal object NexusLiterarySemantics {
         val queued=read(c){db->db.rawQuery("SELECT sha,body,phase FROM work WHERE due<=? AND phase<>'done' ORDER BY updated LIMIT 1",
             arrayOf(System.currentTimeMillis().toString())).use{if(it.moveToFirst())Triple(it.getString(0),JSONObject(it.getString(1)),it.getString(2))else null}}?:return false
         val (sha,prior,phase)=queued
+        if(!NexusPreferenceEvidence.literaryStudyAllowed(c,sha)){defer(c,sha,prior,"Current owner judgment or independent book support unavailable",720);return false}
         val source=NexusLiteraryIndex.current(c,sha)
         if(source==null){
             defer(c,sha,prior,"Exact indexed Books source not complete or no longer available",30);return false

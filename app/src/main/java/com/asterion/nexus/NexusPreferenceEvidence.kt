@@ -309,11 +309,22 @@ internal object NexusPreferenceEvidence {
         }
         return true
     }
+    /** An ordinal comparison can justify factual study without becoming a
+     * rating or enlarging the independent numerical calibration population. */
+    fun studyAllowed(c:Context,work:NexusPersonalUnderstanding.Work,space:String?=null,revision:String?=null):Boolean =
+        NexusPersonalUnderstanding.ownerRating(c,work)!=null||NexusPersonalUnderstanding.hasActiveExactComparison(c,work)||
+            NexusPersonalUnderstanding.ratedSupport(c,work.domain,space,revision)>=8
+
+    fun literaryStudyAllowed(c:Context,sha:String):Boolean{
+        val current=verifiedLibraryDescriptor(c,sha)?:return false
+        return current.domain.equals("Books",true)&&studyAllowed(c,current)
+    }
     fun queueUnratedAcoustic(c:Context,sha:String){
         val registry=NexusRegistry(c);val item=registry.find(sha)?:return
         if(!item.mime.startsWith("audio/")||!registry.localPresent(item))return
         val work=NexusPersonalUnderstanding.Work("Audio","sha:$sha")
         if(NexusPersonalUnderstanding.ownerRating(c,work)!=null||
+            !studyAllowed(c,work,NexusPersonalAcousticPreference.SPACE,NexusPersonalAcousticPreference.REVISION)||
             NexusPersonalUnderstanding.hasRepresentation(c,work,NexusPersonalAcousticPreference.SPACE,NexusPersonalAcousticPreference.REVISION))return
         registry.retainedResultIndex().use{h->
             h.writableDatabase.execSQL("INSERT OR IGNORE INTO preference_acoustic_pending(sha,observed_at) VALUES(?,0)",arrayOf(sha))
@@ -379,7 +390,7 @@ internal object NexusPreferenceEvidence {
             val rating=NexusPersonalUnderstanding.ownerRating(c,NexusPersonalUnderstanding.Work("Audio","sha:$sha"))
             val done=when {
                 rating!=null->NexusPersonalAcousticPreference.observeLocal(c,sha,signal)
-                time==0L->NexusPersonalAcousticPreference.observeUnratedLocal(c,sha,signal)
+                time==0L&&studyAllowed(c,NexusPersonalUnderstanding.Work("Audio","sha:$sha"),NexusPersonalAcousticPreference.SPACE,NexusPersonalAcousticPreference.REVISION)->NexusPersonalAcousticPreference.observeUnratedLocal(c,sha,signal)
                 else->true // The rated task was withdrawn; not a new inference.
             }
             if(done){

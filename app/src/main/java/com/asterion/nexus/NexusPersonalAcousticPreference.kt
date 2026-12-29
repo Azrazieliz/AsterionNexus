@@ -19,6 +19,10 @@ internal object NexusPersonalAcousticPreference {
         .joinToString(""){"%02x".format(it)}
     val REVISION=digest("nexus.acoustic-aggregate/2:whole-recording-energy-dynamics-crossing-recurrence-coarse-spectrum-texture-onset-variability-channel-spread")
     private fun work(sha:String)=NexusPersonalUnderstanding.Work("Audio","sha:$sha","unknown:acoustic-original-work")
+    private fun unratedAllowed(c:Context,sha:String):Boolean{
+        val source=NexusPreferenceEvidence.verifiedLibraryDescriptor(c,sha)?:return false
+        return source.domain.equals("Audio",true)&&NexusPreferenceEvidence.studyAllowed(c,source,SPACE,REVISION)
+    }
     /** Called only after the existing source lease has already verified the
      * exact owner Library bytes. No new access rights, and no inferred vote.
      * Receipt retains the digest of aggregate facts rather than source data. */
@@ -27,7 +31,7 @@ internal object NexusPersonalAcousticPreference {
         val w=work(sha)
         if(NexusPersonalUnderstanding.hasRepresentation(c,w,SPACE,REVISION))return true
         if(NexusPersonalUnderstanding.ownerRating(c,w)==null&&(!allowUnrated||
-                NexusPersonalUnderstanding.ratedSupport(c,"Audio",SPACE,REVISION)<8))return false
+                !unratedAllowed(c,sha)))return false
         val aggregate=texture?.takeIf{it.size==15&&it.all{v->v.isFinite()&&v in 0.0..1.0}}?:return false
         val values=NexusPersonalAcousticSummary.summarize(observation)+aggregate
         val receipt=p.digest(JSONObject().put("schema","nexus.acoustic-preference-observation/1")
@@ -48,7 +52,7 @@ internal object NexusPersonalAcousticPreference {
         val w=work(sha)
         if(NexusPersonalUnderstanding.hasRepresentation(c,w,SPACE,REVISION))return true
         if(NexusPersonalUnderstanding.ownerRating(c,w)==null&&(!allowUnrated||
-                NexusPersonalUnderstanding.ratedSupport(c,"Audio",SPACE,REVISION)<8))return false
+                !unratedAllowed(c,sha)))return false
         val registry=NexusRegistry(c);val item=registry.find(sha)?:return false
         if(!item.mime.startsWith("audio/")||!registry.localPresent(item))return false
         val original=registry.original(item)

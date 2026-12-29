@@ -822,6 +822,24 @@ internal object NexusPersonalUnderstanding {
             if(q.moveToFirst())q.getString(0)else null
         }
     }
+    /** A real active ordinal judgment is sufficient reason to inspect its
+     * actual features, but is never a numerical rating. Recheck both exact
+     * retained members and the current domain/context in this authority read. */
+    fun hasActiveExactComparison(c:Context,candidate:Work):Boolean=read(c){db->
+        val current=canonical(candidate);val id=workKey(current)
+        if(!id.startsWith("sha:")||!rawSha.matches(id.substring(4)))return@read false
+        db.rawQuery("""SELECT e.payload FROM comparison_works cw JOIN events e ON e.id=cw.event
+            WHERE cw.work=? AND e.domain=? AND e.kind='comparison' AND e.active=1""",arrayOf(id,current.domain)).use{q->
+            while(q.moveToNext()){
+                val pair=JSONObject(q.getString(0));val scope=pair.getJSONObject("context").let{j->canonicalContext(j.keys().asSequence().associateWith{j.getString(it)})}
+                val members=listOf("preferred","other").map{workKey(work(pair.getJSONObject(it)))}
+                if(id !in members||members.distinct().size!=2||members.any{!it.startsWith("sha:")||!rawSha.matches(it.substring(4))})continue
+                if(!contextApplies(current.context,scope))continue
+                if(members.all{source->last(db,source)?.let{it.domain==current.domain&&contextApplies(it.context,scope)}==true})return@read true
+            }
+            false
+        }
+    }
     fun ownerRating(c:Context,work:Work):Int?=read(c){db->
         db.rawQuery("SELECT score FROM events WHERE slot=? AND active=1",arrayOf("rating:"+workKey(canonical(work)))).use{
             if(it.moveToFirst()&&!it.isNull(0))it.getInt(0)else null

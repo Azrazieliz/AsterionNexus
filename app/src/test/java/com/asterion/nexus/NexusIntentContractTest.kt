@@ -45,6 +45,24 @@ class NexusIntentContractTest {
         assertEquals(id,NexusIntentContract.query(q).id)
         assertTrue(runCatching{NexusIntentContract.query(q.put("kind","all"))}.isFailure)
     }
+    @Test fun explicitCompositionRequiresDistinctSupportingOriginalAndCannotGrantRecurringNeed(){
+        fun original(a:Char,b:Char,d:Char)=JSONObject().put("work",a.toString().repeat(64)).put("member",b.toString().repeat(64))
+            .put("sha256",d.toString().repeat(64)).put("bytes",100L)
+        val ref=original('a','b','c').put("role","composition-theme").put("supportingOriginal",original('d','e','f'))
+        val def=creative().apply{getJSONObject("scope").put("profile","E01").put("requiredOriginal",ref)}
+        for(profile in listOf("E01","E02")){
+            def.getJSONObject("scope").put("profile",profile)
+            val actual=NexusIntentContract.definition(def).scope.getJSONObject("requiredOriginal")
+            assertEquals("composition-theme",actual.getString("role"))
+            assertEquals("f".repeat(64),actual.getJSONObject("supportingOriginal").getString("sha256"))
+        }
+        def.getJSONObject("scope").put("profile","E04")
+        assertTrue(runCatching{NexusIntentContract.definition(def)}.isFailure)
+        def.getJSONObject("scope").put("profile","E01")
+        assertTrue(runCatching{NexusIntentContract.definition(JSONObject(def.toString()).put("mode","recurring").put("intervalMs",1000L))}.isFailure)
+        assertTrue(runCatching{NexusIntentContract.requiredOriginal(JSONObject(ref.toString()).put("supportingOriginal",original('a','e','f')))}.isFailure)
+        assertTrue(runCatching{NexusIntentContract.requiredOriginal(JSONObject(ref.toString()).put("role","style"))}.isFailure)
+    }
     @Test fun exactOriginalIsOnlyPermittedForOwnerConfirmedOneOffNativeVisualReference(){
         val ref=JSONObject().put("work","a".repeat(64)).put("member","b".repeat(64)).put("sha256","c".repeat(64)).put("bytes",4194304L)
         val definition=creative().apply{getJSONObject("scope").put("profile","E03").put("requiredOriginal",ref)}

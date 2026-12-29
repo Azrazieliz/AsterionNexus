@@ -76,6 +76,12 @@ internal object NexusPreferencePeer {
                     command.preferredSha,command.otherSha,"control:"+command.eventId,command.observedAt,command.expected,command.expectedAuthority){sha->
                     NexusPreferenceEvidence.verifiedLibraryDescriptor(c,sha)
                 }
+                // Submitted ordinal choice is genuine owner evidence. Study
+                // both existing sources, including when neither has a score.
+                for(sha in listOf(command.preferredSha,command.otherSha))runCatching{
+                    val w=NexusPreferenceEvidence.verifiedLibraryDescriptor(c,sha)
+                    if(w!=null&&model.hasActiveExactComparison(c,w))NexusPreferenceEvidence.markLibraryChanged(c,sha)
+                }
                 JSONObject().put("revision",revision).put("eventId",command.eventId).put("kind","ordinal-work-comparison")
             }
             p.UNKNOWN_SUBJECT_QUERY->JSONObject().put("schema","nexus.unknown-subject-consultation/1")

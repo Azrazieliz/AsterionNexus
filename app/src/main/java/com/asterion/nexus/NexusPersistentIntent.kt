@@ -144,7 +144,7 @@ internal object NexusPersistentIntent {
         }
     }
     private fun requireCataloguedOriginal(c:Context,exact:NexusIntentContract.RequiredOriginal){
-        require(NexusDownloadV11Store(c).use{it.referenceCatalogueMatches(exact.work,exact.member,exact.sha256,exact.bytes)}){
+        require(NexusDownloadV11Store(c).use{store->listOfNotNull(exact,exact.compositionSupport).all{store.referenceCatalogueMatches(it.work,it.member,it.sha256,it.bytes)}}){
             "REQUIRED_ORIGINAL_NOT_CATALOGUED_OR_UNSUPPORTED"
         }
     }
@@ -174,7 +174,7 @@ internal object NexusPersistentIntent {
         if(!executionBound(row,revision)||row.optString("origin")!="explicit"||row.optBoolean("ownerAdoptedInference")||
             row.optString("kind")!="creative"||row.optString("mode")!="once")return@read null
         val scope=row.getJSONObject("definition").getJSONObject("scope")
-        if(scope.optString("profile") !in setOf("E03","E04"))return@read null
+        if(scope.optString("profile") !in setOf("E01","E02","E03","E04"))return@read null
         scope.optJSONObject("requiredOriginal")?.let{contract.requiredOriginal(it).wire()}
     }
     fun mayExecute(c:Context,id:String,revision:String):Boolean{

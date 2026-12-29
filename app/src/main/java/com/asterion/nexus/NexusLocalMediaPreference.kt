@@ -46,7 +46,7 @@ internal object NexusLocalMediaPreference {
         if(!registry.localPresent(row))return
         val w=NexusPersonalUnderstanding.Work(domain,"sha:$sha")
         if(NexusPersonalUnderstanding.hasRepresentation(c,w,b.space,b.revision))return
-        if(NexusPersonalUnderstanding.ownerRating(c,w)==null&&NexusPersonalUnderstanding.ratedSupport(c,domain,b.space,b.revision)<8)return
+        if(!NexusPreferenceEvidence.studyAllowed(c,w,b.space,b.revision))return
         Queue(c).use{it.writableDatabase.execSQL("INSERT OR IGNORE INTO pending(sha) VALUES(?)",arrayOf(sha))}
     }
     /** Fixed cadence within each stratified window, not widely separated
@@ -108,7 +108,7 @@ internal object NexusLocalMediaPreference {
         val registry=NexusRegistry(c);val item=registry.find(sha)?:return false
         val b=bank(norm(work.domain),norm(item.mime))?:return true
         if(NexusPersonalUnderstanding.hasRepresentation(c,work,b.space,b.revision))return true
-        if(NexusPersonalUnderstanding.ownerRating(c,work)==null&&NexusPersonalUnderstanding.ratedSupport(c,work.domain,b.space,b.revision)<8)return true
+        if(!NexusPreferenceEvidence.studyAllowed(c,work,b.space,b.revision))return true
         if(!registry.localPresent(item))return false
         val source=registry.original(item)
         if(!NexusOriginalStore.matches(source,item.length,sha){signal.throwIfCanceled()})return false
@@ -118,6 +118,7 @@ internal object NexusLocalMediaPreference {
         val descriptor=NexusPreferenceEvidence.verifiedLibraryDescriptor(c,sha)?:return false
         require(descriptor.domain.equals(work.domain,true)&&current.length==item.length&&current.locationId==item.locationId&&registry.localPresent(current)&&
             NexusOriginalStore.matches(source,item.length,sha){signal.throwIfCanceled()})
+        if(!NexusPreferenceEvidence.studyAllowed(c,descriptor,b.space,b.revision))return true
         require(values.all{it.isFinite()&&it in 0.0..1.0})
         val receipt=p.digest(observation.put("sha256",sha).put("bytes",item.length).put("sourceLocation",item.locationId).put("revision",b.revision).put("vectorSha256",p.digest(JSONArray(values).toString())))
         NexusPersonalUnderstanding.recordRepresentation(c,descriptor,NexusPersonalUnderstanding.Representation(b.space,b.revision,sha,values,receipt),

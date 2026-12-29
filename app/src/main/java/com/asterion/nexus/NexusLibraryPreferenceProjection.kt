@@ -248,6 +248,7 @@ internal object NexusLibraryPreferenceProjection {
                     val uncertain=estimate==null||estimate.confidence<0.5
                     val domain=work?.domain?.lowercase(Locale.ROOT)
                     if(terms!=null&&domain!=null&&!stop()){
+                        val compared=NexusPersonalUnderstanding.hasActiveExactComparison(c,checkNotNull(work))
                         if(domain=="books"){
                             // A complete index can change for an existing exact
                             // book without changing its personal rating. Always
@@ -255,8 +256,8 @@ internal object NexusLibraryPreferenceProjection {
                             // require actual owner judgement or qualified support.
                             NexusLiteraryStudy.refreshExisting(c,sha)
                             if(NexusPersonalUnderstanding.ownerRating(c,checkNotNull(work))!=null||
-                                (uncertain&&domain in study))requestStudy(c,sha,domain)
-                        }else if(uncertain&&domain in study)requestStudy(c,sha,domain)
+                                compared||(uncertain&&domain in study))requestStudy(c,sha,domain)
+                        }else if(compared||uncertain&&domain in study)requestStudy(c,sha,domain)
                         else if(domain!="audio"&&NexusPersonalUnderstanding.ownerRating(c,checkNotNull(work))!=null)requestStudy(c,sha,domain)
                     }
                     if(terms!=null&&NexusPersonalUnderstanding.dependencyRevision(c,checkNotNull(work))!=dep)continue

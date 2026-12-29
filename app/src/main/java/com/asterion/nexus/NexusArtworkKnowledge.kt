@@ -56,6 +56,37 @@ internal object NexusArtworkKnowledge {
             Source(row,objects.getJSONObject(0).getJSONObject("payload").getJSONObject("data"),exports.keys().asSequence().toSet(),pin(row))
         }
     }
+    /** Exact source-derived Theme law; do not turn a generic textual Theme
+     * or merely retained images into proof that composition was acquired. */
+    fun projectComposition(c:Context,row:JSONObject,roots:Map<String,String>,signal:CancellationSignal):JSONObject?{
+        require(roots.size==2&&roots.values.distinct().size==2)
+        val keep=source(c,row,signal)
+        if(keep.pin.getString("profile")!="K03"||"theme.construct" !in keep.exports)return null
+        val roster=keep.data.optJSONArray("referenceCustody")?:return null
+        if((0 until roster.length()).map{roster.getJSONObject(it).getString("source")}.toSet()!=roots.keys)return null
+        val versions=keep.data.getJSONObject("theme").getJSONObject("versions")
+        for(version in versions.keys().asSequence().sorted()){
+            val layout=versions.getJSONObject(version).optJSONObject("sourceSpatialLayout")?:continue
+            if(layout.optString("schema")!="asterion.theme-acquired-reference-spatial-layout/1")continue
+            val laws=layout.getJSONArray("relations");val verified=JSONArray()
+            for(i in 0 until laws.length()){
+                val law=laws.getJSONObject(i)
+                if(!law.optBoolean("heldExcludedFromFit"))continue
+                val fit=law.getJSONArray("fitOriginalWitnesses")
+                if(fit.length()!=1)continue
+                val witnesses=listOf(fit.getJSONObject(0),law.getJSONObject("heldOriginalWitness"))
+                if(witnesses.map{it.getString("sourceRoot")}.toSet()!=roots.keys)continue
+                if(!witnesses.all{w->val groups=w.getJSONArray("sourceGroups")
+                        val group=roots[w.getString("sourceRoot")]
+                        (0 until groups.length()).any{groups.getString(it)==group}})continue
+                verified.put(JSONObject().put("from",law.getString("from")).put("to",law.getString("to"))
+                    .put("kind",if(law.getString("kind")=="larger")"larger-aperture" else law.getString("kind"))
+                    .put("minimum",law.getDouble("minimum")))
+            }
+            if(verified.length()>0)return JSONObject().put("theme",keep.pin).put("version",version).put("laws",verified)
+        }
+        return null
+    }
     /** Reopen exact held-independent Style evidence without new rendering. */
     fun regionalStyleSource(c:Context,row:JSONObject,signal:CancellationSignal):JSONObject?{
         val source=source(c,row,signal)

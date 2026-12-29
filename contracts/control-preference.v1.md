@@ -95,6 +95,17 @@ or external-action permissions:
   `project` UUID, optional E07 `writingKind` (`light-novel`, `lyrics`,
   `game-script`). `mode` is `once` or `recurring`; recurring requires the
   owner's positive `intervalMs`, measured after verified output delivery.
+  A one-off E03 Geometry or E04 Animation objective can bind an exact
+  `requiredOriginal: {work, member, sha256, bytes}` (catalogue identifiers
+  and digest, not a URL). An E01/E02 objective can instead bind the explicit
+  `role: "composition-theme"` and a distinct `supportingOriginal` of that
+  same exact four-field shape. Supporting bytes must already be owned;
+  they cannot initiate acquisition. Only the exact missing target can be
+  acquired if current and necessary, with both acquired producer and Creator
+  admissions, actual independent K03 source layout, and selected downstream
+  native composition registration verified. There is no arbitrary raw
+  appearance/style role, recurring authorization, or new taste label.
+
 - Character scope: exact K07 `series`, `character`, `imageIds` of current Core
   originals, or omit `imageIds` when the signed K07 roster already establishes
   the exact identity and relationship. `mode` is `once` or `maintenance`. An objective supplies a reason

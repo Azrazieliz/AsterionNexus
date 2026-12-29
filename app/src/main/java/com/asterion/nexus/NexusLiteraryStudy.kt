@@ -92,6 +92,8 @@ internal object NexusLiteraryStudy {
         val current=currentIndex(c,sha)?:return true
         if(revisionChanged(retained,current.location,current.stamp,current.mime)){
             save(c,sha,"pending",reset(retained,current))
+        }else if(admit&&retained.optBoolean("ownerSupportDeferred")){
+            retained.remove("ownerSupportDeferred");save(c,sha,"pending",retained)
         }else if(boundRevision(retained)==null&&!retained.has("requestedStamp")){
             // An exact index completion wakes a previously unbound waiter.
             save(c,sha,"pending",reset(retained,current))
@@ -195,6 +197,11 @@ internal object NexusLiteraryStudy {
             arrayOf(System.currentTimeMillis().toString())).use{if(it.moveToFirst())it.getString(0) to JSONObject(it.getString(1))else null}}
         finally{helper.close()}?:return false
         val (sha,body)=work
+        if(!NexusPreferenceEvidence.literaryStudyAllowed(app,sha)){
+            body.put("ownerSupportDeferred",true)
+            save(app,sha,"waiting",body,System.currentTimeMillis()+TimeUnit.HOURS.toMillis(12));return false
+        }
+        body.remove("ownerSupportDeferred")
         val pin=NexusLiteraryIndex.current(app,sha)
         if(pin==null){
             save(app,sha,"waiting",body,System.currentTimeMillis()+TimeUnit.MINUTES.toMillis(15));return false
@@ -248,6 +255,7 @@ internal object NexusLiteraryStudy {
                     .put("coverage",coverage).put("expected",count).put("declaredEnglish",english).put("measure",measure.json())
                 if(currentIndex(app,sha)!=current){return true}
                 if(facets.isNotEmpty()){
+                    if(!NexusPreferenceEvidence.literaryStudyAllowed(app,sha))return false
                     val digest=p.digest(receipt)
                     // stamp persists before event submission so interrupted
                     // deliveries retain the same event identity and payload.
@@ -255,7 +263,7 @@ internal object NexusLiteraryStudy {
                         maxOf(System.currentTimeMillis(),Math.addExact(body.optLong("invalidateAt"),1L))
                     body.put("receiptStamp",receiptStamp).put("receipt",receipt);save(app,sha,"submitting",body)
                     signal.throwIfCanceled()
-                    if(currentIndex(app,sha)!=current)return true
+                    if(currentIndex(app,sha)!=current||!NexusPreferenceEvidence.literaryStudyAllowed(app,sha))return true
                     NexusPersonalUnderstanding.recordObservedFacets(app,"sha:"+sha,"Books",facets,AUTHORITY,
                         p.canonical(receipt),"literary:"+digest+(if(body.optInt("measurementProtocol")>=2)":$receiptStamp" else ""),receiptStamp)
                 }

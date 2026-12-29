@@ -37,6 +37,19 @@ internal object NexusGeometryReferenceViews {
                 val original=original(id,false);require(original.digest==exact);if(seen.add(exact))originals.add(original)
             };return originals
         }
+        fun retainedCompositionOriginals():List<Original>{
+            require(pin.profile in setOf("K03","K04"))
+            val manifest=JSONObject(native.request(query("manifestMetadata").put("manifestChunk",row.getString("manifestChunk")).toString()))
+            require(manifest.getBoolean("complete")&&manifest.getString("profile")==pin.profile&&manifest.getJSONArray("dependencies").length()==0)
+            val root=get(manifest.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")).getJSONObject("payload")
+            val roster=root.getJSONObject("data").optJSONArray("referenceCustody")?:return emptyList()
+            return (0 until roster.length()).map{i->
+                val item=roster.getJSONObject(i);val id=item.getString("resource")
+                val reference=get(item.getString("reference"))
+                require(reference.getString("type")=="knowledge:representation"&&reference.getJSONObject("payload").getString("resource")==id)
+                original(id,false).also{require(it.digest==item.getString("source"))}
+            }.distinctBy{it.digest}
+        }
         /** Same normalized full-source chart as the historical square K01
          * study, directly observed from the retained original bytes. No
          * guessed face/body crops, aspect or pose labels are introduced. */
@@ -90,10 +103,11 @@ internal object NexusGeometryReferenceViews {
      * Character study. No public acquisition or fabricated reference view. */
     fun recoverExactEmbedded(c:Context,row:JSONObject,sha:String,bytes:Long,signal:CancellationSignal):E04Original?{
         val pin=NexusKnowledgeFiles.requireStudySelection(c,row)
-        require(pin.profile=="K01"&&p.sha.matches(sha)&&bytes>0)
+        require(pin.profile in setOf("K01","K03","K04")&&p.sha.matches(sha)&&bytes>0)
         return NexusVisualKnowledge.read(c,pin,signal){native->
             val reader=Reader(native,pin,row)
-            val actual=reader.originals(true).singleOrNull{it.digest==sha&&it.bytes==bytes&&codec(it.mime)!=null}?:return@read null
+            val originals=if(pin.profile=="K01")reader.originals(true)else reader.retainedCompositionOriginals()
+            val actual=originals.singleOrNull{it.digest==sha&&it.bytes==bytes&&codec(it.mime)!=null}?:return@read null
             require(NexusPhoneBudget.spendable(c.cacheDir)>=bytes){"Exact embedded original staging unavailable"}
             val temporary=File.createTempFile("geometry-exact-reference-",".source",c.cacheDir)
             try{

@@ -83,6 +83,14 @@ internal object NexusUnknownSubjectDiscovery {
         val s=f.getJSONArray("subjects");require(s.length()==1&&s.getJSONObject(0).getInt("subjectIndex")==0)
         return vector(s.getJSONObject(0).getJSONArray("embedding"))
     }
+    /** A later signed catalog revision may resolve an earlier open-set
+     * subject. Old witnesses remain historical evidence, not current novelty. */
+    private fun taxonomyCurrent(c:Context,pin:JSONObject?):Boolean{
+        if(pin==null)return false
+        val id=pin.optString("namespace");if(!p.uuid.matches(id))return false
+        val row=NexusKnowledgeFiles.current(c,id)?:return false
+        return row.optString("revision")==pin.optString("revision")&&row.optString("sha256")==pin.optString("sha")
+    }
     private data class View(val image:Int,val sha:String,val proof:String,val scope:String,val raster:String,val v:DoubleArray,val witness:JSONObject)
     private fun live(c:Context,db:SQLiteDatabase,id:Int,ref:CoreOwnerArtworkAnalysis.Ref,s:CancellationSignal):View?{
         val loc=StandaloneRuntime.nexusRatingSource(id)?:return null
@@ -95,7 +103,7 @@ internal object NexusUnknownSubjectDiscovery {
             arrayOf(id.toString(),ref.edition,ref.authority.toString(),revision),s).use{r->
                 if(!r.moveToFirst())null else (r.getString(0) to JSONObject(r.getString(1))).takeUnless{r.moveToNext()}
             }?:return null
-        val (proof,e)=row;if(!unknown(e)||!p.sha.matches(proof)||p.digest(e)!=proof)return null
+        val (proof,e)=row;if(!unknown(e)||!p.sha.matches(proof)||p.digest(e)!=proof||!taxonomyCurrent(c,e.optJSONObject("filingTaxonomy")))return null
         val original=e.getJSONObject("original");val sha=original.getString("sha256")
         val source=StandaloneRuntime.e08SemanticOriginal(sha,Long.MAX_VALUE)?:return null
         if(source.imageId!=id||source.bytes!=original.getLong("size"))return null
@@ -107,7 +115,7 @@ internal object NexusUnknownSubjectDiscovery {
             require(StandaloneRuntime.e08SemanticOriginalCurrent(source)&&loc.matchesRevision(StandaloneRuntime.nexusRatingSource(id)))
             require(db.rawQuery("SELECT 1 FROM fusion_native_recognition_evidence WHERE image_id=? AND proof=?",arrayOf(id.toString(),proof)).use{it.moveToFirst()})
         }
-        return View(id,sha,proof,scope,witness.getString("raster"),features,witness.put("sourceRevision",revision))
+        return View(id,sha,proof,scope,witness.getString("raster"),features,witness.put("sourceRevision",revision).put("filingTaxonomy",e.getJSONObject("filingTaxonomy")))
     }
     private fun remove(db:SQLiteDatabase,id:Int){
         db.execSQL("DELETE FROM nx_unknown_pair WHERE left_image=? OR right_image=?",arrayOf(id,id))
@@ -124,7 +132,7 @@ internal object NexusUnknownSubjectDiscovery {
         }finally{db.endTransaction()};return rows.isNotEmpty()
     }
     @Synchronized fun runSlice(c:Context,s:CancellationSignal):Boolean=LocalDatabase(c).use{local->
-        val db=local.writableDatabase;install(db);val seeded=seed(db)
+        val db=local.writableDatabase;install(db);NexusUnknownSubjectGroups.install(db);val seeded=seed(db) or NexusUnknownSubjectGroups.seed(db)
         val selection=(NexusCoreRecognitionNative(c).selection() as? CoreOwnerArtworkAnalysis.Selection.Selected)?.ref?:return@use seeded
         val id=db.rawQuery("SELECT image FROM nx_unknown_pending WHERE due<=? ORDER BY due,image LIMIT 1",arrayOf(System.currentTimeMillis().toString())).use{if(it.moveToFirst())it.getInt(0) else null}?:return@use seeded
         try{
@@ -140,21 +148,45 @@ internal object NexusUnknownSubjectDiscovery {
             // Reverify the strongest independently sourced retrieval candidate.
             // This remains a ranked possible recurrence, not a CH assignment.
             val best=ranked.firstOrNull()?.takeIf{it.second>0}?.let{rank->live(c,db,rank.first,selection,s)?.takeIf{it.scope==v.scope&&it.sha!=v.sha&&it.raster!=v.raster&&it.v.size==v.v.size}}
-            s.throwIfCanceled();require(exactReviewSourceRevision(id,StandaloneRuntime.nexusRatingSource(id))==v.witness.getString("sourceRevision"))
+            // A retrieved member can point to an existing consultation
+            // anchor, but must be compared directly to that exact anchor.
+            // Other provisional members are not outside alternatives. The
+            // conservative cap, not transitivity, must justify admission.
+            val proposedGroup=best?.let{NexusUnknownSubjectGroups.group(db,it.image)}
+            val anchorCandidate=proposedGroup?.let{NexusUnknownSubjectGroups.anchor(db,it,v.scope)}?.let{anchor->
+                if(anchor==best?.image)best else live(c,db,anchor,selection,s)?.takeIf{it.scope==v.scope&&it.sha!=v.sha&&it.raster!=v.raster&&it.v.size==v.v.size}
+            }?:best
+            val rival=ranked.firstOrNull{(image,_)->image!=anchorCandidate?.image&&
+                (proposedGroup==null||NexusUnknownSubjectGroups.group(db,image)!=proposedGroup)}?.let{rank->
+                    live(c,db,rank.first,selection,s)?.takeIf{it.scope==v.scope&&it.sha!=v.sha&&it.raster!=v.raster&&it.v.size==v.v.size}
+                }
+            val outside=rival?.let{v.v.indices.sumOf{i->v.v[i]*it.v[i]}.coerceIn(-1.0,1.0)}
+            s.throwIfCanceled();require(exactReviewSourceRevision(id,StandaloneRuntime.nexusRatingSource(id))==v.witness.getString("sourceRevision")&&taxonomyCurrent(c,v.witness.optJSONObject("filingTaxonomy")))
             db.beginTransactionNonExclusive();try{
                 require(db.rawQuery("SELECT 1 FROM fusion_native_recognition_evidence WHERE image_id=? AND proof=?",arrayOf(id.toString(),v.proof)).use{it.moveToFirst()})
                 remove(db,id)
                 db.execSQL("INSERT INTO nx_unknown_view VALUES(?,?,?,?,?,?,?)",arrayOf(id,v.sha,v.proof,v.scope,v.raster,JSONArray(v.v.toList()).toString(),v.witness.toString()))
                 for((band,bucket) in bands.withIndex())db.execSQL("INSERT INTO nx_unknown_band VALUES(?,?,?,?)",arrayOf(v.scope,band,bucket,id))
-                if(best!=null&&db.rawQuery("SELECT 1 FROM nx_unknown_view WHERE image=? AND proof=?",arrayOf(best.image.toString(),best.proof)).use{it.moveToFirst()}){
-                    val roots=listOf(v,best).sortedBy{it.sha}
+                fun retain(other:View,alternative:Double?,cohort:Boolean):String{
+                    val roots=listOf(v,other).sortedBy{it.sha}
                     val pair=p.digest(JSONObject().put("scope",v.scope).put("sources",JSONArray(roots.map{it.sha})))
                     val receipt=JSONObject().put("schema","nexus.unknown-subject-retrieval/1").put("id",pair).put("scope",v.scope)
-                        .put("sources",JSONArray(roots.map{it.witness})).put("similarity",v.v.indices.sumOf{v.v[it]*best.v[it]}.coerceIn(-1.0,1.0))
-                        .put("comparedCandidates",ranked.size).put("nextSimilarity",ranked.getOrNull(1)?.second?:JSONObject.NULL)
-                        .put("status","possible-recurring-unresolved-subject").put("searchComplete",false).put("identityAccepted",false).put("canonicalWrite",false)
+                        .put("sources",JSONArray(roots.map{it.witness})).put("similarity",v.v.indices.sumOf{v.v[it]*other.v[it]}.coerceIn(-1.0,1.0))
+                        .put("comparedCandidates",ranked.size).put("nextSimilarity",alternative?:JSONObject.NULL)
+                        .put("consultationAnchorComparison",cohort).put("status","possible-recurring-unresolved-subject").put("searchComplete",false).put("identityAccepted",false).put("canonicalWrite",false)
                     db.execSQL("INSERT OR REPLACE INTO nx_unknown_pair VALUES(?,?,?,?,?)",arrayOf(pair,v.scope,roots[0].image,roots[1].image,receipt.toString()))
+                    return pair
                 }
+                fun current(other:View)=db.rawQuery("SELECT 1 FROM nx_unknown_view WHERE image=? AND proof=?",arrayOf(other.image.toString(),other.proof)).use{it.moveToFirst()}
+                var grouped=false
+                if(anchorCandidate!=null&&outside!=null&&rival!=null&&current(anchorCandidate)&&current(rival)){
+                    val pair=retain(anchorCandidate,outside,true)
+                    grouped=NexusUnknownSubjectGroups.admit(db,v.scope,pair,
+                        NexusUnknownSubjectGroups.Member(anchorCandidate.image,anchorCandidate.sha,anchorCandidate.raster,anchorCandidate.proof),
+                        NexusUnknownSubjectGroups.Member(v.image,v.sha,v.raster,v.proof),v.v.indices.sumOf{v.v[it]*anchorCandidate.v[it]}.coerceIn(-1.0,1.0),outside,ranked.size)
+                    if(!grouped)db.delete("nx_unknown_pair","id=?",arrayOf(pair))
+                }
+                if(!grouped&&best!=null&&current(best))retain(best,ranked.getOrNull(1)?.second,false)
                 db.delete("nx_unknown_pending","image=?",arrayOf(id.toString()));db.setTransactionSuccessful()
             }finally{db.endTransaction()};true
         }catch(e:OperationCanceledException){throw e}catch(_:Exception){s.throwIfCanceled();db.execSQL("UPDATE nx_unknown_pending SET due=? WHERE image=?",arrayOf(System.currentTimeMillis()+30*60*1000L,id));seeded}
@@ -162,18 +194,27 @@ internal object NexusUnknownSubjectDiscovery {
     /** Current source-bound evidence for Control consultation. Never return
      * stale or cross-edition observations as if accepted Character Knowledge. */
     fun candidates(c:Context,limit:Int):JSONArray=LocalDatabase(c).use{local->
-        require(limit in 1..50);val db=local.writableDatabase;install(db)
+        require(limit in 1..50);val db=local.writableDatabase;install(db);NexusUnknownSubjectGroups.install(db)
         val current=(NexusCoreRecognitionNative(c).selection() as? CoreOwnerArtworkAnalysis.Selection.Selected)?.ref?:return@use JSONArray()
-        val result=JSONArray()
+        val result=JSONArray();val acceptedGroups=linkedSetOf<String>()
+        for(group in NexusUnknownSubjectGroups.cohorts(db,current.edition,current.authority,limit)){
+            if(group.sample.all{(image,witness)->
+                val source=StandaloneRuntime.e08SemanticOriginal(witness.getJSONObject("source").getString("sha256"),Long.MAX_VALUE)
+                source?.imageId==image&&exactReviewSourceRevision(image,StandaloneRuntime.nexusRatingSource(image))==witness.optString("sourceRevision")&&taxonomyCurrent(c,witness.optJSONObject("filingTaxonomy"))
+            }){result.put(NexusUnknownSubjectGroups.receipt(group));acceptedGroups.add(group.id)}
+        }
+        if(result.length()>=limit)return@use result
+        val excluded=if(acceptedGroups.isEmpty())""else " AND NOT EXISTS(SELECT 1 FROM nx_unknown_group_member m WHERE m.pair=p.id AND m.group_id IN ("+acceptedGroups.joinToString(","){"?"}+"))"
         db.rawQuery("""SELECT p.receipt,a.sha,b.sha,a.image,b.image FROM nx_unknown_pair p JOIN nx_unknown_view a ON a.image=p.left_image
             JOIN nx_unknown_view b ON b.image=p.right_image WHERE EXISTS(SELECT 1 FROM fusion_native_recognition_evidence n WHERE n.image_id=a.image AND n.proof=a.proof AND n.edition=? AND n.authority=?)
-            AND EXISTS(SELECT 1 FROM fusion_native_recognition_evidence n WHERE n.image_id=b.image AND n.proof=b.proof AND n.edition=? AND n.authority=?) ORDER BY p.rowid DESC LIMIT ?""",
-            arrayOf(current.edition,current.authority.toString(),current.edition,current.authority.toString(),limit.toString())).use{r->while(r.moveToNext()){
+            AND EXISTS(SELECT 1 FROM fusion_native_recognition_evidence n WHERE n.image_id=b.image AND n.proof=b.proof AND n.edition=? AND n.authority=?) $excluded ORDER BY p.rowid DESC LIMIT ?""",
+            (listOf(current.edition,current.authority.toString(),current.edition,current.authority.toString())+acceptedGroups+(limit-result.length()).toString()).toTypedArray()).use{r->while(r.moveToNext()){
                 val a=StandaloneRuntime.e08SemanticOriginal(r.getString(1),Long.MAX_VALUE);val b=StandaloneRuntime.e08SemanticOriginal(r.getString(2),Long.MAX_VALUE)
                 val receipt=JSONObject(r.getString(0));val roots=receipt.getJSONArray("sources")
                 if(a!=null&&b!=null&&a.imageId==r.getInt(3)&&b.imageId==r.getInt(4)&&roots.length()==2&&
                     exactReviewSourceRevision(a.imageId,StandaloneRuntime.nexusRatingSource(a.imageId))==roots.getJSONObject(0).getString("sourceRevision")&&
-                    exactReviewSourceRevision(b.imageId,StandaloneRuntime.nexusRatingSource(b.imageId))==roots.getJSONObject(1).getString("sourceRevision"))result.put(receipt)
+                    exactReviewSourceRevision(b.imageId,StandaloneRuntime.nexusRatingSource(b.imageId))==roots.getJSONObject(1).getString("sourceRevision")&&
+                    taxonomyCurrent(c,roots.getJSONObject(0).optJSONObject("filingTaxonomy"))&&taxonomyCurrent(c,roots.getJSONObject(1).optJSONObject("filingTaxonomy")))result.put(receipt)
             }};result
     }
 }

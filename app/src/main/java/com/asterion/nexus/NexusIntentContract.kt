@@ -25,13 +25,24 @@ internal object NexusIntentContract {
         fun wire()=JSONObject().put("kind",kind).put("mode",mode).put("scope",scope).apply{intervalMs?.let{put("intervalMs",it)}}
     }
     data class Mutation(val id:String,val event:String,val expectedRevision:Long,val action:String,val definition:Definition?)
-    data class RequiredOriginal(val work:String,val member:String,val sha256:String,val bytes:Long){
-        fun wire()=JSONObject().put("work",work).put("member",member).put("sha256",sha256).put("bytes",bytes)
+    data class RequiredOriginal(val work:String,val member:String,val sha256:String,val bytes:Long,
+                                val compositionSupport:RequiredOriginal?=null){
+        fun wire():JSONObject=JSONObject().put("work",work).put("member",member).put("sha256",sha256).put("bytes",bytes)
+            .apply{compositionSupport?.let{put("role","composition-theme").put("supportingOriginal",it.wire())}}
     }
     fun requiredOriginal(row:JSONObject):RequiredOriginal {
-        expect(row,setOf("work","member","sha256","bytes"))
-        fun exact(key:String)=string(row,key,64).also{require(it.matches(Regex("[0-9a-f]{64}")))}
-        return RequiredOriginal(exact("work"),exact("member"),exact("sha256"),number(row,"bytes",1,Long.MAX_VALUE))
+        fun exact(r:JSONObject,key:String)=string(r,key,64).also{require(it.matches(Regex("[0-9a-f]{64}")))}
+        fun single(r:JSONObject):RequiredOriginal {
+            expect(r,setOf("work","member","sha256","bytes"))
+            return RequiredOriginal(exact(r,"work"),exact(r,"member"),exact(r,"sha256"),number(r,"bytes",1,Long.MAX_VALUE))
+        }
+        if(!row.has("role")&&!row.has("supportingOriginal"))return single(row)
+        expect(row,setOf("work","member","sha256","bytes","role","supportingOriginal"))
+        require(row.getString("role")=="composition-theme")
+        val target=single(JSONObject(row.toString()).apply{remove("role");remove("supportingOriginal")})
+        val support=single(row.getJSONObject("supportingOriginal"))
+        require(target.sha256!=support.sha256&&target.work!=support.work)
+        return target.copy(compositionSupport=support)
     }
     fun definition(row:JSONObject):Definition{
         expect(row,setOf("kind","mode","scope"),setOf("intervalMs"))
@@ -50,8 +61,9 @@ internal object NexusIntentContract {
                         // Specific current owner-requested work only. A
                         // recurring objective cannot become a standing
                         // authorization to acquire disliked references.
-                        require(profile in setOf("E03","E04")&&mode=="once")
-                        put("requiredOriginal",requiredOriginal(scope.getJSONObject("requiredOriginal")).wire())
+                        val source=requiredOriginal(scope.getJSONObject("requiredOriginal"))
+                        require(mode=="once"&&(if(source.compositionSupport==null)profile in setOf("E03","E04")else profile in setOf("E01","E02")))
+                        put("requiredOriginal",source.wire())
                     }
                     if(scope.has("writingKind")){
                         require(profile=="E07");put("writingKind",string(scope,"writingKind",30).also{require(it in setOf("light-novel","lyrics","game-script"))})
