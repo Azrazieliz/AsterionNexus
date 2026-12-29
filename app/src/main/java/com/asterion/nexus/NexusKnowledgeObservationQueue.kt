@@ -261,7 +261,12 @@ class NexusKnowledgeObservationWorker(c:Context,p:WorkerParameters):Worker(c,p){
                             if(prior?.optString("law")==law&&prior.optJSONArray("evidence")?.let{a->(0 until a.length()).any{a.optString(it)==sha}}==true){
                                 ledger.remember(ref.namespace,law,sha);continue
                             }
-                            if(current.getString("revision")!=ref.revision&&!declaration.optBoolean("acceptsHistoricalEvidence"))continue
+                            // Measured batches always require exact current Knowledge
+                            // at the native boundary. A pending field in a successor
+                            // must be triggered by a fresh exact-revision receipt,
+                            // never by replaying the predecessor's production.
+                            if(current.getString("revision")!=ref.revision&&
+                                (law=="measured-domain"||!declaration.optBoolean("acceptsHistoricalEvidence")))continue
                             val observation=JSONObject().put("schema","nexus.knowledge-production-observation/1")
                                 .put("sourceProfile",producer).put("knowledgeNamespace",ref.namespace).put("knowledgeRevision",ref.revision).put("knowledgeSha256",ref.sha)
                                 .put("receiptSha256",sha).put("receipt",receipt).put("qualityAccepted",false)

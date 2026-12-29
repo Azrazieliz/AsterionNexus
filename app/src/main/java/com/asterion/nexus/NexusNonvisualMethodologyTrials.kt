@@ -102,6 +102,19 @@ internal object NexusNonvisualMethodologyTrials {
         return text
     }
     data class Outcome(val evidence:JSONObject?,val complete:Boolean)
+    /** One exact receipt can publish at most one field update. Missing
+     * witnesses block their own signed field, not another enrolled field.
+     * Remaining fields stay enrolled in the successor; they require a
+     * fresh ordinary receipt that actually consumed that revision. */
+    internal fun <T> firstReady(fields:Iterable<T>,evaluate:(T)->Outcome?):Outcome{
+        var waiting=false
+        for(field in fields){
+            val result=evaluate(field)?:continue // already measured / not applicable
+            if(result.evidence!=null){require(result.complete);return result}
+            if(!result.complete)waiting=true
+        }
+        return Outcome(null,!waiting)
+    }
     fun collect(c:Context,row:JSONObject,descriptor:JSONObject,receipt:JSONObject,receiptSha:String,signal:CancellationSignal):Outcome?{
         val pin=NexusKnowledgeFiles.binding(row)
         val consumer=receipt.optString("profile")
@@ -120,17 +133,17 @@ internal object NexusNonvisualMethodologyTrials {
         val intent=source.optJSONObject("authoredProcedureIntent")
         // Check the retained current receiver, not whichever edition may
         // happen to be selected after this ordinary work was produced.
-        val packet=NexusPhoneBudget.exclusive(c,signal){NexusVisualKnowledge.read(c,producer,signal){native->
+        val outcome=NexusPhoneBudget.exclusive(c,signal){NexusVisualKnowledge.read(c,producer,signal){native->
             val metadata=JSONObject(native.request(JSONObject().put("method","nativeQuery").put("operation","manifestMetadata")
                 .put("namespace",producer.namespace).put("revision",producer.revision).toString()))
             require(metadata.getBoolean("complete")&&metadata.getString("profile")==consumer)
             val exports=metadata.getJSONObject("exports")
-            for((field,def,rule) in enrolled){
+            firstReady(enrolled) trial@{(field,def,rule)->
                 signal.throwIfCanceled()
                 require(rule.getString("sourceSha256")==p.digest(written))
                 val causal=rule.getString("schema")==CAUSAL
                 val operation=if(causal)"produce/document" else rule.getString("operation")
-                val export=exports.optJSONObject(operation)?:continue
+                val export=exports.optJSONObject(operation)?:return@trial null
                 val closure=export.getString("closureHash")
                 val actualContract=JSONObject(native.request(JSONObject().put("method","nativeMethodologyTask").put("mode",if(causal)"describe-causal-alternative" else "describe-bound-alternative")
                     .put("expected",producer.revision).put("operation",operation).toString()))
@@ -143,15 +156,15 @@ internal object NexusNonvisualMethodologyTrials {
                 val identity=prior?.optJSONObject("receiver")
                 if(prior?.optString("comparisonPolicy")== (if(causal)CAUSAL_COMPARISON else "complete-typed-held-out-no-regression/1")&&identity!=null&&
                     p.same(identity,actualReceiver)&&
-                    prior.optString("hostPolicyKey")==p.digest(rule))continue
+                    prior.optString("hostPolicyKey")==p.digest(rule))return@trial null
                 val cases=rule.getJSONArray("cases");val values=rule.getJSONArray("candidates")
                 val roots=mutableListOf<String>();val traces=JSONArray();val exactControls=JSONObject();val exactInputs=JSONObject();var receiver:JSONObject?=null
                 for(i in 0 until cases.length()){
                     val case=cases.getJSONObject(i);val a=case.getString("inputSha256");val z=case.getString("controlSha256")
                     if(a in roots||z in roots||a==z)error("Independent typed controls overlap")
                     roots.add(a);roots.add(z)
-                    val input=exactOriginal(c,a,signal)?:return@read JSONObject().put("waiting",true)
-                    val control=exactOriginal(c,z,signal)?:return@read JSONObject().put("waiting",true)
+                    val input=exactOriginal(c,a,signal)?:return@trial Outcome(null,false)
+                    val control=exactOriginal(c,z,signal)?:return@trial Outcome(null,false)
                     exactControls.put(z,control);if(causal)exactInputs.put(a,input)
                     for(j in 0 until values.length()){
                         signal.throwIfCanceled()
@@ -171,17 +184,15 @@ internal object NexusNonvisualMethodologyTrials {
                         traces.put(response)
                     }
                 }
-                return@read JSONObject().put("schema",rule.getString("schema")).put("knowledgeNamespace",pin.namespace).put("knowledgeRevision",pin.revision)
+                val packet=JSONObject().put("schema",rule.getString("schema")).put("knowledgeNamespace",pin.namespace).put("knowledgeRevision",pin.revision)
                     .put("field",field).put("receiptSha256",receiptSha).put("receiver",checkNotNull(receiver)).put("hostPolicyKey",p.digest(rule))
                     .put("trials",traces).put("controlOriginals",exactControls).apply{if(causal)put("inputOriginals",exactInputs)}
                     .put("evidence",JSONArray(roots+receiptSha)).put("qualityAccepted",false)
+                Outcome(packet,true)
             }
-            JSONObject().put("alreadyMeasured",true)
         }}
-        if(packet.optBoolean("waiting"))return Outcome(null,false)
-        if(packet.optBoolean("alreadyMeasured"))return Outcome(null,true)
         signal.throwIfCanceled()
         require(NexusKnowledgeFiles.current(c,pin.namespace)?.let(NexusKnowledgeFiles::binding)==pin)
-        return Outcome(packet,true)
+        return outcome
     }
 }
