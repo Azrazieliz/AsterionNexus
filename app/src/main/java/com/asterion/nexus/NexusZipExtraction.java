@@ -538,42 +538,88 @@ public final class NexusZipExtraction {
             roster=plan;source=file;
         }
         private InputStream packed(PagedEntry member)throws IOException{
-            source.seek(member.data());
             return new InputStream(){
-                long left=member.packed();
+                long left=member.packed(),offset=member.data();
                 @Override public int read(byte[] b,int off,int n)throws IOException{
-                    if(n==0)return 0;if(left==0)return -1;int got=source.read(b,off,(int)Math.min(left,n));
-                    if(got<=0)throw new EOFException("Incomplete compressed ZIP member");left-=got;return got;
+                    if(n==0)return 0;if(left==0)return -1;
+                    int wanted=(int)Math.min(left,n);
+                    int got=source.getChannel().read(ByteBuffer.wrap(b,off,wanted),offset);
+                    if(got<=0)throw new EOFException("Incomplete compressed ZIP member");
+                    left-=got;offset+=got;return got;
                 }
                 @Override public int read()throws IOException{byte[] b=new byte[1];return read(b,0,1)<0?-1:b[0]&255;}
             };
         }
-        public synchronized PagedVerified stageOne(PagedEntry expected,File staging,BooleanSupplier stop)throws IOException{
-            require(!closed&&staging.isDirectory(),"Member staging directory unavailable");
+        /** One exact checked decompression stream, usable for a hash-only
+         * source proof or the later physical registration read. No output
+         * existence/readback is inferred from the source-only proof. */
+        private final class MemberStream extends FilterInputStream{
+            private final PagedEntry member;private final Inflater inflater;private final BooleanSupplier stop;
+            private final CRC32 crc=new CRC32();private final MessageDigest hash;
+            private final String expected;private long bytes;private String proof;private boolean released;
+            MemberStream(PagedEntry member,InputStream input,Inflater inflater,String expected,BooleanSupplier stop)throws IOException{
+                super(input);this.member=member;this.inflater=inflater;this.expected=expected;this.stop=stop;
+                try{hash=MessageDigest.getInstance("SHA-256");}catch(NoSuchAlgorithmException e){throw new AssertionError(e);}
+            }
+            private void end()throws IOException{
+                if(proof!=null)return;
+                require(bytes==member.length()&&crc.getValue()==member.crc(),"ZIP member CRC or length mismatch");
+                if(inflater!=null)require(inflater.finished()&&inflater.getBytesRead()==member.packed(),"ZIP compressed member extent differs");
+                StringBuilder hex=new StringBuilder(64);for(byte b:hash.digest())hex.append(String.format(Locale.ROOT,"%02x",b&255));
+                String actual=hex.toString();require(expected==null||expected.equals(actual),"ZIP member differs from sealed source proof");proof=actual;
+            }
+            @Override public int read(byte[] b,int off,int n)throws IOException{
+                if(n==0)return 0;interrupt(stop);if(proof!=null)return -1;
+                int got=in.read(b,off,n);if(got<0){end();return -1;}
+                require(got>0&&got<=member.length()-bytes,"ZIP member exceeds declared length");
+                bytes+=got;crc.update(b,off,got);hash.update(b,off,got);return got;
+            }
+            @Override public int read()throws IOException{byte[] b=new byte[1];return read(b,0,1)<0?-1:b[0]&255;}
+            @Override public long skip(long n)throws IOException{
+                long remain=Math.max(0,n);byte[] b=new byte[(int)Math.min(65536,Math.max(1,remain))];
+                while(remain>0){int got=read(b,0,(int)Math.min(remain,b.length));if(got<0)break;remain-=got;}return Math.max(0,n)-remain;
+            }
+            @Override public boolean markSupported(){return false;}
+            @Override public void mark(int n){}
+            @Override public void reset()throws IOException{throw new IOException("Verified member cannot reset");}
+            String proof()throws IOException{require(proof!=null,"Incomplete ZIP source proof");return proof;}
+            @Override public void close()throws IOException{
+                if(released)return;released=true;try{super.close();}finally{if(inflater!=null)inflater.end();}
+            }
+        }
+        private synchronized MemberStream checked(PagedEntry expected,String sha,BooleanSupplier stop)throws IOException{
+            require(!closed,"Archive source closed");PagedEntry member=roster.file(expected.ordinal());
+            require(member.equals(expected),"ZIP member roster changed");interrupt(stop);
+            if(sha!=null)require(sha.matches("[0-9a-f]{64}"),"Invalid sealed member proof");
+            InputStream raw=packed(member);Inflater inflater=member.method()==ZipEntry.DEFLATED?new Inflater(true):null;
+            try{return new MemberStream(member,inflater==null?raw:new InflaterInputStream(raw,inflater,65536),inflater,sha,stop);}
+            catch(IOException|RuntimeException failure){if(inflater!=null)inflater.end();raw.close();throw failure;}
+        }
+        /** Hash the complete exact source member without allocating a file. */
+        public String proveOne(PagedEntry entry,BooleanSupplier stop)throws IOException{
+            try(MemberStream input=checked(entry,null,stop)){
+                byte[] buffer=new byte[65536];while(input.read(buffer)!=-1)interrupt(stop);return input.proof();
+            }
+        }
+        /** Physical intake must consume through EOF before accepting this
+         * sealed member. CRC, compressed extent and SHA all rechecked. */
+        public InputStream openProven(PagedEntry entry,String expectedSha,BooleanSupplier stop)throws IOException{
+            require(expectedSha!=null,"Missing sealed member proof");return checked(entry,expectedSha,stop);
+        }
+        public PagedVerified stageOne(PagedEntry expected,File staging,BooleanSupplier stop)throws IOException{
+            require(staging.isDirectory(),"Member staging directory unavailable");
             PagedEntry entry=roster.file(expected.ordinal());require(entry.equals(expected),"ZIP member roster changed");
             interrupt(stop);require(entry.length()<=Math.max(0,staging.getUsableSpace()-RESERVE),"Insufficient extraction space");
-            File output=File.createTempFile("entry-",".part",staging);Inflater inflater=null;
+            File output=File.createTempFile("entry-",".part",staging);
             try{
-                CRC32 crc=new CRC32();MessageDigest hash;
-                try{hash=MessageDigest.getInstance("SHA-256");}catch(NoSuchAlgorithmException e){throw new AssertionError(e);}
-                long total=0;InputStream compressed=packed(entry);
-                if(entry.method()==ZipEntry.DEFLATED)inflater=new Inflater(true);
-                try(InputStream input=inflater==null?compressed:new InflaterInputStream(compressed,inflater,65536);
-                    FileOutputStream out=new FileOutputStream(output)){
+                String sha;try(MemberStream input=checked(entry,null,stop);FileOutputStream out=new FileOutputStream(output)){
                     byte[] buffer=new byte[65536];
-                    for(int n;(n=input.read(buffer))!=-1;){
-                        interrupt(stop);require(n>0&&n<=entry.length()-total,"ZIP member exceeds declared length");
-                        out.write(buffer,0,n);crc.update(buffer,0,n);hash.update(buffer,0,n);total+=n;
-                    }
-                    if(inflater!=null)require(inflater.finished()&&inflater.getBytesRead()==entry.packed(),"ZIP compressed member extent differs");
-                    out.flush();out.getFD().sync();
+                    for(int n;(n=input.read(buffer))!=-1;)out.write(buffer,0,n);
+                    out.flush();out.getFD().sync();sha=input.proof();
                 }
-                require(total==entry.length()&&crc.getValue()==entry.crc(),"ZIP member CRC or length mismatch");
-                StringBuilder sha=new StringBuilder(64);for(byte b:hash.digest())sha.append(String.format(Locale.ROOT,"%02x",b&255));
-                require(matches(output,total,sha.toString()),"Staged ZIP member readback failed");
-                return new PagedVerified(entry,output,sha.toString());
+                require(matches(output,entry.length(),sha),"Staged ZIP member readback failed");
+                return new PagedVerified(entry,output,sha);
             }catch(IOException|RuntimeException failure){output.delete();throw failure;}
-            finally{if(inflater!=null)inflater.end();}
         }
         @Override public synchronized void close()throws IOException{if(closed)return;closed=true;try{source.close();}finally{roster.close();}}
     }

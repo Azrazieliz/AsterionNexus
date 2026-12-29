@@ -134,9 +134,26 @@ internal object SeriesAliasPlanner {
 internal object ReferenceKnowledgeParser {
     /** Convert the owner's Characters worksheet to the established additive Core format. */
     fun characterWorkbook(rows: List<List<String>>): String {
-        val result = JSONArray()
+        // The legacy importer still reconciles one complete additive bundle.
+        // Serialize each disk-projected row once instead of retaining a second
+        // heap graph of every generated JSONObject before serialization.
+        val result = StringBuilder("[")
+        var retainedRows = 0L
+        fun requireWorkspace(chars: Long, records: Long) {
+            val runtime = Runtime.getRuntime()
+            val available = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
+            // Account conservatively for JSON string/copy, decoder token and
+            // normalized field storage, plus per-record maps/entities and IDs.
+            // This is an admission estimate for the actual shared heap, not
+            // a permanent row ceiling or proof of the later database merge.
+            val estimated = Math.addExact(Math.multiplyExact(chars, 12L), Math.multiplyExact(records, 2048L))
+            require(estimated <= available) {
+                "Insufficient current heap for complete legacy Character Knowledge reconciliation; " +
+                    "estimated $estimated bytes, $available available. No workbook rows imported."
+            }
+        }
         val idPattern = Regex("CH\\d{6}(?:-\\d+)?")
-        require(rows.size in 2..50_001) { "Invalid Characters worksheet length" }
+        require(rows.size >= 2) { "Invalid Characters worksheet length" }
         val columns = rows.first().mapIndexed { index, value -> value.trim() to index }.toMap()
         val required = setOf("Character_ID", "Series_Code", "Name", "Aliases", "Type", "Parent_ID", "Validation")
         require(columns.keys.containsAll(required)) { "Unrecognized Characters worksheet headings" }
@@ -169,7 +186,7 @@ internal object ReferenceKnowledgeParser {
                     if (kind == "transformation") "transformation_parent" else "identity_parent")
             }
             val nativeParent = parent.takeIf { kind == "transformation" }.orEmpty()
-            result.put(JSONObject()
+            val serialized = JSONObject()
                 .put("character_id", id)
                 .put("canonical_name", cell("Name"))
                 .put("primary_series_code", cell("Series_Code"))
@@ -181,10 +198,17 @@ internal object ReferenceKnowledgeParser {
                 .put("attribute_ids", JSONArray(attributeColumns.flatMap(::ids).distinct()))
                 .put("canonical_weapon_ids", JSONArray(ids("Weapon_IDs")))
                 .put("canonical_outfit_ids", JSONArray(ids("Outfit_IDs")))
-                .put("metadata", metadata))
+                .put("metadata", metadata).toString()
+            val nextCount = Math.addExact(retainedRows, 1L)
+            val nextChars = Math.addExact(result.length.toLong(), serialized.length.toLong() + 2L)
+            requireWorkspace(nextChars, nextCount)
+            if (retainedRows > 0L) result.append(',')
+            result.append(serialized)
+            retainedRows = nextCount
         }
-        require(result.length() > 0) { "No canonical character rows in workbook" }
-        return result.toString()
+        require(retainedRows > 0) { "No canonical character rows in workbook" }
+        requireWorkspace(result.length.toLong() + 1L, retainedRows)
+        return result.append(']').toString()
     }
 
     fun looksLikeReferenceDocument(filename: String, raw: String): Boolean {

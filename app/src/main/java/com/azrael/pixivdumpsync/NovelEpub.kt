@@ -300,8 +300,9 @@ object NovelEpubParser {
      */
     fun writeEpubStreaming(output:OutputStream,bookTitle:String,source:String,
                            chapterTitles:List<String>,
+                           sourceLanguage:String="en",
                            readChapter:(Int)->NovelText){
-        require(chapterTitles.isNotEmpty())
+        require(chapterTitles.isNotEmpty()&&sourceLanguage.matches(Regex("[a-z]{2,3}(-[a-z0-9]{2,8})*")))
         // Manifest/navigation state is proportional to the real chapter
         // inventory. Admit against available heap instead of a fixed title cap.
         val inventoryBytes=chapterTitles.fold(0L){total,title->
@@ -355,7 +356,7 @@ object NovelEpubParser {
             bytes("OEBPS/content.opf",
                 """<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" unique-identifier="bookid" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="bookid">urn:uuid:"""+
                 identifier+"""</dc:identifier><dc:title>"""+title+
-                """</dc:title><dc:language>en</dc:language><meta property="dcterms:modified">2026-01-01T00:00:00Z</meta></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>"""+
+                """</dc:title><dc:language>${quote(sourceLanguage)}</dc:language><meta property="dcterms:modified">2026-01-01T00:00:00Z</meta></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>"""+
                 manifest.toString()+"</manifest><spine>"+spine+"</spine></package>")
         }
     }

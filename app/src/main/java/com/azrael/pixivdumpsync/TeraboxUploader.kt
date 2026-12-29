@@ -88,10 +88,10 @@ internal class TeraboxUploader(private val context:Context,
             // never by silently creating another name or overwriting a file.
             return try{verifyRemote(domains.api,token,uri,remotePath,size)}catch(_:Exception){throw problem}
         }
-        val actualSize = created.optLong("size", -1L)
+        val actualSize = com.openlocal.office.core.FgCloudRevision.number(created,"size",-1L)
         val createdPath = created.optString("path", "")
         if (createdPath != remotePath ||
-            created.optLong("fs_id", 0L) <= 0L || actualSize != size
+            com.openlocal.office.core.FgCloudRevision.number(created,"fs_id",0L) <= 0L || actualSize != size
         ) throw IOException("TeraBox did not confirm the expected cloud folder and size")
         // A successful create is a handoff response, not evidence that the
         // object remains visible in the destination. Require a fresh metadata read.
@@ -132,8 +132,8 @@ internal class TeraboxUploader(private val context:Context,
                 val files=response.optJSONArray("info")?:JSONArray()
                 for(i in 0 until files.length()){
                     val item=files.optJSONObject(i)?:continue
-                    if(item.optString("path")!=path || item.optLong("size",-1L)!=size ||
-                        item.optLong("fs_id",0L)<=0L)continue
+                    if(item.optString("path")!=path || com.openlocal.office.core.FgCloudRevision.number(item,"size",-1L)!=size ||
+                        com.openlocal.office.core.FgCloudRevision.number(item,"fs_id",0L)<=0L)continue
                     val remoteHash=item.optString("md5").trim()
                     if(!remoteHash.matches(Regex("[0-9a-fA-F]{32}")))throw IOException("TeraBox has not supplied a verifiable original hash")
                     run{
@@ -158,7 +158,7 @@ internal class TeraboxUploader(private val context:Context,
                             throw IOException("TeraBox remote file hash mismatch")
                     }
                     requireAuthorization()
-                    return NduRemoteReceipt(path,size,item.optLong("fs_id"),
+                    return NduRemoteReceipt(path,size,com.openlocal.office.core.FgCloudRevision.number(item,"fs_id",-1L),
                         remoteHash,System.currentTimeMillis())
                 }
             }catch(e:Exception){requireAuthorization();lastError=e}

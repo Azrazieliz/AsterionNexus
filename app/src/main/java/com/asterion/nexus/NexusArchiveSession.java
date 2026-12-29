@@ -195,6 +195,16 @@ public final class NexusArchiveSession implements Closeable {
         require(!files.isEmpty()||!dirs.isEmpty(),"RAR contains no extractable members");
         return new Plan("rar4",files,new ArrayList<>(dirs.values()),total);
     }
+    /** Exact source-only proof, available on the admitted paged ZIP route.
+     * This is not a staged file receipt or publication. */
+    public String proveOne(Member entry,BooleanSupplier stop)throws IOException{
+        require(pagedZip!=null&&entry.token instanceof NexusZipExtraction.PagedEntry,"Member has no paged ZIP source proof path");
+        return pagedZip.proveOne((NexusZipExtraction.PagedEntry)entry.token,stop);
+    }
+    public InputStream openProven(Member entry,String expectedSha,BooleanSupplier stop)throws IOException{
+        require(pagedZip!=null&&entry.token instanceof NexusZipExtraction.PagedEntry,"Member has no sealed ZIP source path");
+        return pagedZip.openProven((NexusZipExtraction.PagedEntry)entry.token,expectedSha,stop);
+    }
     public Verified stageOne(Member entry,File staging,BooleanSupplier stop)throws Exception{
         check(stop);
         if(pagedZip!=null){

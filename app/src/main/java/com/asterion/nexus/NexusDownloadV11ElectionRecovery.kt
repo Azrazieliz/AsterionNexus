@@ -140,7 +140,7 @@ internal object NexusDownloadV11ElectionRecovery {
                         return@withObjectLock Outcome.Pending("Previous started publication has no verified final or stage yet")
                     val staged=cloud.selectedFileMetadata(stagePath)
                     require(staged.getString("path")==stagePath&&staged.getLong("size")==election.bytes)
-                    val stageId=staged.getLong("fs_id");val stageMd5=staged.getString("md5").lowercase()
+                    val stageId=com.openlocal.office.core.FgCloudRevision.number(staged,"fs_id",-1L);val stageMd5=staged.getString("md5").lowercase()
                     val stageModified=staged.getLong("server_mtime")
                     require(stageId>0&&stageModified>0&&stageMd5.matches(Regex("[0-9a-f]{32}")))
                     val stagePin=NexusViewerOriginalPin().bind(election.account,stagePath,election.bytes,null,staged)
@@ -157,7 +157,7 @@ internal object NexusDownloadV11ElectionRecovery {
                 }
                 val row=cloud.selectedFileMetadata(finalPath)
                 require(row.getString("path")==finalPath&&row.getLong("size")==election.bytes)
-                val id=row.getLong("fs_id");val md5=row.getString("md5").lowercase()
+                val id=com.openlocal.office.core.FgCloudRevision.number(row,"fs_id",-1L);val md5=row.getString("md5").lowercase()
                 val modified=row.getLong("server_mtime")
                 require(id>0&&modified>0&&md5.matches(Regex("[0-9a-f]{32}")))
                 val selected=NexusViewerOriginalPin().bind(election.account,finalPath,election.bytes,null,row)

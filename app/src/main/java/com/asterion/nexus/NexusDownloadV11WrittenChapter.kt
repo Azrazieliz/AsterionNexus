@@ -86,9 +86,33 @@ internal object NexusDownloadV11WrittenChapter {
                     member:NexusDownloadV11Contract.Member,document:Document,title:String,language:String,
                     destination:File,stop:()->Boolean):File{
         val selected=body(document)
-        val actualLanguage=if(language!="und")language else (selected.attr("lang").ifBlank{
-            document.selectFirst("html")?.attr("lang").orEmpty()
-        }.takeIf{it.matches(Regex("[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*"))}?:"und")
+        // A series label and the shell's HTML language describe the
+        // catalogue/interface, not necessarily this selected reader.
+        // Preserve actual source-scoped reader and exact typed chapter
+        // declarations; never synthesize an English package claim.
+        val rootLanguage=NexusDownloadV11BookLanguage.language(selected.attr("lang").ifBlank{selected.attr("xml:lang")})
+        val typedLanguages=NexusDownloadV11Web.subjects(document).mapNotNull{row->
+            val address=row.optString("url").ifBlank{row.optString("@id")}
+            val exact=com.azrael.galleryflow.AdaptiveProviderUrl.resolve(document.location(),address)
+                ?.let{com.azrael.galleryflow.AdaptiveProviderUrl.sameSelection(member.url,it)}==true
+            val types=when(val value=row.opt("@type")){
+                is String->listOf(value)
+                is JSONArray->(0 until value.length()).map{value.optString(it)}
+                else->emptyList()
+            }
+            if(exact&&types.any{it.substringAfterLast('/').substringAfterLast('#')=="Chapter"})
+                NexusDownloadV11BookLanguage.language(row.opt("inLanguage") as? String)else null
+        }.toSet()
+        val declared=listOfNotNull(rootLanguage).toSet()+typedLanguages
+        val inlineLanguages=selected.getAllElements().filter{it.hasAttr("lang")||it.hasAttr("xml:lang")}.mapNotNull{node->
+            NexusDownloadV11BookLanguage.language(node.attr("lang").ifBlank{node.attr("xml:lang")})
+        }.toSet()
+        val mixed=(declared+inlineLanguages).size>1
+        val actualLanguage=if(mixed)"mul" else declared.singleOrNull()?:"und"
+        val languageAuthority=JSONObject().put("schema","nexus.reader-language/1").put("sourceUrl",member.url)
+            .put("language",actualLanguage).put("scope",when{mixed->"mixed-scoped-reader";rootLanguage!=null->"selected-reader-root";typedLanguages.size==1->"exact-typed-chapter";else->"unknown"})
+            .put("readerRootLanguage",rootLanguage?:JSONObject.NULL).put("typedChapterLanguages",JSONArray(typedLanguages.sorted()))
+            .put("inlineLanguages",JSONArray(inlineLanguages.sorted())).put("independentlyIdentified",false)
         val root=checkNotNull(destination.parentFile).canonicalFile
         val stage=File(root,destination.name+".source-epub.part")
         val imageDir=File(root,destination.name+".illustrations")
@@ -148,7 +172,7 @@ internal object NexusDownloadV11WrittenChapter {
                 }
                 val html=StringBuilder()
                 fun attrs(element:Element):String=buildString{
-                    for(key in listOf("id","title","lang","dir","colspan","rowspan","start","value")){
+                    for(key in listOf("id","title","lang","xml:lang","dir","colspan","rowspan","start","value")){
                         if(element.hasAttr(key))append(" ").append(key).append("=\"").append(xml(element.attr(key))).append("\"")
                     }
                 }
@@ -195,7 +219,8 @@ internal object NexusDownloadV11WrittenChapter {
                 }
                 selected.childNodes().forEach(::node)
                 require(html.isNotBlank())
-                val chapter="""<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>${xml(title)}</title><meta charset="utf-8"/></head><body>"""+html+"</body></html>"
+                val rootLang=rootLanguage?.let{" lang=\""+xml(it)+"\""}.orEmpty()
+                val chapter="""<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>${xml(title)}</title><meta charset="utf-8"/></head><body$rootLang>"""+html+"</body></html>"
                 add("OEBPS/chapter.xhtml",chapter.toByteArray(Charsets.UTF_8))
                 val navigation="""<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Contents</title></head><body><nav epub:type="toc"><ol><li><a href="chapter.xhtml">${xml(title)}</a></li></ol></nav></body></html>"""
                 add("OEBPS/nav.xhtml",navigation.toByteArray(Charsets.UTF_8))
@@ -206,7 +231,7 @@ internal object NexusDownloadV11WrittenChapter {
                 // The merged EPUB preserves this local provenance alongside
                 // the untouched original image members as part of the archive.
                 add("META-INF/asterion-chapter-source.json",JSONObject().put("sourceUrl",member.url)
-                    .put("chapterMemberId",member.id).put("images",JSONArray(images.values.map{img->
+                    .put("chapterMemberId",member.id).put("languageAuthority",languageAuthority).put("images",JSONArray(images.values.map{img->
                         JSONObject().put("sourceUrl",img.source).put("path","OEBPS/"+img.href)
                             .put("sha256",img.sha).put("bytes",img.bytes)
                     })).toString().toByteArray(Charsets.UTF_8))

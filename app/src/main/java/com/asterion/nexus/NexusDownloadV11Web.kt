@@ -374,7 +374,7 @@ internal object NexusDownloadV11Web : Adapter {
 
     internal data class Candidate(val locator:String,val key:String,val mime:String,val sourcePage:String,val bytes:Long?,val sha:String?,
                                  val label:String?,val role:String?,val language:String?,val duration:Double?,val relativePath:String?=null,val volumeOrdinal:Int?=null,val version:String?=null,val resourceIdentity:String?=null,val requiredRelativePath:Boolean=true,
-                                 val width:Int?=null,val height:Int?=null,val observedTag:String?=null,val audioFacts:String?=null)
+                                 val width:Int?=null,val height:Int?=null,val observedTag:String?=null,val audioFacts:String?=null,val languageAttested:Boolean=false,val languageConflict:Boolean=false)
     /** HTML source children are alternative encodings of one media
      * element, not additional works. Prefer actual declared dimensions,
      * bitrate and the browser's original order when those are unavailable.
@@ -408,13 +408,13 @@ internal object NexusDownloadV11Web : Adapter {
         val siteFormat=meta(source).optString("bookFormat")
         val standaloneBooks=source.module=="Books"&&(declared=="written"||declared==null&&siteFormat=="written")&&
             !NexusDownloadV11AdaptiveBook.hasRoster(doc,entities)
-        return members(doc,r,entities,standaloneBooks)
+        return members(doc,r,entities,standaloneBooks,captureBookLanguage=source.module=="Books")
     }
-    internal fun members(doc:Document,r:JSONObject,subjects:List<JSONObject>,standaloneBooks:Boolean=false):List<Candidate>{
+    internal fun members(doc:Document,r:JSONObject,subjects:List<JSONObject>,standaloneBooks:Boolean=false,includeDom:Boolean=true,captureBookLanguage:Boolean=false):List<Candidate>{
         val result=linkedMapOf<String,Candidate>()
         val locators=hashSetOf<String>()
         val locatorKeys=hashMapOf<String,String>()
-        fun add(raw:String?,key:String?,type:String?,name:String?,size:Long?,sha:String?,role:String?,lang:String?,seconds:Double?,relativePath:String?=null,volumeOrdinal:Int?=null,version:String?=null,resourceIdentity:String?=null,requiredRelativePath:Boolean=true,audioFacts:JSONObject?=null,standaloneAttachment:Boolean=false){
+        fun add(raw:String?,key:String?,type:String?,name:String?,size:Long?,sha:String?,role:String?,lang:String?,seconds:Double?,relativePath:String?=null,volumeOrdinal:Int?=null,version:String?=null,resourceIdentity:String?=null,requiredRelativePath:Boolean=true,audioFacts:JSONObject?=null,standaloneAttachment:Boolean=false,languageAttested:Boolean=false){
             val url=raw?.let{AdaptiveProviderUrl.resolve(doc.location(),it)}?:return
             val standalone=if(standaloneBooks&&standaloneAttachment)NexusDownloadV11WrittenProse.declaredMime(name.orEmpty(),pathLeaf(url),type)else null
             val m=standalone?:mime(url,type)?:return
@@ -424,7 +424,8 @@ internal object NexusDownloadV11Web : Adapter {
             val id=key?.trim()?.takeIf{it.isNotBlank()&&!it.any(Char::isISOControl)&&(!it.contains("://")||safe(it))}?:url.takeIf(::safe)?:return
             val item=Candidate(url,id,m,doc.location(),size?.takeIf{it>0},sha?.takeIf(extentPattern::matches)?.lowercase(),
                 name,role,lang,seconds,relativePath,volumeOrdinal,version,resourceIdentity,requiredRelativePath,
-                audioFacts=audioFacts?.takeIf{m.startsWith("audio/")&&it.optString("audioCreditScope")=="recording"}?.toString())
+                audioFacts=audioFacts?.takeIf{m.startsWith("audio/")&&it.optString("audioCreditScope")=="recording"}?.toString(),
+                languageAttested=languageAttested)
             // Distinct same-name media and cuts stay distinct. Ambiguous
             // alternative locators for the same publisher slot are retained
             // separately unless exact publisher byte digest proves equality.
@@ -434,8 +435,15 @@ internal object NexusDownloadV11Web : Adapter {
                 // locator is unresolved, never first-wins attribution.
                 val existingKey=locatorKeys[url]
                 val existing=existingKey?.let{result[it]}
-                if(existingKey!=null&&existing!=null&&existing.audioFacts!=null&&item.audioFacts!=null&&existing.audioFacts!=item.audioFacts)
-                    result[existingKey]=existing.copy(audioFacts=null)
+                if(existingKey!=null&&existing!=null){
+                    val oldLang=NexusDownloadV11BookLanguage.language(existing.language).takeIf{existing.languageAttested}
+                    val newLang=NexusDownloadV11BookLanguage.language(item.language).takeIf{item.languageAttested}
+                    val conflict=existing.languageConflict||oldLang!=null&&newLang!=null&&oldLang!=newLang
+                    result[existingKey]=existing.copy(
+                        audioFacts=if(existing.audioFacts!=null&&item.audioFacts!=null&&existing.audioFacts!=item.audioFacts)null else existing.audioFacts,
+                        language=if(conflict)null else if(oldLang==null&&newLang!=null)item.language else existing.language,
+                        languageAttested=!conflict&&(oldLang!=null||newLang!=null),languageConflict=conflict)
+                }
                 return
             }
             val prior=result[id]
@@ -458,7 +466,7 @@ internal object NexusDownloadV11Web : Adapter {
             }
             if(declared.any{it in mediaTypes}){
                 add(opt(row,"contentUrl"),opt(row,"identifier")?:opt(row,"@id"),opt(row,"encodingFormat"),opt(row,"name"),
-                    opt(row,"contentSize")?.toLongOrNull(),opt(row,"sha256"),opt(row,"additionalType"),opt(row,"inLanguage"),duration(row),opt(row,"path"),(opt(row,"volumeNumber")?:opt(row,"position"))?.toIntOrNull()?.takeIf{it>0},opt(row,"version"),opt(row,"resourceIdentity"),row.optBoolean("requiredRelativePath",true),current,standaloneAttachment=declared.any{it in setOf("DigitalDocument","MediaObject")})
+                    opt(row,"contentSize")?.toLongOrNull(),opt(row,"sha256"),opt(row,"additionalType"),opt(row,"inLanguage"),duration(row),opt(row,"path"),(opt(row,"volumeNumber")?:opt(row,"position"))?.toIntOrNull()?.takeIf{it>0},opt(row,"version"),opt(row,"resourceIdentity"),row.optBoolean("requiredRelativePath",true),current,standaloneAttachment=declared.any{it in setOf("DigitalDocument","MediaObject")},languageAttested=captureBookLanguage&&opt(row,"inLanguage")!=null)
             }
             // Only explicitly declared members of the selected work; no
             // related/recommended works or thumbnailUrl promoted to original.
@@ -466,6 +474,7 @@ internal object NexusDownloadV11Web : Adapter {
             objects(row.opt("associatedMedia")).forEach{visit(it,current)}
         }
         subjects.forEach{visit(it)}
+        if(!includeDom)return result.values.toList()
         val selected=opt(r,"memberSelector")?:mediaSelector
         val selectedParents=hashSetOf<Element>()
         for(initial in doc.select(selected)){
@@ -495,12 +504,13 @@ internal object NexusDownloadV11Web : Adapter {
             val role=element.attr("data-kind").ifBlank{element.attr("data-role")}
                 .ifBlank{mediaParent?.attr("data-kind").orEmpty().ifBlank{mediaParent?.attr("data-role").orEmpty()}}.takeIf(String::isNotBlank)
             val label=element.attr("download").ifBlank{element.attr("title")}.takeIf(String::isNotBlank)
-            val lang=if(tag=="track")element.attr("srclang") else element.attr("lang")
+            val lang=if(tag=="track")element.attr("srclang") else if(captureBookLanguage)element.attr("hreflang").ifBlank{element.attr("lang")}else element.attr("lang")
             add(raw,key,element.attr("type").takeIf(String::isNotBlank),label,
                 element.attr("data-bytes").toLongOrNull(),element.attr("data-sha256"),role,lang.takeIf(String::isNotBlank),
                 element.attr("data-duration").toDoubleOrNull(),element.attr("data-relative-path").takeIf(String::isNotBlank),element.attr("data-volume-number").ifBlank{element.attr("data-position")}.toIntOrNull()?.takeIf{it>0},element.attr("data-version").takeIf(String::isNotBlank),element.attr("data-resource-identity").takeIf(String::isNotBlank),element.attr("data-required-relative-path")!="false",standaloneAttachment=element.hasAttr("download")||
                     element.attr("rel").split(Regex("\\s+")).any{it.equals("original",true)}||element.hasAttr("data-original-url")||
-                    element.hasAttr("data-download-url")||element.hasAttr("data-file-url"))
+                    element.hasAttr("data-download-url")||element.hasAttr("data-file-url"),
+                languageAttested=captureBookLanguage&&tag=="a"&&element.attr("hreflang").isNotBlank())
         }
         return result.values.toList()
     }
@@ -642,6 +652,7 @@ internal object NexusDownloadV11Web : Adapter {
         c.width?.let{metadata.put("width",it)}
         c.height?.let{metadata.put("height",it)}
         c.observedTag?.let{metadata.put("observedTag",it)}
+        if(source.module=="Books"&&(c.languageAttested||c.languageConflict))NexusDownloadV11BookLanguage.memberEvidence(identity,if(transient)c.sourcePage else c.locator,c.key,c.sourcePage,c.language,c.languageConflict)?.let{metadata.put("sourceLanguageEvidence",it)}
         return Member(identity,if(transient)c.sourcePage else c.locator,name,if(manifest(c.mime))"video/mp4" else c.mime,c.bytes.takeUnless{manifest(c.mime)},c.sha.takeUnless{manifest(c.mime)},
             if(manifest(c.mime))"segment-video" else if(transient)"web-refresh" else "direct",metadata.toString(),relative)
     }
@@ -699,7 +710,19 @@ internal object NexusDownloadV11Web : Adapter {
             val signature=digest(actual.joinToString("\n"){it.key})
             if(actual.isEmpty()||!pageMembership.add(signature)){blocked=true;break}
             for(item in actual){
-                if(!locators.add(item.locator))continue
+                if(!locators.add(item.locator)){
+                    if(source.module=="Books"){
+                        val pair=observed.entries.firstOrNull{it.value.locator==item.locator}
+                        pair?.let{entry->
+                            val previous=entry.value
+                            val old=NexusDownloadV11BookLanguage.language(previous.language).takeIf{previous.languageAttested}
+                            val fresh=NexusDownloadV11BookLanguage.language(item.language).takeIf{item.languageAttested}
+                            if(item.languageConflict||previous.languageConflict||old!=null&&fresh!=null&&old!=fresh)
+                                observed[entry.key]=previous.copy(language=null,languageAttested=false,languageConflict=true)
+                        }
+                    }
+                    continue
+                }
                 val prior=observed[item.key]
                 if(prior==null)observed[item.key]=item
                 else if(prior.locator!=item.locator&&!(prior.sha!=null&&prior.sha==item.sha)){
@@ -770,6 +793,20 @@ internal object NexusDownloadV11Web : Adapter {
             else workMember(source,id,title,c,index)
         }
         data.put("declaredRosterComplete",complete).put("membershipDigest",digest(members.joinToString("\n"){it.id}))
+        if(source.module=="Books"&&complete&&visited.size==1&&!adaptiveAuthority){
+            // Exact selected typed Book/volume declares the whole actual
+            // attachment roster. A generic page label or site language
+            // is never authority for a different or partial payload set.
+            val bookTypes=setOf("Book","ComicStory","ComicIssue","GraphicNovel","Manuscript","Novel","PublicationVolume")
+            val selectedBook=entities.filter{entity->types(entity).any{it in bookTypes}&&
+                subject(entity)?.let{stable(first.location(),it)}?.let{AdaptiveProviderUrl.sameSelection(first.location(),it)}==true&&
+                opt(entity,"inLanguage")!=null&&(objects(entity.opt("hasPart")).isNotEmpty()||objects(entity.opt("associatedMedia")).isNotEmpty())}.singleOrNull()
+            if(selectedBook!=null){
+                val typed=this.members(first,JSONObject(),listOf(selectedBook),standaloneBooks=true,includeDom=false,captureBookLanguage=true)
+                if(typed.isNotEmpty()&&typed.map{it.key to it.locator}.toSet()==candidates.map{it.key to it.locator}.toSet()&&typed.size==candidates.size)
+                    NexusDownloadV11BookLanguage.editionEvidence(first.location(),members,checkNotNull(opt(selectedBook,"inLanguage")))?.let{data.put("sourceEditionLanguageEvidence",it)}
+            }
+        }
         val kind=if(source.module in videoModules){
             val declaredKind=explicitKind(entities.firstOrNull(),first)
             if(declaredKind=="unknown"&&r.optBoolean("completeWork"))"original" else declaredKind

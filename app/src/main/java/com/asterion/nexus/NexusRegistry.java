@@ -415,6 +415,18 @@ public final class NexusRegistry {
     }
     RemoteLocation corpusEvictedLocation(SQLiteDatabase db,Item item){
         if(item==null||localPresent(item))return null;
+        return recordedEvictionReadSurvivor(db,item);
+    }
+
+    /** Ordinary original reads may follow the already certified eviction
+     * survivor even if an interrupted or stale local file still exists.
+     * This is not a request to restore, replace, delete or select another
+     * equal-hash cloud object. Local-only grants retain their own rules. */
+    RemoteLocation recordedEvictionReadSurvivor(Item item){
+        if(item==null||"cloud-verified".equals(item.sourceKind)||NexusDeviceEpisodes.KIND.equals(item.sourceKind))return null;
+        try(SQLiteDatabase db=corpusReadDatabase()){return recordedEvictionReadSurvivor(db,item);}
+    }
+    private RemoteLocation recordedEvictionReadSurvivor(SQLiteDatabase db,Item item){
         try(Cursor c=db.rawQuery(
             "SELECT r.account,r.fs_id,r.path,r.bytes,r.remote_md5,r.sha256,r.pinned,r.verified_at "+
             "FROM local_evictions e JOIN remote_locations r ON r.account=e.account AND r.fs_id=e.fs_id "+
@@ -423,7 +435,9 @@ public final class NexusRegistry {
             "AND p.bytes=r.bytes AND p.md5=r.remote_md5 "+
             "WHERE e.sha256=? AND e.bytes=? AND e.state IN ('PREPARED','EVICTED')",
             new String[]{item.sha256,Long.toString(item.length)})){
-            return c.moveToFirst()?new RemoteLocation(c):null;
+            if(!c.moveToFirst())return null;
+            RemoteLocation survivor=new RemoteLocation(c);
+            return c.moveToNext()?null:survivor;
         }
     }
 

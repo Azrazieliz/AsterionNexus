@@ -1400,16 +1400,15 @@ internal object NexusDownloadV11Runtime {
                                 }
                             }}
                         }
-                        val original=canonical.copy(metadata=provenance.toString())
                         // Apply receiving-module rules even when Torrents or
-                        // a custom mixed work supplied the source bytes.
-                        val (prepared,sha)=if(original.module=="Books"){
-                            val language=provenance.optString("language").ifBlank{
-                                original.memberIds.mapNotNull{id->w.members.singleOrNull{it.id==id}?.let{json(it.metadata).optString("language").takeIf(String::isNotBlank)}}
-                                    .distinct().singleOrNull()?:json(w.metadata).optString("language")
-                            }
-                            NexusDownloadV11EnglishAdmission.prepare(c,original,sourceSha,language,groupDir,stop)
-                        }else original to sourceSha
+                        // a custom mixed work supplied source bytes. Never
+                        // conflate one known member with unknown/mixed spans.
+                        val (prepared,sha)=if(canonical.module=="Books"){
+                            val original=canonical.copy(metadata=provenance.toString())
+                            val assessed=NexusDownloadV11BookLanguage.assess(w,original,englishChapters.keys+retainedPages.keys)
+                            provenance.put("sourceLanguageAssessment",assessed.provenance.put("sourcePackageSha256",sourceSha).put("sourcePackageBytes",canonical.file.length()))
+                            NexusDownloadV11EnglishAdmission.prepare(c,original.copy(metadata=provenance.toString()),sourceSha,assessed.sourceHint,groupDir,stop)
+                        }else canonical.copy(metadata=provenance.toString()) to sourceSha
                         val output=if(w.module=="Books")NexusDownloadV11BookReplacement.prepare(c,store,w,prepared,files,
                             hashes+mapOf(prepared.file.canonicalFile to sha),groupDir,stop,retainedPages,englishChapters)
                             else NexusDownloadV11MediaReplacement.prepare(c,store,w,prepared,sha,groupDir,stop)

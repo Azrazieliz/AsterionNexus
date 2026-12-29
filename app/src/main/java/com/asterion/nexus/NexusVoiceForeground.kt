@@ -117,6 +117,10 @@ internal class NexusVoiceForeground private constructor(
             // Neither makes unlabelled recordings authoritative speech or
             // performer supervision; those roles still come from this intake.
             NexusSelfTraining.acousticFoundation(c,signal,studio)?.let{return it}
+            // A real independently observed locally selected acoustic head
+            // uses the same native foundation contract. Actual signed speech
+            // and singing supervision still controls the full Voice course.
+            NexusLocalVoiceCurriculum.latestParent(c,studio,signal)?.let{return it}
             val scope=NexusLibraryNativeTraining.exactSource("",NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)))?:return null
             if(NexusArtworkTrainingSetup.voiceAcousticConsent(c,scope.account)==null)return null
             val parent=NexusArtworkPartitions.latestVoiceAcousticParent(c,scope.account,studio)?:return null

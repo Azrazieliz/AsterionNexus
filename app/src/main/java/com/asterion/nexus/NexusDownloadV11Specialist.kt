@@ -462,7 +462,8 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             }
             val member=exact.members.singleOrNull{ext(it.name) in setOf("epub","zip","cbz")}
                 ?:error("Required volume is not a single complete supported book original")
-            member.copy(metadata=metadata(member.metadata)
+            val attested=NexusDownloadV11BookLanguage.singleVolumeEvidence(exact,member)
+            attested.copy(metadata=metadata(attested.metadata)
                 .put("volumeOrdinal",i+1).put("originalVolumeLabel",declared.optString("volumeNumber",declared.optString("position")))
                 .put("volumeSource",url).put("volumeIdentity",exact.identity).put("volumeEdition",exact.edition)
                 .apply{if(!samePublisher)put("crossSourceBookVolume",JSONObject().put("sourceId",volumeSource.id).put("url",url)
@@ -483,7 +484,7 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             val details=metadata(member.metadata)
             val stableMember=id(stable,canonicalTitleAddress(details.getString("volumeSource")))
             val name="volume-"+stableMember.take(24)+"."+ext(member.name)
-            member.copy(id=stableMember,name=name,relativePath=name)
+            NexusDownloadV11BookLanguage.rekey(member,stableMember).copy(name=name,relativePath=name)
         }
         return completeBookRoster(stable.copy(completeInventory=true,members=roster,kind=mode,
             metadata=metadata(stable.metadata).put("bookFormat",mode)
@@ -991,7 +992,7 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             }else if(written&&members.all{it.method=="novel-text"}){
                 val chapters=ordered(members,"chapterOrdinal")
                 NovelEpubParser.writeEpubStreaming(temp.outputStream(),work.title,work.identity+"|"+work.edition,
-                    chapters.map{metadata(it.metadata).getString("chapterTitle")}){i->
+                    chapters.map{metadata(it.metadata).getString("chapterTitle")},sourceLanguage="und"){i->
                     active(stop)
                     val member=chapters[i];val row=JSONObject(files.getValue(member.id).readText())
                     require(row.getString("source")==member.url)

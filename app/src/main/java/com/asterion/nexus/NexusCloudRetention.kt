@@ -182,7 +182,7 @@ object NexusCloudRetention{
 
     private fun selectedBacking(registry:NexusRegistry,item:NexusRegistry.Item)=
         NexusSelectedCloudBacking.recorded(item.sourceKind=="cloud-verified",
-            {registry.exactVerifiedCloudLocation(item)},{registry.corpusEvictedLocation(item)})
+            {registry.exactVerifiedCloudLocation(item)},{registry.recordedEvictionReadSurvivor(item)})
 
     private fun NexusRegistry.RemoteLocation.witness()=
         NexusSelectedCloudBacking.Witness(account,fsId,path,length,sha256,md5)
@@ -215,7 +215,7 @@ object NexusCloudRetention{
         val registry=NexusRegistry(context)
         if(item.sourceKind!="cloud-verified"&&registry.localPresent(item)){
             if(registry.verifyOriginal(item))return
-            if(registry.localPresent(item))throw IOException("Local original failed integrity verification")
+            if(registry.localPresent(item)&&registry.recordedEvictionReadSurvivor(item)==null)throw IOException("Local original failed integrity verification")
         }
         val selected=SelectedSource(context,item)
         ReadBinding(context,selected.remote).checkPrefix()
@@ -230,7 +230,7 @@ object NexusCloudRetention{
         if(item.sourceKind!="cloud-verified"&&registry.localPresent(item))try{
             check(registry.verifyOriginal(item)){"CBR source verification failed"}
             return NexusRarBook(registry.original(item))
-        }catch(error:Exception){if(registry.localPresent(item))throw error}
+        }catch(error:Exception){if(registry.localPresent(item)&&registry.recordedEvictionReadSurvivor(item)==null)throw error}
         return openSelected(context,item,::openCloud)
     }
 
@@ -239,8 +239,9 @@ object NexusCloudRetention{
      * device-only behavior is retained on the local branch. */
     @JvmStatic @Throws(IOException::class)
     fun openProcessingDescriptor(context:Context,item:NexusRegistry.Item):ParcelFileDescriptor{
+        val registry=NexusRegistry(context)
         val remote=item.sourceKind=="cloud-verified" ||
-            (item.sourceKind!=NexusDeviceEpisodes.KIND&&!NexusRegistry(context).localPresent(item))
+            (item.sourceKind!=NexusDeviceEpisodes.KIND&&(!registry.localPresent(item)||registry.recordedEvictionReadSurvivor(item)!=null))
         if(remote)return openExactRemote(context,item)
         return context.contentResolver.openFileDescriptor(NexusLibraryProvider.uriForItem(context,item),"r")
             ?:throw IOException("Verified original unavailable")
@@ -255,12 +256,15 @@ object NexusCloudRetention{
         }
         active()
         if(item.sourceKind!="cloud-verified"&&registry.localPresent(item)&&!registry.isPublicationStaging(item.sha256)){
-            val file=registry.original(item)
-            check(NexusOriginalStore.matches(file,item.length,item.sha256){active()}){
-                "Local original failed integrity verification"
+            val file=try{registry.original(item)}catch(e:IOException){
+                if(registry.recordedEvictionReadSurvivor(item)==null)throw e
+                null
             }
-            active()
-            return ProcessingFile(file)
+            if(file!=null&&NexusOriginalStore.matches(file,item.length,item.sha256){active()}){
+                active()
+                return ProcessingFile(file)
+            }
+            if(registry.recordedEvictionReadSurvivor(item)==null)throw IOException("Local original failed integrity verification")
         }
         val cache=context.cacheDir
         fun reserve(remaining:Long){

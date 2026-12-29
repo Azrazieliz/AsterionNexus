@@ -721,7 +721,7 @@ class NduTeraboxClient private constructor(private val app:Context,private val a
             val row=files.optJSONObject(i)?:continue
             val size=row.optLong("size",0L)
             if(row.optInt("isdir",0)!=0 || size<=0L ||
-                row.optLong("fs_id",0L)<=0L)continue
+                com.openlocal.office.core.FgCloudRevision.number(row,"fs_id",0L)<=0L)continue
             val name=row.optString("path")
             if(!name.startsWith(directory+"/"))continue
             count++

@@ -121,6 +121,20 @@ public final class NexusLibraryProvider extends ContentProvider {
                 try{return NexusCloudRetention.openExactRemote(getContext(),item);}
                 finally{android.os.Binder.restoreCallingIdentity(identity);}
             }
+            // The exact certified remote survivor is authoritative once
+            // the eviction receipt exists. A stale local inode (even one
+            // of the same size) must not shadow it or be silently repaired.
+            if(registry.recordedEvictionReadSurvivor(item)!=null){
+                long identity=android.os.Binder.clearCallingIdentity();
+                try{return NexusCloudRetention.openExactRemote(getContext(),item);}
+                catch(Exception unavailable){
+                    // An existing, independently verified local original is
+                    // still usable during temporary remote failure; do not
+                    // fall back to damaged bytes or another remote copy.
+                    if(!registry.localPresent(item)||!registry.verifyOriginal(item))throw unavailable;
+                    return ParcelFileDescriptor.open(registry.original(item),ParcelFileDescriptor.MODE_READ_ONLY);
+                }finally{android.os.Binder.restoreCallingIdentity(identity);}
+            }
             if(registry.localPresent(item))try{
                 return ParcelFileDescriptor.open(registry.original(item),ParcelFileDescriptor.MODE_READ_ONLY);
             }catch(IOException changed){

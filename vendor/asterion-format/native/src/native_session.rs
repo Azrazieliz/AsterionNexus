@@ -1856,6 +1856,7 @@ impl NativeSession {
                     Some("ordinaryMotifOpenContext")=>recognition_concepts::ordinary_motifs::associate_open_context(&q,&mut numerical,&cancel)?,
                     Some("temporalResidualObserve")=>temporal_study::observe(&q,&mut numerical,&cancel)?,
                     Some("temporalResidualFit")=>temporal_study::fit(&q,&mut numerical,&cancel)?,
+                    Some("videoJunkVisualFit")=>temporal_study::junk_fit(&q,&mut numerical,&cancel)?,
                     Some("fit")=>{
                         let mut model=recognition_concepts::fit(&q,&mut numerical,&cancel)?;
                         model["producerNamespace"]=json!(self.source.namespace());

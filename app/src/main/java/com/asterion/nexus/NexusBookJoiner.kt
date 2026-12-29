@@ -27,7 +27,7 @@ internal class NexusBookJoiner(private val output:File,private val title:String,
     private val manifest=ArrayList<Item>()
     private val spine=ArrayList<Spine>()
     private val nav=ArrayList<Pair<String,String>>()
-    private val languages=linkedSetOf<String>()
+    private val volumeLanguages=ArrayList<String?>()
     private val progression=linkedSetOf<String>()
     private var pages=0L
     private var volumes=0
@@ -116,7 +116,8 @@ internal class NexusBookJoiner(private val output:File,private val title:String,
                 return safePath(target.path)
             }
             val metadata=packageDoc.getElementsByTagNameNS("*","language")
-            for(i in 0 until metadata.length)metadata.item(i).textContent.trim().takeIf{it.isNotBlank()}?.let{languages.add(it)}
+            val declarations=(0 until metadata.length).mapNotNull{NexusBookEnglishStaging.language(metadata.item(it).textContent)}.toSet()
+            volumeLanguages.add(declarations.singleOrNull())
             val items=packageDoc.getElementsByTagNameNS("*","item")
             val byId=linkedMapOf<String,Item>()
             for(i in 0 until items.length){
@@ -185,7 +186,8 @@ internal class NexusBookJoiner(private val output:File,private val title:String,
             check(manifest.size==declared.size&&manifest.all{(it.fallback==null||it.fallback in declared)&&
                 (it.overlay==null||it.overlay in declared)})
             write("META-INF/container.xml","""<?xml version="1.0" encoding="UTF-8"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="package.opf" media-type="application/oebps-package+xml"/></rootfiles></container>""".toByteArray())
-            val language=languages.firstOrNull()?:"und"
+            val language=volumeLanguages.takeIf{it.size==volumes&&it.all{value->value!=null}}
+                ?.distinct()?.singleOrNull()?:"und"
             val identifier="urn:uuid:"+java.util.UUID.nameUUIDFromBytes((title+manifest.joinToString{it.id+it.href}).toByteArray())
             val modified=constructionModified.toString()
             val opf=buildString{

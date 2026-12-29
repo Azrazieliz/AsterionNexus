@@ -93,7 +93,7 @@ internal object NexusCloudArchiveExtraction {
                 }
                 if(fold(leaf)==fold(name)){
                     check(match==null&&listed==path&&leaf==name){"Destination contains a colliding name: "+name}
-                    val id=row.getLong("fs_id");val type=row.getInt("isdir")
+                    val id=com.openlocal.office.core.FgCloudRevision.number(row,"fs_id",-1L);val type=row.getInt("isdir")
                     check(id>0&&type in 0..1){"Destination identity unavailable"}
                     match=Child(Folder(listed,id),type==1)
                 }

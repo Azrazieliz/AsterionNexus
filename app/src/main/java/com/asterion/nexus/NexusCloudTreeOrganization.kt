@@ -99,7 +99,7 @@ internal object NexusCloudTreeOrganization {
             val rows=client.listPage(directory,page)
             for(i in 0 until rows.length()){
                 val row=rows.getJSONObject(i);val path=row.getString("path")
-                val objectId=row.getLong("fs_id");val kind=row.getInt("isdir")
+                val objectId=FgCloudRevision.number(row,"fs_id",-1L);val kind=row.getInt("isdir")
                 val name=row.getString("server_filename")
                 check(NexusCloudOperations.target(directory,name)==path&&paths.add(path)&&ids.add(objectId)&&
                     objectId>0&&kind in 0..1){"Incomplete or changing folder listing"}
@@ -130,9 +130,9 @@ internal object NexusCloudTreeOrganization {
     internal fun fileNode(client:FgTeraboxClient,scope:String,child:Child,relative:String,
                          hash:Boolean,stop:AtomicBoolean):Node{
         active(stop,client,scope)
-        val before=client.fileDetails(child.path)
+        val before=client.selectedFileMetadata(child.path)
         val size=before.getLong("size");val modified=FgCloudRevision.fromProviderSeconds(before.optLong("server_mtime",-1))
-        check(before.getString("path")==child.path&&before.getInt("isdir")==0&&before.getLong("fs_id")==child.id&&
+        check(before.getString("path")==child.path&&before.getInt("isdir")==0&&FgCloudRevision.number(before,"fs_id",-1L)==child.id&&
             size==child.bytes&&size>=0L&&(child.modified<=0||modified==child.modified)){"Selected file changed"}
         val md5=NexusCloudObservation.checksum(before)
         var sha=""
