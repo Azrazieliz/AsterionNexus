@@ -122,6 +122,26 @@ class NexusPersonalUnderstandingTest {
         assertFalse(u.dependencyTerms(query.copy(facets=listOf(NexusPersonalUnderstanding.Facet("subject","character","name"))))
             .any{it.startsWith("transfer:")})
     }
+    @Test fun genuineForwardJudgmentsCanQualifyTemporalAdaptation() {
+        fun item(i:Int,preferred:Boolean)=NexusPersonalUnderstanding.Work("artworks","dated-$i","dated-group-$i",listOf(
+            NexusPersonalUnderstanding.Facet("treatment","lighting","same-lighting"),
+            NexusPersonalUnderstanding.Facet("treatment","expression",if(preferred)"legible"else "obscured")))
+        val observed=(1..80).map{i->
+            val high=i%2==0
+            val score=(if(high)98 else 48)-(i/2)
+            NexusPersonalUnderstanding.Example(item(i,high),score,"dated-owner-$i",1000L+i*100)
+        }
+        val query=item(400,true)
+        val undated=NexusPersonalUnderstanding.Transfer.predict(query,observed.map{it.copy(observedAt=0)},1)
+        val adapted=NexusPersonalUnderstanding.Transfer.predict(query,observed,1)
+        assertNotNull(undated);assertNotNull(adapted)
+        assertTrue(adapted!!.family!!.contains("chronological-adaptation"))
+        assertTrue(adapted.rating<undated!!.rating)
+        assertFalse(undated.family!!.contains("chronological-adaptation"))
+        val stable=observed.map{it.copy(score=if(it.work.facets.last().value=="legible")86 else 14)}
+        val stableForecast=NexusPersonalUnderstanding.Transfer.predict(query,stable,1)!!
+        assertFalse(stableForecast.family!!.contains("chronological-adaptation"))
+    }
     @Test fun temporalChangeRequiresDatedIndependentEvidenceAndNeverPredictionLabels() {
         fun point(i:Int,value:Double,first:Long,last:Long=first,cohort:String="group-$i")=
             NexusPersonalUnderstanding.DatedEffect(value,first,last,listOf("owner-$i"),setOf(cohort))

@@ -677,7 +677,12 @@ internal object NexusOriginalInitiative {
                 if(continuity!=null){
                     if(w.getString("profile")=="E05")append("\nContinue an existing original musical project with a new composition and musical identity, without reproducing the earlier score or recording. Prior original direction: ")
                     else append("\nContinue an existing original universe from the verified authored passage, not a copied external work. Respect the established events. ")
-                    append(continuity.getString("excerpt"))
+                    if(w.getString("profile")=="E07"&&continuity.has("series")){
+                        val projection=validateSeries(c,w,signal).orEmpty()
+                        append(NexusOriginalSeriesText.tail(continuity.getString("excerpt"),NexusIntegratedExecutables.writingWindow(c).first/5))
+                        if(projection.isNotBlank())append("\nWorking prior-volume chronology, not accepted canon. Respect changes and contradictions in their source order:\n").append(projection)
+                        append("\nDevelop a distinct next volume with new conflict and consequences, not a recap or rewrite.")
+                    }else append(continuity.getString("excerpt"))
                     val identity=continuity.optJSONObject("workingIdentity")
                     if(identity!=null){
                         append("\nPreviously observed original character candidate: ").append(identity.getString("identity"))
@@ -814,6 +819,8 @@ internal object NexusOriginalInitiative {
         val request=w.optJSONObject("writingRequest")?.let{NexusWritingCreative.Request.read(it)}?:run{
             val concept=authoredBrief(w)
             val previous=w.optJSONObject("source")?.getString("excerpt")
+            val history=if(!w.has("explicitBrief")&&w.optJSONObject("source")?.has("series")==true)
+                validateSeries(c,w,signal)else null
             val genres=mutableListOf<String>()
             val evidence=w.getJSONObject("preference").getJSONArray("features")
             for(i in 0 until evidence.length()){
@@ -822,7 +829,12 @@ internal object NexusOriginalInitiative {
                     f.optDouble("confidence",0.0)>0&&f.optString("kind")=="owner-statement"&&
                     (f.optJSONArray("relationships")?.length()?:0)==0)f.optString("value").takeIf{it.isNotBlank()}?.let(genres::add)
             }
-            val raw=concept+(previous?.let{"\nPrevious original work's exact passage: "+it}?:"")
+            val raw=concept+(previous?.let{
+                "\nPrevious original work's exact passage: "+(if(history==null)it else
+                    NexusOriginalSeriesText.tail(it,NexusIntegratedExecutables.writingWindow(c).first/5))
+            }?:"")+(history?.takeIf{it.isNotBlank()}?.let{
+                "\nWorking prior-volume chronology; preserve established consequences, not owner-accepted canon:\n"+it
+            }?:"")
             val sources=exactKnowledge(c,w,signal).filter{it.optString("profile") in setOf("K01","K02","K03")}
                 .map{NexusWritingCreative.Source.read(it)}
             val kind=w.optString("writingKind").takeIf{it.isNotBlank()}?.let{NexusWritingCreative.Kind.read(it)}?:NexusWritingCreative.Kind.NOVEL
@@ -833,6 +845,7 @@ internal object NexusOriginalInitiative {
             // Bound before native publication can observe the manuscript.
             w.put("writingRequest",built.wire());put(c,w);built
         }
+        if(!w.has("explicitBrief")&&w.optJSONObject("source")?.has("series")==true)validateSeries(c,w,signal)
         val initial=NexusWritingCreativePlanning.prepare(c,pin,project,request,signal){}
         var plan=initial
         var record=NexusWritingSequence.runOriginal(c,pin,project,plan,signal){}
@@ -1278,6 +1291,82 @@ internal object NexusOriginalInitiative {
             throw e
         }
     }
+    private fun priorNovel(c:Context,row:JSONObject,signal:CancellationSignal):NexusWritingEditorial.Draft{
+        require(row.getString("profile")=="E07"&&row.getString("phase")=="finished"&&
+            row.optJSONObject("writingRequest")?.optString("kind")==NexusWritingCreative.Kind.NOVEL.wire)
+        val exact=row.getJSONObject("result")
+        val uri=Uri.Builder().scheme("content").authority(c.packageName+".generated-content").appendPath("E07")
+            .appendPath(exact.getString("id")).appendPath(exact.getString("file")).build()
+        val (saved,_)=NexusIntegratedResults.resolve(c,uri)
+        require(saved.sha==exact.getString("sha")&&saved.project==row.getString("project"))
+        return NexusWritingEditorial.open(c,saved,signal)
+    }
+    /** Build the working series context from the exact selected prior
+     * volumes, never from other universes or an imagined accepted canon.
+     * The ledger records every parent and selected verified source claim;
+     * only the bounded projection fits in the acquired Writing request. */
+    private fun seriesContext(c:Context,latest:JSONObject,signal:CancellationSignal):JSONObject{
+        val project=latest.getString("project");var row=latest
+        val chain=mutableListOf<JSONObject>();val seen=hashSetOf<String>()
+        while(true){
+            signal.throwIfCanceled()
+            require(seen.add(row.getString("id"))&&row.getString("project")==project)
+            val draft=priorNovel(c,row,signal)
+            chain.add(JSONObject().put("work",row.getString("id")).put("exact",p.copy(row.getJSONObject("result")))
+                .put("sections",draft.sections.size))
+            val parent=row.optJSONObject("source")?:break
+            val prior=checkNotNull(load(c,parent.getString("id")))
+            require(prior.getString("project")==project&&p.same(parent.getJSONObject("source"),prior.getJSONObject("result")))
+            row=prior
+        }
+        chain.reverse()
+        val budget=NexusIntegratedExecutables.writingWindow(c).first/5
+        val witnesses=JSONArray();val projection=StringBuilder()
+        // Prefer most recent observed state, then opening/middle events in
+        // earlier volumes where budget permits; present retained facts in
+        // actual volume/section order so changes are not merged as simultaneity.
+        val entries=mutableListOf<Triple<Int,JSONObject,String>>()
+        val perVolume=chain.map{volume->
+            NexusOriginalStoryState.volumeClaims(c,project,volume.getJSONObject("exact").getString("sha"),maxOf(2,budget/90)).asReversed()
+        }
+        // Round-robin recent to old volumes: no single long volume gets
+        // every available witness solely because it has more assertions.
+        val rounds=perVolume.maxOfOrNull{it.size}?:0
+        for(round in 0 until rounds)for(i in chain.indices.reversed()){
+            signal.throwIfCanceled()
+            val source=chain[i].getJSONObject("exact").getString("sha")
+            val claim=perVolume[i].getOrNull(round)?:continue
+            require(claim.getString("sourceSha256")==source&&claim.optBoolean("ownerAccepted")==false)
+            val atom=claim.getJSONObject("claim").getJSONObject("atom")
+            val line="Volume "+(i+1)+", section "+claim.getInt("section")+": "+p.canonical(atom)+"\n"
+            if(p.utf8(projection.toString()+line).size>budget)continue
+            projection.append(line);entries.add(Triple(i,claim,line))
+        }
+        val ordered=entries.sortedWith(compareBy<Triple<Int,JSONObject,String>>{it.first}.thenBy{it.second.getInt("section")})
+        ordered.forEach{(volume,claim,_)->witnesses.put(JSONObject().put("volume",volume+1).put("claim",claim))}
+        return JSONObject().put("schema","nexus.original-series-continuity/1").put("project",project)
+            .put("volumes",JSONArray(chain)).put("selected",witnesses).put("projection",ordered.joinToString(""){it.third})
+            .put("ownerAccepted",false)
+    }
+    private fun validateSeries(c:Context,w:JSONObject,signal:CancellationSignal):String?{
+        val source=w.optJSONObject("source")?:return null
+        val series=source.optJSONObject("series")?:return null
+        require(series.getString("schema")=="nexus.original-series-continuity/1"&&!series.getBoolean("ownerAccepted")&&
+            series.getString("project")==source.getString("project")&&p.digest(series)==source.getString("seriesSha"))
+        val volumes=series.getJSONArray("volumes");require(volumes.length()>0)
+        var previous:JSONObject?=null
+        for(i in 0 until volumes.length()){
+            val volume=volumes.getJSONObject(i);val row=checkNotNull(load(c,volume.getString("work")))
+            require(row.getString("project")==series.getString("project")&&p.same(row.getJSONObject("result"),volume.getJSONObject("exact")))
+            if(previous!=null){
+                val parent=row.getJSONObject("source")
+                require(parent.getString("id")==previous.getString("work")&&p.same(parent.getJSONObject("source"),previous.getJSONObject("exact")))
+            }
+            require(priorNovel(c,row,signal).sections.size==volume.getInt("sections"));previous=volume
+        }
+        require(previous?.getString("work")==source.getString("id")&&p.same(checkNotNull(previous).getJSONObject("exact"),source.getJSONObject("source")))
+        return series.getString("projection")
+    }
     private fun continuation(c:Context,profile:String,signal:CancellationSignal,derivedOnly:Boolean=false):JSONObject?{
         // Alternate new worlds and earlier continuity. Only exact completed
         // authored prose may be carried forward. This is not owner-approved canon.
@@ -1285,6 +1374,7 @@ internal object NexusOriginalInitiative {
         val sourceProfile=if(profile=="E05")"E05"else "E07"
         val prior=read(c){db->rows(db,"profile=? AND phase='finished'",arrayOf(sourceProfile),"updated DESC","12")}
         for(item in prior){
+            if(profile=="E07"&&item.optJSONObject("writingRequest")?.optString("kind")!=NexusWritingCreative.Kind.NOVEL.wire)continue
             if(derivedOnly&&(item.has("explicitBrief")||item.has("derivedBrief")||!item.has("selected")||!item.has("ideation")))continue
             val project=item.getString("project")
             if(read(c){db->rows(db,"project=? AND phase NOT IN ('finished','unfinished','withdrawn')",arrayOf(project),limit="1").isNotEmpty()})continue
@@ -1316,6 +1406,10 @@ internal object NexusOriginalInitiative {
                 // Only a native-observed identity actually named in this
                 // exact working passage may condition the next work.
                 NexusOriginalStoryState.matchIdentity(c,project,saved.sha,page.text,index+1)?.let{context.put("workingIdentity",it)}
+                if(profile=="E07"){
+                    val series=seriesContext(c,item,signal)
+                    context.put("series",series).put("seriesSha",p.digest(series))
+                }
                 return context
             }catch(e:OperationCanceledException){throw e}catch(_:Exception){}
         }

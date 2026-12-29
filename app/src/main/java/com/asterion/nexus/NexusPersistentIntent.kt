@@ -460,9 +460,22 @@ internal object NexusPersistentIntent {
         }
         if(work==null){
             if(avoidsRecurringRejected(row)&&!row.optBoolean("automaticRetry")){
-                val pair=try{recurringPair(c,row,signal)}
-                catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){deferred(c,row,"producer-unavailable",15);return false}
+                val deterministic=deterministicWork(row)
+                // Interruption can have committed an actual earlier producer
+                // enrollment before the objective journal binds it. Rejoin it
+                // rather than blocking its good frozen pair because the current
+                // selector has since rolled back.
+                val enrolled=NexusOriginalInitiative.objectiveStatus(c,deterministic)
+                val pair=try{
+                    if(enrolled!=null){
+                        require(enrolled.optString("objective")==id&&enrolled.optString("objectiveRevision")==generation)
+                        val p=enrolled.optString("producerSha");val i=enrolled.optString("ideationProducerSha")
+                        require(NexusCorpusProtocol.sha.matches(p)&&(i.isEmpty()||NexusCorpusProtocol.sha.matches(i)))
+                        p to i
+                    }else recurringPair(c,row,signal)
+                }catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){deferred(c,row,"producer-unavailable",15);return false}
                 if(rejectedPair(c,row,pair.first,pair.second)){
+                    if(enrolled!=null)return waitForRecurringProducer(c,row,deterministic,pair.first,pair.second)
                     deferRecurringProducer(c,row,pair.first,pair.second);return false
                 }
             }

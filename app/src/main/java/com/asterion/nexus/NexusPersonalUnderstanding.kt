@@ -1195,6 +1195,88 @@ internal object NexusPersonalUnderstanding {
             val safe=source.filter{candidate->rows.none{it.work.cohort==candidate.work.cohort||it.work.identity==candidate.work.identity}}
             return fitResidual(rows,q,key){work,_,excluded->crossMediaSignal(work,safe,excluded)}
         }
+        private data class ChronologicalFit(val fraction:Double,val error:Double,val base:Double,val tested:Int)
+        private val chronologyFits=object:LinkedHashMap<String,ChronologicalFit?>(16,0.75f,true){
+            override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,ChronologicalFit?>?)=size>48
+        }
+        private fun temporalWeights(rows:List<Example>,fraction:Double,base:DoubleArray):DoubleArray {
+            val dates=rows.map{it.observedAt}.filter{it>0}
+            if(dates.isEmpty())return base
+            val latest=dates.max();val span=(latest-dates.min()).toDouble()
+            if(span<=0)return base
+            return DoubleArray(base.size){i->
+                // Unknown date is not a stale or new vote. Calibrated
+                // relative decay uses observed history, no fixed expiration.
+                if(rows[i].observedAt<=0)base[i]
+                else base[i]*exp(-ln(2.0)*(latest-rows[i].observedAt).toDouble()/(span*fraction))
+            }
+        }
+        /** Qualify adaptive recency only by forecasting genuine later
+         * owner judgments with an entirely earlier model and evidence.
+         * Cohorts crossing time boundaries never enter both sides; a
+         * changed dated opinion is not fabricated from a previous forecast. */
+        private fun fitChronology(rows:List<Example>):ChronologicalFit? {
+            val groups=rows.groupBy{it.work.cohort}
+            val dated=groups.filterValues{items->items.all{it.observedAt>0}}
+            if(dated.size<14||dated.size*4<groups.size*3)return null
+            val ordered=dated.keys.sortedWith(compareBy<String>({dated.getValue(it).minOf{row->row.observedAt}},{it}))
+            val sealStart=ordered.size-maxOf(3,ordered.size/5)
+            val trialStart=sealStart-maxOf(3,ordered.size/5)
+            if(trialStart<8)return null
+            // Cheap study trigger only. Avoid the chronological validation
+            // workload for a stable population. Within-fact differences
+            // also detect opposite shifts hidden by the overall average.
+            val earlyGroups=ordered.take(ordered.size/2)
+            val recentGroups=ordered.drop(ordered.size/2)
+            fun period(keys:List<String>):Map<String,Double> {
+                val cells=linkedMapOf<String,MutableList<Double>>()
+                for(key in keys){
+                    val items=dated.getValue(key)
+                    cells.getOrPut("overall"){mutableListOf()}.add(items.map{it.score}.average())
+                    val facts=items.flatMap{e->contrastFacets(e.work).map{term(it) to e.score}}.groupBy({it.first},{it.second})
+                    for((f,values)in facts)cells.getOrPut(f){mutableListOf()}.add(values.average())
+                }
+                return cells.filterValues{it.size>=3}.mapValues{it.value.average()}
+            }
+            val earlier=period(earlyGroups);val later=period(recentGroups)
+            if(earlier.keys.intersect(later.keys).none{abs(earlier.getValue(it)-later.getValue(it))>=5.0})return null
+            val key=sha("temporal:"+rows.joinToString("\u001e"){it.event+":"+sha(workJson(it.work).toString())+":"+it.score+":"+it.observedAt})
+            synchronized(chronologyFits){if(chronologyFits.containsKey(key))return chronologyFits[key]}
+            val fractions=listOf(0.25,0.5,1.0)
+            // Bound spent validation work by taking evenly spaced distinct
+            // chronological groups, not a population or training ceiling.
+            fun representatives(range:IntRange)=if(range.count()<=6)range.toList()
+                else (0..5).map{range.first+it*(range.last-range.first)/5}.distinct()
+            data class Errors(val base:Double,val candidates:List<Double>)
+            fun outcomes(indices:List<Int>):List<Errors> = indices.mapNotNull{index->
+                val held=dated.getValue(ordered[index]);val boundary=held.minOf{it.observedAt}
+                val training=ordered.take(index).filter{k->dated.getValue(k).maxOf{it.observedAt}<boundary}
+                    .flatMap{dated.getValue(it)}
+                // Requalify model choice without any future observations.
+                val q=qualify(training)?:return@mapNotNull null
+                val metric=if(q.mode>=5)metrics(training)else emptyMap()
+                val tests=held.mapNotNull{row->
+                    val similarities=DoubleArray(training.size){i->similarity(row.work,training[i].work,q.mode,metric)}
+                    val plain=weighted(training,similarities)?:return@mapNotNull null
+                    val fits=fractions.map{fraction->weighted(training,temporalWeights(training,fraction,similarities))}
+                    if(fits.any{it==null})return@mapNotNull null
+                    Errors(abs(plain.rating-row.score),fits.map{abs(it!!.rating-row.score)})
+                }
+                if(tests.isEmpty())null else Errors(tests.map{it.base}.average(),
+                    fractions.indices.map{i->tests.map{it.candidates[i]}.average()})
+            }
+            val trials=outcomes(representatives(trialStart until sealStart))
+            val trialBase=trials.map{it.base}.average()
+            val winner=if(trials.size>=3&&trialBase>0.0)fractions.indices.minByOrNull{i->trials.map{it.candidates[i]}.average()}
+                ?.takeIf{i->trials.map{it.candidates[i]}.average()<trialBase*0.9}else null
+            val accepted=winner?.let{i->
+                val sealed=outcomes(representatives(sealStart until ordered.size))
+                val plain=sealed.map{it.base}.average();val improved=sealed.map{it.candidates[i]}.average()
+                if(sealed.size>=3&&plain>0.0&&improved<plain*0.9)ChronologicalFit(fractions[i],improved,plain,sealed.size)else null
+            }
+            synchronized(chronologyFits){chronologyFits[key]=accepted}
+            return accepted
+        }
         fun predict(query:Work,rows:List<Example>,revision:Long,pairs:List<OrdinalExample> = emptyList(),
             features:List<FeatureConstraint> = emptyList(),crossMedia:List<Example> = emptyList()):Estimate? {
             val eligible=rows.filter{it.work.identity!=query.identity&&it.work.cohort!=query.cohort&&compatible(query,it.work)}.sortedBy{it.event}
@@ -1224,13 +1306,24 @@ internal object NexusPersonalUnderstanding {
             val useCross=cross!=null&&crossSignal!=null&&abs(crossSignal.direction)>1e-8
             val adjustment=if(selectedFeature)feature else if(useOrdinal)ordinal else if(useCross)cross else null
             val signal=if(selectedFeature)featSignal else if(useOrdinal)ordSignal else if(useCross)crossSignal else null
-            val score=if(adjustment!=null&&signal!=null)fit.rating+adjustment.coefficient*signal.direction else fit.rating
+            // Do not compose corrections validated against different
+            // baselines. Explicit feature/ordinal/cross-domain corrections
+            // retain their established priority. Temporal adaptation is an
+            // independently competing alternative only.
+            val chronology=if(adjustment==null)fitChronology(eligible)else null
+            val temporal=chronology?.let{weighted(eligible,temporalWeights(eligible,it.fraction,
+                DoubleArray(eligible.size){i->similarity(query,eligible[i].work,q.mode,metric)}))}
+            val score=if(adjustment!=null&&signal!=null)fit.rating+adjustment.coefficient*signal.direction else temporal?.rating?:fit.rating
             val kind=if(selectedFeature)"scoped feature/statement judgments"else if(useOrdinal)"owner comparisons"else "cross-medium treatment contrasts"
             val reason="Independent held-out cohort validation: mean error %.1f (baseline %.1f); %s".format(Locale.ROOT,q.error,q.baseline,names[q.mode])+
-                if(adjustment!=null)"; calibrated %s improve paired sealed error %.1f → %.1f".format(Locale.ROOT,kind,adjustment.baseError,adjustment.adjustedError)else ""
-            val refs=(fit.refs+signal?.refs.orEmpty()).distinct().take(24)
-            return Estimate(score.roundToInt().coerceIn(0,100),confidence,revision,fit.support,reason,refs,
-                family=families[q.mode]+if(selectedFeature)"+feature-calibrated"else if(useOrdinal)"+ordinal-calibrated"else if(useCross)"+cross-medium-calibrated"else "")
+                if(adjustment!=null)"; calibrated %s improve paired sealed error %.1f → %.1f".format(Locale.ROOT,kind,adjustment.baseError,adjustment.adjustedError)
+                else if(temporal!=null&&chronology!=null)"; chronological held-out adaptation improved %.1f → %.1f".format(Locale.ROOT,chronology.base,chronology.error)else ""
+            val finalFit=temporal?:fit
+            val refs=(finalFit.refs+signal?.refs.orEmpty()).distinct().take(24)
+            val effectiveConfidence=if(temporal!=null&&chronology!=null)min(confidence,min(1.0,temporal.weight/4)*
+                min(1.0,chronology.tested/6.0)*(1.0-chronology.error/50).coerceIn(0.0,1.0))else confidence
+            return Estimate(score.roundToInt().coerceIn(0,100),effectiveConfidence,revision,finalFit.support,reason,refs,
+                family=families[q.mode]+if(selectedFeature)"+feature-calibrated"else if(useOrdinal)"+ordinal-calibrated"else if(useCross)"+cross-medium-calibrated"else if(temporal!=null)"+chronological-adaptation"else "")
         }
     }
 

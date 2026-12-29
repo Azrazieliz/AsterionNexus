@@ -25,7 +25,7 @@ internal object NexusLocalMediaPreference {
     private val videoDomains=setOf("artworks","cosplays","porn","hentai")
     private val p=NexusCorpusProtocol
     private fun norm(s:String)=s.lowercase(Locale.ROOT)
-    private class Queue(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-local-media-preference.db",null,1){
+    private class Queue(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-local-media-preference.db",null,1),java.io.Closeable{
         override fun onCreate(db:SQLiteDatabase){db.execSQL("CREATE TABLE pending(sha TEXT PRIMARY KEY, due INTEGER NOT NULL DEFAULT 0)")}
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("Unsupported media study schema")
     }
@@ -99,7 +99,7 @@ internal object NexusLocalMediaPreference {
     fun advance(c:Context,signal:CancellationSignal):Boolean{
         val sha=Queue(c).use{h->h.readableDatabase.rawQuery("SELECT sha FROM pending WHERE due<=? ORDER BY due,sha LIMIT 1",arrayOf(System.currentTimeMillis().toString())).use{if(it.moveToFirst())it.getString(0)else null}}?:return false
         val complete=try{observe(c,sha,signal)}catch(e:OperationCanceledException){throw e}catch(_:Exception){signal.throwIfCanceled();false}
-        Queue(c).use{h->if(complete)h.writableDatabase.delete("pending","sha=?",arrayOf(sha))else h.writableDatabase.execSQL("UPDATE pending SET due=? WHERE sha=?",arrayOf(System.currentTimeMillis()+86400000L,sha))}
+        Queue(c).use{h->if(complete)h.writableDatabase.delete("pending","sha=?",arrayOf(sha))else h.writableDatabase.execSQL("UPDATE pending SET due=? WHERE sha=?",arrayOf<Any>(System.currentTimeMillis()+86400000L,sha))}
         return complete
     }
     private fun observe(c:Context,sha:String,signal:CancellationSignal):Boolean{

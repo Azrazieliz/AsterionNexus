@@ -182,6 +182,29 @@ internal object NexusOriginalStoryState {
             finally{h.close()}
         }
     }
+    /** A bounded representative chronological selection of actual source
+     * assertions, retaining their exact witnesses. No title/tag inference.
+     * Sample from across the original volume, not just its final page. */
+    fun volumeClaims(c:Context,project:String,sourceSha:String,maximum:Int):List<JSONObject>{
+        require(maximum>0&&p.sha.matches(sourceSha))
+        val h=Db(c.applicationContext)
+        try{
+            val db=h.readableDatabase
+            val count=db.rawQuery("SELECT sections FROM sources WHERE project=? AND sha=? AND ready=1",arrayOf(project,sourceSha)).use{
+                if(it.moveToFirst())it.getInt(0)else 0
+            }
+            if(count<=0)return emptyList()
+            val sections=if(count<=maximum)(1..count).toList()else List(maximum){i->
+                if(maximum==1)count else (1L+i.toLong()*(count-1)/(maximum-1)).toInt()
+            }
+            return sections.flatMap{section->
+                db.rawQuery("SELECT body FROM claims WHERE project=? AND sha=? AND section=? ORDER BY id LIMIT 1",
+                    arrayOf(project,sourceSha,section.toString())).use{q->
+                    if(q.moveToFirst())listOf(JSONObject(q.getString(0)))else emptyList()
+                }
+            }
+        }finally{h.close()}
+    }
     fun witnesses(c:Context,project:String,sourceSha:String,identity:String,scope:String,parser:String,offset:Int=0,limit:Int=30,section:Int?=null):List<JSONObject>{
         require(offset>=0&&limit>0&&p.sha.matches(sourceSha)&&(section==null||section>0))
         val helper=Db(c.applicationContext)
