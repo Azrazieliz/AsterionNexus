@@ -722,7 +722,9 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
             let graph=graphs.get(field(stage,"graph")?).ok_or("E_MODEL: actual selected owned graph")?;
             for descriptor in graph["parameters"].as_object().ok_or("E_MODEL: selected parameter correspondence")?.values(){needed.insert(field(descriptor,"acquisitionKey")?.to_owned());}
         }
-        if !trainable.is_subset(&needed){return Err("E_MODEL: selected acquisition parameter has no selected native graph path".into());}
+        let omitted=trainable.difference(&needed).cloned().collect::<BTreeSet<_>>();
+        let retained_bank=recipe.get("retainedBankPolicy");
+        if !omitted.is_empty()&&retained_bank.is_none(){return Err("E_MODEL: selected acquisition parameter has no selected native graph path".into());}
         let program_digest=hash_value("native-acquisition-program",program,b,c)?;
         let recipe_digest=hash_value("native-acquisition-recipe",recipe,b,c)?;
         let bank_identity=batch.map(|bank|json!({"corpus":bank.identity,"stageCounts":bank.counts}));
@@ -747,6 +749,27 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
             if focused.is_empty()||recipe["refinementFocus"].as_str().is_none(){return Err("E_MODEL: empty component focus".into())}
             &focused
         }else{&trainable};
+        if let Some(policy)=retained_bank{
+            // The generic direct/initial acquisition APIs may never create
+            // this mode. Only a host-authenticated, replayed E03 corpus
+            // recipe can retain a complete already acquired bank while
+            // omitting unavailable/unneeded teaching audiences.
+            if policy!="geometry-retained-bank-active-role-only/1"||slice.is_none()||storage.is_none()||
+                program["source"]!="owned-architecture-corpus"||program["architecture"]["profile"]!="E03"||
+                recipe["refinementFocus"]!="source-bound-local-geometry-defect/1"||focused.is_empty()||
+                !focused.is_subset(&needed)||omitted.is_empty()||transfer.is_some()||
+                parameter_checkpoint["parameters"].as_object().is_none_or(|rows|
+                    rows.keys().collect::<BTreeSet<_>>()!=trainable.iter().collect::<BTreeSet<_>>()||
+                    rows.values().any(|row|row["step"].as_u64().unwrap_or(0)==0||
+                        row["acquisition"]["updates"].as_u64().unwrap_or(0)==0||
+                        !["tensor","first","second"].iter().all(|key|row[*key]["nativeSpans"].is_array()))){
+                return Err("E_PERMISSION: omitted Geometry roles require exact complete previously acquired private bank".into());
+            }
+            // These are retained rows, not executable stage dependencies.
+            // Parameters::open preserves signed descriptors and per-slot
+            // moments; stage gradients cannot address them.
+            needed.extend(omitted.iter().cloned());
+        }
         let mut routed_graphs=BTreeMap::<String,Value>::new();let mut route_reports=serde_json::Map::new();
         if let Some(routes)=recipe.get("specialistTrainingRoutes"){
             if focused.is_empty()||storage.is_none()||transfer.is_some(){
@@ -777,7 +800,7 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
             }
             b.reserve(8192)?;
         }
-        let defer_inactive_optimizer=recipe.get("specialistTrainingRoutes").is_some()&&!focused.is_empty()&&!parameter_checkpoint.is_null();
+        let defer_inactive_optimizer=(recipe.get("specialistTrainingRoutes").is_some()||retained_bank.is_some())&&!focused.is_empty()&&!parameter_checkpoint.is_null();
         let mut disk=if let Some(store)=storage{Some(streamed::Parameters::open(store,transfer,&needed,&trainable,updates,defer_inactive_optimizer,declarations,parameter_checkpoint,&recipe["seed"],source,parse,b,c)?)}else{None};
         if disk.is_none(){for name in &needed{
             let descriptor=declarations.get(name).ok_or("E_INCOMPLETE: actual selected parameter descriptor")?;
@@ -1127,6 +1150,10 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
             let mut row=json!({"step":parameter.step});row["acquisition"]=parameter.acquisition;row["tensor"]=tensor;row["first"]=first;row["second"]=second;
             saved.insert(name,row);
         }
+        if retained_bank.is_some()&&trainable.iter().filter(|name|!focused.contains(*name)).any(|name|
+            saved.get(name)!=parameter_checkpoint["parameters"].get(name)){
+            return Err("E_INTEGRITY: inactive retained Geometry tensor or Adam history changed".into());
+        }
         if lineage.held!=0||!lineage.rows.is_empty(){return Err("E_INVARIANT: unclaimed checkpoint lineage delta".into());}
         let mut checkpoint=json!({"schema":"asterion.native-acquisition-checkpoint/1","sourceRevision":inputs["revision"],"program":program_digest,
             "recipe":recipe_digest,"samples":sample_digest,"step":end,"cursors":cursors,
@@ -1142,6 +1169,14 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
                 "competenceVerified":false},
             "work":b.work,"peakBytes":b.peak_bytes,"dispatch":b.acceleration.receipt(),
             "residency":if storage.is_some(){"immutable-spill-paged-primitives-f64-adjoint-streamed-adamw-v2"}else{"bounded-in-memory-reference"}});
+        if retained_bank.is_some(){
+            output["retainedBankObservation"]=json!({"schema":"asterion.retained-bank-execution-observation/1",
+                "inactiveTensorAndOptimizerRowsUnchanged":true,
+                "omittedTeacherParameterRows":omitted,
+                "selectedTrainableParameters":focused,
+                "actualActiveStages":stages.iter().map(|stage|stage["graph"].clone()).collect::<Vec<_>>(),
+                "allRetainedRowsReacquired":false,"independentQualityVerified":false});
+        }
         if deferred_optimizer_records>0{
             output["inactiveOptimizerVerification"]=json!({"retainedExactSignedDescriptors":true,
                 "numericalRecordsDeferredUntilActualUse":deferred_optimizer_records,

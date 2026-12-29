@@ -183,7 +183,16 @@ internal object NexusNativeAcquisition {
         val development=evaluator("development");val sealed=evaluator("sealed")
         if(g.sourceProfile=="E03"){
             val train=constructionFrontiers?:frontiers(c,g.bindings)
-            val roles=setOf("geometry","reference-reconstruction","native-surface","solid-depth-construction","reference-correspondence","native-conditioning","surface-codec","surface-flow")
+            val fullRoles=setOf("geometry","reference-reconstruction","native-surface","solid-depth-construction","reference-correspondence","native-conditioning","surface-codec","surface-flow")
+            val goals=g.request.getJSONObject("architectureObjective").getJSONObject("goals")
+            val declaredSubset=goals.optJSONArray("geometryFocusedSourceRoles")
+            val roles=if(declaredSubset==null)fullRoles else{
+                require(goals.getString("geometryFocusedCourse")=="geometry-retained-bank-active-role-only/1"&&g.request.has("incrementalParent"))
+                val focus=g.request.getJSONObject("geometryLabFocus")
+                val expected=checkNotNull(NexusGeometryRoleAssignment.focusedCourseRoles(focus))
+                require((0 until declaredSubset.length()).map{declaredSubset.getString(it)}==expected.sorted())
+                expected
+            }
             require(listOf(train,development,sealed).all{it.keys().asSequence().toSet()==roles})
             var group:String?=null
             for(role in roles){

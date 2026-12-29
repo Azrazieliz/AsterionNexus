@@ -514,7 +514,8 @@ internal object NexusArtworkTrainingSetup {
         }
         val requestedAt=verified(approved).getLong("requestedAt")
         val recipes=seed.profile.getJSONObject("rolePreparations");val stages=listOf("geometry","reference-reconstruction","native-surface","solid-depth-construction","reference-correspondence","native-conditioning","surface-codec","surface-flow")
-        require(bound.keys==stages.toSet()&&recipes.keys().asSequence().toSet()==stages.toSet()&&bound.values.all{it.keys==roles.toSet()})
+        val courseRoles=NexusGeometryRoleAssignment.focusedCourseRoles(labFocus)?:stages.toSet()
+        require(bound.keys==courseRoles&&recipes.keys().asSequence().toSet()==stages.toSet()&&bound.values.all{it.keys==roles.toSet()})
         val keys=seed.admission.trust.getJSONObject("trustedKeys").getJSONArray(seed.namespace);require(keys.length()==1)
         val signer=keys.getString(0);require(NexusExecutableKeys.retainedPublicKey(c)==signer)
         val target=NexusIntegratedExecutables.identity(c,"E03")
@@ -567,8 +568,9 @@ internal object NexusArtworkTrainingSetup {
         val sourceTransition=parentRevision!=null&&parentRevision!=seed.revision
         require(!sourceTransition||labFocus==null){"A new original hierarchy curriculum needs the full role course; previous local correction remains retained"}
         val bindings=JSONObject();val development=JSONObject();val sealed=JSONObject();val declarations=JSONObject();val corpora=JSONObject();val evidence=JSONArray()
-        for(stage in stages){val banks=bound.getValue(stage);val construction=banks.getValue("construction");bindings.put(stage,construction);development.put(stage,banks.getValue("development"));sealed.put(stage,banks.getValue("sealed"))
-            corpora.put(stage,stage);evidence.put(JSONObject().put("corpus",stage).put("ordinal",0))
+        for(stage in stages)corpora.put(stage,stage) // complete signed graph vocabulary, not a grant to omitted sources
+        for(stage in stages.filter{it in courseRoles}){val banks=bound.getValue(stage);val construction=banks.getValue("construction");bindings.put(stage,construction);development.put(stage,banks.getValue("development"));sealed.put(stage,banks.getValue("sealed"))
+            evidence.put(JSONObject().put("corpus",stage).put("ordinal",0))
             declarations.put(stage,JSONObject().put("kind","nexus-snapshot").put("rightsReceipt",p.digest(approved)).put("purposes",JSONArray().put("train_owned_candidate"))
                 .put("notBefore",requestedAt/1000).put("expires",Long.MAX_VALUE).put("preparations",JSONArray(recipes.getJSONArray(stage).toString())))
         }
@@ -578,7 +580,7 @@ internal object NexusArtworkTrainingSetup {
         if(lab!=null)identity.put("trainingSource","local-self-laboratory").put("lab",verified(approved).getString("lab"))
         if(parentRequest!=null)identity.put("incrementalParent",parentRequest)
         if(sourceTransition)identity.put("sourceEnrollmentSuccessor",bridge)
-        if(labFocus!=null)identity.put("geometryLabFocus",labFocus)
+        if(labFocus!=null)identity.put("geometryLabFocus",labFocus).put("geometryFocusedCourse","geometry-retained-bank-active-role-only/1").put("geometryFocusedSourceRoles",JSONArray(courseRoles.sorted()))
         val roleBalanced=lab==null&&labFocus==null
         if(roleBalanced)identity.put("geometryRoleCoverage","exact-role-population-single-pass/1")
         val id=p.digest(identity);val job="geometry-"+id;val family=NexusAcquisitionReceipts.identity(seed.namespace,seed.revision,job,seed.file.name)
@@ -592,7 +594,7 @@ internal object NexusArtworkTrainingSetup {
         // Authored local exercises and diagnosed corrective work retain
         // their independently qualified course policy.
         val steps=if(roleBalanced)stages.fold(0L){sum,stage->Math.addExact(sum,bindings.getJSONObject(stage).getLong("selectionCount"))}
-            else Math.multiplyExact(Math.multiplyExact(stages.maxOf{bindings.getJSONObject(it).getLong("selectionCount")},stages.size.toLong()),if(labFocus!=null)1L else 4L)
+            else Math.multiplyExact(Math.multiplyExact(courseRoles.maxOf{bindings.getJSONObject(it).getLong("selectionCount")},stages.size.toLong()),if(labFocus!=null)1L else 4L)
         val optimizer=seed.profile.getJSONObject("optimizer");require(optimizer.getString("kind")=="adamw")
         val rate=optimizer.getDouble("learningRate");val decay=optimizer.getDouble("weightDecay");val clip=optimizer.getDouble("gradientClip");val numericalSeed=id.take(15).toLong(16)
         fun range(v:Double)=JSONArray().put(v).put(v)
@@ -601,10 +603,11 @@ internal object NexusArtworkTrainingSetup {
                 .put("maximumSteps",steps).put("maximumSampleBytes",sampleBytes).put("maximumStages",stages.size).put("maximumScheduleWeight",if(seed.profile.has("baseArchitectureLimits")||labFocus!=null||roleBalanced)steps else stages.size.toLong())
                 .put("learningRateRange",range(rate)).put("weightDecayRange",range(decay)).put("gradientClipRange",range(clip)))
             .put("derivatives",JSONArray().put("E03")).put("resourceCapabilities",JSONObject()).put("maximumStateBytes",minOf(maxOf(64*MIB,resources.getLong("memory_bytes")/8),store)).put("maximumJournalBytes",logicalJournal).put("acquisitionRollbackGenerations",2)
-        preparationCache(configuration,store,stages.maxOf{bindings.getJSONObject(it).getLong("selectionCount")},stages.size)
+        preparationCache(configuration,store,courseRoles.maxOf{bindings.getJSONObject(it).getLong("selectionCount")},stages.size)
         val goals=JSONObject().put("schema","asterion.e03-native-corpus-objective/1").put("corpora",corpora).put("steps",steps).put("numericalSeed",numericalSeed).put("stepsPerCheckpoint",1)
             .put("learningRate",rate).put("weightDecay",decay).put("gradientClip",clip).put("maximumSampleBytes",sampleBytes).put("device","native")
         if(roleBalanced)goals.put("geometryRoleCoverage","exact-role-population-single-pass/1")
+        if(labFocus!=null)goals.put("geometryFocusedCourse","geometry-retained-bank-active-role-only/1").put("geometryFocusedSourceRoles",JSONArray(courseRoles.sorted()))
         val request=JSONObject().put("derivative","E03").put("namespace",target).put("identity","Geometry").put("mode","original")
             .put("architectureOperation",seed.profile.getString("architecture")).put("constructionOperation",seed.profile.getString("construction")).put("acquisitionOperation","asterion.acquire.architecture")
             .put("architectureObjective",JSONObject().put("goals",goals).put("constraints",JSONObject())).put("constructionObjective",JSONObject().put("namespace",target).put("identity","Geometry")

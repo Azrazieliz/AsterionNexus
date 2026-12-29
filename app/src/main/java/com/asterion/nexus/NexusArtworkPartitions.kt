@@ -277,12 +277,18 @@ internal object NexusArtworkPartitions {
         "original skin weights do not establish normalized support", "selected geometry normal unresolved",
         "original rig ", "actual original rig ancestor palette", "complete original rig surface target")
     /** Work grouping is shared across curriculum-specific original admissions. */
-    @Synchronized fun advanceGeometry(c:Context,parentJob:JSONObject,seed:NexusIndependentGeometrySeed.Edition,signal:CancellationSignal):GeometryProgress{
+    @Synchronized fun advanceGeometry(c:Context,parentJob:JSONObject,seed:NexusIndependentGeometrySeed.Edition,signal:CancellationSignal,verifiedFocus:JSONObject?=null):GeometryProgress{
         require(parentJob.optBoolean("geometryOriginalPreparation")&&parentJob.getString("state")=="prepared"&&!parentJob.has("artworkPartitionRole"))
         NexusNativePreparation.requireLiveConnection(c,parentJob,true)
         val full=parentJob.getJSONObject("frontier");val inventory=full.getJSONObject("inventory").getString("inventoryId");val snapshot=full.getString("snapshotId")
         val selection=JSONObject().put("kind","geometry-curriculum").put("sourceRevision",seed.revision).put("eligibilityImplementation","local-bind-palette/2")
         val lab=parentJob.optJSONObject("geometryLabPopulation")
+        require(verifiedFocus==null||lab!=null)
+        val requestedRoles=NexusGeometryRoleAssignment.focusedCourseRoles(verifiedFocus)
+        val courseRoles=geometryRoles.filter{requestedRoles==null||it in requestedRoles}
+        require(courseRoles.isNotEmpty())
+        val roleMask=courseRoles.fold(0){mask,role->mask or (1 shl geometryRoles.indexOf(role))}
+        if(verifiedFocus!=null)selection.put("geometryFocusedSourceRoles",JSONArray(courseRoles.sorted()))
         val labRows=lab?.getJSONArray("items")
         val permitted=labRows?.let{a->(0 until a.length()).associate{a.getJSONObject(it).getString("sha256") to a.getJSONObject(it)}}
         if(permitted!=null)selection.put("labOriginals",JSONArray(permitted.keys.sorted())).put("lab",p.digest(checkNotNull(lab)))
@@ -308,7 +314,7 @@ internal object NexusArtworkPartitions {
                 // after eight complete Library sweeps.
                 val pending=db.rawQuery("SELECT a.ordinal,a.id FROM assets a WHERE a.plan=? AND a.grouped=1 AND a.ordinal>=? AND "+
                     "(SELECT COUNT(*) FROM geometry_role_census g WHERE g.plan=a.plan AND g.asset=a.id)<? ORDER BY a.ordinal LIMIT 4",
-                    arrayOf(plan.id,nextOrdinal.toString(),geometryRoles.size.toString())).use{r->buildList{while(r.moveToNext())add(r.getLong(0) to r.getString(1))}}
+                    arrayOf(plan.id,nextOrdinal.toString(),courseRoles.size.toString())).use{r->buildList{while(r.moveToNext())add(r.getLong(0) to r.getString(1))}}
                 if(pending.isNotEmpty()){
                     val options=p.copy(seed.admission.trust).put("compute",true).put("edit",false).put("revision",seed.revision)
                         .put("preservedBaselineSha256",seed.sha)
@@ -329,7 +335,7 @@ internal object NexusArtworkPartitions {
                                 db.execSQL("INSERT OR IGNORE INTO geometry_role_census(plan,role,asset,eligible,proof) VALUES(?,?,?,?,?)",
                                     arrayOf(plan.id,role,id,eligible,proof))
                             }
-                            for(curriculum in geometryRoles.filterNot(completed::contains)){
+                            for(curriculum in courseRoles.filterNot(completed::contains)){
                                 val rows=recipes.getJSONArray(curriculum)
                                 val sourceRecipe=JSONObject().put("source",seed.sha).put("role",rows)
                                 val legacyPin=p.digest(sourceRecipe)
@@ -380,7 +386,7 @@ internal object NexusArtworkPartitions {
                             transaction(db){
                                 val actual=db.rawQuery("SELECT role FROM geometry_role_census WHERE plan=? AND asset=?",arrayOf(plan.id,id))
                                     .use{r->buildSet{while(r.moveToNext())add(r.getString(0))}}
-                                require(actual==geometryRoles.toSet())
+                                require(actual==courseRoles.toSet())
                                 db.execSQL("INSERT OR REPLACE INTO geometry_role_scan(plan,next_ordinal) VALUES(?,?)",arrayOf(plan.id,Math.addExact(ordinal,1L)))
                             }
                         }}finally{signal.setOnCancelListener(null)}
@@ -396,8 +402,8 @@ internal object NexusArtworkPartitions {
                     val groups=db.rawQuery("SELECT root,inherited FROM components WHERE plan=? ORDER BY root",arrayOf(plan.id)).use{r->buildList{while(r.moveToNext()){
                         signal.throwIfCanceled();val id=r.getString(0);add(NexusGeometryRoleAssignment.Group(id,masks[id]?:0,if(r.isNull(1))null else r.getString(1)))
                     }}}
-                    val assignments=NexusGeometryRoleAssignment.solve(groups,signal::throwIfCanceled)?:run{
-                        val missing=NexusGeometryRoleAssignment.shortfalls(groups)
+                    val assignments=NexusGeometryRoleAssignment.solveSubset(groups,roleMask,signal::throwIfCanceled)?:run{
+                        val missing=NexusGeometryRoleAssignment.shortfalls(groups).filter{roleMask and (1 shl it.role)!=0}
                         val detail=if(missing.isEmpty())"Every role has enough individual works, but their existing group assignments cannot jointly cover independent training and evaluation."
                         else missing.joinToString("; "){m->"${geometryRoles[m.role]} has ${m.independentGroups} independent eligible works (${m.unassignedGroups} unassigned, ${m.missingPartitions.size} unfilled roles)"}
                         throw GeometryInsufficientSources("Geometry learning sources: $detail. Existing original measurements are retained.")
@@ -405,7 +411,7 @@ internal object NexusArtworkPartitions {
                     transaction(db){for((root,role) in assignments)db.execSQL("UPDATE components SET role=? WHERE plan=? AND root=?",arrayOf(role,plan.id,root));db.execSQL("INSERT INTO geometry_role_balance(plan) VALUES(?)",arrayOf(plan.id))}
                 }
                 val bound=linkedMapOf<String,Map<String,JSONObject>>()
-                for(curriculum in geometryRoles){
+                for(curriculum in courseRoles){
                     signal.throwIfCanceled();current(c,plan)
                     val retainedRows=NexusNativePreparation.records(c).filter{row->row.optString("artworkPartitionParent")==parentJob.getString("id")&&row.optString("state")=="prepared"&&
                         row.optJSONObject("frontier")?.optJSONObject("admission")?.optJSONObject("artworkPartition")?.optJSONObject("sourceSelection")?.let{it.optString("kind")=="geometry-role"&&it.optString("curriculum")==curriculum&&it.optString("groupPlan")==plan.id&&it.optString("sourceRevision")==seed.revision}==true}
@@ -434,9 +440,9 @@ internal object NexusArtworkPartitions {
                     audit(c,client,store,frontiers,signal);NexusNativePreparation.retainArtworkPartitions(c,parentJob,rolePlan,frontiers,geometry=true)
                     return GeometryProgress("Prepared separate Geometry $curriculum originals")
                 }
-                require(bound.keys==geometryRoles.toSet());current(c,plan)
-                transaction(db){db.execSQL("INSERT OR IGNORE INTO history(node,role) SELECT n.id,c.role FROM nodes n JOIN components c ON c.plan=n.plan AND c.root=n.component_root WHERE n.plan=? AND EXISTS(SELECT 1 FROM assets a WHERE a.plan=n.plan AND a.root=n.component_root AND a.grouped=1)",arrayOf(plan.id))}
-                return GeometryProgress("Eight Geometry curriculum populations retained",bound)
+                require(bound.keys==courseRoles.toSet());current(c,plan)
+                transaction(db){db.execSQL("INSERT OR IGNORE INTO history(node,role) SELECT n.id,c.role FROM nodes n JOIN components c ON c.plan=n.plan AND c.root=n.component_root WHERE n.plan=? AND EXISTS(SELECT 1 FROM assets a WHERE a.plan=n.plan AND a.root=n.component_root AND a.grouped=1"+(if(verifiedFocus!=null)" AND EXISTS(SELECT 1 FROM geometry_role_census g WHERE g.plan=a.plan AND g.asset=a.id AND g.eligible=1)" else "")+")",arrayOf(plan.id))}
+                return GeometryProgress("Independent Geometry curriculum populations retained",bound)
             }
         }}
     }

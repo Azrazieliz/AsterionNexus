@@ -94,16 +94,36 @@ fn relevant_excerpt<'a>(source:&'a str,query:&str,keep:usize,b:&mut Budget<'_>)-
     let tail=continuity_excerpt(source,keep,false);Ok((source.len()-tail.len(),tail))
 }
 
-fn earlier_context(brief:&str,memory:&[(u64,&str,&str)],keep:usize,query:Option<&str>,b:&mut Budget<'_>)->Result<(String,Vec<Value>)>{
+/// Keep the independently bound acquired local region in the actual
+/// captured context. Contraction centers on that region, never silently
+/// switches back to a lexical hit elsewhere in the source.
+fn focused_excerpt(source:&str,focus:(usize,usize),keep:usize)->(usize,&str){
+    if keep>=source.len(){return (0,source)}
+    let (a,z)=focus;
+    let mut from=if z-a<=keep{a.saturating_sub((keep-(z-a))/2)}else{a+(z-a-keep)/2};
+    from=from.min(source.len().saturating_sub(keep));
+    while from<a&&!source.is_char_boundary(from){from+=1;}
+    while from>=a&&!source.is_char_boundary(from){from-=1;}
+    let mut end=source.len().min(from+keep);
+    while end>from&&!source.is_char_boundary(end){end-=1;}
+    // A very small contraction may be unable to admit even the selected
+    // Unicode scalar. The outer optional recall path can then abstain.
+    (from,&source[from..end])
+}
+
+fn earlier_context(brief:&str,memory:&[(u64,&str,&str)],keep:usize,query:Option<&str>,focus:&std::collections::BTreeMap<u64,(usize,usize)>,b:&mut Budget<'_>)->Result<(String,Vec<Value>)>{
     if memory.is_empty(){return Ok((brief.to_owned(),Vec::new()))}
     let mut prefix=format!("{brief}\nEarlier passages:");
     let mut observed=Vec::new();
     for (ordinal,source,digest) in memory{
         b.charge(source.len() as u64,0)?;
-        let (offset,passage)=if let Some(query)=query{relevant_excerpt(source,query,keep,b)?}else{
+        let (offset,passage)=if let Some(&state)=focus.get(ordinal){focused_excerpt(source,state,keep)}
+        else if let Some(query)=query{relevant_excerpt(source,query,keep,b)?}else{
             let suffix=continuity_excerpt(source,keep,false);(source.len()-suffix.len(),suffix)
         };
-        if passage.trim().is_empty(){return Err("E_CAPACITY: no room for all chosen Writing passages".into())}
+        if passage.trim().is_empty()||focus.get(ordinal).is_some_and(|&(a,z)|offset>=z||offset+passage.len()<=a){
+            return Err("E_CAPACITY: no room for all chosen Writing passages".into())
+        }
         prefix.push_str(&format!("\nSection {ordinal}:\n{passage}"));
         let mut receipt=json!({"section":ordinal,"sourceSha256":digest,"bytes":passage.len(),
             "excerptSha256":format!("{:x}",Sha256::digest(passage.as_bytes()))});
@@ -123,13 +143,31 @@ fn ordered_memory<'a>(q:&'a Value,b:&mut Budget<'_>)->Result<Vec<(u64,&'a str,&'
     let mut last=1;
     let mut ordered=Vec::new();
     for row in rows{
-        if row.as_object().map_or(0,|obj|obj.len())!=3 {return Err("E_TYPE: earlier Writing passage fields".into())}
+        let focused=row.get("focus").is_some();
+        let fields=row.as_object().ok_or("E_TYPE: earlier Writing passage fields")?;
+        if fields.len()!=(if focused{4}else{3})||fields.keys().any(|key|!matches!(key.as_str(),"section"|"text"|"sha256"|"focus")){
+            return Err("E_TYPE: earlier Writing passage fields".into())
+        }
+        if focused&&(q["acquiredSpanContinuity"]!="acquired-context-span/2"||q["retrievalContinuity"]!=true){
+            return Err("E_PERMISSION: acquired Writer focus requires actual retrieval context".into())
+        }
         let ordinal=row["section"].as_u64().ok_or("E_TYPE: earlier Writing ordinal")?;
         let source=text(row,"text")?;
         let digest=text(row,"sha256")?;
         b.charge(source.len() as u64,0)?;
         if ordinal<=last||ordinal>=section-1||format!("{:x}",Sha256::digest(source.as_bytes()))!=digest{
             return Err("E_PERMISSION: unordered, duplicate or unbound Writing passage".into())
+        }
+        if let Some(f)=row.get("focus"){
+            let fields=f.as_object().ok_or("E_TYPE: acquired Writer span")?;
+            if fields.len()!=3||fields.keys().any(|k|!matches!(k.as_str(),"startByte"|"endByte"|"sha256")){return Err("E_TYPE: acquired Writer span fields".into())}
+            let start=usize::try_from(f["startByte"].as_u64().ok_or("E_TYPE: acquired Writing start")?)?;
+            let end=usize::try_from(f["endByte"].as_u64().ok_or("E_TYPE: acquired Writing end")?)?;
+            if start>=end||end>source.len()||!source.is_char_boundary(start)||!source.is_char_boundary(end)||
+                f["sha256"]!=sha_text(&source[start..end])||source[start..end].trim().is_empty(){
+                return Err("E_INTEGRITY: acquired Writer focus is not an exact source region".into())
+            }
+            b.charge((end-start)as u64,0)?;
         }
         last=ordinal;
         ordered.push((ordinal,source,digest));
@@ -319,6 +357,18 @@ impl NativeSession{
         };
         let mut memory=ordered_memory(q,b)?;
         let retrieval=q["retrievalContinuity"]==true;
+        let mut focus=std::collections::BTreeMap::new();
+        if q["acquiredSpanContinuity"]=="acquired-context-span/2"{
+            for row in q["earlierContinuity"].as_array().into_iter().flatten(){
+                if let Some(f)=row.get("focus"){
+                    // ordered_memory already proven exact digest, boundaries
+                    // and source ownership before these local offsets enter.
+                    focus.insert(row["section"].as_u64().ok_or("E_SCOPE: acquired Writer span ordinal")?,
+                        (usize::try_from(f["startByte"].as_u64().ok_or("E_SCOPE: acquired Writer span start")?)?,
+                         usize::try_from(f["endByte"].as_u64().ok_or("E_SCOPE: acquired Writer span end")?)?));
+                }
+            }
+        }
         if !memory.is_empty()&&!matches!(mode,"continue"|"revise-context"){
             return Err("E_TYPE: only a continuation can use earlier passages".into())
         }
@@ -357,7 +407,13 @@ impl NativeSession{
             let start=continuity_excerpt(opening,keep,true);
             let end=continuity_excerpt(previous,keep,false);
             let keep_each=if try_all{keep}else{keep.checked_div(memory.len()).unwrap_or(keep)};
-            let (prefix,observed)=earlier_context(brief,&memory,keep_each,retrieval_query.as_deref(),b)?;
+            let (prefix,observed)=match earlier_context(brief,&memory,keep_each,retrieval_query.as_deref(),&focus,b){
+                Ok(value)=>value,
+                Err(error) if retrieval&&!focus.is_empty()&&!memory.is_empty()&&error.to_string().starts_with("E_CAPACITY:")=>{
+                    memory.clear();keep=base_keep;try_all=false;continue;
+                },
+                Err(error)=>return Err(error),
+            };
             let (capture,change_len)=if let Some((change,draft))=revised{
                 let carry=continuity_excerpt(change,keep,false);
                 (format!("{prefix}\nOpening:\n{start}\nPrevious:\n{end}\nRevised source section:\n{carry}\nRevise: {direction}\nSection:\n{draft}"),carry.len())
@@ -1306,13 +1362,13 @@ mod tests{
         let passages=["first fact: café  ","second fact: 日本  "];
         let digests=passages.map(|s|format!("{:x}",Sha256::digest(s.as_bytes())));
         let rows=[(2,passages[0],digests[0].as_str()),(3,passages[1],digests[1].as_str())];
-        let (full,receipts)=earlier_context("Keep all witnesses.",&rows,passages.iter().map(|s|s.len()).max().unwrap(),None,&mut budget)?;
+        let (full,receipts)=earlier_context("Keep all witnesses.",&rows,passages.iter().map(|s|s.len()).max().unwrap(),None,&std::collections::BTreeMap::new(),&mut budget)?;
         assert!(passages.iter().all(|source|full.contains(source)));
         for (i,pin) in receipts.iter().enumerate(){
             assert_eq!(pin["bytes"],passages[i].len());
             assert_eq!(pin["excerptSha256"],digests[i]);
         }
-        let (narrow,receipts)=earlier_context("Keep all witnesses.",&rows,1,None,&mut budget)?;
+        let (narrow,receipts)=earlier_context("Keep all witnesses.",&rows,1,None,&std::collections::BTreeMap::new(),&mut budget)?;
         for (i,pin) in receipts.iter().enumerate(){
             let bytes=usize::try_from(pin["bytes"].as_u64().unwrap())?;
             let suffix=&passages[i][passages[i].len()-bytes..];
@@ -1320,6 +1376,24 @@ mod tests{
             assert_eq!(pin["sourceSha256"],digests[i]);
             assert_eq!(pin["excerptSha256"],format!("{:x}",Sha256::digest(suffix.as_bytes())));
         }
+        Ok(())
+    }
+    #[test]
+    fn acquired_focus_changes_actual_capture_not_only_receipt()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let source="The repeated phrase draws attention. 手紙を隠した。 The repeated phrase returns.";
+        let exact="手紙を隠した。";let start=source.find(exact).unwrap();let end=start+exact.len();
+        let digest=sha_text(source);
+        let rows=[(2,source,digest.as_str())];
+        let focus=std::collections::BTreeMap::from([(2,(start,end))]);
+        let (captured,r)=earlier_context("Continue.",&rows,exact.len(),Some("repeated phrase"),&focus,&mut b)?;
+        assert!(captured.contains(exact));assert_eq!(r[0]["excerptSha256"],sha_text(exact));
+        let request=json!({"sectionOrdinal":4,"retrievalContinuity":true,"acquiredSpanContinuity":"acquired-context-span/2",
+            "earlierContinuity":[{"section":2,"text":source,"sha256":digest,"focus":{"startByte":start,"endByte":end,"sha256":sha_text(exact)}}]});
+        assert_eq!(ordered_memory(&request,&mut b)?.len(),1);
+        let mut invalid=request;invalid["earlierContinuity"][0]["focus"]["startByte"]=json!(start+1);
+        assert!(ordered_memory(&invalid,&mut b).is_err());
         Ok(())
     }
     #[test]

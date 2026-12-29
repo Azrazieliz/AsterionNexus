@@ -28,4 +28,10 @@ class NexusGeometryRoleAssignmentTest {
         assertTrue(failures.any{it.role==7&&it.independentGroups==2})
         assertTrue(failures.any{it.role==0&&it.independentGroups==3&&it.unassignedGroups==1&&it.missingPartitions.size==2})
     }
+    @Test fun focusedCourseDoesNotDemandUnrelatedUnavailableRoles(){
+        val groups=listOf("a","b","c").map{NexusGeometryRoleAssignment.Group(it,3,null)}
+        assertNull(NexusGeometryRoleAssignment.solve(groups){})
+        val actual=checkNotNull(NexusGeometryRoleAssignment.solveSubset(groups,3){})
+        assertEquals(setOf("construction","development","sealed"),actual.values.toSet())
+    }
 }

@@ -353,21 +353,33 @@ internal object NexusSelfTraining {
         if(job.optString("state")=="blocked")error(job.optString("error","Local model preparation blocked"))
         if(job.optString("state")=="paused"){NexusNativePreparation.resume(c,preparation);return true}
         if(job.optString("state")!="prepared")return true
-        // All eight distinct roles and disjoint construction/development/
-        // sealed GLBs use the actual standalone native acquisition closure.
+        // Full initial courses use all eight roles. A measured local
+        // correction uses only the actual supported teachers plus the
+        // independent reference-correspondence production comparison.
         val existing=NexusNativeAcquisitionJobs.records(c).firstOrNull{it.optString("localLab")==id}
         if(existing==null){
             val seed=NexusIndependentGeometrySeed.open(c,s)
-            val bound=NexusArtworkPartitions.advanceGeometry(c,job,seed,s)
-            if(bound.bindings==null){record(c,row,"preparing",bound.message,s);return true}
-            val scope=NexusNativePreparation.requireLiveConnection(c,job,true)
-            val verifiedFocus=focus?.let{chosen->
+            fun verifyFocus(chosen:JSONObject){
                 val incumbent=checkNotNull(parent);val dev=incumbent.getJSONObject("development")
                 val retained=NexusGeometryPrivateTrial.reopen(c,incumbent.getString("nativeJob"),dev.getString("trial"),s)
                 val actual=NexusGeometryLabDiagnosis.development(retained)
                 require(p.same(actual,dev)&&p.same(checkNotNull(NexusGeometryLabDiagnosis.focus(actual,incumbent)),chosen))
-                chosen
             }
+            val verifiedFocus=focus?.also{chosen->
+                // The exact signed campaign can reuse its prior source
+                // verification while grouping/observing other models.
+                // Reopen again immediately before actual optimizer grant,
+                // so no stale admission replaces the prior evidence.
+                val pin=p.digest(JSONObject().put("focus",chosen).put("parent",parent).put("sourceRevision",seed.revision))
+                if(row.optString("geometryFocusPreparationPin")!=pin){
+                    verifyFocus(chosen);row.put("geometryFocusPreparationPin",pin)
+                    record(c,row,"preparing","Verified exact Geometry correction before selecting its study sources",s)
+                }
+            }
+            val bound=NexusArtworkPartitions.advanceGeometry(c,job,seed,s,verifiedFocus)
+            if(bound.bindings==null){record(c,row,"preparing",bound.message,s);return true}
+            verifiedFocus?.let(::verifyFocus)
+            val scope=NexusNativePreparation.requireLiveConnection(c,job,true)
             val state=NexusArtworkTrainingSetup.prepareGeometry(c,scope,null,seed,bound.bindings,s,population,row.getJSONObject("approval"),previous,verifiedFocus)
             record(c,row,"learning","Native Geometry acquisition: "+state.name.lowercase().replace('_',' '),s)
             return true

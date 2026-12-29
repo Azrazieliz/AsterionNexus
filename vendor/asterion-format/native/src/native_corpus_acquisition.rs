@@ -2068,7 +2068,7 @@ impl NativeSession{
     /// model. The target ladder is an engineering direction, never a claim
     /// of acquired parameters. A real resource refusal retains the existing
     /// graph; no user source or acquired tensor is discarded.
-    fn capacity_choice(&self,work:&Work,configuration:&Value,profile:&Value,state:&Value,provider:&Value,matched_out:&mut Option<Value>,b:&mut Budget<'_>)
+    fn capacity_choice(&self,work:&Work,configuration:&Value,profile:&Value,state:&Value,provider:&Value,observed:&serde_json::Map<String,Value>,matched_out:&mut Option<Value>,b:&mut Budget<'_>)
         ->Result<(Option<Value>,Option<Value>,Option<Value>,Option<String>)>{
         let image=matches!(state["request"]["derivative"].as_str(),Some("E01"|"E02"));
         let (mut base,mut retention,earlier_fresh,prior_cadence,prior_matched)=if state["request"].get("incrementalParent").is_some(){
@@ -2741,8 +2741,13 @@ impl NativeSession{
         if let Some(focus)=geometry_lab_focus::validate(&state["request"])?{
             if !earlier_fresh.is_empty(){return Err("E_SCOPE: local geometry correction requires an unchanged retained topology".into());}
             let (selected,roles)=geometry_lab_focus::selection(&base,focus,b)?;
-            let mut directed=base.clone();let course=sparse_specialist_course(&base,&mut directed,&selected,b)?;
+            let mut directed=base.clone();let mut course=sparse_specialist_course(&base,&mut directed,&selected,b)?;
             if course["activeRoles"]!=json!(roles){return Err("E_INTEGRITY: exact diagnosed geometry teaching consumers".into());}
+            if geometry_lab_focus::active_only(&state["request"])?{
+                geometry_lab_focus::bind_sources(&state["request"],configuration,Some(&roles))?;
+                let exact=state["request"]["architectureObjective"]["goals"].get("geometryFocusedSourceRoles").is_some();
+                geometry_lab_focus::reduce(&mut directed,&mut course,&roles,exact.then_some(observed),b)?;
+            }
             let proof=geometry_lab_focus::receipt(focus,&selected,&roles,&course,b)?;
             let mut lineage=retention.unwrap_or_else(||json!({"schema":"asterion.retained-executable-topology/1","reason":"source-bound local geometry defect correction retains exact learned topology"}));
             lineage["geometryLabFocus"]=proof;
@@ -2943,6 +2948,11 @@ impl NativeSession{
             if actual!=roles{return Err("E_INTEGRITY: actual diagnosed geometry existing parameter consumer roster".into());}
             checked.recipe["exclusiveParameters"]=json!(selected);checked.recipe["refinementGraphs"]=json!(actual);
             checked.recipe["refinementGroup"]=json!(corpora);checked.recipe["refinementFocus"]=json!("source-bound-local-geometry-defect/1");
+            if geometry_lab_focus::active_only(&state["request"])?{
+                geometry_lab_focus::bind_sources(&state["request"],configuration,Some(&roles))?;
+                let exact=state["request"]["architectureObjective"]["goals"].get("geometryFocusedSourceRoles").is_some();
+                geometry_lab_focus::retained_recipe(&mut checked.recipe,&roles,course,exact.then_some(&state["proposalCorpora"]),b)?;
+            }else if course.get("executionPolicy").is_some(){return Err("E_INTEGRITY: unexpected Geometry retained-bank course".into());}
         }
         if let Some(proof)=state["topologyRetention"].get("detailRadianceCourse"){
             let semantic_acquired=state["incrementalLineage"]["retainedSemanticDetailTeacher"].is_object();
@@ -3366,6 +3376,8 @@ impl NativeSession{
             super::visual_foundation::grant(request,&configuration)?;
             sound_replay_focus::bind_source(request,&configuration)?;
             geometry_lab_focus::validate(request)?;
+            geometry_lab_focus::active_only(request)?;
+            geometry_lab_focus::bind_sources(request,&configuration,None)?;
             animation_replay_focus::bind_source(request,&configuration)?;
             if let Some(growth)=request.get("specialistCapacityGrowth"){
                 let valid=match derivative{
@@ -4295,7 +4307,7 @@ impl NativeSession{
                 }
                 let mut matched_inherited=None;
                 let (operative,retention,growth,deferred)=self.capacity_choice(work,configuration,&profile,state,
-                    &outcome["result"]["architectureProposal"],&mut matched_inherited,b)?;
+                    &outcome["result"]["architectureProposal"],&observed,&mut matched_inherited,b)?;
                 // Only the derivative-specific fitter (then the private
                 // compiler) sees the calibrated originals and occurrences.
                 // The topology proposal has already consumed ordinary rows.
@@ -4535,6 +4547,9 @@ impl NativeSession{
                 }
                 if let Some(actual)=outcome["result"].get("actualOptimizerUpdates"){
                     state["progress"]["actualOptimizerUpdates"]=actual.clone();
+                }
+                if let Some(retained)=outcome["result"].get("retainedBankObservation"){
+                    state["progress"]["retainedBankObservation"]=retained.clone();
                 }
                 if let Some(inactive)=outcome["result"].get("inactiveOptimizerVerification"){
                     state["progress"]["inactiveOptimizerVerification"]=inactive.clone();
