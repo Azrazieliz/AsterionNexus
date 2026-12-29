@@ -767,6 +767,18 @@ internal object NexusOriginalInitiative {
         }
         return selected.toString()
     }
+    private fun literaryDirection(c:Context,w:JSONObject,signal:CancellationSignal):JSONObject?{
+        if(w.getString("profile")!="E07"||w.has("explicitBrief")||w.has("derivedBrief")||w.has("source"))return null
+        return try{
+            val state=NexusPersonalUnderstanding.authorityState(c)
+            NexusPersonalUnderstanding.literaryDirection(c,mapOf("purpose" to "creation"),state.getString("knowledgeAuthority"),state.getLong("revision"),signal::throwIfCanceled)
+        }catch(e:OperationCanceledException){throw e}catch(e:InterruptedException){throw e}catch(e:java.util.concurrent.CancellationException){throw e}
+        catch(_:Exception){null}
+    }
+    private fun currentLiteraryDirection(c:Context,row:JSONObject,signal:CancellationSignal):Boolean=try{
+        NexusPersonalUnderstanding.literaryDirectionCurrent(c,row,signal::throwIfCanceled)
+    }catch(e:OperationCanceledException){throw e}catch(e:InterruptedException){throw e}catch(e:java.util.concurrent.CancellationException){throw e}
+    catch(_:Exception){false}
     private fun nativeDirection(profile:String)=when(profile){
         "E07"->"Develop an entirely original English novel premise, characters, stakes, rules of the setting, consequential choices and an intriguing solution. Give a concise usable concept and a proposed length with a separate Chapters: positive integer line appropriate to the narrative."
         "E01"->"Invent an original illustrated scene with subject, pose, visual hierarchy, physical interactions, materials, environment and light."
@@ -832,6 +844,10 @@ internal object NexusOriginalInitiative {
         val ideas=w.getJSONArray("ideas")
         if(ideas.length()<2){
             val independent=ideas.length()==1
+            // Learn a genuine optional direction only for the first new
+            // autonomous novel. The separate alternative remains free.
+            val learnedLiterary=if(independent)null else literaryDirection(c,w,signal)
+            var appliedLiterary:JSONObject?=null
             val brief=buildString{
                 append(nativeDirection(w.getString("profile")))
                 val continuity=w.optJSONObject("source")
@@ -876,6 +892,10 @@ internal object NexusOriginalInitiative {
                     }
                     val learned=optionalDirection(c,w)
                     if(learned!="[]")append("\nOptional supported preference directions. Conditional combinations apply only together; do not treat them as unrelated global preferences: ").append(learned)
+                    if(learnedLiterary!=null&&currentLiteraryDirection(c,learnedLiterary,signal)){
+                        val note="\n"+NexusWritingPreferenceDirections.brief(learnedLiterary)
+                        if(p.utf8(toString()+note).size<=NexusIntegratedExecutables.writingWindow(c).first/2){append(note);appliedLiterary=learnedLiterary}
+                    }
                 }
                 append("\nCoherence and originality come first. Give the actual compact concept or literal monologue in English.")
                 if(continuity==null){
@@ -885,7 +905,10 @@ internal object NexusOriginalInitiative {
                         append(hint).append(old)
                 }
             }
-            ideas.put(nativeIdea(c,binding(c,w,"ideation"),brief,signal));w.put("ideas",ideas);put(c,w);return true
+            val receipt=nativeIdea(c,binding(c,w,"ideation"),brief,signal)
+            ideas.put(receipt);w.put("ideas",ideas)
+            appliedLiterary?.let{w.put("literaryDirectionApplied",JSONObject().put("idea",receipt.getString("literalSha256")).put("direction",it))}
+            put(c,w);return true
         }
         val complete=(0 until ideas.length()).filter{ideas.getJSONObject(it).getBoolean("complete")}
             .distinctBy{ideas.getJSONObject(it).getString("literalSha256")}
@@ -1051,7 +1074,12 @@ internal object NexusOriginalInitiative {
                     f.optDouble("confidence",0.0)>0&&f.optString("kind")=="owner-statement"&&
                     (f.optJSONArray("relationships")?.length()?:0)==0)f.optString("value").takeIf{it.isNotBlank()}?.let(genres::add)
             }
-            val raw=concept+(previous?.let{
+            val literary=w.optJSONObject("literaryDirectionApplied")?.takeIf{!w.has("explicitBrief")&&!w.has("derivedBrief")&&!w.has("source")&&
+                w.optInt("selected",-1)==0&&it.getString("idea")==chosen(w).getString("literalSha256")}
+                ?.getJSONObject("direction")?.takeIf{currentLiteraryDirection(c,it,signal)}
+            val optionalLiterary=literary?.let{"\n"+NexusWritingPreferenceDirections.brief(it)}?.takeIf{
+                p.utf8(concept+it).size<=NexusIntegratedExecutables.writingWindow(c).first/2}.orEmpty()
+            val raw=concept+optionalLiterary+(previous?.let{
                 "\nPrevious original work's exact passage: "+(if(history==null)it else
                     NexusOriginalSeriesText.tail(it,NexusIntegratedExecutables.writingWindow(c).first/5))
             }?:"")+(history?.takeIf{it.isNotBlank()}?.let{

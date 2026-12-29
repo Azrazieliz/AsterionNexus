@@ -1019,6 +1019,68 @@ internal object NexusPersonalUnderstanding {
         val args=if(space==null)arrayOf(d)else arrayOf(d,"representation:"+sha(space+"\u001f"+revision))
         db.rawQuery(query,args).use{q->q.moveToFirst();q.getLong(0).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()}
     }
+    /** Bounded current owner-rated complete-book representation population,
+     * using retained observation receipts only. No book text, re-parsing,
+     * invented labels or cross-revision comparison. Fit outside the DB. */
+    fun literaryDirection(c:Context,context:Map<String,String>,authority:String,expectedRevision:Long,checkpoint:()->Unit={}):JSONObject? {
+        val ctx=canonicalContext(context)
+        val sources=read(c){db->
+            verifyAuthority(db,authority);check(revision(db)==expectedRevision){"PREFERENCE_REVISION_CONFLICT"}
+            db.rawQuery("""SELECT w.descriptor,r.score,r.id,MAX(r.stamp) FROM events r JOIN works w ON w.id=r.work
+                WHERE w.domain='books' AND r.kind='rating' AND r.active=1 AND r.score IS NOT NULL AND substr(w.id,1,4)='sha:'
+                    AND EXISTS(SELECT 1 FROM events v WHERE v.work=w.id AND v.active=1 AND v.kind='representation')
+                GROUP BY w.cohort ORDER BY MAX(r.stamp) DESC,w.cohort LIMIT 96""",null).use{q->buildList{while(q.moveToNext()){
+                checkpoint()
+                val w=work(JSONObject(q.getString(0)));if(!contextApplies(w.context,ctx))continue
+                for(v in w.representations.filter{it.space.startsWith(NexusLiteraryRepresentation.PREFIX)}){
+                    val vectorEvent=db.rawQuery("SELECT id,payload FROM events WHERE slot=? AND kind='representation' AND active=1",
+                        arrayOf("vector:"+workKey(w)+":"+vectorTerm(v))).use{r->
+                        if(!r.moveToFirst())null else {
+                            val proof=JSONObject(r.getString(1)).getJSONObject("representation")
+                            r.getString(0).takeIf{proof.getString("sourceSha256")==v.sourceSha256&&proof.getString("space")==v.space&&
+                                proof.getString("revision")==v.revision&&proof.getString("receipt")==v.receipt&&proof.getString("vectorDigest")==sha(JSONArray(v.values).toString())}
+                        }
+                    }?:continue
+                    add(NexusWritingPreferenceDirections.Source(w.cohort,q.getString(2),vectorEvent,v.receipt,v.space,v.revision,v.values,q.getInt(1)))
+                }
+            }}}
+        }
+        val result=NexusWritingPreferenceDirections.learn(sources,checkpoint)?:return null
+        val state=authorityState(c)
+        if(state.getString("knowledgeAuthority")!=authority||state.getLong("revision")!=expectedRevision)return null
+        return result.put("knowledgeAuthority",authority).put("revision",expectedRevision).put("context",JSONObject(ctx))
+    }
+    /** Reopening an already-authored premise preserves its real evidence
+     * even after unrelated owner feedback. An exact rating withdrawal,
+     * source/representation correction or newly merged cohort invalidates
+     * the optional direction; it never rewrites the authored concept. */
+    fun literaryDirectionCurrent(c:Context,receipt:JSONObject,checkpoint:()->Unit={}):Boolean=read(c){db->
+        if(receipt.getString("schema")!="nexus.writer-literary-direction/1"||receipt.getString("knowledgeAuthority")!=evidenceIdentity(db)||receipt.getLong("revision")>revision(db))return@read false
+        val ctx=receipt.getJSONObject("context").let{a->canonicalContext(a.keys().asSequence().associateWith{a.getString(it)})}
+        val space=receipt.getString("space");val vectorRevision=receipt.getString("representationRevision")
+        val used=hashSetOf<String>()
+        for(key in listOf("calibrationComparisons","sealedComparisons")){
+            val pairs=receipt.getJSONArray(key)
+            if(pairs.length()==0)return@read false
+            for(i in 0 until pairs.length())for(side in listOf("higherObservedCoordinate","lowerObservedCoordinate")){
+                checkpoint();val witness=pairs.getJSONObject(i).getJSONObject(side)
+                val current=db.rawQuery("""SELECT w.descriptor,v.payload FROM events r JOIN works w ON w.id=r.work
+                    JOIN events v ON v.work=r.work AND v.id=? AND v.kind='representation' AND v.active=1
+                    WHERE r.id=? AND r.kind='rating' AND r.active=1 AND r.score IS NOT NULL AND w.domain='books'""",
+                    arrayOf(witness.getString("vectorEvent"),witness.getString("ratingEvent"))).use{q->
+                    if(!q.moveToFirst())false else {
+                        val w=work(JSONObject(q.getString(0)));val proof=JSONObject(q.getString(1)).getJSONObject("representation")
+                        w.cohort==witness.getString("cohort")&&used.add(w.cohort)&&contextApplies(w.context,ctx)&&w.representations.any{v->
+                            v.space==space&&v.revision==vectorRevision&&v.receipt==witness.getString("vectorReceipt")&&
+                                proof.getString("sourceSha256")==v.sourceSha256&&proof.getString("space")==space&&proof.getString("revision")==vectorRevision&&
+                                proof.getString("receipt")==v.receipt&&proof.getString("vectorDigest")==sha(JSONArray(v.values).toString())}
+                    }
+                }
+                if(!current)return@read false
+            }
+        }
+        true
+    }
     fun hasRepresentation(c:Context,work:Work,space:String,revision:String):Boolean=read(c){db->
         last(db,workKey(canonical(work)))?.representations?.any{it.space==space&&it.revision==revision}==true
     }
