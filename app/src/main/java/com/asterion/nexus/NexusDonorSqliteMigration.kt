@@ -11,6 +11,8 @@ import com.asterion.videoflow.VideoDb
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.net.URI
+import java.io.InterruptedIOException
+import java.io.File
 
 /** Explicit, non-destructive donor SQLite import. Actual old rows are archived
  * separately from live transfer state. Foreign saved URIs, credentials and
@@ -48,10 +50,23 @@ internal class NexusDonorSqliteMigration(private val context:Context){
         "Source index"->SourceIndexDb(context)
         else->error("Unsupported donor database")
     }
+    private fun active(){if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Donor import interrupted; active transaction will roll back")}
     private fun sha(file:java.io.File):String{
         val d=MessageDigest.getInstance("SHA-256")
-        file.inputStream().use{input->val bytes=ByteArray(131072);while(true){val n=input.read(bytes);if(n<0)break;if(n>0)d.update(bytes,0,n)}}
+        file.inputStream().use{input->val bytes=ByteArray(131072);while(true){active();val n=input.read(bytes);if(n<0)break;if(n>0)d.update(bytes,0,n)}}
         return d.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
+    }
+    private fun rowWorkspace():Long{
+        val runtime=Runtime.getRuntime()
+        val room=(runtime.maxMemory()-runtime.totalMemory()+runtime.freeMemory()).coerceAtLeast(0L)
+        // ContentValues, source cursor, escaped JSON and active/rollback
+        // snapshots coexist. Real memory admission is per row, not a
+        // permanent cap on the number of records or characters in a field.
+        return ((room-maxOf(16L shl 20,runtime.maxMemory()/8))/4).coerceAtLeast(0L)
+    }
+    private fun diskAvailable(db:SQLiteDatabase){
+        val dir=File(db.path).absoluteFile.parentFile?:error("Donor destination unavailable")
+        check(NexusPhoneBudget.spendable(dir)>0){"Insufficient storage for transactional donor import; no active changes retained"}
     }
     private fun columnNames(db:SQLiteDatabase,name:String):Set<String>{
         if(!db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",arrayOf(name)).use{it.moveToFirst()})return emptySet()
@@ -78,14 +93,21 @@ internal class NexusDonorSqliteMigration(private val context:Context){
         val columns=table.columns.filter{it in names}
         db.query(table.name,columns.toTypedArray(),null,null,null,null,null).use{c->
             while(c.moveToNext()){
+                active()
                 val row=ContentValues()
+                val room=rowWorkspace();var estimated=256L
                 for(i in columns.indices){
                     val k=columns[i]
                     when(c.getType(i)){
                         Cursor.FIELD_TYPE_NULL->row.putNull(k)
                         Cursor.FIELD_TYPE_INTEGER->row.put(k,c.getLong(i))
                         Cursor.FIELD_TYPE_FLOAT->row.put(k,c.getDouble(i))
-                        Cursor.FIELD_TYPE_STRING->{val v=c.getString(i);require(v.length<=131072){"Oversized donor field"};row.put(k,v)}
+                        Cursor.FIELD_TYPE_STRING->{
+                            val v=c.getString(i)
+                            estimated=Math.addExact(estimated,Math.multiplyExact(v.length.toLong(),12L))
+                            require(estimated<=room){"Insufficient row workspace for exact donor metadata; import not partially committed"}
+                            row.put(k,v)
+                        }
                         else->error("Unexpected donor binary column")
                     }
                 }
@@ -169,11 +191,13 @@ internal class NexusDonorSqliteMigration(private val context:Context){
                     val prior=db.rawQuery("SELECT report FROM nexus_donor_imports WHERE digest=?",arrayOf(staged.digest)).use{if(it.moveToFirst())JSONObject(it.getString(0))else null}
                     if(prior!=null)return Report(s.id,staged.digest,prior.getLong("seen"),prior.getLong("inserted"),prior.getLong("held"),prior.getLong("skipped"),true)
                     var seen=0L;var inserted=0L;var held=0L;var skipped=0L
+                    diskAvailable(db)
                     for(t in s.tables){
                         val allowed=columnNames(db,t.name)
                         records(source,t){legacy->
-                        require(++seen<=2_000_000L){"Donor migration record limit exceeded"}
-                        val key=t.keys.map{k->legacy.getAsString(k)?.takeIf{it.isNotBlank()&&it.length<=4096}?:error("Invalid donor identity")}.toTypedArray()
+                        seen=Math.addExact(seen,1L)
+                        if(seen%4096L==0L)diskAvailable(db)
+                        val key=t.keys.map{k->legacy.getAsString(k)?.takeIf{it.isNotBlank()}?:error("Invalid donor identity")}.toTypedArray()
                         // The source snapshot remains in private staging. Historical
                         // ledger fields intentionally omit URLs, cursors and secrets.
                         val history=ContentValues(legacy)
@@ -191,6 +215,7 @@ internal class NexusDonorSqliteMigration(private val context:Context){
                         })
                     }
                     }
+                    active();diskAvailable(db)
                     val report=JSONObject().put("seen",seen).put("inserted",inserted).put("held",held).put("skipped",skipped)
                     db.insertOrThrow("nexus_donor_imports",null,ContentValues().apply{put("digest",staged.digest);put("kind",s.id);put("report",report.toString());put("applied",System.currentTimeMillis())})
                     if(apply)db.setTransactionSuccessful()
@@ -218,6 +243,7 @@ internal class NexusDonorSqliteMigration(private val context:Context){
                 var removed=0L
                 db.rawQuery("SELECT table_name,row_key,inserted_snapshot FROM nexus_donor_import_rows WHERE digest=? AND inserted_snapshot IS NOT NULL ORDER BY seq DESC",arrayOf(digest)).use{c->
                     while(c.moveToNext()){
+                        active()
                         val t=s.tables.single{it.name==c.getString(0)}
                         val a=org.json.JSONArray(c.getString(1));val key=Array(a.length()){a.getString(it)}
                         check(snapshot(db,t,key)==c.getString(2)){"Imported record changed; rollback refused"}

@@ -47,4 +47,22 @@ class NexusDownloadV11EnglishAdmissionTest {
             assertNotEquals(renderedSha,binding.getString("sourceSha256"))
         }finally{epub.delete()}
     }
+    @Test fun standaloneProjectionRequiresExactGeneratedReadingMemberMapping(){
+        val sourceSha="a".repeat(64);val outputSha="b".repeat(64)
+        val epub=File.createTempFile("standalone-source-admission-", ".epub")
+        try{
+            ZipOutputStream(epub.outputStream()).use{out->
+                out.putNextEntry(ZipEntry("EPUB/reading.xhtml"));out.write(byteArrayOf(1,2,3));out.closeEntry()
+            }
+            val row=JSONObject().put("path","EPUB/reading.xhtml").put("sha256",sourceSha).put("bytes",4L)
+            val projection=JSONObject().put("generatedSourceMembers",JSONArray().put(row))
+            val member=JSONObject().put("sourcePath","EPUB/reading.xhtml").put("sourceSha256",sourceSha).put("sourceBytes",4L)
+                .put("outputPath","EPUB/reading.xhtml").put("outputSha256",outputSha).put("outputBytes",3L)
+            val final=JSONObject().put("memberMap",JSONArray().put(member))
+            NexusDownloadV11EnglishAdmission.verifyStandaloneMapping(projection,final,epub)
+            member.put("sourceSha256","c".repeat(64))
+            assertTrue(runCatching{NexusDownloadV11EnglishAdmission.verifyStandaloneMapping(projection,final,epub)}.isFailure)
+        }finally{epub.delete()}
+    }
+
 }

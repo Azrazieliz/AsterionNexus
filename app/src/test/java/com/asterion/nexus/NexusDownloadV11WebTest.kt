@@ -167,4 +167,14 @@ class NexusDownloadV11WebTest {
         assertTrue(foreign.counts.isEmpty());assertFalse(foreign.exactEmpty);assertTrue(foreign.rows.isEmpty())
     }
 
+    @Test fun standaloneProseRequiresActualWrittenAttachmentNotAnOrdinaryHtmlPage(){
+        val doc=Jsoup.parse("""<main><a href='/chapter.html'>Chapter</a>
+            <a download='book.docx' href='/file'>Complete document</a>
+            <a download='book.xhtml' href='/reading.xhtml' type='application/xhtml+xml'>Complete reading document</a></main>""","https://publisher.example.org/book")
+        assertTrue(NexusDownloadV11Web.members(doc,JSONObject(),emptyList()).isEmpty())
+        val selected=NexusDownloadV11Web.members(doc,JSONObject(),emptyList(),standaloneBooks=true)
+        assertEquals(setOf(NexusDownloadV11WrittenProse.DOCX,"application/xhtml+xml"),selected.map{it.mime}.toSet())
+        assertTrue(selected.none{it.locator.endsWith("chapter.html")})
+    }
+
 }

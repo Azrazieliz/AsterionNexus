@@ -247,6 +247,83 @@ pub(super) fn reciprocal(a:&mut Raster,z:&mut Raster,point:[i32;2],b:&mut Budget
         margin.min(inverse_margin)as f64/100.)))
 }
 
+#[derive(Clone,Copy)]
+struct Cell{x0:i32,y0:i32,x1:i32,y1:i32}
+impl Cell{
+    fn centre(self)->[i32;2]{[self.x0+(self.x1-self.x0)/2,self.y0+(self.y1-self.y0)/2]}
+    fn children(self)->Option<[Self;4]>{
+        let [x,y]=self.centre();
+        // Five consecutive original pixels are the actual patch footprint;
+        // refinements cannot meaningfully place independent centres closer
+        // than that. This is source resolution, not a 4x4/32x32 quota.
+        if (self.x1-self.x0)<10||(self.y1-self.y0)<10{return None}
+        Some([Self{x0:self.x0,y0:self.y0,x1:x,y1:y},Self{x0:x,y0:self.y0,x1:self.x1,y1:y},
+            Self{x0:self.x0,y0:y,x1:x,y1:self.y1},Self{x0:x,y0:y,x1:self.x1,y1:self.y1}])
+    }
+}
+fn optional_resource(e:&dyn std::error::Error)->bool{
+    ["E_RESOURCE","E_BUDGET","E_LIMIT"].iter().any(|prefix|e.to_string().starts_with(prefix))
+}
+fn refine(a:&mut Raster,z:&mut Raster,regions:u16,coarse:&[Option<[f64;2]>],margins:&[Option<f64>],
+    roots:(&str,&str),per_interval:usize,remaining:usize,b:&mut Budget<'_>)->Result<(motion_adaptive::RasterInterval,bool)>{
+    use motion_adaptive::{RasterAnchor,RasterInterval};
+    let [w,h]=a.extent;
+    let mut anchors=Vec::new();let mut queue=VecDeque::new();let mut seen=std::collections::BTreeSet::new();
+    for k in 0..16{
+        if regions&(1<<k)==0{continue;}
+        let x=(k%4)as i32;let y=(k/4)as i32;
+        let p=[w*(2*x+1)/8,h*(2*y+1)/8];
+        if let(Some(displacement),Some(reciprocal_margin))=(coarse[k],margins[k]){
+            seen.insert(p);anchors.push(RasterAnchor{origin_pixels:p,displacement,reciprocal_margin});
+        }
+        let cell=Cell{x0:w*x/4,y0:h*y/4,x1:w*(x+1)/4,y1:h*(y+1)/4};
+        if let Some(children)=cell.children(){queue.extend(children);}
+    }
+    let baseline=anchors.len();
+    let old_work=b.limits.work;let old_read=b.limits.read_bytes;
+    // Leave the primary complete regional trajectory and later intervals
+    // sufficient real budget. More available work, reads and memory allows
+    // deeper refinement; no fixed point count or image rescaling.
+    let denominator=(remaining.max(1)as u64).saturating_mul(3);
+    let work_share=old_work.saturating_sub(b.work)/denominator;
+    let read_share=old_read.saturating_sub(b.read_bytes)/denominator;
+    let work_end=b.work.saturating_add(work_share);
+    let read_end=b.read_bytes.saturating_add(read_share);
+    b.limits.work=b.work.saturating_add(work_share/4*3);
+    b.limits.read_bytes=read_end;
+    let attempt=(||->Result<()>{
+        while let Some(cell)=queue.pop_front(){
+            b.check()?;
+            if anchors.len().saturating_add(queue.len()).saturating_add(seen.len()).saturating_add(5)>per_interval{break;}
+            let origin=cell.centre();
+            if seen.insert(origin){
+                if let Some((displacement,reciprocal_margin))=reciprocal(a,z,origin,b)?{
+                    anchors.push(RasterAnchor{origin_pixels:origin,displacement,reciprocal_margin});
+                }
+            }
+            // Breadth-first coverage of actual selected regions first,
+            // then progressively finer local structure. Failed ambiguous
+            // observations remain unknown, not zero motion.
+            if let Some(children)=cell.children(){queue.extend(children);}
+        }
+        Ok(())
+    })();
+    b.limits.work=work_end;
+    let verified=match attempt{
+        Ok(())=>motion_adaptive::validate_interpolation(&anchors,a.extent,coarse,baseline,b),
+        Err(ref e)if optional_resource(e.as_ref())=>motion_adaptive::validate_interpolation(&anchors,a.extent,coarse,baseline,b),
+        Err(e)=>Err(e),
+    };
+    b.limits.work=old_work;b.limits.read_bytes=old_read;
+    let (interpolation_accepted,heldout_count,grid_squared_error,adaptive_squared_error)=match verified{
+        Ok(v)=>v,Err(e)if optional_resource(e.as_ref())=>{b.check()?;(false,0,0.,0.)},Err(e)=>return Err(e)
+    };
+    a.unchanged(b)?;z.unchanged(b)?;
+    let expanded=anchors.len()>baseline;
+    Ok((RasterInterval{source_raster_sha256:roots.0.into(),destination_raster_sha256:roots.1.into(),anchors,
+        interpolation_accepted,heldout_count,grid_squared_error,adaptive_squared_error},expanded))
+}
+
 /// A pair of rasters is enough. An interval keeps its normalized results and
 /// a complete driver's current material location, not the backing frames.
 pub(super) fn observe(input:&[Value],descriptors:&[Value],dir:&Path,fps:u32,regions:u16,b:&mut Budget<'_>)->Result<(Motion,Value)>{
@@ -279,6 +356,11 @@ pub(super) fn observe_projected(input:&[Value],descriptors:&[Value],dir:&Path,fp
         match attempt{Ok(())=>{},Err(e)if ["E_RESOURCE","E_BUDGET","E_LIMIT"].iter().any(|p|e.to_string().starts_with(p))=>{b.check()?;},Err(e)=>return Err(e)}
     }
     let mut evidence=vec![first];
+    let mut adaptive_intervals=Vec::new();let mut adaptive_expanded=false;let mut adaptive_summary=Vec::new();
+    // Owned JSON/record overhead is part of the actual retained model.
+    let adaptive_room=b.limits.memory_bytes.min(b.limits.output_bytes.saturating_sub(b.output_bytes))/16;
+    let per_interval=usize::try_from(adaptive_room/(input.len().max(1)as u64)/256).unwrap_or(usize::MAX);
+
     let mut alive=[true;16];
     let mut position=[[0.;2];16];
     let mut half_pixel_position=[[0i64;2];16];
@@ -320,6 +402,45 @@ pub(super) fn observe_projected(input:&[Value],descriptors:&[Value],dir:&Path,fp
                 }
                 paths[k].push(position[k]);
             }else{alive[k]=false;}
+        }
+        if adaptive_coordination{
+            let source=evidence.last().and_then(|v|v["rasterSha256"].as_str()).ok_or("E_INTEGRITY: previous exact adaptive raster root")?;
+            let destination=descriptor["rasterSha256"].as_str().ok_or("E_INTEGRITY: next exact adaptive raster root")?;
+            let (field,expanded)=refine(&mut previous,&mut current,regions,&vectors,&margins,(source,destination),per_interval,input.len()-i,b)?;
+            adaptive_expanded|=expanded;
+            if expanded{
+                let mut summaries=Vec::new();
+                // A regional clock may use the actual observed motion of
+                // subregion samples even when its centre is ambiguous or
+                // stationary. Retain the real location of each fallback,
+                // never relabel it as an observed centre.
+                let mut refined_energy=0.;let mut refined_regions=0usize;
+                b.charge((field.anchors.len()as u64).checked_mul(16*32).ok_or("E_LIMIT: adaptive regional aggregation")?,0)?;
+                for k in 0..16{
+                    if regions&(1<<k)==0{continue;}
+                    let centre=origin(k);
+                    let samples=field.anchors.iter().filter(|a|{
+                        let x=(a.origin_pixels[0]as i64*4/extent[0]as i64)as usize;
+                        let y=(a.origin_pixels[1]as i64*4/extent[1]as i64)as usize;
+                        y*4+x==k
+                    }).collect::<Vec<_>>();
+                    if samples.is_empty(){continue;}
+                    refined_regions+=1;
+                    refined_energy+=samples.iter().map(|a|a.displacement.iter().map(|v|v*v).sum::<f64>()).sum::<f64>()/samples.len()as f64;
+                    if vectors[k].is_none(){
+                        let closest=samples.into_iter().min_by_key(|a|{
+                            let dx=a.origin_pixels[0]as i64-centre[0]as i64;let dy=a.origin_pixels[1]as i64-centre[1]as i64;
+                            dx*dx+dy*dy
+                        }).unwrap();
+                        vectors[k]=Some(closest.displacement);margins[k]=Some(closest.reciprocal_margin);
+                        summaries.push(json!({"region":k,"actualOriginPixels":closest.origin_pixels,"centreObserved":false}));
+                    }
+                }
+                if refined_regions>0{energy=refined_energy;used=refined_regions;}
+                supported=supported.max(field.anchors.len());
+                if !summaries.is_empty(){adaptive_summary.push(json!({"interval":i-1,"summaries":summaries}));}
+            }
+            adaptive_intervals.push(field);
         }
         if supported<2||used==0{
             return Err("E_INCONCLUSIVE: not enough reversible original-pixel Motion in an interval".into());
@@ -374,8 +495,10 @@ pub(super) fn observe_projected(input:&[Value],descriptors:&[Value],dir:&Path,fp
     }
     let regional_only=regional_cycle&&!closed&&!raster_closed;
     let complete=!drivers.is_empty()&&periodic==drivers.len()&&(!regional_only||drivers.len()==regions.count_ones()as usize);
-    let coupling=if adaptive_coordination{coupled::fit(&tracks,b)?}else{None};
-    let motion=Motion{kind:"Motion".into(),fps,tracks,phase,correspondence:Some(2),cycle:complete.then_some(true),coupling};
+    let coupling=if adaptive_coordination&&adaptive_summary.is_empty(){coupled::fit(&tracks,b)?}else{None};
+    let adaptive_anchors=adaptive_expanded.then(||RasterAnchors{schema:"asterion.k06-adaptive-original-anchors/1".into(),extent,
+        intervals:adaptive_intervals});
+    let motion=Motion{kind:"Motion".into(),fps,tracks,phase,correspondence:Some(2),cycle:complete.then_some(true),coupling,adaptive_anchors};
     motion.validate()?;
     let events=events::describe(&motion,b)?;
     b.check()?;
@@ -388,6 +511,13 @@ pub(super) fn observe_projected(input:&[Value],descriptors:&[Value],dir:&Path,fp
         "correspondence":{"schema":TRANSPORT,"sourceExtent":extent,"finalSample":"consecutive original pixels",
             "roundTripTolerancePixels":1,"previewUsedAsEvidence":false,"rasters":evidence}},
         "independentQuality":"unevaluated"});
+    if let Some(adaptive)=&motion.adaptive_anchors{
+        report["motion"]["adaptiveOriginalAnchors"]=json!({"schema":adaptive.schema,"sourceExtent":extent,
+            "anchorsPerInterval":adaptive.intervals.iter().map(|row|row.anchors.len()).collect::<Vec<_>>(),
+            "spatialValidation":adaptive.intervals.iter().map(|row|json!({"accepted":row.interpolation_accepted,"heldout":row.heldout_count,
+                "regionalSquaredError":row.grid_squared_error,"adaptiveSquaredError":row.adaptive_squared_error})).collect::<Vec<_>>(),
+            "originalResolution":true,"denseFlowEstablished":false,"sameCaptureHeldout":true,"anatomicalIdentityEstablished":false,"regionalFallbacks":adaptive_summary});
+    }
     if let Some(relations)=&motion.coupling{
         report["motion"]["adaptiveRegionalCoupling"]=json!({"schema":"asterion.k06-regional-vector-coupling/1","relations":relations,
             "training":"disjoint early and late reciprocal intervals of same original","independentCapture":false,

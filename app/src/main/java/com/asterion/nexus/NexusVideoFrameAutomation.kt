@@ -20,14 +20,23 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** Ordinary authenticated Core video sampling. The selected E08 edition
  * must actually export the separate signed frame observer. Older editions
  * do not consume video originals, and no still-image result is fabricated.
- * One bounded stratified sample set per original/producer revision is
- * retained as compact uncalibrated evidence, never as a filing/Junk case. */
+ * An incremental presentation-clock study retains compact uncalibrated
+ * evidence per observed frame, never a filing/Junk case. */
 internal object NexusVideoFrameAutomation {
     private val p=NexusCorpusProtocol
-    private const val POLICY="three-stratified-presented-frame-ordinals/1"
+    // Keep the v1 producer key so already observed anchors can migrate without
+    // observing the same exact frame and producer again.
+    private const val PRODUCER_KEY_POLICY="three-stratified-presented-frame-ordinals/1"
+    private const val POLICY="adaptive-presentation-clock-latent-change/2"
+    // Exploration/revisit scheduling heuristics, not confidence or semantic
+    // thresholds. A stable interval still gets periodic temporal exploration.
+    private const val EXPLORATION_SECONDS=12.0
+    private const val CHANGE_SECONDS=0.5
+    private const val CHANGE_DISTANCE=0.15
+    private const val SLICE_MS=90_000L
     data class Slice(val more:Boolean,val retryAt:Long=0)
     private data class Observer(val pin:NexusPrivateReviewSource.Binding,val operation:String,val manifest:String){
-        val key get()=p.digest(listOf(pin.namespace,pin.revision,pin.sha,manifest,operation,POLICY).joinToString("\u0000"))
+        val key get()=p.digest(listOf(pin.namespace,pin.revision,pin.sha,manifest,operation,PRODUCER_KEY_POLICY).joinToString("\u0000"))
     }
     private data class Capability(val pin:NexusPrivateReviewSource.Binding,val manifest:String,val observer:Observer?)
     @Volatile private var capability:Capability?=null
@@ -41,13 +50,129 @@ internal object NexusVideoFrameAutomation {
             fun from(row:JSONObject)=Member(row.getString("path"),row.getLong("id"),row.getLong("bytes"),row.getLong("modified"),row.getString("md5"))
         }
     }
-    private class Store(c:Context):SQLiteOpenHelper(c,"nexus_e08_video_frame_automation.sqlite",null,1){
+    private class Store(c:Context):SQLiteOpenHelper(c,"nexus_e08_video_frame_automation.sqlite",null,2){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE frontier(account TEXT PRIMARY KEY,generation INTEGER NOT NULL,revision INTEGER NOT NULL,path TEXT NOT NULL,policy TEXT NOT NULL,producer TEXT NOT NULL)")
             db.execSQL("CREATE TABLE work(account TEXT NOT NULL,fs_id INTEGER NOT NULL,member TEXT NOT NULL,source_key TEXT NOT NULL,producer TEXT NOT NULL,state TEXT NOT NULL,retry INTEGER NOT NULL DEFAULT 0,evidence TEXT,PRIMARY KEY(account,fs_id))")
             db.execSQL("CREATE INDEX work_ready ON work(account,producer,state,retry,fs_id)")
+            studySchema(db)
         }
-        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("Unknown sampled frame evidence schema")
+        private fun studySchema(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE sample(study TEXT NOT NULL,ordinal INTEGER NOT NULL,pts REAL NOT NULL,evidence TEXT NOT NULL,PRIMARY KEY(study,ordinal))")
+            db.execSQL("CREATE TABLE gap(study TEXT NOT NULL,left_ordinal INTEGER NOT NULL,right_ordinal INTEGER NOT NULL,span REAL NOT NULL,priority REAL NOT NULL,PRIMARY KEY(study,left_ordinal))")
+            db.execSQL("CREATE INDEX gap_ready ON gap(study,priority DESC,left_ordinal)")
+        }
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
+            require(oldVersion==1&&newVersion==2)
+            studySchema(db)
+            // v1 completed sets are anchors for the deeper study, not discarded.
+            db.execSQL("UPDATE work SET state='partial',retry=0 WHERE state='observed'")
+        }
+        private fun studyKey(account:String,member:Member,producer:String)=p.digest(
+            listOf(account,member.id.toString(),p.digest(member.json()),producer).joinToString("\u0000"))
+        private fun sample(db:SQLiteDatabase,study:String,ordinal:Long):JSONObject?=db.rawQuery(
+            "SELECT evidence FROM sample WHERE study=? AND ordinal=?",arrayOf(study,ordinal.toString())).use{
+            if(it.moveToFirst())JSONObject(it.getString(0))else null
+        }
+        private fun adjacent(db:SQLiteDatabase,study:String,ordinal:Long,left:Boolean):JSONObject?=db.rawQuery(
+            if(left)"SELECT evidence FROM sample WHERE study=? AND ordinal<? ORDER BY ordinal DESC LIMIT 1"
+            else "SELECT evidence FROM sample WHERE study=? AND ordinal>? ORDER BY ordinal LIMIT 1",
+            arrayOf(study,ordinal.toString())).use{if(it.moveToFirst())JSONObject(it.getString(0))else null}
+        private fun ordinal(sample:JSONObject)=sample.getJSONObject("frameWitness").getLong("ordinal")
+        private fun pts(sample:JSONObject)=seconds(sample.getJSONObject("frameWitness").getJSONObject("presentationTime"))
+        private fun gap(db:SQLiteDatabase,study:String,left:JSONObject,right:JSONObject){
+            val a=ordinal(left);val z=ordinal(right);val span=pts(right)-pts(left)
+            require(z>a&&span>0.0&&span.isFinite())
+            val distance=change(left,right)
+            // For an unfamiliar/high-change interval, refine much further;
+            // low-change endpoint pairs still receive periodic exploration.
+            // Neither endpoint similarity nor this heuristic proves the
+            // unobserved interior is stable.
+            val target=EXPLORATION_SECONDS/(1.0+distance/CHANGE_DISTANCE*EXPLORATION_SECONDS/CHANGE_SECONDS)
+            val priority=if(z-a>1L)span/maxOf(CHANGE_SECONDS,target) else 0.0
+            val row=ContentValues().apply{put("study",study);put("left_ordinal",a);put("right_ordinal",z);put("span",span)
+                put("priority",if(priority>1.0)priority else 0.0)}
+            db.insertWithOnConflict("gap",null,row,SQLiteDatabase.CONFLICT_REPLACE)
+        }
+        private fun insertSample(db:SQLiteDatabase,study:String,value:JSONObject){
+            val n=ordinal(value)
+            if(sample(db,study,n)!=null)return
+            val left=adjacent(db,study,n,true);val right=adjacent(db,study,n,false)
+            val row=ContentValues().apply{put("study",study);put("ordinal",n);put("pts",pts(value));put("evidence",value.toString())}
+            check(db.insertOrThrow("sample",null,row)!=-1L)
+            if(left!=null)gap(db,study,left,value)
+            if(right!=null)gap(db,study,value,right)
+        }
+        fun prepareStudy(account:String,member:Member,producer:String,identity:JSONObject,prior:JSONObject?){
+            val study=studyKey(account,member,producer);val db=writableDatabase
+            db.beginTransaction()
+            try{
+                if(prior!=null){
+                    val old=prior.getJSONObject("identity")
+                    val sameClock=listOf("account","source","originalSha256","originalBytes","producer","producerRevision","operation","frameClockDigest","track","frameCount","sourceExtent")
+                        .all{old.has(it)&&identity.has(it)&&p.canonical(old.get(it))==p.canonical(identity.get(it))}
+                    check(sameClock){"Stored frame evidence cannot be reused on a different physical clock"}
+                    // V1 evidence was already verified in the ordinary flow.
+                    // Import its compact exact witnesses only, never reconstruct
+                    // missing frame observations or re-run known anchors.
+                    prior.optJSONArray("samples")?.let{anchors->
+                        for(i in 0 until anchors.length())insertSample(db,study,anchors.getJSONObject(i))
+                    }
+                }
+                val evidence=summary(db,study,identity)
+                finish(account,member,producer,if(evidence.getBoolean("completeSamplePolicy"))"observed" else "partial",evidence=evidence)
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
+        fun nextOrdinal(account:String,member:Member,producer:String,count:Long,positions:JSONArray):Long?{
+            val study=studyKey(account,member,producer);val db=readableDatabase
+            if(sample(db,study,0)==null)return 0
+            if(sample(db,study,count-1)==null)return count-1
+            val total=db.rawQuery("SELECT COUNT(*) FROM sample WHERE study=?",arrayOf(study)).use{it.moveToFirst();it.getLong(0)}
+            val interval=(if(count>2&&total<3)0L to (count-1L) else db.rawQuery("SELECT left_ordinal,right_ordinal FROM gap WHERE study=? AND priority>0 ORDER BY priority DESC,left_ordinal LIMIT 1",
+                arrayOf(study)).use{if(it.moveToFirst())it.getLong(0) to it.getLong(1) else null})?:return null
+            val (a,z)=interval
+            require(z-a>1)
+            // Physical-time midpoint, not ordinal midpoint: variable-frame-
+            // rate sources allocate observations by actual displayed time.
+            val target=(seconds(positions.getJSONObject(a.toInt()))+seconds(positions.getJSONObject(z.toInt())))/2.0
+            var lo=a+1;var hi=z-1
+            while(lo<hi){val mid=lo+(hi-lo)/2
+                if(seconds(positions.getJSONObject(mid.toInt()))<target)lo=mid+1 else hi=mid}
+            return lo.coerceIn(a+1,z-1)
+        }
+        private fun summary(db:SQLiteDatabase,study:String,identity:JSONObject):JSONObject{
+            val count=identity.getLong("frameCount")
+            val total=db.rawQuery("SELECT COUNT(*) FROM sample WHERE study=?",arrayOf(study)).use{it.moveToFirst();it.getLong(0)}
+            val bounds=db.rawQuery("SELECT COUNT(*),COALESCE(MAX(span),0),COALESCE(MAX(priority),0) FROM gap WHERE study=?",arrayOf(study)).use{
+                it.moveToFirst();Triple(it.getLong(0),it.getDouble(1),it.getDouble(2))}
+            check(total<=count)
+            val done=total>=minOf(count,3L)&&sample(db,study,0)!=null&&sample(db,study,count-1)!=null&&bounds.third==0.0
+            return JSONObject().put("identity",identity).put("observedFrameCount",total).put("unobservedFrameCount",count-total)
+                .put("observedFraction",total.toDouble()/count).put("largestObservedEndpointGapSeconds",bounds.second)
+                .put("intervalCount",bounds.first).put("completeSamplePolicy",done).put("allFramesObserved",total==count)
+                .put("wholeVideoClassification",false).put("semanticSceneAcceptance",false)
+        }
+        fun recordSample(account:String,member:Member,producer:String,identity:JSONObject,value:JSONObject):JSONObject{
+            val study=studyKey(account,member,producer);val db=writableDatabase;db.beginTransaction()
+            try{
+                insertSample(db,study,value)
+                val evidence=summary(db,study,identity)
+                finish(account,member,producer,if(evidence.getBoolean("completeSamplePolicy"))"observed" else "partial",evidence=evidence)
+                db.setTransactionSuccessful();return evidence
+            }finally{db.endTransaction()}
+        }
+        fun samples(account:String,member:Member,producer:String,after:Long,limit:Int):JSONArray{
+            require(limit>0)
+            val result=JSONArray();readableDatabase.rawQuery("SELECT evidence FROM sample WHERE study=? AND ordinal>? ORDER BY ordinal LIMIT ?",
+                arrayOf(studyKey(account,member,producer),after.toString(),limit.toString())).use{
+                while(it.moveToNext())result.put(JSONObject(it.getString(0)))
+            };return result
+        }
+        private fun deleteStudy(db:SQLiteDatabase,account:String,member:Member,producer:String){
+            val key=studyKey(account,member,producer)
+            db.delete("sample","study=?",arrayOf(key));db.delete("gap","study=?",arrayOf(key))
+        }
         fun edge(account:String,generation:Int,policy:String,producer:String)=readableDatabase.rawQuery(
             "SELECT generation,revision,path,policy,producer FROM frontier WHERE account=?",arrayOf(account)).use{
             if(it.moveToFirst()&&it.getInt(0)==generation&&it.getString(3)==policy&&it.getString(4)==producer)
@@ -58,9 +183,10 @@ internal object NexusVideoFrameAutomation {
             try{
                 for(member in members){
                     val sourceKey=p.digest(member.json())
-                    val previous=db.rawQuery("SELECT source_key,producer,state FROM work WHERE account=? AND fs_id=?",
-                        arrayOf(account,member.id.toString())).use{if(it.moveToFirst())Triple(it.getString(0),it.getString(1),it.getString(2))else null}
-                    if(previous==null||previous.first!=sourceKey||previous.second!=edge.producer||previous.third=="retired"){
+                    val previous=db.rawQuery("SELECT source_key,producer,state,member FROM work WHERE account=? AND fs_id=?",
+                        arrayOf(account,member.id.toString())).use{if(it.moveToFirst())Triple(it.getString(0),it.getString(1),it.getString(2)) to Member.from(JSONObject(it.getString(3)))else null}
+                    if(previous==null||previous.first.first!=sourceKey||previous.first.second!=edge.producer||previous.first.third=="retired"){
+                        if(previous!=null)deleteStudy(db,account,previous.second,previous.first.second)
                         val row=ContentValues().apply{put("account",account);put("fs_id",member.id);put("member",member.json().toString())
                             put("source_key",sourceKey);put("producer",edge.producer);put("state","pending")}
                         db.insertWithOnConflict("work",null,row,SQLiteDatabase.CONFLICT_REPLACE)
@@ -82,9 +208,19 @@ internal object NexusVideoFrameAutomation {
             if(it.moveToFirst()&&!it.isNull(0))JSONObject(it.getString(0))else null
         }
         fun finish(account:String,member:Member,producer:String,state:String,retry:Long=0,evidence:JSONObject?=null){
-            val row=ContentValues().apply{put("state",state);put("retry",retry);if(evidence!=null)put("evidence",evidence.toString())}
-            check(writableDatabase.update("work",row,"account=? AND fs_id=? AND source_key=? AND producer=?",
-                arrayOf(account,member.id.toString(),p.digest(member.json()),producer))==1)
+            val row=ContentValues().apply{put("state",state);put("retry",retry)
+                if(evidence!=null)put("evidence",evidence.toString()) else if(state=="retired")putNull("evidence")}
+            val db=writableDatabase
+            if(state!="retired"){
+                check(db.update("work",row,"account=? AND fs_id=? AND source_key=? AND producer=?",
+                    arrayOf(account,member.id.toString(),p.digest(member.json()),producer))==1)
+            }else{
+                db.beginTransaction();try{
+                    check(db.update("work",row,"account=? AND fs_id=? AND source_key=? AND producer=?",
+                        arrayOf(account,member.id.toString(),p.digest(member.json()),producer))==1)
+                    deleteStudy(db,account,member,producer);db.setTransactionSuccessful()
+                }finally{db.endTransaction()}
+            }
         }
         fun earliest(account:String,producer:String):Long?=readableDatabase.rawQuery(
             "SELECT MIN(retry) FROM work WHERE account=? AND producer=? AND state IN ('pending','partial')",arrayOf(account,producer)).use{
@@ -92,6 +228,24 @@ internal object NexusVideoFrameAutomation {
         }
     }
 
+    private fun seconds(position:JSONObject):Double{
+        val denominator=position.getLong("denominator");require(denominator>0)
+        return (position.getLong("numerator").toDouble()/denominator).also{require(it.isFinite())}
+    }
+    private fun change(a:JSONObject,b:JSONObject):Double{
+        if(a.getJSONObject("frameWitness").getString("frameRasterSha256")==b.getJSONObject("frameWitness").getString("frameRasterSha256"))return 0.0
+        val x=a.getJSONArray("pooledFeatureMean");val y=b.getJSONArray("pooledFeatureMean")
+        require(x.length()>0&&x.length()==y.length())
+        var diff=0.0;var norm=0.0
+        for(i in 0 until x.length()){
+            val u=x.getDouble(i);val v=y.getDouble(i);require(u.isFinite()&&v.isFinite())
+            val scale=maxOf(kotlin.math.abs(u),kotlin.math.abs(v),1e-12)
+            val uu=u/scale;val vv=v/scale
+            diff+=(uu-vv)*(uu-vv);norm+=uu*uu+vv*vv
+        }
+        // Bounded numerical endpoint change, *not* semantic uncertainty.
+        return kotlin.math.sqrt(diff/maxOf(norm,1e-12)).coerceIn(0.0,2.0)
+    }
     private fun suitable(contract:JSONObject):Boolean{
         val inputs=contract.optJSONObject("inputs")?:return false
         val outputs=contract.optJSONObject("outputs")?:return false
@@ -155,7 +309,7 @@ internal object NexusVideoFrameAutomation {
             .put("maximumMetadataBytes",metadata).put("maximumEncodedFrameBytes",metadata)
     }
     private fun importRead(c:Context,observer:Observer,member:Member,account:String,source:File,sha:String,
-                           signal:CancellationSignal,active:()->Boolean,record:(JSONObject)->Unit,prior:JSONObject?){
+                           signal:CancellationSignal,active:()->Boolean,store:Store,prior:JSONObject?,verifyCurrent:()->Unit){
         current(c,observer,signal)
         val edition=NexusIntegratedExecutables.retained(c,observer.pin);require(!edition.candidate)
         val pin=observer.pin
@@ -196,20 +350,23 @@ internal object NexusVideoFrameAutomation {
                     val positions=describe.getJSONArray("positions")
                     val extent=JSONArray(listOf(graph.getInt("height"),graph.getInt("width")))
                     require(count>0&&count==positions.length().toLong()&&p.sha.matches(clock))
-                    // A fixed *initial sample policy*, not a whole-video
-                    // coverage claim. One source's small exact evidence set
-                    // survives interruption and never grows with frame count.
-                    val ordinals=listOf(count/4,count/2,count-count/4-1).distinct().sorted()
-                    val identity=JSONObject().put("schema","nexus.e08-video-sample-set/1").put("source",member.json())
+                    val identity=JSONObject().put("schema","nexus.e08-video-sample-set/2").put("source",member.json())
                         .put("account",account).put("originalSha256",sha).put("originalBytes",member.bytes)
                         .put("producer",observer.key).put("producerRevision",pin.revision).put("operation",observer.operation)
                         .put("frameClockDigest",clock).put("track",track).put("frameCount",count)
-                        .put("sourceExtent",extent).put("sampleOrdinals",JSONArray(ordinals))
-                        .put("samplingPolicy",POLICY).put("wholeVideoClassification",false).put("independentlyCalibrated",false)
-                    val samples=if(prior!=null&&p.same(prior.getJSONObject("identity"),identity))prior.getJSONArray("samples")else JSONArray()
-                    val done=(0 until samples.length()).map{samples.getJSONObject(it).getJSONObject("frameWitness").getLong("ordinal")}.toSet()
-                    for(ordinal in ordinals){
-                        if(ordinal in done)continue
+                        .put("sourceExtent",extent).put("samplingPolicy",POLICY)
+                        .put("explorationIntervalSeconds",EXPLORATION_SECONDS).put("minimumChangeIntervalSeconds",CHANGE_SECONDS)
+                        .put("wholeVideoClassification",false).put("independentlyCalibrated",false)
+                    verifyCurrent()
+                    store.prepareStudy(account,member,observer.key,identity,prior)
+                    val start=android.os.SystemClock.elapsedRealtime()
+                    var progressed=false
+                    while(true){
+                        val ordinal=store.nextOrdinal(account,member,observer.key,count,positions)?:break
+                        // A scheduling quantum, not a permanent sample ceiling.
+                        // Always offer one progress step per visit. Pending
+                        // intervals survive this session and resume later.
+                        if(progressed&&android.os.SystemClock.elapsedRealtime()-start>=SLICE_MS)break
                         if(!active())throw InterruptedIOException("Video frame observation paused")
                         current(c,observer,signal)
                         val frame=JSONObject().put("originalSha256",sha).put("originalBytes",member.bytes)
@@ -223,12 +380,13 @@ internal object NexusVideoFrameAutomation {
                             .put("revision",pin.revision).put("inputs",input).toString()))
                         require(reply.getString("namespace")==pin.namespace&&reply.getString("revision")==pin.revision)
                         val value=reply.getJSONObject("result")
-                        samples.put(compact(value,frame))
+                        val sample=compact(value,frame)
                         current(c,observer,signal)
                         val selected=NexusCloudIdentity.selected(c,member.uri(account))
                         check(member.matches(selected)&&selected.account==account&&active())
-                        record(JSONObject().put("identity",identity).put("samples",samples)
-                            .put("completeSamplePolicy",samples.length()==ordinals.size))
+                        verifyCurrent()
+                        store.recordSample(account,member,observer.key,identity,sample)
+                        progressed=true
                     }
                 }finally{
                     val released=JSONObject(native.request(JSONObject().put("method","nativeReleaseInput")
@@ -267,9 +425,9 @@ internal object NexusVideoFrameAutomation {
     }
 
     /** Existing exact cloud selection may read the current producer's
-     * compact sampled evidence. No re-observation, raw video, or semantic
-     * rating is triggered by this metadata lookup. */
-    fun retainedEvidence(c:Context,uri:android.net.Uri,signal:CancellationSignal):JSONObject?{
+     * coverage summary and, optionally, one explicit page of actual compact
+     * frame evidence. No re-observation, raw video, or semantic rating. */
+    fun retainedEvidence(c:Context,uri:android.net.Uri,signal:CancellationSignal,afterOrdinal:Long=-1,pageSize:Int=0):JSONObject?{
         val revision=FgTeraboxDocumentsProvider.revisionForUri(uri)?:return null
         val observer=retained(c,signal)?:return null
         val selected=NexusCloudIdentity.selected(c,uri)
@@ -277,7 +435,12 @@ internal object NexusVideoFrameAutomation {
             revision.path!=selected.path||revision.md5!=selected.md5)return null
         current(c,observer,signal)
         val member=Member(selected.path,selected.fsId,selected.bytes,revision.modified,selected.md5)
-        return Store(c).use{store->store.previous(selected.account,member,observer.key)}
+        return Store(c).use{store->
+            store.previous(selected.account,member,observer.key)?.let{summary->
+                if(pageSize>0)summary.put("samples",store.samples(selected.account,member,observer.key,afterOrdinal,pageSize))
+                summary
+            }
+        }
     }
     @Synchronized fun run(c:Context,accounts:List<String>,keepGoing:()->Boolean,excluded:(String)->List<String>):Slice{
         val owner=Thread.currentThread()
@@ -339,11 +502,13 @@ internal object NexusVideoFrameAutomation {
                                         val existing=NexusCloudIdentity.verifiedRegistration(c,live)
                                         val prior=store.previous(account,member,observer.key)
                                         fun observe(file:File,sha:String){
-                                            importRead(c,observer,member,account,file,sha,signal,::active,{evidence->
+                                            importRead(c,observer,member,account,file,sha,signal,::active,store,prior){
                                                 check(active()&&allowed(member,excluded(account)))
                                                 current(c,observer,signal)
-                                                store.finish(account,member,observer.key,if(evidence.getBoolean("completeSamplePolicy"))"observed" else "partial",evidence=evidence)
-                                            },prior)
+                                                check(index.duplicateMemberCurrent(frontier.generation,member.path,member.id,member.bytes,member.modified,member.md5))
+                                            }
+                                            if(store.previous(account,member,observer.key)?.optBoolean("completeSamplePolicy")!=true)
+                                                store.finish(account,member,observer.key,"partial",System.currentTimeMillis()+60_000L)
                                         }
                                         if(existing!=null){
                                             NexusCloudRetention.processingFile(c,existing){!active()}.use{source->observe(source.file,existing.sha256)}

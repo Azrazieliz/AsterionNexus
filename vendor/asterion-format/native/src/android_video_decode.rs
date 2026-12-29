@@ -126,13 +126,55 @@ pub(crate) fn decode(q:&Value,info:&Value,scratch:&Path,scratch_limit:u64,b:&mut
 /// New frame-scoped physical observation, deliberately not the existing
 /// still-image Recognition producer. Uses exactly the ordinary verified
 /// original codec path and the same resource/clock authority.
-pub(crate) fn decode_frame(q:&Value,info:&Value,scratch:&Path,scratch_limit:u64,b:&mut Budget<'_>,
-    read:impl FnMut(u64,u64,&mut Budget<'_>)->Result<Vec<u8>>)->Result<Value>{
+#[cfg(target_os="android")]
+pub(crate) fn decode_frame(q:&Value,info:&Value,scratch:&Path,scratch_limit:u64,
+    spool:&std::sync::Mutex<Option<crate::native_session::VideoSpool>>,b:&mut Budget<'_>,
+    mut read:impl FnMut(u64,u64,&mut Budget<'_>)->Result<Vec<u8>>)->Result<Value>{
+    use std::os::fd::AsRawFd;
     if !platform_candidate(info["mime"].as_str().unwrap_or("")){
         return Err("E_CAPABILITY: exact platform-presented SDR video frame decoder required".into());
     }
     let decoder=crate::native_session::video_frame_measurement::decode_request(q,info)?;
-    decode_for_projection(&decoder,info,scratch,scratch_limit,b,read,Some(q))
+    let size=info["size"].as_u64().filter(|n|*n>0&&*n<=decoder["maximumSourceBytes"].as_u64().unwrap_or(0))
+        .ok_or("E_RESOURCE: actual original video extent")?;
+    let sha=info["sha256"].as_str().ok_or("E_INTEGRITY: original video SHA")?;
+    let mime=info["mime"].as_str().ok_or("E_TYPE: original video MIME")?;
+    if size>scratch_limit||!scratch.is_dir()||scratch.canonicalize()?!=scratch.to_path_buf(){
+        return Err("E_PERMISSION: authorized private video decoding space required".into());
+    }
+    // Query has already checked the live immutable source grant. The cache
+    // stores only content authenticated by this native session; no path or
+    // caller-supplied bytes/clock can manufacture a hit.
+    let mut held=spool.lock().map_err(|_|"E_INTERNAL: video spool")?;
+    if held.as_ref().is_none_or(|v|v.sha!=sha||v.mime!=mime||v.bytes!=size){
+        held.take();
+        if size>fs2::available_space(scratch)?.saturating_sub(64<<20){
+            return Err("E_RESOURCE_EXHAUSTED: exact original video temporary decoding space".into());
+        }
+        // Anonymous/unlinked filesystem object, only the owning native file
+        // descriptor can address it. No mutable public filename or aliases.
+        let mut file=tempfile::tempfile_in(scratch)?;let mut hasher=Sha256::new();let mut at=0;
+        while at<size{b.check()?;let z=(at+(1<<20)).min(size);let bytes=read(at,z,b)?;
+            if bytes.len()as u64!=z-at{return Err("E_INTEGRITY: actual source video bytes".into());}
+            b.charge(bytes.len()as u64/8+1,0)?;file.write_all(&bytes)?;hasher.update(&bytes);at=z;
+        }
+        if format!("{:x}",hasher.finalize())!=sha{return Err("E_INTEGRITY: platform video source hash changed".into());}
+        file.flush()?;
+        // Drop the only write-capable descriptor before using the spool.
+        // A read-only descriptor refers to the same anonymous, exact inode.
+        let read_only=std::fs::File::open(format!("/proc/self/fd/{}",file.as_raw_fd()))?;
+        drop(file);
+        *held=Some(crate::native_session::VideoSpool{file:read_only,sha:sha.into(),mime:mime.into(),bytes:size});
+    }
+    b.check()?;
+    let file=&held.as_ref().ok_or("E_INTERNAL: exact video spool")?.file;
+    if file.metadata()?.len()!=size{held.take();return Err("E_INTEGRITY: retained exact video extent".into());}
+    // Java opens this process-owned descriptor and passes the actual fd to
+    // MediaExtractor. The session holds the file until synchronous decode ends.
+    let path=std::path::PathBuf::from(format!("/proc/self/fd/{}",file.as_raw_fd()));
+    let result=decode_authenticated_file_mode(&decoder,info,&path,b,Some(q));
+    if result.is_err(){held.take();}
+    result
 }
 fn decode_for_projection(q:&Value,info:&Value,scratch:&Path,scratch_limit:u64,b:&mut Budget<'_>,
     mut read:impl FnMut(u64,u64,&mut Budget<'_>)->Result<Vec<u8>>,frame_request:Option<&Value>)->Result<Value>{

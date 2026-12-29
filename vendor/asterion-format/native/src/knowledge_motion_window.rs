@@ -120,7 +120,7 @@ fn slice_direction(m:&Motion,c:&Clock,n:usize,b:&mut Budget<'_>)->Result<Option<
     if !total.is_finite(){return Err("E_NUMERIC: Motion timeline".into())}
     for t in &mut phase{*t/=total;}
     // This transient clock never leaves the renderer or becomes a study.
-    Ok(Some((Motion{kind:"Motion".into(),fps:m.fps,tracks,phase,correspondence:m.correspondence,cycle:None,coupling:m.coupling.clone()},direction)))
+    Ok(Some((Motion{kind:"Motion".into(),fps:m.fps,tracks,phase,correspondence:m.correspondence,cycle:None,coupling:m.coupling.clone(),adaptive_anchors:None},direction)))
 }
 
 pub(crate) fn retime_window(rgba:&mut [u8],w:usize,h:usize,models:&Value,clock:&Value,b:&mut Budget<'_>)->Result<Value>{
@@ -167,7 +167,7 @@ mod tests{
     fn example()->Motion{
         let tracks=[0.125,0.,0.,0.125].into_iter().map(|dx|vec![Some([dx,0.]);16]).collect();
         Motion{kind:"Motion".into(),fps:4,tracks,phase:vec![0.,0.5,0.5,0.5,1.],
-            correspondence:Some(1),cycle:None,coupling:None}
+            correspondence:Some(1),cycle:None,coupling:None,adaptive_anchors:None}
     }
     #[test]
     fn finite_spans_the_shot_and_closed_period_survives_a_splice(){

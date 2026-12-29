@@ -299,7 +299,8 @@ fn image_content(em:&mut Emitter<'_>,profile:&str,brief:&str,rows:&[Study],repor
         let dynamics=em.object("dynamics","native:representation",json!({"title":"Action phase","motion":report["motion"],"mechanism":mechanism}),b)?;
         let links=em.object("tracked","native:representation",json!({"title":"Reversible local displacements","grid":[4,4],"regionMask":report["motion"]["regionMask"],
             "samples":rows.iter().map(|r|json!({"sha256":r.root,"briefAffinity":r.alignment})).collect::<Vec<_>>(),
-            "operation":"motion.condition","unknown":report["motion"]["unresolvedTiles"]}),b)?;
+            "operation":"motion.condition","unknown":report["motion"]["unresolvedTiles"],
+            "adaptiveOriginalAnchors":report["motion"]["adaptiveOriginalAnchors"]}),b)?;
         let range=em.object("transfer","native:representation",json!({"title":"Transfer timing to observed target activity",
             "minimumFrames":3,"preserves":["endpoints"],"unknown":["physical scale","joint identity","contact"],
             "combination":"Shared frame rate and length, identical overlapping observations, one target clock."}),b)?;
@@ -916,11 +917,12 @@ impl NativeSession{
                     .ok_or("E_RANGE: choose at least one of sixteen Motion regions")?,
             };
             let endpoint_identity=rows.first().zip(rows.last()).is_some_and(|(first,last)|first.root==last.root);
-            let (law,report)=if original_motion{
+            let (mut law,mut report)=if original_motion{
                 let descriptors=q["motionOriginalRasters"].as_array().ok_or("E_TYPE: held original Motion raster roster")?;
                 let source=self.source.reader.restart_path().ok_or("E_PERMISSION: physically held Creator Motion scope required")?;
                 let regional_cycle=!independent&&q["motionCycleEvidencePolicy"]=="exact-local-seam/1";
-                let adaptive_coordination=!independent&&q["motionAdaptiveCoordinationPolicy"]=="measured-relative-flow/1";
+                let adaptive_coordination=(!independent&&q["motionAdaptiveCoordinationPolicy"]=="measured-relative-flow/1")||
+                    (independent&&q["predecessor"]["model"].get("adaptiveRasterAnchors").is_some());
                 let learned=(!independent&&q["motionAcquiredInterpretationPolicy"]=="original-raster-windows/1").then(||
                     manifest.exports.get("interpret/video").and_then(|e|motion_semantics::dims(&root,&form,&e.object.to_string()))).flatten();
                 let projection=learned.and_then(|(dims,tokens)|{
@@ -950,6 +952,9 @@ impl NativeSession{
                     }else{crate::knowledge_media::observe_original_rasters_cycle(input,descriptors,source,&q["motionOriginalStage"],fps,regions,regional_cycle,adaptive_coordination,b)?}
                 }else{crate::knowledge_media::observe_original_rasters_cycle(input,descriptors,source,&q["motionOriginalStage"],fps,regions,regional_cycle,adaptive_coordination,b)?}
             }else{crate::knowledge_media::observe(&rows,fps,endpoint_identity,regions,b)?};
+            if original_motion&&independent&&!q["predecessor"].is_null(){
+                crate::knowledge_media::retain_adaptive_prefix(&mut law,&q["predecessor"]["model"],&mut report,b)?;
+            }
             (json!({"op":"record","fields":{"model":{"op":"const","value":law},"strength":{"op":"input","path":"/strength"}}}),report)
         }else{
         let ordinary_theme=profile=="K03"&&(q["ordinaryLibraryThemeStudy"]==true||previous_study["evaluation"]["ordinaryLibraryThemeStudy"]==true);

@@ -361,12 +361,14 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         catch(e:Exception){active(stop);return normalized.copy(completeInventory=false,
             metadata=m.put("inventoryPending",e.message.orEmpty().take(240)).toString())}
         if(address.isBlank())return normalized.copy(completeInventory=false)
-        val physical=work.members.filter{ext(it.name) in setOf("epub","zip","cbz","pdf","txt")}
+        val physical=work.members.filter{ext(it.name) in setOf("epub","zip","cbz","pdf","txt")||
+            mode=="written"&&NexusDownloadV11WrittenProse.matches(it.name,it.mime)}
         if(physical.isNotEmpty()){
             val types=physical.map{ext(it.name)}.toSet()
             val supported=physical.size==work.members.size&&
                 (types==setOf("pdf")&&physical.size==1||types==setOf("txt")&&physical.size==1||
-                    types==setOf("epub")||types.all{it in setOf("zip","cbz")})
+                    types==setOf("epub")||types.all{it in setOf("zip","cbz")}||
+                    mode=="written"&&physical.size==1&&NexusDownloadV11WrittenProse.matches(physical.single().name,physical.single().mime))
             return if(supported)normalized else normalized.copy(completeInventory=false,
                 metadata=m.put("inventoryPending","Book original and companion/edition roster remains unresolved").toString())
         }
@@ -910,6 +912,19 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             NexusDownloadV11WrittenText.verify(file,stop)
             facts.put("archiveMembers",JSONObject().put(member.id,JSONObject().put("kind","whole-archive-v1")))
             return listOf(Output(file,clean(work.title)+".txt","text/plain","Books",listOf(member.id),
+                metadata=facts.put("destinationCategory","books").toString()))
+        }
+        // A selected standalone prose package is only a private source.
+        // B04 will independently verify its complete actual reading and
+        // construct the sole retained English EPUB before publication.
+        if(extensions.all{it in NexusDownloadV11WrittenProse.extensions}){
+            require(m.optString("bookFormat")=="written"&&members.size==1&&work.completeInventory)
+            val member=members.single();val file=files.getValue(member.id)
+            require(NexusDownloadV11WrittenProse.matches(member.name,member.mime))
+            NexusDownloadV11WrittenProse.verify(file,member.mime,stop)
+            val suffix=checkNotNull(NexusDownloadV11WrittenProse.extension(member.mime))
+            facts.put("archiveMembers",JSONObject().put(member.id,JSONObject().put("kind","whole-archive-v1")))
+            return listOf(Output(file,clean(work.title)+"."+suffix,member.mime,"Books",listOf(member.id),
                 metadata=facts.put("destinationCategory","books").toString()))
         }
         // A genuine selected source PDF remains a private PDF until the

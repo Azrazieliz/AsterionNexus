@@ -93,7 +93,14 @@ public final class NativeVideoDecode {
         MediaExtractor extractor=new MediaExtractor();
         MediaCodec codec=null;
         try{
-            extractor.setDataSource(path);int track=-1;MediaFormat format=null;
+            // The native frame-study spool is an authenticated anonymous
+            // file; open the exact descriptor in this process and hand it
+            // to MediaExtractor instead of asking the media service to resolve
+            // /proc/self/fd relative to whichever process implements it.
+            if(path.startsWith("/proc/self/fd/")){
+                try(FileInputStream source=new FileInputStream(path)){extractor.setDataSource(source.getFD());}
+            }else extractor.setDataSource(path);
+            int track=-1;MediaFormat format=null;
             for(int i=0;i<extractor.getTrackCount();i++){
                 MediaFormat f=extractor.getTrackFormat(i);String mime=f.getString(MediaFormat.KEY_MIME);
                 if(mime!=null&&mime.startsWith("video/")&&(q.isNull("track")||!q.has("track")||q.getInt("track")==i)){

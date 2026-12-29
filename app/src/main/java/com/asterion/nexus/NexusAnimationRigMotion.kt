@@ -17,9 +17,71 @@ internal object NexusAnimationRigMotion {
         operator fun times(s:Double)=Point(x*s,y*s)
         fun norm()=hypot(x,y)
     }
-    private data class Law(val fps:Int,val cyclic:Boolean,val strength:Double,val tracks:List<List<Point?>>){
-        fun vector(frame:Int,p:Point):Point?{
+    private data class Anchor(val origin:Point,val delta:Point)
+    private data class AdaptiveInterval(val anchors:List<Anchor>,val validated:Boolean){
+        fun at(p:Point,check:()->Unit):Point?{
+            // The same nearest observed, non-collinear stencil as the
+            // native general rig. Exact points need no spatial fit.
+            val nearest=mutableListOf<Pair<Double,Anchor>>()
+            for((i,anchor) in anchors.withIndex()){
+                if(i%64==0)check()
+                val distance=(anchor.origin.x-p.x).pow(2)+(anchor.origin.y-p.y).pow(2)
+                if(distance<=Math.ulp(1.0)*Math.ulp(1.0))return anchor.delta
+                if(!validated)continue
+                val at=nearest.indexOfFirst{distance<it.first}
+                if(at<0){if(nearest.size<4)nearest.add(distance to anchor)}
+                else{nearest.add(at,distance to anchor);if(nearest.size>4)nearest.removeAt(4)}
+            }
+            fun cross(a:Point,b:Point)=a.x*b.y-a.y*b.x
+            var best:Point?=null;var bestScore=Double.POSITIVE_INFINITY
+            for(a in 0 until nearest.size)for(z in a+1 until nearest.size)for(k in z+1 until nearest.size){
+                val x=nearest[a].second;val y=nearest[z].second;val w=nearest[k].second
+                val e=y.origin-x.origin;val f=w.origin-x.origin;val d=p-x.origin;val den=cross(e,f)
+                if(abs(den)<=Math.ulp(1.0)*(e.x*e.x+e.y*e.y+f.x*f.x+f.y*f.y))continue
+                val v=cross(d,f)/den;val q=cross(e,d)/den;val u=1-v-q
+                if(u<0||v<0||q<0)continue
+                val score=nearest[a].first+nearest[z].first+nearest[k].first
+                if(score<bestScore){bestScore=score;best=x.delta*u+y.delta*v+w.delta*q}
+            }
+            return best
+        }
+    }
+    private fun adaptive(model:JSONObject,count:Int):List<AdaptiveInterval>{
+        val value=model.optJSONObject("adaptiveRasterAnchors")?:return emptyList()
+        require(model.optInt("correspondence")==2&&value.getString("schema")=="asterion.k06-adaptive-original-anchors/1")
+        val extent=value.getJSONArray("extent");require(extent.length()==2)
+        val width=extent.getInt(0);val height=extent.getInt(1);require(width>0&&height>0)
+        val rows=value.getJSONArray("intervals");require(rows.length()==count)
+        var prior:String?=null;var held=0L
+        val parsed=List(count){i->
+            val row=rows.getJSONObject(i);val src=row.getString("sourceRasterSha256");val dst=row.getString("destinationRasterSha256")
+            require(NexusCorpusProtocol.sha.matches(src)&&NexusCorpusProtocol.sha.matches(dst)&&(prior==null||prior==src));prior=dst
+            val anchors=row.getJSONArray("anchors")
+            held=Math.addExact(held,Math.multiplyExact(anchors.length().toLong(),192L))
+            if(held>0)require(NexusJournalWire.admitLocal(held,2))
+            val ids=hashSetOf<Pair<Int,Int>>()
+            val samples=List(anchors.length()){j->
+                val a=anchors.getJSONObject(j);val origin=a.getJSONArray("originPixels");val v=a.getJSONArray("displacement")
+                require(origin.length()==2&&v.length()==2)
+                val x=origin.getInt(0);val y=origin.getInt(1);require(x in 0 until width&&y in 0 until height&&ids.add(x to y))
+                val dx=v.getDouble(0);val dy=v.getDouble(1);val margin=a.getDouble("reciprocalMargin")
+                require(dx.isFinite()&&dy.isFinite()&&abs(dx)<=0.25&&abs(dy)<=0.25&&margin.isFinite()&&margin>0)
+                Anchor(Point(x.toDouble()/width,y.toDouble()/height),Point(dx,dy))
+            }
+            val grid=row.getDouble("gridSquaredError");val fitted=row.getDouble("adaptiveSquaredError")
+            val heldout=row.getInt("heldoutCount");val accepted=row.getBoolean("interpolationAccepted")
+            require(grid.isFinite()&&fitted.isFinite()&&grid>=0&&fitted>=0&&heldout in 0..samples.size&&
+                (!accepted||heldout>=3&&fitted<grid))
+            AdaptiveInterval(samples,accepted)
+        }
+        // Local reciprocal samples do not establish independently closed
+        // material paths; preserve the prior cyclic law until proven.
+        return if(model.optBoolean("cycle"))emptyList()else parsed
+    }
+    private data class Law(val fps:Int,val cyclic:Boolean,val strength:Double,val tracks:List<List<Point?>>,val adaptive:List<AdaptiveInterval>){
+        fun vector(frame:Int,p:Point,check:()->Unit):Point?{
             if(p.x !in 0.0..1.0||p.y !in 0.0..1.0)return null
+            adaptive.getOrNull(frame)?.at(p,check)?.let{return it}
             val row=tracks[frame];val x=(p.x*4-0.5).coerceIn(0.0,3.0);val y=(p.y*4-0.5).coerceIn(0.0,3.0)
             val ix=floor(x).toInt();val iy=floor(y).toInt()
             var sum=Point(0.0,0.0);var support=0.0
@@ -39,7 +101,7 @@ internal object NexusAnimationRigMotion {
             val observed=ArrayList<Point?>(tracks.size+1);observed.add(p)
             var current=p
             for(i in tracks.indices){
-                check();val delta=vector(i,current)
+                check();val delta=vector(i,current,check)
                 if(delta!=null){
                     val candidate=current+delta
                     current=candidate;observed.add(candidate)
@@ -90,7 +152,7 @@ internal object NexusAnimationRigMotion {
             List(16){j->if(frame.isNull(j))null else frame.getJSONArray(j).let{a->
                 require(a.length()==2);Point(a.getDouble(0),a.getDouble(1)).also{require(it.x.isFinite()&&it.y.isFinite())}
             }}}
-        require(tracks.isNotEmpty());return Law(fps,model.optBoolean("cycle"),strength,tracks)
+        require(tracks.isNotEmpty());return Law(fps,model.optBoolean("cycle"),strength,tracks,adaptive(model,tracks.size))
     }
     private fun unwrap(angle:Double,previous:Double):Double{
         var v=angle;while(v-previous>PI)v-=2*PI;while(v-previous< -PI)v+=2*PI;return v

@@ -632,6 +632,9 @@ impl NativeSession{
         if Arc::strong_count(reader)>2{return Err("E_PENDING: temporary input still has a live native reader; retry after its operation ends".into());}
         self.clips.lock().map_err(|_|"E_INTERNAL: original input clip registry")?.retain(|(_,_,owner,pin),_|owner!=namespace||pin!=revision);
         self.leases.lock().map_err(|_|"E_INTERNAL: original input handle registry")?.invalidate_handles()?;
+        // The anonymous codec spool is only reusable during live authorized
+        // input custody, never beyond its explicit release.
+        self.video_spool.lock().map_err(|_|"E_INTERNAL: original video spool")?.take();
         self.pinned_sources.remove(&(namespace.to_owned(),revision.to_owned()));self.dependencies.remove(namespace);self.dependency_paths.remove(namespace);
         let owner=NamespaceId::from_str(namespace)?;Arc::make_mut(&mut self.trust).keys.remove(&owner);
         self.incoming.remove(position).close()?;

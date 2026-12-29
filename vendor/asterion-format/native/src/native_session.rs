@@ -660,7 +660,7 @@ pub(crate) fn read_resource(source:&PackageSnapshot,resource:&Value,start:u64,en
 // lease, or resolved the immutable K01 parent slot during construction.
 // No arbitrary locator, path, package or grant can enter this helper.
 fn project_original(snapshot:&PackageSnapshot,mut record:Value,transient_bytes:Option<&NativeBuffer>,
-                    q:&Value,b:&mut Budget<'_>,_media_scratch:Option<(&Path,u64)>)->Result<Value>{
+                    q:&Value,b:&mut Budget<'_>,_media_scratch:Option<(&Path,u64,&Mutex<Option<VideoSpool>>)>)->Result<Value>{
     let size=record["payload"]["size"].as_u64().ok_or("E_TYPE: resource size")?;
     let plan=if transient_bytes.is_none(){ResourceReadPlan::for_projection(snapshot,&mut record,b)?}else{None};
     let extra=plan.as_ref().map(ResourceReadPlan::memory).transpose()?.unwrap_or(0);
@@ -684,8 +684,8 @@ fn project_original(snapshot:&PackageSnapshot,mut record:Value,transient_bytes:O
         if matches!(q["operation"].as_str(),Some("conditionVideoFrame"|"measureVideoFrameRegions")){
             #[cfg(target_os="android")]
             {
-                let(path,limit)=_media_scratch.ok_or("E_PERMISSION: private frame decoder host directory")?;
-                return crate::android_video_decode::decode_frame(q,info,path,limit,b,read);
+                let(path,limit,spool)=_media_scratch.ok_or("E_PERMISSION: private frame decoder host directory")?;
+                return crate::android_video_decode::decode_frame(q,info,path,limit,spool,b,read);
             }
             #[cfg(not(target_os="android"))]
             {return Err("E_CAPABILITY: native platform-presented SDR frame observation requires the actual platform decoder".into());}
@@ -697,7 +697,7 @@ fn project_original(snapshot:&PackageSnapshot,mut record:Value,transient_bytes:O
             }
             #[cfg(target_os="android")]
             if q["platformVideoDecode"]==true&&crate::android_video_decode::platform_candidate(info["mime"].as_str().unwrap_or("")){
-                let(path,limit)=_media_scratch.ok_or("E_PERMISSION: private decoder host directory")?;
+                let(path,limit,_spool)=_media_scratch.ok_or("E_PERMISSION: private decoder host directory")?;
                 match crate::android_video_decode::decode(q,info,path,limit,b,&mut read){
                     Ok(observed)=>return Ok(observed),
                     Err(e) if e.to_string().contains("E_CAPABILITY:")=>{
@@ -823,6 +823,16 @@ impl PublicationSnapshot{
 struct LazyDependency {
     path:PathBuf, sha:Digest, manifest:Digest, profile:Profile,
 }
+/// One source-sized, anonymous authenticated codec spool per live native
+/// session. Never exposed as an input or retained result. Access authorization
+/// is still checked on every router query, and input release drops the spool.
+pub(crate) struct VideoSpool {
+    pub(crate) file:std::fs::File,
+    pub(crate) sha:String,
+    pub(crate) mime:String,
+    pub(crate) bytes:u64,
+}
+type VideoSpoolCache=Arc<Mutex<Option<VideoSpool>>>;
 pub struct NativeSession {
     pub source:PackageSnapshot,pub view_state:Value,
     pub host_limits:Limits,
@@ -845,6 +855,7 @@ pub struct NativeSession {
     continuations:Arc<Mutex<BTreeMap<String,Value>>>,
     task_runtime:Option<Value>,
     media_scratch_bytes:Option<u64>,
+    video_spool:VideoSpoolCache,
     embedded_library:Option<library_port::EmbeddedLibrary>,
     acceleration_qualifications:Arc<Value>,
     inference_scratch:Option<Arc<acquisition_storage::InferenceScratchGrant>>,
@@ -1176,7 +1187,7 @@ impl NativeSession {
             incoming:Vec::new(),live_clock:options.get("observedTime").is_none(),
             registered_views:BTreeMap::new(),candidate_preview:None,
             output_views:BTreeMap::new(),output_only:false,
-            publication,dependency_paths,task_runtime,media_scratch_bytes,acceleration_qualifications,inference_scratch,projection_cache,learning_recovery,artist_originals,development_audio,competence_authorities,embedded_library:None,
+            publication,dependency_paths,task_runtime,media_scratch_bytes,video_spool:Default::default(),acceleration_qualifications,inference_scratch,projection_cache,learning_recovery,artist_originals,development_audio,competence_authorities,embedded_library:None,
             cut_frame:None,continuations:Arc::new(Mutex::new(BTreeMap::new())),external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0)),artwork_context_cache:Default::default(),artwork_global_reference_cache:Default::default(),artwork_physical_detail_cache:Default::default(),artwork_physical_feature_cache:Default::default(),artwork_k01_reference_cache:Default::default(),e04_opening_appearance_cache:Default::default(),
             view_state:json!({"section":0,"selected":null,"version":null,"yaw":0.35,"pitch":0.15,"zoom":1.0,"mode":"surface","isolation":[],"tick":0})};
         session.resident_bytes()?;Ok(session)
@@ -2514,7 +2525,7 @@ impl NativeSession {
         let mut sources=self.pinned_sources.clone();sources.insert((self.source.namespace().into(),self.source.revision().into()),self.source.reader.clone());
         let mut transients=BTreeMap::new();transients.insert((self.source.namespace().into(),self.source.revision().into()),TaskObjects{records:self.generated.clone(),buffers:self.artifacts.clone()});
         for(pin,view)in &self.output_views{transients.insert(pin.clone(),TaskObjects{records:view.generated.clone(),buffers:view.artifacts.clone()});}
-        NativeRouter{media_scratch:self.path.parent().unwrap_or(Path::new(".")).to_path_buf(),media_scratch_limit:self.task_runtime.as_ref().and_then(|v|v["acquisition"]["maximumJournalBytes"].as_u64()).or(self.media_scratch_bytes).unwrap_or(self.host_limits.output_bytes),sources,root:self.source.namespace().into(),root_revision:self.source.revision().into(),path:Vec::new(),now:self.now,
+        NativeRouter{video_spool:self.video_spool.clone(),media_scratch:self.path.parent().unwrap_or(Path::new(".")).to_path_buf(),media_scratch_limit:self.task_runtime.as_ref().and_then(|v|v["acquisition"]["maximumJournalBytes"].as_u64()).or(self.media_scratch_bytes).unwrap_or(self.host_limits.output_bytes),sources,root:self.source.namespace().into(),root_revision:self.source.revision().into(),path:Vec::new(),now:self.now,
             caller:self.caller.clone(),trust:self.trust.clone(),leases:self.leases.clone(),acceleration_qualifications:self.acceleration_qualifications.clone(),inference_scratch:self.inference_scratch.clone(),projection_cache:self.projection_cache.clone(),
             clips:self.clips.clone(),mechanism:None,cancel,continuations:self.continuations.clone(),live_clock:self.live_clock,
             active_projection_source:None,
@@ -2740,7 +2751,7 @@ impl NativeSession {
             dependencies:BTreeMap::new(),pinned_sources:BTreeMap::new(),lazy_dependencies:BTreeMap::new(),lazy_context_grants:None,signing:None,staged:BTreeMap::new(),resolved:BTreeMap::new(),leases:self.leases.clone(),
             generated:Arc::new(BTreeMap::new()),artifacts:Arc::new(BTreeMap::new()),clips:Arc::new(Mutex::new(BTreeMap::new())),incoming:Vec::new(),live_clock:self.live_clock,
             registered_views:BTreeMap::new(),candidate_preview:None,output_views:BTreeMap::new(),output_only:true,publication:None,dependency_paths:BTreeMap::new(),continuations:Arc::new(Mutex::new(BTreeMap::new())),
-            cut_frame:None,task_runtime:None,media_scratch_bytes:None,embedded_library:None,acceleration_qualifications:self.acceleration_qualifications.clone(),inference_scratch:None,projection_cache:None,learning_recovery:None,artist_originals:None,development_audio:None,competence_authorities:None,external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0)),artwork_context_cache:Default::default(),artwork_global_reference_cache:Default::default(),artwork_physical_detail_cache:Default::default(),artwork_physical_feature_cache:Default::default(),artwork_k01_reference_cache:Default::default(),e04_opening_appearance_cache:Default::default()}
+            cut_frame:None,task_runtime:None,media_scratch_bytes:None,video_spool:Default::default(),embedded_library:None,acceleration_qualifications:self.acceleration_qualifications.clone(),inference_scratch:None,projection_cache:None,learning_recovery:None,artist_originals:None,development_audio:None,competence_authorities:None,external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0)),artwork_context_cache:Default::default(),artwork_global_reference_cache:Default::default(),artwork_physical_detail_cache:Default::default(),artwork_physical_feature_cache:Default::default(),artwork_k01_reference_cache:Default::default(),e04_opening_appearance_cache:Default::default()}
     }
     fn result_consumption(&self,q:&Value,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<Value>{
         if q["namespace"]!=self.source.namespace()||q["revision"]!=self.source.revision(){
@@ -3188,6 +3199,7 @@ impl operative::conversation::EditAuthority for NativeEditAuthority<'_>{
 }
 
 struct NativeRouter {
+    video_spool:VideoSpoolCache,
     media_scratch:PathBuf,
     media_scratch_limit:u64,
     sources:BTreeMap<(String,String),Arc<Reader>>,root:String,root_revision:String,path:Vec<String>,now:u64,caller:String,
@@ -3813,7 +3825,7 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                             verified.then_some(value)
                         }else{None};
                         if let Some(value)=cached{value}else{
-                            let value=project_original(&snapshot,record,transient_bytes,&q,&mut b,Some((&self.media_scratch,self.media_scratch_limit)))?;
+                            let value=project_original(&snapshot,record,transient_bytes,&q,&mut b,Some((&self.media_scratch,self.media_scratch_limit,&self.video_spool)))?;
                             if let (Some(cache),Some(key))=(cache,key.as_deref()){
                                 projection_execution::with_allowance(&mut b,|b|{cache.recognition_retain(key,&value,b)?;Ok(Some(()))})?;
                             }

@@ -31,12 +31,14 @@ internal object NexusDownloadV11EnglishAdmission {
         val inputMime=when{
             output.mime=="application/pdf"&&suffix=="pdf"&&pdfFormat!=null&&output.memberIds.size==1->"application/pdf"
             output.mime=="text/plain"&&suffix=="txt"->"text/plain"
+            pdfFormat=="written"&&output.memberIds.size==1&&NexusDownloadV11WrittenProse.matches(output.name,output.mime)->output.mime
             output.mime=="application/epub+zip"||suffix=="epub"->"application/epub+zip"
             output.mime in setOf("application/zip","application/x-cbz","application/vnd.comicbook+zip")||suffix in setOf("zip","cbz")->"application/zip"
             else->throw java.io.IOException("New book acquisition requires a complete English EPUB or illustrated ZIP; source format needs verified conversion")
         }
+        val standalone=inputMime in NexusDownloadV11WrittenProse.mimes
         val mime=when(inputMime){
-            "text/plain"->"application/epub+zip"
+            "text/plain",in NexusDownloadV11WrittenProse.mimes->"application/epub+zip"
             "application/pdf"->if(pdfFormat=="written")"application/epub+zip" else "application/zip"
             else->inputMime
         }
@@ -49,6 +51,7 @@ internal object NexusDownloadV11EnglishAdmission {
         val certified=when{
             inputMime=="application/pdf"&&pdfFormat=="written"->NexusBookEnglishStaging.prepareWrittenPdf(c,output.file,declaredLanguage,stage,stop)
             inputMime=="application/pdf"->NexusBookEnglishStaging.prepareIllustratedPdf(c,output.file,declaredLanguage,stage,stop)
+            standalone->NexusBookEnglishStaging.prepareStandaloneProse(c,output.file,inputMime,declaredLanguage,stage,stop)
             else->NexusBookEnglishStaging.prepare(c,output.file,inputMime,declaredLanguage,stage,stop)
         }
         require(certified.sourceSha256==sourceSha&&certified.mime==mime&&certified.file.isFile&&
@@ -75,16 +78,27 @@ internal object NexusDownloadV11EnglishAdmission {
                     row.optLong("renderedOutputBytes")>0)
             }
         }
+        if(standalone){
+            val projection=provenance.getJSONObject("standaloneSourceProjection")
+            require(certified.changed&&certified.file.canonicalFile!=output.file.canonicalFile&&
+                provenance.optString("sourceMappingKind")=="standalone-prose-projection"&&provenance.optInt("readerUnits")>0&&
+                projection.optString("sourceProjectionSchema")=="nexus.standalone-prose/1"&&projection.optString("sourceMime")==inputMime&&
+                projection.optString("sourceFormat")==NexusDownloadV11WrittenProse.format(inputMime)&&
+                projection.optString("exactOuterSourceSha256")==sourceSha&&projection.optLong("exactOuterSourceBytes")==output.file.length()&&
+                projection.optBoolean("readingMarkupPreserved")&&projection.has("ownerAccepted")&&!projection.optBoolean("ownerAccepted",true)&&
+                hash.matches(projection.optString("sourceProjectionSha256"))&&projection.optLong("sourceProjectionBytes")>0L)
+            verifyStandaloneMapping(projection,provenance,certified.file)
+        }
         val metadata=JSONObject(output.metadata)
-        // Whole PDF provenance is the exact incoming original, not an
-        // archive member or a hash of any individual rendered page. Some
+        // Whole document provenance is the exact incoming original, not
+        // a hash of any generated reading member or rendered page. Some
         // receiving streams have no preassembled archive roster; preserve
         // their exact single member as well before private source cleanup.
-        val rawMembers=metadata.optJSONObject("archiveMembers")?:if(inputMime=="application/pdf")
+        val rawMembers=metadata.optJSONObject("archiveMembers")?:if(inputMime=="application/pdf"||standalone)
             JSONObject().put(output.memberIds.single(),JSONObject().put("kind","whole-archive-v1")
                 .put("sha256",sourceSha).put("bytes",output.file.length())) else null
         rawMembers?.let{original->
-            if(inputMime=="application/pdf"){
+            if(inputMime=="application/pdf"||standalone){
                 val id=output.memberIds.single();val raw=original.getJSONObject(id)
                 require(original.length()==1&&raw.optString("kind")=="whole-archive-v1"&&
                     !raw.optBoolean("englishDerived")&&sourceProof(raw)==SourceProof(sourceSha,output.file.length()))
@@ -93,10 +107,32 @@ internal object NexusDownloadV11EnglishAdmission {
             metadata.put("archiveMembers",mappedMembers(original,provenance,certified.file,certified.sha256,certified.bytes,certified.changed))
         }
         metadata.put("englishReading",provenance).put("language","en").put("sourcePackageSha256",sourceSha)
-        if(inputMime=="application/pdf")metadata.put("destinationCategory",if(pdfFormat=="written")"books" else "comics")
+        if(inputMime=="application/pdf"||standalone)metadata.put("destinationCategory",if(pdfFormat=="written")"books" else "comics")
         val name=output.name.substringBeforeLast('.')+(if(mime=="application/epub+zip")".epub" else ".zip")
         val relative=output.relativePath.substringBeforeLast('/',"").let{if(it.isEmpty())name else "$it/$name"}
         return output.copy(file=certified.file.canonicalFile,name=name,mime=mime,relativePath=relative,metadata=metadata.toString()) to certified.sha256
+    }
+
+    /** The generated canonical source EPUB's intermediate member hashes
+     * are not the raw document hashes. Each actual reading member must
+     * independently correspond to its certified final reading member. */
+    internal fun verifyStandaloneMapping(projection:JSONObject,provenance:JSONObject,english:File){
+        val generated=projection.getJSONArray("generatedSourceMembers")
+        val members=provenance.getJSONArray("memberMap")
+        val map=(0 until members.length()).map(members::getJSONObject).associateBy{it.getString("sourcePath")}
+        require(generated.length()>0&&map.size==members.length())
+        val seen=hashSetOf<String>();val outputs=hashSetOf<String>()
+        ZipFile(english).use{archive->
+            for(i in 0 until generated.length()){
+                val source=generated.getJSONObject(i);val path=source.getString("path")
+                val row=map[path]?:throw java.io.IOException("A generated reading member lacks exact English provenance")
+                val target=row.getString("outputPath")
+                require(seen.add(path)&&outputs.add(target)&&hash.matches(source.getString("sha256"))&&source.getLong("bytes")>0L&&
+                    row.getString("sourceSha256")==source.getString("sha256")&&row.getLong("sourceBytes")==source.getLong("bytes")&&
+                    hash.matches(row.getString("outputSha256"))&&archive.getEntry(target)?.let{!it.isDirectory&&it.size==row.getLong("outputBytes")}==true)
+            }
+        }
+        require("EPUB/reading.xhtml" in seen)
     }
 
     /** Retain direct pages and deterministic chapter containers with a

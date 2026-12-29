@@ -150,12 +150,12 @@ internal object NexusDownloadV11Web : Adapter {
         val original=observedContinuation(doc,source,catalogue,pagination)
         if(!original.blocked)return doc
         val initial=if(catalogue)cards(doc,source,r).map{it.url}.toSet()
-            else members(doc,r,subjects(doc)).map{it.key}.toSet()
+            else selectedMembers(doc,source,r).map{it.key}.toSet()
         if(initial.isEmpty())return doc
         val rendered=try{
             NexusDownloadV11Rendered.page(context,source.url,doc.location(),stop){fresh->
                 val observed=if(catalogue)cards(fresh,source,r).map{it.url}.toSet()
-                    else members(fresh,r,subjects(fresh)).map{it.key}.toSet()
+                    else selectedMembers(fresh,source,r).map{it.key}.toSet()
                 observed.containsAll(initial)
             }
         }catch(e:Exception){active(stop);null}?:return doc
@@ -189,7 +189,7 @@ internal object NexusDownloadV11Web : Adapter {
         "image/jpeg"->"jpg";"video/mp4"->"mp4";"video/quicktime"->"mov";"video/x-matroska"->"mkv"
         "video/x-flv"->"flv";"video/mp2t"->"ts";manifestMime,dashMime->"mp4";"application/zip"->"zip"
         "application/x-rar-compressed"->"rar";"application/x-7z-compressed"->"7z";"application/x-archive"->"archive";"text/vtt"->"vtt";"application/x-subrip"->"srt";"text/plain"->"txt"
-        else->AdaptiveFileFormat.fromMime(mime)?.extension?:pathLeaf(address).substringAfterLast('.',"").lowercase(Locale.ROOT).takeIf{it.matches(Regex("[a-z0-9]{1,12}"))}
+        else->NexusDownloadV11WrittenProse.extension(mime)?:AdaptiveFileFormat.fromMime(mime)?.extension?:pathLeaf(address).substringAfterLast('.',"").lowercase(Locale.ROOT).takeIf{it.matches(Regex("[a-z0-9]{1,12}"))}
             ?:mime.substringAfter('/').takeIf{it.matches(Regex("[a-z0-9]{1,12}"))}?:"bin"
     }
     private fun kind(mime:String)=when{
@@ -400,13 +400,21 @@ internal object NexusDownloadV11Web : Adapter {
         return ranked.withIndex().maxWithOrNull(compareBy<IndexedValue<Element>>{pixels(it.value)}
             .thenBy{value(it.value,"bitrate")}.thenBy{-it.index})?.value
     }
-    internal fun members(doc:Document,r:JSONObject,subjects:List<JSONObject>):List<Candidate>{
+    private fun selectedMembers(doc:Document,source:Source,r:JSONObject,entities:List<JSONObject> = subjects(doc)):List<Candidate>{
+        val declared=NexusDownloadV11AdaptiveBook.format(doc,entities)
+        val siteFormat=meta(source).optString("bookFormat")
+        val standaloneBooks=source.module=="Books"&&(declared=="written"||declared==null&&siteFormat=="written")&&
+            !NexusDownloadV11AdaptiveBook.hasRoster(doc,entities)
+        return members(doc,r,entities,standaloneBooks)
+    }
+    internal fun members(doc:Document,r:JSONObject,subjects:List<JSONObject>,standaloneBooks:Boolean=false):List<Candidate>{
         val result=linkedMapOf<String,Candidate>()
         val locators=hashSetOf<String>()
         val locatorKeys=hashMapOf<String,String>()
-        fun add(raw:String?,key:String?,type:String?,name:String?,size:Long?,sha:String?,role:String?,lang:String?,seconds:Double?,relativePath:String?=null,volumeOrdinal:Int?=null,version:String?=null,resourceIdentity:String?=null,requiredRelativePath:Boolean=true,audioFacts:JSONObject?=null){
+        fun add(raw:String?,key:String?,type:String?,name:String?,size:Long?,sha:String?,role:String?,lang:String?,seconds:Double?,relativePath:String?=null,volumeOrdinal:Int?=null,version:String?=null,resourceIdentity:String?=null,requiredRelativePath:Boolean=true,audioFacts:JSONObject?=null,standaloneAttachment:Boolean=false){
             val url=raw?.let{AdaptiveProviderUrl.resolve(doc.location(),it)}?:return
-            val m=mime(url,type)?:return
+            val standalone=if(standaloneBooks&&standaloneAttachment)NexusDownloadV11WrittenProse.declaredMime(name.orEmpty(),pathLeaf(url),type)else null
+            val m=standalone?:mime(url,type)?:return
             if(role?.lowercase() in setOf("preview","trailer","sample","thumbnail","excerpt"))return
             // A stable source locator or independently named member is
             // required. A signed CDN URL is never retained in the catalogue.
@@ -447,7 +455,7 @@ internal object NexusDownloadV11Web : Adapter {
             }
             if(declared.any{it in mediaTypes}){
                 add(opt(row,"contentUrl"),opt(row,"identifier")?:opt(row,"@id"),opt(row,"encodingFormat"),opt(row,"name"),
-                    opt(row,"contentSize")?.toLongOrNull(),opt(row,"sha256"),opt(row,"additionalType"),opt(row,"inLanguage"),duration(row),opt(row,"path"),(opt(row,"volumeNumber")?:opt(row,"position"))?.toIntOrNull()?.takeIf{it>0},opt(row,"version"),opt(row,"resourceIdentity"),row.optBoolean("requiredRelativePath",true),current)
+                    opt(row,"contentSize")?.toLongOrNull(),opt(row,"sha256"),opt(row,"additionalType"),opt(row,"inLanguage"),duration(row),opt(row,"path"),(opt(row,"volumeNumber")?:opt(row,"position"))?.toIntOrNull()?.takeIf{it>0},opt(row,"version"),opt(row,"resourceIdentity"),row.optBoolean("requiredRelativePath",true),current,standaloneAttachment=declared.any{it in setOf("DigitalDocument","MediaObject")})
             }
             // Only explicitly declared members of the selected work; no
             // related/recommended works or thumbnailUrl promoted to original.
@@ -487,7 +495,9 @@ internal object NexusDownloadV11Web : Adapter {
             val lang=if(tag=="track")element.attr("srclang") else element.attr("lang")
             add(raw,key,element.attr("type").takeIf(String::isNotBlank),label,
                 element.attr("data-bytes").toLongOrNull(),element.attr("data-sha256"),role,lang.takeIf(String::isNotBlank),
-                element.attr("data-duration").toDoubleOrNull(),element.attr("data-relative-path").takeIf(String::isNotBlank),element.attr("data-volume-number").ifBlank{element.attr("data-position")}.toIntOrNull()?.takeIf{it>0},element.attr("data-version").takeIf(String::isNotBlank),element.attr("data-resource-identity").takeIf(String::isNotBlank),element.attr("data-required-relative-path")!="false")
+                element.attr("data-duration").toDoubleOrNull(),element.attr("data-relative-path").takeIf(String::isNotBlank),element.attr("data-volume-number").ifBlank{element.attr("data-position")}.toIntOrNull()?.takeIf{it>0},element.attr("data-version").takeIf(String::isNotBlank),element.attr("data-resource-identity").takeIf(String::isNotBlank),element.attr("data-required-relative-path")!="false",standaloneAttachment=element.hasAttr("download")||
+                    element.attr("rel").split(Regex("\\s+")).any{it.equals("original",true)}||element.hasAttr("data-original-url")||
+                    element.hasAttr("data-download-url")||element.hasAttr("data-file-url"))
         }
         return result.values.toList()
     }
@@ -641,7 +651,7 @@ internal object NexusDownloadV11Web : Adapter {
     }
     private fun inspect(context:Context,source:Source,card:Card,r:JSONObject,recipes:NexusDownloadV11RecipeMemory.Session,stop:()->Boolean):Work{
         val firstObserved=page(context,source,card.url,stop){doc->
-            members(doc,r,subjects(doc)).isNotEmpty()||subjects(doc).isNotEmpty()||
+            selectedMembers(doc,source,r).isNotEmpty()||subjects(doc).isNotEmpty()||
                 NexusDownloadV11Rendered.positiveEvidence(doc)
         }
         val observedBook=source.module=="Books"&&NexusDownloadV11AdaptiveBook.hasRoster(firstObserved,subjects(firstObserved))
@@ -671,7 +681,7 @@ internal object NexusDownloadV11Web : Adapter {
         // or declare completeness from a cover. The specialist resolves
         // its exact chapter census through the same shared transport.
         if(observedBook&&(data.optString("bookFormat")=="written"||meta(source).optString("bookFormat")=="written")&&
-            members(first,r,entities).none{it.mime in setOf("application/epub+zip","application/zip","application/pdf","text/plain")})
+            selectedMembers(first,source,r,entities).none{it.mime in setOf("application/epub+zip","application/zip","application/pdf","text/plain")})
             return Work(id,source.id,source.module,title,source.id+":"+declared,edition,emptyList(),false,
                 data.put("bookFormat","written").put("inventoryState","chapter-roster-observed").toString(),"written")
         val observed=linkedMapOf<String,Candidate>();val visited=hashSetOf<String>();val locators=hashSetOf<String>()
@@ -682,7 +692,7 @@ internal object NexusDownloadV11Web : Adapter {
             active(stop)
             val doc=checkNotNull(current)
             if(!visited.add(doc.location())){blocked=true;break}
-            val actual=members(doc,r,subjects(doc))
+            val actual=selectedMembers(doc,source,r)
             val signature=digest(actual.joinToString("\n"){it.key})
             if(actual.isEmpty()||!pageMembership.add(signature)){blocked=true;break}
             for(item in actual){
@@ -706,7 +716,7 @@ internal object NexusDownloadV11Web : Adapter {
                 if(!safe(address)||!samePublisher(source.url,address)||!AdaptiveProviderEngine.paginationSibling(first.location(),address)){
                     blocked=true;null
                 }else try{
-                    val observedPage=page(context,source,address,stop){doc->members(doc,r,subjects(doc)).isNotEmpty()}
+                    val observedPage=page(context,source,address,stop){doc->selectedMembers(doc,source,r).isNotEmpty()}
                     if(opt(r,"memberNextSelector")==null)improvePagination(context,source,observedPage,r,false,stop)else observedPage
                 }
                 catch(e:Exception){active(stop);blocked=true;null}
@@ -991,26 +1001,28 @@ internal object NexusDownloadV11Web : Adapter {
             require(samePublisher(source.url,address)&&safe(address)&&pagination.admitsCurrent(address)){
                 "Catalogue continuation no longer belongs to the registered selection"
             }
-            val direct=mime(address)
+            val proseDirect=if(source.module=="Books"&&meta(source).optString("bookFormat")=="written")
+                NexusDownloadV11WrittenProse.fromName(pathLeaf(address))?.takeIf{it in setOf(NexusDownloadV11WrittenProse.DOCX,NexusDownloadV11WrittenProse.ODT)} else null
+            val direct=proseDirect?:mime(address)
             if(direct!=null&&address==root){
                 val title=pathLeaf(address).substringBeforeLast('.').ifBlank{source.title}
                 val edition=opt(r,"edition")?:"source-original"
                 val id=digest(source.id+"\n"+address+"\n"+edition)
                 val member=workMember(source,id,title,Candidate(address,address,direct,address,null,null,null,"original",null,null),0)
                 val work=Work(id,source.id,source.module,title,source.id+":"+address,edition,listOf(member),true,
-                    JSONObject().put("workUrl",address).toString(),"original",required=source.module=="Cosplays")
+                    JSONObject().put("workUrl",address).apply{if(proseDirect!=null)put("bookFormat","written")}.toString(),"original",required=source.module=="Cosplays")
                 return Page(listOf(work).filter{scope!=Scope.SEARCH||exactSelection!=null||matchQuery(it,query)},null,true)
             }
             val observedPage=page(context,source,address,stop){observed->
-                if(exactSelection!=null)members(observed,r,subjects(observed)).isNotEmpty()
-                else cards(observed,source,r).isNotEmpty()||members(observed,r,subjects(observed)).isNotEmpty()||
+                if(exactSelection!=null)selectedMembers(observed,source,r).isNotEmpty()
+                else cards(observed,source,r).isNotEmpty()||selectedMembers(observed,source,r).isNotEmpty()||
                     NexusDownloadV11CatalogueEvidence.observe(observed).exactEmpty||
                     NexusDownloadV11Rendered.positiveEvidence(observed)
             }
             val doc=if(exactSelection==null&&opt(r,"nextSelector")==null)improvePagination(context,source,observedPage,r,true,stop,pagination)else observedPage
             var found=if(exactSelection!=null)listOf(Card(address,doc.title().ifBlank{source.title})) else cards(doc,source,r)
             var learnedNext:AdaptiveProviderEngine.Continuation?=if(exactSelection!=null)AdaptiveProviderEngine.Continuation(explicitEnd=true) else null
-            if(found.isEmpty()&&members(doc,r,subjects(doc)).isNotEmpty()){
+            if(found.isEmpty()&&selectedMembers(doc,source,r).isNotEmpty()){
                 // A selected media page is one work, not a subscription.
                 found=listOf(Card(address,doc.title().ifBlank{source.title}))
                 learnedNext=AdaptiveProviderEngine.Continuation(explicitEnd=true)
@@ -1235,10 +1247,11 @@ internal object NexusDownloadV11Web : Adapter {
         if(!data.optBoolean("refreshLocator"))return member.url
         val selected=opt(data,"sourcePage")?:error("Deferred original has no publisher page")
         val key=opt(data,"memberKey")?:error("Deferred original has no source member identity")
-        val doc=page(context,source,selected,stop){observed->members(observed,recipe(source),subjects(observed)).count{it.key==key}==1}
-        val match=members(doc,recipe(source),subjects(doc)).singleOrNull{it.key==key}
+        val doc=page(context,source,selected,stop){observed->selectedMembers(observed,source,recipe(source)).count{it.key==key}==1}
+        val match=selectedMembers(doc,source,recipe(source)).singleOrNull{it.key==key}
             ?:throw IOException("Selected original has changed or its exact member is unavailable")
         require(member.sha256==null||match.sha==member.sha256){"Publisher source digest changed"}
+        if(member.mime in NexusDownloadV11WrittenProse.mimes)require(match.mime==member.mime){"Selected standalone source format changed"}
         return match.locator
     }
     private fun hashPrefix(file:File,length:Long,stop:()->Boolean):MessageDigest{
@@ -1338,11 +1351,14 @@ internal object NexusDownloadV11Web : Adapter {
             else transport(context,source,stop,allowRetiredOriginal)
         val subtitle=mediaType in subtitleTypes
         val textPayload=mediaType=="text/plain"
+        val standalonePayload=mediaType in NexusDownloadV11WrittenProse.mimes
+        if(standalonePayload)require(work.module=="Books"&&JSONObject(work.metadata).optString("bookFormat")=="written"&&
+            NexusDownloadV11WrittenProse.matches(member.name,mediaType)){"Standalone prose requires an explicitly classified written edition"}
         // Plain text has no reliable magic beyond its encoding. The exact
         // typed member, actual response type/extent and strict streaming
         // Unicode verification below are its transport authority. No
         // duplicate prefix-only network request is necessary.
-        val probed=if(subtitle||dependency||textPayload)null else (worker.verify(AdaptiveCandidate(locator,referer,mediaKind,fileFormat=AdaptiveFileFormat.fromMime(mediaType)))
+        val probed=if(subtitle||dependency||textPayload||standalonePayload)null else (worker.verify(AdaptiveCandidate(locator,referer,mediaKind,fileFormat=AdaptiveFileFormat.fromMime(mediaType)))
             ?:throw IOException("Publisher does not expose a verified original of the selected type"))
         if(probed!=null){
             require(probed.mime==mediaType||(resolution!=null||mediaType=="application/x-archive")&&mediaKind==MediaKind.ARCHIVE&&kind(probed.mime)==MediaKind.ARCHIVE){
@@ -1361,9 +1377,10 @@ internal object NexusDownloadV11Web : Adapter {
         val expected=resolution?.expectedBytes?:member.bytes?:probed?.expectedBytes
         val media=MediaRef(SourceId.ADAPTIVE,member.id,work.id,details.optInt("index"),locator,locator,referer,
             probed?.mime?:mediaType,mediaKind,expectedOriginalWidth=probed?.width,expectedOriginalHeight=probed?.height,
-            expectedOriginalBytes=expected,observedTag=probed?.observedTag?:if(textPayload)opt(details,"observedTag")?.takeIf(GalleryRangePolicy::strong)else null)
+            expectedOriginalBytes=expected,observedTag=probed?.observedTag?:if(textPayload||standalonePayload)opt(details,"observedTag")?.takeIf(GalleryRangePolicy::strong)else null)
         fun verifySelected(file:File){
             if(textPayload)NexusDownloadV11WrittenText.verify(file,stop)
+            else if(standalonePayload)NexusDownloadV11WrittenProse.verify(file,mediaType,stop)
             else if(!dependency)verifyPayload(file,if(subtitle)null else media,mediaType,stop,archivePassword)
             else{
                 // Exact publisher SHA, final length and transport pin are
@@ -1476,6 +1493,9 @@ internal object NexusDownloadV11Web : Adapter {
                 if(textPayload)require(response.contentType.orEmpty().lowercase(Locale.ROOT) in setOf("text/plain","application/octet-stream","")){
                     "Selected written original returned another content type"
                 }
+                if(standalonePayload)require(NexusDownloadV11WrittenProse.acceptsResponse(mediaType,response.contentType)){
+                    "Selected standalone document returned another content type"
+                }
                 if(dependency)require(!response.contentType.orEmpty().startsWith("text/html",true)){"Dependency provider returned a page rather than an original"}
                 val append=pin!=null&&GalleryRangePolicy.matches(pin,response)
                 require(response.statusCode==200||append){"Original returned an unverified partial response"}
@@ -1486,7 +1506,7 @@ internal object NexusDownloadV11Web : Adapter {
                 if(total!=null)GalleryRangePolicy.requireSpace(destination.parentFile!!.usableSpace,total-begin,if(append)0 else part.length())
                 resumePin=if(append)pin else total?.let{GalleryRangePolicy.newPin(response,it)}
                 if(!append&&textPayload)NexusDownloadV11WrittenText.replacement(response.input,effectiveTotal,stop)
-                else if(!append&&!subtitle&&!dependency)GalleryRangePolicy.replacementPrefix(response.input,effectiveTotal,mediaKind,
+                else if(!append&&!subtitle&&!dependency&&!standalonePayload)GalleryRangePolicy.replacementPrefix(response.input,effectiveTotal,mediaKind,
                     AdaptiveFileFormat.fromMime(media.mimeHint),{active(stop)})
                 if(!append)journal.delete()
                 RandomAccessFile(part,"rw").use{out->

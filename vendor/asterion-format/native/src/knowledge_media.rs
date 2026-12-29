@@ -32,9 +32,13 @@ pub(crate) struct Motion{
     cycle:Option<bool>,
     #[serde(default,skip_serializing_if="Option::is_none")]
     coupling:Option<Vec<coupled::Relation>>,
+    #[serde(default,skip_serializing_if="Option::is_none",rename="adaptiveRasterAnchors")]
+    adaptive_anchors:Option<RasterAnchors>,
+
 }
 impl Motion{
     fn validate(&self)->Result<()>{
+        if let Some(adaptive)=&self.adaptive_anchors{adaptive.validate(self.tracks.len())?;if self.correspondence!=Some(2){return Err("E_SCOPE: adaptive field requires actual original rasters".into());}}
         if self.coupling.as_ref().is_some_and(|rows|!coupled::valid(rows))||self.correspondence.is_some_and(|x|!matches!(x,1|2))||self.kind!="Motion"||!(1..=240).contains(&self.fps)||self.tracks.len()<3||
             self.tracks.iter().any(|frame|frame.len()!=16||frame.iter().all(Option::is_none)||
                 frame.iter().flatten().flatten().any(|v|!v.is_finite()||v.abs()>0.25))||
@@ -49,11 +53,53 @@ impl Motion{
 #[path="knowledge_motion_coupled.rs"]mod coupled;
 #[path="knowledge_motion_match.rs"]mod motion_match;
 #[path="knowledge_motion_raster.rs"]mod motion_raster;
+#[path="knowledge_motion_adaptive.rs"]mod motion_adaptive;
+pub(crate) use motion_adaptive::RasterAnchors;
 /// Reuse the same reciprocal measured correspondence as independently
 /// authored Motion Knowledge. Callers must bind their actual source canvas.
 pub(crate) fn animation_correspondence(a:&[u8],z:&[u8],x:i32,y:i32,b:&mut Budget<'_>)->Result<Option<([f64;2],f64)>>{
     if a.len()!=4096||z.len()!=4096{return Err("E_SHAPE: actual temporal correspondence raster".into());}
     motion_match::reciprocal(a,z,x,y,b)
+}
+/// Independent evolution has already reopened and compared the exact
+/// signed predecessor model. Preserve its earlier local evidence only for
+/// the exact original raster prefix; a resource-constrained extended study
+/// cannot erase those learned trajectories or claim new ones without proof.
+pub(crate) fn retain_adaptive_prefix(law:&mut Motion,previous:&Value,report:&mut Value,b:&mut Budget<'_>)->Result<()>{
+    let Some(value)=previous.get("adaptiveRasterAnchors").filter(|v|!v.is_null())else{return Ok(());};
+    let prior:RasterAnchors=serde_json::from_value(value.clone())?;
+    prior.validate(prior.intervals.len())?;
+    let evidence=report["motion"]["correspondence"]["rasters"].as_array().ok_or("E_INTEGRITY: exact extended Motion raster roots")?;
+    if prior.intervals.len()>law.tracks.len()||evidence.len()!=law.tracks.len()+1||
+       report["motion"]["correspondence"]["sourceExtent"]!=json!(prior.extent){
+        return Err("E_STALE: previous adaptive Motion raster extent or prefix".into());
+    }
+    let mut retained=prior;
+    for (i,row) in retained.intervals.iter().enumerate(){
+        b.charge(row.anchors.len()as u64*64+1,0)?;
+        if evidence[i]["rasterSha256"]!=row.source_raster_sha256||
+           evidence[i+1]["rasterSha256"]!=row.destination_raster_sha256{
+            return Err("E_STALE: previous adaptive Motion raster roots changed".into());
+        }
+    }
+    let candidate=law.adaptive_anchors.take();
+    for i in retained.intervals.len()..law.tracks.len(){
+        let src=evidence[i]["rasterSha256"].as_str().ok_or("E_TYPE: actual adaptive source root")?;
+        let dst=evidence[i+1]["rasterSha256"].as_str().ok_or("E_TYPE: actual adaptive destination root")?;
+        let row=candidate.as_ref().and_then(|bank|bank.intervals.get(i)).cloned().unwrap_or(motion_adaptive::RasterInterval{
+            source_raster_sha256:src.into(),destination_raster_sha256:dst.into(),anchors:Vec::new(),interpolation_accepted:false,
+            heldout_count:0,grid_squared_error:0.,adaptive_squared_error:0.});
+        if row.source_raster_sha256!=src||row.destination_raster_sha256!=dst{return Err("E_INTEGRITY: adaptive extended interval root".into());}
+        retained.intervals.push(row);
+    }
+    retained.validate(law.tracks.len())?;
+    report["motion"]["adaptiveOriginalAnchors"]=json!({"schema":retained.schema,"sourceExtent":retained.extent,
+        "anchorsPerInterval":retained.intervals.iter().map(|row|row.anchors.len()).collect::<Vec<_>>(),
+        "spatialValidation":retained.intervals.iter().map(|row|json!({"accepted":row.interpolation_accepted,"heldout":row.heldout_count,
+            "regionalSquaredError":row.grid_squared_error,"adaptiveSquaredError":row.adaptive_squared_error})).collect::<Vec<_>>(),
+        "retainedExactPredecessorPrefix":true,"originalResolution":true,"denseFlowEstablished":false,"sameCaptureHeldout":true,
+        "anatomicalIdentityEstablished":false});
+    law.adaptive_anchors=Some(retained);law.validate()?;Ok(())
 }
 pub(crate) const MOTION_RASTER_TRANSPORT:&str=motion_raster::TRANSPORT;
 pub(crate) const MOTION_RASTER_WORKSPACE:u64=motion_raster::WORKSPACE;
@@ -186,7 +232,7 @@ pub(crate) fn observe(frames:&[impl AsRef<[u8]>],fps:u32,endpoint_identity:bool,
     }
     if total<=0.{return Err("E_INCONCLUSIVE: no measurable movement".into())}
     for v in &mut phase{*v/=total;}
-    let mut m=Motion{kind:"Motion".into(),fps,tracks,phase,correspondence:Some(1),cycle:None,coupling:None};m.validate()?;
+    let mut m=Motion{kind:"Motion".into(),fps,tracks,phase,correspondence:Some(1),cycle:None,coupling:None,adaptive_anchors:None};m.validate()?;
     let events=events::describe(&m,b)?;
     let closed=endpoint_identity&&frames.first().zip(frames.last())
         .is_some_and(|(first,last)|first.as_ref()==last.as_ref());
@@ -431,6 +477,9 @@ fn compose(rows:&[&Value],b:&mut Budget<'_>)->Result<(Motion,f64)>{
         if let Some(law)=&mut combined{
             // Different original acquisitions do not establish a shared coupling.
             law.coupling=None;
+            // Different acquisitions do not establish that local pixel anchors
+            // name one shared original raster. Keep their regional clock only.
+            law.adaptive_anchors=None;
             if law.fps!=m.fps||law.tracks.len()!=m.tracks.len()||strength!=gain||law.cycle!=m.cycle||law.correspondence!=m.correspondence{
                 return Err("E_CONFLICT: Motion studies need matching evidence versions, rates, frame counts, loop policy and transfer strength".into())
             }

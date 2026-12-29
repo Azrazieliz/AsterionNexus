@@ -104,7 +104,7 @@ impl Rig{
         "restScale":self.animated[node].unwrap().scale})).collect::<Vec<_>>(),"originalBindResidual":self.bind_error,
         "restTRSPreserved":true,"sourceGeometryUnmodified":true,"depthMotionIndependentlyObserved":false})}
 }
-struct Law{strength:f64,fps:f64,closed:bool,tracks:Vec<Vec<Option<[f64;2]>>>,measured:Vec<motion_field::MotionField>}
+struct Law{strength:f64,fps:f64,closed:bool,tracks:Vec<Vec<Option<[f64;2]>>>,measured:Vec<motion_field::MotionField>,adaptive:Option<crate::knowledge_media::RasterAnchors>}
 impl Law{
     fn read(v:&Value,b:&mut Numeric,c:&AtomicBool)->Result<Self>{let m=&v["model"];if m["kind"]!="Motion"{return Err("E_TYPE: actual motion Knowledge law".into());}
         let strength=finite(&v["strength"])?;let fps=finite(&m["fps"])?;if !(0. ..=1.).contains(&strength)||fps<=0.{return Err("E_RANGE: actual acquired motion strength and clock".into());}
@@ -118,15 +118,31 @@ impl Law{
             let canvas=[index(&canvas[0])?,index(&canvas[1])?];b.reserve((intervals.len()as u64).checked_mul(std::mem::size_of::<motion_field::MotionField>()as u64).ok_or("E_LIMIT: actual motion anchor bank")?)?;
             intervals.iter().zip(&tracks).map(|(row,field)|motion_field::MotionField::read(row,canvas,field,b,c)).collect::<Result<Vec<_>>>()?
         }else{Vec::new()};
-        Ok(Self{strength,fps,closed:m["cycle"]==true,tracks,measured})
+        let adaptive=if let Some(source)=m.get("adaptiveRasterAnchors"){
+            if !measured.is_empty()||m["correspondence"]!=2{return Err("E_SCOPE: adaptive field requires an actual independently acquired original-raster Motion law".into());}
+            let value:crate::knowledge_media::RasterAnchors=serde_json::from_value(source.clone())?;
+            value.validate(tracks.len())?;
+            let held=value.intervals.iter().try_fold(0u64,|sum,row|sum.checked_add(row.anchors.len()as u64*128+256).ok_or("E_LIMIT: adaptive Motion field residency"))?;
+            b.reserve(held)?;b.charge(held,c)?;
+            // Coarse periodic drivers certify their own closure, not every
+            // refined local path. Keep cyclic playback on its existing law
+            // until the adaptive paths themselves establish a seam.
+            if m["cycle"]==true{None}else{Some(value)}
+        }else{None};
+        Ok(Self{strength,fps,closed:m["cycle"]==true,tracks,measured,adaptive})
+    }
+    fn step_cost(&self,i:usize)->u64{
+        let adaptive=self.adaptive.as_ref().and_then(|value|value.intervals.get(i)).map_or(0,|row|row.anchors.len()as u64*32+512);
+        adaptive.saturating_add(if self.measured.get(i).is_some_and(|field|field.accepted){512}else{32})
     }
     fn step(&self,i:usize,p:[f64;2])->(Option<[f64;2]>,bool){
-        if let Some(v)=self.measured.get(i).and_then(|field|field.at(p)){(Some(v),true)}
+        if let Some(v)=self.adaptive.as_ref().and_then(|field|field.step(i,p)){(Some(v),true)}
+        else if let Some(v)=self.measured.get(i).and_then(|field|field.at(p)){(Some(v),true)}
         else{(motion_field::grid(&self.tracks[i],p,None),false)}
     }
     fn paths(&self,rest:&[[f64;2]],parents:&[Option<usize>],b:&mut Numeric,c:&AtomicBool)->Result<(Vec<Vec<Option<[f64;2]>>>,usize)>{
         let mut all=Vec::<Vec<Option<[f64;2]>>>::new();let mut fitted=0usize;for(i,&p)in rest.iter().enumerate(){let mut path=vec![Some(p)];let mut point=p;
-            for frame in 0..self.tracks.len(){b.charge(if self.measured.get(frame).is_some_and(|field|field.accepted){512}else{32},c)?;let (step,actual)=self.step(frame,point);
+            for frame in 0..self.tracks.len(){b.charge(self.step_cost(frame),c)?;let (step,actual)=self.step(frame,point);
                 if actual{fitted=fitted.checked_add(1).ok_or("E_LIMIT: actual fitted joint path samples")?;}
                 if let Some(v)=step{point=[point[0]+v[0],point[1]+v[1]];path.push(Some(point));}
                 else{if let Some(parent)=parents[i]{if let(Some(a),Some(z))=(all[parent][frame],all[parent][frame+1]){point=[point[0]+z[0]-a[0],point[1]+z[1]-a[1]];}}path.push(None);}}
@@ -156,7 +172,7 @@ impl Law{
                     .filter(|&p|visibility.destination(p));
                 path.push(next);
             }
-            for i in 0..rest.len(){b.charge(if self.measured.get(frame).is_some_and(|field|field.accepted){544}else{64},c)?;
+            for i in 0..rest.len(){b.charge(self.step_cost(frame).saturating_add(32),c)?;
                 let position=current[i];let visible=visibility.source(position);
                 if !visible{source_missing=source_missing.checked_add(1).ok_or("E_LIMIT: source visibility sample count")?;}
                 let (step,actual)=if visible{self.step(frame,position)}else{(None,false)};
@@ -556,6 +572,14 @@ fn motion_with_response(rig:&Rig,rules:&Value,frames:usize,fps:usize,closed:bool
         "commonRootEndpointDisplacement":travel,"endpointSupportedJoints":path.0.iter().filter(|trace|Law::endpoint(trace).is_some()).count(),
         "closedPlaybackInPlace":closed&&!mirror,"unknownEndpointsExtrapolated":false,"sourceCameraMotionIndependentlyObserved":false})).collect::<Vec<_>>();
     if !cycles.is_empty(){witness["actualCycleTiming"]=json!(cycles);}
+    let adaptive=laws.iter().filter_map(|law|law.adaptive.as_ref()).collect::<Vec<_>>();
+    if !adaptive.is_empty(){
+        witness["adaptiveOriginalRasterField"]=json!({"schema":"asterion.e04-adaptive-original-motion/1",
+            "sourceLaws":adaptive.len(),"actualAnchorCounts":adaptive.iter().map(|bank|bank.intervals.iter().map(|row|row.anchors.len()).collect::<Vec<_>>()).collect::<Vec<_>>(),
+            "spatiallyValidatedIntervals":adaptive.iter().flat_map(|bank|bank.intervals.iter()).filter(|row|row.interpolation_accepted).count(),
+            "actualJointPathIntervals":actual_joint_intervals,"adaptiveAppliedOnlyToFiniteLaws":true,
+            "outsideObservedHullNotExtrapolatedByAdaptiveField":true,"anatomicalIdentityIndependentlyObserved":false});
+    }
     if measured_intervals>0{witness["actualRasterAnchorFit"]=json!({"intervals":measured_intervals,"selectedIntervals":refined_intervals,"actualJointPathIntervals":actual_joint_intervals,
         "heldoutAnchorPairs":heldout,"baselineHeldoutSquaredError":grid_error,"actualPositionHeldoutSquaredError":measured_error,"heldoutSameRasterNotIndependentCapture":true,"extrapolationClaimed":false});}
     Ok((tracks,travel_values,witness))
@@ -1633,7 +1657,7 @@ mod tests{
         let mut sheared=m;sheared[0][1]=0.13;assert!(matrix_joint_local(sheared,l).is_err());
     }
     #[test]fn true_cycle_clock_preserves_locomotion_and_closes_relative_pose(){
-        let law=Law{strength:1.,fps:4.,closed:true,tracks:vec![vec![Some([0.,0.]);16];4],measured:vec![]};
+        let law=Law{strength:1.,fps:4.,closed:true,tracks:vec![vec![Some([0.,0.]);16];4],measured:vec![],adaptive:None};
         let root=vec![Some([0.2,0.5]),Some([0.25,0.5]),Some([0.3,0.5]),Some([0.35,0.5]),Some([0.4,0.5])];
         let limb=vec![Some([0.2,0.2]),Some([0.28,0.1]),Some([0.33,0.2]),Some([0.41,0.3]),Some([0.44,0.2])];
         let shared=law.cycle_travel(&[root.clone(),limb.clone()],[None,Some(0)].as_slice()).unwrap();
@@ -1793,7 +1817,7 @@ mod tests{
     #[test]fn temporary_unobserved_branch_keeps_parent_search_without_claiming_hidden_motion()->Result<()>{
         use std::{fs::OpenOptions,io::Write};
         let cancel=AtomicBool::new(false);let mut b=Numeric::new(1<<28,1<<29);
-        let field=vec![Some([0.1,0.]);16];let law=Law{strength:1.,fps:24.,closed:false,tracks:vec![field;4],measured:Vec::new()};
+        let field=vec![Some([0.1,0.]);16];let law=Law{strength:1.,fps:24.,closed:false,tracks:vec![field;4],measured:Vec::new(),adaptive:None};
         let mut bytes=b"A4V1".to_vec();for v in [16u32,16,5]{bytes.extend(v.to_le_bytes());}
         for f in 0..5{let mut mask=[0u8;32];for y in 0..16{for x in 0..16{
             // The child is not visible at the second presentation
