@@ -682,23 +682,25 @@ public final class NexusRegistry {
      * the exact origin and source edge in one Registry transaction. */
     Item adoptComicRelease(Item draft,String identity,String title,long length,String digest,
                            java.util.function.BooleanSupplier stopped) throws IOException {
-        String mime="application/vnd.comicbook+zip";
+        boolean automatic=identity!=null&&identity.startsWith("comic-auto-release-v1:");
+        String extension=automatic?".zip":".cbz";
+        String mime=automatic?"application/zip":"application/vnd.comicbook+zip";
         String kind="nexus-comic-release";
         if(draft==null||!"nexus-translation".equals(draft.sourceKind)||!"device".equals(draft.accountKey)||
-           !mime.equals(draft.mime)||draft.sha256.equals(digest)||identity==null||
+           !"application/vnd.comicbook+zip".equals(draft.mime)||draft.sha256.equals(digest)||identity==null||
            !identity.matches("comic-(?:auto-)?release-v1:[0-9a-f]{64}")||title==null||
-           !title.endsWith(".cbz")||!title.equals(label(title,""))||title.contains("/")||title.contains("\\"))
+           !title.endsWith(extension)||!title.equals(label(title,""))||title.contains("/")||title.contains("\\"))
             throw new IOException("Invalid independently prepared comic release");
         String key=NexusOriginalStore.sourceKey(identity);
         File area=new File(app.getNoBackupFilesDir().getCanonicalFile(),"nexus-comic-releases");
-        File staged=new File(new File(area,key),"edition.cbz");
+        File staged=new File(new File(area,key),"edition"+extension);
         return NexusPublicationLock.withLock(app.getFilesDir(),()->{
             Item previous=findSourceIdentity(kind,"device",identity);
             if(previous!=null&&(!previous.sha256.equals(digest)||previous.length!=length))
                 throw new IOException("The accepted image-only edition changed");
             NexusOriginalStore.VerifiedFile bytes=NexusOriginalStore.adoptDraft(privateRoot,staged,length,digest,stopped);
             if(stopped.getAsBoolean())throw new InterruptedIOException("CBZ registration paused");
-            return registerVerified(bytes,title,mime,kind,"device",key,false,null,draft,identity);
+            return registerVerified(bytes,title,mime,kind,"device",key,automatic,null,draft,identity);
         });
     }
 
@@ -1255,7 +1257,7 @@ public final class NexusRegistry {
             "(q.location_id IS NULL AND (l.source_kind IN ('nexus-assembly','nexus-video-edit',"+
             "'nexus-derivative','nexus-translation') OR (l.account_key='device' AND l.source_kind IN ("+
             "'nexus-artwork','nexus-animation','nexus-sound','nexus-geometry','nexus-writing')) OR "+
-            "((l.source_kind IN ('nexus-extraction','office-edit','pdf-edit') OR "+
+            "((l.source_kind IN ('nexus-extraction','office-edit','pdf-edit','nexus-comic-release') OR "+
             "(l.source_kind LIKE 'downloader/%' AND l.source_kind NOT IN ('downloader/video-selection','downloader/comic-selection','downloader/novel-selection'))) "+
             "AND EXISTS (SELECT 1 FROM publication_staging s WHERE s.sha256=o.sha256))))) "+
             "ORDER BY l.id LIMIT ?",

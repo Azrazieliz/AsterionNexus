@@ -223,7 +223,7 @@ internal object NexusTranslationReadingReadiness {
         val identity=w.identity(stored.chain)
         val work=File(File(c.noBackupFilesDir.canonicalFile,"nexus-comic-releases"),NexusOriginalStore.sourceKey(identity))
         check(work.canonicalFile==work.absoluteFile&&(work.mkdirs()||work.isDirectory))
-        val output=File(work,"edition.cbz")
+        val output=File(work,"edition.zip")
         val raw=registry.original(draft)
         val seal=ZipFile(raw).use{zip->
             val result=FileOutputStream(output).use{out->NexusComicRelease.project(zip,book,stored.chain,NexusDraftHandoff.limited(out,work,stop),stop)}
@@ -244,7 +244,7 @@ internal object NexusTranslationReadingReadiness {
                     if(r.moveToNext())null else candidate?.takeIf{it.length==seal.bytes&&runCatching{NexusComicRelease.requireCurrent(c,registry,it);true}.getOrDefault(false)}}
             }
         }
-        val result=try{sameExisting?:registry.adoptComicRelease(draft,identity,stem+" — English.cbz",seal.bytes,seal.sha){stop()}}
+        val result=try{sameExisting?:registry.adoptComicRelease(draft,identity,stem+" — English.zip",seal.bytes,seal.sha){stop()}}
             finally{output.delete()}
         check(result.sha256==seal.sha&&result.length==seal.bytes&&
             (sameExisting!=null||registry.translationSourceMatches(result.sha256,w.draft,identity)))
@@ -282,6 +282,7 @@ internal object NexusTranslationReadingReadiness {
                 val (released,checked)=releaseComic(c,w,original,draft,stop)
                 update(c,w,w.total,"ready",proof=checked,release=released)
                 NexusBookIndex(c).enqueue(released)
+                NexusCloudPublication.enqueueIfConnected(c,released)
             }
         }catch(e:NexusBookEnglishStaging.Incomplete){update(c,w,w.next,"blocked",e.message)}
         catch(e:InterruptedException){throw e}
@@ -314,7 +315,7 @@ internal object NexusTranslationReadingReadiness {
     /** Returns the exact source review draft only for an independently
      * created and currently admissible clean comic reading release. */
     fun readyComic(c:Context,item:NexusRegistry.Item):NexusRegistry.Item?{
-        if(item.sourceKind!=NexusComicRelease.KIND||item.mime!=NexusComicRelease.MIME)return null
+        if(item.sourceKind!=NexusComicRelease.KIND||item.mime!="application/zip"||!item.displayName.endsWith(".zip"))return null
         val (w,proof)=readyRow(c,item,true)?:return null
         val e=proof.getJSONObject("evidence");val identity=e.getString("releaseIdentity")
         val registry=NexusRegistry(c)

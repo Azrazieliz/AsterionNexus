@@ -175,15 +175,58 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
         com.azrael.pixivdumpsync.DownloadStateSignals.changed(c)
     }
 
+    /** One exact local manifest per immutable private original and delivery.
+     * A resumed upload must not rescan gigabytes merely to reconstruct the
+     * already determined MD5/SHA part roster. Every transmitted part is
+     * still checked by NduBoundUpload and the remote SHA is independently
+     * proved. Mutable/uncertain local source identities receive a new scan. */
+    private fun preparePlan(c:Context,key:String,state:JSONObject,file:File,sha:String,stop:()->Boolean):NduBoundUpload.Plan{
+        val privateRoots=listOf(c.filesDir,c.cacheDir,c.noBackupFilesDir).map{it.canonicalFile.path+"/"}
+        require(file.canonicalFile==file&&privateRoots.any{file.path.startsWith(it)})
+        val bytes=file.length()
+        require(bytes in 1..NduBoundUpload.MAX_SOURCE_BYTES)
+        val chunk=com.azrael.pixivdumpsync.NduTeraboxClient.chunkSizeFor(bytes)
+        fun stampKey(stamp:NexusPrivateFileStamp)=listOf(stamp.device,stamp.inode,stamp.bytes,stamp.mode.toLong(),
+            stamp.links,stamp.modified,stamp.modifiedNs,stamp.changed,stamp.changedNs).joinToString(":")
+        return java.io.FileInputStream(file).use{input->
+            val stamp=NexusPrivateFileStamp(android.system.Os.fstat(input.fd))
+            require(android.system.OsConstants.S_ISREG(stamp.mode)&&stamp.bytes==bytes&&stamp.current(input,file))
+            val saved=state.optJSONObject("uploadManifest")
+            val retained=if(saved!=null&&stamp.reusable(System.currentTimeMillis()/1000L))runCatching{
+                require(saved.getString("schema")=="nexus-v11-upload-manifest/1"&&saved.getString("stamp")==stampKey(stamp)&&
+                    saved.getString("sha256")==sha&&saved.getLong("bytes")==bytes&&saved.getInt("chunk")==chunk)
+                val rows=saved.getJSONArray("parts")
+                require(rows.length().toLong()==1L+(bytes-1L)/chunk)
+                val parts=(0 until rows.length()).map{i->
+                    val row=rows.getJSONObject(i)
+                    val extent=row.getInt("bytes");val md5=row.getString("md5");val partSha=row.getString("sha256")
+                    require(extent==minOf(chunk.toLong(),bytes-i.toLong()*chunk).toInt()&&extent>0&&
+                        md5.matches(Regex("[0-9a-f]{32}"))&&partSha.matches(Regex("[0-9a-f]{64}")))
+                    NduBoundUpload.Part(extent,md5,partSha)
+                }
+                NduBoundUpload.Plan(bytes,saved.getString("md5"),sha,parts)
+            }.getOrNull() else null
+            if(stop()||Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Publication stopped")
+            if(retained!=null&&stamp.current(input,file))return@use retained
+            val plan=NduBoundUpload.scan(input.buffered(),bytes,chunk,stop,sha)
+            require(stamp.current(input,file)){"Private original changed during exact manifest preparation"}
+            val row=JSONObject().put("schema","nexus-v11-upload-manifest/1").put("stamp",stampKey(stamp))
+                .put("bytes",bytes).put("sha256",sha).put("md5",plan.md5).put("chunk",chunk)
+                .put("parts",org.json.JSONArray(plan.parts.map{JSONObject().put("bytes",it.bytes).put("md5",it.md5).put("sha256",it.sha256)}))
+            require(row.toString().toByteArray().size<=NduBoundUpload.MAX_JOURNAL_BYTES)
+            state.put("uploadManifest",row);save(c,key,state)
+            plan
+        }
+    }
+
     /** The original display name remains preferred. An already occupied
      * unrelated path gets a deterministic content suffix, never overwrite.
      * Choose and persist the physical target before authorizing a file write. */
     private fun collisionName(context:Context,account:NduSettings.UploadAccount,folder:String,
-                              output:NexusDownloadV11Contract.Output,sha:String,stop:()->Boolean):String{
+                              output:NexusDownloadV11Contract.Output,sha:String,plan:NduBoundUpload.Plan,stop:()->Boolean):String{
         val original=com.azrael.pixivdumpsync.NduTeraboxClient.safeFileName(output.name)
         val client=com.azrael.pixivdumpsync.NduTeraboxClient.forAccount(context,account)
         val scope=account.browserScope
-        var localMd5:String?=null
         fun canUse(name:String):Boolean{
             if(stop())throw java.io.InterruptedIOException("Publication stopped")
             val path=NexusCloudOperations.target(folder,name)
@@ -196,17 +239,9 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
                 ?:return false
             if(retained!=null&&retained.length==output.file.length()&&retained.sha256==sha&&
                 retained.md5.equals(md5,true))return true
-            if(localMd5==null){
-                val hash=MessageDigest.getInstance("MD5")
-                output.file.inputStream().buffered().use{input->
-                    val buf=ByteArray(128*1024)
-                    while(true){if(stop())throw java.io.InterruptedIOException("Publication stopped");val n=input.read(buf);if(n<0)break;if(n>0)hash.update(buf,0,n)}
-                }
-                localMd5=hash.digest().joinToString(""){"%02x".format(it)}
-            }
             // Same-name candidate only; the publisher still verifies exact
             // complete SHA-256 rather than treating an MD5 as content truth.
-            return localMd5.equals(md5,true)
+            return plan.md5.equals(md5,true)
         }
         if(canUse(original))return original
         val stem=original.substringBeforeLast('.',original)
@@ -278,12 +313,13 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
             // folder. Other files (including in this folder) still publish
             // concurrently. This closes the absent-path check/upload race.
             val folder=state.getString("folder")
+            val manifest=preparePlan(c,key,state,output.file,sha256,stop)
             val originalName=com.azrael.pixivdumpsync.NduTeraboxClient.safeFileName(output.name)
             NexusPublicationLock.withObjectLock(c.filesDir,"v11-name:"+owner.browserScope,
                 NexusCloudOperations.target(folder,originalName),{stop()}){
                 val recovering=state.optBoolean("fileWriteStarted",true)
                 val requested=state.optString("finalName").takeIf{it.isNotBlank()}
-                    ?:if(!recovering)collisionName(c,owner,folder,output,sha256,stop)
+                    ?:if(!recovering)collisionName(c,owner,folder,output,sha256,manifest,stop)
                     else originalName
                 val finalPath=NexusCloudOperations.target(folder,requested)
                 if(state.has("finalPath"))require(state.getString("finalPath")==finalPath)
@@ -292,11 +328,11 @@ internal object NexusDownloadV11Publication:NexusDownloadV11Contract.Publication
                 state.put("finalName",requested).put("finalPath",finalPath).put("fileWriteStarted",true)
                 save(c,key,state)
                 val remote=NexusCloudPublication.publishPrivateV11(c,owner,output.file,sha256,requested,folder,
-                    state.getLong("folderId"),stop,recovering=recovering){done->
+                    state.getLong("folderId"),stop,recovering=recovering,preparedPlan=manifest){done->
                     require(done.fullReadbackVerified&&done.readbackSha256==sha256&&done.path==finalPath)
                     val r=NexusDownloadV11Contract.Receipt(owner.browserScope,done.path,done.fsId,done.size,sha256,checkNotNull(done.remoteMd5).lowercase(java.util.Locale.ROOT))
                     admit(c,cloud,r,done.remoteModifiedSeconds,requested,output.mime)
-                    state.put("receipt",json(r,done.remoteModifiedSeconds,requested,output.mime));save(c,key,state)
+                    state.put("receipt",json(r,done.remoteModifiedSeconds,requested,output.mime));state.remove("uploadManifest");save(c,key,state)
                 }
                 val r=receipt(state.getJSONObject("receipt"))
                 require(r.remoteId==remote.fsId&&r.path==remote.path)

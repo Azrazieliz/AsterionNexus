@@ -73,12 +73,12 @@ internal object NexusComicRelease {
     /** Metadata only. The sender separately verifies the retained local
      * bytes. Follow the exact release edge, not any other matching SHA. */
     fun requireCurrent(app:Context,registry:NexusRegistry,item:NexusRegistry.Item):NexusRegistry.Item {
-        check(item.sourceKind==KIND && item.accountKey=="device" && item.mime==MIME &&
-            item.displayName.endsWith(".cbz") && item.length>0)
+        check(item.sourceKind==KIND && item.accountKey=="device" && item.length>0)
         // The independent technical release is a separate authority with
         // exact source and current correction fences; it never creates a
         // personal signature or review decision.
         NexusTranslationReadingReadiness.readyComic(app,item)?.let{return it}
+        check(item.mime==MIME && item.displayName.endsWith(".cbz"))
         val sha=registry.retainedResultIndex().use{h->
             h.readableDatabase.rawQuery("""SELECT c.source_sha FROM locations l
                 JOIN content_relations c ON c.output_sha=l.sha256 AND c.operation=l.origin_key

@@ -238,7 +238,7 @@ object NexusCloudPublication {
                     current.accountScope!=scope||current.category!=category||
                     current.folderObject!=route.folderObject)return@withArtworkIntakeLock
             }else if(current!=null||targetUploadScope(context,item)!=scope)return@withArtworkIntakeLock
-            if(item.sourceKind!="nexus-translation"&&registry.publicationEdition(item.sha256)!=0L)return@withArtworkIntakeLock
+            if(item.sourceKind !in setOf("nexus-translation","nexus-comic-release")&&registry.publicationEdition(item.sha256)!=0L)return@withArtworkIntakeLock
             if(item.sourceKind=="downloader-direct"&&!registry.directReady(item))return@withArtworkIntakeLock
             if(category=="x"&&!com.azrael.pixivdumpsync.XPhotoQueue(context).use{
                     it.publicationAllowed(key,scope)})return@withArtworkIntakeLock
@@ -258,11 +258,10 @@ object NexusCloudPublication {
                 else -> queue.hasAnyPublication(key)
             }
             if(!active())return@withArtworkIntakeLock
-            if(item.sourceKind=="nexus-comic-release")return@withArtworkIntakeLock
-            val book=item.takeIf{it.sourceKind=="nexus-translation"}
+            val book=item.takeIf{it.sourceKind in setOf("nexus-translation","nexus-comic-release")}
             if(book!=null){
                 if(targetUploadScope(context,book)!=scope)return@withArtworkIntakeLock
-                queue.approvedBook(scope,key,book.displayName,book.locationId,registry.publicationEdition(book.sha256)==book.locationId)
+                if(book.sourceKind=="nexus-translation")queue.approvedBook(scope,key,book.displayName,book.locationId,registry.publicationEdition(book.sha256)==book.locationId)
             }
             if(!assigned)queue.enqueueScoped(category,item.displayName,uri,scope,route?.destination,route?.folderObject,
                 editionLocation=book?.locationId?:route?.folderObject?.let{item.locationId})
@@ -278,7 +277,7 @@ object NexusCloudPublication {
         item.sourceKind==com.azrael.pixivdumpsync.ChapterPublication.KIND->"comics"
         item.sourceKind==com.azrael.pixivdumpsync.NovelPublication.KIND->"books"
         item.sourceKind.startsWith("downloader/")->item.sourceKind.substringAfter('/')
-        item.sourceKind=="nexus-comic"->"comics"
+        item.sourceKind in setOf("nexus-comic","nexus-comic-release")->"comics"
         item.sourceKind=="nexus-novel"->"books"
         item.mime.startsWith("image/")->"images"
         item.mime.startsWith("video/")->"videos"
@@ -654,11 +653,11 @@ object NexusCloudPublication {
     private fun targetUploadScope(context:Context,item:NexusRegistry.Item):String?{
         // Hierarchy members belong only to their explicit path/identity
         // reservations. Generic automatic routing must never adopt them.
-        if(item.sourceKind in setOf(NexusPhoneUpload.KIND,NexusBookAssembly.KIND,"nexus-comic-release","nexus-extraction-folder","device-direct","torrent-local",
+        if(item.sourceKind in setOf(NexusPhoneUpload.KIND,NexusBookAssembly.KIND,"nexus-extraction-folder","device-direct","torrent-local",
                 "nexus-comic",com.azrael.pixivdumpsync.ChapterPublication.KIND,
                 "nexus-novel",com.azrael.pixivdumpsync.NovelPublication.LOCAL,
                 com.azrael.pixivdumpsync.NovelPublication.KIND))return null
-        if(item.sourceKind!="nexus-translation"){
+        if(item.sourceKind !in setOf("nexus-translation","nexus-comic-release")){
             recordedUploadScope(item)?.let{return it}
             // A browsing reconnect or later upload selection is not a
             // retroactive grant over any unassigned legacy acquisition.
@@ -666,10 +665,12 @@ object NexusCloudPublication {
             if(item.sourceKind.startsWith("downloader/")||item.sourceKind=="downloader-direct")return null
             return uploadScope(context)
         }
-        if(!NduSettings.enabled(context)||!isProse(item.mime))return null
+        if(!NduSettings.enabled(context))return null
+        val source=if(item.sourceKind=="nexus-comic-release")NexusTranslationReadingReadiness.readyComic(context,item)?:return null
+            else item.takeIf{isProse(it.mime)}?:return null
         val registry=NexusRegistry(context)
-        if(!registry.hasTranslationSource(item.sha256))return null
-        val sourceAccounts=registry.translationSourceAccounts(item.sha256)
+        if(!registry.hasTranslationSource(source.sha256))return null
+        val sourceAccounts=registry.translationSourceAccounts(source.sha256)
         if(sourceAccounts.size>1)return null // Do not guess which source account owns the edition.
         val target=if(sourceAccounts.size==1){
             val account=NduSettings.uploadAccount(context,sourceAccounts.single())?:return null
@@ -681,24 +682,24 @@ object NexusCloudPublication {
 
     private fun independentEdition(item:NexusRegistry.Item)=item.sourceKind in setOf(
         "nexus-comic","nexus-novel","nexus-assembly","nexus-video-edit","nexus-derivative",
-        "nexus-translation","nexus-extraction","nexus-extraction-folder","office-edit","pdf-edit","nexus-artwork","nexus-geometry","nexus-sound",
+        "nexus-translation","nexus-comic-release","nexus-extraction","nexus-extraction-folder","office-edit","pdf-edit","nexus-artwork","nexus-geometry","nexus-sound",
         "nexus-writing","nexus-animation")
     fun enqueueIfConnected(context:Context,item:NexusRegistry.Item):Boolean=withArtworkIntakeLock(context){
         // This intake must never follow an automatic category mapping.
-        if(item.sourceKind==NexusPhoneUpload.KIND||item.sourceKind=="nexus-comic-release"||item.sourceKind==NexusBookAssembly.KIND)return@withArtworkIntakeLock false
+        if(item.sourceKind==NexusPhoneUpload.KIND||item.sourceKind==NexusBookAssembly.KIND)return@withArtworkIntakeLock false
         if(item.sourceKind=="nexus-extraction-folder"||
             item.sourceKind==com.asterion.videoflow.VideoPublication.KIND||
             item.sourceKind==com.azrael.pixivdumpsync.ChapterPublication.KIND||
             item.sourceKind==com.azrael.pixivdumpsync.NovelPublication.KIND||
             item.sourceKind==com.azrael.pixivdumpsync.NovelPublication.LOCAL)return@withArtworkIntakeLock false
         val registry=NexusRegistry(context)
-        if(item.sourceKind!="nexus-translation"&&registry.publicationEdition(item.sha256)!=0L)return@withArtworkIntakeLock false
+        if(item.sourceKind !in setOf("nexus-translation","nexus-comic-release")&&registry.publicationEdition(item.sha256)!=0L)return@withArtworkIntakeLock false
         if(item.sourceKind=="downloader-direct"&&!registry.directReady(item))return@withArtworkIntakeLock false
         val route=registry.galleryRouteForLocation(item.locationId)
         val uri=NexusLibraryProvider.uriFor(context,item.sha256)
         runCatching{
             NduCloudQueue(context).use{queue->
-                val book=item.takeIf{it.sourceKind=="nexus-translation"}
+                val book=item.takeIf{it.sourceKind in setOf("nexus-translation","nexus-comic-release")}
                 val approved=if(book==null)null else (targetUploadScope(context,book)?:return@withArtworkIntakeLock false)
                 // A recovered derivative is not a new account selection.
                 // Keep its exact content/category/name obligations, including
@@ -708,7 +709,7 @@ object NexusCloudPublication {
                 if(prior.isNotEmpty()){
                     if(book!=null){
                         if(approved==null||approved !in prior)return@withArtworkIntakeLock false
-                        queue.approvedBook(approved,uri.toString(),book.displayName,book.locationId,
+                        if(book.sourceKind=="nexus-translation")queue.approvedBook(approved,uri.toString(),book.displayName,book.locationId,
                             registry.publicationEdition(book.sha256)==book.locationId)
                     }
                     registry.confirmOutputObligation(item)
@@ -734,7 +735,7 @@ object NexusCloudPublication {
         }.getOrDefault(false)
     }
     fun status(context:Context,item:NexusRegistry.Item):String{
-        if(item.sourceKind=="nexus-comic-release")return "Local comic release · direct transfers are in Upload history"
+        if(item.sourceKind=="nexus-comic-release"&&NexusTranslationReadingReadiness.readyComic(context,item)==null)return "Local comic release · direct transfers are in Upload history"
         if(item.sourceKind==com.azrael.pixivdumpsync.NovelPublication.KIND)
             return "EPUB edition · exact saving and access are in Downloads"
         if(item.sourceKind in setOf("device-direct","torrent-local",com.azrael.pixivdumpsync.NovelPublication.LOCAL))return "Verified in Library · manual transfers are in Upload history"
@@ -794,8 +795,12 @@ object NexusCloudPublication {
             NexusBookAssembly.KIND->category==NexusPhoneUpload.CATEGORY&&bound==location&&unique==0L&&
                 ((mime=="application/zip"&&sourceName.endsWith(".zip",true)&&remoteName.endsWith(".zip",true))||
                  (mime=="application/epub+zip"&&sourceName.endsWith(".epub",true)&&remoteName.endsWith(".epub",true)))
-            "nexus-comic-release"->category==NexusPhoneUpload.CATEGORY&&bound==location&&
-                mime=="application/vnd.comicbook+zip"&&remoteName.endsWith(".cbz",true)
+            "nexus-comic-release"->bound==location&&when(category){
+                "comics"->mime=="application/zip"&&sourceName==remoteName&&remoteName.endsWith(".zip",true)
+                NexusPhoneUpload.CATEGORY->(mime=="application/vnd.comicbook+zip"&&remoteName.endsWith(".cbz",true))||
+                    (mime=="application/zip"&&remoteName.endsWith(".zip",true))
+                else->false
+            }
             "nexus-translation"->isProse(mime)&&when(category){
                 "books"->sourceName==remoteName&&(bound==location||unique==location)
                 NexusPhoneUpload.CATEGORY->bound==location
@@ -898,6 +903,7 @@ object NexusCloudPublication {
                     // missing local original or invalidated direct index
                     // receipt puts this one request on hold.
                     "document","torrent-local","device-direct"->registry.phoneUploadSource(selected)
+                    "nexus-comic-release"->(job.category==NexusPhoneUpload.CATEGORY||NexusTranslationReadingReadiness.readyComic(context,selected)!=null)&&acceptedFor(context,selected,account.browserScope)
                     else->acceptedFor(context,selected,account.browserScope)
                 }
         }
@@ -1269,7 +1275,8 @@ object NexusCloudPublication {
      * move and metadata/admission transaction, not unrelated uploads. */
     internal fun publishPrivateV11(context:Context,account:NduSettings.UploadAccount,file:java.io.File,
             sha:String,name:String,folder:String,folderId:Long,cancelled:()->Boolean,
-            recovering:Boolean=true,record:(NduRemoteReceipt)->Unit):NduRemoteReceipt{
+            recovering:Boolean=true,preparedPlan:NduBoundUpload.Plan?=null,
+            record:(NduRemoteReceipt)->Unit):NduRemoteReceipt{
         val cloud=FgTeraboxClient.forScope(context,account.browserScope)
         val client=NduTeraboxClient.forAccount(context,account)
         fun stop()=cancelled()||!NduSettings.allowsPass(context,0L)||!NduSettings.stillAuthorized(context,account)
@@ -1281,7 +1288,8 @@ object NexusCloudPublication {
         require(file.isFile&&file.canonicalFile==file&&folderId>0&&sha.matches(Regex("[0-9a-f]{64}")))
         val bytes=file.length();require(bytes in 1..NduBoundUpload.MAX_SOURCE_BYTES)
         val safeName=NduTeraboxClient.safeFileName(name)
-        val plan=file.inputStream().buffered().use{NduBoundUpload.scan(it,bytes,NduTeraboxClient.chunkSizeFor(bytes),::stop,sha)}
+        val plan=preparedPlan?.also{require(it.bytes==bytes&&it.sha256==sha)}?:
+            file.inputStream().buffered().use{NduBoundUpload.scan(it,bytes,NduTeraboxClient.chunkSizeFor(bytes),::stop,sha)}
         val target=NexusCloudOperations.target(folder,safeName)
         return NexusPublicationLock.withObjectLock(context.filesDir,account.browserScope,target,{stop()}){
             active();client.connect()
