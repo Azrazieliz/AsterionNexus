@@ -92,7 +92,9 @@ internal object NexusPublicCharacterEvidence {
                 NexusPublicIdentityLead.publisher("https://"+publisher)==publisher)
             NexusPublicIdentityLead.Claim(actual,publisher,publication,sha,raster)
         }
-        NexusPublicIdentityLead.corroborate(claims)==pair
+        val origins=(0 until records.length()).map{i->NexusDepictionIndependence.parse(
+            JSONObject().put(NexusDepictionIndependence.FIELD,records.getJSONObject(i).optJSONObject("lineage"))) }
+        NexusPublicIdentityLead.corroborate(claims)==pair&&NexusDepictionIndependence.different(origins[0],origins[1])
     }.getOrDefault(false)
     fun matchingWatch(binding:Binding,writer:String,rows:List<JSONObject>):String?=rows.filter{r->
         r.optBoolean("enabled")&&r.optString("writer")==writer&&r.optString("canonicalSeries")==binding.series&&

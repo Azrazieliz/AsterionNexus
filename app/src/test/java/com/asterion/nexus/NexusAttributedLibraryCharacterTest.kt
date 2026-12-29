@@ -15,6 +15,7 @@ class NexusAttributedLibraryCharacterTest {
             .put("imageId",i).put("sha256","d".repeat(63)+i).put("raster","decoded-rgba16/1:"+"e".repeat(63)+i)
             .put("publisher",publisher).put("publication",publication).put("work",pair.work)
             .put("providerCharacter",pair.character).put("sourceRevision",revision).put("nativeUnknownProof",visual)
+            .put("lineage",NexusDepictionIndependence.Lineage(setOf("8".repeat(63)+i),setOf("9".repeat(64))).wire())
             .put("nativeStudy",JSONObject().put("proof",visual).put("raster","decoded-rgba16/1:"+"e".repeat(63)+i)
                 .put("source",JSONObject().put("sha256","d".repeat(63)+i).put("size",100)).put("nativeCheckpoint",JSONObject())
                 .put("producerRevision","f".repeat(64)))
@@ -30,6 +31,8 @@ class NexusAttributedLibraryCharacterTest {
         assertFalse(NexusPublicCharacterEvidence.attributedLibraryPair(proof(a,source(2,"second.net").put("raster",a.getString("raster")))))
         assertFalse(NexusPublicCharacterEvidence.attributedLibraryPair(proof(a,source(2,"second.net").put("ownerConfirmed",true))))
         assertFalse(NexusPublicCharacterEvidence.attributedLibraryPair(proof(a,b).put("personalApproval",true)))
+        assertFalse(NexusPublicCharacterEvidence.attributedLibraryPair(proof(a,source(2,"second.net").put("lineage",a.getJSONObject("lineage")))))
+        assertFalse(NexusPublicCharacterEvidence.attributedLibraryPair(proof(a,source(2,"second.net").apply{remove("lineage")})))
         assertFalse(NexusPublicCharacterEvidence.attributedLibraryPair(proof(a,source(2,"second.net").put("providerCharacter","Q300"))))
         assertFalse(NexusPublicCharacterEvidence.attributedLibraryPair(proof(a,source(2,"second.net").put("attributionProof","f".repeat(64)))))
     }

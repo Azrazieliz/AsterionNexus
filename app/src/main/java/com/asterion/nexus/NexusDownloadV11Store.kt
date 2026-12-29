@@ -961,8 +961,10 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     /** Exact current retained artwork with the same explicit publisher lead at
      * publication and now. No history, removed item, stale version, generated
      * package, gallery-wide attribution or unverified candidate is usable. */
-    internal data class PublicIdentityClaim(val pair:NexusPublicIdentityLead.Pairing,val publisher:String,val publication:String)
-    internal fun publicIdentityClaims(sha:String,bytes:Long):List<PublicIdentityClaim>{
+    internal data class PublicIdentityClaim(val pair:NexusPublicIdentityLead.Pairing,val publisher:String,val publication:String,
+        val lineage:NexusDepictionIndependence.Lineage?=null)
+    private data class ArtworkPublication(val current:JSONObject,val retained:JSONObject,val publisher:String,val publication:String)
+    private fun publicArtworkPublications(sha:String,bytes:Long):List<ArtworkPublication>{
         val hash=this.sha(sha)?:return emptyList();val account=currentBrowser()
         if(bytes<=0||account.isBlank())return emptyList()
         return query(readableDatabase,"""SELECT DISTINCT w.id,w.source_id,w.metadata,s.url,b.metadata AS retained,m.version
@@ -975,12 +977,23 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             AND (SELECT COUNT(*) FROM members r WHERE r.work_id=w.id AND r.active=1)=1""",
             listOf(hash,bytes.toString(),account)){row->
             val current=json(row.s("metadata"));val retained=json(row.s("retained")).optJSONObject("preferenceContext")?.optJSONObject("metadata")
-            val pair=NexusPublicIdentityLead.parse(current);val old=retained?.let(NexusPublicIdentityLead::parse)
             val publisher=NexusPublicIdentityLead.publisher(row.s("url"));val page=NexusPublicIdentityLead.publisher(current.optString("workUrl"))
-            if(pair==null||old!=pair||publisher==null||page!=publisher)null else
-                PublicIdentityClaim(pair,publisher,NexusCorpusProtocol.digest(row.s("source_id")+":"+row.s("id")+":"+row.s("version")))
+            if(retained==null||publisher==null||page!=publisher)null else
+                ArtworkPublication(current,retained,publisher,NexusCorpusProtocol.digest(row.s("source_id")+":"+row.s("id")+":"+row.s("version")))
         }.filterNotNull().distinct()
     }
+    internal fun publicIdentityClaims(sha:String,bytes:Long):List<PublicIdentityClaim> =
+        publicArtworkPublications(sha,bytes).mapNotNull{row->
+            val pair=NexusPublicIdentityLead.parse(row.current);val old=NexusPublicIdentityLead.parse(row.retained)
+            if(pair==null||old!=pair)null else PublicIdentityClaim(pair,row.publisher,row.publication,
+                NexusDepictionIndependence.parse(row.current)?.takeIf{it==NexusDepictionIndependence.parse(row.retained)})
+        }.distinct()
+    /** Exact source-lineage evidence without any Character label. Held-out
+     * independent E08 observations need not have an attributed identity. */
+    internal fun publicDepictionLineage(sha:String,bytes:Long):NexusDepictionIndependence.Lineage? =
+        publicArtworkPublications(sha,bytes).mapNotNull{row->
+            NexusDepictionIndependence.parse(row.current)?.takeIf{it==NexusDepictionIndependence.parse(row.retained)}
+        }.distinct().singleOrNull()
     fun work(workId:String):Work? = query(readableDatabase,"SELECT * FROM works WHERE id=?",listOf(workId)){work(readableDatabase,it)}.singleOrNull()
     fun select(workId:String,memberIds:List<String>?=null)=tx{db->
         val w=query(db,"SELECT * FROM works WHERE id=?",listOf(workId)){work(db,it)}.single()

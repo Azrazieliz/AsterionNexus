@@ -24,12 +24,29 @@ internal object NexusOriginalArtistVoice {
             .put("name",name).put("identity",p.digest("nexus.original-voice/$project/$root"))
             .put("externalPerformer",false).put("ownerAccepted",false).put("independentIdentityAccepted",false)
     }
+    fun characterIdentity(project:String,source:JSONObject):JSONObject{
+        NexusOriginalNarrativeSpeaker.validate(source);require(source.getString("project")==project)
+        val observed=source.getJSONObject("character")
+        val character=JSONObject().put("identityKey",observed.getString("identityKey")).put("namespace",observed.getString("namespace"))
+            .put("name",observed.getString("speaker")).put("scope",observed.getString("scope")).put("parser",observed.getString("parser"))
+        return JSONObject().put("schema",SCHEMA).put("project",project).put("character",character)
+            .put("name","Original voice · "+character.getString("name")+" · "+project.take(8))
+            .put("identity",p.digest("nexus.original-character-voice/$project/${character.getString("identityKey")}/${character.getString("namespace")}"))
+            .put("externalPerformer",false).put("ownerAccepted",false).put("independentIdentityAccepted",false).also(::validateIdentity)
+    }
     fun validateIdentity(value:JSONObject){
-        val project=value.getString("project");val root=value.getString("rootWork")
-        require(value.getString("schema")==SCHEMA&&p.uuid.matches(project)&&p.uuid.matches(root)&&
-            value.getString("identity")==p.digest("nexus.original-voice/$project/$root")&&
-            value.getString("name").isNotBlank()&&value.get("externalPerformer")==false&&
-            value.get("ownerAccepted")==false&&value.get("independentIdentityAccepted")==false)
+        val project=value.getString("project")
+        require(value.getString("schema")==SCHEMA&&p.uuid.matches(project)&&value.getString("name").isNotBlank()&&
+            value.get("externalPerformer")==false&&value.get("ownerAccepted")==false&&value.get("independentIdentityAccepted")==false)
+        val character=value.optJSONObject("character")
+        if(character==null){val root=value.getString("rootWork");require(p.uuid.matches(root)&&value.getString("identity")==p.digest("nexus.original-voice/$project/$root"))}
+        else{
+            val key=character.getString("identityKey");val namespace=character.getString("namespace")
+            require(!value.has("rootWork")&&p.uuid.matches(namespace)&&p.sha.matches(character.getString("parser"))&&
+                key==NexusOriginalNarrativeSpeaker.identity(project,character.getString("name"),character.getString("scope"))&&
+                value.getString("identity")==p.digest("nexus.original-character-voice/$project/$key/$namespace")&&
+                value.getString("name")=="Original voice · "+character.getString("name")+" · "+project.take(8))
+        }
     }
     private fun saved(c:Context,row:JSONObject):NexusIntegratedResults.Saved{
         val uri=Uri.Builder().scheme("content").authority(c.packageName+".generated-content")
@@ -51,8 +68,10 @@ internal object NexusOriginalArtistVoice {
             !record.has("originalSingingPlanDigest")&&!record.has("nativeRetakeSources")&&!record.has("listeningReference")&&
             !record.has("signedTask")&&!record.has("measuredProduction")
 
-    fun observation(c:Context,definition:JSONObject,work:String,scriptSha:String,source:JSONObject,signal:CancellationSignal):JSONObject{
+    fun observation(c:Context,definition:JSONObject,work:String,scriptSha:String,source:JSONObject,signal:CancellationSignal,narrative:JSONObject?=null):JSONObject{
         validateIdentity(definition)
+        require((definition.has("character"))==(narrative!=null))
+        narrative?.let{require(p.same(characterIdentity(definition.getString("project"),it),definition)&&it.getString("literalSha256")==scriptSha)}
         require(p.uuid.matches(work)&&p.sha.matches(scriptSha)&&source.getString("profile")=="E06")
         val item=saved(c,source)
         require(item.project==definition.getString("project"))
@@ -67,7 +86,7 @@ internal object NexusOriginalArtistVoice {
         return JSONObject().put("schema",SOURCE).put("definition",definition).put("work",work)
             .put("literalSha256",scriptSha).put("route",route(take.data)).put("source",source)
             .put("receiptSha256",receiptSha).put("pcmChain",take.data.getString("chain")).put("phraseCount",take.phrases.size)
-            .put("actualFrames",take.frames).put("independentIdentityAccepted",false).put("ownerAccepted",false)
+            .put("actualFrames",take.frames).put("independentIdentityAccepted",false).put("ownerAccepted",false).apply{narrative?.let{put("narrative",p.copy(it))}}
     }
     /** Each phrase must be nonempty and non-silent. Count actual clipping,
      * not a guessed score. Used both for source admission and comparisons. */
@@ -86,6 +105,12 @@ internal object NexusOriginalArtistVoice {
     /** Source groups count exact independent authored works, distinct text,
      * distinct actual bytes and the same frozen E06 route. No external
      * recordings or feedback labels are admitted. */
+    private fun ifCharacterObservation(definition:JSONObject,row:JSONObject):Boolean{
+        if(!definition.has("character"))return !row.has("narrative")
+        val source=row.optJSONObject("narrative")?:return false
+        return runCatching{p.same(characterIdentity(definition.getString("project"),source),definition)&&
+            source.getString("literalSha256")==row.getString("literalSha256")}.getOrDefault(false)
+    }
     internal fun cohort(definition:JSONObject,observations:List<JSONObject>):List<JSONObject>{
         validateIdentity(definition)
         val rows=observations.filter{row->row.optString("schema")==SOURCE&&
@@ -94,6 +119,7 @@ internal object NexusOriginalArtistVoice {
             p.uuid.matches(row.optString("work"))&&p.sha.matches(row.optString("literalSha256"))&&
             p.sha.matches(row.optString("route"))&&p.sha.matches(row.optString("receiptSha256"))&&
             p.sha.matches(row.optString("pcmChain"))&&row.optLong("actualFrames")>0&&row.optInt("phraseCount")>0&&
+            ifCharacterObservation(definition,row)&&
             row.optJSONObject("source")?.optString("profile")=="E06"&&p.sha.matches(row.optJSONObject("source")?.optString("sha").orEmpty())}
         return rows.groupBy{it.getString("route")}.values.map{group->
             val works=hashSetOf<String>();val literals=hashSetOf<String>();val audio=hashSetOf<String>()
@@ -126,11 +152,11 @@ internal object NexusOriginalArtistVoice {
         }
         current()
         for(row in rows)require(p.same(row,observation(c,definition,row.getString("work"),
-            row.getString("literalSha256"),row.getJSONObject("source"),signal)))
+            row.getString("literalSha256"),row.getJSONObject("source"),signal,row.optJSONObject("narrative"))))
         val selected=rows.map{row->saved(c,row.getJSONObject("source"))}
         val originals=selected.map{NexusIntegratedResults.uri(c,it)}
         val row=NexusDirectReferenceCreator.run(c,"K05",definition.getString("name"),
-            "Build the private authored original project voice from these three exact independently produced original monologues. No external artist, independently proven identity, recording reproduction or personal judgement is claimed. "+p.canonical(proof),
+            "Build the private authored original project voice from these three exact independently produced original utterances. If their source is a fictional character, preserve its exact project-local authored identity separately from any independently verified vocal identity. No external artist, independently proven identity, recording reproduction or personal judgement is claimed. "+p.canonical(proof),
             null,definition.getString("identity"),originals,null,creator,project,signal,
             originals.zip(selected.map{it.sha}).toMap(),originalArtist=proof,recheck=::current)
         require(row.optString("profile")=="K05"&&row.optString("directReferenceIdentity")==definition.getString("identity")&&

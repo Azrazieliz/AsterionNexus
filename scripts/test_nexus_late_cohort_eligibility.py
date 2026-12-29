@@ -27,7 +27,8 @@ def main():
         CREATE TABLE nx_unknown_pair(id TEXT PRIMARY KEY,left_image INTEGER,right_image INTEGER);
         CREATE TABLE nx_unknown_pending(image INTEGER PRIMARY KEY,due INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE fusion_native_recognition_evidence(image_id INTEGER PRIMARY KEY,proof TEXT,edition TEXT,authority INTEGER,evidence TEXT);
-        CREATE TABLE fusion_automation_state(image_id INTEGER PRIMARY KEY,state TEXT,organization_complete INTEGER);''')
+        CREATE TABLE fusion_automation_state(image_id INTEGER PRIMARY KEY,state TEXT,organization_complete INTEGER);
+        CREATE TABLE fusion_e08_review_source_links(edition TEXT,authority INTEGER,source_sha TEXT,location_key TEXT);''')
     install = [q for q in statements(groups) if q.lstrip().startswith(('CREATE ', 'INSERT OR IGNORE INTO nx_unknown_group_frontier', 'INSERT OR IGNORE INTO nx_unknown_group_eligible'))]
     for q in install:
         if 'nx_unknown_group_eligible' not in q: db.execute(q)
@@ -97,6 +98,13 @@ def main():
     assert [r[:2] for r in db.execute(alternates,('native-edition','1','cc','10','B')).fetchall()]==[(13,p13)]
     db.execute("DELETE FROM nx_unknown_view WHERE image=13")
     assert db.execute(current,('cc',13,p13)).fetchone() is None
-    print('late cohort production SQL: PASS (migration, late threshold, exact edition/authority, dedup, withdrawal, cursor preserved, independent non-anchor current proof)')
+    db.executemany("INSERT INTO fusion_e08_review_source_links VALUES(?,?,?,?)",[
+        ('native-edition',1,'a','loc-1'),('native-edition',1,'b','loc-1'),
+        ('native-edition',1,'b','loc-2'),('native-edition',1,'c','loc-2'),
+        ('different-edition',1,'c','loc-3'),('different-edition',1,'d','loc-3')])
+    lineage=query(reconsideration,'WITH RECURSIVE linked(sha)')
+    assert db.execute(lineage,('a','native-edition',1,'c')).fetchone()==(1,)
+    assert db.execute(lineage,('a','native-edition',1,'d')).fetchone() is None
+    print('late cohort production SQL: PASS (migration, late threshold, exact edition/authority, dedup, withdrawal, independent non-anchor current proof, linked reviewed source family)')
 
 if __name__ == '__main__': main()

@@ -60,6 +60,10 @@ internal object NexusAnimationGeneralRig {
         val file=owner(c,source,checkNotNull(saved.project),signal)
         return invoke(c,pin,signal,file,source.sha,source.bytes,JSONObject().put("mode","general-rig-inspect"))
     }
+    fun inspectRetainedClip(c:Context,pin:NexusPrivateReviewSource.Binding,clip:Clip,signal:CancellationSignal):JSONObject{
+        verifyBytes(clip.file,clip.bytes,clip.sha,signal)
+        return invoke(c,pin,signal,clip.file,clip.sha,clip.bytes,JSONObject().put("mode","general-rig-inspect"))
+    }
     fun opening(c:Context,pin:NexusPrivateReviewSource.Binding,source:E04ModelSource,project:String,w:Int,h:Int,signal:CancellationSignal):Opening{
         val file=owner(c,source,project,signal)
         val rendered=invoke(c,pin,signal,file,source.sha,source.bytes,JSONObject().put("mode","general-rig-render").put("rest",true).put("registerOpening",true)

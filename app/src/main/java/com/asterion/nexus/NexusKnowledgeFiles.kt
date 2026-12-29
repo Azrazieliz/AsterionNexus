@@ -1217,7 +1217,9 @@ internal object NexusKnowledgeFiles {
                             proof.getString("character")==referenceSources.identity&&
                             proof.get("independentlyAccepted")==false&&proof.get("personalApproval")==false&&
                             referenceSources.evidence.size==2&&(referenceSources.evidence.any{it.publicProof!=null}||
-                                NexusPublicCharacterEvidence.attributedLibraryPair(proof))&&
+                                (NexusPublicCharacterEvidence.attributedLibraryPair(proof)&&
+                                    NexusDepictionIndependence.separated(proof.getJSONArray("sources").getJSONObject(0).getString("depictionSignature"),
+                                        proof.getJSONArray("sources").getJSONObject(1).getString("depictionSignature"))))&&
                             exports.has("character.appearance")&&exports.has("character.compare")&&proof.getJSONArray("sources").length()==2&&
                             (0 until proof.getJSONArray("sources").length()).map{proof.getJSONArray("sources").getJSONObject(it).getString("sha256")}.toSet()==
                                 referenceSources.evidence.map{it.sha}.toSet())

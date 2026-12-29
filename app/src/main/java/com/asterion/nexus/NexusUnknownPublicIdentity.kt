@@ -158,6 +158,9 @@ internal object NexusUnknownPublicIdentity {
             val witness=witnesses(db,cursor.group,ref,0,stored.image).singleOrNull()?:return "owned-original-unavailable"
             val pin=StandaloneRuntime.nexusRatingSource(stored.image)?:return "owned-original-unavailable"
             val sha=stored.claim.original
+            val lineage=NexusDownloadV11Store(c).use{catalogue->catalogue.publicIdentityClaims(sha,checkNotNull(pin.bytes))
+                .singleOrNull{it.pair==stored.claim.pair&&it.publisher==stored.claim.publisher&&it.publication==stored.claim.publication}?.lineage}
+                ?:return "source-lineage-unresolved"
             val qualified=NexusCoreRecognitionNative(c).verifyTaxonomyStudySource(ref,witness.proof,witness.evidence,signal,current)
             require(qualified.getString("proof")==witness.proof&&qualified.getString("raster")==stored.claim.raster&&
                 qualified.getJSONObject("source").getString("sha256")==sha){"Exact retained native original study changed"}
@@ -175,10 +178,12 @@ internal object NexusUnknownPublicIdentity {
                 .put("publisher",stored.claim.publisher).put("publication",stored.claim.publication)
                 .put("work",binding.work).put("providerCharacter",binding.external)
                 .put("sourceRevision",witness.revision).put("nativeUnknownProof",witness.proof)
-                .put("nativeStudy",qualified).put("attributionProof",stored.proof).put("ownerConfirmed",false).put("independentlyAccepted",false))
+                .put("nativeStudy",qualified).put("lineage",lineage.wire()).put("attributionProof",stored.proof).put("ownerConfirmed",false).put("independentlyAccepted",false))
         }
         val proof=plan.proof().put("referenceRoute","independent-publisher-library").put("sources",sources)
-        require(NexusPublicCharacterEvidence.attributedLibraryPair(proof))
+        if(!NexusPublicCharacterEvidence.attributedLibraryPair(proof)||
+            NexusUnknownSubjectReconsideration.knownSharedSource(db,ref,roots.values.first(),roots.values.last(),signal))
+            return "shared-or-unresolved-source-lineage"
         fun exact(){
             current()
             require(NexusK07RosterWatch.read(c,plan.watch)?.let{it.optBoolean("enabled")&&it.optString("writer")==plan.writer&&

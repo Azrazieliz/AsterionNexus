@@ -372,7 +372,12 @@ internal object NexusDirectReferenceCreator {
                                 refs.map{it.sha}.distinct().size==2&&
                                 NexusPublicCharacterEvidence.distinct(refs[0].observation.getString("rgba"),refs[1].observation.getString("rgba"))&&
                                 NexusPublicCharacterEvidence.attributedLibraryPair(attributedLibraryRoster))
+                            val signatures=refs.associate{ref->ref.sha to NexusDepictionIndependence.signature(ref.observation.getString("detailRgba"))}
+                            require(NexusDepictionIndependence.separated(signatures.getValue(refs[0].sha),signatures.getValue(refs[1].sha))){
+                                "Shared, cropped, mirrored or visually unresolved source depictions cannot establish independent Character references"}
                             rosterProof=p.copy(attributedLibraryRoster).put("membership",p.copy(observed.member.source))
+                            val proofs=rosterProof!!.getJSONArray("sources")
+                            for(i in 0 until proofs.length()){val q=proofs.getJSONObject(i);q.put("depictionSignature",signatures.getValue(q.getString("sha256")))}
                             recheck()
                         }else{
                         val pictures=NexusK07Wikidata.characterImages(c,observed.member,observed.sources.last(),signal)

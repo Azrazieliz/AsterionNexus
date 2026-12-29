@@ -31,6 +31,8 @@ internal object NexusUnknownSubjectReconsideration {
             image INTEGER PRIMARY KEY,proof TEXT NOT NULL,group_id TEXT,scope TEXT NOT NULL,due INTEGER NOT NULL)""")
         db.execSQL("CREATE INDEX IF NOT EXISTS nx_unknown_reconsider_due ON nx_unknown_reconsider_pending(scope,due,image)")
         db.execSQL("CREATE INDEX IF NOT EXISTS nx_unknown_reconsider_view_sha ON nx_unknown_view(sha)")
+        if(db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='fusion_e08_review_source_links'",null).use{it.moveToFirst()})
+            db.execSQL("CREATE INDEX IF NOT EXISTS nx_unknown_review_source_family ON fusion_e08_review_source_links(edition,authority,location_key,source_sha)")
         db.execSQL("""CREATE TABLE IF NOT EXISTS nx_unknown_reconsider_attempt(
             image INTEGER NOT NULL,scope TEXT NOT NULL,prior_proof TEXT NOT NULL,result_proof TEXT,state TEXT NOT NULL,
             PRIMARY KEY(image,scope,prior_proof)) WITHOUT ROWID""")
@@ -44,7 +46,8 @@ internal object NexusUnknownSubjectReconsideration {
     /** A current working K01's fit sources are excluded from independent
      * reobservation even when they happen to be the native winner. Known
      * exact decoded rasters also exclude byte-different identical originals. */
-    private data class Basis(val originals:Set<String>,val rasters:Set<String>){
+    private data class Depiction(val lineage:NexusDepictionIndependence.Lineage,val signature:String)
+    private data class Basis(val originals:Set<String>,val rasters:Set<String>,val attributed:List<Depiction>?){
         fun overlaps(sha:String,raster:String?)=sha in originals||raster!=null&&raster in rasters
     }
     private fun basis(c:Context,db:SQLiteDatabase,pin:CoreOwnerArtworkAnalysis.KnowledgePin,signal:CancellationSignal):Basis?{
@@ -56,7 +59,8 @@ internal object NexusUnknownSubjectReconsideration {
         val originals=(0 until roots.length()).map(roots::getString)
         if(originals.size<2||originals.distinct().size!=originals.size||!originals.all(p.sha::matches))return null
         val rasters=linkedSetOf<String>()
-        val public=row.optJSONObject("publicRosterProof")?.optJSONArray("sources")
+        val publicProof=row.optJSONObject("publicRosterProof")
+        val public=publicProof?.optJSONArray("sources")
         for(i in 0 until (public?.length()?:0)){
             val source=public!!.getJSONObject(i)
             val raster=source.optString("raster")
@@ -74,7 +78,44 @@ internal object NexusUnknownSubjectReconsideration {
                 }
             }
         }
-        return Basis(originals.toSet(),rasters)
+        val attributed=if(publicProof?.optString("referenceRoute")=="independent-publisher-library"){
+            if(!NexusPublicCharacterEvidence.attributedLibraryPair(publicProof))emptyList()else
+                (0 until checkNotNull(public).length()).mapNotNull{i->
+                    val source=public.getJSONObject(i)
+                    val lineage=NexusDepictionIndependence.parse(JSONObject().put(NexusDepictionIndependence.FIELD,source.optJSONObject("lineage")))
+                    val signature=source.optString("depictionSignature").takeIf{it.matches(Regex("[a-f0-9]{8192}"))}
+                    if(lineage==null||signature==null)null else Depiction(lineage,signature)
+                }.takeIf{it.size==originals.size}.orEmpty()
+        }else null
+        return Basis(originals.toSet(),rasters,attributed)
+    }
+    /** The staged held-out original is the same authenticated file that E08
+     * used. No second cloud acquisition, and no inferred lineage from its
+     * potential identity. Unresolved attribution/visual overlap abstains. */
+    private fun depictionSeparated(c:Context,basis:Basis,source:StandaloneRuntime.E08SemanticOriginal,
+                                  file:java.io.File,s:CancellationSignal):Boolean{
+        val references=basis.attributed?:return true
+        if(references.size<2)return false
+        val lineage=NexusDownloadV11Store(c).use{catalogue->
+            catalogue.publicDepictionLineage(source.sha,source.bytes)
+        }?:return false
+        if(references.any{!NexusDepictionIndependence.different(it.lineage,lineage)})return false
+        s.throwIfCanceled()
+        val signature=NexusDepictionIndependence.signature(NexusVisualKnowledge.sample(file,source.sha,s,true,false,null,null,c).getString("detailRgba"))
+        return references.all{reference->s.throwIfCanceled();NexusDepictionIndependence.separated(reference.signature,signature)}
+    }
+    /** Core's reviewed-source groups connect different bytes through actual
+     * source-locator/raster links. Traverse only the queried connected set,
+     * not the Library or all reviewed evidence. This is negative evidence
+     * for independence, never a proof of artistic identity. */
+    internal fun knownSharedSource(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,a:String,b:String,s:CancellationSignal):Boolean{
+        if(a==b)return true
+        if(!db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='fusion_e08_review_source_links'",null).use{it.moveToFirst()})return false
+        return db.rawQuery("""WITH RECURSIVE linked(sha) AS(
+            SELECT ? UNION SELECT second.source_sha FROM linked
+            JOIN fusion_e08_review_source_links first ON first.source_sha=linked.sha AND first.edition=? AND first.authority=?
+            JOIN fusion_e08_review_source_links second ON second.location_key=first.location_key AND second.edition=first.edition AND second.authority=first.authority
+            ) SELECT 1 FROM linked WHERE sha=? LIMIT 1""",arrayOf(a,ref.edition,ref.authority.toString(),b),s).use{it.moveToFirst()}
     }
     private fun memberCurrent(db:SQLiteDatabase,work:Work):Boolean{
         val group=work.group?:return true
@@ -87,7 +128,7 @@ internal object NexusUnknownSubjectReconsideration {
      * its exact retained construction authority to choose a different,
      * previously unseen original from the same recurrent hypothesis. No
      * winner/identity is assigned to that original: it must run E08 itself. */
-    private fun alternate(db:SQLiteDatabase,work:Work,scope:String,ref:CoreOwnerArtworkAnalysis.Ref,
+    private fun alternate(c:Context,db:SQLiteDatabase,work:Work,scope:String,ref:CoreOwnerArtworkAnalysis.Ref,
                           roster:NexusCoreRecognitionNative.RecognitionRoster,basis:Basis):Work?{
         val group=work.group?:return null
         if(!memberCurrent(db,work))return null
@@ -106,6 +147,11 @@ internal object NexusUnknownSubjectReconsideration {
                 val proof=r.getString(1)
                 val evidence=runCatching{JSONObject(r.getString(4))}.getOrNull()?:continue
                 if(!p.sha.matches(proof)||p.digest(evidence)!=proof||!changed(evidence,roster)||!NexusUnknownSubjectDiscovery.unknown(evidence))continue
+                if(basis.attributed!=null){
+                    if(basis.attributed.size<2)continue
+                    val lineage=NexusDownloadV11Store(c).use{it.publicDepictionLineage(r.getString(2),evidence.getJSONObject("original").getLong("size"))}
+                    if(lineage==null||basis.attributed.any{!NexusDepictionIndependence.different(it.lineage,lineage)})continue
+                }
                 return@use Work(r.getInt(0),proof,group)
             }
             null
@@ -229,7 +275,7 @@ internal object NexusUnknownSubjectReconsideration {
             db.beginTransactionNonExclusive();try{
                 db.execSQL("INSERT OR REPLACE INTO nx_unknown_reconsider_attempt VALUES(?,?,?,?,?)",arrayOf(work.image,scope,work.proof,proof.orEmpty(),state))
                 db.delete("nx_unknown_reconsider_pending","image=? AND scope=? AND proof=?",arrayOf(work.image.toString(),scope,work.proof))
-                if(overlap!=null)alternate(db,work,scope,ref,roster,overlap)?.let{enqueue(db,it,scope)}
+                if(overlap!=null)alternate(c,db,work,scope,ref,roster,overlap)?.let{enqueue(db,it,scope)}
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
         }
@@ -245,8 +291,9 @@ internal object NexusUnknownSubjectReconsideration {
             val raster=com.ailm.android.runtime.CoreE08RasterWitness.key(e.first.optJSONObject("decodedRasterWitness"),sha)
             var overlap:Basis?=null
             val result=StandaloneRuntime.reconsiderArchivedUnknown(original,work.proof,e.second,ref,roster.full,roster.characters,s,
-                independent={pin->val b=basis(c,db,pin,s)
-                    if(b!=null&&b.overlaps(sha,raster)){overlap=b;false}else b!=null},beforeAccepted={writer,resultProof->
+                independent={pin,staged->val b=basis(c,db,pin,s)
+                    if(b!=null&&(b.overlaps(sha,raster)||b.originals.any{knownSharedSource(db,ref,it,sha,s)}||
+                        !depictionSeparated(c,b,original,staged,s))){overlap=b;false}else b!=null},beforeAccepted={writer,resultProof->
                     // The anchor won an actual calibrated native comparison;
                     // retain other exact member *tasks*, never its identity.
                     // Ordinary projection invalidates the historical cohort.

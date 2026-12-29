@@ -1900,7 +1900,7 @@ object StandaloneRuntime {
      * inferred Series membership requires the actual calibrated K01 winner. */
     fun reconsiderArchivedUnknown(source:E08SemanticOriginal,priorProof:String,sourceRevision:String,
                                   ref:CoreOwnerArtworkAnalysis.Ref,fullRoster:String,characterRoster:String,
-                                  signal:android.os.CancellationSignal,independent:(CoreOwnerArtworkAnalysis.KnowledgePin)->Boolean,
+                                  signal:android.os.CancellationSignal,independent:(CoreOwnerArtworkAnalysis.KnowledgePin,File)->Boolean,
                                   beforeAccepted:(SQLiteDatabase,String)->Unit):UnknownReconsideration{
         ensureInitialized();signal.throwIfCanceled()
         if(automationPauseRequested())return UnknownReconsideration("deferred")
@@ -1946,7 +1946,7 @@ object StandaloneRuntime {
                     return UnknownReconsideration("deferred")
                 val winner=CoreUnknownReconsideration.winner(output,ref,source.sha,fullRoster,characterRoster)
                     ?:return UnknownReconsideration("attempted",output.receiptSha)
-                if(!port.routeCurrent(ref,checkNotNull(output.nativeRoute))||!independent(winner.knowledge))
+                if(!port.routeCurrent(ref,checkNotNull(output.nativeRoute))||!independent(winner.knowledge,file))
                     return UnknownReconsideration("attempted",output.receiptSha)
                 val saved=withOwnerArtworkAnalysis(ref,null){
                     database.writableDatabase.transaction(exclusive=false){
