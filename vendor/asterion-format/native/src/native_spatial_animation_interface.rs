@@ -271,7 +271,7 @@ impl NativeSession{
             b.output(&result)?;return Ok(result);
         }
         let previous=if scope.durable{
-            if self.task_runtime.as_ref().is_none_or(|host|host["taskGrant"]!=true||host["executionAuthorized"]!=true){
+            if self.task_runtime.as_ref().is_none_or(|host|host["taskGrant"]!=true||host["executionAuthorized"]!=true||host["directRetention"]==true){
                 return Ok(json!({"available":false,"reason":"recoverable spatial producer requires its durable execution grant"}));
             }
             if q["sourceTask"].is_null(){return Ok(json!({"available":false,"reason":"reopen the actual completed spatial task to recover its original source roles"}));}

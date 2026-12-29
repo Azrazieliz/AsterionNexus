@@ -321,7 +321,7 @@ impl NativeSession{
     pub(super) fn writing_conversation_actions(&self,utterance:&str,selection:Option<&operative::NativeHandle>,b:&mut Budget<'_>)->Result<BTreeMap<String,Value>>{
         let mut actions=BTreeMap::new();
         if self.source.reader.manifest().manifest.profile!=Some(Profile::Executable(7))||!self.compute||
-            self.task_runtime.as_ref().is_none_or(|runtime|runtime["taskGrant"]!=true||runtime["executionAuthorized"]!=true){return Ok(actions);}
+            self.task_runtime.as_ref().is_none_or(|runtime|runtime["taskGrant"]!=true||runtime["executionAuthorized"]!=true||runtime["directRetention"]==true){return Ok(actions);}
         let Some(selection)=selection else{return Ok(actions)};
         if selection.namespace!=self.source.namespace()||selection.revision!=self.source.revision(){return Ok(actions);}
         let persisted=self.source.record("objects",&selection.object,b)?;
@@ -806,7 +806,7 @@ impl NativeSession{
             if q["automaticRecognition"]==true{
                 if source.namespace()!=self.source.namespace()||source.revision()!=self.source.revision()||
                     source.reader.manifest().manifest.profile!=Some(Profile::Executable(8))||!name.starts_with("identify/task/")||
-                    q["action"]!="produce"||!self.compute||self.task_runtime.as_ref().is_none_or(|host|host["taskGrant"]!=true||host["executionAuthorized"]!=true){
+                    q["action"]!="produce"||!self.compute||self.task_runtime.as_ref().is_none_or(|host|host["taskGrant"]!=true||host["executionAuthorized"]!=true||host["directRetention"]==true){
                     return Err("E_PERMISSION: automatic recognition requires authorized E08 task execution".into());
                 }
                 self.attach_automatic_recognition_context(b,&cancel)?;

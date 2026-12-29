@@ -197,7 +197,7 @@ impl NativeSession{
             if index<after{return Err("E_RANGE: actual point offset".into());}
             let result=json!({"namespace":base["namespace"],"revision":base["revision"],"object":id,"frame":frame,"points":rows,"next":next});b.output(&result)?;return Ok(result);
         }
-        if !self.compute||self.task_runtime.as_ref().is_none_or(|host|host["taskGrant"]!=true||host["executionAuthorized"]!=true)||q["sourceTask"].is_null(){
+        if !self.compute||self.task_runtime.as_ref().is_none_or(|host|host["taskGrant"]!=true||host["executionAuthorized"]!=true||host["directRetention"]==true)||q["sourceTask"].is_null(){
             return Ok(json!({"available":false,"reason":"reopen actual completed task with its durable execution grant"}));
         }
         let original=self.retained_animation_task_inputs(&q["sourceTask"],id,scope.construction,scope.operation,true,b)?;

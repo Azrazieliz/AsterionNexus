@@ -1573,7 +1573,7 @@ impl NativeSession{
             let tiled=payload.pointer("/contextualOperations/nativeEdit").unwrap_or(&Value::Null);
             if tiled["schema"]=="asterion.image-region-correction/1"&&tiled["input"]=="nativeEdit"&&tiled["sourceRole"]=="source"&&
                 tiled["requiresOriginalExtent"]==true&&tiled["coordinateFrame"]=="EXIF-oriented-original-pixels"&&
-                self.task_runtime.as_ref().is_some_and(|host|host["taskGrant"]==true&&host["executionAuthorized"]==true){
+                self.task_runtime.as_ref().is_some_and(|host|host["taskGrant"]==true&&host["executionAuthorized"]==true&&host["directRetention"]!=true){
                 for(action,signed)in payload["actions"].as_object().into_iter().flatten(){
                     if signed["continuationProtocol"]!="asterion.continuation/1"||!signed["taskOperation"].is_string(){continue;}
                     let binding=json!({"namespace":self.source.namespace(),"revision":self.source.revision(),"object":object,"action":action});

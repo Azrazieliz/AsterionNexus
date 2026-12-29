@@ -210,9 +210,8 @@ internal object NexusDownloadV11AdaptiveBook {
             meta.optString("chapterReader")=="adaptive-v1"&&title==JSONObject(work.metadata).optString("seriesUrl")&&
             member.id==NexusCorpusProtocol.digest(work.id+"\n"+key(member.url))&&AdaptiveProviderUrl.samePublisher(title,member.url)&&
             AdaptiveProviderUrl.samePublisher(source.url,title)&&GalleryListing.retainable(member.url))
-        val doc=NexusDownloadV11Web.writtenPage(c,source,member.url,stop){d->
-            runCatching{NexusDownloadV11WrittenChapter.body(d)}.isSuccess
-        }
+        val doc=NexusDownloadV11Web.fullWrittenChapter(c,source,member.url,stop)
+        NexusDownloadV11WrittenChapter.body(doc)
         require(AdaptiveProviderUrl.sameSelection(member.url,doc.location())){"Publisher returned another chapter"}
         val listed=com.azrael.pixivdumpsync.NovelChapter(meta.getDouble("number"),meta.getString("chapterTitle"),member.url)
         val selectedChapter=runCatching{NovelEpubParser.readerChapter(doc,member.url,listed)}.getOrNull()
@@ -228,7 +227,23 @@ internal object NexusDownloadV11AdaptiveBook {
                 "Reader identity does not agree with the exact chapter roster"
             }
         }
-        val next=NexusDownloadV11Web.writtenContinuation(doc,source)
+        // An explicitly observed next/previous chapter can share this
+        // reader's opaque path but have a different exact item query.
+        // Remove only links proven to reach another already admitted
+        // chapter; every unresolved within-chapter pagination control
+        // remains an actual possible missing page.
+        val continuationDoc=doc.clone()
+        val ordinal=meta.getInt("chapterOrdinal")
+        val known=listOfNotNull(work.members.getOrNull(ordinal-2),work.members.getOrNull(ordinal)).filter{
+            JSONObject(it.metadata).optInt("chapterOrdinal") in setOf(ordinal-1,ordinal+1)
+        }.map{key(it.url)}.toHashSet()
+        for(control in continuationDoc.select("a[href],link[rel],[data-next-url],[data-next-page]")){
+            val declared=listOf(control.attr("href"),control.attr("data-next-url"),control.attr("data-next-page")).filter(String::isNotBlank)
+            if(declared.any{it.all(Char::isDigit)})continue
+            val urls=declared.map{raw->address(member.url,raw)}
+            if(urls.isNotEmpty()&&urls.all{it!=null&&key(it) in known})control.remove()
+        }
+        val next=NexusDownloadV11Web.writtenContinuation(continuationDoc,source)
         require(!next.blocked&&next.address==null){"Chapter reader exposes additional unresolved pages"}
         return doc
     }

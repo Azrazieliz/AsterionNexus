@@ -951,6 +951,9 @@ impl NativeSession {
         let motion_workspace=options["preservedMotionWorkspace"]==true;
         let creative_workspace=methodology_laboratory||theme_workspace||style_workspace||artist_workspace||motion_workspace;
         let executable_retention=options["preservedExecutableRetention"]==true;
+        if task_runtime.as_ref().is_some_and(|host|host["directRetention"]==true)&&!executable_retention{
+            return Err("E_PERMISSION: direct output retention requires the exact preserved Executable opening".into());
+        }
         if [methodology_laboratory,theme_workspace,style_workspace,artist_workspace,motion_workspace,executable_retention].into_iter().filter(|enabled|*enabled).count()>1{return Err("E_SCOPE: select one exact preserved Knowledge workspace".into());}
         if creative_workspace{
             let runtime=task_runtime.as_ref().ok_or("E_PERMISSION: explicit Methodology Laboratory journal required")?;
@@ -1878,9 +1881,11 @@ impl NativeSession {
                 }
             }
             "capabilities"=>{
+                let retention=self.task_runtime.as_ref().is_some_and(|host|host["directRetention"]==true);
                 let mut report=json!({"protocol":"asterion.native/1","profile":self.source.reader.manifest().manifest.profile.map(|p|p.to_string()),
                     "namespace":self.source.namespace(),"revision":self.source.revision(),"authority":format!("{:?}",self.source.reader.authority()),
-                    "compute":self.compute,"edit":self.edit,"tasks":self.task_runtime.is_some(),"research":self.research_view_capability(),"trainedOrValidated":false});
+                    "compute":self.compute,"edit":self.edit,"tasks":self.task_runtime.is_some()&&!retention,"research":self.research_view_capability(),"trainedOrValidated":false});
+                if retention{report["ordinaryOutputRetention"]=json!(true);}
                 if let Some(sha)=self.source.reader.preserved_sha256(){report["preservedBaselineSha256"]=json!(sha.to_string());}
                 Ok(report)
             },

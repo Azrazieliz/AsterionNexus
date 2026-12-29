@@ -127,7 +127,7 @@ impl NativeSession{
         if self.output_only||self.foreign_request(q)||q["hostView"]==true||q["outputView"]==true||!self.compute||
             self.source.reader.manifest().manifest.profile!=Some(Profile::Executable(1))||
             q["namespace"]!=self.source.namespace()||q["revision"]!=self.source.revision()||
-            self.task_runtime.as_ref().is_none_or(|host|host["taskGrant"]!=true||host["executionAuthorized"]!=true){
+            self.task_runtime.as_ref().is_none_or(|host|host["taskGrant"]!=true||host["executionAuthorized"]!=true||host["directRetention"]==true){
             return Ok(json!({"available":false,"reason":"exact local analytic-drawing task authority is required"}));
         }
         if q.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"method"|"operation"|"namespace"|"revision"|"expected"|"object"|

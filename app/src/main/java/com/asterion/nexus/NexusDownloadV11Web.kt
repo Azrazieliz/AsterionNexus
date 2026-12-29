@@ -217,6 +217,17 @@ internal object NexusDownloadV11Web : Adapter {
     internal fun writtenPage(c:Context,source:Source,address:String,stop:()->Boolean,
                              ready:(Document)->Boolean)=page(c,source,address,stop,ready)
     internal fun writtenContinuation(doc:Document,source:Source)=observedContinuation(doc,source,false)
+    internal fun fullWrittenChapter(c:Context,source:Source,address:String,stop:()->Boolean):Document{
+        active(stop)
+        require(samePublisher(source.url,address)&&safe(address)&&!SiteSession.explicitlyDisconnected(c,source.url))
+        // The connected-browser catalogue projection intentionally drops
+        // actual prose. It cannot certify chapter payload completeness.
+        // Require the full actual authorized HTML response, not an inert
+        // projection (or a fabricated reconstruction of missing text).
+        val doc=transport(c,source,stop).page(address)
+        require(AdaptiveProviderUrl.sameSelection(address,doc.location())){"Publisher returned another chapter"}
+        active(stop);return doc
+    }
     internal fun publisherCataloguePage(c:Context,source:Source,address:String,stop:()->Boolean,
                                         ready:(Document)->Boolean)=page(c,source,address,stop,ready)
     internal fun publisherCatalogueContinuation(doc:Document,source:Source)=observedContinuation(doc,source,true)

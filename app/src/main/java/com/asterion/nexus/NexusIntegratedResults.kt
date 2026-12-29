@@ -107,7 +107,7 @@ internal object NexusIntegratedResults {
             val row=JSONObject(file.readText())
             require(row.getString("id")==id&&row.getString("namespace")==pin.namespace&&
                 row.getString("revision")==pin.revision&&row.getString("executableSha256")==pin.sha&&
-                row.getString("project")==delivery.project.orEmpty()&&row.getJSONObject("ordinaryGeneration").toString()==generation.toString()){
+                row.getString("project")==delivery.project.orEmpty()&&p.same(row.getJSONObject("ordinaryGeneration"),generation)){
                 "The retained ordinary result belongs to a different generation"
             }
         }

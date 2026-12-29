@@ -55,14 +55,18 @@ internal object NexusDownloadV11Rendered {
             const catalogue=${RenderedCatalogueEvidence.projection()};
             if(!catalogue||catalogue.invalid)return '${RenderedCatalogueEvidence.UNREADABLE}';
             const allowed=new Set(['MAIN','ARTICLE','SECTION','DIV','NAV','HEADER','FOOTER','ASIDE','UL','OL','LI','A','LINK','H1','H2','H3','H4','H5',
-                'SPAN','P','FIGURE','FIGCAPTION','IMG','VIDEO','AUDIO','SOURCE','TRACK','BUTTON','META','TIME']);
+                'SPAN','P','FIGURE','FIGCAPTION','IMG','VIDEO','AUDIO','SOURCE','TRACK','BUTTON','META','TIME',
+                'TABLE','THEAD','TBODY','TR','TH','TD','DL','DT','DD']);
             const keys=['id','class','rel','href','src','type','itemprop','content','name','title','alt','download',
-                'aria-label','aria-current','aria-disabled','role','lang','srclang','kind','poster','width','height',
+                'aria-label','aria-current','aria-disabled','role','lang','srclang','kind','poster','width','height','itemtype','itemscope','datetime',
                 'data-width','data-height','data-bitrate','data-kind','data-role','data-duration','data-bytes',
                 'data-sha256','data-original-id','data-original-url','data-download-url','data-file-url',
                 'data-relative-path','data-volume-number','data-position','data-work-kind','data-video-count','data-photo-count',
                 'data-number-of-items','data-next-url','data-next-page','data-has-more','data-next-cursor','data-load-more',
-                'data-infinite-scroll','data-next','data-full-src','data-full','data-highres','data-original','data-orig-file','data-zoom-image'];
+                'data-infinite-scroll','data-next','data-full-src','data-full','data-highres','data-original','data-orig-file','data-zoom-image',
+                'data-torrent-id','data-torrent-url','data-total-torrents','data-chapter-number','data-chapter-list',
+                'data-chapter-count','data-total-chapters','data-complete-inventory','data-all-chapters',
+                'data-book-format','data-revision','data-updated','data-last-modified'];
             const rejected='script,style,noscript,form,input,textarea,select,iframe,object,embed,[contenteditable]';
             const voids=new Set(['IMG','SOURCE','TRACK','LINK','META']);
             let count=0,length=0,invalid=false;

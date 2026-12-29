@@ -58,8 +58,11 @@ internal object NexusDownloadV11WrittenChapter {
             candidate.clone().apply{select(excluded).remove()}
         }
         require(candidates.isNotEmpty()){"No actual chapter reader was found"}
-        val selected=checkNotNull(candidates.maxWithOrNull(compareBy<Element>{it.text().length}.thenBy{it.select("img").size}))
-        require(selected.text().isNotBlank()||selected.select("img").isNotEmpty()){"The actual reader has no chapter content"}
+        fun payload(candidate:Element):String=candidate.clone().apply{
+            select("h1,h2,h3,h4,h5,h6,.chapter-title,.chapter-name,.reader-title,[itemprop=headline]").remove()
+        }.text().trim()
+        val selected=checkNotNull(candidates.maxWithOrNull(compareBy<Element>{payload(it).length}.thenBy{it.select("img").size}))
+        require(payload(selected).isNotBlank()||selected.select("img").isNotEmpty()){"The actual reader has no chapter payload beyond its title"}
         require(selected.select("audio,video,object,embed,canvas,svg,iframe").isEmpty()){
             "Chapter contains an unsupported embedded media format; retain the complete original EPUB instead."
         }

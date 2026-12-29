@@ -22,7 +22,7 @@ internal object NexusIdentificationRetained {
             native.get("qualityAccepted")==false&&native.get("canonicalWrite")==false&&p.sha.matches(sha))
         val outputs=native.getJSONArray("outputs")
         val objects=native.getJSONArray("objects")
-        require(outputs.length()==1&&objects.length() in 1..256)
+        require(outputs.length()==1&&objects.length()>0)
         val output=outputs.getJSONObject(0)
         val id=output.getString("object")
         val construction=native.getString("construction")
