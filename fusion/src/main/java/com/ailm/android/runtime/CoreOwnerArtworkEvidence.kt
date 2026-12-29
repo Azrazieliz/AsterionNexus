@@ -549,6 +549,17 @@ internal object CoreOwnerArtworkEvidence {
             result.add("Independently named local concept · "+row.getString("name")+" · Review-only · original "+
                 bounds.getLong(0)+", "+bounds.getLong(1)+" · "+bounds.getLong(2)+" × "+bounds.getLong(3))
         }
+        val ordinaryCandidates=evidence.optJSONObject("ordinaryIdentityCandidates")?.takeIf{
+            it.optString("schema")=="nexus.e08-ordinary-identity-candidates/1"&&it.opt("automaticFilingAuthority")==false&&
+                it.opt("canonicalWrite")==false&&it.opt("subjectIdentityEstablished")==false&&it.opt("confidenceCalibrated")==false
+        }?.optJSONArray("candidates")
+        for(i in 0 until (ordinaryCandidates?.length()?:0)){
+            val row=ordinaryCandidates!!.getJSONObject(i)
+            if(row.opt("sourceLevelOnly")!=true||row.opt("heldUsedByFit")!=false||row.opt("subjectIdentityEstablished")!=false)continue
+            val basis=if(row.optString("basis")=="owner-confirmed-single-identity-contrast")"held owner identity contrasts"
+                else "held weak publication associations"
+            result.add("Whole-original candidate · "+row.getString("name")+" ("+row.getString("identity")+") · "+basis+" · compare, not identified")
+        }
         val recurring=evidence.optJSONObject("ordinaryVisualMotifs")?.takeIf{
             it.optString("schema")=="nexus.core-ordinary-motif-evidence/1"&&it.optBoolean("provisionalOnly")&&
                 it.opt("semanticLabelEstablished")==false&&it.opt("canonicalWrite")==false&&it.opt("automaticFilingAuthority")==false

@@ -698,7 +698,18 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                     // writes a canonical family/identity.
                     learned.optJSONObject("ordinaryRegions")?.let{projection->
                         try{NexusOrdinaryE08Motifs.suggest(c,native,pin.revision,ref,original.sha,original.bytes,rasterWitness,projection,signal)
-                            ?.let{evidence.put("ordinaryVisualMotifs",it)}}
+                            ?.let{ordinary->
+                                evidence.put("ordinaryVisualMotifs",ordinary)
+                                val candidateTaxonomy=rows.single{it.profile=="K07"}
+                                val candidates=ordinaryIdentityCandidates(candidateTaxonomy,ordinary,signal,current)
+                                if(candidates.length()>0)evidence.put("ordinaryIdentityCandidates",JSONObject()
+                                    .put("schema","nexus.e08-ordinary-identity-candidates/1").put("source",original.sha)
+                                    .put("taxonomy",JSONObject().put("namespace",candidateTaxonomy.namespace).put("revision",candidateTaxonomy.revision).put("sha256",candidateTaxonomy.sha))
+                                    .put("candidates",candidates).put("scope","whole-original-review-retrieval")
+                                    .put("candidateScanComplete",false).put("encoderHeldUnseenEstablished",false)
+                                    .put("confidenceCalibrated",false).put("subjectIdentityEstablished",false)
+                                    .put("canonicalWrite",false).put("automaticFilingAuthority",false))
+                            }}
                         catch(cancel:android.os.OperationCanceledException){throw cancel}
                         catch(_:Exception){signal.throwIfCanceled();current()}
                     }
@@ -809,6 +820,58 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
         provisional?.let{evidence.put("provisionalLocalAttributes",it)}
         named?.let{evidence.put("groundedOpenConcepts",it)}
         return base.copy(receiptSha=p.digest(evidence),nativeRecognition=evidence.toString())
+    }
+
+    /** Retrieve candidate IDs for novel portrayals from genuinely learned
+     * ordinary visual source contrasts. Names come only from the actual
+     * current signed K07: an exact unambiguous publisher topic may provide
+     * a weak Character alias, not a local identity or positive owner label.
+     * Owner and publisher models retain separate ranking bases. Shared
+     * motifs or regions do not multiply their confidence. */
+    private fun ordinaryIdentityCandidates(catalog:NexusPrivateReviewSource.Binding,ordinary:JSONObject,
+                                           signal:CancellationSignal,current:()->Unit):JSONArray{
+        val votes=ordinary.optJSONArray("identityRetrievalVotes")?:return JSONArray()
+        if(votes.length()==0)return JSONArray()
+        return readCatalog(catalog,signal){reader->
+            val byIdentity=linkedMapOf<String,JSONObject>();val cache=hashMapOf<Pair<String,Boolean>,JSONObject?>()
+            fun entries(q:JSONObject):List<JSONObject>{
+                current();signal.throwIfCanceled()
+                val answer=JSONObject(reader.request(q.put("method","nativeQuery").put("operation","canonicalCatalog")
+                    .put("namespace",catalog.namespace).put("revision",catalog.revision).toString()))
+                require(answer.getBoolean("complete")&&answer.getString("canonicalAuthority")=="pinned-signed-K07"&&
+                    answer.getString("revision")==catalog.revision&&answer.getString("namespace")==catalog.namespace&&
+                    answer.get("ownerWrite")==false&&!answer.optBoolean("canonicalWrite"))
+                val list=answer.getJSONArray("entries")
+                return (0 until list.length()).map(list::getJSONObject).filter{it.optString("lifecycle")=="active"}
+            }
+            fun lookup(value:String,owner:Boolean):JSONObject?=cache.getOrPut(value to owner){
+                if(owner)entries(JSONObject().put("mode","get").put("canonicalNamespace","CH").put("canonicalId",value))
+                    .singleOrNull()?.takeIf{it.optString("canonicalId")==value}
+                else entries(JSONObject().put("mode","questionLookup").put("names",JSONArray().put(value)).put("families",JSONArray().put("CH")))
+                    .singleOrNull()?.takeIf{it.optString("canonicalNamespace")=="CH"}
+            }
+            fun priority(row:JSONObject)=if(row.optString("basis")=="owner-confirmed-single-identity-contrast")0 else 1
+            for(i in 0 until votes.length()){
+                signal.throwIfCanceled();current()
+                val vote=votes.getJSONObject(i);val owner=priority(vote)==0
+                require(vote.get("canonicalWrite")==false&&vote.get("heldUsedByFit")==false&&vote.get("confidenceCalibrated")==false)
+                val term=vote.optString(if(owner)"identity" else "alias").takeIf{it.isNotBlank()}?:continue
+                val row=lookup(term,owner)?:continue
+                val identity=row.getString("canonicalId")
+                if(!identity.matches(Regex("CH[0-9]+(?:-[0-9]+)?")))continue
+                val score=vote.getDouble("studyLogLikelihoodRatio")
+                if(!score.isFinite()||score<=0.0)continue
+                val candidate=p.copy(vote).put("identity",identity).put("name",row.getString("canonicalName"))
+                    .put("sourceLevelOnly",true).put("subjectIdentityEstablished",false)
+                val old=byIdentity[identity]
+                if(old==null||priority(candidate)<priority(old)||(priority(candidate)==priority(old)&&score>old.getDouble("studyLogLikelihoodRatio")))
+                    byIdentity[identity]=candidate
+            }
+            // Correlated patterns are never added together to manufacture
+            // confidence; signed model decisions remain authoritative.
+            JSONArray(byIdentity.values.sortedWith(compareBy<JSONObject>{priority(it)}
+                .thenByDescending{it.getDouble("studyLogLikelihoodRatio")}.thenBy{it.getString("identity")}))
+        }
     }
 
     /** Validate learned term IDs against the *current signed K07*, not

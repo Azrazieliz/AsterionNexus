@@ -676,6 +676,115 @@ internal object NexusOrdinaryE08Motifs {
         out
     }
 
+    /** Whole-work recognition from a learned visual occurrence, not a local
+     * identity claim. Owner-confirmed single-identity originals provide an
+     * independent class population; all other confirmed characters provide
+     * actual contrast, never labels assigned by E08 itself. A source must
+     * still carry its precise earlier native observation and owner decision.
+     * Fit only on study-source counts and separately assess held positives
+     * and competitors. A held observation is not used to tune a threshold. */
+    private fun identityContrasts(c:Context,db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,m:Motif,
+                                  queryPin:JSONObject,signal:CancellationSignal):List<JSONObject>{
+        data class Counts(var hit:Long=0,var other:Long=0)
+        data class ClassCounts(val study:Counts=Counts(),val hold:Counts=Counts())
+        val classes=linkedMapOf<String,ClassCounts>()
+        // Exact source aliases are unique in the support table. For near
+        // variants, pigeonhole indexing in five disjoint bit partitions
+        // avoids comparing every source with every earlier source: a
+        // distance <=4 necessarily shares at least one of five partitions.
+        val near=hashMapOf<Triple<Int,Int,String>,MutableSet<String>>()
+        fun buckets(hash:String)=List(5){part->
+            Triple(hash.length,part,hash.substring(hash.length*part/5,hash.length*(part+1)/5))
+        }
+        fun repeated(hash:String):Boolean{
+            if(hash.isBlank())return false
+            return buckets(hash).any{bucket->near[bucket]?.any{prior->
+                hash.indices.sumOf{i->Integer.bitCount(hash[i].digitToInt(16) xor prior[i].digitToInt(16))}<=4
+            }==true}
+        }
+        fun remember(hash:String){
+            if(hash.isNotBlank())for(bucket in buckets(hash))near.getOrPut(bucket){hashSetOf()}.add(hash)
+        }
+        val study=Counts();val hold=Counts()
+        val scope=scope(ref)
+        // Membership is authoritative only with an owner confirmation of
+        // the unchanged source. Multi-character works cannot teach a single
+        // identity from this whole-work visual cue. Historical or inferred
+        // memberships, absent character labels and original-character
+        // judgments are never counted as a different named character.
+        val sql="""SELECT s.image,s.matched,n.character_id,n.series_code FROM nx_ordinary_motif_support s
+            JOIN $TABLE r ON r.scope=s.scope AND r.image=s.image
+            JOIN fusion_native_series_membership n ON n.image_id=s.image AND n.source_sha=r.sha
+                AND n.source_revision=r.revision AND n.proof=r.proof AND n.owner_confirmed=1
+            WHERE s.scope=? AND s.id=? AND NOT EXISTS(SELECT 1 FROM fusion_native_series_membership x
+                WHERE x.image_id=s.image AND x.subject_index<>n.subject_index)
+            AND NOT EXISTS(SELECT 1 FROM fusion_image_subjects x WHERE x.image_id=s.image
+                AND (x.subject_index<>n.subject_index OR x.status NOT IN ('resolved','corrected','identified-inferred')))
+            ORDER BY CASE s.partition WHEN 'study' THEN 0 ELSE 1 END,s.image"""
+        db.rawQuery(sql,arrayOf(scope,m.id),signal).use{r->while(r.moveToNext()){
+            signal.throwIfCanceled()
+            val source=load(db,scope,r.getInt(0))?:continue
+            val hash=source.pin.optString("perceptualHash")
+            if(!disjoint(queryPin,source.pin)||!current(db,ref,source)||repeated(hash)||!permitted(c,source.sha,signal))continue
+            val identity=r.getString(2);val series=r.getString(3)
+            if(!identity.matches(Regex("CH[0-9]+(?:-[0-9]+)?"))||!series.matches(Regex("SE[0-9]+(?:-[0-9]+)?")))continue
+            remember(hash)
+            // Distinct forms of one Character are not competing people.
+            val row=classes.getOrPut(identity.substringBefore('-')){ClassCounts()}
+            val total=if(source.partition=="held")hold else study
+            val count=if(source.partition=="held")row.hold else row.study
+            if(r.getInt(1)!=0){count.hit++;total.hit++}else{count.other++;total.other++}
+        }}
+        // Fit a smoothed likelihood-ratio classifier for a positive visual
+        // occurrence. Evaluate independent identity positives AND explicit
+        // competing identities, including false positives, not simply
+        // whether one similar held original was retrieved.
+        fun contrast(pos:Counts,total:Counts):JSONObject{
+            val tp=pos.hit;val fn=pos.other;val fp=total.hit-tp;val tn=total.other-fn
+            return JSONObject().put("trueMatches",tp).put("missedIdentity",fn).put("competingMatches",fp).put("competingMisses",tn)
+        }
+        return classes.mapNotNull{(identity,row)->
+            val a=row.study;val z=row.hold
+            val positives=a.hit+a.other;val competitors=study.hit+study.other-positives
+            val heldPos=z.hit+z.other;val heldOther=hold.hit+hold.other-heldPos
+            if(a.hit<2||competitors<2||z.hit<1||heldOther<1||heldPos<1)return@mapNotNull null
+            val competingHits=study.hit-a.hit;val heldCompetingHits=hold.hit-z.hit
+            val tpr=(a.hit+0.5)/(positives+1.0);val fpr=(competingHits+0.5)/(competitors+1.0)
+            val likelihood=kotlin.math.ln(tpr/fpr)
+            val heldTpr=z.hit.toDouble()/heldPos;val heldFpr=heldCompetingHits.toDouble()/heldOther
+            if(!likelihood.isFinite()||likelihood<=0||heldTpr<=heldFpr)return@mapNotNull null
+            JSONObject().put("identity",identity).put("motif",m.id).put("studyLogLikelihoodRatio",likelihood)
+                .put("study",contrast(a,study)).put("held",contrast(z,hold)).put("heldDiscrimination",heldTpr-heldFpr)
+                .put("basis","owner-confirmed-single-identity-contrast").put("heldUsedByFit",false)
+                .put("confidenceCalibrated",false).put("canonicalWrite",false)
+        }.sortedByDescending{it.getDouble("studyLogLikelihoodRatio")}
+    }
+
+    /** Keep a publication association independent of this query as well as
+     * its fitted motif. Matching the same Library original again must never
+     * manufacture held transfer. */
+    private fun topicIndependent(db:SQLiteDatabase,scope:String,id:String,pin:JSONObject,signal:CancellationSignal):Boolean{
+        val args=arrayOf(scope,id)
+        for((column,key) in listOf("group_key" to "group","raster" to "raster","location" to "location","feature_digest" to "projectionDigest")){
+            if(db.rawQuery("SELECT 1 FROM nx_ordinary_motif_support WHERE scope=? AND id=? AND $column=?",
+                    args+pin.getString(key),signal).use{it.moveToFirst()})return false
+        }
+        if(db.rawQuery("""SELECT 1 FROM nx_ordinary_motif_support s JOIN $TABLE r ON r.scope=s.scope AND r.image=s.image
+            WHERE s.scope=? AND s.id=? AND r.sha=?""",args+pin.getString("source"),signal).use{it.moveToFirst()})return false
+        val hash=pin.optString("perceptualHash")
+        if(hash.isEmpty())return true
+        return db.rawQuery("""SELECT f.perceptual_hash FROM nx_ordinary_motif_support s JOIN $TABLE r ON r.scope=s.scope AND r.image=s.image
+            JOIN fusion_image_fingerprints f ON f.image_id=r.image AND f.sha256=r.sha
+            WHERE s.scope=? AND s.id=? AND length(f.perceptual_hash)=?""",args+hash.length.toString(),signal).use{r->
+            while(r.moveToNext()){
+                signal.throwIfCanceled();val other=r.getString(0).lowercase()
+                if(other.length==hash.length&&other.all{it in '0'..'9'||it in 'a'..'f'}&&
+                    hash.indices.sumOf{i->Integer.bitCount(hash[i].digitToInt(16) xor other[i].digitToInt(16))}<=4)return@use false
+            }
+            true
+        }
+    }
+
     /** Ordinary native E08 can consult learned local visual vocabulary
      * during its existing feature projection; no model-specific original
      * transfer or additional decode. Results remain unlabelled region cues. */
@@ -691,6 +800,7 @@ internal object NexusOrdinaryE08Motifs {
         val candidates=motifCandidates(db,scope,bands(projection),true,p.digest("query:"+sha)).asSequence().mapNotNull{motif(db,scope,it)}
             .filter{m->m.heldPin?.let{disjoint(pin,it)}==true&&current(db,ref,m,true)}.take(32).toList()
         val hits=mutableListOf<JSONObject>()
+        val identityVotes=mutableListOf<JSONObject>()
         for(batch in permittedMotifs(c,candidates,signal).chunked(16)){
             signal.throwIfCanceled()
             for(hit in observe(native,revision,p.copy(pin).put("projection",projection),"query",batch).hits){
@@ -698,7 +808,18 @@ internal object NexusOrdinaryE08Motifs {
                 if(current(db,ref,m,true)){
                     val row=p.copy(hit).put("heldSource",m.heldPin!!.getString("source"))
                         .put("heldTransferObserved",true).put("semanticLabelEstablished",false)
-                    try{cachedTopics(db,scope,m.id)?.takeIf{it.length()>0}?.let{row.put("associatedPublicationTopics",it)}}
+                    try{
+                        identityVotes.addAll(identityContrasts(c,db,ref,m,pin,signal))
+                        cachedTopics(db,scope,m.id)?.takeIf{it.length()>0}?.let{topics->
+                            row.put("associatedPublicationTopics",topics)
+                            if(topicIndependent(db,scope,m.id,pin,signal)) for(topic in rows(topics)){
+                                identityVotes.add(JSONObject().put("alias",topic.getString("topic")).put("motif",m.id)
+                                    .put("studyLogLikelihoodRatio",topic.getDouble("studySmoothedLogLift"))
+                                    .put("basis","held-publication-topic-contrast").put("association",topic)
+                                    .put("heldUsedByFit",false).put("confidenceCalibrated",false).put("canonicalWrite",false))
+                            }
+                        }
+                    }
                     catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled()}
                     hits.add(row)
                 }
@@ -707,7 +828,7 @@ internal object NexusOrdinaryE08Motifs {
         val strongest=hits.groupBy{it.getInt("region")}.values.mapNotNull{it.maxByOrNull{r->r.getDouble("margin")}}
         if(strongest.isEmpty())return@use null
         JSONObject().put("schema","nexus.core-ordinary-motif-evidence/1").put("source",sha).put("bytes",bytes)
-            .put("producer",ref.edition).put("observations",JSONArray(strongest)).put("retrievalComplete",false)
+            .put("producer",ref.edition).put("observations",JSONArray(strongest)).put("identityRetrievalVotes",JSONArray(identityVotes)).put("retrievalComplete",false)
             .put("provisionalOnly",true).put("semanticLabelEstablished",false).put("independentlyCalibrated",false)
             .put("subjectIdentityEstablished",false).put("canonicalWrite",false).put("automaticFilingAuthority",false)
     }

@@ -189,6 +189,12 @@ internal object NexusE08DirectEvidence {
             val at=if(row.getString("scope")=="image")"Illustration" else "Subject "+(row.optInt("subjectIndex")+1)
             add(at+" · learned suggestion: "+row.getString("term"))
         }
+        val ordinaryCandidates=body.optJSONObject("ordinaryIdentityCandidates")?.optJSONArray("candidates")?:JSONArray()
+        for(i in 0 until ordinaryCandidates.length()){
+            val row=ordinaryCandidates.getJSONObject(i)
+            val basis=if(row.optString("basis")=="owner-confirmed-single-identity-contrast")"held owner identity contrasts" else "held weak publication associations"
+            add("Whole-original candidate · "+row.getString("name")+" ("+row.getString("identity")+") · "+basis+" · compare, not identified")
+        }
         val motifs=body.optJSONObject("ordinaryVisualMotifs")?.optJSONArray("observations")?:JSONArray()
         for(i in 0 until motifs.length()){
             val row=motifs.getJSONObject(i)
