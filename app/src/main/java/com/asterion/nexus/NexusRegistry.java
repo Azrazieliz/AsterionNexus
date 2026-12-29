@@ -236,7 +236,7 @@ public final class NexusRegistry {
             for(String table:new String[]{"preference_rating_clock","preference_nonmedia_ratings","preference_rating_ingress_state",
                 "preference_unresolved_ratings","preference_cloud_aliases","preference_cloud_history_cursor",
                 "preference_migrated_exact_events","preference_library_change_cursor","preference_library_fanout",
-                "preference_library_cursor","preference_library_study_cursor","preference_acoustic_pending"})
+                "preference_library_study_cursor","preference_acoustic_pending"})
                 db.execSQL("DELETE FROM "+table);
             // Retain descriptors/dependency edges; withdraw only forecasts.
             db.execSQL("UPDATE preference_library_candidates SET score=NULL,estimate_json=NULL,uncertain=1,dependency_revision=-1");
@@ -951,6 +951,57 @@ public final class NexusRegistry {
 
     public List<Item> searchDevicePage(String query,int offset,int limit,String category){
         return searchPage(query,offset,limit,category,true);
+    }
+
+    /** A forward-only private Creator source viewport. Unlike the
+     * legacy offset API, later pages have no million-row cutoff and need
+     * not discard all earlier rows. Rank is computed from exactly the
+     * same registered-filename matching semantics as ordinary browsing. */
+    public static final class CreatorAnchor{
+        public final int rank;
+        public final long created,id;
+        CreatorAnchor(int rank,long created,long id){this.rank=rank;this.created=created;this.id=id;}
+    }
+    public static final class CreatorPage{
+        public final List<Item> items;
+        public final CreatorAnchor next;
+        CreatorPage(List<Item> items,CreatorAnchor next){this.items=items;this.next=next;}
+    }
+    public CreatorPage creatorDevicePage(String query,CreatorAnchor after,int pageSize){
+        if(pageSize<1||pageSize>200||after!=null&&(after.rank<0||after.rank>3||after.id<=0))
+            throw new IllegalArgumentException("Invalid Creator source viewport");
+        String needle=FgFilenameSearch.needle(query);
+        FgFilenameSearch.Field name=FgFilenameSearch.Field.REGISTERED;
+        ArrayList<String> parameters=new ArrayList<>();
+        String ranking=name.relevance(needle,parameters);
+        String rank=ranking.isEmpty()?"0":ranking.substring(0,ranking.length()-1);
+        String match=needle.isEmpty()?"1":name.match(needle,parameters);
+        String cursor="";
+        if(after!=null){
+            // Rank asc, then creation/id desc: use a tuple with descending
+            // clocks represented explicitly rather than negating integers.
+            cursor=" WHERE relevance>CAST(? AS INTEGER) OR (relevance=CAST(? AS INTEGER) AND (created_at<CAST(? AS INTEGER) OR (created_at=CAST(? AS INTEGER) AND id<CAST(? AS INTEGER))))";
+            Collections.addAll(parameters,Integer.toString(after.rank),Integer.toString(after.rank),
+                Long.toString(after.created),Long.toString(after.created),Long.toString(after.id));
+        }
+        parameters.add(Integer.toString(pageSize+1));
+        ArrayList<Item> rows=new ArrayList<>();
+        CreatorAnchor last=null,next=null;
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "WITH candidates AS (SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length,l.created_at,"+rank+" AS relevance "+
+            "FROM locations l JOIN originals o ON o.sha256=l.sha256 WHERE "+match+" AND l.source_kind<>'cloud-verified' "+
+            "AND NOT EXISTS (SELECT 1 FROM publication_staging s WHERE s.sha256=o.sha256) "+
+            "AND NOT EXISTS (SELECT 1 FROM local_evictions e WHERE e.sha256=o.sha256)) "+
+            "SELECT id,sha256,display_name,mime,source_kind,account_key,byte_length,created_at,relevance FROM candidates"+cursor+
+            " ORDER BY relevance ASC,created_at DESC,id DESC LIMIT ?",parameters.toArray(new String[0]))){
+            while(c.moveToNext()){
+                if(rows.size()==pageSize){next=last;break;}
+                rows.add(item(c));
+                last=new CreatorAnchor(c.getInt(8),c.getLong(7),c.getLong(0));
+            }
+        }finally{helper.close();}
+        return new CreatorPage(rows,next);
     }
 
     private List<Item> searchPage(String query,int offset,int limit,String category,boolean deviceOnly){
@@ -3276,6 +3327,38 @@ public final class NexusRegistry {
      * or replaced object that happens to retain the same provider ID. */
     boolean retireBookAppendLocation(String account,long oldId,String oldSha,long bytes,String md5,String newSha,String operation,String expectedPath,long absentObservedAt){
         return retireVerifiedEditionLocation(account,oldId,oldSha,bytes,md5,newSha,operation,expectedPath,absentObservedAt,false);
+    }
+    /** Exact same-member raster improvement. The owner-visible rating,
+     * review or progress must not be silently lost or manufactured. Until
+     * those contextual observations can transfer without changing their
+     * evidence identity, hold the old original rather than deleting it. */
+    boolean preserveRasterEditionState(String account,long oldId,long newId,String oldSha,String newSha,
+            com.openlocal.office.core.FgCloudRevision.Selection oldRev,com.openlocal.office.core.FgCloudRevision.Selection newRev,String operation){
+        requireRatingIdentity(oldSha);requireRatingIdentity(newSha);requireRatingIdentity(operation);
+        if(oldSha.equals(newSha)||oldId==newId)return false;
+        RemoteLocation oldRemote=remote(account,oldId),newRemote=remote(account,newId);
+        if(oldRemote==null||newRemote==null||oldRemote.pinned||!hasVerifiedCloudLocation(oldRemote)||!hasVerifiedCloudLocation(newRemote)||
+            !oldSha.equals(oldRemote.sha256)||!newSha.equals(newRemote.sha256)||oldRev.objectId!=oldId||newRev.objectId!=newId||
+            oldRev.md5==null||newRev.md5==null||!oldRev.md5.equals(oldRemote.md5)||!newRev.md5.equals(newRemote.md5))return false;
+        Item before=findSourceIdentity("cloud-verified",account,"terabox:"+account+":"+oldId);
+        Item after=findSourceIdentity("cloud-verified",account,"terabox:"+account+":"+newId);
+        if(before==null||after==null||!"image/png".equals(before.mime)||!"image/png".equals(after.mime))return false;
+        Database helper=new Database(app);SQLiteDatabase db=helper.getWritableDatabase();db.beginTransaction();
+        try{
+            if(exists(db,"SELECT 1 FROM collection_members WHERE sha256=?",oldSha)||
+                exists(db,"SELECT 1 FROM locations WHERE sha256=? AND id<>?",oldSha,Long.toString(before.locationId))||
+                exists(db,"SELECT 1 FROM content_relations WHERE source_sha=? AND kind<>'media_edition_supersedes'",oldSha)||
+                exists(db,"SELECT 1 FROM native_recognition_reviews WHERE source_sha=?",oldSha)||
+                exists(db,"SELECT 1 FROM file_ratings WHERE sha256=?",oldSha)||
+                exists(db,"SELECT 1 FROM preference_rating_clock WHERE sha256=?",oldSha)||
+                exists(db,"SELECT 1 FROM cloud_object_ratings WHERE account=? AND fs_id=?",account,Long.toString(oldId))||
+                exists(db,"SELECT 1 FROM playback_progress WHERE sha256=?",oldSha)||
+                exists(db,"SELECT 1 FROM reading_progress WHERE sha256=?",oldSha)||
+                exists(db,"SELECT 1 FROM cloud_progress WHERE scope=? AND identity LIKE ?",account,account+":"+oldId+":%"))return false;
+            db.execSQL("INSERT OR IGNORE INTO content_relations(output_sha,source_sha,kind,operation,created_at) VALUES(?,?,?,?,?)",
+                new Object[]{newSha,oldSha,"media_edition_supersedes",operation,System.currentTimeMillis()});
+            db.setTransactionSuccessful();return true;
+        }finally{db.endTransaction();helper.close();}
     }
     /** Same exact A/V samples and presentation timeline, verified additional
      * track only. Keep the old recording lineage and migrate unambiguous

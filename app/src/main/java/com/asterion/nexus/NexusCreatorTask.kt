@@ -18,7 +18,8 @@ internal data class NexusCreatorTask(
     val message: String = QUEUE_MESSAGE,
     val revision: String? = null,
     val sha256: String? = null,
-    val acquire: Boolean = false
+    val acquire: Boolean = false,
+    val inputDigest: String? = null
 ) {
     enum class Stage(val label: String) {
         QUEUED("Queued"), RUNNING("In progress"), STOPPING("Stopping"),
@@ -64,12 +65,17 @@ internal data class NexusCreatorTask(
         require(!acquire || (setup == null && profile.startsWith("E") &&
             stage != Stage.REVIEW && stage != Stage.COMPLETED))
         if (setup == null) {
-            require(objective == objective.trim() && objective.length in 2..2000)
-            require(originals.size in 1..16 && originals.map { it.uri }.distinct().size == originals.size)
+            require(objective == objective.trim() && objective.length >= 2)
+            require(originals.isNotEmpty() && (originals is NexusCreatorInputs.Roster || originals.map { it.uri }.toHashSet().size == originals.size))
+            // Fixed independently consented private component experiments
+            // keep their 16-step exact study protocol; ordinary evidence
+            // intake has no such source-population restriction.
+            require(!acquire || originals.size <= NexusCreatorCurriculum.STEPS)
             require(profile != "K06" || originals.size == 1)
         } else {
             require(profile == setup.profile && objective == setup.identity && originals.isEmpty())
         }
+        require(inputDigest == null || digest.matches(inputDigest))
         require((sha256 == null) == (revision == null))
         if (revision != null) {
             require(digest.matches(revision) && digest.matches(checkNotNull(sha256)))
@@ -143,13 +149,17 @@ internal data class NexusCreatorTask(
         return checked
     }
 
-    fun encode(): JSONObject = JSONObject().put("version", 2).put("id", id).put("profile", profile)
+    fun metadata(): JSONObject = JSONObject().put("version", if(inputDigest==null)2 else 3).put("id", id).put("profile", profile)
         .put("acquire", acquire).put("approvalBinding", if (acquire) NexusCreatorFit.binding(this) else null)
-        .put("objective", objective).put("setup", setup?.encode() ?: JSONObject.NULL)
+        .put("setup", setup?.encode() ?: JSONObject.NULL)
+        .put("attempt", attempt).put("stage", stage.name).put("message", message)
+        .put("revision", revision).put("sha256", sha256).put("updated", updated)
+        .apply { inputDigest?.let{put("inputDigest",it)} }
+
+    fun encode(): JSONObject = metadata().put("objective", objective)
         .put("originals", JSONArray().apply {
             originals.forEach { put(JSONObject().put("uri", it.uri).put("label", it.label)) }
-        }).put("attempt", attempt).put("stage", stage.name).put("message", message)
-        .put("revision", revision).put("sha256", sha256).put("updated", updated)
+        })
 
     companion object {
         private const val QUEUE_MESSAGE = "Waiting for Android to start the work and for available storage."
@@ -157,22 +167,27 @@ internal data class NexusCreatorTask(
         fun validId(id: String) = id.length == 36 && runCatching { UUID.fromString(id).toString() == id }.getOrDefault(false)
         private fun JSONObject.optionalText(name: String) = if (isNull(name)) null else getString(name)
 
-        fun read(id: String, row: JSONObject): NexusCreatorTask {
+        fun read(id: String, row: JSONObject, inputs:Pair<String,List<Original>>?=null): NexusCreatorTask {
             require(row.getString("id") == id && row.has("setup"))
             val acquire = when (row.getInt("version")) {
                 1 -> { require(!row.has("acquire")); false }
-                2 -> row.get("acquire") as? Boolean ?: error("Missing explicit learning selection")
+                2,3 -> row.get("acquire") as? Boolean ?: error("Missing explicit learning selection")
                 else -> error("Unknown Creator receipt")
             }
-            val items = row.getJSONArray("originals")
-            require(items.length() <= 16)
-            return NexusCreatorTask(id, row.getString("profile"), row.getString("objective"),
-                List(items.length()) { i ->
-                    val original = items.getJSONObject(i)
-                    Original(original.getString("uri"), original.getString("label"))
-                }, if (row.isNull("setup")) null else Setup.read(row.getJSONObject("setup")),
+            val version=row.getInt("version")
+            val inputDigest=if(version==3)row.getString("inputDigest").also{require(digest.matches(it))}else null
+            require((version==3)==(inputs!=null))
+            val selected=inputs ?: run{
+                val items=row.getJSONArray("originals")
+                row.getString("objective") to List(items.length()){i->
+                    val original=items.getJSONObject(i)
+                    Original(original.getString("uri"),original.getString("label"))
+                }
+            }
+            return NexusCreatorTask(id, row.getString("profile"), selected.first, selected.second,
+                if (row.isNull("setup")) null else Setup.read(row.getJSONObject("setup")),
                 row.getLong("updated"), row.getLong("attempt"), Stage.valueOf(row.getString("stage")),
-                row.getString("message"), row.optionalText("revision"), row.optionalText("sha256"), acquire).also {
+                row.getString("message"), row.optionalText("revision"), row.optionalText("sha256"), acquire,inputDigest).also {
                 if (acquire) require(row.getString("approvalBinding") == NexusCreatorFit.binding(it))
                 else require(!row.has("approvalBinding"))
             }

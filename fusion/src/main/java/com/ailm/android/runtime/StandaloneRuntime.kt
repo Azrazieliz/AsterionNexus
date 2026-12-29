@@ -1264,36 +1264,21 @@ object StandaloneRuntime {
         val positives=linkedMapOf<Int,Boolean>()
         val reviewed="""a.pipeline_complete=1 AND a.needs_review=0 AND a.state!='failed'
                     AND a.source_modified_at_ms=COALESCE(i.modified_at_ms,i.last_modified_ms,0)"""
-        // Read actual favorites and explicit ratings from their respective
-        // indexes, in the same preference order. The former OR + expression
-        // sort enumerated the entire artwork collection before yielding a
-        // single positive example on every preference read.
-        db.rawQuery("""SELECT i.image_id,$reviewed FROM images i
-                LEFT JOIN fusion_automation_state a ON a.image_id=i.image_id
-                WHERE i.active=1 AND i.favorite=1 AND i.filename NOT LIKE '.%'
-                AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
-                ORDER BY i.image_id DESC LIMIT 200""",null).use{rows->
-            while(rows.moveToNext()){
+        // A favorite may originate from external/provider metadata. Only
+        // actual signed owner ratings are personal evidence here.
+        db.rawQuery("""SELECT i.image_id,p.metadata_json,p.rating,$reviewed
+            FROM fusion_image_profiles p
+            CROSS JOIN images i ON i.image_id=p.image_id AND i.uri=p.source_uri
+            LEFT JOIN fusion_automation_state a ON a.image_id=i.image_id
+            WHERE p.rating BETWEEN 1 AND 100 AND i.active=1
+            AND i.filename NOT LIKE '.%' AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
+            ORDER BY p.rating DESC,p.image_id DESC""",null).use{rows->
+            while(positives.size<200&&rows.moveToNext()){
                 if(Thread.currentThread().isInterrupted)throw InterruptedException("Recommendation lookup stopped")
-                positives[rows.getInt(0)]=rows.getInt(1)==1
-            }
-        }
-        if(positives.size<200){
-            checkCurrent()
-            db.rawQuery("""SELECT i.image_id,p.metadata_json,p.rating,$reviewed
-                FROM fusion_image_profiles p
-                CROSS JOIN images i ON i.image_id=p.image_id AND i.uri=p.source_uri
-                LEFT JOIN fusion_automation_state a ON a.image_id=i.image_id
-                WHERE p.rating BETWEEN 51 AND 100 AND i.favorite=0 AND i.active=1
-                AND i.filename NOT LIKE '.%' AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
-                ORDER BY p.rating DESC,p.image_id DESC""",null).use{rows->
-                while(positives.size<200&&rows.moveToNext()){
-                    if(Thread.currentThread().isInterrupted)throw InterruptedException("Recommendation lookup stopped")
-                    val json=runCatching{JSONObject(rows.getString(1).orEmpty())}.getOrNull()?:continue
-                    if(rows.getType(2)!=android.database.Cursor.FIELD_TYPE_INTEGER||rows.getLong(2) !in 51L..100L||
-                        ArtworkAutomaticEvidence.currentOwnerScore(json,rows.getInt(2))==null)continue
-                    positives[rows.getInt(0)]=rows.getInt(3)==1
-                }
+                val json=runCatching{JSONObject(rows.getString(1).orEmpty())}.getOrNull()?:continue
+                if(rows.getType(2)!=android.database.Cursor.FIELD_TYPE_INTEGER||rows.getLong(2)!in 1L..100L||
+                    ArtworkAutomaticEvidence.currentOwnerScore(json,rows.getInt(2))==null)continue
+                positives[rows.getInt(0)]=rows.getInt(3)==1
             }
         }
         if(positives.isEmpty())return emptyList()
@@ -4302,7 +4287,7 @@ object StandaloneRuntime {
         val after=progress.getInt("after",0)
         val rows=database.readableDatabase.rawQuery("""SELECT p.image_id,i.uri
             FROM fusion_image_profiles p JOIN images i ON i.image_id=p.image_id AND i.uri=p.source_uri
-            WHERE p.image_id>? AND p.rating BETWEEN 0 AND 100 AND i.active=1
+            WHERE p.image_id>? AND p.rating BETWEEN -100 AND 100 AND i.active=1
             AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
             ORDER BY p.image_id LIMIT 32""",arrayOf(after.toString())).use{cursor->
             buildList{while(cursor.moveToNext())add(cursor.getInt(0) to cursor.getString(1))}
@@ -4363,7 +4348,7 @@ object StandaloneRuntime {
                   (EXISTS(SELECT 1 FROM fusion_image_fingerprints f WHERE f.image_id=i.image_id
                     AND ${FusionArtworkOrder.currentFingerprint} AND f.personal_visual_json IS NULL)
                    AND EXISTS(SELECT 1 FROM fusion_image_profiles p WHERE p.image_id=i.image_id
-                    AND p.source_uri=i.uri AND p.rating BETWEEN 0 AND 100
+                    AND p.source_uri=i.uri AND p.rating BETWEEN -100 AND 100
                     AND instr(p.metadata_json,'"precision_overall_set":true')>0)))"""+scope+" ORDER BY i.image_id LIMIT 8",
             args.toTypedArray()).use{r->buildList{while(r.moveToNext())add(r.getInt(0))}}
         fun current()=!stop()&&!Thread.currentThread().isInterrupted&&automationRunIsCurrent(generation)
@@ -8309,7 +8294,9 @@ object StandaloneRuntime {
                 if(work!=null&&json!=null&&row!=null){
                     val stamp=json.optLong("precision_overall_updated_at_ms",0).coerceAtLeast(0)
                     val score=ArtworkAutomaticEvidence.currentOwnerScore(json,row.second)
-                    if(score!=null)port.record(CorePreferenceEvidence.OwnerEvent(work,score,stamp))
+                    if(score!=null||stamp>0&&json.optString("precision_overall_scale")==PersonalRating.SCHEMA&&
+                        !json.optBoolean("precision_overall_set",false)&&!json.optBoolean(ArtworkAutomaticEvidence.REAPPROVAL,false))
+                        port.record(CorePreferenceEvidence.OwnerEvent(work,score,stamp))
                     val dimensions=json.optJSONObject("preference_dimension_observations_v1")
                     if(source!=null&&dimensions!=null)for(key in dimensions.keys()){
                         val observation=dimensions.optJSONObject(key)?:continue

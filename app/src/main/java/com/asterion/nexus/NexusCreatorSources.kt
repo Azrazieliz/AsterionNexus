@@ -33,7 +33,7 @@ private fun cleanName(value: String?, fallback: String): String =
         .trim().take(120).ifBlank { fallback }
 
 internal fun creatorDocuments(c: Context, selected: List<Uri>): List<Original> {
-    require(selected.size in 1..16)
+    require(selected.isNotEmpty())
     return selected.distinct().mapIndexed { index, uri ->
         require(uri.scheme == "content" && !uri.authority.isNullOrBlank() &&
             c.packageManager.resolveContentProvider(uri.authority!!, 0)?.packageName != c.packageName)
@@ -54,32 +54,33 @@ internal fun CreatorLibrary(selected: List<Original>, max: Int, onChoose: (List<
     val pageSize = 24
     var choice by remember { mutableStateOf(selected) }
     var query by remember { mutableStateOf("") }
-    var offset by remember { mutableIntStateOf(0) }
+    var anchors by remember { mutableStateOf<List<NexusRegistry.CreatorAnchor?>>(listOf(null)) }
+    val anchor=anchors.last()
     var refresh by remember { mutableIntStateOf(0) }
     var page by remember { mutableStateOf<List<CreatorLibraryRow>?>(null) }
-    var more by remember { mutableStateOf(false) }
+    var nextAnchor by remember { mutableStateOf<NexusRegistry.CreatorAnchor?>(null) }
     var error by remember { mutableStateOf(false) }
-    LaunchedEffect(query, offset, refresh) {
+    LaunchedEffect(query, anchor, refresh) {
         page = null
         error = false
-        more = false
+        nextAnchor = null
         val term = query
-        val skip = offset
+        val skip = anchor
         delay(140)
         try {
             val (items, next) = withContext(Dispatchers.IO) {
                 val registry = NexusRegistry(app)
-                val hits = registry.searchDevicePage(term, skip, pageSize + 1, "All")
-                val rows = hits.take(pageSize).filter { it.sourceKind != "cloud-verified" && registry.localPresent(it) }.map {
+                val hits = registry.creatorDevicePage(term, skip, pageSize)
+                val rows = hits.items.filter { it.sourceKind != "cloud-verified" && registry.localPresent(it) }.map {
                     val uri = NexusLibraryProvider.uriForItem(app, it)
                     val label = cleanName(it.displayName, "Library original") + " · " + it.sha256.take(10)
                     CreatorLibraryRow(Original(uri.toString(), label),
                         Formatter.formatFileSize(app, it.length) + " · Location " + it.locationId)
                 }
-                rows to (hits.size > pageSize && skip + pageSize <= 1_000_000)
+                rows to hits.next
             }
             page = items
-            more = next
+            nextAnchor = next
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) { error = true }
@@ -89,9 +90,9 @@ internal fun CreatorLibrary(selected: List<Original>, max: Int, onChoose: (List<
         title = { Text("On this device") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(query, { query = it.take(128); offset = 0 },
+                OutlinedTextField(query, { query = it; anchors = listOf(null); nextAnchor=null },
                     label = { Text("Search Library") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Text("Selected " + choice.size + " / " + max, style = MaterialTheme.typography.labelLarge)
+                Text("Selected " + choice.size + if(max==Int.MAX_VALUE)"" else " / " + max, style = MaterialTheme.typography.labelLarge)
                 val current = page
                 when {
                     error -> TextButton(onClick = { refresh++ }) { Text("Couldn’t read this page. Retry") }
@@ -114,9 +115,9 @@ internal fun CreatorLibrary(selected: List<Original>, max: Int, onChoose: (List<
                         }
                     }
                 }
-                if (more || offset > 0) Row {
-                    TextButton(onClick = { offset -= pageSize }, enabled = offset > 0) { Text("Previous") }
-                    TextButton(onClick = { offset += pageSize }, enabled = more) { Text("Next") }
+                if (nextAnchor!=null || anchors.size>1) Row {
+                    TextButton(onClick = { anchors=anchors.dropLast(1) }, enabled = anchors.size>1) { Text("Previous") }
+                    TextButton(onClick = { nextAnchor?.let{anchors=anchors+it;nextAnchor=null} }, enabled = nextAnchor!=null) { Text("Next") }
                 }
             }
         },

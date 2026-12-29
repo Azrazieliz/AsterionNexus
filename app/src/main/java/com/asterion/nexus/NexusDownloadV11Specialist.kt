@@ -765,15 +765,18 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
      * binding. The assembler independently verifies the streamed leaf hash,
      * length and ZIP CRC before admitting the new package. No source file is
      * reconstructed or counted as a fresh download. */
-    data class RetainedBookPage(val archive:File,val path:String,val sha256:String,val bytes:Long)
+    data class RetainedBookPage(val archive:File,val path:String,val sha256:String,val bytes:Long,
+                                val sourceSha256:String=sha256,val sourceBytes:Long=bytes)
+    data class RetainedEnglishChapter(val file:File,val sourceSha256:String,val sourceBytes:Long)
     internal fun retainedPage(work:Work,member:Member,archive:File,priorMemberMetadata:JSONObject):RetainedBookPage?{
         if(work.module!="Books"||!work.completeInventory||member !in work.members||
             work.members.any{!supportedImage(it)}||priorMemberMetadata.optString("kind").isNotBlank())return null
         val path=runCatching{path(priorMemberMetadata.getString("path"))}.getOrNull()?:return null
         val sha=priorMemberMetadata.optString("sha256").takeIf{it.matches(Regex("[0-9a-f]{64}"))}?:return null
         val bytes=priorMemberMetadata.optLong("bytes",-1).takeIf{it>0}?:return null
-        if(!archive.isFile||member.sha256?.equals(sha,true)==false||member.bytes?.let{it!=bytes}==true)return null
-        return RetainedBookPage(archive,path,sha,bytes)
+        val source=NexusDownloadV11EnglishAdmission.sourceProof(priorMemberMetadata)?:return null
+        if(!archive.isFile||member.sha256?.equals(source.sha256,true)==false||member.bytes?.let{it!=source.bytes}==true)return null
+        return RetainedBookPage(archive,path,sha,bytes,source.sha256,source.bytes)
     }
 
     internal fun assembleBook(work:Work,files:Map<String,File>,directory:File,stop:()->Boolean):List<Output> =
@@ -816,19 +819,20 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
                         if(chapterMembers)metadata(volume.metadata).getString("chapterTitle") else volume.name)}
                     join.finish()
                 }
-                if(chapterMembers){
+                run{
                     val retained=JSONObject()
                     for((index,volume) in volumes.withIndex()){
                         ZipFile(files.getValue(volume.id)).use{zip->
-                            val entries=zip.entries().toList()
-                            require(entries.isNotEmpty()&&entries.none{it.isDirectory}&&zip.comment==null)
+                            val entries=zip.entries().toList().filterNot{it.isDirectory}
+                            require(entries.isNotEmpty())
                             val roster=JSONArray(entries.map{entry->
                                 require(entry.size>=0&&entry.crc>=0&&entry.method in setOf(ZipEntry.STORED,ZipEntry.DEFLATED))
                                 JSONObject().put("name",path(entry.name)).put("method",entry.method)
                                     .put("bytes",entry.size).put("crc",entry.crc)
                             })
                             retained.put(volume.id,JSONObject().put("kind","chapter-epub-v1")
-                                .put("prefix","volumes/"+(index+1).toString().padStart(5,'0')+"/").put("entries",roster))
+                                .put("prefix","volumes/"+(index+1).toString().padStart(5,'0')+"/").put("entries",roster)
+                                .put("retainedVolumeResourceRoster",!chapterMembers))
                         }
                     }
                     facts.put("archiveMembers",retained)
@@ -922,6 +926,57 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         }finally{stage.delete()}
     }
 
+    /** Rebuild a self-contained English reading component from its actual
+     * certified resource bytes in a previously verified whole book. This is
+     * a derived reading asset; its ZIP byte representation is deliberately
+     * not claimed to be the original foreign package. */
+    fun restoreEnglishChapter(archive:File,member:JSONObject,target:File,stop:()->Boolean):RetainedEnglishChapter?{
+        val kind=member.optString("kind")
+        if(kind !in setOf("english-whole-archive-v1","english-chapter-epub-v1"))return null
+        val proof=NexusDownloadV11EnglishAdmission.sourceProof(member)?:return null
+        val stage=File(target.parentFile,target.name+".english-reuse.part")
+        require(stage.canonicalFile.parentFile==target.parentFile?.canonicalFile)
+        try{
+            if(kind=="english-whole-archive-v1"){
+                // Only an EPUB can be a written assembly component.
+                val sha=member.getString("sha256");val bytes=member.getLong("bytes")
+                val digest=MessageDigest.getInstance("SHA-256");var count=0L
+                archive.inputStream().buffered().use{input->stage.outputStream().buffered().use{out->
+                    val buffer=ByteArray(128*1024)
+                    while(true){active(stop);val n=input.read(buffer);if(n<0)break;if(n>0){out.write(buffer,0,n);digest.update(buffer,0,n);count+=n}}
+                }}
+                require(count==bytes&&p.hex(digest.digest())==sha)
+            }else{
+                val prefix=member.getString("prefix");require(prefix.matches(Regex("volumes/[0-9]+/")))
+                val entries=member.getJSONArray("entries");require(entries.length()>0)
+                val names=hashSetOf<String>()
+                ZipFile(archive).use{source->ZipOutputStream(stage.outputStream().buffered()).use{out->
+                    val order=(0 until entries.length()).map(entries::getJSONObject).sortedBy{if(it.optString("name")=="mimetype")0 else 1}
+                    for(row in order){
+                        active(stop)
+                        val name=path(row.getString("name"));val actual=checkNotNull(source.getEntry(prefix+name))
+                        require(names.add(name)&&!actual.isDirectory&&actual.size==row.getLong("bytes")&&actual.crc==row.getLong("crc"))
+                        val expected=row.getString("sha256");require(p.sha.matches(expected))
+                        val digest=MessageDigest.getInstance("SHA-256");val crc=CRC32();var count=0L
+                        out.putNextEntry(ZipEntry(name).apply{time=0L;method=ZipEntry.STORED;size=actual.size;compressedSize=size;this.crc=actual.crc})
+                        source.getInputStream(actual).use{input->
+                            val buffer=ByteArray(128*1024)
+                            while(true){active(stop);val n=input.read(buffer);if(n<0)break;if(n>0){out.write(buffer,0,n);digest.update(buffer,0,n);crc.update(buffer,0,n);count+=n}}
+                        }
+                        require(count==actual.size&&crc.value==actual.crc&&p.hex(digest.digest())==expected)
+                        out.closeEntry()
+                    }
+                    require(source.entries().toList().filter{!it.isDirectory&&it.name.startsWith(prefix)}
+                        .map{it.name.removePrefix(prefix)}.toSet()==names)
+                }}
+            }
+            verifyArchive(stage,stop,true);active(stop)
+            if(target.exists())require(target.delete())
+            require(stage.renameTo(target))
+            return RetainedEnglishChapter(target,proof.sha256,proof.bytes)
+        }finally{stage.delete()}
+    }
+
     /** Reuse already complete ordinary ZIP titles with the owner's
      * chapter/page shape. Do not gratuitously repack a verified edition. */
     private fun exactIllustratedLayout(file:File,stop:()->Boolean):Boolean=ZipFile(file).use{zip->
@@ -987,8 +1042,11 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
                                 val entry=checkNotNull(zip.getEntry(retained.path))
                                 require(!entry.isDirectory&&entry.size==retained.bytes&&entry.crc>=0)
                                 zip.getInputStream(entry).use{input->
-                                    val observed=writePage(out,prefix,input,ext(member.name),retained.bytes,entry.crc,stop)
-                                    require(observed.getString("sha256")==retained.sha256){"Retained book page original changed"}
+                                    val observed=writePage(out,prefix,input,ext(retained.path),retained.bytes,entry.crc,stop)
+                                    require(observed.getString("sha256")==retained.sha256){"Retained English book page changed"}
+                                    if(retained.sourceSha256!=retained.sha256||retained.sourceBytes!=retained.bytes)
+                                        observed.put("englishDerived",true).put("sourceSha256",retained.sourceSha256)
+                                            .put("sourceBytes",retained.sourceBytes)
                                     exact.put(member.id,observed)
                                 }
                             }

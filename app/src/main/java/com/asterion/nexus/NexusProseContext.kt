@@ -88,11 +88,11 @@ internal object NexusProseContext {
     /** All surviving alternatives must share the same comparison. A missing
      * row or a decoder exporting last-step logits only retains standalone order. */
     fun select(original:String,terms:Map<String,String>,ordered:List<Candidate>,
-               compare:(List<Candidate>)->List<Double>?):Pick {
+               admissible:(String)->Boolean={true},compare:(List<Candidate>)->List<Double>?):Pick {
         require(ordered.size in 1..4 && ordered.all{it.rank.isFinite()})
         val eligible=ordered.filter { choice->
             choice.english.isNotBlank() && choice.english!=original.trim() &&
-                choice.english.none { it.isISOControl() } &&
+                choice.english.none { it.isISOControl() } && admissible(choice.english) &&
                 try { NexusLorePolicy.checked(original,choice.english,terms);true }
                 catch(_:IllegalArgumentException){false}
         }.distinctBy{it.english}

@@ -65,7 +65,8 @@ internal object NexusDownloadV11BookReplacement {
         val changing=if(old.mode==0&&generated&&firstVolumePrefix.isEmpty())setOf("package.opf","nav.xhtml")else emptySet()
         return old.entries.all{(path,proof)->path in changing||new.entries[firstVolumePrefix+path]==proof}
     }
-    fun prepare(c:Context,store:NexusDownloadV11Store,w:Work,output:Output,files:Map<String,File>,hashes:Map<File,String>,dir:File,stop:()->Boolean,retainedPages:Map<String,NexusDownloadV11Specialist.RetainedBookPage> = emptyMap()):Output{
+    fun prepare(c:Context,store:NexusDownloadV11Store,w:Work,output:Output,files:Map<String,File>,hashes:Map<File,String>,dir:File,stop:()->Boolean,retainedPages:Map<String,NexusDownloadV11Specialist.RetainedBookPage> = emptyMap(),
+                derived:Map<String,NexusDownloadV11Specialist.RetainedEnglishChapter> = emptyMap()):Output{
         val meta=JSONObject(output.metadata)
         if(w.module!="Books"||output.module!="Books"||!w.completeInventory||!meta.optBoolean("completePackage")||output.mime !in setOf("application/zip","application/epub+zip"))return output
         val bytes=output.file.length();require(bytes>0)
@@ -74,8 +75,10 @@ internal object NexusDownloadV11BookReplacement {
         val source=JSONArray(w.members.map{m->
             val f=files[m.id];val retained=retainedPages[m.id]
             require((f==null)!=(retained==null)){"Expected one actual source or verified archive page"}
-            val sourceSha=if(f!=null)checkNotNull(hashes[f.canonicalFile])else checkNotNull(retained).sha256
-            val sourceBytes=f?.length()?:checkNotNull(retained).bytes
+            val english=derived[m.id]
+            require(english==null||f?.canonicalFile==english.file.canonicalFile)
+            val sourceSha=english?.sourceSha256?:if(f!=null)checkNotNull(hashes[f.canonicalFile])else checkNotNull(retained).sourceSha256
+            val sourceBytes=english?.sourceBytes?:f?.length()?:checkNotNull(retained).sourceBytes
             require(sourceSha.matches(Regex("[0-9a-f]{64}"))&&sourceBytes>0&&m.sha256?.let{it.equals(sourceSha,true)}!=false&&m.bytes?.let{it==sourceBytes}!=false)
             JSONObject().put("id",m.id).put("sha256",sourceSha).put("bytes",sourceBytes)
         })

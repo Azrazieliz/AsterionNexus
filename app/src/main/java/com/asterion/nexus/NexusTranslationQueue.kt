@@ -213,6 +213,14 @@ class NexusTranslationQueue(context:Context){
         // The JobService may be recreated while its previous native inference
         // is unwinding. One process-local writer owns checkpoint files at a time.
         private val runLock=java.util.concurrent.locks.ReentrantLock(true)
+        /** Share only the actual native translation residency. Download,
+         * verification, unrelated module lanes and publication never take
+         * this lock. The private acquisition adapter yields at checkpoints. */
+        internal fun <T> nativeSlice(stop:()->Boolean,block:()->T):T{
+            if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Translation paused")
+            if(!runLock.tryLock())throw InterruptedIOException("Waiting for the local translation engine")
+            try{return block()}finally{runLock.unlock()}
+        }
         internal data class ScriptEvidence(val language:String?,val mixed:Boolean)
         internal fun scriptEvidence(text:String):ScriptEvidence{
             var kana=false;var hangul=false

@@ -27,9 +27,8 @@ internal data class NexusCreatorFit(
         private val p = NexusCorpusProtocol
         fun binding(task: NexusCreatorTask): String {
             require(task.acquire && task.setup == null)
-            return p.digest(JSONObject().put("request", task.id).put("profile", task.profile)
-                .put("objective", task.objective).put("setup", JSONObject.NULL).put("acquire", true)
-                .put("originals", JSONArray(task.originals.map { p.digest(it.uri) })))
+            return NexusCreatorInputs.binding(task.id,task.profile,task.objective,null,
+                task.originals.asSequence().map{it.uri}.asIterable(),true)
         }
         fun read(task: NexusCreatorTask, row: JSONObject): NexusCreatorFit {
             require(row.getString("approvalBinding") == binding(task) && row.getString("profile") == task.profile)

@@ -41,16 +41,16 @@ class NexusCreatorTaskTest {
         rejects { setup.copy(revision = "not-a-revision") }
     }
 
-    @Test fun directAuthoringRejectsInvalidRepeatedAndExcessiveInputs() {
+    @Test fun directAuthoringRetainsArbitraryRosterAndRejectsInvalidOrRepeatedInputs() {
         rejects { request.copy(originals = emptyList()) }
         rejects { request.copy(originals = request.originals + request.originals) }
         rejects { request.copy(objective = "x") }
-        rejects { request.copy(objective = "x".repeat(2001)) }
+        assertEquals("x".repeat(20_001), roundTrip(request.copy(objective="x".repeat(20_001))).objective)
         rejects { request.originals[0].copy(uri = "https://example.invalid/signed") }
         rejects { request.originals[0].copy(uri = "file:///private") }
         val set = (0..16).map { request.originals.single().copy(uri = "content://device/$it") }
-        rejects { request.copy(originals = set) }
-        assertEquals(16, request.copy(originals = set.take(16)).originals.size)
+        assertEquals(set,roundTrip(request.copy(originals=set)).originals)
+        rejects { request.copy(profile="E01",originals=set,acquire=true) } // explicit fixed experiment, not ordinary intake
         rejects { request.copy(profile = "K06", originals = set.take(2)) }
     }
 

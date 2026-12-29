@@ -83,21 +83,19 @@ internal object NexusCreatorCore {
         require(profile in NexusFirstPlan.profiles && p.uuid.matches(id))
         require(!acquire || (setupId == null && profile.startsWith("E")))
         if (setupId == null) {
-            require(objective.length in 2..2000 && objective == objective.trim())
-            require(sources.size in 1..16 && sources.distinct().size == sources.size)
+            require(objective.length >= 2 && objective == objective.trim())
+            require(sources.isNotEmpty() && sources.toHashSet().size == sources.size)
+            require(!acquire || sources.size <= NexusCreatorCurriculum.STEPS)
             require(sources.all { it.scheme == "content" && !it.authority.isNullOrBlank() })
             require(profile != "K06" || sources.size == 1)
         } else {
             require(p.sha.matches(setupId) && objective.length in 1..8192 && sources.isEmpty())
         }
         signal.throwIfCanceled()
-        val binding = p.digest(JSONObject().put("request", id).put("profile", profile)
-            .put("objective", objective).put("setup", setupId ?: JSONObject.NULL)
-            .put("originals", JSONArray(sources.map { p.digest(it.toString()) }))
-            .apply { if (acquire) put("acquire", true) })
+        val binding=NexusCreatorInputs.binding(id,profile,objective,setupId,sources.asSequence().map(Uri::toString).asIterable(),acquire)
         val drafts = NexusCreatorDrafts(c, id)
         return drafts.exclusive {
-            val work = drafts.open(binding)
+            val work = drafts.open(binding,signal::throwIfCanceled)
             if (setupId == null) {
                 direct(c, drafts, work, profile, sources, signal, acquire, progress)
             } else {
@@ -106,15 +104,24 @@ internal object NexusCreatorCore {
         }
     }
 
-    private fun direct(c: Context, drafts: NexusCreatorDrafts, work: JSONObject, profile: String,
+    private fun direct(c: Context, drafts: NexusCreatorDrafts, work: NexusCreatorDrafts.Work, profile: String,
                        sources: List<Uri>, signal: CancellationSignal, acquire: Boolean, progress: (String) -> Unit): JSONObject {
         if (acquire && !initialAcquisitionAvailable())
             return result("blocked", "This installed runtime does not include independent initial acquisition. No training was run.")
-        val training = if (acquire) NexusCreatorCurriculum(work.getString("id"), profile,
-            work.getString("binding"), sources.size) else null
-        var remaining = NexusCreatorEvidence.TOTAL
+        val training = if (acquire) NexusCreatorCurriculum(work.id, profile,
+            work.binding, sources.size) else null
+        var remaining = if(acquire||profile=="K06")NexusCreatorEvidence.TOTAL else Long.MAX_VALUE
         var motion: ByteArray? = null
         for ((i, uri) in sources.withIndex()) {
+            signal.throwIfCanceled()
+            if(!acquire&&profile!="K06"&&drafts.retained(work,i,p.digest(uri.toString()))){
+                // The exact observed source pin was committed before the
+                // interruption. This evidence-only route does not consume
+                // current media bytes or claim a fresh live observation.
+                // Any later production must independently re-open and hash
+                // the actual source against its retained evidence.
+                continue
+            }
             progress("Checking original " + (i + 1) + "/" + sources.size)
             val read = try {
                 NexusCreatorEvidence.read(c, uri, signal, profile == "K06" || (profile == "E04" && acquire), remaining, acquire)
@@ -125,14 +132,15 @@ internal object NexusCreatorCore {
             } catch (_: Exception) {
                 signal.throwIfCanceled()
                 return result("blocked", "Could not read the complete original " + (i + 1) +
-                    ". Check access and size (512 MiB total, 4 MiB per study input or 16 MiB per motion archive). No source was substituted.")
+                    (if(acquire||profile=="K06")". Check access and the exact experimental input format. No source was substituted."
+                    else ". Check access to the exact original. No source was substituted."))
             }
             signal.throwIfCanceled()
             try { drafts.pin(work, i, read.evidence) } catch (_: IllegalArgumentException) {
                 return result("blocked", "Original " + (i + 1) +
                     " changed or duplicates another selection. Restore the exact input or start a separate request.")
             }
-            remaining -= read.evidence.getLong("length")
+            if(acquire||profile=="K06")remaining -= read.evidence.getLong("length")
             if (profile == "K06") motion = read.sample
             if (training != null) {
                 val data = checkNotNull(read.sample)
@@ -213,8 +221,8 @@ internal object NexusCreatorCore {
                 frames + " frames, " + (frames * 2) + " editable joint controls. " +
                 "This is not a signed K06 file or D23 result. The independent Knowledge lowering and resolver are not yet connected.")
         }
-        val rows = work.getJSONArray("sources")
-        val measured = (0 until rows.length()).count { rows.getJSONObject(it).has("measurement") }
+        require(work.count==sources.size)
+        val measured = work.measured
         val gap = when (profile) {
             "K07" -> "Canonical taxonomy construction still needs an independent authority and verified assignment path."
             "E09" -> "Creator genesis still needs the owned acquisition path and independently verified K06/D23 chronology."
@@ -222,7 +230,7 @@ internal object NexusCreatorCore {
                 "The direct " + profile + " construction and independent Knowledge resolver are not yet connected."
             else -> "Direct " + profile + " acquisition and learned-closure construction are not yet connected."
         }
-        return result("blocked", "Pinned " + rows.length() + " selected originals and measured " + measured +
+        return result("blocked", "Pinned " + work.count + " selected originals and measured " + measured +
             ". " + gap + " No signed file was created.")
     }
 

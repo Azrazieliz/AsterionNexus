@@ -45,7 +45,7 @@ internal object NexusEpubReadback {
      * draft's real text nodes in sequence; an earlier matching word cannot
      * discharge a second occurrence. Neither a title nor an attribute counts
      * as body wording. */
-    fun inspect(html:String,expected:(()->String?)?=null,stop:()->Boolean={false}):Evidence {
+    fun inspect(html:String,expected:(()->String?)?=null,stop:()->Boolean={false},exclude:(Node)->Boolean=::excluded):Evidence {
         val digest=MessageDigest.getInstance("SHA-256")
         fun field(value:String){
             val bytes=value.toByteArray(Charsets.UTF_8)
@@ -60,7 +60,7 @@ internal object NexusEpubReadback {
                 if(node is Element){
                     field("open");field(node.nodeName())
                     if(local(node)=="body")body++
-                    if(excluded(node))skip++
+                    if(exclude(node))skip++
                     for(attr in node.attributes().asList().sortedBy{it.key}){
                         if(attr.key=="lang"||attr.key=="xml:lang")continue
                         field("attribute");field(attr.key);field(attr.value)
@@ -83,7 +83,7 @@ internal object NexusEpubReadback {
             override fun tail(node:Node,depth:Int){
                 if(node is Element){
                     if(local(node)=="body")body--
-                    if(excluded(node))skip--
+                    if(exclude(node))skip--
                     field("close")
                 }
             }

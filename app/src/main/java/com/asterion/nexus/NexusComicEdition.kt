@@ -349,7 +349,7 @@ internal object NexusComicEdition {
     }
     /** Compress directly to disk, enforcing the actual byte budget as the
      * encoder writes. No page-sized compressed byte arrays are retained. */
-    private fun png(bitmap:Bitmap,file:File,maxBytes:Long,stop:()->Boolean){
+    internal fun png(bitmap:Bitmap,file:File,maxBytes:Long,stop:()->Boolean){
         require(maxBytes>0){"Comic output storage budget exceeded"}
         val target=AtomicFile(file)
         val raw=target.startWrite()

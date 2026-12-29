@@ -124,6 +124,16 @@ internal class NexusMarianEngine private constructor(
         }
     }
 
+    /** Re-rank actual completed alternatives under independent exact
+     * source-literal admission, not a separately generated answer. */
+    internal fun translateCertifiedPassage(app:Context,text:String,terms:Map<String,String>,prior:NexusProseContext.Prior?,
+                                           stop:()->Boolean,admissible:(String)->Boolean):NexusProseContext.Pick {
+        val alternatives=completed(text,stop)
+        return NexusProseContext.select(text,terms,alternatives,admissible){ choices->
+            if(prior==null)null else compare(app,text,prior,choices,stop)
+        }
+    }
+
     private fun compare(app:Context,text:String,prior:NexusProseContext.Prior,
                         choices:List<Candidate>,stop:()->Boolean):List<Double>? {
         if(stop())throw InterruptedException()

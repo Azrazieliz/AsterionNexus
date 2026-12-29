@@ -199,8 +199,8 @@ internal object NexusCreatorWriting {
                 request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").put("libraryDerivedWriting",NexusCorpusProtocol.copy(proof))
             }
             signal.throwIfCanceled()
-            val work = if(backgroundRequest==null)drafts.open(selection.binding)
-                else drafts.requireOpening(selection.binding,selection.originals.size)
+            val work = if(backgroundRequest==null)drafts.open(selection.binding,signal::throwIfCanceled)
+                else drafts.requireOpening(selection.binding,selection.originals.size,signal::throwIfCanceled)
             sources.forEachIndexed { index, source -> drafts.pin(work, index, source.evidence) }
             signal.throwIfCanceled()
             NexusNativeHost.initialize(c)

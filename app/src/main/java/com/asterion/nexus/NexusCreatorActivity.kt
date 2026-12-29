@@ -47,7 +47,7 @@ internal class NexusCreatorDraft : ViewModel() {
     var originals by mutableStateOf<List<Original>>(emptyList())
     var adding by mutableStateOf(false)
     var repair by mutableStateOf<NexusCreatorTask?>(null)
-    val limit get() = if (profile == "K06") 1 else 16
+    val limit get() = if (profile == "K06") 1 else Int.MAX_VALUE
     fun clear() { profile = ""; objective = ""; originals = emptyList() }
 }
 
@@ -179,7 +179,7 @@ class NexusCreatorActivity : ComponentActivity() {
                     previous != null -> work("Choose only the exact original documents. Their read permissions must be persistent.",
                         { NexusCreatorJobs.restore(app, previous, result) }) { foreground++ }
                     !adding -> error = "Selection expired. Choose the documents again."
-                    result.size > draft.limit - draft.originals.size -> error = "Choose up to " + draft.limit + " originals in total."
+                    draft.profile == "K06" && result.distinct().size > draft.limit - draft.originals.size -> error = "This calibrated ZIP draft accepts one exact archive."
                     else -> work("Choose local, readable documents from a persistent Android provider.",
                         { creatorDocuments(app, result) }) { rows ->
                         draft.originals = (draft.originals + rows).distinctBy { it.uri }
@@ -227,7 +227,7 @@ class NexusCreatorActivity : ComponentActivity() {
                         SetupIdentity(setup)
                         Text("Use only this signed run’s fixed evidence and limits. It can fit parameters and advance native construction. Publication needs separate approval.")
                     } else {
-                        originals.forEach { Text(it.label, style = type.bodyMedium) }
+                        OriginalRoster(originals)
                         Text("Retain read access to these originals for recovery.")
                         if (acquire) {
                             Text(NexusCreatorFit.component(profile, currentPlan = previous == null), style = type.titleMedium)
@@ -310,10 +310,31 @@ class NexusCreatorActivity : ComponentActivity() {
         }
     }
 
+    /** A viewport only: all selected references remain in the task and
+     * the user can inspect/remove any one without composing the entire roster. */
+    @Composable private fun OriginalRoster(rows:List<Original>,remove:((Original)->Unit)?=null){
+        val window=32
+        var position by remember{mutableIntStateOf(0)}
+        val first=minOf(position, maxOf(0,(rows.size-1)/window*window))
+        val end=minOf(rows.size.toLong(),first.toLong()+window).toInt()
+        for(i in first until end){
+            val row=rows[i]
+            Row(verticalAlignment=Alignment.CenterVertically){
+                Text(row.label,Modifier.weight(1f))
+                if(remove!=null)TextButton(onClick={remove(row)}){Text("Remove")}
+            }
+        }
+        if(rows.size>window)Row(verticalAlignment=Alignment.CenterVertically){
+            TextButton(onClick={position=maxOf(0,first-window)},enabled=first>0){Text("Previous")}
+            Text("${first+1}–$end of ${rows.size}",Modifier.weight(1f))
+            TextButton(onClick={position=end},enabled=end<rows.size){Text("Next")}
+        }
+    }
+
     @Composable private fun NewFile(draft: NexusCreatorDraft, busy: Boolean, fitAvailable: Boolean?, roles: () -> Unit,
                                     library: () -> Unit, documents: () -> Unit, start: (Boolean) -> Unit) {
         val selected = NexusCreatorEntry.draft(draft.profile)
-        val eligible = selected && draft.objective.trim().length in 2..2000 && draft.originals.size in 1..draft.limit
+        val eligible = selected && draft.objective.trim().length >= 2 && draft.originals.size in 1..draft.limit
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedButton(onClick = roles, modifier = Modifier.fillMaxWidth(), enabled = !busy) {
                 Text(if (selected) roleTitle(draft.profile) else "Choose a file type", Modifier.weight(1f))
@@ -321,16 +342,11 @@ class NexusCreatorActivity : ComponentActivity() {
             }
             Text(if (selected) capability(draft.profile) else "Start with an objective and local originals. No prepared package is needed to begin.",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            OutlinedTextField(draft.objective, { draft.objective = it.take(2000) }, enabled = !busy,
+            OutlinedTextField(draft.objective, { draft.objective = it }, enabled = !busy,
                 modifier = Modifier.fillMaxWidth(), label = { Text("What should the file capture?") }, minLines = 2, maxLines = 5)
-            Text("Originals · " + draft.originals.size + " / " + draft.limit, style = MaterialTheme.typography.titleMedium)
-            if (draft.profile != "K06") Text("Local files only · up to 512 MiB total", style = MaterialTheme.typography.bodySmall)
-            draft.originals.forEach { row ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(row.label, Modifier.weight(1f), maxLines = 3, overflow = TextOverflow.Ellipsis)
-                    TextButton(onClick = { draft.originals = draft.originals - row }, enabled = !busy) { Text("Remove") }
-                }
-            }
+            Text("Originals · " + draft.originals.size + if(draft.profile=="K06")" / 1" else "", style = MaterialTheme.typography.titleMedium)
+            if (draft.profile != "K06") Text("Local originals are read incrementally and pinned by exact content.", style = MaterialTheme.typography.bodySmall)
+            OriginalRoster(draft.originals,if(busy)null else { row->draft.originals=draft.originals-row })
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = library, enabled = !busy, modifier = Modifier.weight(1f)) { Text("Library") }
                 OutlinedButton(onClick = documents, enabled = !busy && draft.originals.size < draft.limit,
@@ -341,8 +357,8 @@ class NexusCreatorActivity : ComponentActivity() {
                     true -> {
                         Text(NexusCreatorFit.component(draft.profile), style = MaterialTheme.typography.titleMedium)
                         Text(NexusCreatorFit.needs(draft.profile), style = MaterialTheme.typography.bodyMedium)
-                        Text("Experimental fit · " + NexusCreatorCurriculum.STEPS + " steps. This trains one component, not a finished file.", style = MaterialTheme.typography.bodyMedium)
-                        Button(onClick = { start(true) }, enabled = eligible && !busy, modifier = Modifier.fillMaxWidth()) {
+                        Text("Experimental fit · " + NexusCreatorCurriculum.STEPS + " steps for up to " + NexusCreatorCurriculum.STEPS + " originals. For ordinary learning, use Train on the Executable. This private study is not a finished file.", style = MaterialTheme.typography.bodyMedium)
+                        Button(onClick = { start(true) }, enabled = eligible && draft.originals.size <= NexusCreatorCurriculum.STEPS && !busy, modifier = Modifier.fillMaxWidth()) {
                             Text("Review private learning")
                         }
                     }
@@ -440,7 +456,7 @@ class NexusCreatorActivity : ComponentActivity() {
                 if (task.profile == "K06" && !task.inFlight) CreatorMotionDraft(task)
                 HorizontalDivider()
                 Text("Originals", style = type.titleMedium)
-                task.originals.forEach { Text(it.label, style = type.bodyMedium) }
+                OriginalRoster(task.originals)
             }
             CreatorPin("Job", task.id)
             Spacer(Modifier.height(16.dp))

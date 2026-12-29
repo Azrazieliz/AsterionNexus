@@ -815,6 +815,7 @@ internal object NexusPersonalUnderstanding {
     }
     fun recordFeatureRating(c:Context,work:Work,feature:Facet,score:Int?,eventId:String,observedAt:Long):Long {
         val w=canonical(work.copy(representations=emptyList()));val f=canonical(feature);val id=workKey(w)
+        require(f.role!="owner-quality-dimension"||score==null||score in 0..100)
         return submit(c,eventId,observedAt,"feature","feature:"+id+":"+term(f),w.domain,id,score,
             JSONObject().put("work",workJson(w)).put("facet",facetJson(f))){db,r,effective->
             if(effective){val next=merge(db,w,r,observedAt,true);changedFacet(db,next.domain,f,r)}
@@ -2859,13 +2860,14 @@ internal object NexusPersonalUnderstanding {
             }
             val groups=direct.groupBy{it.first}.values.map{a->a.map{it.second}.average() to a.maxBy{it.third.second}.third}
             if(groups.isNotEmpty()){
-                val mean=groups.map{it.first}.average();val positive=groups.count{it.first>0};val negative=groups.count{it.first<0}
-                return annotate(conclusion(f,mean/100.0,min(0.95,groups.size/4.0),positive,negative,
+                val technical=f.role=="owner-quality-dimension";val midpoint=if(technical)50.0 else 0.0
+                val mean=groups.map{it.first}.average();val positive=groups.count{it.first>midpoint};val negative=groups.count{it.first<midpoint}
+                return annotate(conclusion(f,(mean-midpoint)/(if(technical)50.0 else 100.0),min(0.95,groups.size/4.0),positive,negative,
                     groups.map{it.second.first},ctx,groups.maxOf{it.second.second},
                     if(f.role=="owner-quality-dimension")"owner-quality-dimension" else "owner-feature")
                     .put("temporalEvolution",temporalTrend(direct.groupBy{it.first}.values.map{items->
                         val point=items.maxBy{it.third.second}
-                        DatedEffect(point.second,point.third.second,point.third.second,listOf(point.third.first),setOf(point.first))
+                        DatedEffect(point.second-midpoint,point.third.second,point.third.second,listOf(point.third.first),setOf(point.first))
                     },10.0).put("revisedJudgments",featureRevisions(db,d,k,ctx))))
             }
             // Owner comparisons are ordinal, never converted into absolute

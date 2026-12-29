@@ -93,16 +93,22 @@ class LocalDatabase @JvmOverloads constructor(
     private fun resetObsoletePersonalRatings(db:SQLiteDatabase){
         FusionDatabaseSchema.ensureArtifacts(db)
         CorePreferenceEvidence.install(db)
-        val rows=db.rawQuery("""SELECT image_id,metadata_json FROM fusion_image_profiles
-            WHERE metadata_json LIKE '%precision_overall%' OR metadata_json LIKE '%precision_rating_reapproval_required%'""",null).use{q->
-            buildList{while(q.moveToNext())add(q.getInt(0) to q.getString(1))}
-        }
-        for((image,raw) in rows){
-            val data=org.json.JSONObject(raw.ifBlank{"{}"})
-            for(key in listOf("precision_overall_set","precision_overall_score","precision_overall_updated_at_ms",
-                "precision_overall_scale","precision_rating_reapproval_required"))data.remove(key)
-            db.execSQL("UPDATE fusion_image_profiles SET rating=?,metadata_json=? WHERE image_id=?",
-                arrayOf(PersonalRating.UNRATED,data.toString(),image))
+        var after=0
+        while(true){
+            val rows=db.rawQuery("""SELECT image_id,metadata_json FROM fusion_image_profiles WHERE image_id>?
+                AND (metadata_json LIKE '%precision_overall%' OR metadata_json LIKE '%precision_rating_reapproval_required%')
+                ORDER BY image_id LIMIT 256""",arrayOf(after.toString())).use{q->
+                buildList{while(q.moveToNext())add(q.getInt(0) to q.getString(1))}
+            }
+            if(rows.isEmpty())break
+            for((image,raw) in rows){
+                val data=org.json.JSONObject(raw.ifBlank{"{}"})
+                for(key in listOf("precision_overall_set","precision_overall_score","precision_overall_updated_at_ms",
+                    "precision_overall_scale","precision_rating_reapproval_required"))data.remove(key)
+                db.execSQL("UPDATE fusion_image_profiles SET rating=?,metadata_json=? WHERE image_id=?",
+                    arrayOf(PersonalRating.UNRATED,data.toString(),image))
+            }
+            after=rows.last().first
         }
         // Raw rating columns are legacy display projections; presence is
         // still determined by explicit metadata. Set all obsolete values to

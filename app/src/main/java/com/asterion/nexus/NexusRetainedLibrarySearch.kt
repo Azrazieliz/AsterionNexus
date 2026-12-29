@@ -25,19 +25,19 @@ import kotlinx.coroutines.runInterruptible
     val prefs=remember{c.getSharedPreferences("nexus_retained_search_view_v1",android.content.Context.MODE_PRIVATE)}
     var name by rememberSaveable{mutableStateOf(prefs.getString("name","").orEmpty())}
     var mime by rememberSaveable{mutableStateOf(prefs.getString("mime","").orEmpty())}
-    var source by rememberSaveable{mutableStateOf(prefs.getString("source","").orEmpty())}
     var minimum by rememberSaveable{mutableStateOf(prefs.getString("minimum","").orEmpty())}
     var maximum by rememberSaveable{mutableStateOf(prefs.getString("maximum","").orEmpty())}
     var order by rememberSaveable{mutableStateOf(prefs.getString("order","Observation order")
         .takeIf{it in NexusRetainedLibraryQuery.orders}?:"Observation order")}
     var pin by remember{mutableStateOf<NexusRetainedLibraryQuery.Pin?>(null)}
-    var availableSources by remember{mutableStateOf<List<NexusRetainedLibraryQuery.Source>>(emptyList())}
     var cursor by remember{mutableStateOf<NexusRetainedLibraryQuery.Cursor?>(null)}
+    var pageStart by remember{mutableStateOf<NexusRetainedLibraryQuery.Cursor?>(null)}
+    val earlier=remember{mutableStateListOf<NexusRetainedLibraryQuery.Cursor?>()}
+    val listState=androidx.compose.foundation.lazy.rememberLazyListState()
     var rows by remember{mutableStateOf<List<NexusRetainedLibraryQuery.Row>>(emptyList())}
     var busy by remember{mutableStateOf(false)}
     var error by remember{mutableStateOf("")}
     var mimeMenu by remember{mutableStateOf(false)}
-    var sourceMenu by remember{mutableStateOf(false)}
     var orderMenu by remember{mutableStateOf(false)}
     var labels by remember{mutableStateOf(emptyMap<String,String>())}
     var cloudScopes by remember{mutableStateOf(emptyMap<String,String>())}
@@ -52,17 +52,20 @@ import kotlinx.coroutines.runInterruptible
         "terabox"->"TeraBox"
         else->"Device folder"
     }
-    fun invalidate(){pin=null;rows=emptyList();cursor=null;changed=false;observation=""}
-    fun search(more:Boolean=false){
-        if(busy)return
+    fun invalidate(){pin=null;rows=emptyList();cursor=null;pageStart=null;earlier.clear();changed=false;observation=""}
+    fun search(more:Boolean=false,back:Boolean=false){
+        if(busy||more&&cursor==null||back&&earlier.isEmpty())return
+        require(!more||!back)
+        val start=if(more)cursor else if(back)earlier.last() else null
+        val continuation=more||back
         busy=true;error=""
         tasks.launch{
             try{
                 val previous=pin
-                val filter=if(more)checkNotNull(previous).filter else NexusRetainedLibraryQuery.Filter(name.trim(),mime,source,
+                val filter=if(continuation)checkNotNull(previous).filter else NexusRetainedLibraryQuery.Filter(name.trim(),mime,"",
                     minimum.takeIf{it.isNotBlank()}?.toLong(),maximum.takeIf{it.isNotBlank()}?.toLong(),order)
                 val result=runInterruptible(Dispatchers.IO){
-                    val p=if(more)checkNotNull(previous) else NexusRetainedLibraryQuery.open(c,filter)
+                    val p=if(continuation)checkNotNull(previous) else NexusRetainedLibraryQuery.open(c,filter)
                     val connected=NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)).associateBy{it.id}
                     val accounts=com.openlocal.office.core.FgTeraboxClient.accounts(c).associate{it.scope to it.label}
                     val names=p.sources.associate{item->
@@ -78,14 +81,20 @@ import kotlinx.coroutines.runInterruptible
                         connected[item.collection]?.takeIf{item.kind=="terabox"&&it.kind==item.kind&&
                             it.connectionEpoch==item.connectionEpoch}?.let{item.collection to it.account}
                     }.toMap()
-                    Triple(p,NexusRetainedLibraryQuery.page(c,p,if(more)cursor else null),names to clouds)
+                    Triple(p,NexusRetainedLibraryQuery.page(c,p,start),names to clouds)
                 }
-                pin=result.first;availableSources=result.first.sources;cursor=result.second.next
+                pin=result.first;cursor=result.second.next
                 labels=result.third.first;cloudScopes=result.third.second
-                if(!more)changed=false
+                if(!continuation)changed=false
                 if(result.first.incomplete.isEmpty())observation=""
-                rows=if(more)rows+result.second.rows else result.second.rows
-                if(!more)prefs.edit().putString("name",name).putString("mime",mime).putString("source",source)
+                // The exact pinned keyset traverses every retained match.
+                // Keep one bounded display page, not millions of Row models;
+                // the preceding start cursors permit going back without a
+                // fresh inventory scan or a global OFFSET.
+                if(more)earlier.add(pageStart) else if(back)earlier.removeAt(earlier.lastIndex) else earlier.clear()
+                pageStart=start;rows=result.second.rows
+                listState.scrollToItem(0)
+                if(!continuation)prefs.edit().putString("name",name).putString("mime",mime).remove("source")
                     .putString("minimum",minimum).putString("maximum",maximum).putString("order",order).apply()
             }catch(cancelled:CancellationException){throw cancelled}
             catch(e:Exception){
@@ -120,7 +129,6 @@ import kotlinx.coroutines.runInterruptible
     // Hide the old rows across app switches; recheck only local grants and
     // the pinned journal, without rebuilding or repaging a valid snapshot.
     val lifecycle=androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-    val listState=androidx.compose.foundation.lazy.rememberLazyListState()
     var paused by remember(lifecycle){mutableStateOf(false)}
     var recheck by remember(lifecycle){mutableStateOf(false)}
     val selectionTasks=rememberCoroutineScope()
@@ -152,7 +160,7 @@ import kotlinx.coroutines.runInterruptible
             invalidate()
             error="Saved Library access changed or is unavailable. Search again."
         }
-        if(pin==null){labels=emptyMap();cloudScopes=emptyMap();availableSources=emptyList()}
+        if(pin==null){labels=emptyMap();cloudScopes=emptyMap()}
         recheck=false
     }
     LaunchedEffect(Unit){search()}
@@ -185,7 +193,7 @@ import kotlinx.coroutines.runInterruptible
                 val next=runInterruptible(Dispatchers.IO){NexusRetainedLibraryQuery.open(c,current.filter)}
                 val sourceStates=next.selected.associate{it.collection to it.state}
                 if(current.selected.any{sourceStates[it.collection]!=it.state}){
-                    if(rows.size>64)changed=true else search()
+                    if(earlier.isNotEmpty())changed=true else search()
                     return@LaunchedEffect
                 }
             }
@@ -204,7 +212,7 @@ import kotlinx.coroutines.runInterruptible
         return
     }
     Column(modifier.padding(horizontal=8.dp)){
-        val activeFilters=listOf(mime,source,minimum,maximum).count{it.isNotBlank()}
+        val activeFilters=listOf(mime,minimum,maximum).count{it.isNotBlank()}
         val focus=androidx.compose.ui.platform.LocalFocusManager.current
         fun submit(){focus.clearFocus();filterPanel=false;search()}
         Text("Saved Library",color=NexusVisual.text,style=MaterialTheme.typography.titleMedium)
@@ -225,7 +233,7 @@ import kotlinx.coroutines.runInterruptible
                 }
             }
             if(activeFilters>0||name.isNotEmpty()||order!="Observation order")TextButton(enabled=!busy,onClick={
-                name="";mime="";source="";minimum="";maximum="";order="Observation order";invalidate();submit()
+                name="";mime="";minimum="";maximum="";order="Observation order";invalidate();submit()
             }){Text("Clear")}
             TextButton(enabled=!busy,onClick={filterPanel=!filterPanel}){
                 Text(if(filterPanel)"Hide filters" else if(activeFilters==0)"Filters" else "Filters · "+activeFilters)
@@ -238,17 +246,6 @@ import kotlinx.coroutines.runInterruptible
                 DropdownMenu(mimeMenu,{mimeMenu=false}){
                     for(value in listOf("","image/","video/","audio/","text/","application/","model/"))
                         DropdownMenuItem(text={Text(value.ifBlank{"All media"})},onClick={mime=value;mimeMenu=false;invalidate()})
-                }
-            }
-            Box(Modifier.weight(1f)){
-                val choices=availableSources
-                OutlinedButton(enabled=!busy,onClick={sourceMenu=true}){Text(if(source.isEmpty())"All sources"
-                    else choices.firstOrNull{it.collection==source}?.let(::label)?:"Choose source",maxLines=1)}
-                DropdownMenu(sourceMenu,{sourceMenu=false}){
-                    DropdownMenuItem(text={Text("All sources")},onClick={source="";sourceMenu=false;invalidate()})
-                    choices.forEach{item->
-                        DropdownMenuItem(text={Text(label(item))},onClick={source=item.collection;sourceMenu=false;invalidate()})
-                    }
                 }
             }
             TextButton(enabled=!busy,onClick={submit()}){Text("Apply")}
@@ -357,7 +354,13 @@ import kotlinx.coroutines.runInterruptible
                         }
                     })
             }
-            if(cursor!=null)item{TextButton(enabled=!busy,onClick={search(true)}){Text("More retained matches")}}
+            if(earlier.isNotEmpty()||cursor!=null)item{
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
+                    TextButton(enabled=!busy&&earlier.isNotEmpty(),onClick={search(back=true)}){Text("Previous")}
+                    Text("Page ${earlier.size+1}",style=MaterialTheme.typography.bodySmall)
+                    TextButton(enabled=!busy&&cursor!=null,onClick={search(more=true)}){Text("More matches")}
+                }
+            }
             val current=pin
             if(current!=null&&rows.isEmpty()&&!busy&&cursor==null)item{Text(current.emptyMessage())}
         }

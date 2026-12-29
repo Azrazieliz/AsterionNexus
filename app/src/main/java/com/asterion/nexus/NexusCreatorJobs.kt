@@ -28,6 +28,7 @@ import java.util.concurrent.TimeUnit
 internal object NexusCreatorJobs {
     private const val MAX_RECORD = 384 * 1024
     private val signals = mutableMapOf<String, CancellationSignal>()
+    private val activeInputs = mutableMapOf<String,NexusCreatorTask>()
     private val version = MutableStateFlow(0L)
     val changes = version.asStateFlow()
 
@@ -40,11 +41,16 @@ internal object NexusCreatorJobs {
         return AtomicFile(File(root(c), "$id.json"))
     }
 
+    private fun inputs(c: Context,id:String):AtomicFile{
+        require(NexusCreatorTask.validId(id))
+        return AtomicFile(File(root(c),"$id.inputs"))
+    }
+
     private fun ids(c: Context): List<String> = checkNotNull(root(c).list()).asSequence()
         .map { it.removeSuffix(".bak").removeSuffix(".json") }
         .filter { NexusCreatorTask.validId(it) }.distinct().toList()
 
-    private fun read(c: Context, id: String): NexusCreatorTask? {
+    private fun read(c: Context, id: String, known:NexusCreatorTask?=null): NexusCreatorTask? {
         val record = file(c, id)
         try {
             return record.openRead().use {
@@ -53,7 +59,20 @@ internal object NexusCreatorJobs {
                 val bytes = ByteArray(size.toInt())
                 java.io.DataInputStream(it).readFully(bytes)
                 require(it.read() == -1)
-                NexusCreatorTask.read(id, JSONObject(String(bytes, Charsets.UTF_8)))
+                val row=JSONObject(String(bytes, Charsets.UTF_8))
+                if(row.getInt("version")!=3)NexusCreatorTask.read(id,row)
+                else{
+                    val digest=row.getString("inputDigest")
+                    // A worker already verified the immutable input once.
+                    // Ordinary progress still rereads every mutable receipt
+                    // and checks the exact same input pin without O(n) I/O.
+                    val selected=if(known?.id==id&&known.inputDigest==digest)known.objective to known.originals
+                    else NexusCreatorInputs.read(inputs(c,id),id).let{
+                        require(it.digest==digest){"The saved Creator input manifest changed"}
+                        it.objective to it.originals
+                    }
+                    NexusCreatorTask.read(id,row,selected)
+                }
             }
         } catch (missing: FileNotFoundException) {
             if (record.baseFile.exists()) throw missing
@@ -64,8 +83,12 @@ internal object NexusCreatorJobs {
     /** All journal mutations and signal registration are serialized. Never
      * hold this monitor across a provider, WorkManager or native call. */
     private fun save(c: Context, task: NexusCreatorTask): NexusCreatorTask {
-        val next = task.copy(updated = System.currentTimeMillis())
-        val bytes = next.encode().toString().toByteArray(Charsets.UTF_8)
+        val retained=if(task.inputDigest==null){
+            val manifest=NexusCreatorInputs.install(inputs(c,task.id),task)
+            task.copy(inputDigest=manifest.digest,originals=manifest.originals)
+        }else task
+        val next = retained.copy(updated = System.currentTimeMillis())
+        val bytes = next.metadata().toString().toByteArray(Charsets.UTF_8)
         require(bytes.size <= MAX_RECORD)
         val record = file(c, next.id)
         val stream = record.startWrite()
@@ -76,7 +99,7 @@ internal object NexusCreatorJobs {
             record.failWrite(stream)
             throw error
         }
-        check(read(c, next.id) == next)
+        check(read(c, next.id, next) == next)
         version.update { it + 1 }
         return next
     }
@@ -85,7 +108,7 @@ internal object NexusCreatorJobs {
     fun history(c: Context): History {
         var damaged = 0
         val rows = ids(c).mapNotNull { id ->
-            try { synchronized(this) { read(c, id) } } catch (_: Exception) { damaged++; null }
+            try { synchronized(this) { read(c, id,activeInputs[id]) } } catch (_: Exception) { damaged++; null }
         }
         return History(rows.sortedByDescending { it.updated }, damaged)
     }
@@ -280,10 +303,10 @@ internal object NexusCreatorJobs {
                 if (current.inFlight) save(c, current.interrupted())
                 return
             }
-            save(c, start).also { signals[it.workName] = signal }
+            save(c, start).also { signals[it.workName] = signal;activeInputs[id]=it }
         }
         fun update(change: (NexusCreatorTask) -> NexusCreatorTask) = synchronized(this) {
-            val latest = read(c, id)
+            val latest = read(c, id, task)
             if (latest?.attempt == attempt && signals[task.workName] === signal) {
                 val next = change(latest)
                 if (next != latest) save(c, next)
@@ -312,7 +335,7 @@ internal object NexusCreatorJobs {
             update { if (signal.isCanceled) it.interrupted() else
                 it.failed("The Creator stopped without a valid receipt. Check the inputs and resume.") }
         } finally {
-            synchronized(this) { signals.remove(task.workName) }
+            synchronized(this) { signals.remove(task.workName);activeInputs.remove(id) }
         }
     }
 }

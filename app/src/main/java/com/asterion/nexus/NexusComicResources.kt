@@ -51,6 +51,16 @@ internal object NexusComicResources {
         if(estimate(width,height)>budget(context))throw NexusPhoneBudget.NotReady(NexusPhoneBudget.Readiness.MEMORY)
     }
 
+    /** A clean reading ZIP contains each finished page once, not the
+     * per-page review receipts. Its real reader directory budget is the
+     * appropriate resource admission, without imposing the draft's
+     * doubled entry count on a permanent edition. */
+    fun readingDirectory(context:Context,count:Int){
+        require(count>0)
+        require(count<=250_000){"The actual ZIP reader directory is unsupported"}
+        if(count*4096L+8L*MIB>budget(context))throw NexusPhoneBudget.NotReady(NexusPhoneBudget.Readiness.MEMORY)
+    }
+
     fun directory(context:Context,count:Int) {
         require(count>0)
         // Each page has a PNG and a receipt. The ZIP reader admits at most

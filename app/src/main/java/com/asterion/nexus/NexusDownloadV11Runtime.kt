@@ -949,9 +949,11 @@ internal object NexusDownloadV11Runtime {
         val prior=store.previousMemberReceipt(claim.work.id,m.id)?:return null
         val metadata=store.previousMemberReceiptMetadata(claim.work.id,m.id)?.let(::json)?:return null
         val member=metadata.optJSONObject("archiveMembers")?.optJSONObject(m.id)?:return null
-        val entry=member.optString("path");val expected=member.optString("sha256");val bytes=member.optLong("bytes",-1L)
-        if((entry.isBlank()&&member.optString("kind").isBlank())||bytes<=0||!expected.matches(Regex("[0-9a-f]{64}"))||
-            m.bytes?.let{it!=bytes}==true||m.sha256?.let{!it.equals(expected,true)}==true)return null
+        val source=NexusDownloadV11EnglishAdmission.sourceProof(member)?:return null
+        val known=store.knownOriginal(claim,m.id)
+        if((member.optString("path").isBlank()&&member.optString("kind").isBlank())||
+            m.bytes?.let{it!=source.bytes}==true||m.sha256?.let{!it.equals(source.sha256,true)}==true||
+            known?.let{it.first!=source.sha256||it.second!=source.bytes}==true)return null
         if(store.memberReceipts(claim.work.id,m.id).none{it.account==prior.account&&it.remoteId==prior.remoteId&&it.sha256==prior.sha256})return null
         return BookInput(prior,member)
     }
@@ -977,6 +979,9 @@ internal object NexusDownloadV11Runtime {
                                   store:NexusDownloadV11Store,target:File,seals:ConcurrentHashMap<String,BookSeal>,stop:()->Boolean):Boolean{
         val input=bookInput(claim,m,store)?:return false
         val member=input.metadata
+        // Translated reading bytes are not original source bytes. Their
+        // separate retained-page/component route handles actual reuse.
+        if(member.optBoolean("englishDerived"))return false
         val entry=member.optString("path");val expected=member.getString("sha256");val bytes=member.getLong("bytes")
         val archive=bookArchive(c,input,dir,seals,stop)
         if(member.optString("kind").isNotBlank()){
@@ -1045,7 +1050,7 @@ internal object NexusDownloadV11Runtime {
             return file to sha
         }finally{reservations.remove(reservationKey)}
     }
-    private fun directReusable(work:Work,m:Member,a:Adapter):Boolean=a!==NexusDownloadV11Specialist&&!a.requiresCompleteAssembly(work)&&
+    private fun directReusable(work:Work,m:Member,a:Adapter):Boolean=(m.destinationModule?:work.module)!="Books"&&a!==NexusDownloadV11Specialist&&!a.requiresCompleteAssembly(work)&&
         (m.method in setOf("direct","pixiv-original","x-original")||a===NexusDownloadV11Torrents)&&
         m.mime.substringBefore('/') in setOf("image","video","audio")
     /** Two unrelated source entries can discover identical bytes only after
@@ -1149,7 +1154,8 @@ internal object NexusDownloadV11Runtime {
         finally{pulse.cancel(true);renewal.shutdownNow();store.close()}
     }
     private data class MemberIntake(val member:Member,val file:File?,val sha:String?,val reuse:NexusDownloadV11Store.Published?,
-                                    val retained:NexusDownloadV11Specialist.RetainedBookPage?=null)
+                                    val retained:NexusDownloadV11Specialist.RetainedBookPage?=null,
+                                    val english:NexusDownloadV11Specialist.RetainedEnglishChapter?=null)
     private fun runClaimLeased(c:Context,claim:NexusDownloadV11Store.Claim,agentStop:()->Boolean,permits:Semaphore,first:NexusDownloadV11Concurrency.FirstTurns,
                                store:NexusDownloadV11Store,lost:AtomicBoolean,authority:()->Boolean){
         val w=claim.work
@@ -1205,6 +1211,7 @@ internal object NexusDownloadV11Runtime {
                 val groupDir=File(dir,digest(group.joinToString("\u0000"){it.id})).canonicalFile.also{check(it.isDirectory||it.mkdirs()||it.isDirectory)}
                 val bookSeals=ConcurrentHashMap<String,BookSeal>()
                 val retainedPages=linkedMapOf<String,NexusDownloadV11Specialist.RetainedBookPage>()
+                val englishChapters=linkedMapOf<String,NexusDownloadV11Specialist.RetainedEnglishChapter>()
                 // Proof of the receiving root is checked before fetching new
                 // originals, not after accumulating undeliverable phone data.
                 val routes=group.groupBy{it.destinationModule?:w.module}
@@ -1240,12 +1247,20 @@ internal object NexusDownloadV11Runtime {
                         store.observeOriginal(claim,m.id,candidate.sha256,candidate.bytes)
                         MemberIntake(m,null,null,NexusDownloadV11Store.Published(listOf(m.id),candidate))
                     }else{
-                        val leaf=if(completeAssembly&&w.module=="Books")bookInput(claim,m,store)?.let{input->
+                        val prior=if(completeAssembly&&w.module=="Books")bookInput(claim,m,store)else null
+                        val derived=if(prior!=null&&m.name.endsWith(".epub",true)&&
+                            prior.metadata.optString("kind") in setOf("english-whole-archive-v1","english-chapter-epub-v1")){
+                            val archive=bookArchive(c,prior,groupDir,bookSeals,{stop()||!stagingSpace(c)})
+                            val target=File(groupDir,digest(m.id)+".retained-english.epub")
+                            NexusDownloadV11Specialist.restoreEnglishChapter(archive,prior.metadata,target,{stop()||!stagingSpace(c)})
+                        }else null
+                        if(derived!=null)return@withSpareLane MemberIntake(m,derived.file,hash(derived.file,stop),null,english=derived)
+                        val leaf=prior?.let{input->
                             if(input.metadata.optString("kind").isNotBlank())null else {
                                 val archive=bookArchive(c,input,groupDir,bookSeals,{stop()||!stagingSpace(c)})
                                 NexusDownloadV11Specialist.retainedPage(w,m,archive,input.metadata)
                             }
-                        }else null
+                        }
                         if(leaf!=null) MemberIntake(m,null,null,null,leaf)
                         else{
                             val (file,sha)=staged(c,claim,m,groupDir,store,a,bookSeals,stop)
@@ -1256,13 +1271,14 @@ internal object NexusDownloadV11Runtime {
                 for(member in acquired){
                     member.reuse?.let(published::add)
                     member.retained?.let{retainedPages[member.member.id]=it}
+                    member.english?.let{englishChapters[member.member.id]=it}
                     member.file?.let{file->files[member.member.id]=file;hashes[file.canonicalFile]=checkNotNull(member.sha)}
                 }
                 val disposable=mutableListOf<File>()
                 if(files.isNotEmpty()||retainedPages.isNotEmpty()){
                     val processing=if(completeAssembly||a===NexusDownloadV11Specialist&&w.module in setOf("Games","3D Assets"))w
                         else w.copy(members=group.filter{files.containsKey(it.id)})
-                    val outputs=if(retainedPages.isNotEmpty())NexusDownloadV11Specialist.assembleBook(w,files,groupDir,stop,retainedPages)
+                    val outputs=if(retainedPages.isNotEmpty()||englishChapters.isNotEmpty())NexusDownloadV11Specialist.assembleBook(w,files,groupDir,stop,retainedPages)
                         else a.outputs(c,claim.source,processing,files,groupDir,stop)
                     check(outputs.isNotEmpty()&&outputs.flatMap{it.memberIds}.toSet()==files.keys+retainedPages.keys){"Output roster does not account for every acquired member"}
                     val deliveries=NexusDownloadV11Concurrency.withSpareLane(outputs,permits,borrow&&first.secondaryAllowed(claim.work.module),stop){raw->
@@ -1270,16 +1286,32 @@ internal object NexusDownloadV11Runtime {
                         checkActive(stop);check(store.isCurrent(claim));require(under(canonical.file,dir)&&canonical.file.isFile){"Output is outside the private workspace"}
                         val retainedHash=hashes[canonical.file.canonicalFile]
                         if(retainedHash==null)verifyFormat(canonical.file,canonical.mime,stop)
-                        val sha=retainedHash?:hash(canonical.file,stop)
+                        val sourceSha=retainedHash?:hash(canonical.file,stop)
                         val provenance=json(canonical.metadata)
                         provenance.optJSONObject("archiveMembers")?.let{members->
                             for((id,file) in files){members.optJSONObject(id)?.let{entry->
                                 entry.put("sha256",checkNotNull(hashes[file.canonicalFile])).put("bytes",file.length())
+                                englishChapters[id]?.let{derived->
+                                    require(file.canonicalFile==derived.file.canonicalFile)
+                                    entry.put("englishDerived",true).put("sourceSha256",derived.sourceSha256)
+                                        .put("sourceBytes",derived.sourceBytes)
+                                        .put("kind",if(entry.optString("kind")=="whole-archive-v1")"english-whole-archive-v1" else "english-chapter-epub-v1")
+                                }
                             }}
                         }
-                        val prepared=canonical.copy(metadata=provenance.toString())
+                        val original=canonical.copy(metadata=provenance.toString())
+                        // Apply receiving-module rules even when Torrents or
+                        // a custom mixed work supplied the source bytes.
+                        val (prepared,sha)=if(original.module=="Books"){
+                            val language=provenance.optString("language").ifBlank{
+                                original.memberIds.mapNotNull{id->w.members.singleOrNull{it.id==id}?.let{json(it.metadata).optString("language").takeIf(String::isNotBlank)}}
+                                    .distinct().singleOrNull()?:json(w.metadata).optString("language")
+                            }
+                            NexusDownloadV11EnglishAdmission.prepare(c,original,sourceSha,language,groupDir,stop)
+                        }else original to sourceSha
                         val output=if(w.module=="Books")NexusDownloadV11BookReplacement.prepare(c,store,w,prepared,files,
-                            hashes+mapOf(prepared.file.canonicalFile to sha),groupDir,stop,retainedPages)else NexusDownloadV11MediaReplacement.prepare(c,store,w,prepared,sha,groupDir,stop)
+                            hashes+mapOf(prepared.file.canonicalFile to sha),groupDir,stop,retainedPages,englishChapters)
+                            else NexusDownloadV11MediaReplacement.prepare(c,store,w,prepared,sha,groupDir,stop)
                         check(!store.isRemovedOriginal(sha,output.file.length())){"This exact output was deliberately removed"}
                         if(claim.referenceOnly){
                             val expected=w.members.single()
@@ -1308,6 +1340,10 @@ internal object NexusDownloadV11Runtime {
                 if(!completeAssembly){
                     for(member in group)store.clearStage(claim,member.id)
                     for(file in (files.values+disposable).distinct())if(under(file,dir))file.delete()
+                    // This exact group is committed; no unrelated torrent
+                    // member or deferred group can need its private English
+                    // conversion/output sidecars now.
+                    if(under(groupDir,dir))groupDir.deleteRecursively()
                 }
                 changed(c)
             }
