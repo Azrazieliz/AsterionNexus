@@ -21,9 +21,10 @@ internal object NexusUnknownSubjectReconsideration {
     private fun idle(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref):Boolean{
         val state=idle?:return false
         if(state.ref!=ref||state.k07!=NexusPhoneBudget.generation("K07")||System.currentTimeMillis()-state.at !in 0..10L*60*1000)return false
-        return !db.rawQuery("SELECT 1 FROM nx_unknown_reconsider_pending WHERE due<=? LIMIT 1",arrayOf(System.currentTimeMillis().toString())).use{it.moveToFirst()}
+        val now=System.currentTimeMillis().toString()
+        return !db.rawQuery("SELECT 1 FROM nx_unknown_reconsider_pending WHERE due<=? UNION ALL SELECT 1 FROM nx_unknown_group_eligible WHERE due<=? LIMIT 1",arrayOf(now,now)).use{it.moveToFirst()}
     }
-    private fun install(db:SQLiteDatabase){
+    internal fun install(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE IF NOT EXISTS nx_unknown_reconsider_cursor(
             slot INTEGER PRIMARY KEY CHECK(slot=1),scope TEXT NOT NULL,after_group TEXT NOT NULL,complete INTEGER NOT NULL)""")
         db.execSQL("""CREATE TABLE IF NOT EXISTS nx_unknown_reconsider_pending(
@@ -52,11 +53,63 @@ internal object NexusUnknownSubjectReconsideration {
         val originals=(0 until roots.length()).map(roots::getString)
         return originals.size>=2&&originals.distinct().size==originals.size&&originals.all(p.sha::matches)&&sha !in originals
     }
+    /** Threshold events may arrive behind the keyset (or after it finishes).
+     * Drain only a bounded page, with the same prior-proof/current-roster
+     * admission as the ordinary keyset. A conflicting pending proof keeps
+     * the event temporarily held; it cannot silently disappear. */
+    internal fun advanceEligibility(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,scope:String,roster:NexusCoreRecognitionNative.RecognitionRoster):Boolean{
+        val now=System.currentTimeMillis()
+        val rows=db.rawQuery("""SELECT group_id,anchor,proof FROM nx_unknown_group_eligible
+            WHERE due<=? ORDER BY due,group_id LIMIT 32""",arrayOf(now.toString())).use{r->buildList{
+            while(r.moveToNext())add(Work(r.getInt(1),r.getString(2),r.getString(0)))
+        }}
+        if(rows.isEmpty())return false
+        var progressed=false
+        db.beginTransactionNonExclusive();try{
+            for(work in rows){
+                val group=checkNotNull(work.group)
+                val args=arrayOf(group,work.image.toString(),work.proof)
+                val evidence=db.rawQuery("""SELECT n.evidence,a.state,a.organization_complete
+                    FROM nx_unknown_group g JOIN nx_unknown_view v ON v.image=g.anchor AND v.proof=g.anchor_proof AND v.scope=g.scope
+                    JOIN fusion_native_recognition_evidence n ON n.image_id=v.image AND n.proof=v.proof AND n.edition=? AND n.authority=?
+                    LEFT JOIN fusion_automation_state a ON a.image_id=v.image
+                    WHERE g.id=? AND g.anchor=? AND g.anchor_proof=? AND g.member_count>=3""",
+                    arrayOf(ref.edition,ref.authority.toString(),*args)).use{r->
+                    if(!r.moveToFirst())null else Triple(runCatching{JSONObject(r.getString(0))}.getOrNull(),r.getString(1),r.getInt(2))
+                }
+                val current=evidence?.first
+                val eligible=current!=null&&changed(current,roster)&&NexusUnknownSubjectDiscovery.unknown(current)&&p.digest(current)==work.proof
+                var hold=false
+                if(eligible){
+                    // Review-pending observations already have an ordinary recognition route.
+                    // Retain the event until archived organization actually completes.
+                    if(evidence?.second!="complete"||evidence?.third!=1)hold=true
+                    else{
+                        enqueue(db,work,scope)
+                        // A different pending proof is not a receipt for this event.
+                        hold=!db.rawQuery("""SELECT 1 FROM nx_unknown_reconsider_attempt WHERE image=? AND scope=? AND prior_proof=?
+                            UNION ALL SELECT 1 FROM nx_unknown_reconsider_pending WHERE image=? AND scope=? AND proof=? LIMIT 1""",
+                            arrayOf(work.image.toString(),scope,work.proof,work.image.toString(),scope,work.proof)).use{it.moveToFirst()}
+                    }
+                }
+                if(hold)db.execSQL("UPDATE nx_unknown_group_eligible SET due=? WHERE group_id=? AND anchor=? AND proof=?",
+                    arrayOf(now+30L*60*1000,group,work.image,work.proof))
+                else{db.delete("nx_unknown_group_eligible","group_id=? AND anchor=? AND proof=?",args);progressed=true}
+            }
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        return progressed
+    }
+    private fun enqueue(db:SQLiteDatabase,work:Work,scope:String){
+        db.execSQL("""INSERT OR IGNORE INTO nx_unknown_reconsider_pending(image,proof,group_id,scope,due)
+            SELECT ?,?,?,?,0 WHERE NOT EXISTS(SELECT 1 FROM nx_unknown_reconsider_attempt WHERE image=? AND scope=? AND prior_proof=?)""",
+            arrayOf(work.image,work.proof,work.group,scope,work.image,scope,work.proof))
+    }
     @Synchronized fun runSlice(c:Context,db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,s:CancellationSignal):Boolean{
         s.throwIfCanceled();if(StandaloneRuntime.automationPauseRequested())return false
         install(db)
         // No unresolved records means no expensive real roster opening.
-        if(!db.rawQuery("SELECT 1 FROM nx_unknown_group WHERE member_count>=3 UNION ALL SELECT 1 FROM nx_unknown_reconsider_pending LIMIT 1",null).use{it.moveToFirst()})return false
+        if(!db.rawQuery("SELECT 1 FROM nx_unknown_group WHERE member_count>=3 UNION ALL SELECT 1 FROM nx_unknown_reconsider_pending UNION ALL SELECT 1 FROM nx_unknown_group_eligible LIMIT 1",null).use{it.moveToFirst()})return false
         if(idle(db,ref))return false
         val roster=NexusCoreRecognitionNative(c).recognitionRosterSnapshot(ref,s)?:return false
         if(roster.characterCount==0)return false
@@ -77,6 +130,7 @@ internal object NexusUnknownSubjectReconsideration {
             if(r.moveToFirst())Work(r.getInt(0),r.getString(1),r.getString(2))else null
         }
         if(work==null){
+            if(advanceEligibility(db,ref,scope,roster))return true
             val cursor=db.rawQuery("SELECT after_group,complete FROM nx_unknown_reconsider_cursor WHERE slot=1 AND scope=?",arrayOf(scope)).use{r->
                 if(r.moveToFirst())r.getString(0) to (r.getInt(1)!=0)else null
             }?:return false
@@ -93,9 +147,7 @@ internal object NexusUnknownSubjectReconsideration {
             db.beginTransactionNonExclusive();try{
                 for((next,evidence) in rows){
                     if(!changed(evidence,roster)||!NexusUnknownSubjectDiscovery.unknown(evidence))continue
-                    db.execSQL("""INSERT OR IGNORE INTO nx_unknown_reconsider_pending(image,proof,group_id,scope,due)
-                        SELECT ?,?,?,?,0 WHERE NOT EXISTS(SELECT 1 FROM nx_unknown_reconsider_attempt WHERE image=? AND scope=? AND prior_proof=?)""",
-                        arrayOf(next.image,next.proof,next.group,scope,next.image,scope,next.proof))
+                    enqueue(db,next,scope)
                 }
                 db.execSQL("UPDATE nx_unknown_reconsider_cursor SET after_group=?,complete=? WHERE slot=1 AND scope=?",
                     arrayOf(rows.lastOrNull()?.first?.group?:cursor.first,if(rows.size<32)1 else 0,scope))
@@ -106,13 +158,19 @@ internal object NexusUnknownSubjectReconsideration {
             // index walk, never an exhaustive original Library scan.
             return rows.isNotEmpty()
         }
+        // A withdrawn cohort cannot justify its representative. Do not stamp
+        // an obsolete attempt: the same exact proof may qualify again later.
+        if(work.group!=null&&!db.rawQuery("SELECT 1 FROM nx_unknown_group WHERE id=? AND anchor=? AND anchor_proof=? AND member_count>=3",
+                arrayOf(work.group,work.image.toString(),work.proof)).use{it.moveToFirst()}){
+            db.delete("nx_unknown_reconsider_pending","image=? AND scope=? AND proof=?",arrayOf(work.image.toString(),scope,work.proof));return true
+        }
         val e=db.rawQuery("""SELECT evidence,source_revision FROM fusion_native_recognition_evidence WHERE image_id=? AND proof=? AND edition=? AND authority=?""",
             arrayOf(work.image.toString(),work.proof,ref.edition,ref.authority.toString())).use{r->
             if(r.moveToFirst())JSONObject(r.getString(0)) to r.getString(1)else null
         }
         fun complete(state:String,proof:String?=null){
             db.beginTransactionNonExclusive();try{
-                db.execSQL("INSERT OR REPLACE INTO nx_unknown_reconsider_attempt VALUES(?,?,?,?,?)",arrayOf<Any?>(work.image,scope,work.proof,proof,state))
+                db.execSQL("INSERT OR REPLACE INTO nx_unknown_reconsider_attempt VALUES(?,?,?,?,?)",arrayOf(work.image,scope,work.proof,proof.orEmpty(),state))
                 db.delete("nx_unknown_reconsider_pending","image=? AND scope=? AND proof=?",arrayOf(work.image.toString(),scope,work.proof))
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
@@ -131,6 +189,8 @@ internal object NexusUnknownSubjectReconsideration {
                     // The anchor won an actual calibrated native comparison;
                     // retain other exact member *tasks*, never its identity.
                     // Ordinary projection invalidates the historical cohort.
+                    if(work.group!=null)require(writer.rawQuery("SELECT 1 FROM nx_unknown_group WHERE id=? AND anchor=? AND anchor_proof=? AND member_count>=3",
+                        arrayOf(work.group,work.image.toString(),work.proof)).use{it.moveToFirst()})
                     writer.execSQL("INSERT OR REPLACE INTO nx_unknown_reconsider_attempt VALUES(?,?,?,?,?)",
                         arrayOf(work.image,scope,work.proof,resultProof,"accepted"))
                     writer.delete("nx_unknown_reconsider_pending","image=? AND scope=? AND proof=?",arrayOf(work.image.toString(),scope,work.proof))

@@ -18,7 +18,7 @@ internal object NexusUnknownSubjectGroups {
     private val p=NexusCorpusProtocol
     data class Member(val image:Int,val sha:String,val raster:String,val proof:String)
     fun install(db:SQLiteDatabase){
-        if(db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nx_unknown_group_member'",null).use{it.moveToFirst()})return
+        if(db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nx_unknown_group_eligible'",null).use{it.moveToFirst()})return
         db.beginTransactionNonExclusive();try{
             db.execSQL("CREATE TABLE IF NOT EXISTS nx_unknown_group(id TEXT PRIMARY KEY,scope TEXT NOT NULL,anchor INTEGER NOT NULL UNIQUE,anchor_proof TEXT NOT NULL,member_count INTEGER NOT NULL DEFAULT 0)")
             db.execSQL("""CREATE TABLE IF NOT EXISTS nx_unknown_group_member(image INTEGER PRIMARY KEY,group_id TEXT NOT NULL,sha TEXT NOT NULL,raster TEXT NOT NULL,proof TEXT NOT NULL,pair TEXT,anchor_cosine REAL NOT NULL,alternative REAL NOT NULL,
@@ -50,6 +50,22 @@ internal object NexusUnknownSubjectGroups {
                 INSERT OR IGNORE INTO nx_unknown_pending(image,due) SELECT image,0 FROM nx_unknown_group_member WHERE pair=OLD.id;
                 DELETE FROM nx_unknown_group_member WHERE pair=OLD.id;
             END""")
+            // Durable threshold transitions are independent of the roster cursor.
+            // The queue contains only exact cohort identities, never labels.
+            db.execSQL("""CREATE TABLE IF NOT EXISTS nx_unknown_group_eligible(
+                group_id TEXT PRIMARY KEY,anchor INTEGER NOT NULL,proof TEXT NOT NULL,due INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID""")
+            db.execSQL("CREATE INDEX IF NOT EXISTS nx_unknown_group_eligible_due ON nx_unknown_group_eligible(due,group_id)")
+            db.execSQL("""CREATE TRIGGER IF NOT EXISTS nx_unknown_group_eligible_add AFTER UPDATE OF member_count ON nx_unknown_group
+                WHEN OLD.member_count<3 AND NEW.member_count>=3 BEGIN
+                INSERT OR IGNORE INTO nx_unknown_group_eligible(group_id,anchor,proof) VALUES(NEW.id,NEW.anchor,NEW.anchor_proof); END""")
+            db.execSQL("""CREATE TRIGGER IF NOT EXISTS nx_unknown_group_eligible_remove AFTER UPDATE OF member_count ON nx_unknown_group
+                WHEN NEW.member_count<3 BEGIN DELETE FROM nx_unknown_group_eligible WHERE group_id=NEW.id; END""")
+            db.execSQL("""CREATE TRIGGER IF NOT EXISTS nx_unknown_group_eligible_delete AFTER DELETE ON nx_unknown_group BEGIN
+                DELETE FROM nx_unknown_group_eligible WHERE group_id=OLD.id; END""")
+            // One-time upgrade from earlier grouped indexes: seed only retained
+            // eligible groups. No original scan or roster cursor rewind.
+            db.execSQL("""INSERT OR IGNORE INTO nx_unknown_group_eligible(group_id,anchor,proof)
+                SELECT id,anchor,anchor_proof FROM nx_unknown_group WHERE member_count>=3""")
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
     }
