@@ -9,7 +9,7 @@ use super::*;
 #[path="sound_acoustic_goal.rs"]mod acoustic_goal;
 #[path="sound_goal_draw.rs"]mod goal_draw;
 #[path="sound_ensemble_goal.rs"]mod ensemble_goal;
-#[path="sound_role_context.rs"]mod role_context;
+#[path="sound_role_context.rs"]pub(crate) mod role_context;
 #[path="sound_goal_return.rs"]mod goal_return;
 #[path="sound_transition_draw.rs"]mod transition_draw;
 #[path="sound_harmonic_join.rs"]mod harmonic_join;
@@ -360,7 +360,7 @@ impl NativeSession{
         let prompt=operative::field(q,"instruction")?;
         let whole_clock=if let Some(row)=q.get("wholeForm"){
             if !self.source.reader.manifest().manifest.exports.contains_key(&format!("owned/{}/whole-form-context",layout.label))||
-                !matches!(q["mode"].as_str(),Some("compose-acoustic-goal"|"continue")){
+                !matches!(q["mode"].as_str(),Some("compose-acoustic-goal"|"continue"|"evaluate-original-role")){
                 return Err("E_SCOPE: acquired whole Sound form clock unavailable".into())
             }
             let expected=if q["mode"]=="continue"{
@@ -396,6 +396,40 @@ impl NativeSession{
         let actual_prompt=whole_prompt.as_deref().unwrap_or(effective_prompt);
         let role_receipt=original_role.as_ref().map(|r|r.receipt(actual_prompt,q["wholeForm"]["position"].as_u64().unwrap_or(0))).transpose()?;
         let mut ctx=context(call(if whole_applied{"whole-form-context"}else{"context"},json!({"text":actual_prompt}),b)?,&layout)?;
+        if q["mode"]=="evaluate-original-role"{
+            if role_receipt.is_none()||original_role.is_none()||guide.is_some(){return Err("E_SCOPE: independently reserved role likelihood".into())}
+            let observed=operative::field(q,"observedGoal")?;
+            if !observed.starts_with("Sound, ")||observed.len()+2>layout.score{return Err("E_EVIDENCE: exact observed heldout acoustic goal".into())}
+            // Target is never fed to the encoder. Measure the same actual
+            // lexical target under the complete prior-role context and its
+            // matched no-peer/no-role baseline. Do not select or synthesize.
+            let tokens=self.sound_sequence_tokens(layout,observed,layout.score,false,b)?;
+            // The independently read-back target covers coarse acoustic
+            // level/dynamics only, not an asserted complete musical phrase.
+            // Compare its observed literal prefix without rewarding EOS.
+            let count=tokens.targets.len().checked_sub(1).filter(|n|*n>0).ok_or("E_EVIDENCE: heldout observed acoustic goal tokens")?;
+            let observed_targets=&tokens.targets[..count];
+            ctx["tokens"]=tokens.input.clone();
+            let conditioned=call("structure",ctx,b)?;
+            let conditional=evidence(&conditioned["outputs"]["logits"],observed_targets,layout.score,0,b)?;
+            let baseline_text=whole_clock.ok_or("E_CLOCK: heldout original role form")?.context(prompt);
+            let mut plain=context(call("whole-form-context",json!({"text":baseline_text}),b)?,&layout)?;
+            plain["tokens"]=tokens.input.clone();
+            let baseline=call("structure",plain,b)?;
+            let unconditioned=evidence(&baseline["outputs"]["logits"],observed_targets,layout.score,0,b)?;
+            let mut own=q["originalRoleContext"].clone();own["priorRoles"]=json!([]);
+            let own_prompt=role_context::Context::lesson(&own,rate as u64)?.apply(prompt);
+            let own_text=whole_clock.ok_or("E_CLOCK: heldout role-only form")?.context(&own_prompt);
+            let mut own_context=context(call("whole-form-context",json!({"text":own_text}),b)?,&layout)?;
+            own_context["tokens"]=tokens.input;
+            let own_result=call("structure",own_context,b)?;
+            let own_only=evidence(&own_result["outputs"]["logits"],observed_targets,layout.score,0,b)?;
+            let result=json!({"revision":self.source.revision(),"policy":"asterion.original-aligned-role-likelihood/1",
+                "originalRoleContext":role_receipt,"observedGoalDigest":operative::digest("heldout-role-observed-goal",&json!(observed))?,
+                "conditionalNll":conditional,"ownRoleOnlyNll":own_only,"unconditionedNll":unconditioned,"observedTokens":count,"comparesObservedPrefixWithoutEos":true,
+                "targetUsedInEncoder":false,"trainingPerformed":false,"productionPerformed":false,"independentMusicalQualityAccepted":false});
+            b.output(&result)?;return Ok(result)
+        }
         if q["mode"]=="compose-acoustic-goal"{
             if !self.source.reader.manifest().manifest.exports.contains_key(&format!("owned/{}/acoustic-macro-language-forecast",layout.label)){
                 return Err("E_SCOPE: acquired acoustic goal vocabulary unavailable".into())

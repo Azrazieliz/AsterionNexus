@@ -1014,6 +1014,8 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
                     if(incomplete)outcome.receipt.optString("lastNativeReason","Native Character construction remains incomplete") else null)
                 if(saved&&outcome.receipt.optString("protocol")=="asterion.native-research/1")
                     runCatching{NexusResearchReviewNotice.changed(c)}
+                if(saved&&!incomplete&&outcome.receipt.optJSONObject("privateCandidate")?.optString("profile")=="E05")
+                    runCatching{NexusSoundEnsembleHeldoutTrial.enqueue(c,id)}
                 if(saved&&!incomplete&&outcome.receipt.optJSONObject("privateCandidate")?.optString("profile")=="E03")
                     runCatching{NexusGeometryHeldoutTrial.enqueue(c,id)}
                 if(saved&&!incomplete&&outcome.receipt.optJSONObject("privateCandidate")?.optString("profile")=="E04")

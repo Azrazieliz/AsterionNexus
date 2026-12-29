@@ -110,6 +110,12 @@ internal object NexusCorpusEvidence {
             }
             evidence.put("groups", JSONArray(value.toString()))
         }
+        evidence.optJSONObject("provenance")?.let{prov->
+            if(prov.has("stemRole")||prov.has(NexusSoundEnsembleEvidence.DECLARATION)||prov.has(NexusSoundEnsembleEvidence.OBSERVATION)){
+                val actual=checkNotNull(evidence.optJSONArray("groups")){"An original ensemble stem requires explicit source-work grouping"}
+                evidence.put("groups",NexusSoundEnsembleEvidence.groups(row,prov,actual))
+            }
+        }
         if (row.has("memoryRights")) {
             val value = row.getJSONObject("memoryRights")
             P.keys(value,setOf("remember","learn","rightsReceipt"))
@@ -145,6 +151,8 @@ internal object NexusCorpusEvidence {
                 // within the same owner-selected manifest, not just last-wins.
                 db.execSQL("CREATE TEMP TABLE IF NOT EXISTS imported_evidence(asset_id TEXT, asset_revision TEXT, sha TEXT, PRIMARY KEY(asset_id,asset_revision,sha))")
                 db.execSQL("DELETE FROM imported_evidence")
+                db.execSQL("CREATE TEMP TABLE IF NOT EXISTS imported_sound_stems(asset_id TEXT, asset_revision TEXT, sha TEXT, PRIMARY KEY(asset_id,asset_revision,sha))")
+                db.execSQL("DELETE FROM imported_sound_stems")
                 var count=0L
                 var bytes=0L
                 val importId=java.util.UUID.randomUUID().toString()
@@ -165,6 +173,8 @@ internal object NexusCorpusEvidence {
                     val rev=row.getString("assetRevision")
                     val sha=row.getString("originalSha256")
                     db.execSQL("INSERT INTO imported_evidence VALUES(?,?,?)",arrayOf(id,rev,sha))
+                    if(value.optJSONObject("provenance")?.has(NexusSoundEnsembleEvidence.DECLARATION)==true)
+                        db.execSQL("INSERT INTO imported_sound_stems VALUES(?,?,?)",arrayOf(id,rev,sha))
                     db.execSQL("INSERT OR REPLACE INTO evidence(asset_id,asset_revision,sha,payload,updated,assertion_revision) VALUES(?,?,?,?,?,?)",
                         arrayOf(id,rev,sha,P.canonical(value),System.currentTimeMillis(),assertionRevision))
                     db.execSQL("INSERT INTO evidence_history VALUES(?,?,?,?,?)",arrayOf(importId,id,rev,sha,P.canonical(value)))
@@ -194,6 +204,26 @@ internal object NexusCorpusEvidence {
                     admit()
                 }
                 P.require(count>0 && !cancelled(),"SCHEMA","No complete owner evidence imported")
+                // All source grants in this atomically imported manifest are
+                // now available, regardless of row ordering. Stream verified
+                // actual companion and target stems; never accept supplied
+                // measurement vectors or let a partial lesson escape.
+                fun retainPin(pin:NexusSoundEnsembleEvidence.Pin):JSONObject?=
+                    db.rawQuery("SELECT payload FROM evidence WHERE asset_id=? AND asset_revision=? AND sha=?",
+                        arrayOf(pin.id,pin.revision,pin.sha)).use{r->if(r.moveToFirst())JSONObject(r.getString(0)) else null}
+                db.rawQuery("SELECT asset_id,asset_revision,sha FROM imported_sound_stems ORDER BY asset_id,asset_revision,sha",null).use{rows->
+                    while(rows.moveToNext()){
+                        if(cancelled())throw java.io.InterruptedIOException("Aligned stem import cancelled")
+                        val pin=NexusSoundEnsembleEvidence.Pin(rows.getString(0),rows.getString(1),rows.getString(2))
+                        val value=checkNotNull(retainPin(pin))
+                        val measured=checkNotNull(NexusSoundEnsembleEvidence.acquire(c,pin,value,::retainPin,cancelled))
+                        value.getJSONObject("provenance").put(NexusSoundEnsembleEvidence.OBSERVATION,measured)
+                        val wire=P.canonical(value)
+                        P.require(P.utf8(wire).size<=MAX_ROW,"RESOURCE","Complete aligned stem observation exceeds the source evidence grant")
+                        db.execSQL("UPDATE evidence SET payload=? WHERE asset_id=? AND asset_revision=? AND sha=?",arrayOf(wire,pin.id,pin.revision,pin.sha))
+                        db.execSQL("UPDATE evidence_history SET payload=? WHERE import_id=? AND asset_id=? AND asset_revision=? AND sha=?",arrayOf(wire,importId,pin.id,pin.revision,pin.sha))
+                    }
+                }
                 db.execSQL("INSERT INTO evidence_imports VALUES(?,?,?,?,?)",
                     arrayOf(importId,P.hex(manifestDigest.digest()),bytes,count,System.currentTimeMillis()))
                 db.execSQL("UPDATE evidence_epoch SET revision=?",arrayOf(assertionRevision))
@@ -338,8 +368,20 @@ internal object NexusCorpusEvidence {
     fun revision(c:Context):String=Reader(c).use{it.revision}
     internal fun pdfReceiptsAvailable(db:SQLiteDatabase):Boolean=
         db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pdf_source_receipts'",null).use{it.moveToFirst()}
+    fun hasSoundEnsembleEvidence(c:Context):Boolean =
+        c.getDatabasePath(DB).takeIf{it.isFile}?.let{file->
+            SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READONLY).use{db->
+                db.rawQuery("SELECT 1 FROM evidence WHERE instr(payload, ?) > 0 LIMIT 1",arrayOf(NexusSoundEnsembleEvidence.OBSERVATION)).use{it.moveToFirst()}
+            }
+        }?:false
+    private fun currentRoleObservation(reader:Reader,row:JSONObject):JSONObject {
+        try{NexusSoundEnsembleEvidence.check(row){peer->reader.get(peer.id,peer.revision,peer.sha)}}
+        catch(e:IllegalStateException){return P.copy(row).also{it.optJSONObject("provenance")?.remove(NexusSoundEnsembleEvidence.OBSERVATION)}}
+        catch(e:IllegalArgumentException){return P.copy(row).also{it.optJSONObject("provenance")?.remove(NexusSoundEnsembleEvidence.OBSERVATION)}}
+        return row
+    }
     fun append(reader:Reader, target:JSONObject, id:String, revision:String, sha:String) {
-        val record=reader.get(id,revision,sha) ?: return
+        val record=reader.get(id,revision,sha)?.let{currentRoleObservation(reader,it)} ?: return
         for(key in fields)if(record.has(key))target.put(key,record.get(key))
     }
     /** The immutable snapshot's exact source grant cannot be silently renewed
@@ -351,7 +393,7 @@ internal object NexusCorpusEvidence {
     }
     fun checkPinned(reader:Reader,asset:JSONObject){
         if(fields.none{asset.has(it)})return
-        val actual=reader.get(asset.getString("assetId"),asset.getString("assetRevision"),asset.getString("originalSha256"))
+        val actual=reader.get(asset.getString("assetId"),asset.getString("assetRevision"),asset.getString("originalSha256"))?.let{currentRoleObservation(reader,it)}
         val expected=JSONObject()
         for(key in fields)if(asset.has(key))expected.put(key,asset.get(key))
         P.require(actual!=null && P.same(actual,expected),"REVOKED","Source evidence or memory rights changed; prepare a new snapshot")

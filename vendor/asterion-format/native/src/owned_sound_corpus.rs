@@ -466,6 +466,58 @@ fn lexical_goal(raw:&Tensor,valid:&Tensor,source:&Value,projection:&Value,target
     Ok(goal.map(|goal|(goal,json!({"policy":arrangement_language::POLICY,"sourceStart":first,"observedTargetStart":start,"observedTargetEnd":end,"sourceRate":rate,
         "explicitSupervisedGoal":true,"ordinaryCausalHistoryUsesFuture":false,"independentMusicalQualityAccepted":false}))))
 }
+/// A distinct owner-imported stem lesson enters the same real native
+/// context encoder used by ordinary multi-role production. Metadata alone
+/// cannot manufacture a lesson: exact verified target media/clock and actual
+/// peer observation receipts are required in the captured native record.
+/// The teacher target is always derived from the actual raw target below,
+/// never copied from the preceding stems or their observations.
+fn ensemble_lesson(row:&Value,source:&Value,projection:&Value,role:&str,target_rate:usize,n:usize)->Result<Option<(String,Value)>>{
+    let meta=&row["fields"]["sound_metadata"]["payload"]["source"];
+    let Some(lesson)=meta["provenance"].get("soundEnsembleObservation")else{return Ok(None)};
+    let rate=source["clock"]["sampleRate"].as_u64().filter(|v|*v>0).ok_or("E_CLOCK: original aligned stem rate")?;
+    let frames=source["window"]["sourceShape"][2].as_u64().ok_or("E_CLOCK: original aligned stem frames")?;
+    if lesson["policy"]!="asterion.original-aligned-sound-stem-lesson/1"||lesson["sameObservedClock"]!=true||
+        lesson["targetIncludedInContext"]!=false||lesson["independentQualityAccepted"]!=false||
+        lesson["target"]["originalSha256"]!=source["sha256"]||lesson["target"]["assetId"]!=meta["assetId"]||
+        lesson["target"]["assetRevision"]!=meta["assetRevision"]||meta["memoryRights"]["learn"]!=true||meta["memoryRights"]["remember"]!=true{
+        return Err("E_EVIDENCE: actual owner-approved aligned stem lesson".into())
+    }
+    let from=source["window"]["start"][1].as_u64().ok_or("E_CLOCK: original aligned stem start")?;
+    let available=source["window"]["validExtent"][1].as_u64().ok_or("E_CLOCK: actual aligned stem valid extent")?;
+    let source_end=from.checked_add(available).filter(|x|*x<=frames).ok_or("E_CLOCK: exact aligned stem source extent")?;
+    let (a,z)=if role=="long-form-sound"{(from,source_end)}else{
+        let a=from.checked_add(projection["sourceStart"].as_u64().ok_or("E_CLOCK: aligned target origin")?).ok_or("E_LIMIT: aligned target origin")?;
+        let width=u64::try_from((n as u128*rate as u128).div_ceil(target_rate as u128))?;
+        (a,a.checked_add(width).ok_or("E_LIMIT: aligned target extent")?.min(source_end))
+    };
+    if a>=z{return Ok(None)}
+    let sections=lesson["sections"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: aligned stem section roster")?;
+    let mut at=0u64;let mut selected=None;
+    let peers=lesson["priorRoles"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: independent companion stem roster")?;
+    let mut ids=std::collections::BTreeSet::new();
+    for peer in peers{
+        let sha=operative::field(peer,"originalSha256")?;if sha==source["sha256"].as_str().unwrap_or("")||!ids.insert(sha)||
+            peer["authority"].as_str().is_none_or(|v|v.len()!=64){return Err("E_EVIDENCE: independent companion source".into())}
+    }
+    for (i,s) in sections.iter().enumerate(){
+        let ctx=&s["context"];let end=ctx["sectionEnd"].as_u64().ok_or("E_CLOCK: aligned stem section end")?;
+        if ctx["section"]!=i||ctx["sectionStart"]!=at||end<=at||ctx["totalFrames"]!=frames||ctx["sampleRate"]!=rate||
+            ctx["priorRoles"].as_array().is_none_or(|rows|rows.len()!=peers.len())||s["target"]["start"]!=at||s["target"]["end"]!=end{
+            return Err("E_EVIDENCE: actual aligned stem section geometry".into())
+        }
+        for (prior,peer) in ctx["priorRoles"].as_array().unwrap().iter().zip(peers){
+            if prior["source"]!=peer["originalSha256"]||prior["role"]!=peer["role"]{return Err("E_EVIDENCE: actual independent stem role mapping".into())}
+        }
+        let context=crate::native_session::sound_sequence::role_context::Context::lesson(ctx,rate)?;
+        // A decoded target spanning two authored sections cannot be mislabeled
+        // as a single-role lesson. It remains ordinary single-recording evidence.
+        if a>=at&&z<=end{selected=Some((context.apply(operative::field(lesson,"brief")?),ctx.clone()));}
+        at=end;
+    }
+    if at!=frames{return Err("E_CLOCK: aligned stem sections do not cover actual original".into())}
+    Ok(selected)
+}
 pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointStorage,rows:&mut BTreeMap<(String,u64),Arc<Value>>,maximum:u64,b:&mut Budget<'_>)->Result<u64>{if !enabled(a){return Ok(0);}let mut held=0;let codec=&checked.graphs["audio-codec"];let n=codec["inputs"]["media"]["shape"][2].as_u64().ok_or("E_MODEL: Sound codec extent")? as usize;let rate=a["source"]["ownedArchitecture"]["sample_rate"].as_u64().ok_or("E_MODEL: Sound rate")? as usize;
     let lex=crate::native_session::artwork_corpus_tokenizer(a,b)?;
     for ((name,ordinal),shared) in rows.iter_mut(){b.check()?;let stage=checked.recipe["stages"].as_array().and_then(|r|r.iter().find(|s|s["name"]==*name)).ok_or("E_MODEL: Sound stage")?;let role=operative::field(stage,"graph")?;let graph=&checked.graphs[role];let row=Arc::get_mut(shared).ok_or("E_INVARIANT: Sound sample alias")?;let source=actual(row)?.clone();
@@ -494,6 +546,7 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
         let timbre=a["source"]["soundTimbreLanguage"]==timbre_language::POLICY;
         let timbre_edition=matches!(a["source"]["soundCapacityEdition"].as_str(),Some("nexus.sound.studio.v10"|"nexus.sound.concert.v10"|"nexus.sound.symphonic.v10"|"nexus.sound.orchestral.v10"));
         if timbre!=timbre_edition||a["source"].get("soundTimbreLanguage").is_some()&&!timbre||timbre&&!global_form{return Err("E_MODEL: observed timbre Sound source edition".into())}
+        let role_context=if global_form&&role!="audio-codec"{ensemble_lesson(row,&source,&projection,role,rate,n)?}else{None};
         let round=cp["step"].as_u64().unwrap_or(0)/(ROLES.len()as u64);
         if causal_production{
             // Every ordinary waveform lesson uses the same class of inputs
@@ -512,7 +565,7 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
                 "audio-flow"|"native-conditioning" if production_curriculum::acoustic_goal_lesson(*ordinal,round)=>goals,
                 _=>natural,
             };
-            let lexical=if arrangement&&matches!(role,"sound-structure"|"audio-flow"|"native-conditioning"|"audio-continuation")&&production_curriculum::acoustic_goal_lesson(*ordinal,round){
+            let lexical=if arrangement&&matches!(role,"sound-structure"|"audio-flow"|"native-conditioning"|"audio-continuation")&&(role_context.is_some()||production_curriculum::acoustic_goal_lesson(*ordinal,round)){
                 lexical_goal(&raw,&raw_valid,&source,&projection,rate,n,if role=="audio-continuation"{prefix}else{0},harmonic,timbre,b)?
             }else{None};
             let lexical_control=lexical.is_some();
@@ -640,7 +693,12 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
                 }else{history.map(|form|format!("H:{form}\n{structure}")).unwrap_or_else(||structure.clone())}
             }else{history.map(|form|format!("H:{form}\n{structure}")).unwrap_or_else(||structure.clone())}
         }else{structure.clone()};
-        if global_form&&role!="audio-codec"&&ordinal.wrapping_add(round)%4!=0{
+        if let Some((text,actual))=&role_context{
+            brief=text.clone();
+            observation["alignedStemRoleLesson"]=json!({"policy":"asterion.original-aligned-sound-stem-lesson/1","context":actual,
+                "targetSha256":source["sha256"],"usesFutureTarget":false,"targetDescriptorInContext":false,"independentMusicalQualityAccepted":false});
+        }
+        if global_form&&role!="audio-codec"&&(role_context.is_some()||ordinal.wrapping_add(round)%4!=0){
             if let Some(clock)=whole_form::observed(&source,&projection,&observation,role,rate,prefix)?{
                 let cap=graph["inputs"]["brief_tokens"]["shape"][1].as_u64().ok_or("E_MODEL: whole Sound brief extent")? as usize;
                 let enriched=clock.context(&brief);
@@ -650,14 +708,21 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
                 let ids=crate::owned_decode::literal_observed_tokens(enriched.as_bytes(),&lex,&mut numeric,b.cancellation())?;
                 b.record_observed(numeric.work,0,false)?;
                 let applied=ids.len()<=cap;
+                if role_context.is_some()&&!applied{return Err("E_CAPACITY: complete aligned original stem context exceeds signed encoder".into())}
                 if applied{brief=enriched;}
                 observation["wholeFormClock"]=clock.receipt(applied);
-            }
+            }else if role_context.is_some(){return Err("E_CLOCK: aligned source lesson lacks actual whole-form observation".into())}
         }
         let fields=row["fields"].as_object_mut().ok_or("E_MODEL: actual Sound fields")?;fields.clear();
         if role=="audio-codec" {put(fields,"media",rec(&media.shape,media.values.clone()))?;put(fields,"media_valid",rec(&valid.shape,valid.values.clone()))?;}
         else{
-            let cap=graph["inputs"]["brief_tokens"]["shape"][1].as_u64().ok_or("E_MODEL: Sound brief extent")? as usize;let mut ids=encoded(&brief,cap,&lex,b)?;ids.resize(cap,0);put(fields,"brief_tokens",json!({"shape":[1,cap],"dtype":"int32","values":ids}))?;
+            let cap=graph["inputs"]["brief_tokens"]["shape"][1].as_u64().ok_or("E_MODEL: Sound brief extent")? as usize;let mut ids=if role_context.is_some(){
+                let mut numeric=Numeric::new(b.limits.memory_bytes,b.limits.work.saturating_sub(b.work));
+                let ids=crate::owned_decode::literal_observed_tokens(brief.as_bytes(),&lex,&mut numeric,b.cancellation())?;
+                b.record_observed(numeric.work,0,false)?;
+                if ids.len()>cap{return Err("E_CAPACITY: complete original aligned stem input tokens".into())}
+                ids.into_iter().map(|id|id as i64).collect::<Vec<_>>()
+            }else{encoded(&brief,cap,&lex,b)?};ids.resize(cap,0);put(fields,"brief_tokens",json!({"shape":[1,cap],"dtype":"int32","values":ids}))?;
             if role=="sound-structure"||role=="long-form-sound"{
                 let key=if role=="sound-structure"{"tokens"}else{"form"};let cap=graph["inputs"][key]["shape"][1].as_u64().ok_or("E_MODEL: Sound structure extent")? as usize;let seq=if let Some(form)=&form{
                     let mut numeric=Numeric::new(b.limits.memory_bytes,b.limits.work.saturating_sub(b.work));
