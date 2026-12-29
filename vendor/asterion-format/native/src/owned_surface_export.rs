@@ -812,7 +812,7 @@ type SceneTriangle=([[f64;3];3],[usize;3],usize,usize);
 #[path="owned_surface_port_observation.rs"]mod assembly_ports;
 #[path="owned_surface_rational_observation.rs"]mod rational_surface;
 
-fn cross_instance_observation(rows:&[SceneTriangle],p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+fn cross_instance_observation(rows:&[SceneTriangle],p:&Policy,observe_relations:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(rows.len()as u64,c)?;
     let memory=bytes(rows.len(),std::mem::size_of::<[usize;3]>()+std::mem::size_of::<usize>())?;
     b.reserve(memory)?;
@@ -822,12 +822,27 @@ fn cross_instance_observation(rows:&[SceneTriangle],p:&Policy,b:&mut Budget,c:&A
         for (_,indices,owner,_) in rows{b.charge(1,c)?;ids.push(*indices);ownership.push(*owner);}
         let tree=crate::native_geometry::Bvh::build(rows.len(),8,|index|Ok(rows[index].0),b,c)?;
         let result=tree.cross_surface_intersections(&ids,&ownership,p.pairs,1,b,c);
+        // Where physically feasible retain the complete sparse actual part
+        // relation graph, not merely the first intersecting face witness.
+        // This is independently reopened output geometry, not a decoded
+        // candidate's proposed relation or an inferred contact intention.
+        let mut relations=Value::Null;
+        if observe_relations&&result.is_ok(){
+            let limit=b.max_work;b.max_work=b.work.saturating_add(limit.saturating_sub(b.work)/4);
+            let graph=tree.cross_transverse_relation_counts(&ids,&ownership,p.pairs,b,c);
+            b.max_work=limit;
+            match graph{
+                Ok(v)=>relations=v,
+                Err(e) if ["E_RESOURCE","E_LIMIT","E_BUDGET"].iter().any(|code|e.to_string().contains(code))=>{},
+                Err(e)=>{b.release(tree.resident_bytes());return Err(e)}
+            }
+        }
         b.release(tree.resident_bytes());drop(tree);
         let(tested,found)=result?;
         let witness=found.first().map(|pair|pair.map(|index|[rows[index].2,rows[index].3]));
         Ok(json!({"state":if witness.is_some(){"interaction-observed"}else{"no-boundary-intersection-observed"},
             "testedPairs":tested,"boundaryEnumerationComplete":witness.is_none(),
-            "firstWitnessComponentAndFaceIndices":witness,
+            "firstWitnessComponentAndFaceIndices":witness,"actualReopenedTransverseRelations":relations,
             "scope":"independently decoded active base triangles in the actual composed rest-scene frame; no pose, intent or solid containment claim"}))
     })();
     b.release(memory);result
@@ -1464,12 +1479,13 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
         let hinge=super::radial_interface::reopened_hinges(&radial,decoded,joints,coordinate_error,b,c)?;
         let ports=assembly_ports::observe(expected,decoded,requirements,components,&scene_triangles,&scene_domains,b,c)?;
         let rest_clearance=assembly_ports::observe_clearance(expected,decoded,requirements,components,&scene_triangles,&scene_domains,&p,b,c)?;
-        let interaction=if active_instances>1{cross_instance_observation(&scene_triangles,&p,b,c)?}
+        let observe_relations=expected["extras"]["asterionHierarchyRelationRequest"]=="asterion.e03-native-coordinated-page-selection/1";
+        let interaction=if active_instances>1{cross_instance_observation(&scene_triangles,&p,observe_relations,b,c)?}
             else{json!({"state":"not-applicable","scope":"single decoded component"})};
         let containment=if active_instances>1{decoded_containment(&scene_triangles,&scene_domains,&interaction,&p,b,c)?}
             else{json!({"state":"not-applicable","scope":"single decoded component"})};
         let (default_scene,clearance)=if inspect_default_scene{
-            let mut boundary=cross_instance_observation(&default_scene_triangles,&p,b,c)?;
+            let mut boundary=cross_instance_observation(&default_scene_triangles,&p,observe_relations,b,c)?;
             boundary["scope"]=json!("independently decoded active default-pose triangles in world space with actual skin and corrective positions");
             let mut interior=decoded_containment(&default_scene_triangles,&default_scene_domains,&boundary,&p,b,c)?;
             if interior.get("rule").is_some(){interior["rule"]=json!("exact even/odd ray parity in independently reopened active default-pose geometry");}

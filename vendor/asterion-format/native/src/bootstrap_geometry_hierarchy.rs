@@ -6,7 +6,6 @@ use super::*;
 fn con(v:Value)->Value{json!({"op":"const","value":v})}
 fn var(n:&str)->Value{json!({"op":"var","name":n})}
 fn get(v:Value,path:&str)->Value{json!({"op":"get","value":v,"path":path})}
-fn at(v:Value,i:u64)->Value{json!({"op":"at","value":v,"key":con(json!(i))})}
 fn concat(args:Vec<Value>)->Value{json!({"op":"concat","args":args})}
 fn count(v:Value)->Value{json!({"op":"length","value":v})}
 fn compare(op:&str,a:Value,z:Value)->Value{json!({"op":"compare","operator":op,"args":[a,z],"numeric":"exact-real"})}
@@ -25,6 +24,9 @@ pub(super) fn wire(program:&mut Value,surface:&Value,profile:&Value)->Result<()>
     let rows=program["body"]["bindings"].as_array_mut().ok_or("E_MODEL: actual hierarchy controller")?;
     let at_decode=rows.iter().position(|r|r["name"]=="decoded").ok_or("E_MODEL: actual surface decoder binding")?;
     let original=rows[at_decode]["value"].clone();
+    let policy=rows.iter().find(|row|row["value"]["op"]=="geometry.prepare-surface")
+        .map(|row|row["value"]["policy"].clone()).filter(|v|v["op"]=="const")
+        .ok_or("E_BINDING: exact ordinary signed surface preflight policy")?;
     let shape=&surface["inputs"]["native"]["shape"];
     let total=shape[1].as_u64().ok_or("E_MODEL: actual native hierarchy context extent")?;
     let width=shape[2].as_u64().ok_or("E_MODEL: actual native hierarchy context width")?;
@@ -44,15 +46,21 @@ pub(super) fn wire(program:&mut Value,surface:&Value,profile:&Value)->Result<()>
     };
     let null=con(Value::Null);
     let layout_decoded=decode("assembly-layout",layout_text.clone());
-    let layout_value=branch(nonempty_decode(var("layoutDecode")),get(at(get(var("layoutDecode"),"/values"),0),"/value"),null.clone());
+    let layouts=branch(nonempty_decode(var("layoutDecode")),get(var("layoutDecode"),"/values"),con(json!([])));
     let page_decode=branch(fits(page_text.clone()),decode("assembly-page",page_text),null.clone());
-    let page_value=branch(compare("ne",var("pageDecode"),null.clone()),
-        branch(nonempty_decode(var("pageDecode")),at(get(var("pageDecode"),"/values"),0),null.clone()),null.clone());
-    let pages=json!({"op":"map","value":get(var("layout"),"/parts"),"itemName":"layoutPart","body":bind(vec![binding("pageDecode",page_decode)],page_value)});
-    let complete=compare("eq",count(json!({"op":"filter","value":var("pages"),"itemName":"page","body":compare("ne",var("page"),null.clone())})),count(var("pages")));
-    let assembly=bind(vec![binding("pages",pages)],branch(complete,json!({"op":"geometry.assemble-learned-pages","layout":var("layout"),"pages":var("pages")}),null.clone()));
-    let has_parts=branch(compare("ne",var("layout"),null.clone()),compare("ge",count(get(var("layout"),"/parts")),con(json!(2))),con(json!(false)));
-    let candidate=bind(vec![binding("layoutDecode",layout_decoded),binding("layout",layout_value)],branch(has_parts,assembly,null.clone()));
+    let page_values=branch(compare("ne",var("pageDecode"),null.clone()),
+        branch(nonempty_decode(var("pageDecode")),get(var("pageDecode"),"/values"),con(json!([]))),con(json!([])));
+    let pages=json!({"op":"map","value":get(var("layout"),"/parts"),"itemName":"layoutPart","body":bind(vec![binding("pageDecode",page_decode)],page_values)});
+    let complete=compare("eq",count(json!({"op":"filter","value":var("pages"),"itemName":"page","body":compare("gt",count(var("page")),con(json!(0)))})),count(var("pages")));
+    let assembly=bind(vec![binding("pages",pages)],branch(complete,json!({"op":"geometry.assemble-learned-pages","layout":var("layout"),"pages":var("pages"),"frontier":var("layoutBeam"),"surfacePolicy":policy}),null.clone()));
+    let has_parts=compare("ge",count(get(var("layout"),"/parts")),con(json!(2)));
+    let trial=bind(vec![binding("layout",get(var("layoutBeam"),"/value"))],branch(has_parts,assembly,null.clone()));
+    // Decoder-native order is the outer layout preference. Do not compare
+    // raw page likelihood across different conditioning prompts. Once a
+    // layout has a geometrically admitted assembly other layouts need not
+    // invoke their learned page decoders again.
+    let candidate=bind(vec![binding("layoutDecode",layout_decoded)],json!({"op":"fold","value":layouts,
+        "itemName":"layoutBeam","initial":null.clone(),"body":branch(compare("ne",var("acc"),null.clone()),var("acc"),trial)}));
     // All variable names come from the actual V1+ reference-wire controller.
     // Hierarchy is source-free only; other knowledge/reference paths keep
     // their acquired positioning and correspondence head untouched.
@@ -81,6 +89,9 @@ pub(super) fn wire_articulated(program:&mut Value,surface:&Value,profile:&Value,
     let at_decode=rows.iter().position(|r|r["name"]=="decoded").ok_or("E_MODEL: actual native decoder binding")?;
     let prior_static=rows.iter().position(|r|r["name"]=="hierarchyCandidate");
     let original=rows[at_decode]["value"].clone();
+    let policy=rows.iter().find(|row|row["value"]["op"]=="geometry.prepare-surface")
+        .map(|row|row["value"]["policy"].clone()).filter(|v|v["op"]=="const")
+        .ok_or("E_BINDING: exact ordinary signed surface preflight policy")?;
     let shape=&surface["inputs"]["native"]["shape"];let total=shape[1].as_u64().ok_or("E_MODEL: actual articulated context extent")?;
     let width=shape[2].as_u64().ok_or("E_MODEL: actual articulated context width")?;
     let brief=profile["context_capacity"].as_u64().filter(|x|*x<=total&&*x>=2).ok_or("E_MODEL: signed articulated brief capacity")?;
@@ -121,18 +132,21 @@ pub(super) fn wire_articulated(program:&mut Value,surface:&Value,profile:&Value,
         bind(vec![binding("artContext",encoded)],invoke(role,record(json!({"context_tensor":context,"context_mask":mask}))))
     };
     let null=con(Value::Null);
-    let layout_value=branch(nonempty_decode(var("artLayoutDecode")),get(at(get(var("artLayoutDecode"),"/values"),0),"/value"),null.clone());
+    let layouts=branch(nonempty_decode(var("artLayoutDecode")),get(var("artLayoutDecode"),"/values"),con(json!([])));
     let page_decode=branch(valid,branch(fits(page_text.clone()),decode("articulated-page",page_text),null.clone()),null.clone());
-    let page_value=branch(compare("ne",var("artPageDecode"),null.clone()),
-        branch(nonempty_decode(var("artPageDecode")),at(get(var("artPageDecode"),"/values"),0),null.clone()),null.clone());
-    let pages=json!({"op":"map","value":get(var("articulatedLayout"),"/parts"),"itemName":"articulatedPart","body":bind(vec![binding("artPageDecode",page_decode)],page_value)});
-    let complete=compare("eq",count(json!({"op":"filter","value":var("artPages"),"itemName":"page","body":compare("ne",var("page"),null.clone())})),count(var("artPages")));
-    let assembly=bind(vec![binding("artPages",pages)],branch(complete,json!({"op":"geometry.assemble-learned-pages","layout":var("articulatedLayout"),"pages":var("artPages")}),null.clone()));
+    let page_values=branch(compare("ne",var("artPageDecode"),null.clone()),
+        branch(nonempty_decode(var("artPageDecode")),get(var("artPageDecode"),"/values"),con(json!([]))),con(json!([])));
+    let pages=json!({"op":"map","value":get(var("articulatedLayout"),"/parts"),"itemName":"articulatedPart","body":bind(vec![binding("artPageDecode",page_decode)],page_values)});
+    let complete=compare("eq",count(json!({"op":"filter","value":var("artPages"),"itemName":"page","body":compare("gt",count(var("page")),con(json!(0)))})),count(var("artPages")));
+    let assembly=bind(vec![binding("artPages",pages)],branch(complete,json!({"op":"geometry.assemble-learned-pages","layout":var("articulatedLayout"),"pages":var("artPages"),"frontier":var("artLayoutBeam"),"surfacePolicy":policy}),null.clone()));
     let route=if reference_learned{branch(reference_present,con(json!(true)),con(json!(text_learned)))}
         else{compare("eq",count(var("canonicalVisualReferences")),con(json!(0)))};
     let eligible=and(vec![compare("eq",var("native_construction"),null.clone()),route,fits(layout_text.clone())]);
-    let candidate=branch(eligible,bind(vec![binding("artLayoutDecode",decode("articulated-layout",layout_text)),
-        binding("articulatedLayout",layout_value)],branch(compare("ne",var("articulatedLayout"),null.clone()),assembly,null.clone())),null.clone());
+    let trial=bind(vec![binding("articulatedLayout",get(var("artLayoutBeam"),"/value"))],
+        branch(compare("ge",count(get(var("articulatedLayout"),"/parts")),con(json!(2))),assembly,null.clone()));
+    let candidate=branch(eligible,bind(vec![binding("artLayoutDecode",decode("articulated-layout",layout_text))],
+        json!({"op":"fold","value":layouts,"itemName":"artLayoutBeam","initial":null.clone(),
+            "body":branch(compare("ne",var("acc"),null.clone()),var("acc"),trial)})),null.clone());
     let insertion=prior_static.unwrap_or(at_decode);rows.insert(insertion,binding("articulatedCandidate",candidate));
     if let Some(i)=prior_static{
         let previous=rows[i+1]["value"].clone();

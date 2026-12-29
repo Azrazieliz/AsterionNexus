@@ -902,6 +902,47 @@ impl Bvh{
             "oldCrossFaceChecks":old_checks,"newCrossFaceChecks":new_checks,"sameExactFaceContactIncidence":lost==0&&added==0,
             "physicalContactLawEstablished":false,"penetrationClassified":false,"continuousSweptContactEstablished":false}))
     }
+    /// Stream complete cross-domain transverse incidence into a sparse
+    /// part-pair relation graph. No retained quadratic face-pair array.
+    /// The relation is geometric evidence only, not physical penetration.
+    pub(crate) fn cross_transverse_relation_counts(&self,vertices:&[[usize;3]],domains:&[usize],maximum_pairs:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+        use std::collections::BTreeMap;
+        if vertices.len()!=self.triangles.len()||domains.len()!=vertices.len()||maximum_pairs==0{return Err("E_TYPE: actual complete cross relation roster".into());}
+        let result=b.with_live_scope(|b|->Result<Value>{
+            b.reserve(EXACT_SCRATCH+32768)?;
+            let mut queue=Vec::new();queue.try_reserve_exact(256)?;
+            if let Some(root)=self.root{queue.push((root,root));}
+            let mut tested=0usize;let mut total=0usize;let mut relations=BTreeMap::<[usize;2],usize>::new();
+            while let Some((left,right))=queue.pop(){
+                b.charge(12,c)?;let a=&self.nodes[left];let z=&self.nodes[right];
+                if (0..3).any(|axis|a.bounds.upper[axis]<z.bounds.lower[axis]||z.bounds.upper[axis]<a.bounds.lower[axis]){continue;}
+                if queue.len()+3>queue.capacity(){b.reserve(4096)?;queue.try_reserve_exact(256)?;}
+                if left==right{if let Some([l,r])=a.children{queue.push((r,r));queue.push((l,r));queue.push((l,l));continue;}}
+                else if let Some(children)=a.children.filter(|_|z.children.is_none()||a.end-a.start>=z.end-z.start){for child in children{queue.push((child,right));}continue;}
+                else if let Some(children)=z.children{for child in children{queue.push((left,child));}continue;}
+                for first in a.start..a.end{for second in z.start..z.end{
+                    if left==right&&first>=second{continue;}
+                    b.charge(12,c)?;let i=self.order[first];let j=self.order[second];
+                    if domains[i]==domains[j]{continue;}
+                    let p=&self.triangles[i];let q=&self.triangles[j];
+                    if (0..3).any(|axis|p.bounds.upper[axis]<q.bounds.lower[axis]||q.bounds.upper[axis]<p.bounds.lower[axis]){continue;}
+                    if tested==maximum_pairs{return Err("E_LIMIT: actual cross relation exceeds signed pair grant".into());}
+                    tested=tested.checked_add(1).ok_or("E_LIMIT: actual cross relation checks")?;
+                    if transverse(p.points,vertices[i],q.points,vertices[j],&mut Arithmetic{budget:b,cancel:c})?{
+                        let relation=[domains[i].min(domains[j]),domains[i].max(domains[j])];
+                        if !relations.contains_key(&relation){b.reserve(96)?;}
+                        let count=relations.entry(relation).or_default();
+                        *count=count.checked_add(1).ok_or("E_LIMIT: actual cross relation incidence")?;
+                        total=total.checked_add(1).ok_or("E_LIMIT: complete cross relation incidence")?;
+                    }
+                }}
+            }
+            Ok(json!({"complete":true,"testedPairs":tested,"transverseFacePairs":total,
+                "relations":relations.iter().map(|(parts,faces)|json!({"domains":parts,"actualFacePairs":faces})).collect::<Vec<_>>(),
+                "tangentialOrCoplanarContactUnclassified":true,"penetrationClassified":false}))
+        })?;
+        b.reserve(crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;Ok(result)
+    }
     fn surface_intersections_scoped(&self,vertices:&[[usize;3]],domains:Option<&[usize]>,maximum_pairs:usize,maximum_findings:usize,b:&mut Budget,c:&AtomicBool)->Result<(usize,Vec<[usize;2]>)>{
         if vertices.len()!=self.triangles.len()||maximum_pairs==0||maximum_findings==0{return Err("E_TYPE: complete bounded surface incidence check".into());}
         let workspace=(self.nodes.len()as u64).checked_mul(64).and_then(|n|n.checked_add((maximum_findings as u64).checked_mul(32)?))

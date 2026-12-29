@@ -260,6 +260,74 @@ fn normals(mesh:&Mesh,t:&Topology,vertex:usize,face:usize,b:&mut Budget,c:&Atomi
     Ok((scale(sum,1./norm),*visited.iter().next().ok_or("E_INVARIANT: actual smoothing fan")?))
 }
 
+/// A component-local failure under one fixed generated layout/palette.
+#[derive(Debug)]
+pub(crate) struct GeneratedHierarchyPartFailure{pub part:usize,detail:String}
+impl std::fmt::Display for GeneratedHierarchyPartFailure{
+    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{write!(f,"E_GEOMETRY: generated hierarchy component {}: {}",self.part,self.detail)}
+}
+impl std::error::Error for GeneratedHierarchyPartFailure{}
+
+/// Admit the same native source topology, declared boundaries/genus,
+/// skin, UV and protected edges the ordinary E03 preparation will consume.
+/// This is a read-only alternative preflight, not remeshing or acceptance.
+pub(crate) fn preflight_generated_hierarchy(asset:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let p=Policy::read(policy)?;
+    let components=array(&asset["components"])?;let wanted=array(&asset["surfaceConstruction"]["components"])?;
+    if asset["lengthUnit"]!="m"||components.is_empty()||components.len()>p.components||wanted.len()!=components.len(){return Err("E_TYPE: exact metric generated hierarchy requirements".into());}
+    let mut total_vertices=0usize;let mut total_faces=0usize;
+    for component in components{
+        b.charge(32,c)?;
+        total_vertices=total_vertices.checked_add(array(&component["vertices"])?.len()).ok_or("E_LIMIT: actual hierarchy vertex roster")?;
+        total_faces=total_faces.checked_add(array(&component["triangles"])?.len()).ok_or("E_LIMIT: actual hierarchy face roster")?;
+    }
+    if total_vertices>p.vertices||total_faces>p.faces{return Err("E_LIMIT: actual complete hierarchy exceeds signed surface policy".into());}
+    let joints=array(&asset["joints"])?.len();let mut names=BTreeSet::new();
+    for (part_index,component) in components.iter().enumerate(){
+        let id=component["id"].as_str().ok_or("E_TYPE: stable actual hierarchy component identity")?;
+        if !names.insert(id){return Err("E_IDENTITY: duplicate actual hierarchy component".into());}
+        let mut matching=wanted.iter().filter(|v|v["component"].as_str()==Some(id));
+        let requirements=matching.next().ok_or("E_SCOPE: actual hierarchy construction requirement")?;
+        if matching.next().is_some(){return Err("E_SCOPE: duplicate actual hierarchy requirement".into());}
+        let checked=b.with_live_scope(|b|->Result<()>{
+            let vertices=array(&component["vertices"])?.len()as u64;
+            let faces=array(&component["triangles"])?.len()as u64;
+            let incidence=array(&component["weights"])?.iter().try_fold(0u64,|sum,row|->Result<u64>{sum.checked_add(array(row)?.len()as u64).ok_or("E_LIMIT: actual hierarchy skin incidence".into())})?;
+            let source=crate::native_program::value_bytes(component,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+            let req=crate::native_program::value_bytes(requirements,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+            let scratch=vertices.checked_mul(1536).and_then(|v|v.checked_add(faces.checked_mul(3072)?))
+                .and_then(|v|v.checked_add(incidence.checked_mul(160)?)).and_then(|v|v.checked_add(source.checked_mul(2)?))
+                .and_then(|v|v.checked_add(req.checked_mul(2)?)).ok_or("E_LIMIT: actual hierarchy preflight workspace")?;
+            b.reserve(scratch)?;
+            let mesh=admit(component,requirements,joints,&p,b,c)?;
+            // Admission checks actual binary64 topology. The imminent GLB
+            // also stores binary32 coordinates; reject a same-component
+            // crossing/collapse introduced by that portable conversion.
+            let points=mesh.vertices.iter().map(|v|v.position.map(|x|x as f32 as f64)).collect::<Vec<_>>();
+            let ids=mesh.faces.iter().map(|f|f.vertices).collect::<Vec<_>>();
+            let tree=crate::native_geometry::Bvh::build(ids.len(),8,|i|Ok(ids[i].map(|v|points[v])),b,c)?;
+            let checked=tree.surface_intersections(&ids,p.pairs,1,b,c)?;
+            if !checked.1.is_empty(){return Err("E_GEOMETRY: actual hierarchy portable component self-intersection".into());}
+            Ok(())
+        });
+        match checked{
+            Ok(())=>{},
+            Err(e)=>{
+                // These failures arise from one placed component under
+                // the same fixed signed layout and joint catalogue.
+                // Resource/budget failures are deliberately not learned
+                // as permanent component-invalid facts.
+                let detail=e.to_string();
+                if ["E_TYPE","E_SHAPE","E_EVIDENCE","E_TOPOLOGY","E_GEOMETRY","E_CONFLICT","E_SCOPE","E_NUMERIC"].iter().any(|prefix|detail.starts_with(prefix)){
+                    return Err(Box::new(GeneratedHierarchyPartFailure{part:part_index,detail}));
+                }
+                return Err(e);
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn prepare(asset:&Value,requirements:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(1,c)?;let p=Policy::read(policy)?;let components=array(&asset["components"])?;let wanted=array(&requirements["components"])?;
     if asset["lengthUnit"]!="m"||components.is_empty()||components.len()>p.components||wanted.len()!=components.len(){return Err("E_TYPE: exact metric component construction requirements".into());}

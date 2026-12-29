@@ -3,7 +3,7 @@
 //! sequence. Numerical assembly preserves per-page topology and attributes.
 use crate::{owned_inference::Budget,Result};
 use serde_json::{json,Value};
-use std::sync::atomic::AtomicBool;
+use std::{collections::BTreeSet,sync::atomic::AtomicBool};
 pub(crate) const MARKER:&str="actual-original-local-surface-hierarchy/8";
 
 pub(crate) fn object(properties:Value)->Value{
@@ -84,9 +84,10 @@ pub(crate) fn assemble(layout:&Value,pages:&Value,b:&mut Budget,c:&AtomicBool)->
     b.reserve(crate::native_program::value_bytes(&layout["materials"],b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
     let mut materials=layout["materials"].as_array().filter(|v|!v.is_empty()).ok_or("E_SHAPE: learned global material roster")?.clone();
     for (i,m) in materials.iter_mut().enumerate(){if !m.is_object(){return Err("E_TYPE: actual learned material".into());}m["id"]=json!(format!("material-{i}"));}
-    let mut used=vec![false;materials.len()];
+    let mut used=vec![false;materials.len()];let mut names=BTreeSet::new();
     for (i,(entry,page)) in rows.iter().zip(pages).enumerate(){
         b.charge(32,c)?;let name=entry["name"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual learned layout part name")?;
+        if !names.insert(name){return Err("E_EVIDENCE: duplicate actual learned layout part identity".into());}
         let center=xyz(&entry["center"])?;let scale=entry["scale"].as_f64().filter(|v|v.is_finite()&&*v>0.).ok_or("E_NUMERIC: actual learned layout scale")?;
         let value=&page["value"];
         let bytes=crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?;

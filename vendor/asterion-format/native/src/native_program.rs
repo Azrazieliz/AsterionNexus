@@ -15,6 +15,7 @@ use sha2::{Digest,Sha256};
 #[path="native_camera_fit.rs"]pub(crate) mod camera_fit;
 #[path="owned_style_mesh_cage.rs"]mod style_mesh_cage;
 #[path="native_geometry_proposal.rs"]mod geometry_proposal;
+#[path="native_geometry_hierarchy_frontier.rs"]mod geometry_hierarchy_frontier;
 #[path="native_geometry_reference_fit.rs"]mod geometry_reference_fit;
 #[path="native_geometry_skin_refinement.rs"]mod geometry_skin_refinement;
 #[path="native_grammar.rs"]mod grammar;
@@ -1946,9 +1947,15 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
             }
             "geometry.assemble-learned-pages"=>{
                 let layout=self.eval(&e["layout"],scope,depth+1)?;let pages=self.eval(&e["pages"],scope,depth+1)?;
+                let frontier=if let Some(row)=e.get("frontier"){Some(self.eval(row,scope,depth+1)?)}else{None};
+                let policy=if frontier.is_some(){Some(self.eval(&e["surfacePolicy"],scope,depth+1)?)}else{None};
                 self.account_memory_work()?;
                 let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: actual learned page assembly memory")?;
                 let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                if let (Some(frontier),Some(policy))=(frontier,policy){
+                    let selected=geometry_hierarchy_frontier::select(&layout,&frontier,&pages,&policy,&mut numerical,self.budget.cancellation());
+                    return self.finish_numerical(&numerical,selected);
+                }
                 let assembly=if layout["joints"].is_array(){crate::owned_geometry_articulated_hierarchy::assemble(&layout,&pages,&mut numerical,self.budget.cancellation())}
                     else{crate::owned_geometry_hierarchy::assemble(&layout,&pages,&mut numerical,self.budget.cancellation())};
                 let result=match assembly{
