@@ -17,4 +17,10 @@ class NexusOriginalParallelSongTest {
         assertThrows(IllegalArgumentException::class.java){NexusOriginalParallelSong.actualIntervals(a,observation(300.0,extent=79),longArrayOf(80))}
         assertThrows(IllegalArgumentException::class.java){NexusOriginalParallelSong.actualIntervals(a,b,longArrayOf(40,80))}
     }
+    @Test fun acquiredEnsembleIntervalsAreContinuousRatherThanTemperedAdmission(){
+        val a=observation(200.0);val b=observation(212.7)
+        assertThrows(IllegalArgumentException::class.java){NexusOriginalParallelSong.actualIntervals(a,b,longArrayOf(80))}
+        assertEquals(1,NexusOriginalParallelSong.actualIntervals(a,b,longArrayOf(80),booleanArrayOf(true)).length())
+        assertThrows(IllegalArgumentException::class.java){NexusOriginalParallelSong.actualIntervals(a,observation(200.0),longArrayOf(80),booleanArrayOf(true))}
+    }
 }

@@ -113,14 +113,32 @@ internal class NexusVoiceApproval private constructor(
             for ((i, role) in (roles+(if(spokenFlow)listOf("speech-waveform-flow")else emptyList())+(if(spokenPerformance)listOf("speech-performance")else emptyList())).withIndex()) {
                 val row = observations.getJSONObject(i)
                 val optionalPitch=role=="speech-performance"&&row.has("observePitch")
+                val ensemble=role=="singing-score"&&row.has("ensembleContextSource")
                 row.exact(evidence + setOf("component", "waveSha256", "originalUtf8")+
-                    (if(optionalPitch)setOf("observePitch")else emptySet()))
+                    (if(optionalPitch)setOf("observePitch")else emptySet())+
+                    (if(ensemble)setOf("ensembleContextSource")else emptySet()))
                 if(optionalPitch)spokenPitchSupervision=row.get("observePitch") as Boolean
                 val wave = if (role == "speech-transcription" || role == "acoustic-alignment" || role=="speech-waveform-flow" || role=="speech-performance") speech else singing
                 require(row.get("component") == role && row.get("waveSha256") == wave)
                 val original = row.get("originalUtf8") as String
                 require(p.utf8(original).size in 1..topology.maximumObservationBytes && p.digest(original) == roots(row, train))
-                document(original)
+                val observed=document(original)
+                // A joint lesson is admissible only as an explicit signed
+                // owner-authorized, separately sourced original peer context.
+                // Neither automatically generated candidates nor target
+                // projection may substitute for this authored teaching input.
+                if(role=="singing-score"){
+                    val peer=observed.getJSONObject("captured_context").optJSONObject("ensembleContext")
+                    require((peer!=null)==ensemble)
+                    if(peer!=null){
+                        val proof=row.getJSONObject("ensembleContextSource")
+                        proof.exact(evidence+setOf("originalScoreLearningAllowed"))
+                        require(proof.get("originalScoreLearningAllowed")==true&&proof.pin("sha256")==p.digest(peer)&&
+                            proof.pin("source")!=row.pin("source")&&proof.pin("sha256")!=row.pin("sha256")&&
+                            proof.pin("sha256")!=singing&&proof.pin("sha256")!=speech)
+                        roots(proof,train)
+                    }
+                }
                 labels[role] = original
             }
             // One coherent approved sung example, never splice a different

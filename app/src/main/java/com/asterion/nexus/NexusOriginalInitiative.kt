@@ -1678,7 +1678,7 @@ internal object NexusOriginalInitiative {
                 w.optJSONObject("parallelSongSource")?.let{require(p.same(it,parallel))}
                 w.put("parallelSongSource",parallel);put(c,w);checkInitiative(c,id,signal)
                 val result=NexusOriginalParallelSong.produce(c,parallel,id,project,pin,signal)
-                require(result.evidence.getBoolean("simultaneousHarmony")&&!result.evidence.getBoolean("independentQualityAccepted")&&result.evidence.getString("mixSha256")==result.mix.item.sha256)
+                require((result.evidence.optBoolean("simultaneousPerformance")||result.evidence.getBoolean("simultaneousHarmony"))&&!result.evidence.getBoolean("independentQualityAccepted")&&result.evidence.getString("mixSha256")==result.mix.item.sha256)
                 w.put("originalParallelSongUse",result.evidence).put("actualMasterCorrection",checkNotNull(result.mix.correction));put(c,w)
                 checkInitiative(c,id,signal)
                 finish(c,w,JSONObject().put("stems",JSONArray(result.stems.map(::output))).put("mix",delivery(result.mix.item)),result.mix.item)

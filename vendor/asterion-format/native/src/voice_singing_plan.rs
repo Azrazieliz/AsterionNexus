@@ -51,24 +51,34 @@ pub(crate) fn score(value:&Value,transcript:&str,rate:usize,capacity:usize,maxim
 /// polyphonic score model or a claim of artistic quality.
 pub(crate) const PARTNER_POLICY:&str="asterion.voice-native-original-paired-score/1";
 pub(crate) fn paired_score(first:&Value,first_text:&str,second:&Value,second_text:&str,rate:usize,capacity:usize,maximum:usize)->Result<Value>{
+    pair(first,first_text,second,second_text,rate,capacity,maximum,false)
+}
+pub(crate) fn conditioned_pair(first:&Value,first_text:&str,second:&Value,second_text:&str,rate:usize,capacity:usize,maximum:usize)->Result<Value>{
+    pair(first,first_text,second,second_text,rate,capacity,maximum,true)
+}
+fn pair(first:&Value,first_text:&str,second:&Value,second_text:&str,rate:usize,capacity:usize,maximum:usize,conditioned:bool)->Result<Value>{
     let a=notes(first,first_text,rate,capacity,maximum)?;let z=notes(second,second_text,rate,capacity,maximum)?;
     if first_text==second_text{return Err("E_EVIDENCE: paired original roles need distinct lyrics".into())}
     let extent=a.last().unwrap().start+a.last().unwrap().frames;
     if z.last().unwrap().start+z.last().unwrap().frames!=extent{return Err("E_CLOCK: paired original voices lack a shared extent".into())}
+    if conditioned{
+        let ctx=crate::voice_ensemble_context::project_score(first,rate,capacity,maximum)?;
+        crate::voice_ensemble_context::independent_target(&ctx,second,rate,capacity,maximum)?;
+    }
     let(mut i,mut j,mut overlap,mut distinct)=(0,0,0usize,0usize);let mut intervals=Vec::new();
     while i<a.len()&&j<z.len(){let x=&a[i];let y=&z[j];let end=x.start+x.frames;let end2=y.start+y.frames;
         let first=x.start.max(y.start);let last=end.min(end2);
         if first<last{let cents=1200.*libm::log2(y.hz/x.hz).abs();let pc=(cents/100.).round() as i64%12;
             // Low-order tempered consonance only; do not claim independent
             // counterpoint or musical excellence from this narrow admission.
-            if (cents/100.-(cents/100.).round()).abs()>0.35||![0,3,4,5,7,8,9].contains(&pc){return Err("E_EVIDENCE: unsupported simultaneous original harmonic interval".into())}
-            overlap+=last-first;if pc!=0{distinct+=last-first;}
+            if !conditioned&&((cents/100.-(cents/100.).round()).abs()>0.35||![0,3,4,5,7,8,9].contains(&pc)){return Err("E_EVIDENCE: unsupported simultaneous original harmonic interval".into())}
+            overlap+=last-first;if if conditioned{cents>1e-5}else{pc!=0}{distinct+=last-first;}
             intervals.push(json!({"first":first,"end":last,"aHz":x.hz,"bHz":y.hz,"pitchClass":pc}));
         }
         if end<=end2{i+=1}if end2<=end{j+=1}
     }
     if overlap==0||distinct==0{return Err("E_EVIDENCE: no distinct simultaneous original harmonic support".into())}
-    Ok(json!({"policy":PARTNER_POLICY,"sampleRate":rate,"frames":extent,"overlapFrames":overlap,"distinctFrames":distinct,"intervals":intervals,
+    Ok(json!({"policy":if conditioned{crate::voice_ensemble_context::POLICY}else{PARTNER_POLICY},"sampleRate":rate,"frames":extent,"overlapFrames":overlap,"distinctFrames":distinct,"intervals":intervals,
         "firstScore":crate::operative::digest("original-paired-first-score",first)?,"secondScore":crate::operative::digest("original-paired-second-score",second)?,
         "learnedPolyphonicComposer":false,"independentMusicalQualityAccepted":false}))
 }

@@ -355,17 +355,21 @@ fn semantics(
             operative::field(ctx, "instruction")?;
         }
         "singing-score" => {
-            if let Some(mode) = ctx.get("deliveryMode") {
-                exact(
-                    ctx,
-                    &["transcript", "instruction", "pronunciation", "deliveryMode"],
-                )?;
-                if mode != &result["kind"] {
-                    return Err("E_EVIDENCE: singing delivery mode mismatch".into());
-                }
-            } else {
-                exact(ctx, &["transcript", "instruction", "pronunciation"])?;
+            let mut keys=vec!["transcript","instruction","pronunciation"];
+            if let Some(mode)=ctx.get("deliveryMode"){
+                keys.push("deliveryMode");
+                if mode!=&result["kind"]{return Err("E_EVIDENCE: singing delivery mode mismatch".into())}
             }
+            if ctx.get("ensembleContext").is_some(){
+                keys.push("ensembleContext");
+                if source["voiceSingingPlanner"]!="asterion.voice-acquired-original-singing-plan/1"||result["kind"]!="singing"{
+                    return Err("E_SCOPE: acquired ensemble score supervision".into())
+                }
+                crate::voice_ensemble_context::independent_target(&ctx["ensembleContext"],result,
+                    usize::try_from(dimension(&source["ownedArchitecture"]["sample_rate"])?)?,
+                    usize::try_from(max_phones)?,usize::try_from(dimension(&profile["extent"][0])?)?)?;
+            }
+            exact(ctx,&keys)?;
             operative::field(ctx, "instruction")?;
         }
         "singing-alignment" => exact(ctx, &["transcript", "pronunciation", "score"])?,

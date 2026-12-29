@@ -8,6 +8,7 @@ pub mod knowledge_native;
 mod canonical_series;
 mod canonical_catalog;
 pub mod native_session;
+mod voice_ensemble_context;
 mod native_owner_knowledge;
 pub(crate) mod native_open;
 pub(crate) mod native_storage;

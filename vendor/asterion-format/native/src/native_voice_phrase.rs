@@ -645,6 +645,9 @@ impl NativeSession{
                 }
             }
             if config["automaticSinging"]["policy"]==singing::POLICY{result["automaticSingingPolicy"]=json!(singing::POLICY);result["originalFormPolicy"]=json!(original_form::CUMULATIVE_POLICY);result["originalPairedScorePolicy"]=json!(singing::PARTNER_POLICY);}
+            if config["automaticSinging"]["ensembleContext"]["policy"]==crate::voice_ensemble_context::POLICY{
+                result["originalEnsembleContext"]=config["automaticSinging"]["ensembleContext"].clone();
+            }
             if config["lexicalContinuationPolicy"]==lexical::POLICY&&(condition.is_none()||knowledge_continuity){
                 result["lexicalContinuationPolicy"]=json!(lexical::POLICY);result["lexicalHistoryPolicy"]=json!(lexical::HISTORY_POLICY);
             }
@@ -698,7 +701,11 @@ impl NativeSession{
             };
             let form=original_form::Form::open(q,self.source.revision())?;
             let partner=q.get("originalPairedScore");
-            if let Some(peer)=partner{if peer["policy"]!=singing::PARTNER_POLICY||peer["revision"]!=self.source.revision()||peer["sampleRate"]!=rate||form.is_none(){return Err("E_SCOPE: exact acquired original paired score source".into())}
+            let conditioned=partner.is_some_and(|p|p["policy"]==crate::voice_ensemble_context::POLICY);
+            if conditioned&&card["ensembleContext"]["policy"]!=crate::voice_ensemble_context::POLICY{
+                return Err("E_SCOPE: no acquired ensemble context on selected producer".into())
+            }
+            if let Some(peer)=partner{if (!conditioned&&peer["policy"]!=singing::PARTNER_POLICY)||peer["revision"]!=self.source.revision()||peer["sampleRate"]!=rate||form.is_none(){return Err("E_SCOPE: exact acquired original paired score source".into())}
                 singing::pronunciation(&peer["pronunciation"],operative::field(peer,"text")?,&languages,capacity)?;
                 singing::lower(&peer["pronunciation"],&peer["originalScore"],&peer["alignment"],operative::field(peer,"text")?,rate,capacity,samples)?;
             }
@@ -706,6 +713,15 @@ impl NativeSession{
                 .find(|v|singing::pronunciation(v,text,&languages,capacity).is_ok()).ok_or("E_INCONCLUSIVE: complete original singing pronunciation")?;
             let mut captured=json!({"transcript":text,"instruction":instruction,"pronunciation":pronunciation});
             if card["scoreDeliveryMode"]==true{captured["deliveryMode"]=json!("singing");}
+            // This changes the actual signed encoder input BEFORE the
+            // acquired decoder runs. No generated note is rewritten later.
+            let ensemble=if conditioned{
+                let context=crate::voice_ensemble_context::project_score(&partner.unwrap()["originalScore"],rate,capacity,samples)?;
+                captured["ensembleContext"]=context.clone();
+                Some(json!({"policy":crate::voice_ensemble_context::POLICY,"context":context,
+                    "enrolledAnnotation":card["ensembleContext"]["enrolledAnnotation"],
+                    "encoderInput":operative::digest("original-ensemble-encoder-input",&captured)?,"actualInput":true}))
+            }else{None};
             let rows=decode_rows("score",captured,b)?;
             let ranks=if let Some(form)=&form{form.rank(&rows,text,rate,capacity,samples)?}else{
                 rows.iter().position(|v|singing::score(&v["value"],text,rate,capacity,samples).is_ok())
@@ -716,7 +732,10 @@ impl NativeSession{
             'scores: for rank in ranks{
                 b.check()?;
                 let score=&rows[rank.0]["value"];
-                let pairing=if let Some(peer)=partner{match singing::paired_score(&peer["originalScore"],operative::field(peer,"text")?,score,text,rate,capacity,samples){Ok(v)=>Some(v),Err(_)=>continue}}else{None};
+                let pairing=if let Some(peer)=partner{
+                    let pair=if conditioned{singing::conditioned_pair}else{singing::paired_score};
+                    match pair(&peer["originalScore"],operative::field(peer,"text")?,score,text,rate,capacity,samples){Ok(v)=>Some(v),Err(_)=>continue}
+                }else{None};
                 tried+=1;
                 let candidates=match decode("alignment",json!({"transcript":text,"pronunciation":pronunciation,"score":score}),b){
                     Ok(v)=>v,Err(e) if form.is_some()&&e.to_string().contains("E_INCONCLUSIVE: acquired original singing decoder frontier")=>continue,
@@ -733,6 +752,7 @@ impl NativeSession{
                 plan["revision"]=json!(self.source.revision());plan["sampleRate"]=json!(rate);plan["pronunciation"]=pronunciation.clone();plan["originalScore"]=score.clone();plan["alignment"]=alignment;
                 if let Some(form)=&form{plan["originalForm"]=form.receipt(score,rank,tried)?;}
                 if let Some(pairing)=&pairing{plan["originalPairedScore"]=pairing.clone();}
+                if let Some(ensemble)=&ensemble{plan["originalEnsembleContext"]=ensemble.clone();}
                 selected=Some(plan);break 'scores;
             }}}
             let output=selected.ok_or("E_INCONCLUSIVE: acquired original singing alignment and clock")?;b.output(&output)?;return Ok(output);

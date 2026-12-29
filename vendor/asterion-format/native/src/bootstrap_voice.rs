@@ -515,6 +515,10 @@ fn window(
         }
         production_card["automaticSinging"]=json!({"policy":src["voiceSingingPlanner"],"scoreDeliveryMode":delivery_mode,"context":format!("owned/{id}/context"),"phonology":format!("owned/{id}/phonology"),
             "score":refs["automaticSingingHeads"]["singing-score"],"alignment":refs["automaticSingingHeads"]["singing-alignment"]});
+        if let Some(teacher)=crate::voice_ensemble_context::admitted(src)?{
+            production_card["automaticSinging"]["ensembleContext"]=json!({"policy":crate::voice_ensemble_context::POLICY,
+                "enrolledAnnotation":teacher,"independentMusicalQualityAccepted":false});
+        }
     }
     if routing{
         production_card["audioSpecialistHeads"]=refs["audioSpecialistHeads"].clone();
