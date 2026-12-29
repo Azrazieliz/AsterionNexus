@@ -58,7 +58,17 @@ internal object NexusPreviewPreparation {
             db.execSQL("CREATE TABLE IF NOT EXISTS registry_retries(location INTEGER PRIMARY KEY,sha TEXT NOT NULL,attempt INTEGER NOT NULL,retry_at INTEGER NOT NULL)")
             db.execSQL("CREATE INDEX IF NOT EXISTS registry_preview_due ON registry_retries(retry_at,location)")
         }
-        override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){if(old<2)createRegistryTables(db)}
+        override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){
+            if(old<2){
+                createRegistryTables(db)
+                // The old optional root cursor omitted audio and may have
+                // passed those rows permanently. Retain its exact history and
+                // start one coverage-only metadata traversal; existing verified
+                // image/video/book previews remain local and are reused.
+                db.execSQL("CREATE TABLE IF NOT EXISTS legacy_preview_root_frontiers AS SELECT * FROM jobs WHERE folder='/'")
+                db.execSQL("UPDATE jobs SET revision=-1,path='',state='queued',next_at=0,ready=0,visited=0 WHERE folder='/'")
+            }
+        }
     }
     private data class Job(val scope:String,val folder:String,val generation:Int,val revision:Long,val path:String)
     private data class Retry(val path:String,val revision:Long,val attempt:Int)

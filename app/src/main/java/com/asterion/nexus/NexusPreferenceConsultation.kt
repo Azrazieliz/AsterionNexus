@@ -23,7 +23,7 @@ internal object NexusPreferenceConsultation {
     }
     internal fun row(sha:String,assessment:NexusPersonalUnderstanding.ExactAssessment?,
                      adjustment:NexusPreferenceCalibration.Adjustment?=null):JSONObject {
-        val row=JSONObject().put("sha256",sha)
+        val row=JSONObject().put("sha256",sha).put("ratingScale",com.ailm.android.runtime.PersonalRating.SCHEMA)
         if(assessment==null)return row.put("state","unavailable-in-scope")
         val owner=assessment.owner
         val prediction=assessment.estimate

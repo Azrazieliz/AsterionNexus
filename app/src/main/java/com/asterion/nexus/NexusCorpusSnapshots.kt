@@ -363,31 +363,40 @@ internal object NexusCorpusSnapshots {
                 }
                 if(!migrationOnly){
                 val reviews=NexusNativeReviewEvidence.Reader(reg)
+                // Snapshot cursors project an explicit signed tombstone
+                // together with the actual score and its timestamp. Older
+                // read-only Registry files remain usable but old scores
+                // are unavailable; never reinterpret their zero.
+                val signed=NexusRegistry.signedRatings(reg)
+                val ratingColumns=if(signed)"CASE WHEN rc.observed_at IS NOT NULL AND (f.updated_at IS NULL OR rc.observed_at>=f.updated_at) THEN rc.score ELSE f.score END, "+
+                    "CASE WHEN rc.observed_at IS NOT NULL AND (f.updated_at IS NULL OR rc.observed_at>=f.updated_at) THEN rc.observed_at ELSE f.updated_at END"
+                    else "NULL,NULL"
+                fun ratingJoin(key:String)="LEFT JOIN file_ratings f ON f.sha256=$key "+if(signed)"LEFT JOIN preference_rating_clock rc ON rc.sha256=$key "else ""
                 val rows=if(scope.kind=="terabox")reg.rawQuery(
-                    "SELECT r.fs_id,r.path,r.remote_md5,r.sha256,r.bytes,o.mime,r.verified_at,f.score,f.updated_at "+
+                    "SELECT r.fs_id,r.path,r.remote_md5,r.sha256,r.bytes,o.mime,r.verified_at,$ratingColumns "+
                         "FROM remote_locations r JOIN remote_content_proofs p ON p.account=r.account AND p.fs_id=r.fs_id "+
                         "AND p.sha256=r.sha256 AND p.bytes=r.bytes AND p.md5=r.remote_md5 "+
                         "JOIN originals o ON o.sha256=r.sha256 AND o.byte_length=r.bytes "+
-                        "LEFT JOIN file_ratings f ON f.sha256=r.sha256 "+
+                        ratingJoin("r.sha256")+
                         "WHERE r.account=? AND (?='/' OR r.path=? OR substr(r.path,1,length(?)+1)=?||'/') ORDER BY r.fs_id",
                     arrayOf(scope.account,scope.root,scope.root,scope.root,scope.root))
                 else if(scope.kind=="device-tree")reg.rawQuery(
-                    "SELECT 0,d.document_id,d.display_name,d.sha256,d.bytes,d.mime,d.verified_at,f.score,f.updated_at,d.modified "+
-                        "FROM device_content_proofs d LEFT JOIN file_ratings f ON f.sha256=d.sha256 WHERE d.tree_uri=? ORDER BY d.document_id",arrayOf(scope.root))
+                    "SELECT 0,d.document_id,d.display_name,d.sha256,d.bytes,d.mime,d.verified_at,$ratingColumns,d.modified "+
+                        "FROM device_content_proofs d "+ratingJoin("d.sha256")+"WHERE d.tree_uri=? ORDER BY d.document_id",arrayOf(scope.root))
                 else if(scope.kind=="registry-all")reg.rawQuery(
-                    "SELECT l.id,l.display_name,l.source_kind,o.sha256,o.byte_length,o.mime,o.verified_at,f.score,f.updated_at "+
+                    "SELECT l.id,l.display_name,l.source_kind,o.sha256,o.byte_length,o.mime,o.verified_at,$ratingColumns "+
                         "FROM locations l JOIN originals o ON o.sha256=l.sha256 "+
-                        "LEFT JOIN file_ratings f ON f.sha256=o.sha256 WHERE l.source_kind<>'cloud-verified' "+
+                        ratingJoin("o.sha256")+"WHERE l.source_kind<>'cloud-verified' "+
                         "AND NOT EXISTS(SELECT 1 FROM publication_staging s WHERE s.sha256=o.sha256) ORDER BY l.id",null)
                 else reg.rawQuery(
-                    "SELECT l.id,l.display_name,l.source_kind,o.sha256,o.byte_length,o.mime,o.verified_at,f.score,f.updated_at "+
+                    "SELECT l.id,l.display_name,l.source_kind,o.sha256,o.byte_length,o.mime,o.verified_at,$ratingColumns "+
                         "FROM collection_members m JOIN originals o ON o.sha256=m.sha256 "+
                         // A cloud-only selection cannot lend authority to a local
                         // copy with the same bytes. Legacy read-only databases
                         // predate selected_location and are never upgraded here.
                         "JOIN locations l ON l.id=(SELECT min(l2.id) FROM locations l2 WHERE l2.sha256=o.sha256 AND l2.source_kind<>'cloud-verified' "+
                         (if(NexusCollectionRevision.hasSelectedLocation(reg))"AND (m.selected_location IS NULL OR m.selected_location=l2.id)" else "")+") "+
-                        "LEFT JOIN file_ratings f ON f.sha256=o.sha256 WHERE m.collection_id=? "+
+                        ratingJoin("o.sha256")+"WHERE m.collection_id=? "+
                         "AND NOT EXISTS(SELECT 1 FROM publication_staging s WHERE s.sha256=o.sha256) ORDER BY l.id",
                     arrayOf(scope.root))
                 rows.use{cursor->
@@ -410,7 +419,8 @@ internal object NexusCorpusSnapshots {
                         val requestedMime=query.optString("mime")
                         if(requestedMime.isNotEmpty()&&requestedMime!=mime&&
                             !(requestedMime.endsWith("/*")&&mime.startsWith(requestedMime.substringBefore('/')+"/")))continue
-                        val rating=if(!NexusRegistry.signedRatings(reg)||cursor.isNull(7))null else cursor.getInt(7).takeIf{it in -100..100}
+                        val prior=if(!signed||cursor.isNull(7))null else NexusRegistry.RatingDecision(cursor.getInt(7),cursor.getLong(8))
+                        val rating=prior?.score?.takeIf{it in -100..100}
                         val assetId=if(cloud)"terabox:"+P.digest(scope.account)+":"+fsId else if(device)NexusCorpusDevice.assetId(scope.root,path) else NexusRegisteredSource.id(location)
                         val revision=if(!cloud&&!device)NexusRegisteredSource.revision(location,sha,bytes)
                             else P.digest(assetId+":"+sha+":"+bytes+":"+md5+(if(device)":"+cursor.getLong(9) else ""))
@@ -420,9 +430,6 @@ internal object NexusCorpusSnapshots {
                             .put("locationIdentity",if(cloud)fsId.toString() else if(device)path else location.toString())
                         if(device)meta.put("sourceModifiedEpochMs",cursor.getLong(9))
                         if(cloud)meta.put("relativePath",path.removePrefix(scope.root).trimStart('/'))
-                        val ratings=JSONArray()
-                        if(rating!=null)ratings.put(JSONObject().put("score",rating).put("source","NexusRegistry.file_ratings")
-                            .put("kind","owner").put("ratingScale",com.ailm.android.runtime.PersonalRating.SCHEMA).put("updatedAtEpochMs",cursor.getLong(8)))
                         val evidence=if(knowledge!=null&&mime.startsWith("image/"))knowledge.imageEvidence(
                             if(cloud)scope.account else "",fsId,path,md5,
                             if(cloud)"" else if(device)NexusCorpusDevice.document(c,scope.root,path).toString() else NexusLibraryProvider.uriFor(c,sha).buildUpon()
@@ -436,14 +443,9 @@ internal object NexusCorpusSnapshots {
                             }
                             else JSONObject().put("knowledgeStatus",if(knowledge==null)"not-authorized" else "not-image-indexed")
                                 .put("canonicalAssociations",JSONArray()).put("observations",JSONArray()).put("corrections",JSONArray())
-                        val coreRating=evidence.optJSONObject("ownerRating")
-                        // Match the opened-file UI: explicitly recorded Core
-                        // rating wins for exact artwork, including real zero.
-                        // Preserve any pending generic score separately.
-                        if(coreRating!=null&&ratings.length()>0)
-                            ratings.getJSONObject(0).put("kind","saved-content-rating")
-                        if(coreRating!=null)ratings.put(coreRating)
-                        val effective=coreRating?.getInt("score") ?: rating
+                        val decision=NexusRatingMetadata.merge(prior,evidence)
+                        val effective=decision.score;val ratings=decision.ratings
+                        meta.put("ownerRatingState",decision.state)
                         meta.put("ratingStatus",when{effective!=null->"owner-rated";evidence.optBoolean("artworkRatingAuthority")->"unrated";knowledge==null&&mime.startsWith("image/")->"legacy-rating-unavailable";else->"unrated"})
                         meta.put("effectiveOwnerRating",effective?:JSONObject.NULL)
                         if(query.has("minimumRating")&&(effective==null||effective<query.getInt("minimumRating")))continue

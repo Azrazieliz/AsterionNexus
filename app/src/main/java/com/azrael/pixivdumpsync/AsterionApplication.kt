@@ -61,7 +61,9 @@ class AsterionApplication:Application() {
                 runCatching{com.ailm.android.workers.LibraryAutomationWorker.requestLibraryDiscovery(applicationContext)}
                     .onFailure{Log.w("AsterionAutomation","Catalogue wake deferred",it)}
             }
+            var previewWakePending=false
             val wake=Runnable{
+                previewWakePending=false
                 runCatching{com.asterion.nexus.NexusPreviewPreparation.onCatalogueChanged(applicationContext)}
                     .onFailure{Log.w("NexusPreview","Catalogue wake deferred",it)}
                 runCatching{com.asterion.nexus.NexusOrganizationJob.schedule(applicationContext,immediate=true)}
@@ -70,7 +72,7 @@ class AsterionApplication:Application() {
             val observer=object:android.database.ContentObserver(handler){
                 override fun onChange(selfChange:Boolean){
                     if(!coreWakePending)coreWakePending=handler.postDelayed(coreWake,500L)
-                    handler.removeCallbacks(wake);handler.postDelayed(wake,500L)
+                    if(!previewWakePending)previewWakePending=handler.postDelayed(wake,500L)
                 }
             }
             runCatching{contentResolver.registerContentObserver(

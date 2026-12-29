@@ -62,7 +62,7 @@ public final class NexusPreparedSelectionTest extends AndroidTestCase {
     public void testOwnerRatingZeroIsNotAnUnverifiedOrSubstitutedRating()throws Exception{
         String digest="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         JSONObject asset=new JSONObject().put("assetId","asset").put("sourceRevision","source-a")
-            .put("originalSha256",digest).put("ratingStatus","owner-rated").put("effectiveOwnerRating",0)
+            .put("originalSha256",digest).put("ratingStatus","owner-rated").put("ratingScale","asterion.personal-rating.signed/1").put("effectiveOwnerRating",0)
             .put("ratings",new org.json.JSONArray().put(new JSONObject().put("score",0).put("kind","owner")));
         asset.put("metadataRevision",NexusCorpusClient.sha256(asset));
         NexusCorpusClient.validateOwnerMetadata(asset,"asset","source-a",false);

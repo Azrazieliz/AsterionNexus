@@ -114,6 +114,13 @@ internal object NexusPreferenceEvidence {
         // unsupported identity through currentWork's union.
         val current=observation.authority
         if(current!=null){
+            if(current.startsWith("registered-original-mime:")){
+                // A departed/missing source can still have an immutable
+                // Registry original record. Its generic MIME cannot replace
+                // previously established domain, source cohort or identity.
+                val previous=NexusPersonalUnderstanding.retainedDescriptorView(c,observation.work,emptySet(),false).work
+                if(!previous.domain.equals("Library",true))return previous
+            }
             val actual=NexusPersonalUnderstanding.reconcileRetainedDescriptor(c,observation.authorityWork,observation.fields,current)
                 ?:observation.authorityWork
             NexusPersonalUnderstanding.reconcileReviewedSubject(c,observation.authorityWork,observation.fields,current)
@@ -138,6 +145,10 @@ internal object NexusPreferenceEvidence {
         val observation=verifiedDescriptorObservation(c,sha)?:return null
         val current=observation.authority!=null
         if(requireCurrent&&!current&&observation.work.domain=="Library")return null
+        if(observation.authority?.startsWith("registered-original-mime:")==true){
+            val previous=NexusPersonalUnderstanding.retainedDescriptorView(c,observation.work,emptySet(),false).work
+            if(!previous.domain.equals("Library",true))return previous
+        }
         val view=NexusPersonalUnderstanding.retainedDescriptorView(c,
             if(current)observation.authorityWork else observation.work,observation.fields,current)
         if(requireCurrent)check(!view.correctionPending){"PREFERENCE_REVISION_CONFLICT"}

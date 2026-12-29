@@ -787,28 +787,47 @@ internal object NexusDownloadV11Web : Adapter {
             }.associateByTo(linkedMapOf(),GalleryRef::stableId)
         }
         val seen=state.getJSONArray("seen").let{array->(0 until array.length()).map{array.getString(it)}.toMutableSet()}
+        fun strings(key:String)=state.optJSONArray(key)?.let{a->(0 until a.length()).map(a::getString).toMutableList()}?:mutableListOf()
+        val visited=strings("visitedPages").toMutableSet()
+        val resolved=strings("resolvedCards").toMutableSet()
+        val detailTurns=strings("detailTurns").filter{it in pending}.toMutableList()
         val address=opt(state,"next")
         var blocked=false
-        val batch=if(address!=null){
+        val batch=if(detailTurns.isNotEmpty()){
+            listOf(pending.getValue(detailTurns.removeAt(0)))
+        }else if(address!=null){
             val listing=GalleryListing.read(adapter,entity,root,address)
             val signature=digest(listing.rows.map{it.stableId}.distinct().sorted().joinToString("\n"))
-            if(!seen.add(signature)){blocked=true;emptyList()}
+            val pageKey=digest(address)
+            if(pageKey in visited){blocked=true;emptyList()}
             else{
-                for(row in listing.rows)pending.putIfAbsent(row.stableId,row)
-                blocked=listing.blocked
-                if(blocked)seen.remove(signature) else state.put("next",listing.next?:JSONObject.NULL)
-                listing.rows+listOfNotNull(pending.values.firstOrNull{prior->listing.rows.none{it.stableId==prior.stableId}})
+                for(row in listing.rows){
+                    val old=pending[row.stableId]
+                    if(old!=null&&old.canonicalUrl!=row.canonicalUrl){blocked=true;continue}
+                    if(digest(row.stableId+"\n"+row.canonicalUrl) !in resolved)pending.putIfAbsent(row.stableId,row)
+                }
+                // A legitimate overlapping membership roster is not a
+                // repeated publisher page. Only the exact cursor cycles,
+                // conflicts or unresolved continuation block coverage.
+                blocked=blocked||listing.blocked||listing.next?.let{digest(it) in visited||it==address}==true
+                if(!blocked){seen.add(signature);visited.add(pageKey);state.put("next",listing.next?:JSONObject.NULL)}
+                val found=listing.rows.mapNotNull{pending[it.stableId]}+listOfNotNull(pending.values.firstOrNull{
+                    prior->listing.rows.none{it.stableId==prior.stableId}
+                })
+                val registered=scope!=Scope.SEARCH&&NexusDownloadV11Store(context).use{it.source(source.id,source.module)?.enabled==true}
+                if(registered){detailTurns.addAll(found.map(GalleryRef::stableId).distinct());emptyList()}else found
             }
         }else listOfNotNull(pending.values.firstOrNull())
         val works=batch.map{row->
             active(stop)
             val work=try{legacyWork(source,adapter,row,stop)}catch(e:Exception){active(stop);incomplete(source,Card(row.canonicalUrl,row.title,row.stableId))}
             pending.remove(row.stableId)
-            if(!work.completeInventory)pending[row.stableId]=row
+            if(!work.completeInventory)pending[row.stableId]=row else resolved.add(digest(row.stableId+"\n"+row.canonicalUrl))
             work
         }
         state.put("pending",JSONArray(pending.values.map{JSONObject().put("url",it.canonicalUrl).put("id",it.stableId).put("title",it.title).put("publishedAt",it.publishedAt)}))
-            .put("seen",JSONArray(seen.toList()))
+            .put("seen",JSONArray(seen.toList())).put("visitedPages",JSONArray(visited.toList()))
+            .put("resolvedCards",JSONArray(resolved.toList())).put("detailTurns",JSONArray(detailTurns.filter{it in pending}))
         val complete=opt(state,"next")==null&&pending.isEmpty()&&!blocked
         return Page(works.filter{scope!=Scope.SEARCH||matchQuery(it,query)},if(complete)null else state.toString(),complete)
     }
@@ -898,8 +917,25 @@ internal object NexusDownloadV11Web : Adapter {
         var totalConflict=state.optBoolean("totalConflict")
         val workRows=linkedMapOf<String,Work>()
         var listingBlocked=false
+        // The listing and its observed card roster are one durable
+        // discovery page; detail verification is a subsequent independent
+        // cursor turn. A large history no longer has to resolve every card
+        // before any of the publisher's pagination progress can be saved.
+        val detailTurns=state.optJSONArray("detailTurns")?.let{a->
+            (0 until a.length()).map(a::getString).filter{it in pending}.toMutableList()
+        }?:mutableListOf()
+        fun inspectCard(card:Card){
+            active(stop)
+            val work=try{inspect(context,source,card,r,recipes,stop)}catch(e:Exception){active(stop);incomplete(source,card)}
+            workRows[work.id]=work
+            pending.remove(card.url)
+            if(work.completeInventory)resolvedCards.add(digest(card.url)) else pending[card.url]=card
+        }
         val address=opt(state,"next")
-        if(address!=null){
+        if(detailTurns.isNotEmpty()){
+            val selected=pending.getValue(detailTurns.removeAt(0))
+            inspectCard(selected)
+        }else if(address!=null){
             require(samePublisher(source.url,address)&&safe(address))
             val direct=mime(address)
             if(direct!=null&&address==root){
@@ -1012,24 +1048,25 @@ internal object NexusDownloadV11Web : Adapter {
             val assess=pending.entries.filter{it.key in preferred}
             val older=pending.entries.firstOrNull{it.key !in preferred}
             val batch=assess.map{it.value}+listOfNotNull(older?.value)
-            for(card in batch){
-                active(stop)
-                val work=try{inspect(context,source,card,r,recipes,stop)}catch(e:Exception){active(stop);incomplete(source,card)}
-                workRows[work.id]=work
-                if(work.completeInventory){pending.remove(card.url);resolvedCards.add(digest(card.url))}
+            val registered=exactSelection==null&&source.module!="Unassigned"&&scope!=Scope.SEARCH&&
+                NexusDownloadV11Store(context).use{it.source(source.id,source.module)?.enabled==true}
+            if(registered){
+                // First commit exact listing evidence. The module discovery
+                // pump immediately advances one detail at a time; each
+                // finished card survives genuine Android interruption.
+                detailTurns.addAll(batch.map(Card::url))
+            }else{
+                // A paste/one-off/probe or interactive search requires an
+                // immediate result window; preserve its existing semantics.
+                batch.forEach(::inspectCard)
             }
         }else{
             // After a complete listing pass, reattempt a retained unresolved
             // selection. Move it to the tail so one bad host cannot starve
             // another work on that registered site.
-            pending.values.firstOrNull()?.let{card->
-                active(stop)
-                val work=try{inspect(context,source,card,r,recipes,stop)}catch(e:Exception){active(stop);incomplete(source,card)}
-                workRows[work.id]=work
-                pending.remove(card.url)
-                if(!work.completeInventory)pending[card.url]=card else resolvedCards.add(digest(card.url))
-            }
+            pending.values.firstOrNull()?.let(::inspectCard)
         }
+        state.put("detailTurns",JSONArray(detailTurns.filter{it in pending}))
         state.put("seen",JSONArray(seen.toList())).put("pending",JSONArray(pending.values.map(::cardJson)))
             .put("visitedPages",JSONArray(visitedPages.toList())).put("observedWorks",JSONArray(observedWorks.toList()))
             .put("resolvedCards",JSONArray(resolvedCards.toList()))
