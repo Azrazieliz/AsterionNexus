@@ -62,7 +62,7 @@ internal object NexusPreferenceEvidence {
         if(!registered&&NexusDownloadV11Store(c).use{it.workContextsForDigest(sha).isEmpty()})return null
         return descriptor(c,sha)
     }
-    fun markLibraryChanged(c:Context,sha:String){
+    @JvmStatic fun markLibraryChanged(c:Context,sha:String){
         runCatching{NexusLibraryPreferenceProjection.mark(c,sha);nudge(c)}
     }
     private fun authorityWork(sha:String)=NexusPersonalUnderstanding.Work("Library","sha:$sha")
@@ -74,7 +74,7 @@ internal object NexusPreferenceEvidence {
         val work=authorityWork(sha)
         val id="${if(time==0L)"legacy-owner-rating" else "owner-rating"}:$sha:$time:${dimension.orEmpty()}:${score?:-1}"
         if(dimension==null){
-            if(time>0)NexusPreferencePredictionJournal.feedback(c,actual?:descriptor(c,sha),score,id,time)
+            NexusPreferencePredictionJournal.feedback(c,actual?:descriptor(c,sha),score,id,time)
             NexusPersonalUnderstanding.recordRating(c,work,score,id,time)
         }else NexusPersonalUnderstanding.recordFeatureRating(c,work,facet("owner-quality-dimension",dimension,dimension),score,id,time)
     }
@@ -274,6 +274,16 @@ internal object NexusPreferenceEvidence {
         }
         return true
     }
+    fun queueUnratedAcoustic(c:Context,sha:String){
+        val registry=NexusRegistry(c);val item=registry.find(sha)?:return
+        if(!item.mime.startsWith("audio/")||!registry.localPresent(item))return
+        val work=NexusPersonalUnderstanding.Work("Audio","sha:$sha")
+        if(NexusPersonalUnderstanding.ownerRating(c,work)!=null||
+            NexusPersonalUnderstanding.hasRepresentation(c,work,NexusPersonalAcousticPreference.SPACE,NexusPersonalAcousticPreference.REVISION))return
+        registry.retainedResultIndex().use{h->
+            h.writableDatabase.execSQL("INSERT OR IGNORE INTO preference_acoustic_pending(sha,observed_at) VALUES(?,0)",arrayOf(sha))
+        }
+    }
     private fun queueAcoustic(db:android.database.sqlite.SQLiteDatabase,sha:String,observedAt:Long){
         db.execSQL("INSERT OR IGNORE INTO preference_acoustic_pending(sha,observed_at) VALUES(?,?)",arrayOf(sha,observedAt))
         db.execSQL("UPDATE preference_acoustic_pending SET observed_at=?,retry_after=0 WHERE sha=? AND observed_at<=?",
@@ -297,12 +307,17 @@ internal object NexusPreferenceEvidence {
     private fun advanceAcoustic(c:Context,stop:()->Boolean):Boolean=idleWork(c,stop){signal->
         NexusRegistry(c).retainedResultIndex().use{h->
             val db=h.writableDatabase
-            val row=db.rawQuery("SELECT sha,observed_at FROM preference_acoustic_pending WHERE retry_after<=? ORDER BY observed_at LIMIT 1",
+            val row=db.rawQuery("SELECT sha,observed_at FROM preference_acoustic_pending WHERE retry_after<=? ORDER BY CASE WHEN observed_at>0 THEN 0 ELSE 1 END,observed_at LIMIT 1",
                 arrayOf(System.currentTimeMillis().toString())).use{r->if(r.moveToFirst())r.getString(0) to r.getLong(1) else null}
                 ?:return@idleWork false
             val (sha,time)=row
             val rating=NexusPersonalUnderstanding.ownerRating(c,NexusPersonalUnderstanding.Work("Audio","sha:$sha"))
-            if(rating==null||NexusPersonalAcousticPreference.observeLocal(c,sha,signal)){
+            val done=when {
+                rating!=null->NexusPersonalAcousticPreference.observeLocal(c,sha,signal)
+                time==0L->NexusPersonalAcousticPreference.observeUnratedLocal(c,sha,signal)
+                else->true // The rated task was withdrawn; not a new inference.
+            }
+            if(done){
                 db.delete("preference_acoustic_pending","sha=? AND observed_at=?",arrayOf(sha,time.toString()))
                 true
             }else{

@@ -607,6 +607,7 @@ public final class NexusBookIndex {
         DB helper=new DB(app);
         SQLiteDatabase db=helper.getWritableDatabase();
         db.beginTransactionNonExclusive();
+        boolean complete=false;
         try{
             int indexed,verified;
             // Unique ordinals bound the count to this edition's real extent.
@@ -624,7 +625,8 @@ public final class NexusBookIndex {
             int uncertain=indexed-verified;
             String detail=missing+" not indexed; "+uncertain+" indexed with unvalidated OCR or incomplete text";
             ContentValues values=new ContentValues();
-            values.put("state",missing==0&&uncertain==0?"complete":"partial");
+            complete=missing==0&&uncertain==0;
+            values.put("state",complete?"complete":"partial");
             values.put("error",missing==0&&uncertain==0?"":detail);
             values.put("next_chapter",count);values.put("chapter_count",count);
             values.put("updated",System.currentTimeMillis());
@@ -634,6 +636,7 @@ public final class NexusBookIndex {
                 throw new IOException("Book became unavailable before coverage was committed");
             db.setTransactionSuccessful();
         }finally{db.endTransaction();helper.close();}
+        if(complete&&"application/epub+zip".equals(item.mime))NexusPreferenceEvidence.markLibraryChanged(app,sha);
     }
     private InputStream openSource(NexusRegistry.Item item)throws IOException{
         return new android.os.ParcelFileDescriptor.AutoCloseInputStream(

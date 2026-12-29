@@ -106,7 +106,7 @@ public final class NexusRegistry {
         }
         private void createPreferenceEvidence(SQLiteDatabase db){
             db.execSQL("CREATE TABLE IF NOT EXISTS preference_schema_state(version INTEGER PRIMARY KEY)");
-            try(Cursor c=db.rawQuery("SELECT 1 FROM preference_schema_state WHERE version=4",null)){if(c.moveToFirst())return;}
+            try(Cursor c=db.rawQuery("SELECT 1 FROM preference_schema_state WHERE version=5",null)){if(c.moveToFirst())return;}
             db.execSQL("CREATE TABLE IF NOT EXISTS preference_owner_events(id INTEGER PRIMARY KEY AUTOINCREMENT,sha256 TEXT NOT NULL,score INTEGER NOT NULL CHECK(score BETWEEN -1 AND 100),observed_at INTEGER NOT NULL,retry_after INTEGER NOT NULL DEFAULT 0,UNIQUE(sha256,observed_at,score))");
             boolean retry=false;
             try(Cursor c=db.rawQuery("PRAGMA table_info(preference_owner_events)",null)){
@@ -117,7 +117,13 @@ public final class NexusRegistry {
             db.execSQL("CREATE TABLE IF NOT EXISTS preference_nonmedia_ratings(sha256 TEXT PRIMARY KEY)");
             db.execSQL("CREATE TABLE IF NOT EXISTS preference_rating_ingress_state(name TEXT PRIMARY KEY,cursor TEXT NOT NULL)");
             db.execSQL("CREATE TABLE IF NOT EXISTS preference_unresolved_ratings(sha256 TEXT PRIMARY KEY,score INTEGER NOT NULL,observed_at INTEGER NOT NULL,retry_after INTEGER NOT NULL DEFAULT 0)");
-            db.execSQL("CREATE TABLE IF NOT EXISTS preference_library_candidates(sha TEXT PRIMARY KEY,domain TEXT NOT NULL,descriptor TEXT NOT NULL,dependency_revision INTEGER NOT NULL,score INTEGER,estimate_json TEXT)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS preference_library_candidates(sha TEXT PRIMARY KEY,domain TEXT NOT NULL,descriptor TEXT NOT NULL,dependency_revision INTEGER NOT NULL,score INTEGER,estimate_json TEXT,uncertain INTEGER NOT NULL DEFAULT 1)");
+            boolean uncertainty=false;
+            try(Cursor c=db.rawQuery("PRAGMA table_info(preference_library_candidates)",null)){
+                while(c.moveToNext())if("uncertain".equals(c.getString(1)))uncertainty=true;
+            }
+            if(!uncertainty)db.execSQL("ALTER TABLE preference_library_candidates ADD COLUMN uncertain INTEGER NOT NULL DEFAULT 1");
+            db.execSQL("CREATE INDEX IF NOT EXISTS preference_library_uncertainty ON preference_library_candidates(domain,uncertain,sha)");
             db.execSQL("CREATE INDEX IF NOT EXISTS preference_library_score ON preference_library_candidates(domain,score,sha)");
             db.execSQL("CREATE INDEX IF NOT EXISTS preference_library_domains ON preference_library_candidates(domain)");
             db.execSQL("CREATE TABLE IF NOT EXISTS preference_library_terms(sha TEXT NOT NULL,domain TEXT NOT NULL,term TEXT NOT NULL,PRIMARY KEY(sha,domain,term))");
@@ -143,7 +149,8 @@ public final class NexusRegistry {
             db.execSQL("CREATE TABLE IF NOT EXISTS preference_cloud_history_cursor(singleton INTEGER PRIMARY KEY CHECK(singleton=1),account TEXT NOT NULL,fs_id INTEGER NOT NULL,bytes INTEGER NOT NULL,modified INTEGER NOT NULL,md5 TEXT NOT NULL,done INTEGER NOT NULL)");
             db.execSQL("CREATE INDEX IF NOT EXISTS preference_cloud_resolved_sha ON preference_cloud_resolutions(sha,source_key)");
             db.execSQL("CREATE TABLE IF NOT EXISTS preference_migrated_exact_events(sha TEXT NOT NULL,score INTEGER NOT NULL,observed_at INTEGER NOT NULL,PRIMARY KEY(sha,score,observed_at))");
-            db.execSQL("INSERT OR REPLACE INTO preference_schema_state(version) VALUES(4)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS preference_library_study_cursor(domain TEXT PRIMARY KEY,cursor TEXT NOT NULL)");
+            db.execSQL("INSERT OR REPLACE INTO preference_schema_state(version) VALUES(5)");
         }
         private void createFileRatings(SQLiteDatabase db){
             db.execSQL("CREATE TABLE IF NOT EXISTS file_ratings(sha256 TEXT PRIMARY KEY CHECK(length(sha256)=64),score INTEGER NOT NULL CHECK(score BETWEEN 0 AND 100),updated_at INTEGER NOT NULL)");
@@ -514,8 +521,10 @@ public final class NexusRegistry {
     private Item ingest(InputStream input,String displayName,String mime,String sourceKind,
                        String accountKey,String sourceIdentifier,long expectedLength,String expectedSha,
                        boolean staging) throws IOException {
-        return NexusPublicationLock.withLock(app.getFilesDir(),()->ingestLocked(input,displayName,mime,
+        Item item=NexusPublicationLock.withLock(app.getFilesDir(),()->ingestLocked(input,displayName,mime,
                 sourceKind,accountKey,sourceIdentifier,expectedLength,expectedSha,staging));
+        if(!staging&&item.mime.startsWith("audio/"))NexusPreferenceEvidence.markLibraryChanged(app,item.sha256);
+        return item;
     }
     private static String registeredMime(String displayName,String mime){
         String type=label(mime,"application/octet-stream").toLowerCase(Locale.ROOT);
@@ -4023,6 +4032,7 @@ public final class NexusRegistry {
         NexusOriginalStore.Recovery result=NexusOriginalStore.recoverExact(replacement,privateRoot,recorded.length,recorded.sha256);
         Database helper=new Database(app);
         try{if(localPresent(recorded))helper.getWritableDatabase().delete("local_evictions","sha256=?",new String[]{recorded.sha256});}finally{helper.close();}
+        if(recorded.mime.startsWith("audio/")&&localPresent(recorded))NexusPreferenceEvidence.markLibraryChanged(app,recorded.sha256);
         return result;
     }
     public record OrganizationReview(String account,String path,long fsId,long bytes,String reason,String proposedFolder,long updatedAt) {}

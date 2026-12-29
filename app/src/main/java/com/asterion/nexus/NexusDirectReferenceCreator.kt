@@ -196,7 +196,7 @@ internal object NexusDirectReferenceCreator {
                 try{
                     val receipt=p.digest(JSONObject().put("source","verified-existing-library-reference")
                         .put("sha256",expected).put("bytes",count))
-                    NexusPersonalAcousticPreference.retain(c,expected,count,observation,receipt)
+                    NexusPersonalAcousticPreference.retain(c,expected,count,observation,receipt,allowUnrated=true)
                 }catch(e:android.os.OperationCanceledException){throw e}catch(_:Exception){signal.throwIfCanceled()}
             }
             return@studyOriginal Source(stage,name,expected,mime,count,observation,pages,decodedAudio=decoded)

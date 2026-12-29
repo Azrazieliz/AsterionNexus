@@ -93,6 +93,7 @@ internal object NexusPersonalUnderstanding {
             db.execSQL("CREATE TABLE rating_aliases(alias TEXT PRIMARY KEY,exact_work TEXT NOT NULL,migration_event TEXT NOT NULL)")
             db.execSQL("CREATE INDEX event_work ON events(work,active,kind)")
             db.execSQL("CREATE INDEX event_domain ON events(domain,kind,active,revision)")
+            db.execSQL("CREATE INDEX active_owner_ratings ON events(work,score,stamp) WHERE kind='rating' AND active=1 AND score IS NOT NULL")
             db.execSQL("CREATE TABLE event_facts(term TEXT NOT NULL,event TEXT NOT NULL,PRIMARY KEY(term,event))")
             db.execSQL("CREATE TABLE comparison_works(work TEXT NOT NULL,event TEXT NOT NULL,PRIMARY KEY(work,event))")
             db.execSQL("CREATE INDEX comparison_event ON comparison_works(event)")
@@ -357,13 +358,60 @@ internal object NexusPersonalUnderstanding {
             else changedFacet(db,last(db,id)?.domain?:w.domain,f,r)
         }
     }
-    fun recordComparison(c:Context,preferred:Work,other:Work,eventId:String,observedAt:Long):Long {
+    fun recordComparison(c:Context,preferred:Work,other:Work,eventId:String,observedAt:Long,
+        expectedRevision:Long?=null,context:Map<String,String> = emptyMap()):Long=
+        submitComparison(c,preferred,other,eventId,observedAt,expectedRevision,canonicalContext(context),null)
+    private fun evidenceWork(db:SQLiteDatabase,domain:String,ctx:Map<String,String>,id:String):Work {
+        return db.rawQuery("""SELECT w.descriptor FROM events e JOIN works w ON e.work=w.id
+            WHERE e.id=? AND e.active=1 AND e.score IS NOT NULL AND e.kind IN ('rating','feature') AND w.domain=?""",
+            arrayOf(id,domain)).use{q->
+            require(q.moveToFirst()){"Preference example is no longer an active scoped owner observation"}
+            val w=work(JSONObject(q.getString(0)))
+            require(w.identity.startsWith("sha:")&&rawSha.matches(w.identity.substring(4))&&contextApplies(w.context,ctx))
+            w
+        }
+    }
+    /** Authenticated peer can submit an explicitly chosen pair by exact
+     * retained evidence IDs, not arbitrary supplied Work JSON. Actual source
+     * scope and identity are revalidated in the same authority transaction.
+     * The choice is ordinal: neither work receives a synthetic 0–100 label. */
+    fun recordEvidenceComparison(c:Context,domain:String,context:Map<String,String>,
+        preferredEventId:String,otherEventId:String,eventId:String,observedAt:Long,expectedRevision:Long):Long {
+        require(eventId.startsWith("control:")&&preferredEventId!=otherEventId&&
+            listOf(preferredEventId,otherEventId).all{it.isNotBlank()&&it.length<=256})
+        val d=norm(domain);val ctx=canonicalContext(context)
+        val pair=read(c){db->
+            db.rawQuery("SELECT revision,stamp,kind,domain,payload FROM events WHERE id=?",arrayOf(eventId)).use{q->
+                if(q.moveToFirst()){
+                    val p=JSONObject(q.getString(4))
+                    require(q.getLong(1)==observedAt&&q.getString(2)=="comparison"&&q.getString(3)==d&&
+                        p.optString("preferredEvidence")==preferredEventId&&p.optString("otherEvidence")==otherEventId&&
+                        p.getJSONObject("context").toString()==JSONObject(ctx).toString()){"Preference event ID collision"}
+                    return q.getLong(0)
+                }
+            }
+            evidenceWork(db,d,ctx,preferredEventId) to evidenceWork(db,d,ctx,otherEventId)
+        }
+        return submitComparison(c,pair.first,pair.second,eventId,observedAt,expectedRevision,ctx,
+            preferredEventId to otherEventId)
+    }
+    private fun submitComparison(c:Context,preferred:Work,other:Work,eventId:String,observedAt:Long,
+        expectedRevision:Long?,scope:Map<String,String>,source:Pair<String,String>?):Long {
         val a=canonical(preferred.copy(representations=emptyList()));val b=canonical(other.copy(representations=emptyList()))
-        require(a.domain==b.domain&&workKey(a)!=workKey(b))
-        val slot="comparison:"+listOf(workKey(a),workKey(b)).sorted().joinToString(":")
-        return submit(c,eventId,observedAt,"comparison",slot,a.domain,workKey(a),null,
-            JSONObject().put("preferred",workJson(a)).put("other",workJson(b))){db,r,effective->
-            if(effective){changed(db,merge(db,a,r,observedAt,true),r);changed(db,merge(db,b,r,observedAt,true),r)}
+        require(a.domain==b.domain&&workKey(a)!=workKey(b)&&contextApplies(a.context,scope)&&contextApplies(b.context,scope))
+        val slot="comparison:"+sha(listOf(workKey(a),workKey(b)).sorted().joinToString(":")+JSONObject(scope))
+        val payload=JSONObject().put("preferred",workJson(a)).put("other",workJson(b)).put("context",JSONObject(scope))
+        if(source!=null)payload.put("preferredEvidence",source.first).put("otherEvidence",source.second)
+        return submit(c,eventId,observedAt,"comparison",slot,a.domain,workKey(a),null,payload,expectedRevision){db,r,effective->
+            if(source!=null){
+                // Even if an unrelated authority revision advanced, current
+                // actual examples must still describe the same scoped works.
+                require(workKey(evidenceWork(db,a.domain,scope,source.first))==workKey(a)&&
+                    workKey(evidenceWork(db,b.domain,scope,source.second))==workKey(b))
+            }
+            if(effective){
+                changed(db,merge(db,a,r,observedAt,false),r);changed(db,merge(db,b,r,observedAt,false),r)
+            }
         }
     }
     fun recordStatement(c:Context,domain:String,facet:Facet,score:Int,context:Map<String,String>,
@@ -393,6 +441,20 @@ internal object NexusPersonalUnderstanding {
             }}
             db.execSQL("UPDATE state SET revision=?",arrayOf(r));r
         }
+    }
+    /** Actual rated independent population for a domain and, optionally,
+     * a compatible observed representation bank. Used to prioritize useful
+     * local observation of an unrated work, never to assign it a label. */
+    fun ratedSupport(c:Context,domain:String,space:String?=null,revision:String?=null):Int=read(c){db->
+        require((space==null)==(revision==null))
+        val d=norm(domain)
+        val query=if(space==null)"""SELECT COUNT(DISTINCT w.cohort) FROM works w
+            JOIN events e ON e.work=w.id AND e.kind='rating' AND e.active=1 AND e.score IS NOT NULL
+            WHERE w.domain=?""" else """SELECT COUNT(DISTINCT w.cohort) FROM facts f JOIN works w ON f.work=w.id
+            JOIN events e ON e.work=w.id AND e.kind='rating' AND e.active=1 AND e.score IS NOT NULL
+            WHERE f.domain=? AND f.term=?"""
+        val args=if(space==null)arrayOf(d)else arrayOf(d,"representation:"+sha(space+"\u001f"+revision))
+        db.rawQuery(query,args).use{q->q.moveToFirst();q.getLong(0).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()}
     }
     fun hasRepresentation(c:Context,work:Work,space:String,revision:String):Boolean=read(c){db->
         last(db,workKey(canonical(work)))?.representations?.any{it.space==space&&it.revision==revision}==true
@@ -716,7 +778,8 @@ internal object NexusPersonalUnderstanding {
         if(kind=="comparison"){
             val a=last(db,workKey(work(p.getJSONObject("preferred"))))?:return false
             val b=last(db,workKey(work(p.getJSONObject("other"))))?:return false
-            return a.domain==domain&&b.domain==domain&&contextApplies(a.context,ctx)&&contextApplies(b.context,ctx)
+            val scope=p.optJSONObject("context")?.let{q->q.keys().asSequence().associateWith{q.getString(it)}}.orEmpty()
+            return a.domain==domain&&b.domain==domain&&contextApplies(a.context,ctx)&&contextApplies(b.context,ctx)&&contextApplies(scope,ctx)
         }
         val scope=if(kind=="statement")p.getJSONObject("context").let{a->a.keys().asSequence().associateWith{a.getString(it)}}
             else w?.context.orEmpty()
@@ -742,6 +805,8 @@ internal object NexusPersonalUnderstanding {
         .put("cohort",e.work?.cohort?:JSONObject.NULL)
         .put("preferred",e.payload.optJSONObject("preferred")?.optString("identity")?:JSONObject.NULL)
         .put("other",e.payload.optJSONObject("other")?.optString("identity")?:JSONObject.NULL)
+        .put("preferredEvidence",e.payload.optString("preferredEvidence").takeIf{it.isNotBlank()}?:JSONObject.NULL)
+        .put("otherEvidence",e.payload.optString("otherEvidence").takeIf{it.isNotBlank()}?:JSONObject.NULL)
     fun evidence(c:Context,domain:String,context:Map<String,String> = emptyMap(),offset:Int=0,limit:Int=50):JSONObject=read(c){db->
         val n=limit.coerceIn(1,100);val rows=scopedEvidence(db,norm(domain),canonicalContext(context),offset.coerceAtLeast(0),n+1)
         JSONObject().put("revision",revision(db)).put("evidence",JSONArray(rows.take(n).map(::evidenceJson)))
@@ -980,7 +1045,8 @@ internal object NexusPersonalUnderstanding {
                 buildList{while(q.moveToNext()){
                     val p=JSONObject(q.getString(2));val a=last(db,workKey(work(p.getJSONObject("preferred"))))?:continue
                     val b=last(db,workKey(work(p.getJSONObject("other"))))?:continue
-                    if(a.domain!=d||b.domain!=d||!contextApplies(a.context,ctx)||!contextApplies(b.context,ctx))continue
+                    val scope=p.optJSONObject("context")?.let{j->j.keys().asSequence().associateWith{j.getString(it)}}.orEmpty()
+                    if(a.domain!=d||b.domain!=d||!contextApplies(a.context,ctx)||!contextApplies(b.context,ctx)||!contextApplies(scope,ctx))continue
                     val plus=f in a.facets;val minus=f in b.facets
                     if(plus==minus)continue
                     val alternative=(if(plus)b else a).facets.any{it.role==f.role&&it.key==f.key&&it.value!=f.value}

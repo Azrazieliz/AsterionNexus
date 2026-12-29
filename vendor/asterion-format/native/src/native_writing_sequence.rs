@@ -785,7 +785,7 @@ Complete draft:
         let request=json!({"kernel":"sequence.decode","program":program,"ownerLiteraryObservation":true,
             "inputs":{"literal":literal,"literalSha256":q["literalSha256"]}});
         let readback=crate::native_kernels::request(&request,&self.source,&mechanism_id,b,false,None,None,None,
-            &self.acceleration_qualifications,self.inference_scratch.as_deref(),&self.trust,self.observed_authority_time()?)?;
+            &self.acceleration_qualifications,self.inference_scratch.as_deref(),&self.trust,self.now)?;
         b.check()?;
         if cancel.load(std::sync::atomic::Ordering::Acquire){
             return Err("E_CANCELLED: literary observation".into())

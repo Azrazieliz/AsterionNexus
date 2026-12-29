@@ -22,11 +22,12 @@ internal object NexusPersonalAcousticPreference {
     /** Called only after the existing source lease has already verified the
      * exact owner Library bytes. No new access rights, and no inferred vote.
      * Receipt retains the digest of aggregate facts rather than source data. */
-    internal fun retain(c:Context,sha:String,bytes:Long,observation:JSONObject,sourceReceipt:String):Boolean {
+    internal fun retain(c:Context,sha:String,bytes:Long,observation:JSONObject,sourceReceipt:String,allowUnrated:Boolean=false):Boolean {
         require(p.sha.matches(sha)&&bytes>0&&sourceReceipt.isNotBlank())
         val w=work(sha)
-        if(NexusPersonalUnderstanding.ownerRating(c,w)==null)return false
         if(NexusPersonalUnderstanding.hasRepresentation(c,w,SPACE,REVISION))return true
+        if(NexusPersonalUnderstanding.ownerRating(c,w)==null&&(!allowUnrated||
+                NexusPersonalUnderstanding.ratedSupport(c,"Audio",SPACE,REVISION)<8))return false
         val values=NexusPersonalAcousticSummary.summarize(observation)
         val receipt=p.digest(JSONObject().put("schema","nexus.acoustic-preference-observation/1")
             .put("sourceSha256",sha).put("bytes",bytes).put("sourceReceipt",sourceReceipt)
@@ -39,11 +40,14 @@ internal object NexusPersonalAcousticPreference {
     /** Existing local registry original only. Cloud-only entries are left
      * unknown here until an independently authorized ordinary read supplies
      * an observation. Never hydrate, download, or permanently retain audio. */
-    fun observeLocal(c:Context,sha:String,signal:CancellationSignal):Boolean {
+    fun observeLocal(c:Context,sha:String,signal:CancellationSignal):Boolean=observeExisting(c,sha,signal,false)
+    fun observeUnratedLocal(c:Context,sha:String,signal:CancellationSignal):Boolean=observeExisting(c,sha,signal,true)
+    private fun observeExisting(c:Context,sha:String,signal:CancellationSignal,allowUnrated:Boolean):Boolean {
         if(!p.sha.matches(sha))return false
         val w=work(sha)
-        if(NexusPersonalUnderstanding.ownerRating(c,w)==null)return false
         if(NexusPersonalUnderstanding.hasRepresentation(c,w,SPACE,REVISION))return true
+        if(NexusPersonalUnderstanding.ownerRating(c,w)==null&&(!allowUnrated||
+                NexusPersonalUnderstanding.ratedSupport(c,"Audio",SPACE,REVISION)<8))return false
         val registry=NexusRegistry(c);val item=registry.find(sha)?:return false
         if(!item.mime.startsWith("audio/")||!registry.localPresent(item))return false
         val original=registry.original(item)
@@ -63,7 +67,7 @@ internal object NexusPersonalAcousticPreference {
                 NexusOriginalStore.matches(original,item.length,sha){signal.throwIfCanceled()})
             val receipt=p.digest(JSONObject().put("source","verified-local-library-original")
                 .put("sha256",sha).put("bytes",item.length).put("decoder","existing-private-pcm-read"))
-            retain(c,sha,item.length,observation,receipt)
+            retain(c,sha,item.length,observation,receipt,allowUnrated)
         }catch(e:OperationCanceledException){throw e}
         catch(e:Exception){signal.throwIfCanceled();false}
         finally{temporary?.delete()}

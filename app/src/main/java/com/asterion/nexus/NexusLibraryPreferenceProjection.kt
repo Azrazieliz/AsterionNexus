@@ -117,12 +117,63 @@ internal object NexusLibraryPreferenceProjection {
         }finally{db.endTransaction()}
         return true
     }
+    /** Only domains with enough actual independent rated cohorts to make
+     * the existing held-out qualification feasible. This is acquisition of
+     * factual descriptors, not training from an unrated work's prediction. */
+    private fun studyDomains(c:Context):Set<String> = buildSet {
+        if(NexusPersonalUnderstanding.ratedSupport(c,"Books")>=8)add("books")
+        if(NexusPersonalUnderstanding.ratedSupport(c,"Audio",NexusPersonalAcousticPreference.SPACE,
+                NexusPersonalAcousticPreference.REVISION)>=8)add("audio")
+    }
+    private fun requestStudy(c:Context,sha:String,domain:String){
+        val work=NexusPersonalUnderstanding.Work(domain,"sha:$sha")
+        if(NexusPersonalUnderstanding.ownerRating(c,work)!=null)return
+        when(domain){
+            "books"->{
+                val registry=NexusRegistry(c)
+                val location=NexusBookIndex.DB(c.applicationContext).use{h->
+                    h.readableDatabase.rawQuery("""SELECT source_location FROM books WHERE sha=?
+                        AND mime='application/epub+zip' AND state='complete' AND chapter_count>0""",
+                        arrayOf(sha)).use{r->if(r.moveToFirst()&&!r.isNull(0))r.getLong(0) else null}
+                }?:return
+                if(registry.findLocation(location,sha)==null)return
+                NexusLiteraryStudy.request(c,sha)
+            }
+            "audio"->NexusPreferenceEvidence.queueUnratedAcoustic(c,sha)
+        }
+    }
+    /** Once a domain first has usable genuine support, visit only its
+     * already-projected uncertain candidates with a persistent SHA cursor.
+     * Newly indexed or corrected works are handled by ordinary dirty intake. */
+    private fun backfillStudy(c:Context,db:SQLiteDatabase,domains:Set<String>,stop:()->Boolean):Boolean{
+        var progress=false
+        for(domain in domains){
+            if(stop())return progress
+            val cursor=db.rawQuery("SELECT cursor FROM preference_library_study_cursor WHERE domain=?",arrayOf(domain)).use{r->
+                if(r.moveToFirst())r.getString(0) else ""}
+            if(cursor=="DONE")continue
+            val rows=db.rawQuery("SELECT sha FROM preference_library_candidates WHERE domain=? AND uncertain=1 AND sha>? ORDER BY sha LIMIT 12",
+                arrayOf(domain,cursor)).use{r->buildList{while(r.moveToNext())add(r.getString(0))}}
+            var last=cursor
+            for(sha in rows){
+                if(stop())break
+                requestStudy(c,sha,domain);last=sha
+            }
+            db.execSQL("INSERT OR REPLACE INTO preference_library_study_cursor(domain,cursor) VALUES(?,?)",
+                arrayOf(domain,if(rows.isEmpty())"DONE" else last))
+            progress=rows.isEmpty()||last!=cursor||progress
+        }
+        return progress
+    }
+
     fun advance(c:Context,stop:()->Boolean):Boolean {
         if(stop())return false
         NexusRegistry(c).retainedResultIndex().use{h->
             val db=h.writableDatabase
+            val study=studyDomains(c)
             var progress=invalidate(c,db,stop)
             if(!stop())progress=fanout(db)||progress
+            if(!stop())progress=backfillStudy(c,db,study,stop)||progress
             if(!stop())progress=bootstrap(db)||progress
             val rows=db.rawQuery("SELECT sha,revision FROM preference_library_dirty WHERE retry_after<=? ORDER BY revision LIMIT 24",
                 arrayOf(System.currentTimeMillis().toString())).use{r->buildList{while(r.moveToNext())add(r.getString(0) to r.getLong(1))}}
@@ -135,6 +186,9 @@ internal object NexusLibraryPreferenceProjection {
                     val terms=work?.takeUnless{visual(c,it)}?.let{NexusPersonalUnderstanding.dependencyTerms(c,it)}
                     val dep=if(terms==null)0 else NexusPersonalUnderstanding.dependencyRevision(c,checkNotNull(work))
                     val estimate=if(terms==null)null else NexusPersonalUnderstanding.predict(c,checkNotNull(work))
+                    val uncertain=estimate==null||estimate.confidence<0.5
+                    val domain=work?.domain?.lowercase(Locale.ROOT)
+                    if(terms!=null&&uncertain&&domain!=null&&domain in study&&!stop())requestStudy(c,sha,domain)
                     if(terms!=null&&NexusPersonalUnderstanding.dependencyRevision(c,checkNotNull(work))!=dep)continue
                     db.beginTransactionNonExclusive()
                     try {
@@ -142,11 +196,11 @@ internal object NexusLibraryPreferenceProjection {
                         if(!same){db.setTransactionSuccessful();continue}
                         db.delete("preference_library_terms","sha=?",arrayOf(sha))
                         if(work!=null&&terms!=null){
-                            val domain=work.domain.lowercase(Locale.ROOT)
-                            db.execSQL("INSERT OR REPLACE INTO preference_library_candidates(sha,domain,descriptor,dependency_revision,score,estimate_json) VALUES(?,?,?,?,?,?)",
-                                arrayOf(sha,domain,descriptorHash(work),dep,estimate?.rating,estimate?.let(::encode)))
+                            val origin=work.domain.lowercase(Locale.ROOT)
+                            db.execSQL("INSERT OR REPLACE INTO preference_library_candidates(sha,domain,descriptor,dependency_revision,score,estimate_json,uncertain) VALUES(?,?,?,?,?,?,?)",
+                                arrayOf(sha,origin,descriptorHash(work),dep,estimate?.rating,estimate?.let(::encode),if(uncertain)1 else 0))
                             for(term in terms)db.execSQL("INSERT OR IGNORE INTO preference_library_terms(sha,domain,term) VALUES(?,?,?)",
-                                arrayOf(sha,domain,term))
+                                arrayOf(sha,origin,term))
                         }else db.delete("preference_library_candidates","sha=?",arrayOf(sha))
                         db.delete("preference_library_dirty","sha=? AND revision=?",arrayOf(sha,token.toString()))
                         db.setTransactionSuccessful();progress=true
