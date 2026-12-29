@@ -283,19 +283,27 @@ internal object NexusDirectReferenceCreator {
     }
     fun run(c:Context,profile:String,title:String,brief:String,series:String?,identity:String?,
             originals:List<Uri>,character:NexusDirectCharacterLookup.Member?,selected:NexusPrivateReviewSource.Binding?,
-            project:String,signal:CancellationSignal,libraryRoots:Map<Uri,String>?=null,originalDesign:JSONObject?=null,projectComposition:List<Pair<E04Original,String>>?=null,publicRoster:PublicRosterPlan?=null,publicRosterLocalProof:JSONObject?=null,previousPublicSourceSet:String?=null,originalArtist:JSONObject?=null,autonomousComposition:JSONObject?=null,recheck:()->Unit={}):JSONObject=NexusIntegratedExecutables.learningLease(c,"E09"){
+            project:String,signal:CancellationSignal,libraryRoots:Map<Uri,String>?=null,originalDesign:JSONObject?=null,projectComposition:List<Pair<E04Original,String>>?=null,publicRoster:PublicRosterPlan?=null,publicRosterLocalProof:JSONObject?=null,previousPublicSourceSet:String?=null,originalArtist:JSONObject?=null,autonomousComposition:JSONObject?=null,attributedLibraryRoster:JSONObject?=null,pinnedRosterEvidence:NexusK07Wikidata.PinnedCharacter?=null,recheck:()->Unit={}):JSONObject=NexusIntegratedExecutables.learningLease(c,"E09"){
         NexusPhoneBudget.exclusive(c,signal){
             require(profile in setOf("K01","K03","K04","K05")&&title.isNotBlank()&&(profile=="K01"||originals.isNotEmpty()||projectComposition!=null))
             publicRoster?.let{plan->
-                require(profile=="K01"&&originals.size<=1&&originalDesign==null&&projectComposition==null&&
+                require(profile=="K01"&&originalDesign==null&&projectComposition==null&&
                     title==plan.binding.name&&series==plan.binding.seriesName&&identity==plan.binding.character&&
                     character?.indexed?.let{NexusPublicCharacterEvidence.binding(it)}==plan.binding)
-                if(originals.isEmpty())require(libraryRoots==null&&publicRosterLocalProof==null)else{
+                if(attributedLibraryRoster!=null){
+                    require(originals.size==2&&publicRosterLocalProof==null&&pinnedRosterEvidence!=null&&
+                        NexusPublicCharacterEvidence.attributedLibraryPair(attributedLibraryRoster)&&
+                        listOf("series","character","work","providerCharacter","sourceRecordDigest","taxonomyNamespace","watch","writer")
+                            .all{attributedLibraryRoster.getString(it)==plan.proof().getString(it)}&&
+                        (0 until 2).map{attributedLibraryRoster.getJSONArray("sources").getJSONObject(it).getString("sha256")}.toSet()==libraryRoots?.values?.toSet())
+                }else if(originals.isEmpty())require(libraryRoots==null&&publicRosterLocalProof==null)else{
+                    require(originals.size==1)
                     val proof=checkNotNull(publicRosterLocalProof)
                     require(libraryRoots?.get(originals.single())==proof.getString("sha256")&&p.sha.matches(proof.getString("proof"))&&
                         proof.getString("series")==plan.binding.series&&proof.getString("character")==plan.binding.character)
                 }
             }
+            require(attributedLibraryRoster==null&&pinnedRosterEvidence==null||publicRoster!=null&&attributedLibraryRoster!=null&&pinnedRosterEvidence!=null)
             projectComposition?.let{refs->require(profile=="K03"&&selected!=null&&originals.isEmpty()&&libraryRoots==null&&originalDesign==null&&
                 refs.size==2&&refs.map{it.first.sha}.distinct().size==2&&refs.map{it.second}.distinct().size==2&&refs.all{p.sha.matches(it.second)})}
             autonomousComposition?.let{proof->
@@ -355,9 +363,18 @@ internal object NexusDirectReferenceCreator {
                         // visual evidence. Do not fetch a speculative reference
                         // collection, search by a guessed name or enlarge the
                         // existing source grant.
-                        val observed=NexusK07Wikidata.pinnedCharacter(c,publicRoster.binding.work,publicRoster.binding.external,locale,signal)
+                        val observed=pinnedRosterEvidence?:NexusK07Wikidata.pinnedCharacter(c,publicRoster.binding.work,publicRoster.binding.external,locale,signal)
                             ?:throw InsufficientPublicCharacterEvidence()
+                        require(observed.work.id==publicRoster.binding.work&&observed.member.id==publicRoster.binding.external)
                         publicEvidence.addAll(observed.sources)
+                        if(attributedLibraryRoster!=null){
+                            require(NexusK07Wikidata.fictionalCharacter(observed)&&refs.size==2&&
+                                refs.map{it.sha}.distinct().size==2&&
+                                NexusPublicCharacterEvidence.distinct(refs[0].observation.getString("rgba"),refs[1].observation.getString("rgba"))&&
+                                NexusPublicCharacterEvidence.attributedLibraryPair(attributedLibraryRoster))
+                            rosterProof=p.copy(attributedLibraryRoster).put("membership",p.copy(observed.member.source))
+                            recheck()
+                        }else{
                         val pictures=NexusK07Wikidata.characterImages(c,observed.member,observed.sources.last(),signal)
                             .distinctBy{it.sha1}.filterNot{picture->refs.any{ref->ref.localSha1?.let{NexusPublicCharacterEvidence.sameSha1(picture.sha1,it)}==true}}
                         val sourceSet=p.digest(JSONObject().put("character",observed.member.id)
@@ -386,6 +403,7 @@ internal object NexusDirectReferenceCreator {
                                     ?:p.copy(checkNotNull(publicRosterLocalProof)).put("kind","verified-library-original"))
                                     .put("sha256",ref.sha)
                             }))
+                        }
                     }
                     val public=if(libraryRoots!=null||publicRoster!=null)null else character.publicMember?:try{
                         val work=NexusK07Wikidata.work(c,setOf(character.series),locale,null,signal)

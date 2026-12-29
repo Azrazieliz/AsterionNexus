@@ -1705,37 +1705,25 @@ internal object NexusPersonalUnderstanding {
         }
     }
 
-    private fun ratedBucket(db:SQLiteDatabase,domain:String,key:String,w:Work,limit:Int):List<Pair<String,Triple<Int,String,Long>>> =
-        db.rawQuery("""SELECT w.id,e.score,e.id,MAX(e.stamp) FROM facts f JOIN works w ON w.id=f.work
+    private fun ratedBucket(db:SQLiteDatabase,domain:String,key:String,w:Work,limit:Int):List<NexusPreferenceEvidenceSampling.RatedOriginal> =
+        db.rawQuery("""SELECT w.id,w.cohort,e.score,e.id,MAX(e.stamp) FROM facts f JOIN works w ON w.id=f.work
             JOIN events e ON e.work=w.id AND e.kind='rating' AND e.active=1 AND e.score IS NOT NULL
             WHERE f.domain=? AND f.term=? AND w.cohort<>? AND w.id<>?
             GROUP BY w.cohort ORDER BY MAX(e.stamp) DESC,w.cohort LIMIT ?""",
             arrayOf(domain,key,w.cohort,workKey(w),limit.toString())).use{q->
-            buildList{while(q.moveToNext())add(q.getString(0) to Triple(q.getInt(1),q.getString(2),q.getLong(3)))}
+            buildList{while(q.moveToNext())add(NexusPreferenceEvidenceSampling.RatedOriginal(q.getString(0),q.getString(1),q.getInt(2),q.getString(3),q.getLong(4)))}
         }
     private fun alternateTerms(db:SQLiteDatabase,domain:String,f:Facet):List<String> =
         db.rawQuery("""SELECT term FROM knowledge_terms WHERE domain=? AND family=? AND term<>?
             ORDER BY revision DESC,term LIMIT 4""",arrayOf(domain,family(f),term(f))).use{q->
             buildList{while(q.moveToNext())add(q.getString(0))}
         }
-    private fun samples(db:SQLiteDatabase,w:Work,buckets:List<List<Pair<String,Triple<Int,String,Long>>>>,
-        contrast:List<List<Pair<String,Triple<Int,String,Long>>>>,budget:Int):List<Example> {
-        val found=linkedMapOf<String,Triple<Int,String,Long>>()
-        fun collect(source:List<List<Pair<String,Triple<Int,String,Long>>>>,limit:Int){
-            val ceiling=min(budget,found.size+limit)
-            for(i in 0 until (source.maxOfOrNull{it.size}?:0)){
-                for(bucket in source)bucket.getOrNull(i)?.let{(id,row)->if(found.size<ceiling)found.putIfAbsent(id,row)}
-                if(found.size>=ceiling)break
-            }
+    private fun samples(db:SQLiteDatabase,w:Work,buckets:List<List<NexusPreferenceEvidenceSampling.RatedOriginal>>,
+        contrast:List<List<NexusPreferenceEvidenceSampling.RatedOriginal>>,budget:Int):List<Example> =
+        NexusPreferenceEvidenceSampling.select(buckets,contrast,budget){row->
+            last(db,row.id)?.takeIf{it.identity!=w.identity&&it.cohort!=w.cohort&&it.cohort==row.cohort&&
+                contextApplies(it.context,w.context)}?.let{Example(it,row.score,row.event,row.stamp)}
         }
-        // Reserve a working portion for differing observed values. No
-        // repeated example or unrated observation becomes a contrast vote.
-        collect(contrast,budget/3)
-        collect(buckets,budget-found.size)
-        collect(contrast,budget-found.size)
-        return found.mapNotNull{(id,row)->last(db,id)?.takeIf{it.identity!=w.identity&&it.cohort!=w.cohort}
-            ?.let{Example(it,row.first,row.second,row.third)}}
-    }
     private fun examples(db:SQLiteDatabase,w:Work):List<Example> {
         val bucket=keys(w).distinct().map{ratedBucket(db,w.domain,it,w,64)}
         val contrast=contrastFacets(w).flatMap{alternateTerms(db,w.domain,it)}.distinct()

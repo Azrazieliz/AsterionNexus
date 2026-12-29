@@ -76,7 +76,7 @@ internal object NexusKnowledgeAutonomy {
     }
     private fun existing(c:Context,s:NexusCharacterNeeds.Source,signal:CancellationSignal):JSONObject?=
         existing(c,s.name,s.character,s.seriesName,signal)
-    private fun existing(c:Context,name:String,character:String,seriesName:String,signal:CancellationSignal):JSONObject?{
+    internal fun existing(c:Context,name:String,character:String,seriesName:String,signal:CancellationSignal):JSONObject?{
         val filter=NexusResultIndex.Filter(profile="K01",knowledgeOnly=true,query=name)
         var cursor:NexusResultIndex.Cursor?=null
         do{

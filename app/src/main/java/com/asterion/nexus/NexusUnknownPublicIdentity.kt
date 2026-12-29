@@ -2,6 +2,9 @@ package com.asterion.nexus
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import android.net.Uri
+import com.azrael.pixivdumpsync.NduSettings
+import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import android.os.CancellationSignal
 import android.os.OperationCanceledException
 import com.ailm.android.runtime.CoreOwnerArtworkAnalysis
@@ -135,7 +138,69 @@ internal object NexusUnknownPublicIdentity {
         it.optString("writer")==writer&&!it.optBoolean("enabled")&&
             (it.optString("sourceItem")==work||series!=null&&it.optString("canonicalSeries")==series)
     }
-    private fun register(c:Context,opening:NexusK07LivingIndex.Opening,pair:NexusPublicIdentityLead.Pairing,s:CancellationSignal,current:()->Unit):String{
+    /** Obtain original locators from the already verified current Library,
+     * never from the provider metadata or a generated link. The exact
+     * attributed pair is used only for a working K01; no recognition record
+     * or canonical Character assignment is made for either image. */
+    private fun constructOwned(c:Context,db:SQLiteDatabase,cursor:Cursor,ref:CoreOwnerArtworkAnalysis.Ref,
+                               candidate:Lead,binding:NexusPublicCharacterEvidence.Binding,watch:JSONObject,
+                               public:NexusK07Wikidata.PinnedCharacter,signal:CancellationSignal,current:()->Unit,
+                               indexed:JSONObject):String{
+        current()
+        val plan=NexusDirectReferenceCreator.PublicRosterPlan(binding,watch.getString("id"),watch.getString("writer"),
+            watch.optString("locale").ifBlank{"en"})
+        if(NexusKnowledgeAutonomy.existing(c,binding.name,binding.character,binding.seriesName,signal)!=null){
+            NexusKnowledgeAutonomy.rosterRegistered(c,listOf(binding.series to binding.character))
+            return "existing-character"
+        }
+        val roots=linkedMapOf<Uri,String>();val sources=JSONArray()
+        for(stored in candidate.supporting){
+            val witness=witnesses(db,cursor.group,ref,0,stored.image).singleOrNull()?:return "owned-original-unavailable"
+            val pin=StandaloneRuntime.nexusRatingSource(stored.image)?:return "owned-original-unavailable"
+            val sha=stored.claim.original
+            val qualified=NexusCoreRecognitionNative(c).verifyTaxonomyStudySource(ref,witness.proof,witness.evidence,signal,current)
+            require(qualified.getString("proof")==witness.proof&&qualified.getString("raster")==stored.claim.raster&&
+                qualified.getJSONObject("source").getString("sha256")==sha){"Exact retained native original study changed"}
+            if(pin.sha256!=sha||exactReviewSourceRevision(stored.image,pin)!=witness.revision)return "owned-original-unavailable"
+            val uri=if(pin.account==null)Uri.parse(pin.uri).takeUnless{it.authority==FgTeraboxDocumentsProvider.AUTHORITY}
+                ?:return "owned-original-unavailable"
+                else {
+                    val account=checkNotNull(pin.account);if(!NduSettings.hasAccount(c,account))return "owned-original-unavailable"
+                    FgTeraboxDocumentsProvider.uriForAccountVersion(account,checkNotNull(pin.path),checkNotNull(pin.bytes),
+                        checkNotNull(pin.remoteId).toString(),checkNotNull(pin.modified),checkNotNull(pin.checksum))
+                }
+            if(roots.put(uri,sha)!=null)return "owned-original-unavailable"
+            sources.put(JSONObject().put("kind","independently-attributed-library-original")
+                .put("imageId",stored.image).put("sha256",sha).put("raster",stored.claim.raster)
+                .put("publisher",stored.claim.publisher).put("publication",stored.claim.publication)
+                .put("work",binding.work).put("providerCharacter",binding.external)
+                .put("sourceRevision",witness.revision).put("nativeUnknownProof",witness.proof)
+                .put("nativeStudy",qualified).put("attributionProof",stored.proof).put("ownerConfirmed",false).put("independentlyAccepted",false))
+        }
+        val proof=plan.proof().put("referenceRoute","independent-publisher-library").put("sources",sources)
+        require(NexusPublicCharacterEvidence.attributedLibraryPair(proof))
+        fun exact(){
+            current()
+            require(NexusK07RosterWatch.read(c,plan.watch)?.let{it.optBoolean("enabled")&&it.optString("writer")==plan.writer&&
+                it.optString("sourceItem")==binding.work&&it.optString("canonicalSeries")==binding.series}==true)
+            val actual=NexusK07Transfer.characterLookup(c,binding.character,binding.series,signal,exactIds=true).singleOrNull()
+            require(actual?.let(NexusPublicCharacterEvidence::binding)==binding){"Current signed Character or association changed"}
+        }
+        val member=NexusDirectCharacterLookup.Member(binding.name,binding.seriesName,binding.character,null,indexed=indexed)
+        exact()
+        val row=NexusDirectReferenceCreator.run(c,"K01",binding.name,
+            "Current missing Character: construct working Knowledge from independently attributed exact Library references.",
+            binding.seriesName,binding.character,roots.keys.toList(),member,null,
+            "autonomous-public-library:"+binding.series+":"+binding.character,signal,
+            libraryRoots=roots,publicRoster=plan,attributedLibraryRoster=proof,pinnedRosterEvidence=public,recheck=::exact)
+        require(row.optString("profile")=="K01"&&row.optString("directReferenceIdentity")==binding.character&&
+            row.optBoolean("autonomousPublicRosterSource")&&!row.optBoolean("independentCreatorAdmitted"))
+        NexusKnowledgeAutonomy.rosterRegistered(c,listOf(binding.series to binding.character))
+        return "working-owned-character"
+    }
+    private fun register(c:Context,db:SQLiteDatabase,cursor:Cursor,ref:CoreOwnerArtworkAnalysis.Ref,opening:NexusK07LivingIndex.Opening,
+                         candidate:Lead,s:CancellationSignal,current:()->Unit):String{
+        val pair=candidate.pairing
         current()
         val public=NexusK07Wikidata.pinnedCharacter(c,pair.work,pair.character,"en",s)?:return "public-membership-unconfirmed"
         if(!NexusK07Wikidata.fictionalCharacter(public))return "public-fictional-type-unconfirmed"
@@ -173,7 +238,7 @@ internal object NexusUnknownPublicIdentity {
         val match=NexusK07Transfer.characterLookup(c,id,sid,s,exactIds=true).singleOrNull()?:return "character-binding-unavailable"
         val binding=NexusPublicCharacterEvidence.binding(match)
         if(binding!=null&&binding.work==pair.work&&binding.external==pair.character){
-            NexusKnowledgeAutonomy.rosterRegistered(c,listOf(sid to id));return "signed-roster-need"
+            return constructOwned(c,db,cursor,ref,candidate,binding,watch,public,s,current,match)
         }
         // Existing associated K01 is never rebuilt/overwritten by this lead.
         val existing=match.getJSONObject("character")
@@ -201,17 +266,17 @@ internal object NexusUnknownPublicIdentity {
             if(paused(c,opening.identity,pair.work)){defer(24L*60*60*1000);return false}
             val previous=db.rawQuery("SELECT witness,next_retry,state FROM nx_unknown_public_attempt WHERE writer=? AND work=? AND character=?",
                 arrayOf(opening.identity,pair.work,pair.character)).use{r->if(r.moveToFirst())Triple(r.getString(0),r.getLong(1),r.getString(2))else null}
-            if(previous?.third in setOf("signed-roster-need","existing-character")){consume();return true}
+            if(previous?.third in setOf("working-owned-character","existing-character")){consume();return true}
             if(previous!=null&&previous.first==candidate.proof&&previous.second>now){defer(previous.second-now);return false}
             fun current(){
                 s.throwIfCanceled();require(automatic(c)&&!paused(c,opening.identity,pair.work)&&
                     NexusCoreRecognitionNative(c).selection()==CoreOwnerArtworkAnalysis.Selection.Selected(ref))
                 require(NexusK07LivingIndex.opening(c,s).identity==opening.identity&&stillCurrent(c,db,cursor,ref,candidate,s)){"Public identity lead changed"}
             }
-            val state=register(c,opening,pair,s,::current)
+            val state=register(c,db,cursor,ref,opening,candidate,s,::current)
             db.execSQL("INSERT OR REPLACE INTO nx_unknown_public_attempt VALUES(?,?,?,?,?,?)",arrayOf<Any?>(opening.identity,pair.work,pair.character,
                 candidate.proof,now+24L*60*60*1000,state))
-            if(state in setOf("signed-roster-need","existing-character")){consume();return true}
+            if(state in setOf("working-owned-character","existing-character")){consume();return true}
             defer(24L*60*60*1000);return true
         }catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){s.throwIfCanceled();defer(30L*60*1000);return false}
     }

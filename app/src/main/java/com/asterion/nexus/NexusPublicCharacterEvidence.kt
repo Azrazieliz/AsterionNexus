@@ -60,6 +60,40 @@ internal object NexusPublicCharacterEvidence {
         if(name.isBlank()||seriesName.isBlank()||!NexusCorpusProtocol.uuid.matches(ns))return null
         return Binding(sid,id,work,external,name,seriesName,sourceDigest,ns)
     }
+    /** A pair of independently attributed, current Library originals may
+     * replace externally retrieved Commons originals as *working* evidence.
+     * The retained exact metadata and native unknown receipts are provenance,
+     * never an owner judgement, label assignment or visual acceptance. */
+    fun attributedLibraryPair(proof:JSONObject):Boolean=runCatching{
+        if(proof.optString("referenceRoute")!="independent-publisher-library"||
+            proof.optBoolean("independentlyAccepted",true)||proof.optBoolean("personalApproval",true))return@runCatching false
+        val pair=NexusPublicIdentityLead.Pairing(proof.getString("work"),proof.getString("providerCharacter"))
+        val records=proof.getJSONArray("sources")
+        if(records.length()!=2)return@runCatching false
+        val seen=hashSetOf<Int>()
+        val claims=(0 until records.length()).map{i->
+            val row=records.getJSONObject(i)
+            val actual=NexusPublicIdentityLead.Pairing(row.getString("work"),row.getString("providerCharacter"))
+            val publisher=row.getString("publisher");val publication=row.getString("publication")
+            val sha=row.getString("sha256");val raster=row.getString("raster")
+            val visual=row.getString("nativeUnknownProof");val source=row.getString("sourceRevision")
+            val witness=row.getString("attributionProof")
+            val study=row.getJSONObject("nativeStudy")
+            val expected=NexusCorpusProtocol.digest(JSONObject().put("visualProof",visual).put("sourceRevision",source)
+                .put("publication",publication).put("pair",actual.json()))
+            require(row.getString("kind")=="independently-attributed-library-original"&&actual==pair&&
+                row.get("ownerConfirmed")==false&&row.get("independentlyAccepted")==false&&
+                study.getString("proof")==visual&&study.getString("raster")==raster&&
+                study.getJSONObject("source").getString("sha256")==sha&&study.getJSONObject("source").getLong("size")>0&&
+                study.has("nativeCheckpoint")&&digest.matches(study.getString("producerRevision"))&&
+                row.getInt("imageId")>0&&seen.add(row.getInt("imageId"))&&
+                listOf(sha,visual,publication,witness,source).all(digest::matches)&&expected==witness&&
+                raster.startsWith("decoded-rgba16/1:")&&digest.matches(raster.substringAfter(':'))&&
+                NexusPublicIdentityLead.publisher("https://"+publisher)==publisher)
+            NexusPublicIdentityLead.Claim(actual,publisher,publication,sha,raster)
+        }
+        NexusPublicIdentityLead.corroborate(claims)==pair
+    }.getOrDefault(false)
     fun matchingWatch(binding:Binding,writer:String,rows:List<JSONObject>):String?=rows.filter{r->
         r.optBoolean("enabled")&&r.optString("writer")==writer&&r.optString("canonicalSeries")==binding.series&&
             r.optString("sourceItem")==binding.work&&r.optString("id").matches(digest)
