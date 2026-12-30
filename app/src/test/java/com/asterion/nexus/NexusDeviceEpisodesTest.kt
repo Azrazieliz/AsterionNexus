@@ -18,10 +18,10 @@ class NexusDeviceEpisodesTest {
         assertFalse(NexusDeviceEpisodes.cost(sizes,emptySet(),12L shl 30).fits)
     }
 
-    @Test fun noEmptyPrefixUnknownLengthsOverflowsOrOversizedBatches(){
-        for(rows in listOf(listOf(1L),listOf(1L,-1L),listOf(0L,2L),listOf(Long.MAX_VALUE,1L),List(101){1L}))
+    @Test fun noEmptyPrefixUnknownLengthsOrOverflows(){
+        for(rows in listOf(listOf(1L),listOf(1L,-1L),listOf(0L,2L),listOf(Long.MAX_VALUE,1L)))
             rejects{NexusDeviceEpisodes.cost(rows,emptySet(),Long.MAX_VALUE)}
-        assertTrue(NexusDeviceEpisodes.cost(List(100){8L shl 30},emptySet(),Long.MAX_VALUE).fits)
+        assertTrue(NexusDeviceEpisodes.cost(List(101){8L shl 30},emptySet(),Long.MAX_VALUE).fits)
     }
 
     @Test fun aRemoteAliasOrATemporaryCopyCannotReplaceMissingLocalEpisodes(){

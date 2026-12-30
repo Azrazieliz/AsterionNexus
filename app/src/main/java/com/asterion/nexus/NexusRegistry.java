@@ -4066,24 +4066,37 @@ public final class NexusRegistry {
             return new BookSeedPage(items,more?cursor:ceiling,more);
         }
     }
+    // Prior preview frontier omitted the already supported local model and
+    // art-package producers. Keep this exact subset separate for one-time
+    // historical catch-up; do not revisit the entire retained Library.
+    private static final String ADDED_PREVIEW_FORMATS="LOWER(l.display_name) LIKE '%.obj' OR LOWER(l.display_name) LIKE '%.stl' OR LOWER(l.display_name) LIKE '%.glb' OR LOWER(l.display_name) LIKE '%.gltf' OR LOWER(l.display_name) LIKE '%.pmx' OR LOWER(l.display_name) LIKE '%.pmd' OR LOWER(l.display_name) LIKE '%.glb.zip' OR LOWER(l.display_name) LIKE '%.gltf.zip' OR LOWER(l.display_name) LIKE '%.pmx.zip' OR LOWER(l.display_name) LIKE '%.pmd.zip' OR LOWER(l.display_name) LIKE '%.odg' OR LOWER(l.display_name) LIKE '%.ora' OR LOWER(l.display_name) LIKE '%.kra'";
+    private static final String ORIGINAL_PREVIEW_FORMATS="o.mime LIKE 'image/%' OR o.mime LIKE 'video/%' OR o.mime LIKE 'audio/%' OR o.mime LIKE '%pdf%' OR o.mime LIKE '%epub%' OR o.mime LIKE '%comic%' OR o.mime IN ('application/x-cbz','application/x-cbr','application/vnd.rar') OR LOWER(l.display_name) LIKE '%.cbr' OR LOWER(l.display_name) LIKE '%.txt' OR LOWER(l.display_name) LIKE '%.md' OR LOWER(l.display_name) LIKE '%.docx' OR LOWER(l.display_name) LIKE '%.doc' OR LOWER(l.display_name) LIKE '%.rtf' OR LOWER(l.display_name) LIKE '%.html' OR LOWER(l.display_name) LIKE '%.htm' OR LOWER(l.display_name) LIKE '%.pptx' OR LOWER(l.display_name) LIKE '%.odt' OR LOWER(l.display_name) LIKE '%.ods' OR LOWER(l.display_name) LIKE '%.odp' OR LOWER(l.display_name) LIKE '%.sdocx' OR LOWER(l.display_name) LIKE '%.csv' OR LOWER(l.display_name) LIKE '%.xlsx'";
     /** Metadata-only incremental coverage of registered preview-bearing originals. */
     public BookSeedPage previewCandidatesAfter(long after,int limit){
-        if(after<0||limit<1||limit>200)throw new IllegalArgumentException("Invalid preview seed cursor");
+        return previewCandidates(after,Long.MAX_VALUE,limit,false);
+    }
+    public BookSeedPage previewAdditionalCandidatesAfter(long after,long ceiling,int limit){
+        return previewCandidates(after,ceiling,limit,true);
+    }
+    private BookSeedPage previewCandidates(long after,long maximum,int limit,boolean addedOnly){
+        if(after<0||maximum<after||limit<1||limit>200)throw new IllegalArgumentException("Invalid preview seed cursor");
         ArrayList<Item> items=new ArrayList<>();
         Database helper=new Database(app);
         try{
             SQLiteDatabase db=helper.getReadableDatabase();
             long ceiling=after;
             try(Cursor c=db.rawQuery("SELECT COALESCE(MAX(id),0) FROM locations",null)){
-                if(c.moveToFirst())ceiling=Math.max(after,c.getLong(0));
+                if(c.moveToFirst())ceiling=Math.min(maximum,Math.max(after,c.getLong(0)));
             }
             long cursor=after;
-            try(Cursor c=db.rawQuery("SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length FROM locations l JOIN originals o ON l.sha256=o.sha256 WHERE l.id>? AND l.id<=? AND (o.mime LIKE 'image/%' OR o.mime LIKE 'video/%' OR o.mime LIKE 'audio/%' OR o.mime LIKE '%pdf%' OR o.mime LIKE '%epub%' OR o.mime LIKE '%comic%' OR o.mime IN ('application/x-cbz','application/x-cbr','application/vnd.rar') OR LOWER(l.display_name) LIKE '%.cbr' OR LOWER(l.display_name) LIKE '%.txt' OR LOWER(l.display_name) LIKE '%.md' OR LOWER(l.display_name) LIKE '%.docx' OR LOWER(l.display_name) LIKE '%.doc' OR LOWER(l.display_name) LIKE '%.rtf' OR LOWER(l.display_name) LIKE '%.html' OR LOWER(l.display_name) LIKE '%.htm' OR LOWER(l.display_name) LIKE '%.pptx' OR LOWER(l.display_name) LIKE '%.odt' OR LOWER(l.display_name) LIKE '%.ods' OR LOWER(l.display_name) LIKE '%.odp' OR LOWER(l.display_name) LIKE '%.sdocx' OR LOWER(l.display_name) LIKE '%.csv' OR LOWER(l.display_name) LIKE '%.xlsx') ORDER BY l.id LIMIT ?",
+            String predicate=addedOnly?"("+ADDED_PREVIEW_FORMATS+") AND NOT ("+ORIGINAL_PREVIEW_FORMATS+")":
+                "("+ORIGINAL_PREVIEW_FORMATS+" OR "+ADDED_PREVIEW_FORMATS+")";
+            try(Cursor c=db.rawQuery("SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length FROM locations l JOIN originals o ON l.sha256=o.sha256 WHERE l.id>? AND l.id<=? AND "+predicate+" ORDER BY l.id LIMIT ?",
                 new String[]{Long.toString(after),Long.toString(ceiling),Integer.toString(limit)})){
                 while(c.moveToNext()){Item row=item(c);items.add(row);cursor=row.locationId;}
             }
             boolean more=items.size()==limit&&cursor<ceiling;
-            return new BookSeedPage(items,more?cursor:ceiling,more);
+            return new BookSeedPage(items,more?cursor:addedOnly?maximum:ceiling,more);
         }finally{helper.close();}
     }
     /** Keyset scan of existing video custody for native Motion learning.

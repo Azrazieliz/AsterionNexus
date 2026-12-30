@@ -1,0 +1,83 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.graphics.Bitmap
+import com.openlocal.office.core.FgCloudRevision
+import com.openlocal.office.core.FgDerivedPreviewCache
+import com.openlocal.office.core.FgEmbeddedPackagePreview
+import com.openlocal.office.core.FgModelPreviewDependencies
+import com.openlocal.office.core.FgRounderOriginalPreviews
+import com.openlocal.office.core.FgRounderVideoPreviews
+import com.openlocal.office.core.FgTeraboxClient
+import com.openlocal.office.core.FgTeraboxDocumentsProvider
+import com.openlocal.office.core.FgTextPagePreview
+import java.io.IOException
+
+/** Shared original-derived cloud preview route for the provider catalogue
+ * and its exact independently verified Library registration. The producer
+ * key names the physical cloud object, not the particular screen/database
+ * through which it was selected. Cached pixels never retain originals. */
+internal data class NexusCloudPreviewSource(
+    val scope:String,val path:String,val name:String,val size:Long,val modified:Long,
+    val objectId:String,val checksum:String?,val book:Boolean
+){
+    val kind:String get()=NexusMediaPreviews.cacheKind(path,book)
+    val key:String get()=FgDerivedPreviewCache.cloudPreparedIdentity(scope,path,objectId,size,modified,kind,checksum)
+    val oldKey:String get()=FgDerivedPreviewCache.cloudIdentity(scope,path,objectId,size,modified,kind)
+    val textKey:String? get()=if(NexusTextPagePreview.supports(path))FgDerivedPreviewCache.cloudPreparedIdentity(
+        scope,path,objectId,size,modified,FgTextPagePreview.KIND,checksum) else null
+    val linkedModel:Boolean get()=NexusFilamentPreview.supports(path)
+    val textPage:Boolean get()=NexusTextPagePreview.supports(path)
+    val canAdoptRegistered:Boolean get()=kind in setOf("original-still","visible","audio-cover")&&!linkedModel&&!textPage
+    fun linked(c:Context):String?=if(linkedModel)FgModelPreviewDependencies.cached(c,scope,path,objectId,size,modified,checksum)else null
+    fun valid(image:Bitmap)=kind!="visible"||!FgRounderVideoPreviews.isVideo(path)||FgRounderVideoPreviews.usableFrame(image)
+
+    fun uri()=FgTeraboxDocumentsProvider.uriForAccountSelection(scope,
+        FgCloudRevision.Selection(path,objectId.toLong(),size,modified,checksum))
+
+    /** Cache lookup is independent of transport. A weak clock-only legacy
+     * preview remains usable for its exact original revision, but is not
+     * promoted as a text or linked-resource content proof. */
+    private fun keys(link:String?)=buildList{
+        link?.let{add(it)}
+        add(key)
+        if(!textPage&&modified>0)add(oldKey)
+        textKey?.let{add(it)}
+    }.distinct()
+    fun hasDurable(c:Context,includeLinked:Boolean=true):Boolean{
+        if(!FgTeraboxClient.retainedScopeActive(c,scope)||
+            (textPage||linkedModel)&&modified<=0||textPage&&checksum==null)return false
+        return keys(if(includeLinked)linked(c)else null).any{FgDerivedPreviewCache.hasVerifiedDurable(c,it)}
+    }
+    fun durable(c:Context):Bitmap?{
+        if(!FgTeraboxClient.retainedScopeActive(c,scope)||
+            (textPage||linkedModel)&&modified<=0||textPage&&checksum==null)return null
+        val link=linked(c)
+        for(identity in keys(link)){
+            if(!FgDerivedPreviewCache.hasVerifiedDurable(c,identity))continue
+            val pixels=FgDerivedPreviewCache.loadCached(c,identity)?:continue
+            if(identity==link&&linked(c)!=link)continue
+            if(valid(pixels)&&FgTeraboxClient.retainedScopeActive(c,scope))return pixels
+        }
+        return null
+    }
+
+    fun produce(c:Context,client:FgTeraboxClient,regenerate:Boolean=false):Bitmap?{
+        require(modified>0&&size>0&&objectId.matches(Regex("[1-9][0-9]*")))
+        client.requireScope(scope)
+        val previews=FgRounderOriginalPreviews(c,client)
+        return when{
+            linkedModel->NexusFilamentPreview.prepareCloud(c,client,path,name,size,modified,objectId,checksum)
+            NexusMeshPreview.supports(name)->NexusMeshPreview.prepareCloud(c,client,path,name,size,modified,objectId,checksum)
+            FgEmbeddedPackagePreview.supported(name)->FgEmbeddedPackagePreview.prepareCloud(c,client,path,name,size,modified,objectId,checksum)
+                ?:if(textPage)NexusTextPagePreview.prepareCloud(c,client,path,name,size,modified,objectId,checksum) else null
+            textPage->NexusTextPagePreview.prepareCloud(c,client,path,name,size,modified,objectId,checksum)
+            kind=="audio-cover"->previews.prepareAudioArtwork(path,size,modified,objectId,checksum)
+            book->NexusBookCovers.load(c,uri(),name,size,modified,objectId,regenerate)
+            kind=="original-still"||kind=="visible"->if(regenerate)
+                previews.restoreOriginalPreview(path,size,modified,objectId,checksum)
+                else previews.prepareOriginalPreview(path,size,modified,objectId,checksum)
+            else->throw IOException("No admitted original preview producer")
+        }
+    }
+}

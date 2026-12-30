@@ -399,16 +399,22 @@ public final class FgRounderOriginalPreviews {
     /** Explicit native recovery: never consult a provider thumbnail and never
      * accept a path-only target. Existing content/account permissions apply. */
     public Bitmap restoreOriginalPreview(String path,long size,long modified,String objectId)throws Exception{
+        return restoreOriginalPreview(path,size,modified,objectId,null);
+    }
+    public Bitmap restoreOriginalPreview(String path,long size,long modified,String objectId,String md5)throws Exception{
         String scope=cloud.metadataScope();cloud.requireScope(scope);
         if(size<0||modified<=0||objectId==null||!objectId.matches("[1-9][0-9]*"))
             throw new IOException("An exact cloud file revision is required for restoration");
         boolean video=FgRounderVideoPreviews.isVideo(path);
         if(!video&&!FgTeraboxClient.image(path))throw new IOException("No native image/video preview decoder for this format");
-        String identity=video?previewIdentity(scope,path,objectId,size,modified,true):
-            stillIdentity(scope,path,objectId,size,modified);
+        // Replace the same durable checksum-qualified preview read by
+        // Gallery and background preparation, not a shadow clock key.
+        String identity=FgDerivedPreviewCache.cloudPreparedIdentity(scope,path,objectId,size,modified,
+            video?"visible":"original-still",md5);
         Bitmap result=FgDerivedPreviewCache.regenerate(context,identity,
-            ()->produceOriginal(scope,path,objectId,size,modified,video));
+            ()->produceOriginal(scope,path,objectId,size,modified,video,md5));
         clearUpgrade(identity);
+        if(md5!=null)clearUpgrade(FgDerivedPreviewCache.cloudIdentity(scope,path,objectId,size,modified,video?"visible":"original-still"));
         cloud.requireScope(scope);
         return result;
     }

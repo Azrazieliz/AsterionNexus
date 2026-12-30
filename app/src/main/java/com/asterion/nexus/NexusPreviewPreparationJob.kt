@@ -10,7 +10,6 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.os.SystemClock
 import com.openlocal.office.core.FgDerivedPreviewCache
-import com.openlocal.office.core.FgRounderOriginalPreviews
 import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.FgTeraboxSearchIndex
 import com.openlocal.office.core.FgProviderRateGate
@@ -45,13 +44,19 @@ internal object NexusPreviewPreparation {
     }
     private var running=false
     private var followup=false
-    private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-preview-preparation-v1.db",null,7){
+    private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-preview-preparation-v1.db",null,8){
         override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE jobs(scope TEXT NOT NULL,folder TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,generation INTEGER NOT NULL DEFAULT 0,revision INTEGER NOT NULL DEFAULT -1,path TEXT NOT NULL DEFAULT '',ready INTEGER NOT NULL DEFAULT 0,visited INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'queued',next_at INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(scope,folder))")
             db.execSQL("CREATE TABLE retries(scope TEXT NOT NULL,folder TEXT NOT NULL,path TEXT NOT NULL,revision INTEGER NOT NULL,attempt INTEGER NOT NULL,retry_at INTEGER NOT NULL,reason TEXT NOT NULL,PRIMARY KEY(scope,folder,path),FOREIGN KEY(scope,folder) REFERENCES jobs(scope,folder) ON DELETE CASCADE)")
             db.execSQL("CREATE INDEX retry_due ON retries(scope,folder,retry_at,path)")
             createRegistryTables(db)
+            createRegistryAddedFrontier(db,false)
+        }
+        private fun createRegistryAddedFrontier(db:SQLiteDatabase,legacy:Boolean){
+            db.execSQL("CREATE TABLE IF NOT EXISTS registry_added_preview_frontier(id INTEGER PRIMARY KEY CHECK(id=1),cursor INTEGER NOT NULL,ceiling INTEGER NOT NULL,next_lane INTEGER NOT NULL DEFAULT 0)")
+            db.execSQL(if(legacy)"INSERT OR IGNORE INTO registry_added_preview_frontier(id,cursor,ceiling) SELECT 1,0,cursor FROM registry_frontier WHERE id=1"
+                else "INSERT OR IGNORE INTO registry_added_preview_frontier(id,cursor,ceiling) VALUES(1,0,0)")
         }
         private fun createRegistryTables(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE IF NOT EXISTS registry_frontier(id INTEGER PRIMARY KEY CHECK(id=1),cursor INTEGER NOT NULL)")
@@ -84,6 +89,7 @@ internal object NexusPreviewPreparation {
                 db.execSQL("UPDATE jobs SET revision=-1,path='',state='queued',next_at=0,ready=0,visited=0 WHERE folder='/'")
                 db.execSQL("UPDATE registry_frontier SET cursor=0 WHERE id=1")
             }
+            if(old<8)createRegistryAddedFrontier(db,true)
         }
     }
     private data class Job(val scope:String,val folder:String,val generation:Int,val revision:Long,val path:String)
@@ -182,7 +188,8 @@ internal object NexusPreviewPreparation {
         val provider=(e as? FgProviderRateGate.RateLimitedException)?.retryAtMs?:0L
         db.execSQL("INSERT OR REPLACE INTO retries(scope,folder,path,revision,attempt,retry_at,reason) VALUES(?,?,?,?,?,?,?)",arrayOf(j.scope,j.folder,item.media.path,item.revision,attempt+1,maxOf(System.currentTimeMillis()+wait,provider),e.javaClass.simpleName))
     }
-    private fun prepare(c:Context,client:FgTeraboxClient,index:FgTeraboxSearchIndex,j:Job,item:FgTeraboxSearchIndex.PreviewItem):Boolean{
+    private fun prepare(c:Context,client:FgTeraboxClient,index:FgTeraboxSearchIndex,j:Job,item:FgTeraboxSearchIndex.PreviewItem,
+                        enrich:Boolean=true):Boolean{
         val m=item.media
         val mime=FgTeraboxClient.mime(m.name)
         val audio=m.kind=="audio"
@@ -201,32 +208,28 @@ internal object NexusPreviewPreparation {
         val current=index.previewExact(j.generation,m.path)
         if(current==null||current.revision!=item.revision||current.media.objectId!=m.objectId)
             throw IOException("Preview revision changed before preparation")
-        val kind=if(renderedModel)NexusFilamentPreview.KIND else if(mesh)NexusMeshPreview.KIND else if(embedded)com.openlocal.office.core.FgEmbeddedPackagePreview.CACHE_KIND else if(textPage)com.openlocal.office.core.FgTextPagePreview.KIND else if(audio)"audio-cover" else if(book)"book-cover" else if(m.kind=="image")"original-still" else "visible"
         val checksum=m.checksum?.takeIf{it.matches(Regex("[0-9a-f]{32}"))}
-        val key=FgDerivedPreviewCache.cloudPreparedIdentity(j.scope,m.path,m.objectId,m.size,m.modified,kind,checksum)
-        val textKey=if(textPage)FgDerivedPreviewCache.cloudPreparedIdentity(j.scope,m.path,m.objectId,m.size,m.modified,com.openlocal.office.core.FgTextPagePreview.KIND,checksum) else null
-        val oldKey=FgDerivedPreviewCache.cloudIdentity(j.scope,m.path,m.objectId,m.size,m.modified,kind)
-        val linked=if(renderedModel)com.openlocal.office.core.FgModelPreviewDependencies.cached(c,j.scope,m.path,m.objectId,m.size,m.modified,checksum) else null
+        val source=NexusCloudPreviewSource(j.scope,m.path,m.name,m.size,m.modified,m.objectId,checksum,book)
+        val linked=source.linked(c)
         val linkedReady=linked!=null&&FgDerivedPreviewCache.hasVerifiedDurable(c,linked)&&
             index.rebindModelPreview(m.path,m.objectId,m.size,m.modified,checksum,linked)
-        if(!FgDerivedPreviewCache.hasVerifiedDurable(c,key)&&!FgDerivedPreviewCache.hasVerifiedDurable(c,oldKey)&&
-            !linkedReady&&(textKey==null||!FgDerivedPreviewCache.hasVerifiedDurable(c,textKey))){
-            if(renderedModel){
-                if(NexusFilamentPreview.prepareCloud(c,client,m.path,m.name,m.size,m.modified,m.objectId,checksum)==null)return false
-            }else if(mesh){
-                if(NexusMeshPreview.prepareCloud(c,client,m.path,m.name,m.size,m.modified,m.objectId,checksum)==null)return false
-            }else if(embedded){
-                if(com.openlocal.office.core.FgEmbeddedPackagePreview.prepareCloud(c,client,m.path,m.name,m.size,m.modified,m.objectId,checksum)==null&&
-                    (!textPage||NexusTextPagePreview.prepareCloud(c,client,m.path,m.name,m.size,m.modified,m.objectId,checksum)==null))return false
-            }else if(textPage){
-                if(NexusTextPagePreview.prepareCloud(c,client,m.path,m.name,m.size,m.modified,m.objectId,checksum)==null)return false
-            }else if(audio){
-                if(FgRounderOriginalPreviews(c,client).prepareAudioArtwork(m.path,m.size,m.modified,m.objectId,checksum)==null)return false
-            }else if(book)NexusBookCovers.load(c,m.uri(),m.name,m.size,m.modified,m.objectId)
-            else FgRounderOriginalPreviews(c,client).prepareOriginalPreview(m.path,m.size,m.modified,m.objectId,checksum)
-            val actual=if(renderedModel)com.openlocal.office.core.FgModelPreviewDependencies.cached(c,j.scope,m.path,m.objectId,m.size,m.modified,checksum) else null
-            if(!FgDerivedPreviewCache.hasVerifiedDurable(c,key)&&(actual==null||!FgDerivedPreviewCache.hasVerifiedDurable(c,actual))&&(textKey==null||!FgDerivedPreviewCache.hasVerifiedDurable(c,textKey)))throw IOException("Durable original-quality preview not available yet")
-            if(actual!=null)linkedEpoch.value=linkedEpoch.value+1
+        if(!linkedReady&&!source.hasDurable(c,includeLinked=false)){
+            if(enrich&&checksum==null){
+                val exact=index.enrichPreviewChecksum(j.generation,item)
+                if(exact.media.checksum!=null){
+                    // The outer page still advances only through its old
+                    // ordered row, so intervening revisions are not skipped.
+                    return prepare(c,client,index,j,exact,enrich=false)
+                }
+            }
+            // Same independently verified registered object, same original
+            // preview semantics. Rekey its already durable derived pixels
+            // without decoding or reading the TeraBox original again.
+            if(!NexusContentThumbnail.adoptRegisteredCloudPreview(c,source)){
+                if(source.produce(c,client)==null)return false
+            }
+            if(!source.hasDurable(c))throw IOException("Durable original-quality preview not available yet")
+            if(source.linked(c)!=null)linkedEpoch.value=linkedEpoch.value+1
             signalPreviewReady()
         }
         client.requireScope(j.scope)
@@ -238,51 +241,88 @@ internal object NexusPreviewPreparation {
     private fun registrySlice(c:Context,db:SQLiteDatabase,stop:()->Boolean,online:Boolean):Boolean{
         val registry=NexusRegistry(c)
         val deadline=SystemClock.elapsedRealtime()+10_000L
-        fun retry(item:NexusRegistry.Item,attempt:Int){
+        fun retry(item:NexusRegistry.Item,attempt:Int,error:Exception){
             val wait=minOf(24*60*60_000L,60_000L*(1L shl minOf(attempt,10)))
+            val provider=(error as? FgProviderRateGate.RateLimitedException)?.retryAtMs?:0L
             db.execSQL("INSERT OR REPLACE INTO registry_retries VALUES(?,?,?,?)",arrayOf(
-                item.locationId,item.sha256,attempt+1,System.currentTimeMillis()+wait))
+                item.locationId,item.sha256,attempt+1,maxOf(System.currentTimeMillis()+wait,provider)))
         }
         fun prepare(item:NexusRegistry.Item,attempt:Int){
             try{
-                if(item.sourceKind=="cloud-verified"&&(!online||
-                    !FgTeraboxClient.scopeActive(c,item.accountKey)))throw IOException("Cloud source unavailable")
                 val key=NexusContentThumbnail.identity(item)
-                if(!FgDerivedPreviewCache.hasVerifiedDurable(c,key)){
+                val already=if(item.sourceKind=="cloud-verified")NexusContentThumbnail.sharedCloudReady(c,item)
+                    else FgDerivedPreviewCache.hasVerifiedDurable(c,key)
+                if(!already){
+                    if(item.sourceKind=="cloud-verified"&&(!online||
+                        !FgTeraboxClient.scopeActive(c,item.accountKey)))throw IOException("Cloud source unavailable")
                     val cover=NexusContentThumbnail.loadChecked(c,item)
                     // Audio with genuinely absent embedded artwork is a valid
                     // terminal observation, not an unsuccessful acquisition.
-                    if(cover!=null&&!(item.sourceKind=="cloud-verified"&&(NexusFilamentPreview.supports(item.displayName)||NexusTextPagePreview.supports(item.displayName)))&&!FgDerivedPreviewCache.hasVerifiedDurable(c,key))
+                    if(cover!=null&&item.sourceKind!="cloud-verified"&&!FgDerivedPreviewCache.hasVerifiedDurable(c,key))
                         throw IOException("Persistent registered preview unavailable")
                     if(cover!=null)signalPreviewReady()
                 }
                 db.execSQL("DELETE FROM registry_retries WHERE location=?",arrayOf(item.locationId))
             }catch(e:InterruptedException){throw e}
             catch(e:InterruptedIOException){throw e}
-            catch(e:Exception){retry(item,attempt)}
+            catch(e:Exception){retry(item,attempt,e)}
         }
-        val due=db.rawQuery("SELECT location,sha,attempt FROM registry_retries WHERE retry_at<=? ORDER BY retry_at,location LIMIT 4",
-            arrayOf(System.currentTimeMillis().toString())).use{rows->
-            buildList{while(rows.moveToNext())add(Triple(rows.getLong(0),rows.getString(1),rows.getInt(2)))}
-        }
-        for(r in due){
+        // Rotate retry, targeted historical gap and ordinary frontier so
+        // a single genuinely long preview from one lane cannot indefinitely
+        // starve other indexed content. Persist the next start before work;
+        // a process/worker interruption never needs an in-memory epoch.
+        val first=db.rawQuery("SELECT next_lane FROM registry_added_preview_frontier WHERE id=1",null)
+            .use{it.moveToFirst();it.getInt(0)}
+        db.execSQL("UPDATE registry_added_preview_frontier SET next_lane=? WHERE id=1",arrayOf((first+1)%3))
+        var more=false
+        for(offset in 0..2){
             if(stop()||Thread.currentThread().isInterrupted)return false
             if(SystemClock.elapsedRealtime()>=deadline)return true
-            val item=registry.findLocation(r.first,r.second)
-            if(item==null)db.execSQL("DELETE FROM registry_retries WHERE location=?",arrayOf(r.first))
-            else prepare(item,r.third)
+            when((first+offset)%3){
+                0->{
+                    val due=db.rawQuery("SELECT location,sha,attempt FROM registry_retries WHERE retry_at<=? ORDER BY retry_at,location LIMIT 4",
+                        arrayOf(System.currentTimeMillis().toString())).use{rows->
+                        buildList{while(rows.moveToNext())add(Triple(rows.getLong(0),rows.getString(1),rows.getInt(2)))}
+                    }
+                    if(due.size==4)more=true
+                    for(r in due){
+                        if(stop()||Thread.currentThread().isInterrupted)return false
+                        if(SystemClock.elapsedRealtime()>=deadline)return true
+                        val item=registry.findLocation(r.first,r.second)
+                        if(item==null)db.execSQL("DELETE FROM registry_retries WHERE location=?",arrayOf(r.first))
+                        else prepare(item,r.third)
+                    }
+                }
+                1->{
+                    val (cursor,ceiling)=db.rawQuery("SELECT cursor,ceiling FROM registry_added_preview_frontier WHERE id=1",null)
+                        .use{it.moveToFirst();it.getLong(0) to it.getLong(1)}
+                    if(cursor>=ceiling)continue
+                    val page=registry.previewAdditionalCandidatesAfter(cursor,ceiling,4)
+                    for(item in page.items){
+                        if(stop()||Thread.currentThread().isInterrupted)return false
+                        if(SystemClock.elapsedRealtime()>=deadline)return true
+                        prepare(item,0)
+                        db.execSQL("UPDATE registry_added_preview_frontier SET cursor=? WHERE id=1",arrayOf(item.locationId))
+                    }
+                    db.execSQL("UPDATE registry_added_preview_frontier SET cursor=? WHERE id=1",arrayOf(page.cursor))
+                    more=more||page.more
+                }
+                else->{
+                    val cursor=db.rawQuery("SELECT cursor FROM registry_frontier WHERE id=1",null).use{it.moveToFirst();it.getLong(0)}
+                    val page=registry.previewCandidatesAfter(cursor,16)
+                    for(item in page.items){
+                        if(stop()||Thread.currentThread().isInterrupted)return false
+                        if(SystemClock.elapsedRealtime()>=deadline)return true
+                        // A crash between prepare and frontier update reuses the cache.
+                        prepare(item,0)
+                        db.execSQL("UPDATE registry_frontier SET cursor=? WHERE id=1",arrayOf(item.locationId))
+                    }
+                    db.execSQL("UPDATE registry_frontier SET cursor=? WHERE id=1",arrayOf(page.cursor))
+                    more=more||page.more
+                }
+            }
         }
-        val cursor=db.rawQuery("SELECT cursor FROM registry_frontier WHERE id=1",null).use{it.moveToFirst();it.getLong(0)}
-        val page=registry.previewCandidatesAfter(cursor,16)
-        for(item in page.items){
-            if(stop()||Thread.currentThread().isInterrupted)return false
-            if(SystemClock.elapsedRealtime()>=deadline)return true
-            // A crash between prepare and frontier update reuses the cache.
-            prepare(item,0)
-            db.execSQL("UPDATE registry_frontier SET cursor=? WHERE id=1",arrayOf(item.locationId))
-        }
-        db.execSQL("UPDATE registry_frontier SET cursor=? WHERE id=1",arrayOf(page.cursor))
-        return page.more
+        return more
     }
     /** Return true only if there is immediately runnable work. Provider and
      * disk backoff never restart the catalogue or a completed cursor. */

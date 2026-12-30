@@ -28,13 +28,13 @@ internal object NexusOriginalInitiative {
     private val p=NexusCorpusProtocol
     private val profiles=listOf("E07","E01","E05","E03","E02","E04","E06")
     private val terminal=setOf("finished","unfinished","withdrawn")
-    private class Store(c:Context):SQLiteOpenHelper(c,"nexus-original-initiative.db",null,6){
+    private class Store(c:Context):SQLiteOpenHelper(c,"nexus-original-initiative.db",null,7){
         override fun onCreate(db:SQLiteDatabase){
-            db.execSQL("CREATE TABLE work(id TEXT PRIMARY KEY,profile TEXT NOT NULL,project TEXT,phase TEXT NOT NULL,due INTEGER NOT NULL,updated INTEGER NOT NULL,body TEXT NOT NULL)")
+            db.execSQL("CREATE TABLE work(id TEXT PRIMARY KEY,profile TEXT NOT NULL,project TEXT,phase TEXT NOT NULL,due INTEGER NOT NULL,updated INTEGER NOT NULL,body TEXT NOT NULL,owner_explicit INTEGER)")
             db.execSQL("CREATE INDEX work_due ON work(phase,due,updated)")
             db.execSQL("CREATE INDEX work_project ON work(project,profile,updated)")
             db.execSQL("CREATE INDEX work_profile ON work(profile,updated)")
-            failures(db);designOffers(db);visualSources(db);specialistDirections(db)
+            failures(db);designOffers(db);visualSources(db);specialistDirections(db);scheduler(db)
         }
         private fun failures(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE IF NOT EXISTS failure_events(id TEXT PRIMARY KEY,work TEXT NOT NULL,updated INTEGER NOT NULL,body TEXT NOT NULL)")
@@ -71,7 +71,18 @@ internal object NexusOriginalInitiative {
                 DELETE FROM specialist_source_summary WHERE profile=OLD.profile AND source=OLD.source AND uses=0;
                 END""")
         }
-        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){require(oldVersion in 1..5&&newVersion==6);failures(db);designOffers(db);visualSources(db);specialistDirections(db)}
+        private fun scheduler(db:SQLiteDatabase){
+            val hasExplicit=db.rawQuery("PRAGMA table_info(work)",null).use{r->
+                var found=false;while(r.moveToNext())if(r.getString(1)=="owner_explicit")found=true;found
+            }
+            if(!hasExplicit)db.execSQL("ALTER TABLE work ADD COLUMN owner_explicit INTEGER")
+            db.execSQL("CREATE INDEX IF NOT EXISTS work_priority_backfill ON work(owner_explicit,id)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS work_priority_cursor ON work(owner_explicit,updated,id) WHERE phase NOT IN ('finished','unfinished','withdrawn','native-worker','paused')")
+            db.execSQL("CREATE INDEX IF NOT EXISTS work_worker_cursor ON work(phase,id)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS work_profile_cursor ON work(profile,id) WHERE phase NOT IN ('finished','unfinished','withdrawn','paused')")
+            db.execSQL("CREATE TABLE IF NOT EXISTS initiative_scheduler_cursor(key TEXT PRIMARY KEY,value TEXT NOT NULL)")
+        }
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){require(oldVersion in 1..6&&newVersion==7);failures(db);designOffers(db);visualSources(db);specialistDirections(db);scheduler(db)}
     }
     private fun <T> read(c:Context,block:(SQLiteDatabase)->T):T{
         val store=Store(c.applicationContext)
@@ -118,7 +129,7 @@ internal object NexusOriginalInitiative {
         val values=ContentValues().apply{
             put("id",work.getString("id"));put("profile",work.getString("profile"))
             if(work.has("project"))put("project",work.getString("project"))else putNull("project")
-            put("phase",work.getString("phase"));put("due",work.optLong("due"))
+            put("phase",work.getString("phase"));put("due",work.optLong("due"));put("owner_explicit",if(work.has("explicitBrief"))1 else 0)
             put("updated",work.getLong("updated"));put("body",p.canonical(work))
         }
         work.optJSONObject("projectVisualSource")?.let{source->
@@ -3784,6 +3795,52 @@ internal object NexusOriginalInitiative {
         return phase!="paused"&&phase !in terminal&&
             !(work.has("objective")&&phase=="await-reference"&&work.optLong("due")>now)
     }
+    private data class SchedulerMigration(val changed:Boolean,val pending:Boolean)
+    private fun normalizeWorkPriority(c:Context,signal:CancellationSignal):SchedulerMigration{
+        val store=Store(c);try{
+            val db=store.writableDatabase;db.beginTransactionNonExclusive()
+            try{
+                val selected=db.rawQuery("SELECT id,body FROM work WHERE owner_explicit IS NULL ORDER BY id LIMIT 128",null).use{r->
+                    buildList{while(r.moveToNext())add(r.getString(0) to JSONObject(r.getString(1)).has("explicitBrief"))}
+                }
+                for((id,explicit)in selected){signal.throwIfCanceled();db.execSQL("UPDATE work SET owner_explicit=? WHERE id=? AND owner_explicit IS NULL",arrayOf(if(explicit)1 else 0,id))}
+                val pending=db.rawQuery("SELECT 1 FROM work WHERE owner_explicit IS NULL LIMIT 1",null).use{it.moveToFirst()}
+                db.setTransactionSuccessful();return SchedulerMigration(selected.isNotEmpty(),pending)
+            }finally{db.endTransaction()}
+        }finally{store.close()}
+    }
+    /** The native jobs themselves remain independent WorkManager work.
+     * Recovery visits a durable bounded slice of unresolved native jobs,
+     * not a fresh in-memory list of every ongoing or paused project. */
+    private fun recoverNativeWorkers(c:Context,signal:CancellationSignal):Boolean{
+        val cursor=read(c){db->db.rawQuery("SELECT value FROM initiative_scheduler_cursor WHERE key='native-worker'",null).use{r->if(r.moveToFirst())r.getString(0)else ""}}
+        val page=read(c){db->rows(db,"phase='native-worker' AND id>?",arrayOf(cursor),"id","64")}
+        val store=Store(c)
+        try{
+            val db=store.writableDatabase
+            for(work in page){
+                signal.throwIfCanceled()
+                if(objectiveCurrent(c,work))try{schedule(c,work.getString("id"))}catch(e:OperationCanceledException){throw e}
+                catch(_:Exception){signal.throwIfCanceled()} // retry next full recovery sweep
+            }
+            val last=page.lastOrNull()?.getString("id")
+            val more=last!=null&&db.rawQuery("SELECT 1 FROM work WHERE phase='native-worker' AND id>? LIMIT 1",arrayOf(last)).use{it.moveToFirst()}
+            // A system interruption before this write replays an idempotent
+            // scheduling slice. New jobs behind the cursor are admitted by
+            // their normal dispatch path and the next full recovery sweep.
+            db.execSQL("INSERT OR REPLACE INTO initiative_scheduler_cursor(key,value) VALUES('native-worker',?)",arrayOf(if(more)last else ""))
+            return more
+        }finally{store.close()}
+    }
+    private fun specialistOccupied(c:Context,profile:String,now:Long,signal:CancellationSignal):Boolean{
+        var after=""
+        while(true){
+            val page=read(c){db->rows(db,"profile=? AND phase NOT IN ('finished','unfinished','withdrawn','paused') AND id>?",arrayOf(profile,after),"id","64")}
+            if(page.isEmpty())return false
+            for(work in page){signal.throwIfCanceled();if(occupiesSpecialist(work,now))return true}
+            after=page.last().getString("id")
+        }
+    }
     fun advance(c:Context,stop:()->Boolean):Boolean{
         if(stop())return false
         val app=c.applicationContext;val signal=CancellationSignal()
@@ -3791,53 +3848,59 @@ internal object NexusOriginalInitiative {
             try{while(!Thread.currentThread().isInterrupted){if(stop()){signal.cancel();break};Thread.sleep(250)}}catch(_:InterruptedException){}
         }.apply{isDaemon=true;start()}
         try{
-            if(runCatching{recoverDesignOffer(app,signal)}.getOrDefault(false))return true
+            val designOffered=try{recoverDesignOffer(app,signal)}catch(e:OperationCanceledException){throw e}catch(_:Exception){false}
             val motionOffered=recoverMotionOffer(app,signal)
             val rigObserved=recoverRigCycleObservation(app,signal)
             val rigIssued=recoverRigCycleKnowledge(app,signal)
             val now=System.currentTimeMillis()
-            val active=read(app){rows(it,"phase NOT IN ('finished','unfinished','withdrawn')",emptyArray())}
-            // Worker phases are independently scheduled and do not hold the
-            // creative coordinator while native training/production waits.
-            active.filter{it.getString("phase")=="native-worker"&&objectiveCurrent(app,it)}.forEach{work->
-                signal.throwIfCanceled()
-                try{schedule(app,work.getString("id"))}catch(e:OperationCanceledException){throw e}
-                catch(_:Exception){signal.throwIfCanceled()} // independent recovery on next wake
-            }
-            val ready=active.filter{it.getString("phase") !in setOf("native-worker","paused")&&it.optLong("due")<=now&&objectiveCurrent(app,it)}
-                .sortedWith(compareBy<JSONObject>{!it.has("explicitBrief")}.thenBy{it.optLong("updated")})
-            for(work in ready){
-                signal.throwIfCanceled()
-                val localSignal=CancellationSignal()
-                signal.setOnCancelListener(localSignal::cancel)
-                try{
-                    checkInitiative(app,work.getString("id"),localSignal);NexusPhoneBudget.ready(app,localSignal)
-                    val progressed=when(work.getString("phase")){
-                        "idea"->ideate(app,work,localSignal);"workspace"->workspace(app,work)
-                        "dispatch"->dispatch(app,work,localSignal);"await-reference"->powerWatch(app,localSignal,work.getString("id")).use{acquireReference(app,work,localSignal)};"await-output"->observe(app,work,localSignal)
-                        else->error("Invalid original phase")
-                    }
-                    if(progressed)return true
-                    // A missing reference or unfinished worker did not
-                    // make the whole creative lane idle. Check another due
-                    // project before ending this productive activation.
-                }catch(e:OperationCanceledException){
-                    if(stop())signal.cancel()
+            val migration=normalizeWorkPriority(app,signal)
+            val moreNative=recoverNativeWorkers(app,signal)
+            // Exact owner instructions retain priority. An interrupted one-
+            // time index migration is resumable and does not let an inferred
+            // creative task overtake unknown historical owner instructions.
+            for(priority in if(migration.pending)listOf(1)else listOf(1,0)){
+                var afterTime=Long.MIN_VALUE;var afterId=""
+                while(true){
                     signal.throwIfCanceled()
-                    // This exact objective was paused/revised; other
-                    // independent projects retain the enclosing work slice.
-                }catch(e:NexusPhoneBudget.NotReady){throw e}
-                catch(e:Exception){
-                    val current=load(app,work.getString("id"))
-                    if(current!=null&&current.optLong("controlRevision")==work.optLong("controlRevision")&&current.getString("phase") !in terminal&&current.getString("phase")!="paused"){
-                        val failures=current.optInt("failures")+1;current.put("failures",failures)
-                        try{delay(app,current,e.message.orEmpty().take(500),1L shl failures.coerceAtMost(6))}
-                        catch(cancel:OperationCanceledException){signal.throwIfCanceled()}
+                    val ready=read(app){db->rows(db,"owner_explicit=? AND phase NOT IN ('finished','unfinished','withdrawn','native-worker','paused') AND due<=? AND updated<=? AND (updated>? OR (updated=? AND id>?))",
+                        arrayOf(priority.toString(),now.toString(),now.toString(),afterTime.toString(),afterTime.toString(),afterId),"updated,id","64")}
+                    if(ready.isEmpty())break
+                    for(work in ready){
+                        afterTime=work.getLong("updated");afterId=work.getString("id")
+                        if(!objectiveCurrent(app,work))continue
+                        signal.throwIfCanceled()
+                        val localSignal=CancellationSignal()
+                        signal.setOnCancelListener(localSignal::cancel)
+                        try{
+                            checkInitiative(app,work.getString("id"),localSignal);NexusPhoneBudget.ready(app,localSignal)
+                            val progressed=when(work.getString("phase")){
+                                "idea"->ideate(app,work,localSignal);"workspace"->workspace(app,work)
+                                "dispatch"->dispatch(app,work,localSignal);"await-reference"->powerWatch(app,localSignal,work.getString("id")).use{acquireReference(app,work,localSignal)};"await-output"->observe(app,work,localSignal)
+                                else->error("Invalid original phase")
+                            }
+                            if(progressed)return true
+                            // A missing reference or unfinished worker did not
+                            // make the whole creative lane idle. Check another due
+                            // project before ending this productive activation.
+                        }catch(e:OperationCanceledException){
+                            if(stop())signal.cancel()
+                            signal.throwIfCanceled()
+                            // This exact objective was paused/revised; other
+                            // independent projects retain the enclosing work slice.
+                        }catch(e:NexusPhoneBudget.NotReady){throw e}
+                        catch(e:Exception){
+                            val current=load(app,work.getString("id"))
+                            if(current!=null&&current.optLong("controlRevision")==work.optLong("controlRevision")&&current.getString("phase") !in terminal&&current.getString("phase")!="paused"){
+                                val failures=current.optInt("failures")+1;current.put("failures",failures)
+                                try{delay(app,current,e.message.orEmpty().take(500),1L shl failures.coerceAtMost(6))}
+                                catch(cancel:OperationCanceledException){signal.throwIfCanceled()}
+                            }
+                        }finally{signal.setOnCancelListener(null)}
                     }
-                }finally{signal.setOnCancelListener(null)}
+                }
             }
-            val currentActive=read(app){rows(it,"phase NOT IN ('finished','unfinished','withdrawn')",emptyArray())}
-            val available=profiles.filter{profile->currentActive.none{it.getString("profile")==profile&&occupiesSpecialist(it,System.currentTimeMillis())}}
+            if(migration.pending)return true
+            val available=profiles.filter{profile->!specialistOccupied(app,profile,System.currentTimeMillis(),signal)}
                 .map{profile->profile to read(app){rows(it,"profile=?",arrayOf(profile),"updated DESC","1").singleOrNull()?.optLong("updated")?:0L}}
                 .sortedBy{it.second}
             for((profile,history) in available){
@@ -4033,7 +4096,7 @@ internal object NexusOriginalInitiative {
                 }
                 put(app,new);return true
             }
-            return motionOffered||rigObserved||rigIssued
+            return designOffered||motionOffered||rigObserved||rigIssued||migration.changed||moreNative
         }finally{watcher.interrupt()}
     }
 }

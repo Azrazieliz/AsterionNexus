@@ -136,4 +136,19 @@ class NexusAssemblyRequestTest {
         assertEquals(listOf(true,false),NexusTimelineDrafts.modes(decoded.ids){it==automatic||it==manual})
         assertTrue(NexusTimelineDrafts.modes(decoded.ids.reversed()){it==automatic||it==manual}.isEmpty())
     }
+
+    @Test fun largeCloudManifestHasExactStreamingIdentityBeyondFormerLimit(){
+        val clips=List(1600){i->
+            NexusAssemblyRequest.Remote("content://fixture/$i","Episode $i.mp4","video/mp4","x".repeat(1500)+"-$i")
+        }
+        val complete=NexusAssemblyRequest("Series",emptyList(),clips)
+        val data=java.io.ByteArrayOutputStream().also{complete.writeTo(it)}.toByteArray()
+        assertTrue(data.size>2*1024*1024)
+        assertEquals(complete.pin(),NexusAssemblyRequest.digest(data))
+        assertEquals(complete,NexusAssemblyRequest.decode(data.inputStream(),data.size.toLong(),complete.pin()))
+        assertTrue(runCatching{
+            NexusAssemblyRequest.decode(data.inputStream(),data.size.toLong()-1L,complete.pin())
+        }.isFailure)
+    }
+
 }

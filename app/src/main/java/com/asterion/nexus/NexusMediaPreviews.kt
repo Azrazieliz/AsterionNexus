@@ -85,7 +85,7 @@ internal object NexusMediaPreviews {
     @Composable internal fun modelEpoch(path:String):Long = if(NexusFilamentPreview.supports(path))NexusPreviewPreparation.linkedEpoch.collectAsState().value else 0L
     internal fun embeddedPackage(path:String)=com.openlocal.office.core.FgEmbeddedPackagePreview.supported(path)
     internal fun optionalVisual(path:String)=embeddedPackage(path)||NexusMeshPreview.supports(path)||NexusFilamentPreview.supports(path)||NexusTextPagePreview.supports(path)
-    private fun cacheKind(path:String,book:Boolean):String=when{
+    internal fun cacheKind(path:String,book:Boolean):String=when{
         NexusFilamentPreview.supports(path)->NexusFilamentPreview.KIND
         NexusMeshPreview.supports(path)->NexusMeshPreview.KIND
         embeddedPackage(path)->com.openlocal.office.core.FgEmbeddedPackagePreview.CACHE_KIND
@@ -130,7 +130,10 @@ internal object NexusMediaPreviews {
             val exact=FgTeraboxDocumentsProvider.revisionForUri(uri)
             val requested=NexusCloudPreviewKey.select(file.path,exact,file.size,size,modified,objectId)
             val textPage=NexusTextPagePreview.supports(file.path)
-            val indexed=if(exact==null||textPage)com.openlocal.office.core.FgTeraboxSearchIndex.cachedPreviewMetadata(
+            // Even a versioned SAF URI can predate the catalogue's exact
+            // checksum enrichment. Reuse that later retained fact only when
+            // every selected identity field still agrees; no network probe.
+            val indexed=if(exact==null||exact.md5==null||textPage)com.openlocal.office.core.FgTeraboxSearchIndex.cachedPreviewMetadata(
                 context,file.scope,file.path,requested.size)?.takeIf{requested.accepts(it.size,it.modified,it.objectId)} else null
             val checksum=if(textPage)com.openlocal.office.core.FgTextPagePreview.retainedChecksum(exact?.md5,indexed?.checksum,indexed!=null)
                 ?:return null else exact?.md5?:indexed?.checksum

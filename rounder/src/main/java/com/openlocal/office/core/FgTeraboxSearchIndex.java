@@ -2189,6 +2189,55 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         }
         cloud.requireScope(scope);return result;
     }
+    /** A directory listing can omit a checksum even when the exact single
+     * file metadata has one. Qualify that same observed identity and enrich
+     * only the exact retained row. Never rescan its parent, pick a similar
+     * file, infer a hash from pixels, or advance the caller's page cursor
+     * past intermediate catalogue changes. */
+    public PreviewItem enrichPreviewChecksum(int generation,PreviewItem selected)throws Exception{
+        String scope=connectedScope();cloud.requireScope(scope);
+        HomeMedia m=selected.media;
+        if(!scope.equals(m.scope)||m.modified<=0||m.size<=0)throw new java.io.IOException("Preview selection changed");
+        PreviewItem before=previewExact(generation,m.path);
+        if(before==null||before.revision!=selected.revision||!before.media.objectId.equals(m.objectId)||
+            before.media.size!=m.size||before.media.modified!=m.modified)throw new java.io.IOException("Preview selection changed");
+        if(before.media.checksum!=null)return before;
+        FgCloudRevision.Selection exact=new FgCloudRevision.Selection(m.path,Long.parseLong(m.objectId),m.size,m.modified);
+        JSONObject row=cloud.selectedFileMetadata(m.path);exact.requireDetails(row);cloud.requireScope(scope);
+        Object raw=row.opt("md5");
+        String checksum=FgCloudRevision.checksum(raw instanceof String?(String)raw:null);
+        if(checksum==null)return before; // No fabricated content identity.
+        exact.withObservedChecksum(checksum).requireDetails(row);
+        SQLiteDatabase db=getWritableDatabase();boolean changed=false;
+        db.beginTransactionNonExclusive();
+        try{
+            State current=state(db,scope);
+            int active=current.active>0?current.active:current.building;
+            if(active!=generation)throw new java.io.IOException("Preview generation changed");
+            String[] args={scope,Integer.toString(generation),m.path,m.objectId,Long.toString(m.size),Long.toString(m.modified)};
+            try(Cursor observed=db.rawQuery("SELECT intake_revision,checksum FROM objects o WHERE o.scope=? AND o.generation=? AND o.path=? AND o.fs_id=? AND o.size=? AND o.modified=? AND o.folder=0 "+
+                "AND NOT EXISTS(SELECT 1 FROM suspect_locations s WHERE s.scope=o.scope AND s.generation=o.generation AND s.path=o.path)",args)){
+                if(!observed.moveToFirst())throw new java.io.IOException("Preview source awaiting reconciliation");
+                String known=FgCloudRevision.checksum(observed.getString(1));
+                if(known==null){
+                    if(observed.getLong(0)!=before.revision)throw new java.io.IOException("Preview selection changed during lookup");
+                    long revision=advanceRevision(db,scope);
+                    android.content.ContentValues values=new android.content.ContentValues();
+                    values.put("checksum",checksum);values.put("intake_revision",revision);
+                    String[] update={scope,Integer.toString(generation),m.path,m.objectId,Long.toString(m.size),Long.toString(m.modified),Long.toString(before.revision)};
+                    if(db.update("objects",values,"scope=? AND generation=? AND path=? AND fs_id=? AND size=? AND modified=? AND intake_revision=? AND folder=0 AND (checksum IS NULL OR checksum='')",update)!=1)
+                        throw new java.io.IOException("Preview selection changed during checksum admission");
+                    changed=true;
+                }else if(!known.equals(checksum))throw new java.io.IOException("Preview checksum conflicts with current catalogue");
+            }
+            cloud.requireScope(scope);db.setTransactionSuccessful();
+        }finally{db.endTransaction();}
+        if(changed)notifyCatalogueChanged();
+        PreviewItem after=previewExact(generation,m.path);
+        if(after==null||!checksum.equals(after.media.checksum)||!m.objectId.equals(after.media.objectId)||
+            m.size!=after.media.size||m.modified!=after.media.modified)throw new java.io.IOException("Enriched preview selection changed");
+        return after;
+    }
     /** Reject a known replacement before reusing a folder or a parent
      * playback cursor. A browsed provider page may arrive before the first
      * scanner pass; absence from the index is not evidence of deletion or

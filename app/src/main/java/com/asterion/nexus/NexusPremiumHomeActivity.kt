@@ -2416,6 +2416,112 @@ internal object NexusContentThumbnail {
 
     private class AbsentArtwork:java.io.IOException()
 
+    private fun sharedCloud(c:android.content.Context,item:NexusRegistry.Item):NexusCloudPreviewSource{
+        val registry=NexusRegistry(c)
+        val selected=registry.findLocation(item.locationId,item.sha256)?:throw java.io.IOException("Selected catalogue location no longer exists")
+        require(selected.accountKey==item.accountKey&&selected.sourceKind=="cloud-verified"&&selected.length==item.length&&selected.mime==item.mime)
+        val exact=registry.exactVerifiedCloudLocation(selected)?:throw java.io.IOException("Selected verified cloud location unavailable")
+        require(exact.account==item.accountKey&&exact.sha256==item.sha256&&exact.length==item.length&&
+            com.openlocal.office.core.FgTeraboxClient.retainedScopeActive(c,exact.account))
+        val indexed=com.openlocal.office.core.FgTeraboxSearchIndex.cachedPreviewMetadata(c,exact.account,exact.path,exact.length)
+            ?.takeIf{it.objectId==exact.fsId.toString()&&it.checksum==exact.md5}
+        val book=item.mime.contains("pdf")||item.mime.contains("epub")||item.mime.contains("comic")||
+            NexusRarBook.supported(item.mime)||NexusFolderPolicy.visible("Books",exact.path,item.mime,false)
+        return NexusCloudPreviewSource(exact.account,exact.path,exact.path.substringAfterLast('/'),
+            exact.length,indexed?.modified?:0L,exact.fsId.toString(),exact.md5,book)
+    }
+
+    /** Registry and provider catalogues must never schedule two decodes of
+     * the same immutable remote original. Older independent SHA-keyed
+     * pixels remain readable while the exact provider key catches up. */
+    internal fun sharedCloudReady(c:android.content.Context,item:NexusRegistry.Item):Boolean{
+        val source=sharedCloud(c,item)
+        if(source.hasDurable(c))return true
+        if(source.linkedModel||source.textPage)return false
+        return com.openlocal.office.core.FgDerivedPreviewCache.hasVerifiedDurable(c,identity(item))
+    }
+
+    internal fun adoptRegisteredCloudPreview(c:android.content.Context,source:NexusCloudPreviewSource):Boolean{
+        if(!source.canAdoptRegistered||source.checksum==null)return false
+        val fsId=source.objectId.toLongOrNull()?:return false
+        val registry=NexusRegistry(c)
+        val remote=registry.remote(source.scope,fsId)?:return false
+        if(remote.path!=source.path||remote.length!=source.size||remote.md5!=source.checksum||
+            !registry.hasVerifiedCloudLocation(remote))return false
+        val item=registry.findSourceRevision("cloud-verified",source.scope,"terabox:"+source.scope+":"+fsId,remote.sha256)?:return false
+        val mediaMatches=when(source.kind){
+            "original-still"->item.mime.startsWith("image/")
+            "visible"->item.mime.startsWith("video/")
+            "audio-cover"->item.mime.startsWith("audio/")
+            else->false
+        }
+        if(!mediaMatches||item.length!=source.size)return false
+        fun current():Boolean{
+            val fresh=registry.findLocation(item.locationId,item.sha256)?:return false
+            val selected=registry.exactVerifiedCloudLocation(fresh)?:return false
+            return fresh.accountKey==item.accountKey&&fresh.mime==item.mime&&fresh.length==item.length&&
+                selected.account==remote.account&&selected.path==remote.path&&selected.fsId==remote.fsId&&
+                selected.sha256==remote.sha256&&selected.md5==remote.md5&&selected.length==remote.length&&
+                com.openlocal.office.core.FgTeraboxClient.retainedScopeActive(c,source.scope)
+        }
+        if(!current())return false
+        val old=identity(item)
+        if(!com.openlocal.office.core.FgDerivedPreviewCache.hasVerifiedDurable(c,old))return false
+        val bitmap=com.openlocal.office.core.FgDerivedPreviewCache.loadCached(c,old)?:return false
+        if(!source.valid(bitmap)||!current())return false
+        // The alias machinery moves only the verified derived WebP. It
+        // does not fetch, re-encode, or retain any source original.
+        val alias=com.openlocal.office.core.FgDerivedPreviewCache.withLegacyAlias(source.key,old)
+        val adopted=com.openlocal.office.core.FgDerivedPreviewCache.loadCached(c,alias)
+        if(adopted==null||!source.valid(adopted)||!com.openlocal.office.core.FgDerivedPreviewCache.hasVerifiedDurable(c,source.key)||!current())
+            throw java.io.IOException("Existing original-quality preview could not be rebound")
+        return true
+    }
+
+    private fun loadSharedCloud(c:android.content.Context,item:NexusRegistry.Item,regenerate:Boolean,cachedOnly:Boolean):Bitmap?{
+        var source=sharedCloud(c,item)
+        if(!regenerate){
+            source.durable(c)?.let{return it}
+            if(!source.linkedModel&&!source.textPage){
+                // Exact old registration bytes, not a different SHA donor.
+                // Where producer semantics agree, move the durable pixels
+                // into the same provider key used by every Gallery screen.
+                if(!cachedOnly&&source.canAdoptRegistered&&adoptRegisteredCloudPreview(c,source))
+                    source.durable(c)?.let{return it}
+                if(com.openlocal.office.core.FgDerivedPreviewCache.hasVerifiedDurable(c,identity(item)))
+                    com.openlocal.office.core.FgDerivedPreviewCache.loadCached(c,identity(item))?.takeIf(source::valid)?.let{return it}
+            }
+            if(cachedOnly){
+                if(source.modified>0)return NexusMediaPreviews.cachedCloudDisk(c,source.uri(),source.book)
+                return null
+            }
+        }
+        val client=com.openlocal.office.core.FgTeraboxClient.forScope(c,source.scope)
+        if(source.modified<=0){
+            // An exact independently verified registration may precede its
+            // provider catalogue row. Ordinary independent media can obtain
+            // the missing clock from exact metadata (never a directory scan)
+            // and still write the same stable key; linked/text projections
+            // retain their current-catalogue dependency and stay pending.
+            require(!source.linkedModel&&!source.textPage){"Waiting for the exact indexed cloud original"}
+            val details=client.selectedFileMetadata(source.path)
+            val revision=com.openlocal.office.core.FgCloudRevision.Selection(
+                source.path,source.objectId.toLong(),source.size,
+                com.openlocal.office.core.FgCloudRevision.fromProviderSeconds(
+                    com.openlocal.office.core.FgCloudRevision.number(details,"server_mtime",0)),source.checksum)
+            revision.requireDetails(details);client.requireScope(source.scope)
+            source=source.copy(modified=revision.modified)
+        }
+        val produced=source.produce(c,client,regenerate)?:return null
+        if(!source.hasDurable(c))throw java.io.IOException("Persistent shared cloud preview unavailable")
+        val fresh=sharedCloud(c,item)
+        require(fresh.scope==source.scope&&fresh.objectId==source.objectId&&fresh.path==source.path&&
+            fresh.size==source.size&&fresh.checksum==source.checksum&&
+            (fresh.modified==0L||fresh.modified==source.modified)){"Shared preview selection changed"}
+        client.requireScope(source.scope)
+        return produced
+    }
+
     /** Return null for absent artwork. A failed authorization or decode is not an empty cover. */
     internal fun loadChecked(context:android.content.Context,item:NexusRegistry.Item,regenerate:Boolean=false,retainedPin:Boolean=false,cachedOnly:Boolean=false):Bitmap?{
         if(!item.mime.startsWith("image/")&&!item.mime.startsWith("video/")&&!item.mime.startsWith("audio/")&&
@@ -2424,13 +2530,7 @@ internal object NexusContentThumbnail {
             val selected=NexusRegistry(context).findLocation(item.locationId,item.sha256)
                 ?:throw java.io.IOException("Selected catalogue location no longer exists")
             check(selected.accountKey==item.accountKey&&selected.sourceKind==item.sourceKind)
-            if(item.sourceKind=="cloud-verified"&&(NexusFilamentPreview.supports(item.displayName)||NexusTextPagePreview.supports(item.displayName))){
-                val exact=NexusRegistry(context).exactVerifiedCloudLocation(item)?:return null
-                val indexed=com.openlocal.office.core.FgTeraboxSearchIndex.cachedPreviewMetadata(context,exact.account,exact.path,exact.length)?:return null
-                if(indexed.objectId!=exact.fsId.toString()||indexed.checksum!=exact.md5)return null
-                val uri=com.openlocal.office.core.FgTeraboxDocumentsProvider.uriForAccountVersion(exact.account,exact.path,exact.length,indexed.objectId,indexed.modified,indexed.checksum)
-                return NexusMediaPreviews.cachedCloudDisk(context,uri)
-            }
+            if(item.sourceKind=="cloud-verified"&&!retainedPin)return loadSharedCloud(context,item,regenerate,cachedOnly)
             if(cachedOnly){
                 if(item.sourceKind=="cloud-verified"&&!com.openlocal.office.core.FgTeraboxClient.scopeActive(context,item.accountKey))return null
                 return com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,identity(item))

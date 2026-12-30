@@ -31,10 +31,15 @@ internal object NexusPreviewRestoration {
             val client=FgTeraboxDocumentsProvider.clientForUri(c,uri)
             client.requireScope(file.scope)
             check(file.path==version.path&&file.size==version.size){"Selected cloud file changed"}
+            val checksum=version.md5?:com.openlocal.office.core.FgTeraboxSearchIndex.cachedPreviewMetadata(
+                c,file.scope,version.path,version.size)?.takeIf{it.objectId==version.objectId.toString()&&
+                    it.modified==version.modified}?.checksum
+            val exact=version.withObservedChecksum(checksum)
+            val actualUri=FgTeraboxDocumentsProvider.uriForAccountSelection(file.scope,exact)
             val pixels=if(kind=="book")
-                NexusBookCovers.load(c,uri,title,version.size,version.modified,version.objectId.toString(),true)
+                NexusBookCovers.load(c,actualUri,title,exact.size,exact.modified,exact.objectId.toString(),true)
             else FgRounderOriginalPreviews(c,client).restoreOriginalPreview(
-                version.path,version.size,version.modified,version.objectId.toString())
+                exact.path,exact.size,exact.modified,exact.objectId.toString(),exact.md5)
             check(pixels.width>0&&pixels.height>0)
             client.requireScope(file.scope)
         }else if(uri.authority==c.packageName+".library"){
