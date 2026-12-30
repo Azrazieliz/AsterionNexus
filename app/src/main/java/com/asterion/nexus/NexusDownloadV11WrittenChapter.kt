@@ -139,6 +139,35 @@ internal object NexusDownloadV11WrittenChapter {
         }
         exact&&types.any{it.substringAfterLast('/').substringAfterLast('#')=="Chapter"}
     }
+    internal data class PageExtent(val ordinal:Long,val total:Long)
+    /** Positive publisher page numbers are distinct from title chapter
+     * numbers. A total alone does not make a full reader paginated. */
+    internal fun pageExtent(element:Element):PageExtent?{
+        val ordinalKeys=listOf("data-chapter-page-number","data-page-number","data-current-page")
+        if(ordinalKeys.none(element::hasAttr))return null
+        val (ordinalValid,ordinal)=declaredCount(element,ordinalKeys)
+        val (totalValid,total)=declaredCount(element,listOf("data-chapter-page-count","data-page-count","data-total-pages"))
+        require(ordinalValid&&totalValid&&ordinal!=null&&total!=null&&ordinal in 1L..total){"Conflicting or incomplete chapter page extent"}
+        return PageExtent(checkNotNull(ordinal),checkNotNull(total))
+    }
+    private fun loadingReader(element:Element):Boolean=(listOf(element)+element.select("[aria-busy],[data-loading],[data-hydration-pending],[data-reader-state]")).any{node->
+        node.attr("aria-busy").equals("true",true)||node.attr("data-loading").lowercase() in setOf("true","1")||
+            node.attr("data-hydration-pending").lowercase() in setOf("true","1")||node.attr("data-reader-state").lowercase() in setOf("loading","pending","incomplete")
+    }
+    private fun completeRenderedPage(element:Element,images:Int):Boolean{
+        if(pageExtent(element)==null||loadingReader(element))return false
+        val states=listOf("data-complete-page","data-page-complete").filter(element::hasAttr).map{element.attr(it).lowercase()}
+        if(states.none{it in setOf("true","1")}||states.any{it in setOf("false","0")})return false
+        val (valid,count)=declaredCount(element,listOf("data-image-count","data-illustration-count"))
+        return valid&&(count==null||count==images.toLong())&&(images==0||count!=null)
+    }
+    private fun staticPageReady(selected:Element):Boolean=pageExtent(selected)!=null&&!loadingReader(selected)&&
+        listOf("data-complete-page","data-page-complete").none{selected.hasAttr(it)&&selected.attr(it).lowercase() in setOf("false","0")}
+    internal fun staticPageReady(document:Document,stop:()->Boolean):Boolean{
+        val selected=try{selectBody(document,stop).element}catch(e:Exception){active(stop);return false}
+        return staticPageReady(selected)
+    }
+    internal fun sourceReader(document:Document,stop:()->Boolean):Pair<Element,String> = selectBody(document,stop).let{it.element to it.proof}
     private fun pendingReader(element:Element):Boolean{
         val markers=listOf(element)+element.select("[data-has-more],[data-next-cursor],[data-load-more],[data-infinite-scroll],[aria-busy],[data-loading],[data-hydration-pending],[data-reader-state]")
         if(markers.any{node->
@@ -203,7 +232,7 @@ internal object NexusDownloadV11WrittenChapter {
     /** Actual rendered DOM is eligible only with a scoped publisher-provided
      * completeness witness. Two stable snapshots, a quiet network or the
      * presence of chapter text alone cannot establish the whole chapter. */
-    private fun renderedSelection(document:Document,stop:()->Boolean):SelectedReader{
+    private fun renderedSelection(document:Document,stop:()->Boolean,allowPage:Boolean=false):SelectedReader{
         data class Proven(val root:Element,val proof:String,val witness:TextWitness,val full:TextWitness,val orderedImages:List<String>)
         val typed=typedChapterRows(document)
         val typedBodies=typed.mapNotNull{(it.opt("articleBody") as? String)?.takeIf(String::isNotBlank)}
@@ -218,16 +247,18 @@ internal object NexusDownloadV11WrittenChapter {
             // responsive duplicate. Never silently drop it from a claimed
             // complete rendered reader.
             val candidate=sanitizedVisible(root,stop)?:continue
-            if(candidate.select(unsupported).isNotEmpty()||pendingReader(candidate))continue
+            if(candidate.select(unsupported).isNotEmpty()||loadingReader(candidate))continue
             val imageNodes=candidate.select("img")
-            if(conflictingExtent(candidate,imageNodes.size))continue
+            val scopedPage=allowPage&&pageExtent(candidate)?.total?.let{it>1L}==true
+            val pageProved=scopedPage&&completeRenderedPage(candidate,imageNodes.size)
+            if(scopedPage&&!pageProved||!scopedPage&&(pendingReader(candidate)||conflictingExtent(candidate,imageNodes.size)))continue
             val full=textWitness(candidate,stop)
             if(full.scalars==0L&&imageNodes.isEmpty())continue
-            val typedMatch=imageNodes.isEmpty()&&typedWitness!=null&&
+            val typedMatch=!scopedPage&&imageNodes.isEmpty()&&typedWitness!=null&&
                 (full==typedWitness||titles.any{title->textWitness(candidate,stop,title.trim())==typedWitness})
-            val fullDeclared=fullReaderDeclaration(candidate,imageNodes.size)
-            if(!typedMatch&&!fullDeclared)continue
-            if(imageNodes.isEmpty()&&typedWitness!=null&&!typedMatch)continue
+            val fullDeclared=!scopedPage&&fullReaderDeclaration(candidate,imageNodes.size)
+            if(!typedMatch&&!fullDeclared&&!pageProved)continue
+            if(!scopedPage&&imageNodes.isEmpty()&&typedWitness!=null&&!typedMatch)continue
             val order=mutableListOf<String>()
             var invalidImage=false
             for(image in imageNodes){
@@ -235,7 +266,7 @@ internal object NexusDownloadV11WrittenChapter {
                 order+=address+"\u0000"+image.attr("data-sha256")+"\u0000"+image.attr("data-bytes")
             }
             if(invalidImage)continue
-            val proof=if(typedMatch)"rendered-exact-typed-chapter-prose" else "rendered-explicit-complete-reader"
+            val proof=when{pageProved->"rendered-explicit-complete-page";typedMatch->"rendered-exact-typed-chapter-prose";else->"rendered-explicit-complete-reader"}
             proven+=Proven(root,proof,if(typedMatch)checkNotNull(typedWitness) else full,full,order)
         }
         require(proven.isNotEmpty()){"Rendered chapter has no positive scoped completeness evidence"}
@@ -255,7 +286,7 @@ internal object NexusDownloadV11WrittenChapter {
      * selection. Browser projections use the stronger scoped completeness
      * contract above and never masquerade as a complete transport body. */
     private fun selectBody(document:Document,stop:()->Boolean):SelectedReader{
-        if(NexusDownloadV11Rendered.liveWrittenEvidence(document))return renderedSelection(document,stop)
+        if(NexusDownloadV11Rendered.liveWrittenEvidence(document))return renderedSelection(document,stop,NexusDownloadV11Rendered.liveWrittenPages(document))
         val candidates=document.select(READER_SELECTOR).map{candidate->
             active(stop);candidate.clone().apply{select(excluded).remove()}
         }
@@ -268,12 +299,15 @@ internal object NexusDownloadV11WrittenChapter {
         return SelectedReader(selected,"complete-static-http-body")
     }
     internal fun body(document:Document,stop:()->Boolean={false}):Element=selectBody(document,stop).element
-    internal fun renderedReady(document:Document,stop:()->Boolean):Boolean=
-        try{renderedSelection(document,stop);true}catch(e:Exception){active(stop);false}
-    internal fun staticNeedsRendered(document:Document,stop:()->Boolean):Boolean{
+    internal fun renderedReady(document:Document,stop:()->Boolean,allowPage:Boolean=false):Boolean=
+        try{renderedSelection(document,stop,allowPage);true}catch(e:Exception){active(stop);false}
+    internal fun staticNeedsRendered(document:Document,stop:()->Boolean,allowPage:Boolean=false):Boolean{
         try{
             val selected=selectBody(document,stop).element
-            if(pendingReader(selected))return true
+            if(allowPage&&staticPageReady(selected))return false
+            if(pendingReader(selected)||listOf("data-complete-page","data-page-complete").any{
+                selected.hasAttr(it)&&selected.attr(it).lowercase() in setOf("false","0")
+            })return true
             // A positive exact typed publisher prose witness can disclose
             // an incomplete script shell even when its placeholder contains
             // visible text. Do not guess from a keyword or length.
@@ -310,7 +344,7 @@ internal object NexusDownloadV11WrittenChapter {
         return address.toASCIIString()
     }
 
-    private data class Image(val href:String,val mime:String,val bytes:Long,val sha:String,val source:String)
+    private data class Image(val href:String,val mime:String,val bytes:Long,val sha:String,val source:String,val sourcePages:MutableSet<String>)
     private data class ExactEntry(val bytes:Long,val sha:String)
     private fun fileDigest(file:File,stop:()->Boolean):String{
         val md=MessageDigest.getInstance("SHA-256")
@@ -412,43 +446,65 @@ internal object NexusDownloadV11WrittenChapter {
     fun materialize(context:Context,source:NexusDownloadV11Contract.Source,work:NexusDownloadV11Contract.Work,
                     member:NexusDownloadV11Contract.Member,document:Document,title:String,language:String,
                     destination:File,stop:()->Boolean):File{
-        val selection=selectBody(document,stop)
-        val selected=selection.element
+        val paged=NexusDownloadV11ChapterPages.evidence(document)
+        val selection=if(paged==null)selectBody(document,stop)else null
+        val selected=selection?.element
+        val mode=selection?.proof?:"publisher-declared-paged-chapter"
         val readerAuthority=JSONObject().put("schema","nexus.chapter-reader-source/1").put("sourceUrl",member.url)
-            .put("mode",selection.proof).put("positivePublisherCompleteness",selection.proof.startsWith("rendered-"))
-            .put("normalizedTextSha256",selection.witness?.sha?:JSONObject.NULL)
-            .put("normalizedTextScalars",selection.witness?.scalars?:JSONObject.NULL)
-            .put("observedInlineImageCount",selection.images?:JSONObject.NULL)
+            .put("mode",mode).put("positivePublisherCompleteness",paged!=null||mode.startsWith("rendered-"))
+            .put("normalizedTextSha256",selection?.witness?.sha?:JSONObject.NULL)
+            .put("normalizedTextScalars",selection?.witness?.scalars?:JSONObject.NULL)
+            .put("observedInlineImageCount",selection?.images?:JSONObject.NULL)
             .put("independentSemanticAcceptance",false)
-        // A series label and the shell's HTML language describe the
-        // catalogue/interface, not necessarily this selected reader.
-        // Preserve actual source-scoped reader and exact typed chapter
-        // declarations; never synthesize an English package claim.
-        val rootLanguage=NexusDownloadV11BookLanguage.language(selected.attr("lang").ifBlank{selected.attr("xml:lang")})
-        val typedLanguages=NexusDownloadV11Web.subjects(document).mapNotNull{row->
-            val address=row.optString("url").ifBlank{row.optString("@id")}
-            val exact=com.azrael.galleryflow.AdaptiveProviderUrl.resolve(document.location(),address)
-                ?.let{com.azrael.galleryflow.AdaptiveProviderUrl.sameSelection(member.url,it)}==true
-            val types=when(val value=row.opt("@type")){
-                is String->listOf(value)
-                is JSONArray->(0 until value.length()).map{value.optString(it)}
-                else->emptyList()
-            }
-            if(exact&&types.any{it.substringAfterLast('/').substringAfterLast('#')=="Chapter"})
-                NexusDownloadV11BookLanguage.language(row.opt("inLanguage") as? String)else null
-        }.toSet()
+        if(paged!=null){
+            require(paged.sourceUrl==member.url&&paged.pages.isNotEmpty())
+            readerAuthority.put("pages",paged.pagesWire())
+        }
+        // A synthetic combined page handle has no publisher root language.
+        // Each exact page keeps its own actual scoped declaration, and
+        // aggregate English is positive only when every page agrees.
+        val rootLanguage=selected?.let{node->NexusDownloadV11BookLanguage.language(node.attr("lang").ifBlank{node.attr("xml:lang")})}
+        fun languageSet(array:JSONArray?)=if(array==null)emptySet()else
+            (0 until array.length()).mapNotNull{NexusDownloadV11BookLanguage.language(array.optString(it))}.toSet()
+        val typedLanguages=if(paged!=null)paged.pages.flatMap{languageSet(it.languageAuthority.optJSONArray("typedChapterLanguages"))}.toSet()
+            else NexusDownloadV11Web.subjects(document).mapNotNull{row->
+                val address=row.optString("url").ifBlank{row.optString("@id")}
+                val exact=com.azrael.galleryflow.AdaptiveProviderUrl.resolve(document.location(),address)
+                    ?.let{com.azrael.galleryflow.AdaptiveProviderUrl.sameSelection(member.url,it)}==true
+                val types=when(val value=row.opt("@type")){
+                    is String->listOf(value)
+                    is JSONArray->(0 until value.length()).map{value.optString(it)}
+                    else->emptyList()
+                }
+                if(exact&&types.any{it.substringAfterLast('/').substringAfterLast('#')=="Chapter"})
+                    NexusDownloadV11BookLanguage.language(row.opt("inLanguage") as? String)else null
+            }.toSet()
+        val inlineLanguages=if(paged!=null)paged.pages.flatMap{languageSet(it.languageAuthority.optJSONArray("inlineLanguages"))}.toSet()
+            else checkNotNull(selected).getAllElements().filter{it.hasAttr("lang")||it.hasAttr("xml:lang")}.mapNotNull{node->
+                NexusDownloadV11BookLanguage.language(node.attr("lang").ifBlank{node.attr("xml:lang")})
+            }.toSet()
         val declared=listOfNotNull(rootLanguage).toSet()+typedLanguages
-        val inlineLanguages=selected.getAllElements().filter{it.hasAttr("lang")||it.hasAttr("xml:lang")}.mapNotNull{node->
-            NexusDownloadV11BookLanguage.language(node.attr("lang").ifBlank{node.attr("xml:lang")})
-        }.toSet()
-        val mixed=(declared+inlineLanguages).size>1
-        val actualLanguage=if(mixed)"mul" else declared.singleOrNull()?:"und"
+        val pageLanguages=paged?.pages?.map{it.languageAuthority.optString("language")}?:emptyList()
+        val positivePages=pageLanguages.mapNotNull{NexusDownloadV11BookLanguage.language(it)?.takeUnless{lang->lang in setOf("mul","und")}}
+        val mixed=if(paged!=null)"mul" in pageLanguages||positivePages.distinct().size>1||(positivePages.toSet()+typedLanguages+inlineLanguages).size>1
+            else (declared+inlineLanguages).size>1
+        val actualLanguage=if(mixed)"mul" else if(paged!=null){
+            positivePages.distinct().singleOrNull()?.takeIf{positivePages.size==paged.pages.size}?:"und"
+        }else declared.singleOrNull()?:"und"
         val languageAuthority=JSONObject().put("schema","nexus.reader-language/1").put("sourceUrl",member.url)
-            .put("language",actualLanguage).put("scope",when{mixed->"mixed-scoped-reader";rootLanguage!=null->"selected-reader-root";typedLanguages.size==1->"exact-typed-chapter";else->"unknown"})
+            .put("language",actualLanguage).put("scope",when{paged!=null->"paged-reader-roster";mixed->"mixed-scoped-reader";rootLanguage!=null->"selected-reader-root";typedLanguages.size==1->"exact-typed-chapter";else->"unknown"})
             .put("readerRootLanguage",rootLanguage?:JSONObject.NULL).put("typedChapterLanguages",JSONArray(typedLanguages.sorted()))
             .put("inlineLanguages",JSONArray(inlineLanguages.sorted())).put("independentlyIdentified",false)
+        if(paged!=null)languageAuthority.put("pageAuthorities",paged.pageLanguages())
         val root=checkNotNull(destination.parentFile).canonicalFile
-        val binding=sourceBinding(source,work,member,selected,title,language+"\u0000"+languageAuthority.toString()+"\u0000"+readerAuthority.toString(),stop)
+        val languageBinding=language+"\u0000"+languageAuthority.toString()
+        // Existing static stages retain their prior exact binding. Rendered
+        // and multipage source authorities are part of their own revisions.
+        val binding=if(paged!=null)p.digest(JSONObject().put("schema","nexus-paged-chapter-output/1")
+            .put("rosterBinding",paged.binding).put("roster",paged.pagesWire()).put("title",title)
+            .put("language",languageBinding).put("readerAuthority",readerAuthority).toString())
+            else sourceBinding(source,work,member,checkNotNull(selected),title,
+                if(mode.startsWith("rendered-"))languageBinding+"\u0000"+readerAuthority.toString() else languageBinding,stop)
         val stage=File(root,destination.name+".source-epub.part")
         val completed=File(root,destination.name+".source-epub.verified")
         val imageRoot=File(root,destination.name+".illustrations")
@@ -489,20 +545,20 @@ internal object NexusDownloadV11WrittenChapter {
                 add("mimetype","application/epub+zip".toByteArray(Charsets.US_ASCII),true)
                 add("META-INF/container.xml","""<?xml version="1.0" encoding="UTF-8"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>""".toByteArray())
                 val images=linkedMapOf<String,Image>()
-                fun image(node:Element):Image{
-                    val address=imageAddress(node,member.url)
+                fun image(node:Element,pageUrl:String):Image{
+                    val address=imageAddress(node,pageUrl)
                     val expectedSha=node.attr("data-sha256").takeIf{p.sha.matches(it.lowercase())}?.lowercase()
                     val expectedBytes=node.attr("data-bytes").toLongOrNull()?.takeIf{it>0L}
                     images[address]?.let{prior->
                         require((expectedSha==null||expectedSha==prior.sha)&&(expectedBytes==null||expectedBytes==prior.bytes))
-                        return prior
+                        prior.sourcePages.add(pageUrl);return prior
                     }
                     val ordinal=images.size+1
                     val suffix=ext(address)
                     val name="image-"+ordinal+"."+(suffix.takeIf{it in extensionTypes}?:"bin")
                     val exact=NexusDownloadV11Contract.Member(p.digest(member.id+"\n"+address),address,name,
                         extensionTypes[suffix]?:"application/octet-stream",bytes=expectedBytes,sha256=expectedSha,method="direct",
-                        metadata=JSONObject().put("referer",member.url).put("sourcePage",member.url).put("role","book-illustration").toString())
+                        metadata=JSONObject().put("referer",pageUrl).put("sourcePage",pageUrl).put("role","book-illustration").toString())
                     val input=File(imageDir,p.digest(address)+"."+name.substringAfterLast('.'))
                     val receipt=File(imageDir,p.digest(address)+".source.verified")
                     require(input.canonicalFile==input.absoluteFile&&receipt.canonicalFile==receipt.absoluteFile)
@@ -550,7 +606,7 @@ internal object NexusDownloadV11WrittenChapter {
                         require(entries.putIfAbsent(path,ExactEntry(count,sha))==null)
                         writeReceipt(receipt,JSONObject().put("binding",binding).put("source",address)
                             .put("sha256",sha).put("bytes",count).put("mime",extensionTypes.getValue(type)))
-                        val result=Image(href,extensionTypes.getValue(type),count,sha,address)
+                        val result=Image(href,extensionTypes.getValue(type),count,sha,address,linkedSetOf(pageUrl))
                         images[address]=result
                         return result
                     }
@@ -559,68 +615,131 @@ internal object NexusDownloadV11WrittenChapter {
                 // chapter-sized StringBuilder and then another UTF-8 copy.
                 // The iterative walk preserves source text/inline order and
                 // avoids a recursive call per authored nesting level.
-                chapterStage.outputStream().buffered().writer(Charsets.UTF_8).use{html->
-                    val rootLang=rootLanguage?.let{" lang=\""+xml(it)+"\""}.orEmpty()
-                    html.write("""<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>${xml(title)}</title><meta charset="utf-8"/></head><body$rootLang>""")
-                    var spaceChecks=0L
-                    fun space(){
-                        if((spaceChecks++ and 63L)==0L&&NexusPhoneBudget.spendable(root)<=0L)
-                            throw IOException("Insufficient chapter text staging space")
+                chapterStage.outputStream().use{disk->
+                    // Count actual emitted UTF-8 bytes and hash each page
+                    // section independently. A later reading-edition stage
+                    // can reopen the precise raw XHTML ranges, not trust a
+                    // marker-only assertion about which page was translated.
+                    val counted=object:java.io.OutputStream(){
+                        var bytes=0L
+                        var section:MessageDigest?=null
+                        override fun write(b:Int){disk.write(b);section?.update(b.toByte());bytes=Math.addExact(bytes,1L)}
+                        override fun write(b:ByteArray,off:Int,len:Int){
+                            disk.write(b,off,len);section?.update(b,off,len);bytes=Math.addExact(bytes,len.toLong())
+                        }
+                        override fun flush(){disk.flush()}
                     }
-                    fun attrs(element:Element){
-                        for(key in listOf("id","title","lang","xml:lang","dir","colspan","rowspan","start","value")){
-                            if(element.hasAttr(key)){
-                                html.append(" ").append(key).append("=\"");writeXml(html,element.attr(key),stop,::space);html.append("\"")
+                    java.io.OutputStreamWriter(counted.buffered(),Charsets.UTF_8).use{html->
+                        val rootLang=rootLanguage?.let{" lang=\""+xml(it)+"\""}.orEmpty()
+                        html.write("""<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>${xml(title)}</title><meta charset="utf-8"/></head><body$rootLang>""")
+                        var spaceChecks=0L
+                        fun space(){
+                            if((spaceChecks++ and 63L)==0L&&NexusPhoneBudget.spendable(root)<=0L)
+                                throw IOException("Insufficient chapter text staging space")
+                        }
+                        fun tree(reader:Element,pageUrl:String,pageOrdinal:Long?){
+                            // IDs from separate publisher page documents can
+                            // repeat legitimately. Preserve authored local
+                            // links under a page-specific namespace instead
+                            // of merging them into ambiguous EPUB anchors.
+                            val idPrefix=pageOrdinal?.let{"nexus-source-page-"+it+"-"}
+                            val ids=linkedSetOf<String>()
+                            if(idPrefix!=null)for(node in reader.select("[id]")){
+                                if(node!==reader&&node.attr("id").isNotBlank()&&(node.normalName() in tags||node.normalName() in setOf("img","a")))
+                                    require(ids.add(node.attr("id"))){"Reader page contains duplicate local identifiers"}
                             }
-                        }
-                    }
-                    data class Walk(val children:Iterator<Node>,val close:String?)
-                    val walk=java.util.ArrayDeque<Walk>()
-                    walk.addLast(Walk(selected.childNodes().iterator(),null))
-                    while(walk.isNotEmpty()){
-                        active(stop)
-                        space()
-                        val frame=walk.peekLast()
-                        if(!frame.children.hasNext()){
-                            walk.removeLast();frame.close?.let{html.append("</").append(it).append(">")};continue
-                        }
-                        when(val value=frame.children.next()){
-                            is TextNode->writeXml(html,value.wholeText,stop,::space)
-                            is Element->{
-                                val tag=value.normalName()
-                                when(tag){
-                                    "img"->{
-                                        val exact=image(value)
-                                        html.append("<img src=\"");writeXml(html,exact.href,stop,::space);html.append("\" alt=\"")
-                                        writeXml(html,value.attr("alt"),stop,::space);html.append("\"");attrs(value);html.append("/>")
+                            fun attrs(element:Element){
+                                for(key in listOf("id","title","lang","xml:lang","dir","colspan","rowspan","start","value")){
+                                    if(element.hasAttr(key)){
+                                        val value=if(key=="id"&&idPrefix!=null&&element.attr(key) in ids)idPrefix+element.attr(key)else element.attr(key)
+                                        html.append(" ").append(key).append("=\"");writeXml(html,value,stop,::space);html.append("\"")
                                     }
-                                    "br","hr"->html.append("<").append(tag).append("/>")
-                                    "source"->Unit
-                                    "picture"->{
-                                        require(value.select("img").size==1){"Reader picture has no single supported original"}
-                                        walk.addLast(Walk(value.childNodes().iterator(),null))
+                                }
+                            }
+                            data class Walk(val children:Iterator<Node>,val close:String?)
+                            val walk=java.util.ArrayDeque<Walk>()
+                            walk.addLast(Walk(reader.childNodes().iterator(),null))
+                            while(walk.isNotEmpty()){
+                                active(stop)
+                                space()
+                                val frame=walk.peekLast()
+                                if(!frame.children.hasNext()){
+                                    walk.removeLast();frame.close?.let{html.append("</").append(it).append(">")};continue
+                                }
+                                when(val value=frame.children.next()){
+                                    is TextNode->writeXml(html,value.wholeText,stop,::space)
+                                    is Element->{
+                                        val tag=value.normalName()
+                                        when(tag){
+                                            "img"->{
+                                                val exact=image(value,pageUrl)
+                                                html.append("<img src=\"");writeXml(html,exact.href,stop,::space);html.append("\" alt=\"")
+                                                writeXml(html,value.attr("alt"),stop,::space);html.append("\"");attrs(value);html.append("/>")
+                                            }
+                                            "br","hr"->html.append("<").append(tag).append("/>")
+                                            "source"->Unit
+                                            "picture"->{
+                                                require(value.select("img").size==1){"Reader picture has no single supported original"}
+                                                walk.addLast(Walk(value.childNodes().iterator(),null))
+                                            }
+                                            "a"->{
+                                                val href=value.attr("href")
+                                                val resolved=runCatching{URI(pageUrl).resolve(href)}.getOrNull()
+                                                val link=when{
+                                                    href.startsWith("#")&&idPrefix==null->href
+                                                    href.startsWith("#")&&href.substring(1) in ids->"#"+checkNotNull(idPrefix)+href.substring(1)
+                                                    else->resolved?.takeIf{it.scheme in setOf("https","http")&&!it.host.isNullOrBlank()&&it.userInfo==null}?.toASCIIString()
+                                                }
+                                                val emitted=if(link!=null){
+                                                    html.append("<a href=\"");writeXml(html,link,stop,::space);html.append("\"");"a"
+                                                }else{html.append("<span");"span"}
+                                                attrs(value);html.append(">")
+                                                walk.addLast(Walk(value.childNodes().iterator(),emitted))
+                                            }
+                                            in tags->{
+                                                html.append("<").append(tag);attrs(value);html.append(">")
+                                                walk.addLast(Walk(value.childNodes().iterator(),tag))
+                                            }
+                                            else->walk.addLast(Walk(value.childNodes().iterator(),null))
+                                        }
                                     }
-                                    "a"->{
-                                        val href=value.attr("href")
-                                        val resolved=runCatching{URI(member.url).resolve(href)}.getOrNull()
-                                        val link=if(href.startsWith("#"))href else resolved?.takeIf{it.scheme in setOf("https","http")&&
-                                            !it.host.isNullOrBlank()&&it.userInfo==null}?.toASCIIString()
-                                        val emitted=if(link!=null){
-                                            html.append("<a href=\"");writeXml(html,link,stop,::space);html.append("\"");"a"
-                                        }else{html.append("<span");"span"}
-                                        attrs(value);html.append(">")
-                                        walk.addLast(Walk(value.childNodes().iterator(),emitted))
-                                    }
-                                    in tags->{
-                                        html.append("<").append(tag);attrs(value);html.append(">")
-                                        walk.addLast(Walk(value.childNodes().iterator(),tag))
-                                    }
-                                    else->walk.addLast(Walk(value.childNodes().iterator(),null))
                                 }
                             }
                         }
+                        if(paged==null)tree(checkNotNull(selected),member.url,null)
+                        else for((index,page) in paged.pages.withIndex()){
+                            active(stop)
+                            val body=page.body(stop)
+                            require(page.ordinal==index.toLong()+1L&&page.total==paged.pages.size.toLong())
+                            val sectionId="nexus-chapter-page-"+page.ordinal
+                            html.flush()
+                            val offset=counted.bytes
+                            counted.section=MessageDigest.getInstance("SHA-256")
+                            html.append("<section id=\"").append(sectionId).append("\">")
+                            // Preserve actual scoped root or exact typed page
+                            // language within this page, not as a fabricated
+                            // publisher declaration on the combined book.
+                            val observedRoot=NexusDownloadV11BookLanguage.language(page.languageAuthority.optString("readerRootLanguage"))
+                            val typedPage=page.languageAuthority.optString("language").takeIf{
+                                page.languageAuthority.optString("scope")=="exact-typed-chapter"
+                            }?.let(NexusDownloadV11BookLanguage::language)
+                            val observedLanguage=observedRoot?:typedPage
+                            if(observedLanguage!=null&&observedLanguage !in setOf("und","mul")){
+                                html.append("<div lang=\"");writeXml(html,observedLanguage,stop,::space);html.append("\">")
+                            }
+                            tree(body,page.sourceUrl,page.ordinal)
+                            if(observedLanguage!=null&&observedLanguage !in setOf("und","mul"))html.append("</div>")
+                            html.append("</section>")
+                            html.flush()
+                            val extent=Math.subtractExact(counted.bytes,offset)
+                            val sha=p.hex(checkNotNull(counted.section).digest());counted.section=null
+                            require(extent>0L)
+                            readerAuthority.getJSONArray("pages").getJSONObject(index)
+                                .put("outputSectionId",sectionId).put("outputOffset",offset)
+                                .put("outputBytes",extent).put("outputSha256",sha)
+                        }
+                        html.write("</body></html>")
                     }
-                    html.write("</body></html>")
                 }
                 val chapterExtent=chapterStage.length();require(chapterExtent>0L)
                 val chapterDigest=MessageDigest.getInstance("SHA-256")
@@ -636,7 +755,9 @@ internal object NexusDownloadV11WrittenChapter {
                     }
                 }
                 zip.closeEntry()
-                require(chapterBytes==chapterExtent&&entries.putIfAbsent("OEBPS/chapter.xhtml",ExactEntry(chapterBytes,p.hex(chapterDigest.digest())))==null)
+                val chapterSha=p.hex(chapterDigest.digest())
+                require(chapterBytes==chapterExtent&&entries.putIfAbsent("OEBPS/chapter.xhtml",ExactEntry(chapterBytes,chapterSha))==null)
+                if(paged!=null)readerAuthority.put("outputMember","OEBPS/chapter.xhtml").put("outputMemberSha256",chapterSha).put("outputMemberBytes",chapterBytes)
                 val navigation="""<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Contents</title></head><body><nav epub:type="toc"><ol><li><a href="chapter.xhtml">${xml(title)}</a></li></ol></nav></body></html>"""
                 add("OEBPS/nav.xhtml",navigation.toByteArray(Charsets.UTF_8))
                 val manifest=images.values.mapIndexed{i,img->"""<item id="img-${i+1}" href="${xml(img.href)}" media-type="${img.mime}"/>"""}.joinToString("")
@@ -648,7 +769,7 @@ internal object NexusDownloadV11WrittenChapter {
                 add("META-INF/asterion-chapter-source.json",JSONObject().put("sourceUrl",member.url)
                      .put("chapterMemberId",member.id).put("languageAuthority",languageAuthority).put("readerAuthority",readerAuthority).put("images",JSONArray(images.values.map{img->
                         JSONObject().put("sourceUrl",img.source).put("path","OEBPS/"+img.href)
-                            .put("sha256",img.sha).put("bytes",img.bytes)
+                            .put("sha256",img.sha).put("bytes",img.bytes).put("sourcePages",JSONArray(img.sourcePages.toList()))
                     })).toString().toByteArray(Charsets.UTF_8))
             }
             active(stop)

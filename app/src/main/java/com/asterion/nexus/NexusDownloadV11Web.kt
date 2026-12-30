@@ -256,7 +256,7 @@ internal object NexusDownloadV11Web : Adapter {
     internal fun writtenPage(c:Context,source:Source,address:String,stop:()->Boolean,
                              ready:(Document)->Boolean)=page(c,source,address,stop,ready)
     internal fun writtenContinuation(doc:Document,source:Source)=observedContinuation(doc,source,false)
-    internal fun fullWrittenChapter(c:Context,source:Source,address:String,stop:()->Boolean):Document{
+    internal fun fullWrittenChapter(c:Context,source:Source,address:String,stop:()->Boolean,allowPage:Boolean=false):Document{
         active(stop)
         require(samePublisher(source.url,address)&&safe(address)&&!SiteSession.explicitlyDisconnected(c,source.url))
         // Prefer the complete ordinary publisher HTML. A catalogue
@@ -271,10 +271,10 @@ internal object NexusDownloadV11Web : Adapter {
         }
         if(static!=null){
             require(AdaptiveProviderUrl.sameSelection(address,static.location())){"Publisher returned another chapter"}
-            if(!NexusDownloadV11WrittenChapter.staticNeedsRendered(static,stop)){active(stop);return static}
+            if(!NexusDownloadV11WrittenChapter.staticNeedsRendered(static,stop,allowPage)){active(stop);return static}
         }
-        val rendered=NexusDownloadV11Rendered.writtenChapter(c,source.url,address,stop){doc->
-            AdaptiveProviderUrl.sameSelection(address,doc.location())&&NexusDownloadV11WrittenChapter.renderedReady(doc,stop)
+        val rendered=NexusDownloadV11Rendered.writtenChapter(c,source.url,address,stop,allowPage){doc->
+            AdaptiveProviderUrl.sameSelection(address,doc.location())&&NexusDownloadV11WrittenChapter.renderedReady(doc,stop,allowPage)
         }?:throw (staticFailure?:IOException("Selected chapter requires positively complete connected reader evidence"))
         require(NexusDownloadV11Rendered.liveWrittenEvidence(rendered)&&AdaptiveProviderUrl.sameSelection(address,rendered.location()))
         active(stop);return rendered

@@ -28,7 +28,8 @@ import java.io.InterruptedIOException
  */
 internal object NexusNonvisualMediaObservation {
     private const val SCHEMA="nexus.native-container-observation/1"
-    fun supported(kind:String,extension:String)=kind=="audio"||kind=="video"||extension in setOf("epub","cbz","pdf")
+    fun supported(kind:String,extension:String)=kind=="audio"||kind=="video"||kind=="midi"||
+        extension in setOf("epub","cbz","pdf")||extension in NexusOfficeContainerObservation.extensions
     data class Observation(val body:JSONObject){
         fun agrees(kind:String,extension:String):Boolean=when{
             kind=="audio"->body.optInt("audioTracks")>0&&body.optInt("videoTracks")==0
@@ -36,6 +37,10 @@ internal object NexusNonvisualMediaObservation {
             extension=="epub"->body.optString("container")=="epub"&&body.optInt("chapters")>0
             extension=="cbz"->body.optString("container")=="cbz"&&body.optInt("imageMembers")>0
             extension=="pdf"->body.optString("container")=="pdf"&&body.optInt("pages")>0
+            kind=="midi"->body.optString("container")=="standard-midi-file"&&body.optInt("midiTracks")>0&&
+                body.optBoolean("completeMidiEventFraming")
+            extension in NexusOfficeContainerObservation.extensions->body.optString("container")==extension&&
+                body.optBoolean("requiredPackageXmlVerified")&&body.optBoolean("documentPackageVerified")
             else->false
         }
     }
@@ -116,6 +121,20 @@ internal object NexusNonvisualMediaObservation {
                 .put("fullOriginalShaVerified",false).put("embeddedAttributionVerified",false)
             when {
                 kind=="audio"||kind=="video"->media(provider,pin,facts,stop)
+                kind=="midi"||extension in NexusOfficeContainerObservation.extensions->{
+                    val uri=FgTeraboxDocumentsProvider.uriForAccountSelection(account,pin)
+                    val observed=if(kind=="midi"){
+                        ParcelFileDescriptor.AutoCloseInputStream(descriptor(c,uri,pin.size)).use{input->
+                            NexusMidiContainerObservation.inspect(input,pin.size,stop)
+                        }
+                    }else descriptor(c,uri,pin.size).use{fd->
+                        NexusOfficeContainerObservation.inspect(c,fd,pin.size,extension,stop)
+                    }
+                    val keys=observed.keys()
+                    while(keys.hasNext()){
+                        val key=keys.next();facts.put(key,observed.get(key))
+                    }
+                }
                 extension=="epub"||extension=="cbz"->{
                     val uri=FgTeraboxDocumentsProvider.uriForAccountVersion(account,pin.path,pin.size,
                         pin.objectId.toString(),pin.modified,pin.md5)

@@ -200,18 +200,18 @@ internal object NexusDownloadV11AdaptiveBook {
     }
 
     /** Reopen exactly a leaf from the established roster with the same
-     * shared publisher transport. Explicit next-page inside this chapter
-     * remains pending rather than silently accepting a truncated reader. */
+     * shared publisher transport. A positively declared within-chapter page
+     * roster uses its own durable exact source transaction; unresolved
+     * controls remain pending rather than certify a truncated reader. */
     fun reader(c:Context,source:NexusDownloadV11Contract.Source,work:NexusDownloadV11Contract.Work,
-               member:NexusDownloadV11Contract.Member,stop:()->Boolean):Document{
+               member:NexusDownloadV11Contract.Member,destination:File,stop:()->Boolean):Document{
         val meta=JSONObject(member.metadata)
         val title=meta.getString("seriesUrl")
         require(work.completeInventory&&member in work.members&&source.module=="Books"&&
             meta.optString("chapterReader")=="adaptive-v1"&&title==JSONObject(work.metadata).optString("seriesUrl")&&
             member.id==NexusCorpusProtocol.digest(work.id+"\n"+key(member.url))&&AdaptiveProviderUrl.samePublisher(title,member.url)&&
             AdaptiveProviderUrl.samePublisher(source.url,title)&&GalleryListing.retainable(member.url))
-        val doc=NexusDownloadV11Web.fullWrittenChapter(c,source,member.url,stop)
-        NexusDownloadV11WrittenChapter.body(doc,stop)
+        val doc=NexusDownloadV11Web.fullWrittenChapter(c,source,member.url,stop,allowPage=true)
         require(AdaptiveProviderUrl.sameSelection(member.url,doc.location())){"Publisher returned another chapter"}
         val listed=com.azrael.pixivdumpsync.NovelChapter(meta.getDouble("number"),meta.getString("chapterTitle"),member.url)
         val selectedChapter=runCatching{NovelEpubParser.readerChapter(doc,member.url,listed)}.getOrNull()
@@ -232,19 +232,21 @@ internal object NexusDownloadV11AdaptiveBook {
         // Remove only links proven to reach another already admitted
         // chapter; every unresolved within-chapter pagination control
         // remains an actual possible missing page.
-        val continuationDoc=doc.clone()
         val ordinal=meta.getInt("chapterOrdinal")
-        val known=listOfNotNull(work.members.getOrNull(ordinal-2),work.members.getOrNull(ordinal)).filter{
+        val knownUrls=listOfNotNull(work.members.getOrNull(ordinal-2),work.members.getOrNull(ordinal)).filter{
             JSONObject(it.metadata).optInt("chapterOrdinal") in setOf(ordinal-1,ordinal+1)
-        }.map{key(it.url)}.toHashSet()
-        for(control in continuationDoc.select("a[href],link[rel],[data-next-url],[data-next-page]")){
-            val declared=listOf(control.attr("href"),control.attr("data-next-url"),control.attr("data-next-page")).filter(String::isNotBlank)
-            if(declared.any{it.all(Char::isDigit)})continue
-            val urls=declared.map{raw->address(member.url,raw)}
-            if(urls.isNotEmpty()&&urls.all{it!=null&&key(it) in known})control.remove()
+        }.map{it.url}
+        val known=knownUrls.map(::key).toHashSet()
+        fun withinChapter(page:Document):AdaptiveProviderEngine.Continuation{
+            val continuationDoc=page.clone()
+            for(control in continuationDoc.select("a[href],link[rel],[data-next-url],[data-next-page]")){
+                val declared=listOf(control.attr("href"),control.attr("data-next-url"),control.attr("data-next-page")).filter(String::isNotBlank)
+                if(declared.any{it.all(Char::isDigit)})continue
+                val urls=declared.map{raw->address(page.location(),raw)}
+                if(urls.isNotEmpty()&&urls.all{it!=null&&key(it) in known})control.remove()
+            }
+            return NexusDownloadV11Web.writtenContinuation(continuationDoc,source)
         }
-        val next=NexusDownloadV11Web.writtenContinuation(continuationDoc,source)
-        require(!next.blocked&&next.address==null){"Chapter reader exposes additional unresolved pages"}
-        return doc
+        return NexusDownloadV11ChapterPages.assemble(c,source,work,member,destination,doc,listed.number,knownUrls,::withinChapter,stop)
     }
 }

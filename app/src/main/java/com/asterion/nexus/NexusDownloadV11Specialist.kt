@@ -620,7 +620,7 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         require(source.module=="Books")
         val m=metadata(member.metadata);val address=m.getString("seriesUrl")
         if(member.method=="novel-chapter"&&m.optString("chapterReader")=="adaptive-v1"){
-            val page=NexusDownloadV11AdaptiveBook.reader(context,source,work,member,stop)
+            val page=NexusDownloadV11AdaptiveBook.reader(context,source,work,member,destination,stop)
             return NexusDownloadV11WrittenChapter.materialize(context,source,work,member,page,
                 m.getString("chapterTitle"),m.getString("language"),destination,stop)
         }

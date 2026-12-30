@@ -117,7 +117,16 @@ internal object RenderedCatalogueEvidence {
                 'hasPart','isPartOf','encodingFormat','contentSize','sha256','additionalType','inLanguage',
                 'duration','thumbnailUrl','creator','author','byArtist','keywords','genre','position',
                 'volumeNumber','bookEdition','workTranslation','translationOfWork','bookFormat','gamePlatform','photoCount','videoCount','path','nextPage'];
-            if(written)keys.push('articleBody','headline','chapterNumber');
+            if(written){
+                keys.push('articleBody','headline','chapterNumber');
+                // Canonical chapter-root evidence is inert and exact. It is
+                // needed to bind an independently observed reader page to
+                // its original title-roster chapter.
+                for(const canonical of document.querySelectorAll('head link[rel~=canonical i][href]')){
+                    extra+='<link rel="canonical" href="'+esc(canonical.getAttribute('href')||'')+'">';
+                    if(extra.length>maximum)return null;
+                }
+            }
             // Only the exact selected typed Chapter can contribute its
             // publisher-supplied prose witness. Other metadata entities
             // retain the normal compact whitelist.

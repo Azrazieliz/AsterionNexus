@@ -36,6 +36,7 @@ internal object NexusDownloadV11Rendered {
     private val observedWritten=java.util.WeakHashMap<Document,Boolean>()
     internal fun liveEvidence(doc:Document)=synchronized(observed){observed.containsKey(doc)}
     internal fun liveWrittenEvidence(doc:Document)=synchronized(observedWritten){observedWritten.containsKey(doc)}
+    internal fun liveWrittenPages(doc:Document)=synchronized(observedWritten){observedWritten[doc]==true}
     private const val TIMEOUT=40_000L
     data class Viewport(val top:Long,val extent:Long,val height:Long,val root:String="document",
                         val more:Boolean=false,val explicitMore:Boolean=false,val end:Boolean=false)
@@ -167,7 +168,9 @@ internal object NexusDownloadV11Rendered {
                 keys.push('xml:lang','dir','colspan','rowspan','start','value','data-src',
                     'data-complete-chapter','data-chapter-complete','data-all-pages','data-page-count',
                     'data-chapter-page-count','data-loaded-page-count','data-image-count','data-illustration-count','aria-busy',
-                    'data-loading','data-hydration-pending','data-reader-state');
+                    'data-loading','data-hydration-pending','data-reader-state','data-chapter-page-number','data-page-number',
+                    'data-current-page','data-total-pages','data-complete-page','data-page-complete','data-chapter-url',
+                    'data-canonical-chapter','data-reader-chapter-url','data-chapter-id','data-chapter-revision','data-chapter-next-page');
             }
             const rejected='script,style,noscript,form,input,textarea,select,iframe,object,embed,[contenteditable]';
             const unsupported=new Set(['AUDIO','VIDEO','OBJECT','EMBED','CANVAS','SVG','IFRAME','MATH']);
@@ -243,8 +246,8 @@ internal object NexusDownloadV11Rendered {
      * browser's exact selected page. The caller must establish positive
      * completeness from the scoped publisher declarations; stable DOM
      * observation alone is not such a claim. */
-    internal fun writtenChapter(context:Context,publisher:String,address:String,stop:()->Boolean,ready:(Document)->Boolean):Document?=
-        observePage(context,publisher,address,stop,ready,null,written=true)
+    internal fun writtenChapter(context:Context,publisher:String,address:String,stop:()->Boolean,allowPage:Boolean=false,ready:(Document)->Boolean):Document?=
+        observePage(context,publisher,address,stop,ready,null,written=true,writtenPages=allowPage)
     /** Only the explicit Blob receiver consumes this exact live browser.
      * Its bounded evaluator is not exposed as a general automation tool. */
     internal fun explicitBlob(context:Context,publisher:String,spec:NexusDownloadV11BrowserBlob.Spec,part:File,stop:()->Boolean){
@@ -256,6 +259,7 @@ internal object NexusDownloadV11Rendered {
     private fun observePage(context:Context,publisher:String,address:String,stop:()->Boolean,ready:(Document)->Boolean,
                             observeViewport:((Document,Viewport?)->Boolean)?,
                             written:Boolean=false,
+                            writtenPages:Boolean=false,
                             consumeBlob:((Document,(String)->Any?,()->Unit)->Unit)?=null):Document?{
         active(stop)
         val app=context.applicationContext
@@ -473,7 +477,7 @@ internal object NexusDownloadV11Rendered {
                     if(com.asterion.videoflow.WebDiscovery.accessChallenge(doc))
                         throw IOException("Publisher browser requires verification; reconnect only through its authorized interface")
                     synchronized(observed){observed[doc]=true}
-                    if(written)synchronized(observedWritten){observedWritten[doc]=true}
+                    if(written)synchronized(observedWritten){observedWritten[doc]=writtenPages}
                     if(ready(doc)){previousDigest=seal;previous=doc}else{previousDigest=null;previous=null}
                     if((hadPrevious||previous==null)&&android.os.SystemClock.elapsedRealtime()>=stableDeadline)
                         throw IOException("Publisher rendered catalogue did not expose a stable selected page")
