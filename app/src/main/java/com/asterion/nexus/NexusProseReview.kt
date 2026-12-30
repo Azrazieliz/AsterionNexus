@@ -187,7 +187,7 @@ internal object NexusProseReview {
                     word_block,word_extent) VALUES(?,?,?,?,?,?,?,?,?)""",
                     arrayOf(run,part,sequence,member,key,original,english,word?.index,word?.count))
                 val chosen=result
-                if(chosen!=null&&chosen.compared>0&&(!editionContext||chosen.contextMode in setOf("preceding","preceding-and-following"))){
+                if(chosen!=null&&chosen.compared>0&&(!editionContext||chosen.contextMode in setOf("preceding","preceding-and-following","preceding-generated","preceding-and-following-generated"))){
                     check(prior!=null && chosen.compared in 2..4)
                     db.execSQL("""INSERT INTO prose_context(run,address,preceding,fingerprint,compared)
                         VALUES(?,?,?,?,?)""",arrayOf(run,key,prior.key,prior.fingerprint,chosen.compared))

@@ -325,7 +325,10 @@ fn fit(profile:&str,rows:&[Study],native_style_candidate:bool,b:&mut Budget<'_>)
     let mut weights=Vec::new();
     for row in train{
         let mut density=0.;
-        for other in train{density+=1.+similarity(&row.feature,&other.feature)?;}
+        for other in train{
+            b.charge(row.feature.len()as u64,0)?;
+            density+=1.+similarity(&row.feature,&other.feature)?;
+        }
         // Downweight redundant sources. The acquired brief affinity is a
         // bounded relevance prior, never a truth or an authorship decision.
         weights.push((1.+0.25*row.alignment)/(1.+density/train.len() as f64));
@@ -811,7 +814,7 @@ impl NativeSession{
         let compact_motion=profile=="K06"&&(q["motionTransport"]=="exact-hex/1"||original_motion);
         let input=q["originals"].as_array().filter(|v|recordings.is_some()||
             (profile=="K06"&&v.len()>=4)||
-            v.len()<=16&&profile!="K06"&&if profile=="K05"{(6..=8).contains(&v.len())&&v.len()%2==0}else if profile=="K02"{v.len()>=6&&v.len()%2==0}else{v.len()>=3})
+            profile!="K06"&&if matches!(profile,"K05"|"K02"){v.len()>=6&&v.len()%2==0}else{v.len()>=3})
             .ok_or("E_INCOMPLETE: three distinct examples or three ordered before/after pairs required")?;
         if original_motion{
             let signed_preview=["sha256","rgba","width","height"];
@@ -853,7 +856,21 @@ impl NativeSession{
             count.checked_mul(per_frame).and_then(|v|v.checked_add(12<<20)).and_then(|v|
                 v.checked_add(if original_motion{crate::knowledge_media::MOTION_RASTER_WORKSPACE}else{0}))
                 .filter(|v|*v<=b.limits.memory_bytes).ok_or("E_RESOURCE_EXHAUSTED: complete Motion evidence workspace")?
-        }else{recordings.as_ref().map(|r|r.workspace).unwrap_or(if artist{72<<20}else{24<<20})};
+        }else if let Some(recordings)=&recordings{recordings.workspace}else{
+            // Account actual input and every retained whole-view feature,
+            // plus the decoded detail raster and result readback. The
+            // signed task's real memory grant determines its complete
+            // admissible roster, not an arbitrary 16/8 source limit.
+            let mut required=if artist{72u64<<20}else{24u64<<20};
+            for row in input{
+                b.check()?;
+                let wire=crate::native_program::value_bytes(row,b.limits.memory_bytes,0)?;
+                required=required.checked_add(wire.checked_mul(2).ok_or("E_LIMIT: whole-view record workspace")?)
+                    .and_then(|n|n.checked_add(160u64<<10)).ok_or("E_LIMIT: complete whole-view evidence workspace")?;
+            }
+            if required>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: complete original whole-view evidence".into())}
+            required
+        };
         let workspace=match q.get("surveys"){
             Some(bank)=>workspace.checked_add(crate::visual_field::survey_workspace(bank,profile,b)?)
                 .filter(|n|*n<=b.limits.memory_bytes).ok_or("E_RESOURCE_EXHAUSTED: full regional study and visual head")?,
@@ -927,6 +944,7 @@ impl NativeSession{
                 "class":3,"policy":{"embeddedVisualRule":true,"sha256":row["sha256"],"profile":row["profile"]}}));
         }
         let mut rows=Vec::new();let mut originals=BTreeSet::new();let mut projections=BTreeSet::new();
+        let mut feature_reused=0usize;
         let mut levels=Vec::new();let mut bands=Vec::new();let mut affinity=Vec::new();
         let mut control_track=None;let mut spatial=Vec::new();let mut macro_counts=Vec::new();let mut transition_counts=Vec::new();let mut articulations=Vec::new();let mut attacks=Vec::new();let mut releases=Vec::new();let mut tracks=Vec::new();let mut measurements=Vec::new();let mut audition=None;
         for (index,row) in input.iter().enumerate(){
@@ -969,8 +987,20 @@ impl NativeSession{
             }
             if !original_motion&&raw.chunks_exact(4).any(|p|p[3]!=255){return Err("E_UNSUPPORTED: colour fitting requires opaque originals".into())}
             let (embedding,alignment)=if independent{(local_raster_feature(&raw),0.)}else{
-                let observed=self.invoke_metered(&json!({"operation":feature,"inputs":{"media":project(&raw,h,w)?}}),b,cancel.clone())?;
-                let embedding=mean_feature(&observed["result"]["outputs"]["context"],None,b)?;
+                // This is an exact numerical replay of the same signed
+                // E09 observation head and native projection, not a
+                // transferable inference from similar original pixels.
+                let key=format!("asterion.e09-visual-source/1:{h}:{w}:{}",hash(&raw));
+                let (summary,reused)=self.visual_purpose_window(feature,&key,b,|budget|{
+                    let observed=self.invoke_metered(&json!({"operation":feature,"inputs":{"media":project(&raw,h,w)?}}),budget,cancel.clone())?;
+                    let embedding=mean_feature(&observed["result"]["outputs"]["context"],None,budget)?;
+                    Ok((json!({"featureBits":embedding.iter().map(|v|v.to_bits()).collect::<Vec<_>>()}),
+                        observed["validatedPure"]==true&&observed["acquisitionGranted"]==false))
+                })?;
+                let embedding=summary["featureBits"].as_array().filter(|r|!r.is_empty()).ok_or("E_INTEGRITY: exact visual observation feature")?
+                    .iter().map(|v|v.as_u64().map(f64::from_bits).filter(|x|x.is_finite()).ok_or("E_INTEGRITY: exact visual observation feature bits".into()))
+                    .collect::<Result<Vec<_>>>()?;
+                if reused{feature_reused=feature_reused.checked_add(1).ok_or("E_LIMIT: exact visual source reuse count")?;}
                 let alignment=similarity(&intent,&embedding)?;
                 (embedding,alignment)
             };
@@ -1276,6 +1306,14 @@ impl NativeSession{
             let (law,assessment)=crate::knowledge_proportions::discover(raw,&q["meshSelectorOrdinal"],b)?;
             report["proportions"]=assessment;
             rule["fields"]["proportions"]=json!({"op":"const","value":law});
+        }
+        if !artist&&profile!="K06"{
+            if let Some(bank)=q["surveys"].as_array(){
+                let missing=bank.iter().filter_map(|row|row["sha256"].as_str()).filter(|root|!originals.contains(*root)).collect::<Vec<_>>();
+                report["wholeViewCoverage"]=json!({"measuredWholeViews":rows.len(),"originalResolutionSurveyRows":bank.len(),
+                    "surveySourcesWithoutDistinctRetainedWholeProjection":missing,"globalSourceCountCeiling":false,
+                    "exactProcessAttestedFeatureReplays":feature_reused,"nativeFeatureProjectionOnly":true,"canonicalIdentityInferred":false});
+            }
         }
         if q["ordinaryLibraryStyleStudy"]==true||previous_study["evaluation"]["ordinaryLibraryStyleStudy"]==true{
             if profile!="K04"{return Err("E_SCOPE: ordinary Library style study is K04 only".into())}

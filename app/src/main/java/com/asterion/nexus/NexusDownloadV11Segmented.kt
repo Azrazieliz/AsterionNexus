@@ -38,14 +38,21 @@ internal object NexusDownloadV11Segmented {
     private fun active(stop:()->Boolean){if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Selected media paused")}
     private fun resolved(base:String,raw:String)=AdaptiveProviderUrl.resolve(base,raw)
         ?:throw IOException("Manifest contains an invalid HTTPS resource")
-    private fun sha(file:File,stop:()->Boolean):String{
+    private fun hashPrefix(file:File,length:Long,stop:()->Boolean):MessageDigest{
+        require(length>=0&&file.isFile&&file.length()>=length)
         val state=MessageDigest.getInstance("SHA-256")
         file.inputStream().buffered().use{input->
-            val buffer=ByteArray(256*1024)
-            while(true){active(stop);val n=input.read(buffer);if(n<0)break;if(n>0)state.update(buffer,0,n)}
+            val buffer=ByteArray(256*1024);var left=length
+            while(left>0){
+                active(stop);val n=input.read(buffer,0,minOf(left,buffer.size.toLong()).toInt())
+                require(n>0){"Sealed fragment prefix is missing"}
+                state.update(buffer,0,n);left-=n
+            }
         }
-        return state.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
+        return state
     }
+    private fun hex(bytes:ByteArray)=bytes.joinToString(""){"%02x".format(it.toInt() and 255)}
+    private fun sha(file:File,stop:()->Boolean):String=hex(hashPrefix(file,file.length(),stop).digest())
     private fun checkpointDigest(state:MessageDigest):String?=runCatching{
         (state.clone() as MessageDigest).digest().joinToString(""){"%02x".format(it.toInt() and 255)}
     }.getOrNull()
@@ -62,11 +69,11 @@ internal object NexusDownloadV11Segmented {
     private class Reader(val context:Context,val publisher:String,val referer:String,
                          val route:NetworkRoute.AcquisitionBinding,val stop:()->Boolean,val admitUrl:(String)->Boolean,
                          val allowRetiredOriginal:(String)->Boolean){
-        fun get(url:String,pin:GalleryRangePin?=null):GalleryMediaResponse{
+        fun get(url:String,pin:GalleryV11RangePin?=null):GalleryMediaResponse{
             active(stop);require(admitUrl(url)){"Selected media resource is outside its admitted origin"};route.checkCurrent();route.requireSameRoute(url)
             val item=MediaRef(SourceId.ADAPTIVE,digest(url),"selected-stream",0,url,url,referer,
                 "application/octet-stream",MediaKind.FILE)
-            return AdaptiveProviderTransport(context,publisher,{!stop()&&!Thread.currentThread().isInterrupted},admitUrl=admitUrl,allowRetiredOriginal=allowRetiredOriginal).open(item,pin).also{response->
+            return AdaptiveProviderTransport(context,publisher,{!stop()&&!Thread.currentThread().isInterrupted},admitUrl=admitUrl,allowRetiredOriginal=allowRetiredOriginal).openV11(item,pin).also{response->
                 if(!admitUrl(response.finalUrl)){response.close();throw IOException("Selected media response left its admitted origin")}
             }
         }
@@ -91,77 +98,133 @@ internal object NexusDownloadV11Segmented {
             val journal=File(directory,key+".prefix.json")
             val retained=readReceipt(journal)
             var prefix:MessageDigest?=null
-            val pin=retained?.let{r->
-                // A sealed prefix belongs to this exact selected manifest
-                // resource, not to an arbitrary same-size replacement.
-                val offset=r.optLong("offset")
-                val total=r.optLong("total")
-                val tag=r.optString("etag")
-                val urlHash=r.optString("urlHash")
-                if(r.optString("resource")!=key||!partial.isFile||offset !in 1L until total||
-                    offset>partial.length()||!GalleryRangePolicy.strong(tag)||!urlHash.matches(Regex("[a-f0-9]{64}")))null
-                else {
-                    val state=MessageDigest.getInstance("SHA-256")
-                    partial.inputStream().buffered().use{input->
-                        val buffer=ByteArray(256*1024);var left=offset
-                        while(left>0){active(stop);val n=input.read(buffer,0,minOf(left,buffer.size.toLong()).toInt())
-                            require(n>0){"Sealed fragment prefix is missing"};state.update(buffer,0,n);left-=n}
-                    }
-                    val witness=checkpointDigest(state)
-                    if(witness==null||witness!=r.optString("sha256"))null else {
-                        prefix=state
-                        RandomAccessFile(partial,"rw").use{it.setLength(offset);it.fd.sync()}
-                        GalleryRangePin(offset,total,tag,urlHash)
+            var prefixSeal:String?=null
+            fun writePin(pin:GalleryV11RangePin,witness:String){
+                receipt(journal,JSONObject().put("schema","nexus-fragment-range/2").put("resource",key)
+                    .put("offset",pin.offset).put("total",pin.total).put("etag",pin.etag)
+                    .put("urlHash",pin.urlHash).put("sha256",witness))
+            }
+            var pin=retained?.let{r->
+                // Existing sealed strong-tag prefixes remain usable. The
+                // key binds the selected finite manifest and exact resource.
+                val tag=r.optString("etag").takeIf(GalleryRangePolicy::strong)
+                val candidate=GalleryV11RangePin(r.optLong("offset"),r.optLong("total"),tag,r.optString("urlHash"),null)
+                if(r.optString("resource")!=key||!partial.isFile||
+                    !GalleryV11RangePolicy.valid(candidate)||candidate.offset !in 1L until candidate.total||
+                    candidate.offset>partial.length())null
+                else{
+                    val state=hashPrefix(partial,candidate.offset,stop)
+                    val cloned=checkpointDigest(state)
+                    val witness=cloned?:hex(state.digest())
+                    if(witness!=r.optString("sha256"))null
+                    else{
+                        prefix=if(cloned!=null)state else hashPrefix(partial,candidate.offset,stop)
+                        prefixSeal=witness
+                        RandomAccessFile(partial,"rw").use{it.setLength(candidate.offset);it.fd.sync()}
+                        candidate
                     }
                 }
             }
-            get(url,pin).use{response->
-                val append=pin!=null&&GalleryRangePolicy.matches(pin,response)
-                require(append||response.statusCode==200&&response.contentRange==null){"Unverified fragment range"}
-                require(GalleryRangePolicy.identityEncoding(response.contentEncoding)){"Encoded fragment extent cannot be verified"}
-                val total=if(append)checkNotNull(pin).total else response.contentLength.takeIf{it>0}
-                val begin=if(append)checkNotNull(pin).offset else 0L
-                val validator=if(append)pin else total?.let{GalleryRangePolicy.newPin(response,it)}
-                if(total!=null)GalleryRangePolicy.requireSpace(directory.usableSpace,total-begin,if(append)0 else partial.length())
-                if(!append){
-                    // Inspect a real nonempty replacement response before
-                    // invalidating a usable prefix or its receipt.
-                    response.input.mark(1)
-                    require(response.input.read()>=0){"Empty replacement fragment"}
-                    response.input.reset()
-                    journal.delete()
-                }
-                RandomAccessFile(partial,"rw").use{out->
-                    if(!append)out.setLength(0)
-                    out.seek(begin)
-                    val buffer=ByteArray(256*1024);var bytes=begin;var sealed=begin
-                    val running=if(append)checkNotNull(prefix) else MessageDigest.getInstance("SHA-256")
-                    fun checkpoint(){
-                        if(validator==null||bytes<=sealed||bytes>=validator.total)return
-                        val hash=checkpointDigest(running)?:return
-                        out.fd.sync()
-                        receipt(journal,JSONObject().put("resource",key).put("offset",bytes)
-                            .put("total",validator.total).put("etag",validator.etag).put("urlHash",validator.urlHash).put("sha256",hash))
-                        sealed=bytes
+            var restarted=false
+            var complete=false
+            // The manifest may designate one very large original or byte-range
+            // container. A server is permitted to return strictly bounded
+            // 206 windows rather than the entire requested remainder.
+            while(!complete){
+                active(stop)
+                val requested=pin
+                val response=try{get(url,requested)}catch(e:HttpStatusException){
+                    if(requested!=null&&!restarted&&e.code==416){
+                        restarted=true;pin=null;prefix=null;prefixSeal=null
+                        android.util.AtomicFile(journal).delete()
+                        continue
                     }
-                    try{
-                        while(true){
-                            active(stop);val n=response.input.read(buffer);if(n<0)break;if(n==0)continue
-                            if(total==null)GalleryRangePolicy.requireSpace(directory.usableSpace,n.toLong())
-                            bytes=Math.addExact(bytes,n.toLong())
-                            if(total!=null&&bytes>total)throw IOException("Selected fragment exceeds source extent")
-                            out.write(buffer,0,n);running.update(buffer,0,n)
-                            if(bytes-sealed>=8L*1024*1024)checkpoint()
+                    throw e
+                }
+                val window=requested?.let{GalleryV11RangePolicy.window(it,response)}
+                if(response.statusCode!=200&&window==null){
+                    response.close()
+                    if(requested!=null&&!restarted){
+                        restarted=true;pin=null;prefix=null;prefixSeal=null
+                        android.util.AtomicFile(journal).delete()
+                        continue
+                    }
+                    throw IOException("Unverified fragment range")
+                }
+                response.use{
+                    val append=window!=null
+                    require(GalleryRangePolicy.identityEncoding(response.contentEncoding)&&
+                        (append||response.contentRange==null)){"Encoded or contradictory fragment extent"}
+                    val total=if(append)checkNotNull(requested).total else response.contentLength.takeIf{it>0}
+                    val begin=window?.begin?:0L
+                    val end=window?.endExclusive?:total
+                    val validator=if(append)requested else total?.let{GalleryV11RangePolicy.newPin(response,it,null)}
+                    if(total!=null)GalleryRangePolicy.requireSpace(directory.usableSpace,total-begin,if(append)0 else partial.length())
+                    if(!append){
+                        // A non-ranging replacement always starts at zero.
+                        // Preserve old private bytes until a nonempty new
+                        // response has passed its actual envelope checks.
+                        response.input.mark(1)
+                        require(response.input.read()>=0){"Empty replacement fragment"}
+                        response.input.reset()
+                        android.util.AtomicFile(journal).delete()
+                        android.util.AtomicFile(seal).delete()
+                    }
+                    RandomAccessFile(partial,"rw").use{out->
+                        if(!append)out.setLength(0)
+                        out.seek(begin)
+                        val buffer=ByteArray(256*1024);var bytes=begin;var sealed=begin
+                        val running=if(append)checkNotNull(prefix) else MessageDigest.getInstance("SHA-256")
+                        val boundarySeal=if(append)checkNotNull(prefixSeal)else null
+                        var checkpointed=boundarySeal
+                        var invalid=false
+                        fun reject(message:String):Nothing{
+                            invalid=true
+                            if(append){
+                                out.setLength(begin);out.fd.sync()
+                                writePin(checkNotNull(requested),checkNotNull(boundarySeal))
+                            }else android.util.AtomicFile(journal).delete()
+                            throw IOException(message)
                         }
-                        require(bytes>0&&(total==null||bytes==total)){"Selected fragment ended early"}
-                        out.fd.sync()
-                        receipt(seal,JSONObject().put("bytes",bytes).put("sha256",running.digest().joinToString(""){"%02x".format(it.toInt() and 255)}))
-                    }finally{checkpoint()}
+                        fun checkpoint(recompute:Boolean=false){
+                            val authority=validator?:return
+                            if(bytes<=sealed||bytes>=authority.total)return
+                            val witness=checkpointDigest(running)?:if(recompute){
+                                out.fd.sync();hex(hashPrefix(partial,bytes,stop).digest())
+                            }else return
+                            out.fd.sync()
+                            writePin(authority.copy(offset=bytes),witness)
+                            sealed=bytes;checkpointed=witness
+                        }
+                        try{
+                            while(true){
+                                active(stop)
+                                val n=response.input.read(buffer);if(n<0)break;if(n==0)continue
+                                if(total==null)GalleryRangePolicy.requireSpace(directory.usableSpace,n.toLong())
+                                val next=Math.addExact(bytes,n.toLong())
+                                if(end!=null&&next>end)reject("Selected fragment exceeds its proven interval")
+                                out.write(buffer,0,n);running.update(buffer,0,n);bytes=next
+                                if(bytes-sealed>=8L*1024*1024)checkpoint()
+                            }
+                            out.fd.sync()
+                            if(bytes<=begin||end!=null&&bytes!=end)reject("Selected fragment ended before its proven interval")
+                            if(total!=null&&bytes<total){
+                                require(append&&validator!=null)
+                                checkpoint(recompute=true)
+                                require(sealed==bytes){"Bounded fragment range could not be sealed"}
+                                pin=checkNotNull(validator).copy(offset=bytes)
+                                prefix=running;prefixSeal=checkNotNull(checkpointed)
+                            }else{
+                                receipt(seal,JSONObject().put("resource",key).put("bytes",bytes).put("sha256",hex(running.digest())))
+                                sealed=bytes;complete=true
+                            }
+                        }finally{if(!invalid&&!complete)checkpoint()}
+                    }
                 }
             }
             if(final.exists())require(final.delete())
             active(stop)
-            move(partial,final);journal.delete();return final
+            move(partial,final);android.util.AtomicFile(journal).delete();return final
         }
     }
 
@@ -645,41 +708,99 @@ internal object NexusDownloadV11Segmented {
             }
         }
     }
+    private data class TrackPiece(val source:File,val extent:ByteRange,val sha:String)
     private fun assemble(reader:Reader,track:Track,directory:File,id:String):File{
         val key=digest(id+"\n"+track.role+"\n"+track.parts.joinToString("\n"){it.url+"|"+it.range})
         val file=File(directory,key+".track");val seal=File(directory,key+".track.json")
+        val partial=File(directory,key+".track.part")
+        val journal=File(directory,key+".track.prefix.json")
         val prior=readReceipt(seal)
-        if(file.isFile&&prior!=null&&prior.optLong("bytes")==file.length()&&prior.optString("sha256")==sha(file,reader.stop))return file
-        val resources=linkedMapOf<String,File>()
+        fun sealed(candidate:File):Boolean=candidate.isFile&&prior!=null&&
+            prior.optLong("bytes")==candidate.length()&&prior.optString("sha256")==sha(candidate,reader.stop)
+        if(sealed(file))return file
+        if(!file.exists()&&sealed(partial)){
+            active(reader.stop);move(partial,file);android.util.AtomicFile(journal).delete();return file
+        }
+        val resources=linkedMapOf<String,Pair<File,String>>()
         var total=0L
         val pieces=track.parts.map{part->
             active(reader.stop)
-            val actual=resources.getOrPut(part.url){reader.resource(part.url,directory,id)}
+            val (actual,sourceSha)=resources.getOrPut(part.url){
+                val resource=reader.resource(part.url,directory,id)
+                val witness=readReceipt(File(directory,resource.name+".json"))
+                val sourceSha=witness?.optString("sha256")?.takeIf{it.matches(Regex("[a-f0-9]{64}"))}
+                    ?:error("Recovered fragment has no exact completed digest")
+                require(checkNotNull(witness).optLong("bytes")==resource.length())
+                resource to sourceSha
+            }
             val extent=bounds(actual,part)
             if(track.format=="ts")validateTs(actual,extent,reader.stop)
             else validateIso(actual,extent,part.initialization,track.format=="fmp4")
             total=Math.addExact(total,extent.length)
-            actual to extent
+            TrackPiece(actual,extent,sourceSha)
         }
-        val partial=File(directory,key+".track.part")
-        GalleryRangePolicy.requireSpace(directory.usableSpace,total,partial.length())
-        FileOutputStream(partial).use{out->
-            val buffer=ByteArray(256*1024);var bytes=0L
-            for((source,extent)in pieces){
-                RandomAccessFile(source,"r").use{input->
-                    input.seek(extent.start);var remaining=extent.length
-                    while(remaining>0){
-                        active(reader.stop);val n=input.read(buffer,0,minOf(remaining,buffer.size.toLong()).toInt())
-                        require(n>0){"Source fragment changed during assembly"}
-                        out.write(buffer,0,n);bytes+=n;remaining-=n
-                    }
-                }
+        // The assembly frontier is bound to exact previously verified
+        // fragment bytes, order and ranges, not a mere output byte count.
+        val bindingState=MessageDigest.getInstance("SHA-256")
+        bindingState.update(key.toByteArray(Charsets.UTF_8))
+        for(piece in pieces){
+            active(reader.stop)
+            bindingState.update(("\n"+piece.source.name+"|"+piece.sha+"|"+piece.extent.start+"|"+piece.extent.length).toByteArray(Charsets.UTF_8))
+        }
+        val binding=hex(bindingState.digest())
+        val previous=readReceipt(journal)
+        val offset=previous?.optLong("offset",-1L)?.takeIf{n->
+            previous?.optString("binding")==binding&&partial.isFile&&n in 1L until total&&n<=partial.length()
+        }?:0L
+        val initial=if(offset>0)hashPrefix(partial,offset,reader.stop)else null
+        val cloned=initial?.let(::checkpointDigest)
+        val same=initial!=null&&(cloned?:hex(initial.digest()))==previous?.optString("sha256")
+        val resumed=if(same)offset else 0L
+        val running=if(same&&cloned!=null)checkNotNull(initial)else if(same)
+            hashPrefix(partial,resumed,reader.stop) else MessageDigest.getInstance("SHA-256")
+        GalleryRangePolicy.requireSpace(directory.usableSpace,total-resumed,(partial.length()-resumed).coerceAtLeast(0L))
+        if(resumed==0L)android.util.AtomicFile(journal).delete()
+        // The final track receipt is independent of an in-progress copy.
+        // Never reinterpret a stale complete-output witness as newly copied bytes.
+        android.util.AtomicFile(seal).delete()
+        RandomAccessFile(partial,"rw").use{out->
+            out.setLength(resumed);out.seek(resumed)
+            val buffer=ByteArray(256*1024);var bytes=resumed;var checkpointed=resumed;var cursor=0L
+            fun checkpoint(recompute:Boolean=false){
+                if(bytes<=checkpointed||bytes>=total)return
+                val witness=checkpointDigest(running)?:if(recompute){
+                    out.fd.sync();hex(hashPrefix(partial,bytes,reader.stop).digest())
+                }else return
+                out.fd.sync()
+                receipt(journal,JSONObject().put("binding",binding).put("offset",bytes).put("sha256",witness))
+                checkpointed=bytes
             }
-            require(bytes==total);out.fd.sync()
+            try{
+                for(piece in pieces){
+                    val end=Math.addExact(cursor,piece.extent.length)
+                    if(end<=resumed){cursor=end;continue}
+                    val skip=(resumed-cursor).coerceAtLeast(0L)
+                    RandomAccessFile(piece.source,"r").use{input->
+                        input.seek(Math.addExact(piece.extent.start,skip))
+                        var remaining=piece.extent.length-skip
+                        while(remaining>0){
+                            active(reader.stop);val n=input.read(buffer,0,minOf(remaining,buffer.size.toLong()).toInt())
+                            require(n>0){"Source fragment changed during assembly"}
+                            out.write(buffer,0,n);running.update(buffer,0,n)
+                            bytes=Math.addExact(bytes,n.toLong());remaining-=n
+                            if(bytes-checkpointed>=8L*1024*1024)checkpoint()
+                        }
+                    }
+                    cursor=end
+                    checkpoint()
+                }
+                require(bytes==total&&cursor==total);out.fd.sync()
+                active(reader.stop)
+                receipt(seal,JSONObject().put("binding",binding).put("bytes",bytes).put("sha256",hex(running.digest())))
+            }finally{checkpoint()}
         }
         if(file.exists())require(file.delete())
-        receipt(seal,JSONObject().put("bytes",partial.length()).put("sha256",sha(partial,reader.stop)))
-        move(partial,file);return file
+        move(partial,file);android.util.AtomicFile(journal).delete();return file
     }
     private data class Input(val extractor:MediaExtractor,val format:MediaFormat,val role:Int)
     private fun selected(file:File,role:Int):Input?{

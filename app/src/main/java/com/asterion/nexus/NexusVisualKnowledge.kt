@@ -832,23 +832,51 @@ internal object NexusVisualKnowledge {
                 bank.put(survey)
             }
         }
-        // Immutable legacy exemplars stay pinned. Select diverse whole
-        // views for the small acquired head. Every new work contributes
-        // to the separate original-resolution mechanism.
+        // Every newly admitted whole view contributes unless its exact
+        // small observation is already present. The complete original-
+        // resolution bank still retains those distinct source identities.
+        // K01's historical omitted teaching rows may rejoin from their
+        // exact retained original; no canonical identity or new teaching
+        // authority is inferred merely from a regional descriptor.
         val size=if(type=="K02")2 else 1
         require(!reserveLatestStyleControl||type=="K04"&&uris.isNotEmpty())
-        for(index in NexusSurveyCapacity.wholeViews(bank,first,size,originals.length(),signal)){
-            // In a successor, the old whole-view control stays frozen.
-            // Today's untouched full-resolution style control must not
-            // enter that coarse fitting head through the projection path.
-            if(reserveLatestStyleControl&&index==bank.length()-1)continue
-            signal.throwIfCanceled()
-            val survey=bank.getJSONObject(index)
-            val key=survey.getString("sha256")
-            val file=NexusRasterSurvey.original(c,key,signal,review)
-            val view=projection(c,Uri.fromFile(file),signal,true,isolated=review)
-            require(view.getString("sha256")==key)
-            originals.put(view)
+        val wholeRoots=HashSet<String>();val wholeProjections=HashSet<String>()
+        for(i in 0 until originals.length()){
+            val previous=originals.getJSONObject(i)
+            wholeRoots.add(previous.getString("sha256"))
+            wholeProjections.add(p.digest(previous.getString("rgba")))
+        }
+        val start=if(type=="K01"&&!review)0 else first
+        val indexes=NexusSurveyCapacity.wholeViews(bank,start,size,originals.length(),signal)
+        for(offset in indexes.indices step size){
+            val group=ArrayList<JSONObject>(size);val groupDigests=HashSet<String>()
+            var duplicateProjection=false
+            for(j in 0 until size){
+                val index=indexes[offset+j]
+                // The newest full-resolution Style control is reserved
+                // before any learned whole-view fitting in a successor.
+                if(reserveLatestStyleControl&&index==bank.length()-1)continue
+                signal.throwIfCanceled()
+                val key=bank.getJSONObject(index).getString("sha256")
+                if(key in wholeRoots)continue
+                val file=try{NexusRasterSurvey.original(c,key,signal,review)}
+                    catch(e:android.os.OperationCanceledException){throw e}
+                    catch(e:Exception){
+                        signal.throwIfCanceled()
+                        if(type=="K01"&&index<first)continue else throw e
+                    }
+                val view=projection(c,Uri.fromFile(file),signal,true,isolated=review)
+                require(view.getString("sha256")==key)
+                val digest=p.digest(view.getString("rgba"))
+                duplicateProjection=duplicateProjection||digest in wholeProjections||!groupDigests.add(digest)
+                group.add(view)
+            }
+            // Never split a paired Methodology; exact duplicate coarse
+            // observations are not independent evidence merely because
+            // their native-resolution originals differ.
+            if(group.size!=size||duplicateProjection)continue
+            wholeProjections.addAll(groupDigests)
+            group.forEach{wholeRoots.add(it.getString("sha256"));originals.put(it)}
         }
     }
 

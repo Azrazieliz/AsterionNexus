@@ -4,10 +4,10 @@ import android.content.Context
 import android.os.CancellationSignal
 import org.json.JSONArray
 
-/** The regional bank and the learned whole-view head are different. Every
- * surveyed work participates in the former. A deterministic selection only
- * chooses slots in the existing small learned head. Never truncate a bank
- * to fit the phone, the owner grant or the signed-record format. */
+/** The regional bank and learned whole-view evidence have separately
+ * accounted representations. All distinct admitted sources may contribute;
+ * physical grants and the signed-record format, never a demonstration image
+ * count, govern admission. */
 internal object NexusSurveyCapacity {
     private const val MIB=1L shl 20
     private const val WIRE=64*MIB
@@ -21,7 +21,7 @@ internal object NexusSurveyCapacity {
     internal fun capacity(type:String,heap:Long,native:Long,work:Long,read:Long,output:Long,space:Long):Long{
         val extra=when(type){
             "K01"->48L*4 // at most three landmarks in each cell
-            "K04"->3L*4*28 // luminance plus two actual opponent channels, four packed 7 × 7 matrices each
+            "K04"->3L*4*28+3L*256+2L*8*32 // opponent matrices, original RGB and native contour histograms
             "K02","K03"->0L
             else->return 0
         }
@@ -30,9 +30,10 @@ internal object NexusSurveyCapacity {
         // nested arrays. Numbers can coexist in the survey, response,
         // structured writer and verification trees. Native also holds
         // fingerprint buckets, per-work summaries and landmark pairs.
-        val rowWire=1024L+entries*26
-        val rowHeap=8192L+entries*224
-        val rowNative=16_384L+entries*5*48+if(type=="K01")48L*47/2*16 else 0L
+        val projectionWire=4L*(32L*32L+64L*64L)*2L+4096L
+        val rowWire=1024L+entries*26+projectionWire
+        val rowHeap=8192L+entries*224+projectionWire*4
+        val rowNative=16_384L+entries*5*48+projectionWire*2+160L*1024+if(type=="K01")48L*47/2*16 else 0L
         fun after(n:Long,base:Long)=(n.coerceAtLeast(0)-base).coerceAtLeast(0)
         val floorWork=if(type=="K01")12_288 else 20_480
         return minOf(after(heap,8*MIB)/rowHeap,after(native,24*MIB)/rowNative,
@@ -72,7 +73,7 @@ internal object NexusSurveyCapacity {
      * projection selection. No boxed feature vector per cell, no copy
      * of the bank, and no NxN matrix. */
     internal fun selection(groups:Int,limit:Int,features:(Int)->DoubleArray,check:()->Unit):IntArray{
-        require(groups>=0&&limit in 0..minOf(16,groups))
+        require(groups>=0&&limit in 0..groups)
         if(limit==0)return IntArray(0)
         val rows=Array(groups){i->
             if(i%64==0)check()
@@ -103,22 +104,13 @@ internal object NexusSurveyCapacity {
     }
 
     fun wholeViews(bank:JSONArray,first:Int,size:Int,used:Int,signal:CancellationSignal):IntArray{
-        require(size in 1..2&&used in 0..16&&first in 0..bank.length())
+        require(size in 1..2&&used>=0&&first in 0..bank.length())
         val count=bank.length()-first
         require(count%size==0)
-        val groups=count/size
-        val order=selection(groups,minOf((16-used)/size,groups),{group->
-            val row=DoubleArray(size*16*5)
-            var k=0
-            for(j in 0 until size){
-                val cells=bank.getJSONObject(first+group*size+j).getJSONArray("cells")
-                for(i in 0 until 16){
-                    val cell=cells.getJSONArray(i)
-                    for(c in 1..5)row[k++]=cell.getDouble(c)
-                }
-            }
-            row
-        },signal::throwIfCanceled)
-        return IntArray(order.size*size){i->first+order[i/size]*size+i%size}
+        // All admitted observations, in original source/pair order. There
+        // is no benefit to quadratic farthest-first selection when every
+        // source can receive the whole-view measurement. In particular,
+        // the most recent control stays last instead of becoming teaching.
+        return IntArray(count){i->if(i%64==0)signal.throwIfCanceled();first+i}
     }
 }
