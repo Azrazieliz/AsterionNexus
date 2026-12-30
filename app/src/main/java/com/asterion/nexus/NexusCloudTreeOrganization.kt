@@ -794,43 +794,82 @@ internal object NexusCloudTreeActions{
                                     else -> "Not started"
                                 }
                                 "${index+1}. $status\n"+literal(targets[index])
-                            },null).setPositiveButton("Close",null)
-                            .setNeutralButton("History"){_,_->history(a,changed)}.show()
+                            },null).setPositiveButton("Close",null).show()
                     },changed)
                 }.show()
             }
         },{})
     }
 
-    fun show(a:Activity,selected:List<NexusCloudTreeOrganization.Pick>,changed:()->Unit){
+    /** Gallery has one ordinary action surface. Move/Copy preserve the
+     * source filename and use the existing complete-tree verification journal.
+     * Deletion is restricted to exact versioned original objects; no blind
+     * recursive path deletion is dispatched. */
+    fun show(a:Activity,selected:List<NexusCloudTreeOrganization.Pick>,
+             originals:List<android.net.Uri> = emptyList(),changed:()->Unit){
         val items=selected.toList()
         if(items.isEmpty()||items.map{it.scope}.distinct().size!=1){
-            AlertDialog.Builder(a).setMessage("Select items from the same storage location.").setPositiveButton("Close",null).show();return
+            AlertDialog.Builder(a).setMessage("Select items within the same storage.").setPositiveButton("Close",null).show();return
         }
         val options=buildList{
-            add("Move");if(items.size==1)add("Rename")
+            add("Copy");add("Move")
+            if(originals.size==items.size&&items.none{it.folder})add("Delete")
         }.toTypedArray()
-        AlertDialog.Builder(a).setTitle("Organize ${items.size} selected item(s)").setItems(options){_,which->
-            val mode=options[which]
-            if(mode=="Copy to device"){NexusMixedStorageActions.chooseDevice(a,items,changed);return@setItems}
-            val layout=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL;val p=(20*resources.displayMetrics.density).toInt();setPadding(p,p,p,p)}
-            val directory=EditText(a).apply{hint="Existing destination folder";setText(items.first().path.substringBeforeLast('/').ifEmpty{"/"});setSingleLine()}
-            val name=EditText(a).apply{hint="Name";setText(items.first().path.substringAfterLast('/'));setSingleLine()}
-            layout.addView(TextView(a).apply{text=if(mode=="Copy")"The original remains intact. Each copied file is independently byte-verified." else "No overwrite. Exact object and hierarchy receipts permit reconciliation and rollback."})
-            if(mode!="Rename")layout.addView(directory)
-            if(items.size==1)layout.addView(name)
-            val dialog=AlertDialog.Builder(a).setTitle(mode).setView(layout).setNegativeButton("Cancel",null).setPositiveButton("Review",null).create()
-            dialog.setOnShowListener{
-                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
-                    val folder=directory.text.toString()
-                    val newName=if(items.size==1)name.text.toString()else null
-                    dialog.dismiss()
-                    review(a,items,mode,folder,newName,changed)
-                }
+        AlertDialog.Builder(a).setTitle("${items.size} selected").setItems(options){_,which->
+            when(val mode=options[which]){
+                "Delete"->deleteFiles(a,originals,changed)
+                else->destination(a,items,mode,changed)
             }
-            dialog.show()
         }.setNegativeButton("Cancel",null).show()
     }
+
+    private fun destination(a:Activity,items:List<NexusCloudTreeOrganization.Pick>,mode:String,changed:()->Unit){
+        NexusMixedStorageActions.chooseCloudFolder(a,includeRoot=true){scope,folder,_->
+            if(scope!=items.first().scope){
+                AlertDialog.Builder(a).setMessage("Choose a folder in your connected storage.").setPositiveButton("Close",null).show()
+            }else review(a,items,mode,folder,null,changed)
+        }
+    }
+
+    internal fun deleteFiles(a:Activity,originals:List<android.net.Uri>,changed:()->Unit){
+        val selected=originals.toList()
+        if(selected.isEmpty())return
+        running(a,"Verify selected originals",{stop,progress->
+            val context=a.applicationContext
+            selected.mapIndexed{index,uri->
+                check(!stop.get()){"Stopped before deletion"}
+                checkNotNull(FgTeraboxDocumentsProvider.revisionForUri(uri)){"Selected original needs a current revision"}
+                progress("Checking ${index+1} / ${selected.size}")
+                NexusCloudOperations.inspectSelected(context,uri).also {
+                    check(it.md5.isNotEmpty()){"Selected original has no verified checksum"}
+                }
+            }.also{rows->check(rows.map{it.account to it.fsId}.distinct().size==rows.size&&rows.map{it.account}.distinct().size==1){"Selection is not a unique set of exact originals"}}
+        },{rows->
+            AlertDialog.Builder(a).setTitle("Delete ${rows.size} selected originals?")
+                .setAdapter(lines(a,rows.size){literal(rows[it].path)},null)
+                .setNegativeButton("Cancel",null).setPositiveButton("Delete"){_,_->
+                    running(a,"Delete selected originals",{stop,progress->
+                        var count=0
+                        var note:String?=null
+                        for(i in selected.indices){
+                            if(stop.get()){note="Stopped before this item";break}
+                            progress("Verified $count / ${rows.size}")
+                            val outcome=runCatching{NexusCloudOperations.deleteSelected(a.applicationContext,selected[i],rows[i])}
+                            if(outcome.getOrNull()?.state!="DELETED"){
+                                note="Deletion not verified; later items were not submitted"
+                                break
+                            }
+                            count++
+                        }
+                        Batch(count,note)
+                    },{result->
+                        AlertDialog.Builder(a).setTitle("${result.complete} / ${rows.size} verified")
+                            .setMessage(result.note?:"Selected originals deleted.").setPositiveButton("Close",null).show()
+                    },changed)
+                }.show()
+        },{})
+    }
+
     fun createFolder(a:Activity,scope:String,directory:String,changed:()->Unit){
         val name=EditText(a).apply{setSingleLine();hint="Folder name"}
         val dialog=AlertDialog.Builder(a).setTitle("Create cloud folder").setView(name).setNegativeButton("Cancel",null)

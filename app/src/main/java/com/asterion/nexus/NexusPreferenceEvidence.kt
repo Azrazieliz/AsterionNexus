@@ -187,17 +187,19 @@ internal object NexusPreferenceEvidence {
             }
         }else NexusPersonalUnderstanding.recordFeatureRating(c,work,facet("owner-quality-dimension",dimension,dimension),score,id,time)
     }
-    fun suggestion(c:Context,sha:String,stillCurrent:()->Boolean={true}):String{
-        if(!digest.matches(sha))return "Suggested rating: unknown"
+    fun suggestion(c:Context,sha:String,stillCurrent:()->Boolean={true}):String =
+        galleryAssessment(c,sha,stillCurrent)?.label ?: "Suggested rating: unknown"
+    fun galleryAssessment(c:Context,sha:String,stillCurrent:()->Boolean={true}):com.ailm.android.runtime.StandaloneRuntime.GalleryRatingSuggestion?{
+        if(!digest.matches(sha))return null
         val work=reconcile(c,descriptorObservation(c,sha))
-        val estimate=NexusLibraryPreferenceProjection.estimate(c,work)?:return "Suggested rating: unknown"
+        val estimate=NexusLibraryPreferenceProjection.estimate(c,work)?:return null
         check(stillCurrent()){"Selected original changed"}
         NexusPreferencePredictionJournal.remember(c,work,estimate)
         val adjustment=NexusPreferencePredictionJournal.attenuation(c,work.domain,estimate,work=work)
         val confidence=estimate.confidence*(adjustment?.factor?:1.0)
         val label=if(estimate.family==NexusPersonalUnderstanding.PROVISIONAL_FAMILY)"provisional cross-cohort confidence"
             else if(adjustment==null)"model confidence" else "calibrated confidence · ${adjustment.cohorts} independent prior outcomes"
-        return "Suggested personal rating: ${estimate.rating}/100 · ${estimate.support} independent examples · ${(confidence*100).toInt()}% $label"
+        return com.ailm.android.runtime.StandaloneRuntime.GalleryRatingSuggestion(estimate.rating,"Suggested personal rating: ${estimate.rating}/100 · ${estimate.support} independent examples · ${(confidence*100).toInt()}% $label")
     }
     @JvmStatic fun nudge(c:Context){if(c.applicationContext is android.app.Application)runCatching{NexusInitiativeWorker.nudge(c,"evidence")}}
     fun install(context:Context){

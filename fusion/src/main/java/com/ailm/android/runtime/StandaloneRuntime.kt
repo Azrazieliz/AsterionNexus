@@ -518,6 +518,29 @@ object StandaloneRuntime {
     fun nexusSmartCollections(context: Context): FusionSmartCollections =
         FusionSmartCollections(libraryDatabase(context))
 
+    /** Exact canonical filter facts for a retained, already verified image.
+     * K07 character/series membership and current original tags share the
+     * existing accepted recognition and manual correction authority. */
+    data class GalleryFacts(val characters:Set<String>,val series:Set<String>,val tags:Set<String>,
+                            val subjectTags:List<Set<String>>)
+    fun nexusGalleryFacts(context:Context,imageId:Int,sourceUri:String):GalleryFacts? {
+        val db=libraryDatabase(context).readableDatabase
+        val args=arrayOf(imageId.toString(),sourceUri)
+        if(!db.rawQuery("SELECT 1 FROM images i WHERE i.image_id=? AND i.uri=? AND i.active=1 AND (${NexusArtworkCatalogStore.ELIGIBLE_SCOPE})",args).use{it.moveToFirst()})return null
+        val relations=db.rawQuery(NexusSeriesLibraryQuery.RELATIONS+" SELECT DISTINCT character_id,series_code FROM membership WHERE image_id=?",arrayOf(imageId.toString())).use{rows->
+            buildList{while(rows.moveToNext())add(rows.getString(0) to rows.getString(1))}}
+        val current=db.rawQuery("""SELECT 1 FROM fusion_automation_state s JOIN images i ON i.image_id=s.image_id
+            WHERE i.image_id=? AND s.source_modified_at_ms=COALESCE(i.modified_at_ms,i.last_modified_ms,0)
+            AND s.pipeline_complete=1 AND s.needs_review=0 AND s.state!='failed'""",arrayOf(imageId.toString())).use{it.moveToFirst()}
+        val tags=db.rawQuery("""SELECT DISTINCT tag_id FROM fusion_image_canonical_tags WHERE image_id=?
+            AND tag_scope<>'character_reference' AND (source='manual' OR (?='1' AND confidence>=0.65))""",arrayOf(imageId.toString(),if(current)"1" else "0")).use{rows->buildSet{while(rows.moveToNext())add(rows.getString(0))}}
+        val subjects=db.rawQuery("""SELECT s.subject_id,x.tag_id FROM fusion_image_subjects s JOIN fusion_subject_traits x ON x.subject_id=s.subject_id
+            WHERE s.image_id=? AND x.tag_id<>'' AND (x.manual=1 OR ?='1') ORDER BY s.subject_id""",arrayOf(imageId.toString(),if(current)"1" else "0")).use{rows->
+            val grouped=linkedMapOf<Long,MutableSet<String>>();while(rows.moveToNext())grouped.getOrPut(rows.getLong(0)){linkedSetOf()}.add(rows.getString(1));grouped.values.map{it.toSet()}}
+        return GalleryFacts(relations.mapNotNull{it.first}.toSet(),relations.mapNotNull{it.second}.toSet(),tags,subjects)
+    }
+    fun nexusPrepareGallerySubjectFacts(context:Context,signal:android.os.CancellationSignal?=null){FusionSubjectTraits.refresh(libraryDatabase(context).writableDatabase,signal)}
+
     /** Metadata-only lookup: do not initialize recognition or materialize the original. */
     fun nexusStoredCloudArtwork(context:Context,selectedUri:String,catalogueUri:String,account:String,
         path:String,objectId:Long,bytes:Long,checksum:String):NexusArtworkCatalogStore.StoredSelection? =
@@ -8074,19 +8097,17 @@ object StandaloneRuntime {
     /** Quick rating and Info are retained-only. Never start a recognition job,
      * write a profile, fetch an original or replace an explicit manual score.
      * The same two personal learners and residual combiner serve full metadata. */
-    fun nexusRetainedRatingSuggestion(context: Context, imageId: Int, sourceUri: String): String {
+    data class GalleryRatingSuggestion(val score:Int,val label:String)
+    fun nexusRetainedRatingSuggestion(context: Context, imageId: Int, sourceUri: String): String =
+        nexusRetainedRatingAssessment(context,imageId,sourceUri)?.label
+            ?: "Suggested personal rating unavailable · awaiting genuine owner evidence."
+    fun nexusRetainedRatingAssessment(context:Context,imageId:Int,sourceUri:String):GalleryRatingSuggestion? {
         require(imageId > 0 && sourceUri.isNotBlank())
-        val library = libraryDatabase(context)
-        val db = library.readableDatabase
+        val db=libraryDatabase(context).readableDatabase
         val owner=retainedOwnerArtworkRating(db,imageId,sourceUri)
-        fun checked(label:String):String{
-            check(retainedOwnerArtworkRating(db,imageId,sourceUri)==owner){
-                "The approved Analysis evidence changed. Retry from the original."
-            }
-            return label
-        }
-        currentPreferenceSuggestion(context,db,imageId,sourceUri,owner,allowProvisional=true)?.let{return checked(it.label)}
-        return checked("Suggested personal rating unavailable · awaiting genuine owner evidence.")
+        val assessment=currentPreferenceSuggestion(context,db,imageId,sourceUri,owner,allowProvisional=true)
+        check(retainedOwnerArtworkRating(db,imageId,sourceUri)==owner){"The approved Analysis evidence changed. Retry from the original."}
+        return assessment?.let{GalleryRatingSuggestion(it.score,it.label)}
     }
 
     private data class PersonalInput(val source:NexusRatingSource,val manual:Int?,

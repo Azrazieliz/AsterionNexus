@@ -26,6 +26,15 @@ internal object NexusOriginalGeometryCorrection {
                         signal::throwIfCanceled,grant.maximumStoreBytes,grant.resources.getLong("memory_bytes")/8,assemblyReadback=true)
                 }.put("outputSha256",saved.sha)
             }
+        }.also{actual->
+            // This was already independently reopened under an immutable
+            // generated-result lease. Retain only its compatible compact
+            // factual geometry observation; never request another read.
+            try{NexusGeometryPreferenceObservation.retain(c,saved.sha,saved.bytes,actual)}
+            catch(failure:Exception){
+                signal.throwIfCanceled()
+                android.util.Log.w("NexusGeometryPreference","Optional compact observation deferred",failure)
+            }
         }
     }
     /** Reopen the exact retained native result, including its verified bound

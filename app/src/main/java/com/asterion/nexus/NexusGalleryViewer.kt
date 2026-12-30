@@ -169,7 +169,7 @@ internal fun NexusGalleryDialog(
 ){
     var selectedKey by rememberSaveable(initialKey){mutableStateOf(initialKey)}
     var chrome by rememberSaveable { mutableStateOf(false) }
-    var mode by rememberSaveable { mutableStateOf("Pages") }
+    var mode by rememberSaveable { mutableStateOf("Continuous") }
     // Keep visual state above asynchronous re-pagination and both lazy layouts.
     var retainedFocus by rememberSaveable(initialKey,stateSaver=galleryFocusSaver){
         mutableStateOf<NexusGalleryFocus.Anchor?>(null)
@@ -753,14 +753,10 @@ internal fun NexusImageActions(item:NexusGalleryItem,modifier:Modifier=Modifier,
     } ?: return
     Row(modifier,verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.End){
         NexusFloatingAction("Info","File and rating"){
-            val device=item.deviceDocument
-            if(device!=null)NexusFileDetails.showDevice(activity,item.uri,item.mime,item.title,device,
-                item.refreshDeviceFolder?:{}){}
-            else if(item.uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY)
-                NexusFileDetails.showCloud(activity,item.uri,item.mime,item.title,item.cloudChanged)
-            else NexusFileDetails.show(activity,item.uri,item.mime,item.title)
+            // The opened original offers its contextual rating/metadata
+            // rather than a second specialist or administrative menu.
+            NexusFileDetails.show(activity,item.uri,item.mime,item.title)
         }
-        NexusFloatingAction("More","Artwork metadata"){NexusArtworkMetadataActivity.open(activity,item.uri,item.mime,item.title)}
     }
 }
 

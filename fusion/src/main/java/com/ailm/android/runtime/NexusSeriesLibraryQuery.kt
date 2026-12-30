@@ -36,12 +36,18 @@ class NexusSeriesLibraryQuery(private val database: LocalDatabase) {
                 SELECT image_id,series_code,character_id FROM native_current
                 UNION SELECT a.image_id,c.series_code,a.character_id FROM accepted a JOIN canonical c USING(character_id)
                 UNION SELECT image_id,series_code,NULL FROM fusion_image_series WHERE source='manual'
+            ), visible_membership(image_id,series_code,character_id) AS (
+                SELECT image_id,series_code,COALESCE(character_id,'~unidentified') FROM membership
+                UNION SELECT i.image_id,'~unassigned','~unidentified' FROM images i
+                    WHERE NOT EXISTS (SELECT 1 FROM membership m WHERE m.image_id=i.image_id)
             ), series_names(id,name,priority) AS (
                 SELECT series_code,canonical_title,0 FROM fusion_series
                 UNION ALL SELECT series_code,series_name,1 FROM native_current
+                UNION ALL SELECT '~unassigned','Unassigned illustrations',1
             ), character_names(id,name,priority) AS (
                 SELECT character_id,canonical_name,0 FROM fusion_characters
                 UNION ALL SELECT character_id,character_name,1 FROM native_current
+                UNION ALL SELECT '~unidentified','Unidentified / original subjects',1
             ), series_dictionary(id,name) AS (
                 SELECT id,COALESCE(MAX(CASE WHEN priority=1 THEN name END),MAX(name)) FROM series_names GROUP BY id
             ), character_dictionary(id,name) AS (
@@ -55,14 +61,16 @@ class NexusSeriesLibraryQuery(private val database: LocalDatabase) {
                 COALESCE(i.modified_at_ms,i.last_modified_ms,0)>0 AND length(b.checksum)=32
                 AND lower(b.checksum) NOT GLOB '*[^a-f0-9]*'))
             AND (?='' OR b.account=?)
+            AND (?='' OR (b.account IS NOT NULL AND (?='/' OR substr(b.path,1,length(?)+1)=? || '/')))
         """.trimIndent()
         private const val JOINS = " JOIN images i ON i.image_id=m.image_id LEFT JOIN nexus_artwork_catalog_bindings b ON b.image_id=i.image_id "
     }
     fun revision():String=FusionCollectionRevision.seriesStamp(database.readableDatabase)
 
-    fun groups(account:String,series:String?,query:String,after:Group?,limit:Int,signal:CancellationSignal?=null):List<Group>{
+    fun groups(account:String,series:String?,query:String,after:Group?,limit:Int,signal:CancellationSignal?=null,folderPath:String?=null):List<Group>{
         require(limit>0)
         val isSeries=series==null
+        val membershipTable=if(folderPath==null)"membership" else "visible_membership"
         val table=if(isSeries)"series_dictionary" else "character_dictionary"
         val id=if(isSeries)"series_code" else "character_id"
         val name="name"
@@ -70,24 +78,25 @@ class NexusSeriesLibraryQuery(private val database: LocalDatabase) {
         val cursor=if(after==null)"" else " AND (g.$name COLLATE NOCASE>? OR (g.$name COLLATE NOCASE=? AND g.id>?))"
         // EXISTS lets an indexed identity terminate on its first eligible original.
         val sql=RELATIONS+" SELECT g.id,g.$name FROM $table g WHERE instr(nexus_collection_fold(g.$name),?)>0"+
-            cursor+" AND EXISTS (SELECT 1 FROM membership m"+JOINS+" WHERE m.$id=g.id"+extra+
+            cursor+" AND EXISTS (SELECT 1 FROM $membershipTable m"+JOINS+" WHERE m.$id=g.id"+extra+
             " AND "+VISIBLE+") ORDER BY g.$name COLLATE NOCASE,g.id LIMIT ?"
         val args=mutableListOf(FusionSmartCollections.foldOption(query))
         after?.let{args+=listOf(it.name,it.name,it.id)}
-        series?.let{args+=it};args+=listOf(account,account,limit.toString())
+        series?.let{args+=it};args+=listOf(account,account)+List(4){folderPath.orEmpty()}+limit.toString()
         return database.readableDatabase.rawQuery(sql,args.toTypedArray(),signal).use{rows->
             buildList{while(rows.moveToNext())add(Group(rows.getString(0),rows.getString(1)))}
         }
     }
-    fun originals(account:String,series:String,character:String?,after:Int,limit:Int,signal:CancellationSignal?=null):List<Original>{
+    fun originals(account:String,series:String,character:String?,after:Int,limit:Int,signal:CancellationSignal?=null,folderPath:String?=null):List<Original>{
         require(limit>0&&after>=0)
+        val membershipTable=if(folderPath==null)"membership" else "visible_membership"
         val extra=if(character==null)"" else " AND m.character_id=?"
         val sql=RELATIONS+""" SELECT DISTINCT i.image_id,i.uri,i.filename,i.mime_type,i.size_bytes,
             COALESCE(i.modified_at_ms,i.last_modified_ms,0),b.account,b.path,COALESCE(b.remote_id,0),b.checksum
-            FROM membership m"""+JOINS+" WHERE m.series_code=?"+extra+
+            FROM $membershipTable m"""+JOINS+" WHERE m.series_code=?"+extra+
             " AND i.image_id>? AND "+VISIBLE+" ORDER BY i.image_id LIMIT ?"
         val args=mutableListOf(series);character?.let{args+=it}
-        args+=listOf(after.toString(),account,account,limit.toString())
+        args+=listOf(after.toString(),account,account)+List(4){folderPath.orEmpty()}+limit.toString()
         return database.readableDatabase.rawQuery(sql,args.toTypedArray(),signal).use{rows->
             buildList{while(rows.moveToNext())add(Original(rows.getInt(0),rows.getString(1),rows.getString(2),
                 rows.getString(3)?:"image/*",rows.getLong(4),rows.getLong(5),rows.getString(6),rows.getString(7),

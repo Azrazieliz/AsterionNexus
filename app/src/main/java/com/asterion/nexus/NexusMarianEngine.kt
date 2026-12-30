@@ -437,23 +437,23 @@ internal class NexusMarianEngine private constructor(
             val manifest=context.assets.open(base+"/manifest.json").bufferedReader(Charsets.UTF_8).use{JSONObject(it.readText())}
             check(manifest.getString("revision")==revision&&manifest.getString("language")==language&&manifest.getBoolean("reference_smoke_passed")&&manifest.optString("decode_policy")==policy&&manifest.optString("precision")==precision){"Unvalidated model bundle"}
             if(multilingual)check(manifest.optString("repo")=="Xenova/m2m100_418M"&&manifest.optString("license")=="MIT"&&
-                manifest.has("quality_certified")){"Unexpected optional Chinese model provenance"}
+                manifest.has("quality_certified")){"Unexpected required Chinese model provenance"}
             val hashes=manifest.getJSONObject("sha256")
             check(files.all{hashes.optString(it).matches(Regex("[a-f0-9]{64}"))}){"Incomplete model artifact digest roster"}
             return manifest
         }
-        @Volatile private var chineseCandidate:Boolean?=null
+        @Volatile private var chineseAvailable:Boolean?=null
         /** APK assets are immutable for the lifetime of this process. This
-         * is only a candidate admission hint; open() still checks every
+         * is only an availability hint; open() still checks every
          * actual artifact digest and native graph before translation. */
-        internal fun optionalChineseCandidate(context:Context):Boolean{
-            chineseCandidate?.let{return it}
+        internal fun chineseModelAvailable(context:Context):Boolean{
+            chineseAvailable?.let{return it}
             return synchronized(this){
-                chineseCandidate?:runCatching{
+                chineseAvailable?:runCatching{
                     descriptor(context,"zh")
                     val names=context.assets.list("translation-models/zh")?.toSet().orEmpty()
                     files.all{it in names}
-                }.getOrDefault(false).also{chineseCandidate=it}
+                }.getOrDefault(false).also{chineseAvailable=it}
             }
         }
         private fun active(stop:()->Boolean){
@@ -480,7 +480,7 @@ internal class NexusMarianEngine private constructor(
             val multilingual=language=="zh"
             val precision=if(language=="ko")"fp32" else "int8"
             val policy=if(multilingual)"beam4-m2m100-v1" else "beam4-v1"
-            if(multilingual)check(optionalChineseCandidate(context)){"Verified optional Chinese translator is not packaged"}
+            if(multilingual)check(chineseModelAvailable(context)){"Required verified Chinese translator is not packaged"}
             val manifest=descriptor(context,language)
             val hashes=manifest.getJSONObject("sha256")
             val directory=File(context.noBackupFilesDir,"translation-models/"+revision+"-"+precision).apply{check(isDirectory||mkdirs()||isDirectory)}

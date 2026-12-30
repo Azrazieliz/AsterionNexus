@@ -22,7 +22,7 @@ import org.json.JSONObject;
 
 /** Lazy, private preview frames for real local and TeraBox videos. Never downloads whole movies. */
 public final class FgRounderVideoPreviews {
-    private static final int FRAME_WIDTH=1440, FRAME_HEIGHT=1440;
+    private static final int FRAME_WIDTH=1920, FRAME_HEIGHT=1080;
     private static final AtomicInteger writes=new AtomicInteger();
     private FgRounderVideoPreviews(){}
 
@@ -43,7 +43,7 @@ public final class FgRounderVideoPreviews {
         if(rotation==90||rotation==270){int swap=width;width=height;height=swap;}
         int targetWidth=FRAME_WIDTH,targetHeight=FRAME_HEIGHT;
         if(width>0&&height>0){
-            double ratio=Math.min(1.0,Math.min(1440.0/Math.max(width,height),Math.sqrt(1800000.0/((double)width*height))));
+            double ratio=FgDerivedPreviewCache.previewScale(width,height);
             targetWidth=Math.max(1,(int)Math.floor(width*ratio));targetHeight=Math.max(1,(int)Math.floor(height*ratio));
         }
         long durationUs=0L;

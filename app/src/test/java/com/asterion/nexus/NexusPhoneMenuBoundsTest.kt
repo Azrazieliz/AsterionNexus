@@ -32,10 +32,10 @@ class NexusPhoneMenuBoundsTest {
             assertTrue(at.y+menu.height<=window.height-32)
         }
     }
-    @Test fun mainMenuHasExactlyTheTwoOwnerRequestedDestinations() {
-        assertEquals(listOf("Home","Folders","Series"),NexusLibraryNavigationMenu.choices.map(NexusLibraryNavigationMenu::label))
-        assertEquals(listOf("Home","Folders","Series"),NexusLibraryNavigationMenu.choices)
-        for(contextual in listOf("Library:DeviceFolders","Collections","EpisodeAssembly","CloudConnect"))
+    @Test fun mainMenuHasExactlyTheFourOwnerRequestedDestinations() {
+        assertEquals(listOf("Gallery","Automation","Astra","Download"),NexusLibraryNavigationMenu.choices.map(NexusLibraryNavigationMenu::label))
+        assertEquals(listOf("Gallery","Automation","Astra","Download"),NexusLibraryNavigationMenu.choices)
+        for(contextual in listOf("Home","Folders","Series","Library:DeviceFolders","Collections","EpisodeAssembly","CloudConnect"))
             assertFalse(contextual in NexusLibraryNavigationMenu.choices)
     }
 }

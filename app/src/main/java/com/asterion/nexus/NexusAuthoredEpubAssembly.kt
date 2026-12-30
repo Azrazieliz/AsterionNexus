@@ -31,7 +31,11 @@ internal object NexusAuthoredEpubAssembly {
     }
     private data class Member(val name:String,val file:File,val bytes:Long,val sha:String)
     data class FileStamp(val device:Long,val inode:Long,val bytes:Long,val modified:Long,val changed:Long,val modifiedNs:Long,val changedNs:Long)
-    data class Candidate(val file:File,val edition:NexusAuthoredBookEdition.Edition,val revision:String?=null,val stamp:FileStamp?=null)
+    data class Candidate(val file:File,val edition:NexusAuthoredBookEdition.Edition,val revision:String?=null,val stamp:FileStamp?=null,
+                         val measurement:NexusPrivateResumableHash.Measurement?=null)
+    fun archiveScope(sourceSha:String,revision:String)="$FORMAT:$sourceSha:$revision"
+    fun measureArchive(file:File,work:File,scope:String,stop:()->Boolean)=
+        NexusPrivateResumableHash.measure(file,path(work,"authored-archive.sha.json"),scope,stop)
     private fun stamp(file:File):FileStamp{
         require(file.isFile&&file.canonicalFile==file&&!Files.isSymbolicLink(file.toPath()))
         val s=android.system.Os.lstat(file.path);require(s.st_nlink.toLong()==1L)
@@ -368,8 +372,12 @@ internal object NexusAuthoredEpubAssembly {
         // Verify the exact whole archive once per reopening to bind old
         // independent evidence to unchanged physical bytes. The saved
         // per-member frontier does not skip an unchecked or altered member.
-        val captured=stamp(candidate);val archiveSha=hash(candidate,check)
-        require(stamp(candidate)==captured)
+        // Same exact app-private file and plan get a durable FIPS SHA-256
+        // block frontier. A long verification can resume in a later worker
+        // window, and only a completed actual SHA may bind readback evidence.
+        val measured=measureArchive(candidate,work,archiveScope(sourceSha,planRevision),stop)
+        check();val archiveSha=measured.requireCurrent();val captured=stamp(candidate)
+        require(captured.bytes==measured.bytes&&measured.current())
         val readback=marker(work,"authored-archive-readback.signed")
         val prior=NexusPhoneReview.load(readback)
         var checked=0
@@ -416,7 +424,7 @@ internal object NexusAuthoredEpubAssembly {
             }
         }
         require(checked==count&&stamp(candidate)==captured)
-        return Candidate(candidate,NexusAuthoredBookEdition.Edition(archiveSha,captured.bytes,ledger.parts()),planRevision,captured)
+        return Candidate(candidate,NexusAuthoredBookEdition.Edition(archiveSha,captured.bytes,ledger.parts()),planRevision,captured,measured)
     }
     /** Ordinary-reader qualification is a distinct signed frontier over
      * the same complete archive already independently checked through EOF.
@@ -424,7 +432,8 @@ internal object NexusAuthoredEpubAssembly {
      * chapter; a different archive can never inherit their evidence. */
     fun verifyReader(c:Context,work:File,candidate:Candidate,check:()->Unit){
         val edition=candidate.edition;val revision=checkNotNull(candidate.revision);val captured=checkNotNull(candidate.stamp)
-        require(stamp(candidate.file)==captured&&edition.bytes==captured.bytes)
+        require(stamp(candidate.file)==captured&&edition.bytes==captured.bytes&&
+            checkNotNull(candidate.measurement).requireCurrent()==edition.sha)
         val archive=checkNotNull(NexusPhoneReview.load(marker(work,"authored-archive-readback.signed")))
         val memberCount=Math.addExact(edition.parts.size,4)
         require(archive.getString("schema")=="nexus.authored-archive-readback/1"&&archive.getString("revision")==revision&&

@@ -211,6 +211,35 @@ public final class NexusRounderPlaybackActivity extends Activity {
             Toast.makeText(this,"Playback queue metadata is unavailable. Return to its folder and retry.",Toast.LENGTH_LONG).show();
             finish();return;
         }
+        if(item.mime().startsWith("audio/")){
+            final int request=++openingGeneration;
+            final String prior=queueToken;
+            final int selected=index;
+            final List<NexusFileOpen.PlaybackItem> items=queue;
+            final NexusCloudPlaybackCursor tail=continuation;
+            queueIO.submit(()->{
+                try{
+                    String token=prior!=null?prior:NexusPlaybackQueueStore.writeSnapshot(getApplicationContext(),items,selected,tail);
+                    handler.post(()->{
+                        if(request!=openingGeneration||isFinishing()||isDestroyed())return;
+                        try{
+                            NexusAudioPlaybackService.open(this,token,selected,item,start,initiallyPlaying,restoredRevision);
+                            startActivity(new Intent(this,NexusAudioPlaybackActivity.class));
+                            finish();
+                        }catch(RuntimeException failure){
+                            Toast.makeText(this,"Could not start background audio. Reopen this file to retry.",Toast.LENGTH_LONG).show();
+                            finish();
+                        }
+                    });
+                }catch(Exception failure){
+                    handler.post(()->{if(!isFinishing()&&!isDestroyed()){
+                        Toast.makeText(this,"Could not retain the audio queue. Reopen the file to retry.",Toast.LENGTH_LONG).show();
+                        finish();
+                    }});
+                }
+            });
+            return;
+        }
         final int request=++openingGeneration;
         unavailableGeneration=-1;
         final long startedAt=android.os.SystemClock.elapsedRealtime();

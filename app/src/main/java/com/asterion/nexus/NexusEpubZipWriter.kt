@@ -304,7 +304,22 @@ internal class NexusEpubZipWriter(private val work:File,private val source:Strin
         check(completed);active();close()
         require(destination.parentFile==work&&(if(generated)destination.name.endsWith(".epub")||destination.name.endsWith(".zip")
             else destination.name in setOf("edition.epub","english.epub")))
-        if(destination.exists()&&!destination.delete()||!file.renameTo(destination))throw IOException("Cannot retain independently verified EPUB")
+        // Never unlink the predecessor while promotion itself may fail.
+        // The completed writer has already synced the exact candidate; one
+        // same-directory atomic replacement preserves the previous edition
+        // on move failure and keeps the candidate inode (required by the
+        // independently measured source-proof rebind). No copy/publication
+        // fallback or unverified replacement is authorized here.
+        val source=file.toPath();val target=destination.toPath()
+        val noFollow=java.nio.file.LinkOption.NOFOLLOW_LINKS
+        require(java.nio.file.Files.isRegularFile(source,noFollow)&&
+            (!java.nio.file.Files.exists(target,noFollow)||java.nio.file.Files.isRegularFile(target,noFollow)))
+        java.nio.file.Files.move(source,target,java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+            java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        // The renamed artifact must survive a crash before its temporary
+        // assembly journal/proof ledger is released.
+        val directory=android.system.Os.open(work.path,android.system.OsConstants.O_RDONLY,0)
+        try{android.system.Os.fsync(directory)}finally{android.system.Os.close(directory)}
         journal.delete();directoryFile.delete();proofFile.delete()
         return destination
     }

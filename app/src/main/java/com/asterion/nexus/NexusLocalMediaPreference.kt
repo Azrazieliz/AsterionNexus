@@ -43,7 +43,8 @@ internal object NexusLocalMediaPreference {
         if(!p.sha.matches(sha))return
         val registry=NexusRegistry(c);val row=registry.find(sha)?:return
         val b=bank(norm(domain),row.mime.lowercase(Locale.ROOT))?:return
-        if(!registry.localPresent(row)||restored&&!registry.preferenceLocalOriginalAvailable(row))return
+        val local=registry.localPresent(row)&&(!restored||registry.preferenceLocalOriginalAvailable(row))
+        if(!local&&(b.space!=GEOMETRY||NexusGeometryPreferenceObservation.cachedCloud(c,sha,row.length)==null))return
         val w=NexusPreferenceEvidence.verifiedLibraryDescriptor(c,sha)?.takeIf{it.domain.equals(domain,true)}?:return
         if(NexusPersonalUnderstanding.hasRepresentation(c,w,b.space,b.revision))return
         if(!NexusPreferenceEvidence.studyAllowed(c,w,b.space,b.revision))return
@@ -87,14 +88,8 @@ internal object NexusLocalMediaPreference {
         NexusGeometryRetained.checkGlb(file,file.length(),signal::throwIfCanceled)
         val row=RandomAccessFile(file,"r").use{r->NexusGeometryTrialObservation.inspect(r.channel.map(FileChannel.MapMode.READ_ONLY,0,r.length()),
             signal::throwIfCanceled,r.length(),minOf(r.length(),NexusJournalWire.residentLimit(8).toLong()))}
-        require(row.getBoolean("independentStructuralReadback")&&row.getLong("unmeasuredPrimitives")==0L)
-        val parts=row.getLong("trianglePrimitives");val triangles=row.getLong("triangles");val vertices=row.getLong("vertices")
-        require(parts>0&&vertices>0&&triangles>0&&triangles==row.getLong("measuredTriangles"))
-        fun count(n:Long):Double{require(n>=0);return ln1p(n.toDouble())/ln1p(Long.MAX_VALUE.toDouble())}
-        fun ratio(name:String)=row.getLong(name).also{require(it in 0..parts)}.toDouble()/parts
-        val facts=listOf(count(vertices),count(triangles),count(parts),count(row.getLong("materials")),count(row.getLong("embeddedImages")),
-            ratio("uvPrimitives"),ratio("riggedPrimitives"),ratio("materialPrimitives"),row.getLong("zeroAreaTriangles").also{require(it in 0..triangles)}.toDouble()/triangles)
-        return facts to JSONObject().put("observation",p.digest(row)).put("scope","complete observed triangle primitives, not artistic acceptance")
+        return NexusGeometryPreferenceObservation.vector(row) to JSONObject().put("observation",p.digest(row))
+            .put("scope","complete observed triangle primitives, not artistic acceptance")
     }
     fun advance(c:Context,signal:CancellationSignal):Boolean{
         val sha=Queue(c).use{h->h.readableDatabase.rawQuery("SELECT sha FROM pending WHERE due<=? ORDER BY due,sha LIMIT 1",arrayOf(System.currentTimeMillis().toString())).use{if(it.moveToFirst())it.getString(0)else null}}?:return false
@@ -109,6 +104,25 @@ internal object NexusLocalMediaPreference {
         val b=bank(norm(work.domain),norm(item.mime))?:return true
         if(NexusPersonalUnderstanding.hasRepresentation(c,work,b.space,b.revision))return true
         if(!NexusPreferenceEvidence.studyAllowed(c,work,b.space,b.revision))return true
+        // A signed already measured ordinary E03 output may now live only
+        // in TeraBox. The independent exact current cloud source and compact
+        // observation suffice; do not stage or measure that GLB again.
+        if(b.space==GEOMETRY){
+            val cached=NexusGeometryPreferenceObservation.cachedCloud(c,sha,item.length)
+            if(cached!=null){
+                signal.throwIfCanceled()
+                val current=NexusPreferenceEvidence.verifiedLibraryDescriptor(c,sha,requireCurrent=true)?:return false
+                if(!current.domain.equals(work.domain,true)||!NexusPreferenceEvidence.studyAllowed(c,current,b.space,b.revision))return false
+                if(!NexusGeometryPreferenceObservation.currentCloud(c,cached))return false
+                val receipt=p.digest(JSONObject().put("sha256",sha).put("bytes",item.length).put("revision",b.revision)
+                    .put("measuredSource",cached.observation).put("currentExactCloudSource",cached.pin)
+                    .put("vectorSha256",p.digest(JSONArray(cached.values).toString())).put("ownerAppreciationInferred",false))
+                NexusPersonalUnderstanding.recordRepresentation(c,current,NexusPersonalUnderstanding.Representation(b.space,b.revision,sha,cached.values,receipt),
+                    "retained-geometry-preference:$sha:$receipt",System.currentTimeMillis())
+                NexusPreferenceEvidence.markLibraryChanged(c,sha)
+                return true
+            }
+        }
         if(!registry.localPresent(item))return false
         val source=registry.original(item)
         if(!NexusOriginalStore.matches(source,item.length,sha){signal.throwIfCanceled()})return false

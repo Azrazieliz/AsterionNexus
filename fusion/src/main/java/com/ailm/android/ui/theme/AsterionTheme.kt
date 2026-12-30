@@ -15,16 +15,16 @@ import androidx.compose.ui.unit.sp
 /** A single Compose contract for the application and its embedded Organising views.
  * The legacy names are aliases only. XML and Files' neutral renderer mirror the roles. */
 object AsterionColors {
-    val Canvas = Color(0xFF0D0E13)
-    val Panel = Color(0xFF161820)
-    val Raised = Color(0xFF20232D)
-    val Divider = Color(0xFF2C2E3A)
-    val Text = Color(0xFFF1EEF5)
-    val TextMuted = Color(0xFFA9A7B7)
-    val Silver = Color(0xFFD4D9E1)
-    val Accent = Color(0xFFC3B0F6)
-    val Selected = Color(0xFF423958)
-    val Outline = Color(0xFF858397)
+    val Canvas = Color(0xFF14181D)
+    val Panel = Color(0xFF20262D)
+    val Raised = Color(0xFF29343E)
+    val Divider = Color(0xFF37424D)
+    val Text = Color(0xFFE9EFF4)
+    val TextMuted = Color(0xFF9EAEBB)
+    val Silver = Color(0xFF8DA7BA)
+    val Accent = Color(0xFF91B3CE)
+    val Selected = Color(0xFF334D61)
+    val Outline = Color(0xFF728B9F)
     val Error = Color(0xFFFFB4AB)
     val Amber = Color(0xFFEAC083)
 

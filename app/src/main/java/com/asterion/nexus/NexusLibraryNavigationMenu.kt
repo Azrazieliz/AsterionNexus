@@ -1,13 +1,7 @@
 package com.asterion.nexus
 
-/** Top-level Library navigation is deliberately distinct from file actions
- * and workspace tools. Legacy saved sections never add another menu item. */
+/** The sole visible workspace menu. Series is a contextual illustration sort, never a destination. */
 internal object NexusLibraryNavigationMenu {
-    val choices: List<String> = listOf("Home", "Folders", "Series")
-    fun label(choice: String): String = when (choice) {
-        "Home" -> "Home"
-        "Folders" -> "Folders"
-        "Series" -> "Series"
-        else -> error("Unknown Library navigation choice")
-    }
+    val choices: List<String> = listOf("Gallery", "Automation", "Astra", "Download")
+    fun label(choice: String): String = choice.also{require(it in choices)}
 }

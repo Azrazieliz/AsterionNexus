@@ -24,6 +24,17 @@ import java.util.concurrent.locks.ReentrantLock;
  */
 public final class FgDerivedPreviewCache {
     private static final int SHARDS=32, MAX_ENCODED=8*1024*1024;
+    // 1920×1080 (or rotated equivalent); source aspect ratio is preserved
+    // and square/wide sources remain bounded by the decoded pixel budget.
+    // The historical cache identity deliberately stays unchanged: formerly
+    // certified previews survive upgrades and need not be re-downloaded.
+    static final int PREVIEW_EDGE=1920;
+    static final long PREVIEW_PIXELS=2073600L;
+    static double previewScale(int width,int height){
+        if(width<1||height<1)throw new IllegalArgumentException("Invalid preview dimensions");
+        return Math.min(1.0,Math.min((double)PREVIEW_EDGE/Math.max(width,height),
+            Math.sqrt((double)PREVIEW_PIXELS/((double)width*height))));
+    }
     private static final long TEMPORARY_MS=5*60*1000L;
     // Cloud paths cannot contain NUL. The suffix is a migration hint only,
     // excluded from the canonical revision key used for both memory and disk.
@@ -206,8 +217,8 @@ public final class FgDerivedPreviewCache {
                 throw new IOException("Derived preview checksum mismatch");
             BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;
             BitmapFactory.decodeFile(file.getAbsolutePath(),bounds);
-            if(bounds.outWidth<=0||bounds.outHeight<=0||Math.max(bounds.outWidth,bounds.outHeight)>1440||
-               (long)bounds.outWidth*bounds.outHeight>1800000L)throw new IOException("Invalid derived dimensions");
+            if(bounds.outWidth<=0||bounds.outHeight<=0||Math.max(bounds.outWidth,bounds.outHeight)>PREVIEW_EDGE||
+               (long)bounds.outWidth*bounds.outHeight>PREVIEW_PIXELS)throw new IOException("Invalid derived dimensions");
             if(".webp".equals(extension)&&!"image/webp".equals(bounds.outMimeType))throw new IOException("Invalid WebP payload");
             long now=System.currentTimeMillis();
             if(now-file.lastModified()>=60000L)file.setLastModified(now);
@@ -367,7 +378,7 @@ public final class FgDerivedPreviewCache {
     }
     private static Bitmap bounded(Bitmap bitmap){
         int w=bitmap.getWidth(),h=bitmap.getHeight();
-        double ratio=Math.min(1.0,Math.min(1440.0/Math.max(w,h),Math.sqrt(1800000.0/((double)w*h))));
+        double ratio=previewScale(w,h);
         if(ratio>=1)return bitmap;
         Bitmap scaled=Bitmap.createScaledBitmap(bitmap,Math.max(1,(int)Math.floor(w*ratio)),Math.max(1,(int)Math.floor(h*ratio)),true);
         if(scaled!=bitmap)bitmap.recycle();

@@ -56,7 +56,6 @@ internal object NexusWritingLibrary {
         val record=JSONObject(receipt.readText());require(pending(record)==value)
         val native=record.getJSONObject("nativeResult")
         val index=NexusAnimationWriting.index(native,saved)
-        NexusIntegratedResults.verify(source,saved,signal)
         val registry=NexusRegistry(c)
         val kind=NexusWritingCreative.Request.read(record.getJSONObject("nativeResult").getJSONObject("creative")).kind
         // Preserve the old owner's ordinary text workflow; original autonomous
@@ -76,6 +75,15 @@ internal object NexusWritingLibrary {
         val guard=work?.let{NexusOriginalInitiative.powerWatch(c,signal,it)}
         guard.use{
         work?.let{NexusOriginalInitiative.checkInitiative(c,it,signal)}
+        val isNovel=autonomous&&kind==NexusWritingCreative.Kind.NOVEL
+        val stopping={signal.isCanceled||Thread.currentThread().isInterrupted}
+        val manuscriptProof=if(isNovel){
+            val directory=bookWork();require(directory.mkdirs()||directory.isDirectory)
+            NexusPrivateResumableHash.measure(source,File(directory,"authored-manuscript.sha.json"),
+                "nexus.authored-manuscript/1:${saved.id}:${saved.sha}",stopping).also{
+                require(it.bytes==saved.bytes&&it.requireCurrent()==saved.sha){"Retained generated content changed"}
+            }
+        }else{NexusIntegratedResults.verify(source,saved,signal);null}
         val key=if(autonomous&&kind==NexusWritingCreative.Kind.NOVEL)"writing/book/1/"+saved.locator+"/"+saved.sha
             else "writing/1/"+saved.locator+"/"+saved.sha
         val item=if(autonomous&&kind==NexusWritingCreative.Kind.NOVEL){
@@ -97,26 +105,43 @@ internal object NexusWritingLibrary {
                     already.mime=="application/epub+zip"&&registry.retainedOutput(already))
                 stage.delete();bookWork().deleteRecursively();already
             }else{
-                var verified=false
                 val legacy=prior!=null&&!prior.has("format")
                 if(prior?.has("format")==true)require(prior.getString("format")==NexusAuthoredEpubAssembly.FORMAT)
-                try{
-                    val proof=if(prior!=null&&prior.getString("source")==saved.sha&&prior.getString("index")==p.digest(index)&&stage.isFile&&
-                        NexusOriginalStore.matches(stage,prior.getLong("bytes"),prior.getString("sha")){signal.throwIfCanceled()}){
-                        // This exact EPUB was already independently opened by
-                        // the ordinary Reader. Reuse it after interrupted ingest.
-                        prior
+                run{
+                    val indexSha=p.digest(index)
+                    if(prior!=null)require(prior.getString("source")==saved.sha&&prior.getString("index")==indexSha)
+                    // Keep newly produced, verified bytes in the same
+                    // app-private generator file through ingest. Moving the
+                    // file into another directory would change its custody
+                    // stamp and unnecessarily force another full digest.
+                    val generated=File(bookWork(),"generated.edition.assembling").also{require(it.canonicalFile==it)}
+                    val retainedFile=if(!legacy&&prior?.optString("archiveStorage")=="generated"&&generated.isFile)generated
+                        else if(stage.isFile)stage else if(!legacy&&generated.isFile)generated else null
+                    val priorScope=prior?.optString("archiveRevision")?.takeIf{p.sha.matches(it)}?.let{
+                        NexusAuthoredEpubAssembly.archiveScope(saved.sha,it)
+                    }?:prior?.let{"nexus.authored-delivery/1:${saved.id}:${it.getString("sha")}"}
+                    var verifiedFile:File?=null
+                    var verifiedHash:NexusPrivateResumableHash.Measurement?=null
+                    if(prior!=null&&retainedFile!=null&&priorScope!=null&&retainedFile.length()==prior.getLong("bytes")){
+                        val measurement=NexusAuthoredEpubAssembly.measureArchive(retainedFile,bookWork(),priorScope,stopping)
+                        if(measurement.bytes==prior.getLong("bytes")&&measurement.requireCurrent()==prior.getString("sha")){
+                            verifiedFile=retainedFile;verifiedHash=measurement
+                        }
+                    }
+                    val proof=if(verifiedFile!=null){
+                        // The earlier complete member and Reader receipts
+                        // are bound to these exact unchanged bytes.
+                        checkNotNull(prior)
                     }else{
                         // Historical signed EPUBs retain their exact old
                         // encoding. New work uses the shared resumable ZIP64
-                        // writer and streamed OPF/NAV, with independently
-                        // authenticated actual members before Reader admission.
+                        // writer and streamed OPF/NAV.
                         val capacity=com.openlocal.office.core.BookArchive.PREFERRED_CHAPTER_SECTION_BYTES
                         val built=if(legacy)NexusAuthoredEpubAssembly.Candidate(stage,
                             NexusAuthoredBookEdition.build(source,stage,chapters,title,saved.sha,saved.created,capacity,
                                 {NexusPhoneBudget.spendable(root(c))},signal::throwIfCanceled))
                         else NexusAuthoredEpubAssembly.build(c,source,bookWork(),stage,chapters,title,saved.sha,saved.created,
-                            capacity,{signal.isCanceled||Thread.currentThread().isInterrupted},signal::throwIfCanceled)
+                            capacity,stopping,signal::throwIfCanceled)
                         val edition=built.edition
                         if(!legacy)NexusAuthoredEpubAssembly.verifyReader(c,bookWork(),built,signal::throwIfCanceled)
                         else com.openlocal.office.core.BookArchive(c,Uri.fromFile(built.file),true,null,
@@ -125,29 +150,48 @@ internal object NexusWritingLibrary {
                             edition.parts.forEachIndexed{i,part->signal.throwIfCanceled();require(book.chapterMember(i)==part.path);book.chapter(i)}
                         }
                         signal.throwIfCanceled()
-                        if(built.file!=stage)java.nio.file.Files.move(built.file.toPath(),stage.toPath(),
-                            java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-                        val next=JSONObject().put("source",saved.sha).put("index",p.digest(index)).put("sha",edition.sha).put("bytes",edition.bytes)
-                            .apply{if(!legacy)put("format",NexusAuthoredEpubAssembly.FORMAT)}
-                        if(prior!=null)require(p.same(prior,next))else NexusPhoneReview.save(mark,next)
+                        val scope=if(!legacy)NexusAuthoredEpubAssembly.archiveScope(saved.sha,checkNotNull(built.revision))
+                            else "nexus.authored-delivery/1:${saved.id}:${edition.sha}"
+                        val measured=built.measurement?:NexusAuthoredEpubAssembly.measureArchive(built.file,bookWork(),scope,stopping)
+                        require(measured.bytes==edition.bytes&&measured.requireCurrent()==edition.sha)
+                        verifiedFile=built.file;verifiedHash=measured
+                        val next=JSONObject().put("source",saved.sha).put("index",indexSha).put("sha",edition.sha).put("bytes",edition.bytes)
+                            .apply{if(!legacy){
+                                put("format",NexusAuthoredEpubAssembly.FORMAT)
+                                // Do not redefine an older signed mark.
+                                if(prior==null||prior.has("archiveRevision"))put("archiveRevision",built.revision)
+                                if(prior==null||prior.has("archiveStorage"))put("archiveStorage",if(built.file==generated)"generated"else "stage")
+                            }}
+                        if(prior!=null){
+                            require(prior.getString("source")==next.getString("source")&&prior.getString("index")==next.getString("index")&&
+                                prior.getString("sha")==next.getString("sha")&&prior.getLong("bytes")==next.getLong("bytes")&&
+                                prior.optString("format")==next.optString("format")&&
+                                (!prior.has("archiveRevision")||prior.getString("archiveRevision")==next.getString("archiveRevision")))
+                            // A previously missing derived stage may have been
+                            // reconstructed in the generator work directory.
+                            // This changes only its private location hint,
+                            // never the retained archive or Reader identity.
+                            if(prior.has("archiveStorage")&&prior.getString("archiveStorage")!=next.getString("archiveStorage"))
+                                NexusPhoneReview.save(mark,next)
+                            else require(p.same(prior,next))
+                        }else NexusPhoneReview.save(mark,next)
                         next
                     }
-                    verified=true
                     val name=title.replace(Regex("[\\p{Cntrl}/\\\\:*?\"<>|]")," ").trim().ifBlank{"Original novel"}
                     work?.let{NexusOriginalInitiative.checkInitiative(c,it,signal)}
                     val bytes=proof.getLong("bytes");val sha=proof.getString("sha")
-                    val retained=already?:stage.inputStream().use{stream->
+                    val exact=checkNotNull(verifiedFile);val measured=checkNotNull(verifiedHash)
+                    require(checkNotNull(manuscriptProof).requireCurrent()==saved.sha&&measured.bytes==bytes&&measured.requireCurrent()==sha)
+                    val retained=already?:exact.inputStream().use{stream->
                         val checked=object:FilterInputStream(stream){override fun read():Int{signal.throwIfCanceled();return super.read()};override fun read(b:ByteArray,off:Int,len:Int):Int{signal.throwIfCanceled();return super.read(b,off,len)}}
                         registry.ingest(checked,name+"-"+saved.sha.take(12)+".epub","application/epub+zip",KIND,"device",key,bytes,sha)
                     }
                     require(retained.sha256==sha&&retained.length==bytes&&registry.retainedOutput(retained))
                     stage.delete();bookWork().deleteRecursively();retained
-                }finally{
-                    // Legacy output has no incremental authoring journal.
-                    // New private ZIP work is retained only as a recoverable
-                    // pending publication, not a library or offline edition.
-                    if(!verified&&legacy)stage.delete()
                 }
+                // Failed or paused final SHA verification retains only the
+                // exact private derived staging file and hash frontier.
+                // Historical source/result artifacts are never removed.
             }
         }else registry.findSourceIdentity(KIND,"device",key)?:source.inputStream().use{stream->
             val checked=object:FilterInputStream(stream){override fun read():Int{signal.throwIfCanceled();return super.read()};override fun read(b:ByteArray,off:Int,len:Int):Int{signal.throwIfCanceled();return super.read(b,off,len)}}

@@ -220,9 +220,9 @@ object NexusFileDetails {
     /** Always bind a suggestion to the same selection as the manual score.
      * A remote alias is accepted only with its current authorized binding.
      * This second check is local: no network call or automatic acquisition. */
-    private fun suggestion(activity:Activity,uri:Uri,identity:Target):String{
+    private fun suggestion(activity:Activity,uri:Uri,identity:Target):StandaloneRuntime.GalleryRatingSuggestion?{
         val id=identity.coreId?:return identity.sha?.let{sha->
-            NexusPreferenceEvidence.suggestion(activity,sha){
+            NexusPreferenceEvidence.galleryAssessment(activity,sha){
                 val remote=identity.remote
                 when{
                     remote!=null->NexusCloudIdentity.knownForSelected(activity,uri,remote,allowLocalRead=false)==sha
@@ -232,9 +232,9 @@ object NexusFileDetails {
                     }?:true
                 }
             }
-        } ?: "Suggested rating: unknown · exact original not yet verified"
+        }
         val remote=identity.remote
-        val label=StandaloneRuntime.nexusRetainedRatingSuggestion(activity,id,identity.coreUri?:uri.toString())
+        val label=StandaloneRuntime.nexusRetainedRatingAssessment(activity,id,identity.coreUri?:uri.toString())
         identity.localSource?.let{check(StandaloneRuntime.nexusRatingSource(id)==it)}
         if(remote!=null){
             com.openlocal.office.core.FgTeraboxClient.forScope(activity,remote.account).requireScope(remote.account)
@@ -253,15 +253,16 @@ object NexusFileDetails {
      * hash an unindexed local file or start the recognition runtime. */
     internal fun ratingSummary(activity:Activity,uri:Uri,mime:String,includeEvidence:Boolean=false):String{
         val identity=identify(activity,uri,mime,metadataOnly=true)
-        val rating=if(identity.sha==null&&identity.coreId==null&&identity.remote==null)"Personal rating: unavailable"
-        else {
-            val scores=read(activity,uri,identity)
-            val manual=if(PersonalRating.isScore(scores.manual))"${scores.manual}/100" else if(scores.cleared)"Cleared" else "Unrated"
-            when{
-                scores.conflict->"Personal rating: conflicting owner judgements · open Rate to resolve"
-                scores.previous!=null->"Personal rating: $manual · earlier rating ${scores.previous}/100"
-                else->"Personal rating: $manual"
-            }
+        val scores=if(identity.sha==null&&identity.coreId==null&&identity.remote==null) null else read(activity,uri,identity)
+        val forecast=if(scores!=null&&!scores.conflict&&!PersonalRating.isScore(scores.manual))
+            runCatching{suggestion(activity,uri,identity)}.getOrNull() else null
+        if(forecast==null&&scores?.let{!PersonalRating.isScore(it.manual)&&!it.conflict}==true)
+            queueAssessment(activity,identity)
+        val rating=when{
+            scores?.conflict==true->"Rating: conflicting owner judgements · open Rate to resolve"
+            scores!=null&&PersonalRating.isScore(scores.manual)->"Rating: ${scores.manual}/100"
+            forecast!=null->"Rating: ${forecast.score}/100 · suggested"
+            else->"Rating: assessment pending"
         }
         if(!includeEvidence)return rating
         val evidence=identity.coreId?.let{id->
@@ -274,9 +275,6 @@ object NexusFileDetails {
         }
         return buildString{
             append(rating)
-            append("\n"+try{
-                suggestion(activity,uri,identity)
-            }catch(_:Exception){"Suggested rating unavailable · open Rate to retry"})
             fun group(title:String,values:List<String>,empty:String?=null){
                 if(values.isNotEmpty()||empty!=null)append("\n"+title+": "+values.joinToString().ifBlank{empty.orEmpty()})
             }
@@ -291,6 +289,10 @@ object NexusFileDetails {
                 append("\nRecognition: "+(evidence?.provenance?:"Awaiting analysis"))
             }
         }
+    }
+    private fun queueAssessment(activity:Activity,target:Target){
+        target.sha?.let{NexusLibraryPreferenceProjection.mark(activity,it,false)}
+        NexusPreferenceEvidence.nudge(activity)
     }
     private fun write(activity:Activity,uri:Uri,target:Target,score:Int){
         check(PersonalRating.isInput(score))
@@ -354,7 +356,20 @@ object NexusFileDetails {
     }
 
     internal fun showCloud(activity:Activity,uri:Uri,mime:String,title:String,changed:()->Unit){
-        showInternal(activity,uri,mime,title,null,changed=changed)
+        val selected=runCatching {
+            val file=FgTeraboxDocumentsProvider.scopedFile(uri)
+            val revision=checkNotNull(FgTeraboxDocumentsProvider.revisionForUri(uri))
+            NexusCloudTreeOrganization.Pick(file.scope,file.path,revision.objectId,false,file.size,revision.modified)
+        }.getOrElse{
+            AlertDialog.Builder(activity).setTitle("File changed").setMessage("Reopen Gallery to select its current revision.")
+                .setPositiveButton("Close",null).show();return
+        }
+        NexusCloudTreeActions.show(activity,listOf(selected),listOf(uri),changed)
+    }
+
+    /** Internal specialist entry; never called by ordinary Gallery or viewers. */
+    internal fun showSpecialist(activity:Activity,uri:Uri,mime:String?,title:String?){
+        showInternal(activity,uri,mime,title,null,specialistTools=true)
     }
 
     @JvmStatic fun show(activity:Activity,uri:Uri,mime:String?,title:String?){
@@ -401,7 +416,8 @@ object NexusFileDetails {
     private fun showInternal(activity:Activity,uri:Uri,mime:String?,title:String?,open:Runnable?,
                              ratingOnly:Boolean=false,panel:ViewerPanel?=null,observed:NexusObservedDeviceImage?=null,
                              device:NexusDeviceOrganization.RetainedDocument?=null,
-                             refreshDeviceFolder:(()->Unit)?=null,changed:()->Unit={}):android.view.View?{
+                             refreshDeviceFolder:(()->Unit)?=null,changed:()->Unit={},
+                             specialistTools:Boolean=false):android.view.View?{
         val type=NexusFileOpen.resolveMime(mime?:activity.contentResolver.getType(uri),title)
         lateinit var dialog:AlertDialog
         fun visible()=panel?.visible?:dialog.isShowing
@@ -425,7 +441,7 @@ object NexusFileDetails {
         }
         val scoreDenominator=design.text(activity,"/100",16f,design.secondary).apply{includeFontPadding=false}
         val suggestionText=if(panel==null||ratingOnly)
-            design.text(activity,"Checking the suggested rating…",14f,design.secondary).apply{
+            design.text(activity,"Assessing…",14f,design.secondary).apply{
                 setPadding(0,design.px(activity,4),0,design.px(activity,4))
                 setSingleLine(false)
                 maxLines=6
@@ -454,7 +470,7 @@ object NexusFileDetails {
         val increase=adjustButton("+","Increase personal rating by one")
         val neutralScore=adjustButton("0 · Neutral","Select neutral personal rating, distinct from clear")
         if(panel==null||ratingOnly){
-            ratingContent.addView(design.text(activity,"Your rating",14f,design.secondary,true))
+            ratingContent.addView(design.text(activity,"Rating",14f,design.secondary,true))
             ratingContent.addView(LinearLayout(activity).apply{
                 orientation=LinearLayout.HORIZONTAL;gravity=android.view.Gravity.BOTTOM
                 addView(scoreNumber);addView(scoreDenominator)
@@ -482,7 +498,17 @@ object NexusFileDetails {
         }
         if(panel==null||ratingOnly)body.addView(ratingContent,design.lp(activity))
         var uploadButton:android.widget.Button?=null
-        if(!ratingOnly){
+        // Gallery's ordinary surface must not mount the historical toolbox.
+        // The underlying specialist functions remain available to their own
+        // workflows; opening an original is not an edit or publication grant.
+        if(!ratingOnly&&!specialistTools&&uri.authority==FgTeraboxDocumentsProvider.AUTHORITY){
+            body.addView(android.widget.Button(activity).apply{
+                text="File actions"
+                setOnClickListener{showCloud(activity,uri,type,title?:"File"){if(visible())closeSheet();changed()}}
+            })
+            styleActions(body)
+        }
+        if(!ratingOnly&&specialistTools){
         if(panel==null)section(body,"File actions")
         if(NexusCardMarker.possible(type,title.orEmpty()))body.addView(android.widget.Button(activity).apply{
             text=NexusCardMarker.ACTION
@@ -881,36 +907,25 @@ object NexusFileDetails {
             }
             save.isEnabled=false;neutral.isEnabled=open!=null
             var suggestionJob:kotlinx.coroutines.Job?=null
-            fun showSuggestion(identity:Target){
+            fun showSuggestion(identity:Target,manual:Boolean){
                 val view=suggestionText?:return
                 suggestionJob?.cancel()
                 view.setOnClickListener(null)
-                view.text="Checking the suggested rating…"
+                view.visibility=android.view.View.GONE
+                if(manual)return // one authoritative score, not a second rating display
                 suggestionJob=reads.launch{
                     try{
-                        val label=NexusMetadataRead.read{suggestion(activity,uri,identity)}
-                        if(visible()&&target===identity&&!activity.isFinishing&&!activity.isDestroyed)
-                            view.text=label
-                        val id=identity.coreId
-                        if(id!=null&&identity.boundCloud&&!label.startsWith("Learned preference:")&&!label.startsWith("Suggested personal rating:")){
-                            val updated=try{
-                                kotlinx.coroutines.runInterruptible(kotlinx.coroutines.Dispatchers.IO){
-                                    val expected=StandaloneRuntime.nexusRatingSource(id)
-                                    if(expected==null||!StandaloneRuntime.nexusPersonalEvidenceUseful(activity,id))null
-                                    else if(StandaloneRuntime.nexusPrepareComparisonFingerprint(id,expected,personalEvidence=true)==null)null
-                                    else suggestion(activity,uri,identity)
-                                }
-                            }catch(cancelled:CancellationException){throw cancelled}
-                            catch(_:Exception){null}
-                            if(updated!=null&&visible()&&target===identity&&!activity.isFinishing&&!activity.isDestroyed)
-                                view.text=updated
+                        val estimate=NexusMetadataRead.read{suggestion(activity,uri,identity)}
+                        if(estimate==null)kotlinx.coroutines.runInterruptible(kotlinx.coroutines.Dispatchers.IO){queueAssessment(activity,identity)}
+                        if(visible()&&target===identity&&!activity.isFinishing&&!activity.isDestroyed&&selected==null){
+                            scoreNumber.text=estimate?.score?.toString()?:"—"
+                            if(estimate!=null)slider.progress=estimate.score-PersonalRating.MIN
+                            status.text=if(estimate!=null)"Suggested · change to save your judgement" else "Assessment pending"
                         }
                     }catch(cancelled:CancellationException){throw cancelled}
                     catch(_:Exception){
-                        if(visible()&&target===identity&&!activity.isFinishing&&!activity.isDestroyed){
-                            view.text="Suggested rating unavailable · tap to retry"
-                            view.setOnClickListener{showSuggestion(identity)}
-                        }
+                        if(visible()&&target===identity&&!activity.isFinishing&&!activity.isDestroyed&&selected==null)
+                            status.text="Assessment pending · reopen to retry"
                     }
                 }
             }
@@ -945,7 +960,7 @@ object NexusFileDetails {
                         saving=false;ratingControls(true);neutral.isEnabled=true
                         result.onSuccess{resolved->
                             target=resolved
-                            showSuggestion(resolved)
+                            showSuggestion(resolved,PersonalRating.isScore(value))
                             selected=null;scoreNumber.text=if(!PersonalRating.isScore(value))"—" else value.toString()
                             status.text=if(!PersonalRating.isScore(value))"Not rated" else "Saved"
                         }.onFailure{
@@ -988,7 +1003,7 @@ object NexusFileDetails {
                         }
                         if(!visible()||activity.isFinishing||activity.isDestroyed)return@launch
                         target=identity
-                        showSuggestion(identity)
+                        showSuggestion(identity,scores.conflict||PersonalRating.isScore(scores.manual))
                         val displayed=scores.manual.takeIf(PersonalRating::isScore)
                         slider.progress=(displayed?:0)-PersonalRating.MIN
                         scoreNumber.text=displayed?.toString()?:"—"
@@ -998,7 +1013,7 @@ object NexusFileDetails {
                             displayed!=null->"Saved"
                             scores.cleared->"Rating cleared"
                             scores.previous!=null->"Previous rating: ${scores.previous}/100 · not a current judgement"
-                            else->"Not rated"
+                            else->"Assessment pending"
                         }
                     }catch(cancelled:CancellationException){throw cancelled}
                     catch(failure:Exception){

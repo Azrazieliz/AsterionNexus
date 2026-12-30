@@ -17,6 +17,7 @@ import kotlin.math.*
  * Restore ink from the surrounding fill and retain ambiguous areas for review. */
 internal object NexusComicEdition {
     fun supports(mime:String)=mime in setOf("application/vnd.comicbook+zip","application/x-cbz","application/zip","application/x-zip-compressed")||NexusRarBook.supported(mime)
+    internal const val LETTERING_POLICY="enclosed-dialogue-only/1"
     private const val MAX_COMPONENT=240_000
     private data class Line(val id:Int,val text:String,val confidence:Double,val box:Rect)
     private data class Bubble(val box:Rect,val color:Int)
@@ -135,7 +136,7 @@ internal object NexusComicEdition {
                 .put("source_language",language)
             }
             val groups=linkedMapOf<Rect,Pair<Bubble,MutableList<Line>>>()
-            val localLines=mutableListOf<Line>()
+            val retainedOutside=mutableListOf<Line>()
             val recognized=mutableListOf<Line>()
             fun rect(r:Rect)=JSONArray(listOf(r.left,r.top,r.right,r.bottom))
             fun evidence(line:Line)=JSONObject().put("region",line.id).put("rect",rect(line.box))
@@ -152,56 +153,38 @@ internal object NexusComicEdition {
                 if(box.width()<=2||box.height()<=2||region.confidence<0.85){
                     unresolved.put(evidence(line).put("reason","Uncertain OCR or invalid lettering geometry"));continue
                 }
+                // Do not infer dialogue merely from a recognized glyph. The
+                // only automatic mutation surface is a geometrically enclosed
+                // bubble; exposed signs, effects and surrounding artwork are
+                // retained, even when the OCR finds readable foreign words.
+                val safe=bubble(line,w,h,pixel,stop)
+                if(safe==null){retainedOutside.add(line);continue}
                 val detectedLanguage=NexusTranslationQueue.scriptEvidence(region.text)
                 if(detectedLanguage.mixed||detectedLanguage.language!=null&&detectedLanguage.language!=language){
-                    unresolved.put(evidence(line).put("reason","Conflicting source language; confirm original wording"));continue
+                    unresolved.put(evidence(line).put("reason","Conflicting source language inside a speech bubble; confirm original wording"));continue
                 }
-                val safe=bubble(line,w,h,pixel,stop)
-                if(safe==null){localLines.add(line);continue}
                 val existing=groups.getOrPut(safe.box){safe to mutableListOf()}
                 existing.second.add(line)
             }
             if(result.boxesDetected>result.regions.size)unresolved.put(JSONObject().put("reason","Unrecognized text regions").put("count",result.boxesDetected-result.regions.size))
-            // Recover only local predictable backgrounds for OCR regions
-            // that were not admitted to a flat enclosed bubble. Group
-            // neighboring aligned columns/lines conservatively, then check
-            // the entire expanded region (including inter-line gaps).
-            val localGroups=mutableListOf<MutableList<Line>>()
+            // The complete dialogue schedule includes ONLY enclosed
+            // speech regions; open lettering cannot authorize inpainting.
             fun vertical(line:Line)=language in setOf("ja","zh")&&line.box.height()>line.box.width()*1.5
-            fun adjacent(a:Line,b:Line):Boolean{
-                if(vertical(a)!=vertical(b))return false
-                val p=a.box;val q=b.box
-                val v=vertical(a)
-                val overlap=if(v)minOf(p.bottom,q.bottom)-maxOf(p.top,q.top)
-                    else minOf(p.right,q.right)-maxOf(p.left,q.left)
-                val extent=if(v)minOf(p.height(),q.height()) else minOf(p.width(),q.width())
-                val gap=if(v)maxOf(p.left,q.left)-minOf(p.right,q.right)
-                    else maxOf(p.top,q.top)-minOf(p.bottom,q.bottom)
-                val minor=if(v)minOf(p.width(),q.width()) else minOf(p.height(),q.height())
-                return overlap>=extent*0.65&&gap>=0&&gap<=minOf(40,minor)
-            }
-            for(line in localLines.sortedWith(compareBy<Line>{it.box.top}.thenBy{if(language=="ja")-it.box.left else it.box.left})){
-                val group=localGroups.singleOrNull{g->g.size<16&&g.any{adjacent(it,line)}}
-                if(group==null)localGroups.add(mutableListOf(line))else group.add(line)
-            }
-            // Build the complete page schedule before translating anything.
-            // Otherwise the shape of the background would force even the
-            // first caption to be translated after the final closed bubble.
-            data class Dialogue(val safe:Bubble?,val lines:List<Line>,val block:NexusComicDialogue.Block)
-            fun dialogue(safe:Bubble?,lines:List<Line>):Dialogue {
-                val bounds=safe?.box?:Rect(lines.first().box).apply{lines.drop(1).forEach{union(it.box)}}
+            data class Dialogue(val safe:Bubble,val lines:List<Line>,val block:NexusComicDialogue.Block)
+            fun dialogue(safe:Bubble,lines:List<Line>):Dialogue {
+                val bounds=safe.box
                 val stamp=lines.sortedBy{it.id}.joinToString(","){
                     it.id.toString()+":"+NexusComicReviewPolicy.regionKey(it.text,rect(it.box).toString())
                 }
-                val id=NexusLorePolicy.digest("$language:$w:$h:"+(safe!=null)+":"+rect(bounds)+":"+stamp)
+                val id=NexusLorePolicy.digest("$language:$w:$h:true:"+rect(bounds)+":"+stamp)
                 return Dialogue(safe,lines,NexusComicDialogue.Block(id,bounds.left,bounds.top,bounds.right,bounds.bottom))
             }
-            val candidates=groups.values.map{dialogue(it.first,it.second)}+localGroups.map{dialogue(null,it)}
+            val candidates=groups.values.map{dialogue(it.first,it.second)}
             val byKey=candidates.associateBy{it.block.key}
             fun layout(blocks:List<NexusComicDialogue.Block>)=NexusComicDialogue.plan(blocks,language,stop){x,start,end,from,to->
                 NexusComicDialogue.gutter(x,start,end,from,to,pixel)
             }
-            val untouched=recognized.filter{!NexusTranslationQueue.hasCjk(it.text)}.map{line->
+            val untouched=recognized.filter{!NexusTranslationQueue.hasCjk(it.text)||it in retainedOutside}.map{line->
                 val key=NexusLorePolicy.digest("observed-source:"+language+":"+w+":"+h+":"+line.id+":"+
                     NexusComicReviewPolicy.regionKey(line.text,rect(line.box).toString()))
                 key to line
@@ -218,11 +201,11 @@ internal object NexusComicEdition {
                 else sourcePlan).withOwner(order)
             val sourceLayout=completeLayout.receipt()
                 .put("untouched",JSONArray(untouched.map{(key,line)->JSONObject().put("key",key)
-                    .put("rect",rect(line.box)).put("source",line.text)}))
+                    .put("rect",rect(line.box)).put("source",line.text)
+                    .put("outside_dialogue",line in retainedOutside)}))
             fun readingLines(d:Dialogue):List<Line>{
                 val lines=d.lines
-                val verticalOrder=if(d.safe!=null)language in setOf("ja","zh")&&lines.count{it.box.height()>it.box.width()*1.5}*2>=lines.size
-                    else lines.all(::vertical)
+                val verticalOrder=language in setOf("ja","zh")&&lines.count(::vertical)*2>=lines.size
                 return if(verticalOrder)lines.sortedWith(compareByDescending<Line>{it.box.centerX()}.thenBy{it.box.top})
                     else lines.sortedWith(compareBy<Line>{it.box.top}.thenBy{it.box.left})
             }
@@ -262,7 +245,6 @@ internal object NexusComicEdition {
                         .put("reason","Chinese in-bubble reading line direction is unresolved"))
                     continue
                 }
-                if(safe!=null){
                     fun reject(reason:String){for(line in lines)unresolved.put(evidence(line).put("dialogue_key",dialogueKey).put("reason",reason))}
                     if(groups.keys.any{it!=safe.box&&Rect.intersects(it,safe.box)}){reject("Overlapping bubble geometry");continue}
                     val region=Rect(lines.first().box)
@@ -344,84 +326,10 @@ internal object NexusComicEdition {
                     replaced.put(wordingEvidence().put("english",text).put("rect",rect(changed))
                         .put("lettering",layer.evidence).put("restoration",JSONObject().put("method","enclosed-fill-ink-mask/1")))
                     accepted(source,text)
-                    continue
-                }
-                val ordered=readingLines(byKey.getValue(dialogueKey))
-                val source=sources.getValue(dialogueKey)
-                val geometry=JSONArray(ordered.map{rect(it.box)})
-                val key=NexusComicReviewPolicy.regionKey(source,geometry.toString())
-                val region=Rect(ordered.first().box)
-                ordered.drop(1).forEach{region.union(it.box)}
-                val margin=maxOf(5,minOf(16,minOf(region.width(),region.height())/5))
-                val patch=pad(region,margin,w,h)
-                fun row()=JSONObject().put("dialogue_key",dialogueKey).put("key",key).put("regions",JSONArray(ordered.map{it.id}))
-                    .put("source",source).put("source_rect",rect(region)).put("rect",rect(region))
-                    .put("geometry",geometry).put("editable_wording",true)
-                fun reject(reason:String,english:String?=null){
-                    unresolved.put(row().put("reason",reason).put("english",english?:JSONObject.NULL))
-                }
-                if(patch.width().toLong()*patch.height()>NexusComicLetteringMask.MAX_PIXELS||
-                    groups.keys.any{Rect.intersects(it,patch)}||
-                    recognized.any{other->ordered.none{it.id==other.id}&&Rect.intersects(patch,other.box)}){
-                    reject("Adjacent artwork or lettering evidence overlaps the local reconstruction");continue
-                }
-                val pw=patch.width();val ph=patch.height()
-                val pixels=IntArray(pw*ph)
-                original.getPixels(pixels,0,pw,patch.left,patch.top,pw,ph)
-                val boxes=ordered.map{line->NexusComicLetteringMask.Box(line.box.left-patch.left,line.box.top-patch.top,
-                    line.box.right-patch.left,line.box.bottom-patch.top)}
-                val mask=NexusComicLetteringMask.plan(pixels,pw,ph,boxes,stop)
-                if(mask==null){reject("Local artwork is not independently predictable; original lettering retained");continue}
-                val text=try{corrected(key,source)?:infer(source)}
-                    catch(e:InterruptedException){throw e}
-                    catch(e:InterruptedIOException){throw e}
-                    catch(e:Exception){reject("Translation or approved lore needs review");continue}
-                if(text.isBlank()||NexusTranslationQueue.hasCjk(text)){reject("Incomplete English text",text);continue}
-                // Keep the text inside the proven background extent. A
-                // contrast failure cannot be repaired by an opaque box.
-                val lettering=Rect(region)
-                val padding=maxOf(1,minOf(lettering.width(),lettering.height())/20)
-                val aw=lettering.width()-2*padding;val ah=lettering.height()-2*padding
-                if(aw<=0||ah<=0){reject("Insufficient lettering area",text);continue}
-                val ink=if(mask.lightInk)Color.WHITE else Color.BLACK
-                fun luminance(p:Int):Double{
-                    fun linear(v:Int):Double{val s=v/255.0;return if(s<=0.04045)s/12.92 else ((s+0.055)/1.055).pow(2.4)}
-                    return 0.2126*linear(Color.red(p))+0.7152*linear(Color.green(p))+0.0722*linear(Color.blue(p))
-                }
-                val inkLum=luminance(ink)
-                val contrast=(lettering.top until lettering.bottom).all{y->(lettering.left until lettering.right).all{x->
-                    val background=luminance(mask.background[(y-patch.top)*pw+x-patch.left])
-                    (maxOf(background,inkLum)+0.05)/(minOf(background,inkLum)+0.05)>=4.5
-                }}
-                if(!contrast){reject("English lettering has insufficient local contrast",text);continue}
-                val largest=maxOf(10,ordered.map{minOf(it.box.width(),it.box.height())}.average().roundToInt())
-                val layer=NexusComicInk.fit(text,ink,lettering,padding,largest,stop)
-                if(layer==null){reject("No verified complete fit inside the restored area",text);continue}
-                layer.use {
-                    // Do not erase original ink before an actual complete,
-                    // unclipped native glyph raster is available.
-                    for(i in pixels.indices){
-                        if(i%4096==0&&stop())throw InterruptedIOException("Comic edition paused")
-                        if(mask.mask[i])out.setPixel(patch.left+i%pw,patch.top+i/pw,mask.background[i])
-                    }
-                    layer.apply(canvas)
-                }
-                val changed=pad(region,1,w,h)
-                replaced.put(row().put("english",text).put("rect",rect(changed))
-                    .put("lettering",layer.evidence)
-                    .put("restoration",JSONObject().put("method",mask.method)
-                        .put("period_x",if(mask.periodX>0)mask.periodX else JSONObject.NULL)
-                        .put("period_y",if(mask.periodY>0)mask.periodY else JSONObject.NULL)
-                        .put("direction",mask.direction?:JSONObject.NULL)
-                        .put("changed_ink_pixels",mask.pixels).put("held_out_pixels",mask.heldOut)
-                        .put("held_out_mean_channel_error",mask.heldOutMean).put("held_out_max_channel_error",mask.heldOutMaximum)
-                        .put("ink",if(mask.lightInk)"light" else "dark")
-                        .put("status","visual_review_required")))
-                accepted(source,text)
             }
             return out to JSONObject().put("width",w).put("height",h).put("replaced",replaced).put("unresolved",unresolved)
                 .put("ocr_model",result.modelId).put("ocr_version",result.modelVersion).put("detected",result.boxesDetected)
-                .put("source_language",language).put("dialogue_order",schedule.receipt()).put("source_layout",sourceLayout)
+                .put("source_language",language).put("lettering_policy",LETTERING_POLICY).put("dialogue_order",schedule.receipt()).put("source_layout",sourceLayout)
         }catch(e:Throwable){out.recycle();throw e}
     }
     private fun atomic(file:File,bytes:ByteArray){
@@ -466,6 +374,7 @@ internal object NexusComicEdition {
             NexusComicResources.directory(context,count)
             fun retained(i:Int)=NexusTranslationCheckpoint.retainedPage(File(work,"comic-"+i+".json"),8*1024*1024,stop,{proof->
                 proof.getString("source")==item.sha256&&proof.getString("revision")==revision&&proof.getInt("page")==i&&
+                    proof.optString("lettering_policy")==LETTERING_POLICY&&
                     proof.getInt("width")>0&&proof.getInt("height")>0&&proof.getJSONArray("replaced").length()<=10000&&
                     proof.getJSONArray("unresolved").length()<=10000&&
                     proof.getJSONObject("pixel_readback").getString("type")=="native-png-argb-stripes/1"&&

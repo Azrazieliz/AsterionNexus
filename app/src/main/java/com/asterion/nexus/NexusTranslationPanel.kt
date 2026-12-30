@@ -346,7 +346,7 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
                 action("Pause translation"){stop(value,false)}
             }else{
                 if(job!=null && NexusTranslationQueue.canRetry(job) && NexusTranslationQueue.supportsEdition(value.book.mime)&&
-                    (job.language!="zh"||NexusMarianEngine.optionalChineseCandidate(app)))
+                    (job.language!="zh"||NexusMarianEngine.chineseModelAvailable(app)))
                     action(if(state=="paused")"Resume translation" else "Retry translation",true){
                         observe(value,{queue.retry(sha,it.book.id,checkNotNull(it.job))})
                     }
@@ -358,7 +358,7 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
                     else->"Confirm source language"
                 },start){
                     AlertDialog.Builder(activity).setTitle("Source language")
-                        .setItems(arrayOf("Japanese → English draft","Korean → English draft",if(NexusMarianEngine.optionalChineseCandidate(app))"Chinese → English draft" else "Chinese · index only")){_,index->
+                        .setItems(arrayOf("Japanese → English draft","Korean → English draft",if(NexusMarianEngine.chineseModelAvailable(app))"Chinese → English draft" else "Chinese → English (translation resources unavailable)")){_,index->
                             val language=listOf("ja","ko","zh")[index]
                             observe(value,{
                                 queue.confirmLanguage(sha,language,it.book.id,it.job)

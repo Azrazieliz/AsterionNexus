@@ -55,7 +55,12 @@ internal object NexusComicOutputProof {
         check(opts.outWidth==w&&opts.outHeight==h&&opts.outMimeType=="image/png"){"Lettered page dimensions changed."}
         val changed=report.getJSONArray("replaced")
         val boxes=areas(changed,w,h,true)
-        val unknown=areas(report.getJSONArray("unresolved"),w,h,false)
+        val protected=JSONArray()
+        val unresolvedRows=report.getJSONArray("unresolved")
+        for(i in 0 until unresolvedRows.length())protected.put(unresolvedRows.getJSONObject(i))
+        val unchanged=report.optJSONObject("source_layout")?.optJSONArray("untouched")
+        if(unchanged!=null)for(i in 0 until unchanged.length())protected.put(unchanged.getJSONObject(i))
+        val unknown=areas(protected,w,h,false)
         val counts=LongArray(boxes.size)
         val source=IntArray(minOf(4096,w))
         val active=mutableListOf<Area>()

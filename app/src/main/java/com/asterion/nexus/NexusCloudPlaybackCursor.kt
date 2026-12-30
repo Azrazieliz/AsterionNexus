@@ -30,8 +30,8 @@ data class NexusCloudPlaybackCursor(
             require(boundary.isEmpty())
             if(directoryOrder.isEmpty())require(NexusFolderPolicy.directChild(folder,after))
             else{
-                require(directoryOrder in NexusFolderViewPolicy.orders&&after.length<=16384)
-                require(NexusFolderPolicy.directChild(folder,JSONObject(after).getString("path")))
+                require((directoryOrder in NexusFolderViewPolicy.orders||directoryOrder in NexusGalleryProjection.orders)&&after.length<=16384)
+                if(!NexusGalleryProjection.isCursor(after)) require(NexusFolderPolicy.directChild(folder,JSONObject(after).getString("path")))
             }
         }
         else require(directoryOrder.isEmpty()&&after.isEmpty()&&boundary.matches(Regex("[a-f0-9]{64}")))
@@ -63,11 +63,12 @@ data class NexusCloudPlaybackCursor(
         val result=if(generation>0){
             FgTeraboxSearchIndex(context,client,scope,null).use{index->
                 folderId?.let{index.requireCompatibleFolder(folder,it)}
-                val retained=(if(directoryOrder.isEmpty())index.retainedDirectoryPage(folder,after,FgTeraboxClient.pageSize(),generation)
+                val retained=(if(NexusGalleryProjection.isCursor(after))NexusGalleryProjection.read(context,scope,folder,after,FgTeraboxClient.pageSize())
+                    else if(directoryOrder.isEmpty())index.retainedDirectoryPage(folder,after,FgTeraboxClient.pageSize(),generation)
                     else index.retainedDirectoryView(folder,after,FgTeraboxClient.pageSize(),generation,directoryOrder,filterName,minimum,maximum))
                     ?:throw IOException("Retained directory no longer available")
                 val rows=retained.rows.mapNotNull{row->
-                    require(row.scope==scope&&NexusFolderPolicy.directChild(folder,row.path)){"Directory source changed"}
+                    require(row.scope==scope&&(NexusFolderPolicy.directChild(folder,row.path)||NexusGalleryProjection.isCursor(after)&&row.path.startsWith(folder.trimEnd('/')+"/"))){"Directory source changed"}
                     if(row.kind=="folder"||row.size<0)null
                     else matching(row.path,row.name,row.size,row.modified,row.objectId,row.checksum)
                 }

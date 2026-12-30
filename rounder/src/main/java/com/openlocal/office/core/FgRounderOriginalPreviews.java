@@ -165,8 +165,7 @@ public final class FgRounderOriginalPreviews {
                 int width=info.getSize().getWidth(),height=info.getSize().getHeight();
                 if(width<1||height<1)
                     throw new IllegalArgumentException("Invalid preview dimensions");
-                double ratio=Math.min(1.0,Math.min(1440.0/Math.max(width,height),
-                    Math.sqrt(1800000.0/((double)width*height))));
+                double ratio=FgDerivedPreviewCache.previewScale(width,height);
                 if(ratio<1.0)decoder.setTargetSize(Math.max(1,(int)Math.floor(width*ratio)),
                     Math.max(1,(int)Math.floor(height*ratio)));
                 decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);

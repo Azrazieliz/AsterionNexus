@@ -6,7 +6,7 @@ import org.junit.Test
 class NexusNavigationFrameTest {
     @Test fun retiredCollectionsAlwaysReturnToOriginalLibraryWithoutGroupQuery(){
         val library=NexusNavigationFrame("Library","Books","",true,"owner",false)
-        for(route in listOf("Collections","Core:Collections")){
+        for(route in listOf("Collections","Core:Collections","Home","Home:Shelves","Library:Series","Library:RetainedSearch","Library:Search")){
             val stale=library.copy(section=route,query="old virtual group",search=true,focus="legacy")
             assertEquals(library,stale.withoutRetiredCollection())
             assertEquals(library,NexusNavigationFrame.decode(stale.encode()))
@@ -22,14 +22,14 @@ class NexusNavigationFrameTest {
         assertEquals("Library",NexusNavigationFrame.destination(privateSearch.section))
         assertEquals("Downloading",NexusNavigationFrame.destination(external.section))
         assertEquals(external,NexusNavigationFrame.resumeDestination(external,privateSearch))
-        assertEquals(privateSearch,NexusNavigationFrame.resumeDestination(privateSearch,external))
+        assertEquals(privateSearch.copy(section="Library",query="",search=false),NexusNavigationFrame.resumeDestination(privateSearch,external))
     }
     @org.junit.Test fun directDestinationSwitchRestoresTheWholeInnerContext(){
         val requested=NexusNavigationFrame("Modules","All","",true,"",false)
         val saved=NexusNavigationFrame("Acquire:Pixiv","Images","artist",true,"owner",true)
         assertEquals(saved,NexusNavigationFrame.resumeDestination(requested,saved))
         val library=NexusNavigationFrame("Library:RetainedSearch","Books","Tea",true,"owner",true)
-        assertEquals(library,NexusNavigationFrame.resumeDestination(library.copy(section="Library",query=""),library))
+        assertEquals(library.copy(section="Library",query="",search=false),NexusNavigationFrame.resumeDestination(library.copy(section="Library",query=""),library))
         assertEquals(requested,NexusNavigationFrame.resumeDestination(requested,library))
         assertEquals("Astra",NexusNavigationFrame.destination("Astra:Writer"))
     }
@@ -40,7 +40,7 @@ class NexusNavigationFrameTest {
             val requested=review.copy(section="Library")
             assertEquals(saved.copy(section="Library",query="",search=false),
                 NexusNavigationFrame.explicitRoute(review,"Library",saved))
-            assertEquals(saved,NexusNavigationFrame.resumeDestination(requested,saved))
+            assertEquals(saved.withoutRetiredCollection(),NexusNavigationFrame.resumeDestination(requested,saved))
         }
         assertEquals(review.copy(section="Library",query="",search=false),
             NexusNavigationFrame.explicitRoute(review,"Library",review.copy(section="Search",account="other")))
@@ -85,9 +85,9 @@ class NexusNavigationFrameTest {
         assertEquals(requested,NexusNavigationFrame.explicitRoute(now,"Library",now.copy(cloud=false,account="")))
         val aggregate=requested.copy(account="")
         assertEquals(aggregate,NexusNavigationFrame.explicitRoute(now,"Library",aggregate))
-        assertEquals("Folders",NexusNavigationFrame.libraryChoice("CoreGallery"))
-        assertEquals("Folders",NexusNavigationFrame.libraryChoice("Library"))
-        assertEquals("Home",NexusNavigationFrame.libraryChoice("Home"))
+        assertEquals("Gallery",NexusNavigationFrame.libraryChoice("CoreGallery"))
+        assertEquals("Gallery",NexusNavigationFrame.libraryChoice("Library"))
+        assertEquals("Gallery",NexusNavigationFrame.libraryChoice("Home"))
         for(route in listOf("Library:DeviceFolders","Library:RetainedSearch","Library:Search","Collections"))
             assertNull(NexusNavigationFrame.libraryChoice(route))
     }
@@ -101,7 +101,7 @@ class NexusNavigationFrameTest {
         assertEquals(folders,NexusNavigationFrame.resumeDestination(folders.copy(section="Home"),retained["Library"]))
         assertEquals(folders.copy(query="",search=false),NexusNavigationFrame.explicitRoute(transfers,"Library",retained["Library"]))
         retained.clear()
-        val home=folders.copy(section="Home",query="",search=false)
+        val home=folders.copy(section="Library",query="",search=false)
         assertEquals(home,folders.returnTarget(home,::remember))
         assertNull(home.returnTarget(null,::remember))
         assertTrue(retained.isEmpty())
@@ -136,7 +136,7 @@ class NexusNavigationFrameTest {
         for(screen in listOf("Core:AdvancedSearch","Library:DeviceFolders","Collections","Acquire:Pixiv",
             "Core:PluginManager","Indexed sources:site"))
             assertNull(NexusNavigationFrame.visibleChoice(screen))
-        for((screen,label) in mapOf("Library" to "Folders","Review:files" to "Review","Creators" to "Modules",
+        for((screen,label) in mapOf("Library" to "Gallery","Review:files" to "Review","Creators" to "Modules",
             "Activity" to "Activity","Transfers" to "Transfers","Astra:Art" to "Art"))
             assertEquals(label,NexusNavigationFrame.visibleChoice(screen))
     }

@@ -252,6 +252,39 @@ public final class SeekableZip implements Closeable {
             @Override public void reset()throws IOException{throw new IOException("Verified ZIP stream cannot reset");}
         };
     }
+    /** Reconcile the ZIP64 local size fields against the independently
+     * indexed central record. A sentinel is a requirement for a real ZIP64
+     * extra, not permission to ignore an omitted or contradictory extent.
+     * The caller skips this check only for a legitimate streaming data
+     * descriptor: its local sizes/CRC are intentionally not authoritative. */
+    private static void requireLocalSizes(byte[] header,byte[] extras,Record r)throws IOException{
+        long packed=u32(header,18),unpacked=u32(header,22);
+        boolean packed64=packed==0xffffffffL,unpacked64=unpacked==0xffffffffL;
+        if(packed64||unpacked64){
+            boolean found=false;
+            for(int at=0;at<extras.length;){
+                if(extras.length-at<4)throw new IOException("Truncated local ZIP extra");
+                int id=u16(extras,at),bytes=u16(extras,at+2);at+=4;
+                if(bytes>extras.length-at)throw new IOException("Invalid local ZIP extra extent");
+                if(id==1){
+                    if(found)throw new IOException("Duplicate local ZIP64 extent");
+                    found=true;
+                    // Unlike the central-directory ZIP64 extra, a local
+                    // header's size extra contains BOTH 64-bit lengths in
+                    // order even when only one ordinary size is a sentinel.
+                    if(bytes<16)throw new IOException("Missing local ZIP64 lengths");
+                    long localUnpacked=u64(extras,at),localPacked=u64(extras,at+8);
+                    if(!unpacked64&&unpacked!=localUnpacked||!packed64&&packed!=localPacked)
+                        throw new IOException("Contradictory ordinary and ZIP64 local lengths");
+                    unpacked=localUnpacked;packed=localPacked;
+                }
+                at+=bytes;
+            }
+            if(!found)throw new IOException("Missing local ZIP64 extra");
+        }
+        if(packed!=r.packed||unpacked!=r.unpacked||u32(header,14)!=r.entry.getCrc())
+            throw new IOException("ZIP local CRC or extent differs from directory");
+    }
     private InputStream member(ZipEntry entry,boolean office) throws IOException {
         if(closed)throw new IOException("Archive was replaced; open the selected book again");
         if(entry==null)throw new FileNotFoundException("Archive entry not found");
@@ -267,21 +300,31 @@ public final class SeekableZip implements Closeable {
         try{memberFd=Os.dup(fd);}
         catch(ErrnoException issue){throw new IOException("Cannot retain archive member",issue);}
         try{
+            // Even a single exact-member/model-package index has a measured
+            // central boundary. Local header/extra/payload must not read or
+            // certify bytes from that directory (or ZIP64 trailer).
+            long boundary=(measuredDirectory||office)?directoryBoundary:length;
+            if(r.localOffset<0||r.localOffset>boundary||boundary-r.localOffset<30)
+                throw new IOException("ZIP local header is outside member data");
             byte[] h=readFrom(memberFd,r.localOffset,30);
             if(u32(h,0)!=LOCAL_SIG)throw new IOException("ZIP local header mismatch");
+            int nameBytes=u16(h,26),extraBytes=u16(h,28);
+            long metadata=r.localOffset+30;
+            if((long)nameBytes+extraBytes>boundary-metadata)
+                throw new IOException("ZIP local member metadata exceeds directory boundary");
+            long data=metadata+nameBytes+extraBytes;
+            if(r.packed>boundary-data)throw new IOException("ZIP member is incomplete");
             if(office){
-                byte[] name=readFrom(memberFd,r.localOffset+30,u16(h,26));
+                byte[] name=readFrom(memberFd,metadata,nameBytes);
                 Charset charset=(r.flags&0x800)!=0?StandardCharsets.UTF_8:CP437;
                 if(r.flags!=u16(h,6)||r.method!=u16(h,8)||
-                    !Arrays.equals(r.name.getBytes(charset),name)||
-                    ((r.flags&8)==0&&(r.entry.getCrc()!=u32(h,14)||
-                      (u32(h,18)!=0xffffffffL&&r.packed!=u32(h,18))||
-                      (u32(h,22)!=0xffffffffL&&r.unpacked!=u32(h,22)))))
-                    throw new IOException("Word local header differs from directory");
+                    !Arrays.equals(r.name.getBytes(charset),name))
+                    throw new IOException("ZIP local header differs from directory");
+                if((r.flags&8)==0){
+                    boolean wide=u32(h,18)==0xffffffffL||u32(h,22)==0xffffffffL;
+                    requireLocalSizes(h,wide?readFrom(memberFd,metadata+nameBytes,extraBytes):new byte[0],r);
+                }
             }
-            long data=r.localOffset+30+u16(h,26)+u16(h,28);
-            long boundary=disk==null?length:directoryBoundary;
-            if(data<0||data>boundary||r.packed>boundary-data)throw new IOException("ZIP member is incomplete");
             InputStream packed=new RangeStream(memberFd,data,r.packed);
             if(r.method==0)return packed;
             // The caller supplies raw DEFLATE, so it also owns the

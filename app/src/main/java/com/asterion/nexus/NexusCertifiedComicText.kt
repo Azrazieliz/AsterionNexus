@@ -60,7 +60,7 @@ internal object NexusCertifiedComicText {
             result.regions.any{r->
                 !listOf(r.x,r.y,r.width,r.height,r.confidence).all{it.isFinite()}||r.confidence !in 0.85..1.0||
                 r.x<0||r.y<0||r.width<=0||r.height<=0||r.x+r.width>1.000001||r.y+r.height>1.000001||
-                r.text.isBlank()||NexusTranslationQueue.hasCjk(r.text)||r.text.any{it=='\u0000'||it=='\uFFFD'}
+                r.text.isBlank()||r.text.any{it=='\u0000'||it=='\uFFFD'}
             })return null
         val entries=receipt?.let{NexusComicReviewPolicy.entries(it)}.orEmpty()
         if(entries.any{!it.replaced||it.bounds==null||it.dialogueKey==null||!NexusComicReviewPolicy.validWording(it.english)})return null
@@ -77,9 +77,15 @@ internal object NexusCertifiedComicText {
             val matches=entries.filter{entry->val b=checkNotNull(entry.bounds);x>=b.left&&x<b.right&&y>=b.top&&y<b.bottom}
             if(matches.size>1)return null
             val selected=matches.singleOrNull()
-            if(selected!=null)assigned.getOrPut(checkNotNull(selected.dialogueKey)){ArrayList()}.add(region)
+            if(selected!=null){
+                if(NexusTranslationQueue.hasCjk(region.text))return null
+                assigned.getOrPut(checkNotNull(selected.dialogueKey)){ArrayList()}.add(region)
+            }
             else{
-                val key=if(untouched==null)p.digest("observed-english:"+image+":"+i+":"+region.text)
+                val key=if(untouched==null){
+                    if(NexusTranslationQueue.hasCjk(region.text))return null
+                    p.digest("observed-english:"+image+":"+i+":"+region.text)
+                }
                 else{
                     // Match independently reopened untouched lettering to
                     // the actual source OCR region, not translated geometry
@@ -89,6 +95,7 @@ internal object NexusCertifiedComicText {
                         x>=b.getInt(0)&&x<b.getInt(2)&&y>=b.getInt(1)&&y<b.getInt(3)&&
                             compact(row.getString("source"))==compact(region.text)&&compact(region.text).isNotBlank()
                     }.singleOrNull()?:return null
+                    if(NexusTranslationQueue.hasCjk(region.text)&&!matched.optBoolean("outside_dialogue"))return null
                     matched.getString("key").also{if(!seenUntouched.add(it))return null}
                 }
                 val left=floor(region.x*w).toInt().coerceIn(0,w-1);val top=floor(region.y*h).toInt().coerceIn(0,h-1)

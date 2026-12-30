@@ -176,8 +176,8 @@ internal object NexusBookEnglishStaging {
         val languages=linkedSetOf<String>()
         fun reset(){prior=null;earlier=emptyList();priorLanguage=null}
         private fun engine(lang:String):NexusMarianEngine{
-            if(lang=="zh"&&!NexusMarianEngine.optionalChineseCandidate(c))
-                throw Incomplete("Chinese translation awaits the verified optional offline model; seek an existing English edition")
+            if(lang=="zh"&&!NexusMarianEngine.chineseModelAvailable(c))
+                throw Incomplete("Required offline Chinese translator unavailable; repair the installed translation resources; seek an existing English edition")
             if(engineLanguage==lang)return checkNotNull(engine)
             engine?.close();engine=null;engineLanguage=null
             ready(c,stop)
@@ -1812,7 +1812,17 @@ internal object NexusBookEnglishStaging {
     }
     internal fun letteringReadback(result:NexusBookOcr.Result,receipt:JSONObject,w:Int,h:Int){
         ocrCoverage(result,w,h)
-        if(result.regions.any{NexusTranslationQueue.hasCjk(it.text)||foreignLetterRun(it.text)})throw Incomplete("Original-language lettering remains on the reopened page")
+        val retained=receipt.optJSONObject("source_layout")?.optJSONArray("untouched")
+        for(region in result.regions.filter{NexusTranslationQueue.hasCjk(it.text)||foreignLetterRun(it.text)}){
+            val x=(region.x+region.width/2)*w;val y=(region.y+region.height/2)*h
+            val matched=retained?.let{data->(0 until data.length()).map{data.getJSONObject(it)}.singleOrNull{row->
+                val box=row.getJSONArray("rect")
+                row.optBoolean("outside_dialogue")&&x>=box.getInt(0)&&x<box.getInt(2)&&y>=box.getInt(1)&&y<box.getInt(3)&&
+                    java.text.Normalizer.normalize(row.getString("source"),java.text.Normalizer.Form.NFKC)==
+                    java.text.Normalizer.normalize(region.text,java.text.Normalizer.Form.NFKC)
+            }}
+            if(matched==null)throw Incomplete("Original-language dialogue or unbound lettering remains on the reopened page")
+        }
         fun letters(s:String)=java.text.Normalizer.normalize(s,java.text.Normalizer.Form.NFKC).lowercase(Locale.ROOT).filter(Char::isLetterOrDigit)
         val rows=receipt.getJSONArray("replaced")
         for(i in 0 until rows.length()){
@@ -1848,6 +1858,7 @@ internal object NexusBookEnglishStaging {
                         row.optString("policy")==POLICY&&row.optString("source")==sourceSha&&row.optString("sourceSha256")==sha&&
                             row.optString("terms")==terms.policy&&row.optString("sourcePath")==path&&row.optLong("sourceBytes")==entry.length&&
                             row.optInt("page",-1)==i&&row.optBoolean("complete")&&row.has("reading")&&
+                            row.optString("letteringPolicy")==NexusComicEdition.LETTERING_POLICY&&
                             row.optString("languageAuthorityPolicy")==NexusEnglishAuthority.POLICY&&
                             row.optString("nativeLatinModelRevision")==passages.authority.verifier?.revision.orEmpty()&&
                             (!row.optBoolean("changed")||row.optString("dialogueMethod")==NexusComicDialogue.METHOD)&&
@@ -1892,7 +1903,7 @@ internal object NexusBookEnglishStaging {
                                     passages.translate(literal,lang,"comic:$i:"+(occurrence++),following,sourceAttestation=declared)
                                 }){_,_->null}
                                 try{
-                                    if(receipt.getJSONArray("unresolved").length()!=0||receipt.getJSONArray("replaced").length()==0)
+                                    if(receipt.getJSONArray("unresolved").length()!=0)
                                         throw Incomplete("Comic page ${i+1} still has unresolved source lettering or artwork overlap")
                                     if(!NexusComicDialogue.permitsAutomatic(receipt))
                                         throw Incomplete("Comic page ${i+1} has competing source dialogue orders; automatic release held")
@@ -1906,16 +1917,23 @@ internal object NexusBookEnglishStaging {
                                     val regions=NexusComicReviewPolicy.entries(receipt)
                                     if(regions.any{!it.replaced||!NexusComicReviewPolicy.validWording(it.english)})
                                         throw Incomplete("Comic page ${i+1} retains incomplete lettering evidence")
-                                    NexusComicEdition.png(image,rendered,minOf(NexusComicResources.PAGE_BYTES,NexusPhoneBudget.spendable(work)),stop)
-                                    val planned=NexusComicOutputProof.planned(image,stop)
-                                    image.recycle()
-                                    val pixels=NexusComicOutputProof.verify(bitmap,rendered,receipt,planned,stop)
-                                    if(pixels.getInt("outside_changes")!=0)throw Incomplete("Comic page artwork changed outside the admitted lettering areas")
-                                    val readback=rendered.inputStream().use{NexusBookOcr.recognize(c,it,lang)}
-                                    letteringReadback(readback,receipt,bitmap.width,bitmap.height)
-                                    outputModel=readback.modelId+":"+readback.modelVersion;lettering=regions.size
-                                    outputSha=hash(rendered,stop);outputBytes=rendered.length()
-                                    reading=NexusCertifiedComicText.capture(readback,receipt,bitmap.width,bitmap.height,lang,outputSha,outputBytes,stop)
+                                    if(regions.isEmpty()){
+                                        // A page containing only external signs or
+                                        // sound effects is intentionally unchanged.
+                                        // Reuse exact original member bytes.
+                                        reading=NexusCertifiedComicText.capture(ocr,receipt,bitmap.width,bitmap.height,lang,sha,entry.length,stop)
+                                    }else{
+                                        NexusComicEdition.png(image,rendered,minOf(NexusComicResources.PAGE_BYTES,NexusPhoneBudget.spendable(work)),stop)
+                                        val planned=NexusComicOutputProof.planned(image,stop)
+                                        image.recycle()
+                                        val pixels=NexusComicOutputProof.verify(bitmap,rendered,receipt,planned,stop)
+                                        if(pixels.getInt("outside_changes")!=0)throw Incomplete("Comic page artwork changed outside the admitted lettering areas")
+                                        val readback=rendered.inputStream().use{NexusBookOcr.recognize(c,it,lang)}
+                                        letteringReadback(readback,receipt,bitmap.width,bitmap.height)
+                                        outputModel=readback.modelId+":"+readback.modelVersion;lettering=regions.size
+                                        outputSha=hash(rendered,stop);outputBytes=rendered.length()
+                                        reading=NexusCertifiedComicText.capture(readback,receipt,bitmap.width,bitmap.height,lang,outputSha,outputBytes,stop)
+                                    }
                                 }finally{if(!image.isRecycled)image.recycle()}
                             }else{
                                 if(ocr.regions.any{latin(it.text)})passages.reset()
@@ -1925,7 +1943,7 @@ internal object NexusBookEnglishStaging {
                                 .put("page",i).put("sourcePath",path).put("sourceSha256",sha).put("sourceBytes",entry.length)
                                 .put("outputSha256",outputSha).put("outputBytes",outputBytes).put("changed",lettering>0)
                                 .put("width",bitmap.width).put("height",bitmap.height).put("complete",true)
-                                .put("letteringRegions",lettering).put("dialogueMethod",dialogueMethod).put("detected",ocr.boxesDetected).put("ocrModel",ocr.modelId+":"+ocr.modelVersion)
+                                .put("letteringRegions",lettering).put("letteringPolicy",NexusComicEdition.LETTERING_POLICY).put("dialogueMethod",dialogueMethod).put("detected",ocr.boxesDetected).put("ocrModel",ocr.modelId+":"+ocr.modelVersion)
                                 .put("outputOcrModel",outputModel).put("hasEnglish",lettering>0||ocr.regions.any{latin(it.text)})
                                 .put("reading",reading?:JSONObject.NULL)
                                 .put("languageAuthorityPolicy",NexusEnglishAuthority.POLICY)

@@ -793,7 +793,7 @@ public final class FgMediaPlayer implements AutoCloseable {
         });
     }
 
-    static ProgressiveMediaSource cloudMediaSource(android.content.Context context, Uri uri) {
+    public static ProgressiveMediaSource cloudMediaSource(android.content.Context context, Uri uri) {
         return new ProgressiveMediaSource.Factory(() -> new FgTeraboxMediaDataSource(context, uri))
             .createMediaSource(MediaItem.fromUri(uri));
     }

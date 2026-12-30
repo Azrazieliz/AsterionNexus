@@ -1,0 +1,219 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import com.ailm.android.runtime.PersonalRating
+import com.ailm.android.runtime.StandaloneRuntime
+import com.ailm.android.runtime.FusionSmartCollections
+import com.openlocal.office.core.FgTeraboxSearchIndex
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.IOException
+import java.security.MessageDigest
+import java.util.UUID
+
+internal enum class NexusGalleryCondition { AND, OR, NOT }
+internal data class NexusGalleryTerm(val kind:String,val id:String,val title:String,val condition:NexusGalleryCondition)
+internal data class NexusGalleryFilter(val terms:List<NexusGalleryTerm> = emptyList(),val sameSubject:Boolean=false) {
+    val active get()=terms.isNotEmpty()
+    fun encode()=JSONObject().put("sameSubject",sameSubject).put("terms",JSONArray(terms.map{
+        JSONArray().put(it.kind).put(it.id).put(it.title).put(it.condition.name)
+    })).toString()
+    fun accepts(facts:StandaloneRuntime.GalleryFacts?):Boolean {
+        if(!active)return true
+        // Unknown canonical metadata cannot prove either positive or negative membership.
+        if(facts==null)return false
+        fun test(t:NexusGalleryTerm,subject:Set<String>?=null)=when(t.kind){
+            "series"->t.id in facts.series
+            "character"->t.id in facts.characters
+            "tag"->t.id in (subject?:facts.tags)
+            else->false
+        }
+        fun accepts(subject:Set<String>?):Boolean {
+            val alternatives=terms.filter{it.condition==NexusGalleryCondition.OR}
+            return terms.filter{it.condition==NexusGalleryCondition.AND}.all{test(it,subject)}&&
+                terms.filter{it.condition==NexusGalleryCondition.NOT}.none{test(it,subject)}&&
+                (alternatives.isEmpty()||alternatives.any{test(it,subject)})
+        }
+        return if(sameSubject&&terms.any{it.kind=="tag"})facts.subjectTags.any(::accepts) else accepts(null)
+    }
+    companion object {
+        fun decode(raw:String)=runCatching{
+            val o=JSONObject(raw);val t=o.getJSONArray("terms")
+            NexusGalleryFilter(List(t.length()){i->t.getJSONArray(i).let{NexusGalleryTerm(it.getString(0),it.getString(1),it.getString(2),NexusGalleryCondition.valueOf(it.getString(3)))}}.distinctBy{it.kind to it.id},o.optBoolean("sameSubject"))
+        }.getOrElse{NexusGalleryFilter()}
+    }
+}
+
+@Composable internal fun NexusGalleryFilterDialog(current:NexusGalleryFilter,onClose:()->Unit,onApply:(NexusGalleryFilter)->Unit){
+    val context=androidx.compose.ui.platform.LocalContext.current
+    var draft by remember{mutableStateOf(current)}
+    var kind by remember{mutableStateOf("series")}
+    var query by remember{mutableStateOf("")}
+    var edge by remember(kind,query){mutableStateOf<FusionSmartCollections.Option?>(null)}
+    var page by remember(kind,query){mutableStateOf<FusionSmartCollections.OptionPage?>(null)}
+    var backwards by remember{mutableStateOf(false)}
+    var error by remember{mutableStateOf(false)}
+    LaunchedEffect(kind,query,edge,backwards){
+        error=false
+        try{page=withContext(Dispatchers.IO){StandaloneRuntime.nexusSmartCollections(context).optionPage(kind,query,edge,backwards,50)}}
+        catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
+        catch(_:Exception){error=true}
+    }
+    fun color(mode:NexusGalleryCondition?)=when(mode){
+        NexusGalleryCondition.AND->Color(0xff3f8755)
+        NexusGalleryCondition.OR->Color(0xffb16b29)
+        NexusGalleryCondition.NOT->Color(0xffa43e43)
+        null->MaterialTheme.colorScheme.surfaceVariant
+    }
+    fun cycle(k:String,id:String,title:String){
+        val prior=draft.terms.firstOrNull{it.kind==k&&it.id==id}
+        val next=when(prior?.condition){null->NexusGalleryCondition.AND;NexusGalleryCondition.AND->NexusGalleryCondition.OR;NexusGalleryCondition.OR->NexusGalleryCondition.NOT;NexusGalleryCondition.NOT->null}
+        draft=draft.copy(terms=draft.terms.filterNot{it.kind==k&&it.id==id}+listOfNotNull(next?.let{NexusGalleryTerm(k,id,title,it)}))
+    }
+    AlertDialog(onDismissRequest=onClose,title={Text("Series, characters and tags")},text={
+        Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(6.dp)){
+            Text("Green AND  ·  Orange OR  ·  Red NOT  ·  Neutral inactive")
+            Row(horizontalArrangement=Arrangement.spacedBy(5.dp)){
+                listOf("series" to "Series","character" to "Characters","tag" to "Tags").forEach{(k,title)->
+                    FilterChip(selected=kind==k,onClick={kind=k;query="";backwards=false},label={Text(title)})
+                }
+            }
+            OutlinedTextField(query,{query=it;backwards=false},singleLine=true,label={Text("Find canonical $kind")})
+            Row{Checkbox(draft.sameSubject,{draft=draft.copy(sameSubject=it)});Text("Match traits on the same subject",Modifier.padding(top=10.dp))}
+            LazyColumn(Modifier.heightIn(max=300.dp)){
+                items(draft.terms,key={it.kind+":"+it.id}){term->
+                    FilterChip(selected=true,onClick={cycle(term.kind,term.id,term.title)},label={Text("${term.title} · ${term.condition}")},colors=FilterChipDefaults.filterChipColors(selectedContainerColor=color(term.condition)))
+                }
+                items(page?.rows.orEmpty().filter{row->draft.terms.none{it.kind==kind&&it.id==row.id}},key={"choice:$kind:${it.id}"}){row->
+                    FilterChip(selected=false,onClick={cycle(kind,row.id,row.title)},label={Text(row.title)})
+                }
+                if(error)item{Text("Taxonomy unavailable. Change the search to retry.")}
+            }
+            Row{
+                TextButton(enabled=page?.previous==true,onClick={backwards=true;edge=page?.rows?.firstOrNull()}){Text("Previous")}
+                TextButton(enabled=page?.next==true,onClick={backwards=false;edge=page?.rows?.lastOrNull()}){Text("More choices")}
+            }
+        }
+    },confirmButton={TextButton(onClick={onApply(draft);onClose()}){Text("Apply")}},dismissButton={
+        Row{TextButton(onClick={onApply(NexusGalleryFilter());onClose()}){Text("Clear")};TextButton(onClick=onClose){Text("Cancel")}}
+    })
+}
+
+/** A bounded, disk-backed view of one indexed inventory revision. No originals
+ * or personal observations are created. Pages bind a unique frozen sequence,
+ * shared by the grid and viewer continuation. */
+internal object NexusGalleryProjection {
+    val orders=listOf("Folder order","Name A–Z","Name Z–A","Rating high–low","Rating low–high","Random")
+    private val tokenPattern=Regex("[a-f0-9-]{36}")
+    fun isCursor(cursor:String)=runCatching{JSONObject(cursor).optString("galleryView").matches(tokenPattern)}.getOrDefault(false)
+    private fun file(c:Context,id:String):File {
+        require(id.matches(tokenPattern));return File(File(c.cacheDir,"gallery-views").apply{mkdirs()},"$id.sqlite")
+    }
+    /** Numeric runs sort by significant length then digits; original name and
+     * path are stable tie-breakers. No integer overflow for long chapter numbers. */
+    internal fun naturalKey(name:String):String=buildString{
+        val normalized=java.text.Normalizer.normalize(name,java.text.Normalizer.Form.NFKC).lowercase(java.util.Locale.ROOT)
+        var cursor=0
+        while(cursor<normalized.length){
+            val ch=normalized[cursor]
+            if(ch in '0'..'9'){
+                val start=cursor;while(cursor<normalized.length&&normalized[cursor] in '0'..'9')cursor++
+                val digits=normalized.substring(start,cursor).trimStart('0').ifEmpty{"0"}
+                append('\u0001');append(digits.length.toString().padStart(10,'0'));append(digits);append('\u0001')
+            }else{append(ch);cursor++}
+        }
+    }
+    private fun shuffle(seed:Long,path:String)=MessageDigest.getInstance("SHA-256").digest("$seed\n$path".toByteArray()).joinToString(""){"%02x".format(it.toInt()and 255)}
+    private fun rating(c:Context,row:FgTeraboxSearchIndex.HomeMedia,bound:com.ailm.android.runtime.NexusArtworkCatalogStore.StoredSelection?):Int? {
+        val md5=row.checksum?.takeIf{it.matches(Regex("[a-f0-9]{32}"))}?:return null
+        val id=row.objectId.toLongOrNull()?:return null
+        val remote=NexusCloudOperations.Remote(row.scope,id,row.path,row.size,md5)
+        val sha=NexusCloudIdentity.knownForSelected(c,row.uri(),remote,allowLocalRead=false)
+        val decisions=NexusRegistry(c).selectedRatingDecisions(sha,row.scope,id,row.size,row.modified,md5).map{it.score to it.observedAt}+
+            listOfNotNull(bound?.decision?.let{it.score to it.observedAt})
+        val latest=decisions.maxOfOrNull{it.second}
+        val active=decisions.filter{it.second==latest}.map{it.first}.distinct()
+        if(active.size>1)return null
+        active.singleOrNull()?.takeIf(PersonalRating::isScore)?.let{return it}
+        // Sorting is not an owner judgement, nor a displayed prediction receipt.
+        return if(bound!=null)StandaloneRuntime.nexusRetainedRatingAssessment(c,bound.imageId,bound.uri)?.score
+        else sha?.let{NexusPreferenceEvidence.verifiedLibraryDescriptor(c,it,requireCurrent=true)}?.let{NexusLibraryPreferenceProjection.estimate(c,it)?.rating}
+    }
+    private fun bound(c:Context,row:FgTeraboxSearchIndex.HomeMedia):com.ailm.android.runtime.NexusArtworkCatalogStore.StoredSelection? {
+        if(row.kind!="image")return null
+        val md5=row.checksum?.takeIf{it.matches(Regex("[a-f0-9]{32}"))}?:return null
+        val id=row.objectId.toLongOrNull()?:return null
+        return NexusCloudIdentity.boundArtwork(c,row.uri(),NexusCloudOperations.Remote(row.scope,id,row.path,row.size,md5))
+    }
+    fun page(c:Context,index:FgTeraboxSearchIndex,scope:String,path:String,after:String,generation:Int,limit:Int,
+             order:String,filter:NexusGalleryFilter,seed:Long):FgTeraboxSearchIndex.RetainedDirectoryPage? {
+        if(after.isNotEmpty())return read(c,scope,path,after,limit)
+        require(order in orders)
+        val baseline=index.retainedDirectoryPage(path,"",1,generation)?:return null
+        val frontier=index.previewFrontier()
+        check(frontier.generation==baseline.generation)
+        val id=UUID.randomUUID().toString();val target=file(c,id)
+        try{
+            SQLiteDatabase.openOrCreateDatabase(target,null).use{db->
+                db.execSQL("CREATE TABLE rows(path TEXT PRIMARY KEY, name TEXT, kind TEXT, bytes INTEGER, modified INTEGER, object_id TEXT, parent TEXT, page INTEGER, checksum TEXT, folder INTEGER, sort TEXT, rating INTEGER)")
+                db.execSQL("CREATE TABLE binding(scope TEXT,folder TEXT,generation INTEGER,revision INTEGER,ordering TEXT)")
+                db.execSQL("INSERT INTO binding VALUES(?,?,?,?,?)",arrayOf(scope,path,frontier.generation,frontier.revision,order))
+                if(filter.sameSubject)StandaloneRuntime.nexusPrepareGallerySubjectFacts(c)
+                var edge=""
+                do{
+                    if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Gallery view cancelled")
+                    val source=index.retainedGalleryRows(path,edge,256,frontier.generation,frontier.revision,filter.active)
+                    db.beginTransaction()
+                    try{
+                        for(row in source.rows){
+                            val folder=row.kind=="folder"
+                            val artwork=if(!folder&&(filter.active||order.startsWith("Rating")))bound(c,row)else null
+                            val facts=artwork?.let{StandaloneRuntime.nexusGalleryFacts(c,it.imageId,it.uri)}
+                            if(!folder&&!filter.accepts(facts))continue
+                            val score=if(!folder&&order.startsWith("Rating"))rating(c,row,artwork)else null
+                            val sort=when(order){"Random"->shuffle(seed,row.objectId.ifBlank{row.path});"Name A–Z","Name Z–A"->naturalKey(row.name);else->row.path}
+                            db.execSQL("INSERT INTO rows VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",arrayOf(row.path,row.name,row.kind,row.size,row.modified,row.objectId,row.parent,row.page,row.checksum,if(folder)1 else 0,sort,score))
+                        }
+                        db.setTransactionSuccessful()
+                    }finally{db.endTransaction()}
+                    edge=source.nextAfter.orEmpty()
+                }while(edge.isNotEmpty())
+                // Immutable contiguous ordinal index, calculated once by SQLite's disk-backed sort.
+                val orderBy=when(order){
+                    "Name Z–A"->"folder DESC,sort DESC,name DESC,path"
+                    "Rating high–low"->"folder DESC,rating IS NULL,rating DESC,path"
+                    "Rating low–high"->"folder DESC,rating IS NULL,rating ASC,path"
+                    else->"folder DESC,sort ASC,name ASC,path"
+                }
+                db.execSQL("CREATE TABLE sequence(position INTEGER PRIMARY KEY,path TEXT NOT NULL UNIQUE)")
+                db.execSQL("INSERT INTO sequence(path) SELECT path FROM rows ORDER BY $orderBy")
+            }
+            return read(c,scope,path,JSONObject().put("galleryView",id).put("offset",0).toString(),limit)
+        }catch(failure:Throwable){SQLiteDatabase.deleteDatabase(target);throw failure}
+    }
+    fun read(c:Context,scope:String,path:String,encoded:String,limit:Int):FgTeraboxSearchIndex.RetainedDirectoryPage {
+        val cursor=JSONObject(encoded);val id=cursor.getString("galleryView");val offset=cursor.getLong("offset")
+        require(offset>=0&&limit in 1..256)
+        val target=file(c,id);if(!target.isFile)throw IOException("Gallery view expired; reopen folder")
+        SQLiteDatabase.openDatabase(target.path,null,SQLiteDatabase.OPEN_READONLY).use{db->
+            val binding=db.rawQuery("SELECT generation,revision FROM binding WHERE scope=? AND folder=?",arrayOf(scope,path)).use{r->
+                if(!r.moveToFirst())throw IOException("Gallery view identity changed");r.getInt(0) to r.getLong(1)}
+            val rows=db.rawQuery("SELECT r.path,r.name,r.kind,r.bytes,r.modified,r.object_id,r.parent,r.page,r.checksum FROM sequence s JOIN rows r ON r.path=s.path WHERE s.position>? ORDER BY s.position LIMIT ?",arrayOf(offset.toString(),(limit+1).toString())).use{r->
+                buildList{while(r.moveToNext())add(FgTeraboxSearchIndex.HomeMedia(scope,r.getString(0),r.getString(1),r.getString(2),r.getLong(3),r.getLong(4),r.getString(5),r.getString(6),r.getInt(7),r.getString(8)))}}
+            val next=if(rows.size>limit)JSONObject().put("galleryView",id).put("offset",offset+limit).toString()else null
+            return FgTeraboxSearchIndex.RetainedDirectoryPage(rows.take(limit),next,binding.first,binding.second)
+        }
+    }
+}

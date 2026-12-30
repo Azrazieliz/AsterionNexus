@@ -102,7 +102,7 @@ def source_assets(fusion=FUSION, app=APP):
         source = fusion / TAXONOMY / name
         assert file_hash(source) == metadata["sha256"], name
         entries[f"assets/{TAXONOMY}/{name}"] = source
-    for language in ("ja", "ko"):
+    for language in ("ja", "ko", "zh"):
         for name in TRANSLATION_FILES:
             relative = f"translation-models/{language}/{name}"
             entries[f"assets/{relative}"] = app / relative
@@ -174,7 +174,6 @@ def verify_apk(path, sources, sdk=SDK_OUTPUT):
                            not n.startswith("lib/arm64-v8a/") for n in names), "Unexpected ABI in phone APK"
         else:
             assert {"lib/arm64-v8a/libasterion_store.so", "lib/x86_64/libasterion_store.so"} <= set(names)
-        assert not any(n.startswith("assets/translation-models/zh/") for n in names)
         digests = {}
         for name in sorted(required):
             info = apk.getinfo(name)

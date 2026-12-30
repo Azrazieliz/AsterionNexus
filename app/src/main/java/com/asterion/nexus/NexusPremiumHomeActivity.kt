@@ -178,7 +178,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
             "Choose one complete link to review. Nothing was added.",android.widget.Toast.LENGTH_LONG).show()
     }
     private var category by mutableStateOf("All")
-    private var activeSection by mutableStateOf("Home")
+    private var activeSection by mutableStateOf("Library")
     private var cloudMedia by mutableStateOf(true)
     private var cloudAccountScope by mutableStateOf("")
     private var showSearch by mutableStateOf(false)
@@ -409,9 +409,9 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         NexusPhoneUploadActions.attach(this)
         localFile.attach(savedInstanceState?.getBoolean("nexus_local_copy")==true)
         val restoredSection=savedInstanceState?.getString("nexus_section") ?:
-            navigation.getString("section","Home").orEmpty()
-                .takeUnless{it.isBlank()||it==NEXUS_HOME_SHELVES}?:"Home"
-        val retiredCollection=NexusNavigationFrame.retiredCollection(restoredSection)
+            navigation.getString("section","Library").orEmpty()
+                .takeUnless{it.isBlank()||it==NEXUS_HOME_SHELVES}?:"Library"
+        val retiredCollection=NexusNavigationFrame.retiredGalleryRoute(restoredSection)
         activeSection=NexusNavigationFrame.activeSection(restoredSection)
         routeHistory.addAll(savedInstanceState?.getStringArrayList("nexus_route_history")?.takeLast(40)
             ?.mapNotNull(NexusNavigationFrame.Companion::decode)
@@ -899,15 +899,13 @@ private fun NexusHome(
 ){
     val activity=LocalContext.current as Activity
     val contexts=mapOf(
-        "Library" to listOf("Home","Folders","Series"),
+        "Library" to listOf("Gallery"),
         "Organising" to listOf("Activity","Taxonomy","Review","Asterion Bridges"),
         "Downloading" to listOf("Modules","Suggestions","Search"),
         "Astra" to listOf("Art","Sound","Writer","Foundry","Executables")
     )
     val navigationPrefs=remember(activity){activity.getSharedPreferences("nexus_library_navigation",Context.MODE_PRIVATE)}
-    var libraryContext by rememberSaveable { mutableStateOf(
-        if(section=="Library"||section=="CoreGallery") "Folders" else if(section=="Home") "Home"
-        else navigationPrefs.getString("library_context","Home").orEmpty().takeIf{it in contexts.getValue("Library")} ?: "Home") }
+    var libraryContext by rememberSaveable { mutableStateOf("Gallery") }
     var organisingContext by rememberSaveable { mutableStateOf(
         if(section in contexts.getValue("Organising")) section else
             navigationPrefs.getString("organising_context","Activity").orEmpty().takeIf{it in contexts.getValue("Organising")} ?: "Activity") }
@@ -920,9 +918,8 @@ private fun NexusHome(
     LaunchedEffect(section){
         if(section.startsWith("Astra:"))astraContext=section.substringAfter(":")
         when(section){
-            "Home" -> libraryContext="Home"
-            "Library:Series" -> libraryContext="Series"
-            "Library","CoreGallery","Library:DeviceFolders","Library:RetainedSearch" -> libraryContext="Folders"
+            "Home","Library:Series" -> libraryContext="Gallery"
+            "Library","CoreGallery","Library:DeviceFolders","Library:RetainedSearch" -> libraryContext="Gallery"
             "Activity","Taxonomy","Review","Asterion Bridges" -> organisingContext=section
             "Review:files" -> organisingContext="Review"
             "Modules","Suggestions","Search" -> downloadingContext=section
@@ -1040,12 +1037,13 @@ private fun NexusHome(
     val compactHome=section=="Home"
     // The Library is a file picker, not an immersive viewer. Keep its basic
     // controls fixed outside the scrolling content and sized before touch.
-    val fixedLibraryChrome=cloudContent||section=="Library:DeviceFolders"||section=="Library:Series"
-    val immersiveChrome=!compactHome&&!fixedLibraryChrome
+    val fixedLibraryChrome=false
+    val immersiveChrome=true
     val destination=NexusNavigationFrame.destination(section)
     fun workspaceLabel(target:String)=when(target){
         "Organising"->"Automation"
-        "Downloading"->"Downloads"
+        "Downloading"->"Download"
+        "Library"->"Gallery"
         else->target
     }
     fun openSections(target:String){
@@ -1074,7 +1072,7 @@ private fun NexusHome(
         when(target){
             "Library"->{
                 libraryContext=choice
-                route(when(choice){"Home"->"Home";"Series"->"Library:Series";else->"Library"})
+                route("Library")
             }
             "Organising"->{
                 if(choice in contexts.getValue("Organising"))organisingContext=choice
@@ -1111,8 +1109,8 @@ private fun NexusHome(
              showTools->{showTools=false;toolGroup=""}
             searchSession->closeFolderSearch()
             else->if(!onReturn()){
-                if(compactHome){if(!activity.moveTaskToBack(false))activity.finish()}
-                else{requestChrome();openSections(destination)}
+                if(section=="Library"){if(!activity.moveTaskToBack(false))activity.finish()}
+                else select("Library","Gallery",resume=true)
             }
         }
     }
@@ -1219,7 +1217,7 @@ private fun NexusHome(
                 if(toolGroup.isNotEmpty()){
                     DropdownMenuItem(text={Text("Back")},onClick={toolGroup=""})
                 }
-                if(toolGroup.isEmpty())DropdownMenuItem(text={Text("Astra")},onClick={toolGroup="astra"})
+                if(toolGroup.isEmpty())DropdownMenuItem(text={Text("Settings")},onClick={done{openSpecialist("Core:Settings")}})
                 if(compact&&toolGroup.isEmpty()){
                     DropdownMenuItem(text={Text("Customize Home")},onClick={done{customizeHome=true}})
                     DropdownMenuItem(text={Text("Open a file")},onClick={done(onOpenFile)})
@@ -1259,28 +1257,7 @@ private fun NexusHome(
                         }
                     }
                     else->when(destination){
-                        "Library"->{
-                            if(!compact)DropdownMenuItem(text={Text("Open file")},onClick={done(onOpenFile)})
-                            if(!compact)DropdownMenuItem(text={Text("Train")},onClick={done{chooseLibraryStudy=true}})
-                            // No query is copied from private Library search.
-                            if(!compact)DropdownMenuItem(text={Text("Acquire a work")},onClick={done(onAcquire)})
-                            if(section==NEXUS_HOME_SHELVES)DropdownMenuItem(text={Text("Customize Home")},onClick={done{customizeHome=true}})
-                            if(section=="Library:DeviceFolders"&&registeredVisible){
-                                DropdownMenuItem(text={Text("Add local file")},onClick={done(onImport)})
-                                DropdownMenuItem(text={Text("Filter registered originals")},onClick={toolGroup="filters"})
-                            }
-                            if(NexusNavigationFrame.libraryChoice(section)==null)DropdownMenuItem(text={Text("Folders")},onClick={done{onRoute("Library")}})
-                            if(!compact&&section!="Library:DeviceFolders")DropdownMenuItem(text={Text("On this phone")},onClick={done(::openPhoneRoot)})
-                            if(section!="Library:RetainedSearch")DropdownMenuItem(text={Text("Search saved sources")},onClick={done{onRoute("Library:RetainedSearch")}})
-                            if(android.os.Process.is64Bit())DropdownMenuItem(text={Text("File Creator")},onClick={done{
-                                activity.startActivity(NexusKnowledgeCreationActivity.ordinary(activity))
-                            }})
-                            if(android.os.Process.is64Bit())DropdownMenuItem(text={Text("Asterion documents")},onClick={done{
-                                activity.startActivity(Intent(activity,NexusAsterionWorkspaceActivity::class.java))
-                            }})
-                            if(!episodeContext)DropdownMenuItem(text={Text("Assemble episodes")},onClick={done{onRoute("EpisodeAssembly")}})
-                            DropdownMenuItem(text={Text("Artwork tools")},onClick={toolGroup="library"})
-                        }
+                        "Library"->Unit
                         "Downloading"->{
                             DropdownMenuItem(text={Text("Acquire a work")},onClick={done(onAcquire)})
                             if(com.azrael.pixivdumpsync.PublisherAccessReview.pending(activity))
@@ -1320,48 +1297,46 @@ private fun NexusHome(
     @Composable fun SectionMenu(target:String){
         val expanded=showMore&&sectionMenuTarget.ifEmpty{destination}==target
         NexusAnchoredMenu(expanded=expanded,onDismissRequest={showMore=false},title="${workspaceLabel(target)} sections"){
-            val menuChoices=if(target=="Library")NexusLibraryNavigationMenu.choices else contexts.getValue(target)
+            val menuChoices=contexts.getValue(target)
             menuChoices.forEach{choice->
                 val current=if(target=="Library")choice==NexusNavigationFrame.libraryChoice(section) else choice==context
                 // Home remains separate from the two Library presentations. Keep the durable Folders route key.
-                val label=if(target=="Library")NexusLibraryNavigationMenu.label(choice) else
-                    when(choice){"Search"->"External search";"Transfers"->"Downloads";"Activity"->"Automation";else->choice}
+                val label=when(choice){"Search"->"External search";"Transfers"->"Downloads";"Activity"->"Automation";else->choice}
                 DropdownMenuItem(text={Text(label,fontWeight=if(current)FontWeight.SemiBold else FontWeight.Normal)},
                     trailingIcon=if(current){{NexusActionMark("Review",NexusVisual.silver,18)}}else null,
                     onClick={showMore=false;select(target,choice,resume=target=="Library"&&choice=="Folders")})
             }
         }
     }
+    val destinations=NexusLibraryNavigationMenu.choices.map{when(it){
+        "Gallery"->"Library";"Automation"->"Organising";"Download"->"Downloading";else->it
+    }}
+    fun switchTo(target:String){
+        showMore=false;showTools=false;toolGroup=""
+        select(target,when(target){
+            "Library"->"Gallery"
+            "Organising"->organisingContext
+            "Astra"->astraContext
+            else->downloadingContext
+        },resume=true)
+    }
     @Composable fun DestinationNavigation(){
         fun closeMenus(){showMore=false;showTools=false;toolGroup=""}
         NexusFloatingPill{
             Row(Modifier.horizontalScroll(rememberScrollState())){
-                listOf("Library" to "Folder","Downloading" to "Download",
-                    "Organising" to "Organise","Astra" to "Astra").forEach{(target,mark)->
+                destinations.zip(listOf("Folder","Organise","Astra","Download")).forEach{(target,mark)->
                     val active=target==destination
                     Box{
-                        IconButton(onClick={
-                            // Astra is a direct tool menu even outside its workspace.
-                            if(active||target=="Astra")toggleSections(target)
-                            else{
-                                closeMenus()
-                                select(target,when(target){
-                                    "Library"->"Folders"
-                                    "Organising"->organisingContext
-                                    else->downloadingContext
-                                },resume=true)
+                        TextButton(onClick={
+                            if(active&&target!="Library")toggleSections(target)
+                            else if(!active)switchTo(target)
+                        },modifier=Modifier.semantics{selected=active}){
+                            Column(horizontalAlignment=Alignment.CenterHorizontally){
+                                NexusActionMark(mark,if(active)NexusVisual.accent else NexusVisual.muted,20,workspaceLabel(target))
+                                Text(workspaceLabel(target),fontSize=10.sp,color=if(active)NexusVisual.accent else NexusVisual.muted)
                             }
-                        },modifier=Modifier.size(48.dp).semantics{
-                            selected=active
-                            stateDescription=when{
-                                active->"Selected · open sections"
-                                target=="Astra"->"Open tools"
-                                else->"Switch workspace"
-                            }
-                        }){
-                            NexusActionMark(mark,if(active)NexusVisual.accent else NexusVisual.muted,23,workspaceLabel(target))
                         }
-                        SectionMenu(target)
+                        if(target!="Library")SectionMenu(target)
                     }
                 }
             }
@@ -1387,6 +1362,8 @@ private fun NexusHome(
                 inContact=true
                 hideAfterContact=false
                 var released=false
+                var horizontalAvailable=true
+                var switched=false
                 try{
                     val startedVisible=chromeVisible
                     // Final pass lets scroll/pager/AndroidView recognizers get
@@ -1399,9 +1376,14 @@ private fun NexusHome(
                         val event=awaitPointerEvent(PointerEventPass.Final)
                         val point=event.changes.singleOrNull()
                         if(point==null||point.id!=down.id||showMore||showTools||startedVisible!=chromeVisible){
-                            gesture.cancel()
+                            gesture.cancel();horizontalAvailable=false
                         }else{
                             val delta=point.position-down.position
+                            if(point.isConsumed)horizontalAvailable=false
+                            if(horizontalAvailable&&startedVisible&&!switched&&!point.pressed&&kotlin.math.abs(delta.x)>96.dp.toPx()&&kotlin.math.abs(delta.x)>2*kotlin.math.abs(delta.y)){
+                                val next=destinations.indexOf(destination)+(if(delta.x<0)1 else -1)
+                                destinations.getOrNull(next)?.let{point.consume();switched=true;switchTo(it)}
+                            }
                             when(gesture.observe(delta.x,delta.y,point.uptimeMillis-down.uptimeMillis,
                                 point.isConsumed,point.pressed,
                                 event.type==androidx.compose.ui.input.pointer.PointerEventType.Release,
@@ -1434,10 +1416,10 @@ private fun NexusHome(
         }
         .semantics{customActions=buildList{
             if(!compactHome)add(CustomAccessibilityAction("Open navigation"){
-                revealFolderActions();openSections(destination);true
+                revealFolderActions();true
             })
             if(destination!="Astra"&&!showSearch)add(CustomAccessibilityAction("Open Astra"){
-                revealFolderActions();openSections("Astra");true
+                switchTo("Astra");true
             })
             if(destination!="Astra")add(CustomAccessibilityAction("Open current view options"){
                 revealFolderActions();showMore=false;toolGroup="";showTools=true;true
@@ -1473,47 +1455,24 @@ private fun NexusHome(
                 }
             }
             workspaceStates.SaveableStateProvider(section+":"+cloudMedia+":"+effectiveCloudScope){
-            if(compactHome||section==NEXUS_HOME_SHELVES){
-                NexusLibraryHome(Modifier.weight(1f).fillMaxWidth(),previewEnabled,onLocalHomeReady,
-                    onRoute={route->
-                        when(route){
-                            "Home"->if(!onReturn())select("Library","Home") else Unit
-                            "Folders"->select("Library","Folders")
-                            "Library:DeviceFolders"->openPhoneRoot()
-                            "Images","Videos","Books"->select("Library","Folders")
-                            "Suggestions"->select("Downloading","Suggestions")
-                            "Review"->select("Organising","Review")
-                            "CloudConnect"->onRoute("CloudConnect")
-                            "Core:AdvancedSearch"->openSpecialist(route)
-                            AcquisitionModule.Models.route->openSpecialist(route)
-                            else->onRoute(route)
-                        }
-                    },homeHandoff=homeHandoff,onRead=onWorkspaceOpen,onLocalCopy=onLocalCopy,onOpenFolder={target->
-                        requestedFolderState=listOf(target.scope,target.path)
-                        libraryContext="Folders"
-                        // A recent folder retains its actual connected account.
-                        onStorage(true,NexusNavigationFrame.folderAccount(effectiveCloudScope,target.scope))
-                    },onLibraryRefresh=onLibraryRefresh,
-                    onCustomize={customizeHome=true},onBrowseAccount={scope->onStorage(true,scope)},
-                    detailed=!compactHome,options={ViewOptions(true)},onAddLink=onAcquire,
-                    customization=customizeHome,onCloseCustomization={customizeHome=false})
-            }else if(destination=="Astra"){
+            if(destination=="Astra"){
                 NexusAstraPane(section.substringAfter("Astra:"),Modifier.weight(1f).fillMaxWidth(),effectiveCloudScope){specialist->
                     select("Astra",specialist)
                 }
-            }else if(section=="Library:Series"){
-                NexusLibraryModes(true,{select("Library","Folders")},{})
-                NexusSeriesLibrary(Modifier.weight(1f).fillMaxWidth(),effectiveCloudScope,previewEnabled,onWorkspaceOpen)
             }else if(cloudContent){
-                NexusLibraryModes(false,{}, {select("Library","Series")})
+                var seriesFolder by rememberSaveable(effectiveCloudScope){mutableStateOf<String?>(null)}
+                var seriesAccount by rememberSaveable(effectiveCloudScope){mutableStateOf(effectiveCloudScope)}
+                val physicalState=rememberSaveableStateHolder()
                 Box(Modifier.weight(1f).fillMaxWidth()){
-                    NexusCloudMediaPane(category,query,previewEnabled,effectiveCloudScope,onWorkspaceOpen,
+                    if(seriesFolder!=null){
+                        androidx.activity.compose.BackHandler { seriesFolder=null }
+                        NexusSeriesLibrary(Modifier.fillMaxSize(),seriesAccount,previewEnabled,onWorkspaceOpen,
+                            folderPath=seriesFolder, onClose={seriesFolder=null})
+                    }else physicalState.SaveableStateProvider("physical"){NexusCloudMediaPane(category,query,previewEnabled,effectiveCloudScope,onWorkspaceOpen,
                         handoff=homeHandoff,onCategory=onCategory,onAccount={scope->onStorage(true,scope)},requestedFolder=requestedFolder,
                         onFolderRequestConsumed={requestedFolderState=emptyList()},
-                        searchVisible=searchSession,onClearQuery=::closeFolderSearch){onRoute("Cloud")}
+                        searchVisible=searchSession,onClearQuery=::closeFolderSearch,onSeries={scope,path->seriesAccount=scope;seriesFolder=path}){onRoute("Cloud")}}
                 }
-            }else if(section=="Library:RetainedSearch"){
-                NexusRetainedLibrarySearch(Modifier.weight(1f).fillMaxWidth(),onWorkspaceOpen){scope->onStorage(true,scope)}
             }else if(section=="Library:DeviceFolders"){
             if(deviceRequest.restoring)LinearProgressIndicator(Modifier.fillMaxWidth())
             else NexusDeviceFolders(category,query,Modifier.weight(1f).fillMaxWidth(),onWorkspaceOpen,
@@ -1720,12 +1679,12 @@ private fun NexusHome(
                             if(root==null){
                                 requestedFolderState=NexusFolderRequest(NexusFolderTarget(identity,label),
                                     requireNotNull(folderId)).state()
-                                libraryContext="Folders"
+                                libraryContext="Gallery"
                                 onStorage(true,identity)
                             }else{
                                 val grant=NexusDeviceFolderLink.source(root.toString(),requireNotNull(epoch))
                                 requestedDeviceFolder=NexusDeviceFolderLink(grant,identity,label).record()
-                                libraryContext="Folders"
+                                libraryContext="Gallery"
                                 onRoute("Library:DeviceFolders")
                             }
                         },onCoreRoute={target->
@@ -1747,26 +1706,7 @@ private fun NexusHome(
                 }
             }
             }
-            if(compactHome)NexusHomeDock(
-                library={toggleSections("Library")},
-                downloads={showMore=false;showTools=false;toolGroup="";select("Downloading","Modules")},
-                automation={showMore=false;showTools=false;toolGroup="";select("Organising","Activity")},
-                astra={toggleSections("Astra")},
-                libraryMenu={SectionMenu("Library")},astraMenu={SectionMenu("Astra")})
-            if(fixedLibraryChrome&&!showSearch){
-                if(stackedChrome){
-                    Column(Modifier.fillMaxWidth().padding(8.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
-                        Box(Modifier.align(Alignment.End)){ContextActions()}
-                        DestinationNavigation()
-                    }
-                }else{
-                    Row(Modifier.fillMaxWidth().padding(8.dp),horizontalArrangement=Arrangement.SpaceBetween,
-                        verticalAlignment=Alignment.CenterVertically){
-                        DestinationNavigation()
-                        ContextActions()
-                    }
-                }
-            }
+
         }
         AnimatedVisibility(visible=immersiveChrome&&!showSearch&&chromeVisible,
             modifier=Modifier.align(Alignment.BottomStart).padding(8.dp),

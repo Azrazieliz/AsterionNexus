@@ -546,6 +546,26 @@ fn construct_variant(q:&Value,path:&Path,cancel:&AtomicBool,key:&SigningKey,budg
             }
             learned_profile_replacement=Some((object,old_hash));
         }
+        // A compact signed profile must not be undermined by a later
+        // resource-only edit that omits the profile from this construction.
+        if profile==Profile::Knowledge(3)&&existing.is_some(){
+            let prior_manifest=&existing.as_ref().ok_or("E_INTEGRITY: retained Theme")?.manifest().manifest;
+            if let Some(export)=prior_manifest.exports.get("asterion.profile"){
+                let(_,old,_)=stored_record(&writer,prior_manifest,&export.object.to_string(),memory)?;
+                let study=&old["payload"]["data"]["visualStudy"];
+                if preserved_study::compact_theme(study){
+                    for role in ["originals","surveys"]{
+                        for row in study[role].as_array().ok_or("E_INTEGRITY: signed Theme evidence roster")?{
+                            let id=operative::field(row,"resource")?;
+                            if let Some(updated)=q["records"]["objects"].get(id){
+                                let(_,previous,_)=stored_record(&writer,prior_manifest,id,memory)?;
+                                if updated!=&previous{return Err("E_CONFLICT: a prior signed Theme row resource cannot be replaced".into())}
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let mut records=BTreeMap::<String,(String,Value,Digest)>::new();let mut retained_records=0u64;
         for table in ["objects","assertions","relations","mechanisms"]{
             let values=q["records"][table].as_object().ok_or("E_TYPE: required four native record tables")?;
@@ -592,6 +612,11 @@ fn construct_variant(q:&Value,path:&Path,cancel:&AtomicBool,key:&SigningKey,budg
                             crate::native_session::preserve_character_voice(&prior["payload"],&record["payload"])?;
                         }
                     }
+                    if profile==Profile::Knowledge(3)&&record["type"]=="asterion:profile"{
+                        let next=&record["payload"]["data"]["visualStudy"];
+                        preserved_study::verify_theme_resources(&writer,&manifest,&q["records"]["objects"],next,
+                            memory,cancel,&|work|writer.budget.borrow_mut().charge(work,0))?;
+                    }
                     if let Some(prior)=old.as_ref().filter(|v|v["type"]=="asterion:profile"&&v["payload"]["data"]["visualStudy"].is_object()){
                         let prev=&prior["payload"]["data"]["visualStudy"];
                         let next=&record["payload"]["data"]["visualStudy"];
@@ -602,7 +627,7 @@ fn construct_variant(q:&Value,path:&Path,cancel:&AtomicBool,key:&SigningKey,budg
                             crate::knowledge_proportions::preserve_comparison(prev,next)?;
                         }
                         let retained=preserved_study::originals(profile,prev,next,before,after,writer.budget.get_mut())?;
-                        if prev["surveys"].as_array().is_some_and(|old|next["surveys"].as_array().is_none_or(|new|!new.starts_with(old)))||
+                        if !preserved_study::surveys(profile,prev,next,writer.budget.get_mut())?||
                             prev["meshes"].as_array().is_some_and(|old|next["meshes"].as_array().is_none_or(|new|!new.starts_with(old)))||
                             prev["written"].as_array().is_some_and(|old|next["written"].as_array().is_none_or(|new|!new.starts_with(old)))||
                             next["previousRevision"]!=q["expectedRevision"]||!retained{

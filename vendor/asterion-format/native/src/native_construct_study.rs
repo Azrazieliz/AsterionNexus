@@ -28,6 +28,128 @@ pub(super) fn motion_bytes(q:&Value,limits:ReadLimits,budget:&mut operative::Bud
     Ok(data)
 }
 
+const THEME_EVIDENCE:&str="asterion.theme-survey-evidence/1";
+pub(super) fn compact_theme(study:&Value)->bool{
+    study["themeSurveyEvidenceTransport"]==THEME_EVIDENCE
+}
+fn sha256(text:&str)->bool{text.len()==64&&text.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f'))}
+fn theme_id(namespace:NamespaceId,role:&str,source:&str)->String{
+    let mut h=Sha256::new();
+    h.update(b"asterion.initial-owned.semantic-id/1\0");h.update(namespace.0);
+    h.update(format!("theme-evidence/{role}/{source}").as_bytes());
+    let hash=h.finalize();let mut local=[0u8;16];local.copy_from_slice(&hash[..16]);
+    local[6]=(local[6]&15)|64;local[8]=(local[8]&63)|128;
+    SemanticId{namespace,local}.to_string()
+}
+fn theme_descriptor(row:&Value,role:&str,namespace:NamespaceId)->Result<()>{
+    let source=operative::field(row,"sha256")?;
+    let digest=operative::field(row,"rowSha256")?;
+    if row.as_object().is_none_or(|r|r.len()!=6)||row["schema"]!=THEME_EVIDENCE||row["role"]!=role||
+        !sha256(source)||!sha256(digest)||row["bytes"].as_u64().is_none_or(|n|n==0)||
+        row["resource"]!=theme_id(namespace,role,source){
+        return Err("E_INTEGRITY: exact Theme row descriptor".into())
+    }
+    Ok(())
+}
+/// Resolve and check the actual typed row resources before a new compact
+/// profile can become signed. The profile's digest fields alone are not
+/// evidence that a row exists, is complete, or carries the expected source.
+pub(super) fn verify_theme_resources(store:&impl ChunkRead,manifest:&RevisionManifest,
+    pending:&Value,study:&Value,memory:u64,cancel:&AtomicBool,charge:&impl Fn(u64)->Result<()>)->Result<()>{
+    if !compact_theme(study){
+        if study.get("themeSurveyEvidenceTransport").is_some(){return Err("E_TYPE: unknown Theme evidence transport".into())}
+        return Ok(())
+    }
+    let mut count=0u64;
+    for role in ["originals","surveys"]{
+        let rows=study[role].as_array().ok_or("E_EVIDENCE: complete Theme evidence roster")?;
+        if rows.is_empty(){return Err("E_EVIDENCE: empty Theme evidence roster".into())}
+        let mut seen=BTreeSet::new();
+        for descriptor in rows{
+            if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: Theme evidence custody".into())}
+            theme_descriptor(descriptor,role,manifest.namespace)?;
+            let source=operative::field(descriptor,"sha256")?;
+            if !seen.insert(source){return Err("E_EVIDENCE: repeated Theme source in same roster".into())}
+            let id=operative::field(descriptor,"resource")?;
+            let previous;
+            let record=if let Some(record)=pending.get(id){record}else{
+                let(table,record,_)=stored_record(store,manifest,id,memory)?;
+                if table!="objects"{return Err("E_TYPE: signed Theme evidence must be a resource object".into())}
+                previous=record;&previous
+            };
+            if record["id"]!=id||record["kind"]!="Object"||record["type"]!="native:resource"{
+                return Err("E_INTEGRITY: Theme resource identity or type".into())
+            }
+            let body=&record["payload"];
+            let bytes=descriptor["bytes"].as_u64().ok_or("E_TYPE: Theme row extent")?;
+            let digest=operative::field(descriptor,"rowSha256")?;
+            if body["mime"]!="application/json"||body["size"]!=bytes||body["sha256"]!=digest||
+                body.as_object().is_none_or(|r|r.len()!=4){
+                return Err("E_INTEGRITY: Theme row resource metadata".into())
+            }
+            let chunks=body["chunks"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: Theme row chunks")?;
+            let mut raw=Vec::new();
+            if bytes>memory/16{return Err("E_RESOURCE_EXHAUSTED: one Theme survey row".into())}
+            raw.try_reserve_exact(usize::try_from(bytes)?)?;
+            for chunk in chunks{
+                if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: Theme row chunk".into())}
+                let n=chunk["bytes"].as_u64().filter(|n|*n>0&&*n<=bytes.saturating_sub(raw.len()as u64))
+                    .ok_or("E_INTEGRITY: Theme row chunk extent")?;
+                let hash:Digest=operative::field(chunk,"chunk")?.parse()?;
+                if chunk["kind"]!=ChunkKind::NATIVE.0||chunk.as_object().is_none_or(|r|r.len()!=3){
+                    return Err("E_TYPE: Theme row chunk".into())
+                }
+                let actual=store.get_bounded(hash,memory/16,cancel)?;
+                if actual.kind!=ChunkKind::NATIVE||actual.bytes.len()as u64!=n||
+                    Digest::chunk(ChunkKind::NATIVE,&actual.bytes)!=hash{
+                    return Err("E_INTEGRITY: Theme row chunk changed".into())
+                }
+                charge(n.div_ceil(8)+1)?;
+                raw.extend_from_slice(&actual.bytes);
+            }
+            if raw.len()as u64!=bytes||format!("{:x}",Sha256::digest(&raw))!=digest{
+                return Err("E_INTEGRITY: incomplete or changed Theme row bytes".into())
+            }
+            let row:Value=serde_json::from_slice(&raw)?;
+            crate::native_program::value_bytes(&row,memory/8,0)?;
+            if row.as_object().is_none()||row["sha256"]!=source||row["schema"]==THEME_EVIDENCE||
+                serde_json::to_vec(&row)?!=raw{
+                return Err("E_INTEGRITY: Theme row source or native representation changed".into())
+            }
+            count=count.checked_add(1).ok_or("E_LIMIT: Theme evidence row count")?;
+        }
+    }
+    charge(count)?;
+    Ok(())
+}
+fn same_theme_row(old:&Value,next:&Value,old_compact:bool,next_compact:bool,role:&str,
+                  budget:&mut operative::Budget<'_>)->Result<bool>{
+    budget.charge(16,0)?;
+    if old_compact{return Ok(next_compact&&old==next)}
+    if !next_compact{return Ok(old==next)}
+    if next["schema"]!=THEME_EVIDENCE||next["role"]!=role||next["sha256"]!=old["sha256"]{return Ok(false)}
+    let raw=serde_json::to_vec(old)?;
+    budget.charge(raw.len()as u64,0)?;
+    Ok(next["bytes"]==raw.len()&&next["rowSha256"]==format!("{:x}",Sha256::digest(&raw)))
+}
+/// Exact held/teaching suffix for originals; exact ordered prefix for surveys.
+fn theme_prefix(before:&[Value],after:&[Value],held:usize,old_compact:bool,next_compact:bool,
+                role:&str,budget:&mut operative::Budget<'_>)->Result<bool>{
+    if before.len()<held||after.len()<before.len(){return Ok(false)}
+    let start=before.len()-held;
+    for i in 0..before.len(){
+        let j=if i<start{i}else{after.len()-held+(i-start)};
+        if !same_theme_row(&before[i],&after[j],old_compact,next_compact,role,budget)?{return Ok(false)}
+    }
+    Ok(true)
+}
+pub(super) fn surveys(profile:Profile,prev:&Value,next:&Value,budget:&mut operative::Budget<'_>)->Result<bool>{
+    let Some(before)=prev["surveys"].as_array()else{return Ok(!compact_theme(prev))};
+    let Some(after)=next["surveys"].as_array()else{return Ok(false)};
+    if profile!=Profile::Knowledge(3){return Ok(after.starts_with(before))}
+    theme_prefix(before,after,0,compact_theme(prev),compact_theme(next),"surveys",budget)
+}
+
 pub(super) fn originals(profile:Profile,prev:&Value,next:&Value,before:&[Value],after:&[Value],
                         budget:&mut operative::Budget<'_>)->Result<bool>{
     if matches!(profile,Profile::Knowledge(3|4)){
@@ -101,6 +223,10 @@ pub(super) fn originals(profile:Profile,prev:&Value,next:&Value,before:&[Value],
             return Ok(true)
         }
         if prev.get("previewRoster").is_some(){return Ok(false)}
+    }
+    if profile==Profile::Knowledge(3)&&(compact_theme(prev)||compact_theme(next)){
+        return theme_prefix(before,after,if next["independentStudy"]==true{1}else{0},
+            compact_theme(prev),compact_theme(next),"originals",budget)
     }
     if profile!=Profile::Knowledge(5)||prev["schema"]!="asterion.artist-contrast/1"{
         if next["independentStudy"]==true&&matches!(profile,Profile::Knowledge(2..=4)){

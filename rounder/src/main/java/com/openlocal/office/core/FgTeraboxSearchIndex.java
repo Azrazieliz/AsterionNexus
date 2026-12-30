@@ -1890,7 +1890,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 row.isNull(3)?-1:row.getLong(3),row.isNull(4)?0:row.getLong(4),Long.toString(row.getLong(5)),row.getString(6),row.getInt(7),
                 row.getString(row.getColumnIndexOrThrow("checksum")));
         }
-        HomeMedia(String scope,String path,String name,String kind,long size,long modified,String objectId,String parent,int page,String md5){
+        public HomeMedia(String scope,String path,String name,String kind,long size,long modified,String objectId,String parent,int page,String md5){
             this.scope=scope;this.path=path;this.name=name;this.kind=kind;this.size=size;
             this.checksum=FgCloudRevision.checksum(md5);
             this.modified=modified;this.objectId=objectId;this.parent=parent;this.page=page;
@@ -2490,7 +2490,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         RetainedDirectoryPage(java.util.List<HomeMedia> rows,String nextAfter,int generation){
             this(rows,nextAfter,generation,0L);
         }
-        RetainedDirectoryPage(java.util.List<HomeMedia> rows,String nextAfter,int generation,long directoryRevision){
+        public RetainedDirectoryPage(java.util.List<HomeMedia> rows,String nextAfter,int generation,long directoryRevision){
             this.rows=java.util.Collections.unmodifiableList(rows);
             this.nextAfter=nextAfter;this.generation=generation;this.directoryRevision=directoryRevision;
         }
@@ -2544,6 +2544,38 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             throw new java.io.IOException("Directory catalogue generation changed");
         return new RetainedDirectoryPage(rows,more?rows.get(rows.size()-1).path:null,gen);
     }
+    /** Bounded path-indexed metadata stream for a Gallery projection. Descendant
+     * matching uses a literal path range, never wildcard interpretation. The
+     * consumer pins generation/revision before scanning and publishes only a
+     * complete coherent view. No provider request or original read. */
+    public RetainedDirectoryPage retainedGalleryRows(String directory,String after,int limit,
+            int generation,long revision,boolean descendants)throws java.io.IOException{
+        if(limit<1||limit>256||generation<=0||revision<0||!directory.startsWith("/")||after==null)
+            throw new IllegalArgumentException("Invalid Gallery projection");
+        final String scope=connectedScope();cloud.requireScope(scope);
+        SQLiteDatabase db=getReadableDatabase();
+        final String prefix=directory.equals("/")?"/":directory+"/";
+        String upper=prefix.substring(0,prefix.length()-1)+"0";
+        State before=state(db,scope);
+        if((before.active>0?before.active:before.building)!=generation||before.intakeRevision!=revision)
+            throw new java.io.IOException("Gallery inventory changed; retry");
+        ArrayList<HomeMedia> result=new ArrayList<>(limit);boolean more=false;
+        String where=descendants?"((path>=? AND path<? AND folder=0) OR (parent=? AND folder=1))":"parent=?";
+        ArrayList<String> args=new ArrayList<>();args.add(scope);args.add(Integer.toString(generation));args.add(after);
+        if(descendants){args.add(prefix);args.add(upper);}args.add(directory);args.add(Integer.toString(limit+1));
+        try(Cursor rows=db.rawQuery("SELECT path,name,kind,size,modified,fs_id,parent,listing_page,checksum FROM objects WHERE scope=? AND generation=? AND path>? AND "+where+" ORDER BY path LIMIT ?",args.toArray(new String[0]))){
+            while(rows.moveToNext()){
+                if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Gallery projection cancelled");
+                if(result.size()==limit){more=true;break;}result.add(new HomeMedia(scope,rows));
+            }
+        }
+        State latest=state(db,scope);
+        if((latest.active>0?latest.active:latest.building)!=generation||latest.intakeRevision!=revision)
+            throw new java.io.IOException("Gallery inventory changed; retry");
+        cloud.requireScope(scope);
+        return new RetainedDirectoryPage(result,more?result.get(result.size()-1).path:null,generation,revision);
+    }
+
     /** Reuse a recently completed, non-conflicted directory observation
      * for naming and companion discovery. Exact app moves update these
      * same rows; this avoids enumerating a huge remote directory for each
@@ -2751,6 +2783,34 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 return done;
             }finally{db.endTransaction();}
         }finally{lease.unlock();}
+    }
+
+    /** Revision-bound representative candidates from all indexed descendants.
+     * Rotation is keyset-based: folder banners never enumerate a remote
+     * folder or request a new original. Callers verify the local preview. */
+    public static java.util.List<HomeMedia> cachedFolderBannerCandidates(Context context,
+            String scope,String folder,String after,int limit)throws java.io.IOException {
+        ArrayList<HomeMedia> result=new ArrayList<>();
+        if(!FgTeraboxClient.retainedScopeActive(context,scope)||folder==null||!folder.startsWith("/"))return result;
+        java.io.File file=context.getDatabasePath("rounder-terabox-search-v1.db");
+        if(!file.isFile())return result;
+        String prefix=folder.equals("/")?"/":folder+"/";
+        String upper=prefix.substring(0,prefix.length()-1)+"0";
+        String cursor=after!=null&&after.startsWith(prefix)?after:"";
+        try(SQLiteDatabase db=SQLiteDatabase.openDatabase(file.getAbsolutePath(),null,SQLiteDatabase.OPEN_READONLY)){
+            State snapshot=state(db,scope);
+            int generation=snapshot.active>0?snapshot.active:snapshot.building;
+            if(generation<=0)return result;
+            try(Cursor rows=db.rawQuery("SELECT path,name,kind,size,modified,fs_id,parent,listing_page,checksum "+
+                "FROM objects WHERE scope=? AND generation=? AND path>=? AND path<? AND path>? "+
+                "AND folder=0 AND kind IN ('image','video','book','comic','pdf') "+
+                "AND size>0 AND fs_id>0 AND modified>0 ORDER BY path LIMIT ?",
+                new String[]{scope,Integer.toString(generation),prefix,upper,cursor,Integer.toString(Math.max(1,Math.min(256,limit)))})){
+                while(rows.moveToNext())result.add(new HomeMedia(scope,rows));
+            }
+        }
+        if(!FgTeraboxClient.retainedScopeActive(context,scope))result.clear();
+        return result;
     }
 
     public static java.util.List<HomeMedia> cachedHomeMedia(Context context,FgTeraboxClient client,String kind,int limit)throws java.io.IOException{

@@ -253,6 +253,23 @@ internal object NexusLibraryPreferenceProjection {
         return true
     }
 
+    /** Revisit only previously registered ordinary E03 outputs once for
+     * compatible exact retained observations; no original reads. */
+    private fun seedRetainedGeometry(db:SQLiteDatabase):Boolean{
+        val name="retained-geometry-observation-v1"
+        val cursor=db.rawQuery("SELECT cursor FROM preference_library_study_cursor WHERE domain=?",arrayOf(name)).use{r->if(r.moveToFirst())r.getString(0)else ""}
+        if(cursor=="DONE")return false
+        val rows=db.rawQuery("""SELECT DISTINCT l.sha256 FROM locations l JOIN originals o ON o.sha256=l.sha256
+            WHERE l.source_kind='nexus-geometry' AND o.mime='model/gltf-binary' AND l.sha256>? ORDER BY l.sha256 LIMIT 24""",
+            arrayOf(cursor)).use{r->buildList{while(r.moveToNext())add(r.getString(0))}}
+        db.beginTransactionNonExclusive()
+        try{
+            for(sha in rows)db.execSQL("INSERT OR IGNORE INTO preference_library_dirty(sha) VALUES(?)",arrayOf(sha))
+            db.execSQL("INSERT OR REPLACE INTO preference_library_study_cursor(domain,cursor) VALUES(?,?)",arrayOf(name,rows.lastOrNull()?:"DONE"))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        return true
+    }
     fun advance(c:Context,stop:()->Boolean):Boolean {
         if(stop())return false
         NexusRegistry(c).retainedResultIndex().use{h->
@@ -266,6 +283,7 @@ internal object NexusLibraryPreferenceProjection {
             if(!stop())progress=seedPlainBooks(db)||progress
             if(!stop())progress=seedNativeDocumentBooks(db)||progress
             if(!stop())progress=seedLocalMedia(db)||progress
+            if(!stop())progress=seedRetainedGeometry(db)||progress
             val rows=db.rawQuery("SELECT sha,revision FROM preference_library_dirty WHERE retry_after<=? ORDER BY revision LIMIT 24",
                 arrayOf(System.currentTimeMillis().toString())).use{r->buildList{while(r.moveToNext())add(r.getString(0) to r.getLong(1))}}
             for((sha,token) in rows){

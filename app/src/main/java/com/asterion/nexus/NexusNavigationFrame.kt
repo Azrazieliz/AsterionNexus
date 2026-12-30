@@ -11,7 +11,7 @@ internal data class NexusNavigationFrame(
     /** Historical virtual group destinations are retired, never translated
      * into a folder, a query, or a different provider. */
     fun withoutRetiredCollection():NexusNavigationFrame=
-        if(retiredCollection(section))copy(section="Library",query="",search=false,focus=null,registered=NexusRegisteredView())
+        if(retiredGalleryRoute(section))copy(section="Library",query="",search=false,focus=null,registered=NexusRegisteredView())
         else if(NexusDownloadRoutes.active(section)!=section&&section in setOf("Transfers","Creators","Indexed sources","Acquire:Sources","Acquire:Creators","Acquire:Artwork","Acquire:Video"))
             copy(section=NexusDownloadRoutes.active(section),query="",search=false,focus=null)
         else this
@@ -24,7 +24,7 @@ internal data class NexusNavigationFrame(
     /** Popping within a destination must not leave the popped page selected.
      * Crossing a boundary, however, must remember the exact page being left. */
     fun returnTarget(previous:NexusNavigationFrame?,rememberLeaving:(NexusNavigationFrame)->Unit):NexusNavigationFrame?{
-        val target=previous?:if(section=="Home")return null else copy(section="Home",query="",search=false,focus=null)
+        val target=previous?:if(section=="Library")return null else copy(section="Library",query="",search=false,focus=null)
         if(destination(section)!=destination(target.section))rememberLeaving(this)
         return target.withoutRetiredCollection()
     }
@@ -100,7 +100,8 @@ internal data class NexusNavigationFrame(
         }
 
         fun retiredCollection(section:String)=section=="Collections"||section=="Core:Collections"
-        fun activeSection(section:String)=if(retiredCollection(section))"Library" else if(section=="Transfers")"Modules" else section
+        fun retiredGalleryRoute(section:String)=retiredCollection(section)||section in setOf("Home","Library:Series","Library:RetainedSearch","Library:Search",NEXUS_HOME_SHELVES)
+        fun activeSection(section:String)=if(retiredGalleryRoute(section))"Library" else if(section=="Transfers")"Modules" else section
         fun resumeDestination(requested:NexusNavigationFrame,saved:NexusNavigationFrame?):NexusNavigationFrame=
             (saved?.takeIf{destination(it.section)==destination(requested.section)}?:requested).withoutRetiredCollection()
 
@@ -123,7 +124,7 @@ internal data class NexusNavigationFrame(
 
         // Primary Library resumes the existing TeraBox browser, never a
         // contextual device/files search, collection or specialist screen.
-        private val libraryBrowsers=setOf("Library","CoreGallery","Library:Series")
+        private val libraryBrowsers=setOf("Library","CoreGallery")
         fun isLibraryBrowser(frame:NexusNavigationFrame):Boolean=frame.cloud&&frame.section in libraryBrowsers
 
         fun primaryLibrary(current:NexusNavigationFrame,saved:NexusNavigationFrame?,legacy:NexusNavigationFrame?):NexusNavigationFrame=
@@ -132,9 +133,7 @@ internal data class NexusNavigationFrame(
 
         // Do not mark the last top-level choice as the currently visible screen.
         fun libraryChoice(section:String):String?=when(section){
-            "Home"->"Home"
-            "Library","CoreGallery"->"Folders"
-            "Library:Series"->"Series"
+            "Home","Library:Series","Library","CoreGallery"->"Gallery"
             else->null
         }
 

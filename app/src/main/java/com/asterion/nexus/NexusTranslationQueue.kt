@@ -276,7 +276,7 @@ class NexusTranslationQueue(context:Context){
         val evidence=NexusEpubLanguage.choose(raw,scripts.language,scripts.mixed)
         val language=evidence.language
         val state=when{
-            language=="zh"&&!NexusMarianEngine.optionalChineseCandidate(app)->"deferred_language"
+            language=="zh"&&!NexusMarianEngine.chineseModelAvailable(app)->"deferred_language"
             language==null->"language_review"
             !supportsEdition(mime)->"blocked_layout"
             else->"queued"
@@ -289,7 +289,7 @@ class NexusTranslationQueue(context:Context){
                 put("declared_languages",raw.toString());put("language_authority",evidence.authority)
                 put("state",state);put("updated",System.currentTimeMillis());putNull("error")
                 if(state=="blocked_layout")put("error","A layout-preserving native edition adapter is not yet validated")
-                if(state=="deferred_language")put("error","Chinese translation awaits the verified optional offline model. Private indexing is separate.")
+                if(state=="deferred_language")put("error","Required offline Chinese translator unavailable; repair the installed translation resources. Private indexing is separate.")
                 if(state=="language_review")put("error",if(evidence.authority=="conflicting-source-evidence")
                     "Declared source language and script evidence are conflicting; confirm the original language"
                     else "Source language ambiguous; confirm Japanese, Korean or Chinese")
@@ -320,19 +320,19 @@ class NexusTranslationQueue(context:Context){
     /** Recover only already admitted work after app/OS process restart.
      * User-paused, cancelled, and review-held jobs remain held. */
     fun resumePersisted(){
-        reconcileOptionalChinese()
+        reconcileChineseModelAvailability()
         rearmLocalSources()
         if(hasPending())schedule()
     }
-    private fun supportedQueueLanguages()=if(NexusMarianEngine.optionalChineseCandidate(app))"('ja','ko','zh')" else "('ja','ko')"
+    private fun supportedQueueLanguages()=if(NexusMarianEngine.chineseModelAvailable(app))"('ja','ko','zh')" else "('ja','ko')"
     /** Positive selected source authority only. Never resurrect the historical
      * Han-only inference, owner pauses/cancellations, or prior verified work.
-     * Missing optional artifacts retain exact cursors and a deferred state. */
-    private fun reconcileOptionalChinese(){
+     * Missing required artifacts retain exact cursors and a deferred state. */
+    private fun reconcileChineseModelAvailability(){
         DB(app).use{helper->
             val db=helper.writableDatabase
-            if(!NexusMarianEngine.optionalChineseCandidate(app)){
-                db.execSQL("UPDATE jobs SET state='deferred_language',error='Chinese translation awaits the verified optional offline model',run_token=NULL "+
+            if(!NexusMarianEngine.chineseModelAvailable(app)){
+                db.execSQL("UPDATE jobs SET state='deferred_language',error='Required offline Chinese translator unavailable; repair the installed translation resources',run_token=NULL "+
                     "WHERE language='zh' AND state IN ('queued','running')")
                 return
             }
@@ -437,7 +437,7 @@ class NexusTranslationQueue(context:Context){
             if(!c.moveToFirst())return "Awaiting private text index / CJK language evidence"
                 if(c.getString(0)=="cancelled")return "Translation cancelled. Your original and earlier editions are unchanged."
             if(c.getString(0)=="wording_review")return "Your wording is needed. "+c.getString(3)
-            if(c.getString(5)=="zh"&&c.getString(0)=="deferred_language")return "Chinese translation awaits the verified optional offline model.\n"+
+            if(c.getString(5)=="zh"&&c.getString(0)=="deferred_language")return "Required offline Chinese translator unavailable; repair the installed translation resources.\n"+
                 runCatching{NexusBookIndex(app).status(sha)}.getOrDefault("Private index status unavailable.")
             if(c.getString(0)=="draft_verified" && !c.isNull(4)){
                 val decision=c.getString(6)
@@ -463,7 +463,7 @@ class NexusTranslationQueue(context:Context){
     }
     /** Explicit language evidence applies to this exact verified original.
      * Changing the choice cannot overwrite an accepted prior draft or an
-     * active job. Chinese remains deferred as required. */
+     * active job. Chinese waits for verified model availability. */
     fun confirmLanguage(sha:String,language:String,location:Long){
         val current=cursorState(sha)
         check(current?.state!="cancelled"){"Choose a new run from the cancelled translation."}
@@ -485,7 +485,7 @@ class NexusTranslationQueue(context:Context){
                 }
                 require(existing?.state !in setOf("running","queued")){"Pause the active translation before changing language"}
                 val state=when{
-                    language=="zh"&&!NexusMarianEngine.optionalChineseCandidate(app)->"deferred_language"
+                    language=="zh"&&!NexusMarianEngine.chineseModelAvailable(app)->"deferred_language"
                     !supportsEdition(item.mime)->"blocked_layout"
                     else->"queued"
                 }
@@ -494,7 +494,7 @@ class NexusTranslationQueue(context:Context){
                     put("language_authority","owner");put("state",state)
                     put("updated",System.currentTimeMillis());putNull("run_token")
                     put("error",when(state){
-                        "deferred_language"->"Chinese translation awaits the verified optional offline model. Private indexing is separate."
+                        "deferred_language"->"Required offline Chinese translator unavailable; repair the installed translation resources. Private indexing is separate."
                         "blocked_layout"->"Native edition adapter unavailable"
                         else->null
                     })
@@ -509,10 +509,10 @@ class NexusTranslationQueue(context:Context){
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
         }finally{helper.close()}
-        if(language!="zh"||NexusMarianEngine.optionalChineseCandidate(app))schedule()
+        if(language!="zh"||NexusMarianEngine.chineseModelAvailable(app))schedule()
     }
     internal fun retry(sha:String,location:Long,expected:CursorState){
-        check(expected.language!="zh"||NexusMarianEngine.optionalChineseCandidate(app)){"Verified optional Chinese translator unavailable"}
+        check(expected.language!="zh"||NexusMarianEngine.chineseModelAvailable(app)){"Required verified Chinese translator unavailable"}
         val item=checkNotNull(registry.findLocation(location,sha)){"Restore the selected original first."}
         check(!derived(item) && supportsEdition(item.mime) && !registry.hasTranslationSource(sha)){"Choose a supported original book."}
         DB(app).use{h->
@@ -682,7 +682,7 @@ class NexusTranslationQueue(context:Context){
                 // loses that preference immediately, under the same lock.
                 val job=preferred?.let{w->
                     val model=w.model?:return@let null
-                    if(w.location<=0||w.language=="zh"&&!NexusMarianEngine.optionalChineseCandidate(app))return@let null
+                    if(w.location<=0||w.language=="zh"&&!NexusMarianEngine.chineseModelAvailable(app))return@let null
                     select(RESUME_CURSOR,arrayOf(w.sha,w.mime,w.language,w.next.toString(),model,w.location.toString()))
                 }?:select("language IN "+supportedQueueLanguages()+" AND state IN ('queued','running') ORDER BY updated ASC,rowid ASC LIMIT 1",null)
                 if(job!=null){
@@ -1262,7 +1262,7 @@ class NexusTranslationQueue(context:Context){
         if(stop.get())return false
         if(!runLock.tryLock())return true
         try{
-            reconcileOptionalChinese()
+            reconcileChineseModelAvailability()
             rearmLocalSources()
             // Same cooperative scheduling window as private book indexing.
             // Never interrupt a publication just because this deadline passed.
