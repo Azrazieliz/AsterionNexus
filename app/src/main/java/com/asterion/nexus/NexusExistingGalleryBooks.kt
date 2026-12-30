@@ -39,7 +39,7 @@ internal object NexusExistingGalleryBooks {
     private const val EXACT="scope=? AND path=? AND id=? AND bytes=? AND modified=? AND checksum=?"
     private fun defer(db:SQLiteDatabase,t:Task){
         val delay=(60_000L shl t.attempt.coerceAtMost(10)).coerceAtMost(24L*60L*60_000L)
-        db.execSQL("UPDATE pending SET attempt=attempt+1,retry_at=? WHERE $EXACT",arrayOf<Any>(System.currentTimeMillis()+delay)+args(t))
+        db.execSQL("UPDATE pending SET attempt=attempt+1,retry_at=? WHERE $EXACT",arrayOf<Any>(System.currentTimeMillis()+delay,t.scope,t.path,t.id,t.bytes,t.modified,t.checksum))
     }
     @JvmStatic fun advance(c:Context,cancelled:AtomicBoolean):Boolean {
         val stop={cancelled.get()||Thread.currentThread().isInterrupted}

@@ -17,16 +17,20 @@ import java.security.DigestInputStream
 import java.security.MessageDigest
 import java.util.Locale
 
-/** Exact SRT companion production over the certified assembly clock.
+/** Exact SRT and plain WebVTT companion production over the certified assembly clock.
  * No generated dialogue, guessed language, or lossy conversion of ASS,
  * bitmap subtitles, duplicate track variants or uncertain cue cuts. */
 internal object NexusEpisodeSubtitleAssembly {
     const val KIND="nexus-episode-subtitle"
     const val MIME="application/x-subrip"
+    const val VTT_MIME="text/vtt"
+    fun compatibleName(mime:String,name:String)=when(mime){MIME->name.endsWith(".srt",true);VTT_MIME->name.endsWith(".vtt",true);else->false}
     private const val METHOD="exact-srt-timeline/1"
+    private const val VTT_METHOD="exact-webvtt-timeline/1"
+    private fun method(mime:String)=if(mime==VTT_MIME)VTT_METHOD else METHOD
     private data class Embedded(val source:NexusVideoExport.Source,val track:Int,val language:String,val mime:String)
     private data class Input(val videoSha:String,val videoPath:String,val key:String,val row:FgTeraboxSearchIndex.HomeMedia?,
-                             val embedded:Embedded?=null,val scope:String?=null)
+                             val embedded:Embedded?=null,val scope:String?=null,val mime:String=MIME)
     private data class Plan(val browser:String,val parent:String,val inputs:List<Input>)
     private data class Cue(val from:Long,val until:Long,val text:List<String>)
     private val clock=Regex("""(\d+):([0-5]\d):([0-5]\d),(\d{3}) --> (\d+):([0-5]\d):([0-5]\d),(\d{3})""")
@@ -38,7 +42,7 @@ internal object NexusEpisodeSubtitleAssembly {
     private fun pin(input:Input)=JSONObject().put("videoSha",input.videoSha).put("videoPath",input.videoPath).put("key",input.key).also{p->
         val row=input.row
         if(row!=null)p.put("scope",row.scope).put("path",row.path).put("id",row.objectId).put("size",row.size)
-            .put("modified",row.modified).put("md5",row.checksum)
+            .put("modified",row.modified).put("md5",row.checksum).also{if(input.mime==VTT_MIME)it.put("mime",input.mime)}
         else{val embedded=checkNotNull(input.embedded);p.put("scope",input.scope).put("embeddedTrack",embedded.track)
             .put("language",embedded.language).put("mime",embedded.mime).put("sourceLocation",embedded.source.item.locationId)}
     }
@@ -75,16 +79,17 @@ internal object NexusEpisodeSubtitleAssembly {
             val companions=FgVideoSubtitles.assemblyCompanions(c,remote.account,remote.path)
             val keys=hashSetOf<String>()
             for(row in companions){
-                val key=FgVideoSubtitles.assemblySrtKey(remote.path,row.name)
+                val mime=if(row.name.endsWith(".vtt",true))VTT_MIME else MIME
+                val key=FgVideoSubtitles.assemblyTextKey(remote.path,row.name,mime)
                     ?:throw IOException("A subtitle companion needs an unsupported format or track mapping. Originals retained.")
-                check(keys.add(key)){"Multiple subtitle tracks share one ambiguous language or version. Originals retained."}
+                check(keys.add("$key:$mime")){"Multiple subtitle tracks share one ambiguous language or version. Originals retained."}
                 check(row.scope==remote.account&&row.size>0&&row.modified>0&&row.checksum!=null&&
                     FgTeraboxDocumentsProvider.revisionForUri(row.uri())!=null){"Subtitle companion revision is not certified."}
-                all.add(Input(sha,remote.path,key,row))
+                all.add(Input(sha,remote.path,key,row,mime=mime))
             }
             for(text in internal){
                 val key=text.language+".embedded"
-                check(keys.add(key)){"External and embedded subtitle editions cannot be distinguished safely."}
+                check(keys.add("$key:$MIME")){"External and embedded subtitle editions cannot be distinguished safely."}
                 all.add(Input(sha,remote.path,key,null,text,remote.account))
             }
         }
@@ -92,7 +97,7 @@ internal object NexusEpisodeSubtitleAssembly {
         val folder=folders.singleOrNull()?:throw IOException("Subtitle companions require one exact selected publication folder.")
         // Preserve every discovered version. Never emit a language track
         // presenting missing episodes as a complete subtitle edition.
-        if(all.groupBy{it.key}.values.any{track->track.map{it.videoSha}!=ids})
+        if(all.groupBy{it.key to it.mime}.values.any{track->track.map{it.videoSha}!=ids})
             throw IOException("A subtitle track does not cover every selected episode. Originals retained.")
         return Plan(folder.first,folder.second,all)
     }
@@ -139,6 +144,45 @@ internal object NexusEpisodeSubtitleAssembly {
         }
         require(count>0){"Empty subtitle source"}
         return count
+    }
+    private val vttClock=Regex("""(?:(\d{2,}):)?([0-5]\d):([0-5]\d)\.(\d{3}) --> (?:(\d{2,}):)?([0-5]\d):([0-5]\d)\.(\d{3})""")
+    private fun vttStamp(m:MatchResult,n:Int):Long {
+        val h=m.groupValues[n].ifEmpty{"0"}.toLong()
+        return Math.addExact(Math.multiplyExact(h,3_600_000L),m.groupValues[n+1].toLong()*60_000L+
+            m.groupValues[n+2].toLong()*1000L+m.groupValues[n+3].toLong())
+    }
+    /** Strict self-contained WebVTT: preserve text and the format itself.
+     * Timestamp maps, headers/comments, cue IDs/settings, markup, regions
+     * and styles are intentionally not silently discarded or guessed. */
+    private fun vttCues(input:InputStream,receive:(Cue)->Unit):Long {
+        var count=0L;var previous=-1L
+        reader(input).use{r->
+            require(r.readLine()?.removePrefix("\uFEFF")=="WEBVTT"){"Unsupported WebVTT header or metadata"}
+            require(r.readLine()==""){"WebVTT header metadata needs format-preserving treatment"}
+            while(true){
+                if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Subtitle assembly interrupted")
+                val line=r.readLine()?:break
+                if(line.isEmpty())continue
+                val m=vttClock.matchEntire(line)?:error("WebVTT cue metadata, styling or external clock is unsupported")
+                val from=vttStamp(m,1);val until=vttStamp(m,5)
+                require(from>=previous&&until>from){"WebVTT cue order or duration is invalid"}
+                val lines=ArrayList<String>()
+                while(true){
+                    val value=r.readLine()?:break
+                    if(value.isEmpty())break
+                    require(!value.isBlank()&&"<" !in value&&">" !in value&&value.none{it.isISOControl()&&it!='\t'}){
+                        "WebVTT markup or ambiguous cue text needs format-preserving treatment"}
+                    lines.add(value)
+                }
+                require(lines.isNotEmpty()){"Empty WebVTT cue"}
+                receive(Cue(from,until,lines));previous=from;count++
+            }
+        }
+        require(count>0){"Empty subtitle source"}
+        return count
+    }
+    private fun readCues(mime:String,input:InputStream,receive:(Cue)->Unit):Long=when(mime){
+        MIME->cues(input,receive);VTT_MIME->vttCues(input,receive);else->error("Unsupported subtitle format")
     }
     private fun digest(cue:Cue,hash:MessageDigest){
         fun field(s:String){val bytes=s.toByteArray(Charsets.UTF_8);hash.update(bytes.size.toString().toByteArray());hash.update(0.toByte());hash.update(bytes)}
@@ -233,7 +277,7 @@ internal object NexusEpisodeSubtitleAssembly {
             override fun read():Int=super.read().also{if(it>=0)bytes++}
             override fun read(b:ByteArray,off:Int,len:Int):Int=super.read(b,off,len).also{if(it>0)bytes+=it}
         }
-        val count=DigestInputStream(counted,md5).use{cues(it,receive)}
+        val count=DigestInputStream(counted,md5).use{readCues(input.mime,it,receive)}
         require(bytes==row.size&&hex(md5.digest()).equals(row.checksum,true)){"Subtitle original checksum changed"}
         return count
     }
@@ -275,8 +319,10 @@ internal object NexusEpisodeSubtitleAssembly {
         val repeats=NexusEpisodeRetirementProof.repeats(exact)
         val registry=NexusRegistry(c);val generated=JSONArray()
         val title=output.displayName.substringBeforeLast('.')
-        for((key,track) in plan.inputs.groupBy{it.key}){
-            val temp=File.createTempFile("episode-subtitles-",".srt",c.cacheDir)
+        for((identity,track) in plan.inputs.groupBy{it.key to it.mime}){
+            val (key,mime)=identity
+            val extension=if(mime==VTT_MIME)".vtt" else ".srt"
+            val temp=File.createTempFile("episode-subtitles-",extension,c.cacheDir)
             try{
                 val expected=MessageDigest.getInstance("SHA-256");var count=0L;var removed=0L
                 val requiredWitness=hashMapOf<String,Int>();val observedWitness=hashMapOf<String,Int>()
@@ -284,6 +330,7 @@ internal object NexusEpisodeSubtitleAssembly {
                     val h=MessageDigest.getInstance("SHA-256");digest(cue,h);return sha+":"+hex(h.digest())
                 }
                 temp.bufferedWriter(Charsets.UTF_8).use{writer->
+                    if(mime==VTT_MIME)writer.appendLine("WEBVTT").appendLine()
                     for(input in track){
                         val intervals=spans.getValue(input.videoSha)
                         verifiedRead(c,input){original->
@@ -295,8 +342,10 @@ internal object NexusEpisodeSubtitleAssembly {
                                     observedWitness[k]=(observedWitness[k]?:0)+1
                                 }
                                 digest(mapped,expected)
-                                writer.appendLine((++count).toString())
-                                writer.appendLine(format(mapped.from)+" --> "+format(mapped.until))
+                                count++
+                                if(mime==MIME)writer.appendLine(count.toString())
+                                fun time(ms:Long)=format(ms).let{if(mime==VTT_MIME)it.replace(',','.') else it}
+                                writer.appendLine(time(mapped.from)+" --> "+time(mapped.until))
                                 mapped.text.forEach{writer.appendLine(it)};writer.appendLine()
                             }else{
                                 // Removing an A/V repeat does not automatically
@@ -321,15 +370,16 @@ internal object NexusEpisodeSubtitleAssembly {
                     "A removed subtitle cue has no exact retained wording and clock witness; originals retained."
                 }
                 val reopened=MessageDigest.getInstance("SHA-256")
-                val observed=temp.inputStream().use{cues(it){cue->digest(cue,reopened)}}
+                val observed=temp.inputStream().use{readCues(mime,it){cue->digest(cue,reopened)}}
                 val expectedDigest=hex(expected.digest())
                 check(observed==count&&hex(reopened.digest())==expectedDigest){"Generated subtitle readback differed"}
-                val name=title+(if(key=="unlabelled")"" else ".$key")+".srt"
-                val origin=NexusOriginalStore.sourceKey("episode-subtitle/1:${output.sha256}:${output.locationId}:$key:$expectedDigest")
-                val item=temp.inputStream().use{registry.ingestForPublication(it,name,MIME,KIND,"device",origin,temp.length(),null)}
-                registry.linkDerivative(item.sha256,output.sha256,"derived_from",METHOD)
+                val name=title+(if(key=="unlabelled")"" else ".$key")+extension
+                val origin=NexusOriginalStore.sourceKey("episode-subtitle/1:${output.sha256}:${output.locationId}:$key:$expectedDigest"+if(mime==VTT_MIME)":vtt" else "")
+                val item=temp.inputStream().use{registry.ingestForPublication(it,name,mime,KIND,"device",origin,temp.length(),null)}
+                registry.linkDerivative(item.sha256,output.sha256,"derived_from",method(mime))
                 val entry=JSONObject().put("sha",item.sha256).put("location",item.locationId).put("name",name)
                     .put("bytes",item.length).put("cueCount",count).put("retainedDuplicateCues",removed).put("cueDigest",expectedDigest)
+                    .also{if(mime==VTT_MIME)it.put("mime",mime).put("timeline",method(mime))}
                 write(file(c,item,true),JSONObject().put("method",METHOD).put("outputSha",output.sha256)
                     .put("outputLocation",output.locationId).put("browser",plan.browser).put("parent",plan.parent).put("companion",entry))
                 generated.put(entry)
@@ -346,7 +396,8 @@ internal object NexusEpisodeSubtitleAssembly {
         val row=receipt(c,output)?:return emptyList();val entries=row.getJSONArray("companions");val registry=NexusRegistry(c)
         return (0 until entries.length()).map{i->val entry=entries.getJSONObject(i)
             checkNotNull(registry.findLocation(entry.getLong("location"),entry.getString("sha"))).also{
-                check(it.sourceKind==KIND&&it.mime==MIME&&it.displayName==entry.getString("name")&&it.length==entry.getLong("bytes"))
+                check(it.sourceKind==KIND&&compatibleName(it.mime,it.displayName)&&it.mime==entry.optString("mime",MIME)&&
+                    entry.optString("timeline",METHOD)==method(it.mime)&&it.displayName==entry.getString("name")&&it.length==entry.getLong("bytes"))
             }
         }
     }
@@ -358,7 +409,8 @@ internal object NexusEpisodeSubtitleAssembly {
         check(own.getString("method")==METHOD&&own.getString("browser")==all.getString("browser")&&own.getString("parent")==all.getString("parent"))
         check((browser==null||browser==own.getString("browser"))&&(parent==null||parent==own.getString("parent")))
         check(entry.getString("sha")==item.sha256&&entry.getLong("location")==item.locationId&&entry.getString("name")==item.displayName&&
-            entry.getLong("bytes")==item.length&&item.sourceKind==KIND&&item.mime==MIME)
+            entry.getLong("bytes")==item.length&&item.sourceKind==KIND&&compatibleName(item.mime,item.displayName)&&
+            item.mime==entry.optString("mime",MIME)&&entry.optString("timeline",METHOD)==method(item.mime))
         val list=all.getJSONArray("companions")
         check((0 until list.length()).count{NexusCorpusProtocol.canonical(list.getJSONObject(it))==NexusCorpusProtocol.canonical(entry)}==1)
         true

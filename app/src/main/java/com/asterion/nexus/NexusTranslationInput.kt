@@ -32,20 +32,22 @@ internal object NexusTranslationInput {
 
     /** Availability is only a wake-up hint. The worker must independently
      * verify all exact bytes and the selected object's current custody. */
-    fun locallyAvailable(registry:NexusRegistry,item:NexusRegistry.Item):Boolean=
-        exactPin(registry,item)!=null||mayHold(item,registry.localPresent(item),registry.isPublicationStaging(item.sha256))
+    fun locallyAvailable(app:Context,registry:NexusRegistry,item:NexusRegistry.Item):Boolean=
+        NexusTranslationSourceStage.available(app,registry,item)||exactPin(registry,item)!=null||mayHold(item,registry.localPresent(item),registry.isPublicationStaging(item.sha256))
 
     fun selectedUri(app:Context,registry:NexusRegistry,item:NexusRegistry.Item)=
-        NexusLibraryProvider.uriForCollection(app,item.sha256,item.locationId,exactPin(registry,item)!=null)
+        NexusTranslationSourceStage.retained(app,registry,item)?.let{android.net.Uri.fromFile(it)}
+            ?:NexusLibraryProvider.uriForCollection(app,item.sha256,item.locationId,exactPin(registry,item)!=null)
 
     /** At most one private file descriptor in the current bounded worker
      * slice. A saved path, mtime or SHA by itself is not reusable evidence.
      * This is not used for final admission, review, acceptance or publication. */
     internal class Session:Closeable{
         private class Held(val item:NexusRegistry.Item,val file:File,val input:FileInputStream,
-                           val stamp:NexusPrivateFileStamp,val pin:NexusRegistry.RemoteLocation?)
+                           val stamp:NexusPrivateFileStamp,val pin:NexusRegistry.RemoteLocation?,val temporary:Context?=null)
         private var held:Held?=null
         private var fallback:Pair<NexusRegistry.Item,NexusRegistry.RemoteLocation>?=null
+        fun temporarySource()=held?.temporary!=null
 
         /** Cheap in-flight fence alongside the existing cancellation and
          * token check. Never continue reading a replaced path. */
@@ -66,6 +68,10 @@ internal object NexusTranslationInput {
                 return
             }
             val source=held?:return
+            if(source.temporary!=null){
+                check(same(source.item,item)&&NexusTranslationSourceStage.retained(source.temporary,registry,item)==source.file)
+                live(registry,item);guard();return
+            }
             check(same(source.item,item) && source.file==registry.original(item) &&
                 !registry.isPublicationStaging(item.sha256) &&
                 source.stamp.reusable(System.currentTimeMillis()/1000L)){
@@ -82,6 +88,16 @@ internal object NexusTranslationInput {
             if(stop())throw InterruptedException()
             if(held!=null || fallback!=null){recheck(registry,item);return}
             val pin=exactPin(registry,item)
+            if(item.sourceKind=="cloud-verified"&&pin==null){
+                val file=NexusTranslationSourceStage.obtain(app,registry,item,stop)
+                val measured=NexusTranslationSourceStage.measure(app,item,file,stop)
+                val input=FileInputStream(file)
+                try{
+                    check(measured.stamp.current(input,file))
+                    held=Held(item,file,input,measured.stamp,null,app.applicationContext)
+                    recheck(registry,item);return
+                }catch(e:Throwable){held=null;input.close();throw e}
+            }
             if(pin==null && !mayHold(item,registry.localPresent(item),registry.isPublicationStaging(item.sha256))){
                 NexusCloudRetention.requireProcessingSource(app,item)
                 return
@@ -144,6 +160,11 @@ internal object NexusTranslationInput {
     fun verifyFinal(app:Context,registry:NexusRegistry,item:NexusRegistry.Item,stop:()->Boolean){
         if(stop())throw InterruptedException()
         live(registry,item)
+        val temporary=NexusTranslationSourceStage.retained(app,registry,item)
+        if(temporary!=null){
+            NexusTranslationSourceStage.measure(app,item,temporary,stop)
+            live(registry,item);return
+        }
         val pin=exactPin(registry,item)
         if(pin==null && (item.sourceKind=="cloud-verified" || !registry.localPresent(item))){
             val expected=NexusCloudRetention.archiveLocation(registry,item)

@@ -794,7 +794,7 @@ object NexusCloudPublication {
                 category==NexusPhoneUpload.CATEGORY&&bound==location&&unique==0L
             NexusEpisodeSubtitleAssembly.KIND->
                 category==NexusPhoneUpload.CATEGORY&&bound==location&&unique==0L&&
-                    mime==NexusEpisodeSubtitleAssembly.MIME&&sourceName==remoteName&&sourceName.endsWith(".srt",true)
+                    sourceName==remoteName&&NexusEpisodeSubtitleAssembly.compatibleName(mime,sourceName)
             "nexus-assembly","nexus-video-edit"->
                 category==NexusPhoneUpload.CATEGORY&&bound==location&&unique==0L&&
                     mime=="video/mp4"&&sourceName.endsWith(".mp4",true)&&remoteName.endsWith(".mp4",true)
@@ -897,6 +897,12 @@ object NexusCloudPublication {
         }
         val phone=job.category==NexusPhoneUpload.CATEGORY
         val original=if(phone&&job.editionLocation!=null)registry.findLocation(id,sha) else null
+        if(retained==null){
+            registry.findLocation(id,sha)?.let{issued->
+                if(issued.sourceKind in setOf("nexus-translation","nexus-comic-release"))
+                    NexusTranslationReadingReadiness.confirmPublicationSource(context,issued)
+            }
+        }
         return EditionLease(job,original){
             val selected=registry.findLocation(id,sha)
             selected!=null&&(retained!=null||registry.localPresent(selected))&&(!phone||original!=null&&NexusRegistry.sameDeviceChoice(original,selected))&&

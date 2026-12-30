@@ -326,6 +326,8 @@ internal object NexusTranslationReadingReadiness {
                 temp.outputStream().use{out->zip.getInputStream(image).use{input->
                     NexusTranslationCheckpoint.verifyAndCopy(w.next,input,out,image.size,page.image,stop)
                 }}
+                if(NexusTranslationSourceStage.retained(c,NexusRegistry(c),original)!=null)
+                    NexusTranslationInput.verifyFinal(c,NexusRegistry(c),original,stop)
                 NexusRasterEdition.open(c,original,true).use{pages->
                     check(pages.count==w.total)
                     val bitmap=pages.page(w.next)
@@ -349,7 +351,7 @@ internal object NexusTranslationReadingReadiness {
             ?:throw IOException("Complete exact lettering evidence unavailable")
         val book=stored.report
         check(book.count==w.total&&book.replaced>0&&book.unresolved==0&&book.source==w.source&&book.revision==w.revision)
-        NexusEditionReadback.verify(c,original,stop);NexusEditionReadback.verify(c,draft,stop)
+        NexusTranslationInput.verifyFinal(c,registry,original,stop);NexusEditionReadback.verify(c,draft,stop)
         if(!w.revision.contains(":comic-page-dialogue-v9-enclosed-only:"))
             throw NexusBookEnglishStaging.Incomplete("This unfinished lettering draft predates the required speech-only policy; regenerate it")
         val identity=w.identity(stored.chain)
@@ -406,6 +408,7 @@ internal object NexusTranslationReadingReadiness {
                 NexusTranslationQueue.DB(c).use{h->if(flagged(h.readableDatabase,w))throw NexusBookEnglishStaging.Incomplete("Owner correction affects this exact translation")}
                 val (ready,readiness)=if(standaloneBook(c,original))canonicalProse(c,w,original,draft,checked,stop) else draft to checked
                 update(c,w,w.total,"ready",proof=readiness,release=ready.takeUnless{it.locationId==draft.locationId})
+                runCatching{NexusTranslationSourceStage.release(c,original)}
                 NexusBookIndex(c).enqueue(ready)
                 // Publish only the canonical reading file for an exact
                 // acquired standalone book, never its private Word/TXT draft.
@@ -416,6 +419,7 @@ internal object NexusTranslationReadingReadiness {
             }else{
                 val (released,checked)=releaseComic(c,w,original,draft,stop)
                 update(c,w,w.total,"ready",proof=checked,release=released)
+                runCatching{NexusTranslationSourceStage.release(c,original)}
                 NexusBookIndex(c).enqueue(released)
                 NexusCloudPublication.enqueueIfConnected(c,released)
             }
@@ -485,6 +489,27 @@ internal object NexusTranslationReadingReadiness {
             !registry.translationSourceMatches(item.sha256,w.draft,identity))return null
         return runCatching{currentDraft(c,w).second}.getOrNull()
     }
+    /** New remote publication rechecks the actual staged source revision
+     * once after offline local production. Existing read-only publication
+     * recovery does not demand that a later-departed source still exists. */
+    fun confirmPublicationSource(c:Context,item:NexusRegistry.Item){
+        if(item.sourceKind !in setOf("nexus-translation","nexus-comic-release"))return
+        val registry=NexusRegistry(c)
+        val ready=readyRow(c,item,false)?:readyRow(c,item,true)
+        val source=if(ready!=null)currentDraft(c,ready.first).first else{
+            val draft=if(item.sourceKind=="nexus-comic-release")NexusComicRelease.requireCurrent(c,registry,item)else item
+            NexusTranslationQueue.DB(c).use{h->h.readableDatabase.rawQuery("""SELECT t.source_sha,t.source_location FROM translation_locations t
+                JOIN jobs j ON j.sha=t.source_sha AND j.model=t.revision AND j.output=t.draft
+                WHERE t.draft=? AND t.draft_location=? AND j.state='draft_verified' LIMIT 2""",arrayOf(draft.sha256,draft.locationId.toString())).use{r->
+                if(!r.moveToFirst())null else{
+                    val original=registry.findLocation(r.getLong(1),r.getString(0))
+                    if(r.moveToNext())null else original
+                }
+            }}
+        }?:throw java.io.IOException("The exact translation source is unavailable")
+        NexusTranslationSourceStage.confirmForPublication(c,registry,source)
+    }
+
     fun existingComic(c:Context,draft:String):NexusRegistry.Item?{
         val candidate=NexusTranslationQueue.DB(c).use{h->
             h.readableDatabase.rawQuery("SELECT r.release_sha,r.release_location $CURRENT AND r.state='ready' AND r.draft=? LIMIT 2",arrayOf(draft)).use{r->

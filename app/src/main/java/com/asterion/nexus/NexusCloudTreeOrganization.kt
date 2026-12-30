@@ -1000,7 +1000,17 @@ internal object NexusCloudTreeActions{
         if(issued.state in setOf("AUTHORIZED","RUNNING","PAUSED")){
             AlertDialog.Builder(a).setTitle("Resume ${issued.mode}")
                 .setMessage("${issued.verified} of ${issued.count} selected originals verified. Reconcile any issued receipt before continuing.")
-                .setNegativeButton("Cancel",null).setPositiveButton("Resume"){_,_->execute(issued,false)}.show()
+                .setNegativeButton("Cancel",null)
+                .setNeutralButton("Stop remaining"){_,_->
+                    AlertDialog.Builder(a).setTitle("Stop this selected operation?")
+                        .setMessage("Verified changes remain. An already submitted original keeps its exact recovery receipt; the unsent remainder will not be submitted.")
+                        .setNegativeButton("Keep pending",null).setPositiveButton("Stop"){_,_->
+                            NexusGalleryBulkSelection.requestStop(issued.id)
+                            task(a,"Stop remaining",{_->NexusGalleryBulkSelection.cancelRemaining(context,issued)},
+                                {cancelled->updated(cancelled);changed()}, {})
+                        }.show()
+                }
+                .setPositiveButton("Resume"){_,_->execute(issued,false)}.show()
             return
         }
         if(issued.state=="COMPLETE"||issued.count<=0)return

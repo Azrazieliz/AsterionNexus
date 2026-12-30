@@ -2767,7 +2767,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         if(!w.completeInventory||selected.isEmpty())return
         val eligible=w.members.filter{it.id in selected&&(it.method=="pixiv-ugoira"&&it.mime=="application/zip"&&
             w.module=="Artworks"&&w.kind=="animation"&&w.members.size==1&&it.name.endsWith(".ugoira.zip",true)||it.mime.let{mime->mime.startsWith("video/")||mime in
-            setOf("image/jpeg","image/png","image/webp","image/gif","audio/flac","audio/x-flac","audio/wav","audio/x-wav","audio/wave","audio/vnd.wave","audio/mp4","audio/x-m4a","audio/m4a")})}
+            setOf("image/jpeg","image/png","image/apng","image/webp","image/gif","audio/flac","audio/x-flac","audio/wav","audio/x-wav","audio/wave","audio/vnd.wave","audio/mp4","audio/x-m4a","audio/m4a")})}
         data class Prior(val id:Long,val metadata:String,val at:Long)
         for(member in eligible.map{it.id}){
             for(row in query(db,"""SELECT b.object_id,b.metadata,b.verified_at FROM bindings b JOIN objects o ON o.id=b.object_id

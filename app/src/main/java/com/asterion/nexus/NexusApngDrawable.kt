@@ -195,6 +195,16 @@ internal class NexusApngDrawable private constructor(
         authorized()
         return checkNotNull(canvasBitmap.copy(Bitmap.Config.ARGB_8888,false))
     }
+    /** Dedicated, unopened-to-user instance; exercise the complete ordinary
+     * compositor once, including frame disposal and blend. No frame list. */
+    internal fun verifyCompleteEdition(expectedFrames:Long,expectedPlays:Long,stop:()->Boolean){
+        require(!closed&&!running&&!loading&&index==0&&model.frames.size.toLong()==expectedFrames&&model.plays==expectedPlays)
+        for(i in 1 until model.frames.size){
+            if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("APNG verification paused")
+            compose(i,false).recycle()
+            index=i
+        }
+    }
     override fun draw(c:Canvas){
         current?.let{if(!it.isRecycled)c.drawBitmap(it,null,bounds,drawPaint)}
         if(failure){

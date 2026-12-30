@@ -72,11 +72,14 @@ public final class FgVideoSubtitles {
      * unknown format, alternate filename token or duplicate language is not
      * interpreted as an equivalent track. */
     public static String assemblySrtKey(String videoPath,String candidate){
+        return assemblyTextKey(videoPath,candidate,"application/x-subrip");
+    }
+    public static String assemblyTextKey(String videoPath,String candidate,String mime){
         String name=videoPath.substring(videoPath.lastIndexOf('/')+1);
         int dot=name.lastIndexOf('.');
         if(dot<=0)return null;
         Label l=label(name.substring(0,dot),candidate);
-        if(l==null||!"application/x-subrip".equals(l.mime()))return null;
+        if(l==null||!mime.equals(l.mime()))return null;
         int base=name.substring(0,dot).length(),extension=candidate.lastIndexOf('.');
         String suffix=extension<=base?"":candidate.substring(base+1,extension).toLowerCase(Locale.ROOT);
         if(suffix.endsWith(".embedded"))return suffix;

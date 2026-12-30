@@ -35,7 +35,7 @@ internal object NexusRasterEdition{
     internal fun open(context:Context,item:NexusRegistry.Item,native:Boolean=false):Pages{
         val registry=NexusRegistry(context)
         val uri=if(native)NexusTranslationInput.selectedUri(context,registry,item)else NexusLibraryProvider.uriForItem(context,item)
-        fun descriptor()=if(native&&NexusLibraryProvider.retainedPin(context,uri))
+        fun descriptor()=if(native&&(uri.scheme=="file"||NexusLibraryProvider.retainedPin(context,uri)))
             context.contentResolver.openFileDescriptor(uri,"r")?:error("The selected retained original became unavailable")
             else NexusCloudRetention.openProcessingDescriptor(context,item)
         if(item.mime=="application/pdf"){
@@ -53,7 +53,7 @@ internal object NexusRasterEdition{
             }
         }
         if(NexusRarBook.supported(item.mime)){
-            val rar=NexusCloudRetention.openRar(context,item)
+            val rar=if(native&&uri.scheme=="file")NexusRarBook(java.io.File(checkNotNull(uri.path)))else NexusCloudRetention.openRar(context,item)
             return object:Pages{
                 override val count=rar.count()
                 override fun page(i:Int):Bitmap {

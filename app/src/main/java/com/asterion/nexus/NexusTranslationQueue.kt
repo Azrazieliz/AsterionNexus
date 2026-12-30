@@ -400,7 +400,7 @@ class NexusTranslationQueue(context:Context){
                 for((sha,location,mime)in page){
                     after=sha
                     val item=registry.findLocation(location,sha)?:continue
-                    if(item.mime!=mime||!NexusTranslationInput.locallyAvailable(registry,item))continue
+                    if(item.mime!=mime||!NexusTranslationInput.locallyAvailable(app,registry,item))continue
                     changed=Math.addExact(changed,db.update("jobs",ContentValues().apply{
                         put("state","queued");putNull("error");putNull("run_token")
                     },"sha=? AND source_location=? AND mime=? AND state='waiting_remote'",
@@ -671,7 +671,7 @@ class NexusTranslationQueue(context:Context){
     internal fun pause(sha:String,location:Long,expected:CursorState):Boolean=
         DB(app).use{pauseCurrent(it.writableDatabase,sha,location,expected)}
     internal fun cancel(sha:String,location:Long,mime:String,expected:CursorState):Boolean=
-        DB(app).use{cancelCurrent(it.writableDatabase,sha,location,mime,expected)}
+        DB(app).use{cancelCurrent(it.writableDatabase,sha,location,mime,expected)}.also{if(it)schedule()}
     private fun hasPending():Boolean{
         val helper=DB(app)
         try{val db=helper.readableDatabase;return db.rawQuery("SELECT 1 FROM jobs WHERE language IN "+supportedQueueLanguages()+" AND state IN ('queued','running') LIMIT 1",null).use{it.moveToFirst()}||
@@ -1007,7 +1007,7 @@ class NexusTranslationQueue(context:Context){
     private fun epub(item:NexusRegistry.Item,work:File,p:Work,engine:NexusMarianEngine,
                      memory:NexusLoreStore.Snapshot,stop:()->Boolean,review:NexusProseReview.Recorder,
                      input:NexusTranslationInput.Session):File? {
-        val scope=NexusEpubSourceSlices.scope(registry,item)
+        val scope=if(input.temporarySource())null else NexusEpubSourceSlices.scope(registry,item)
         val run=NexusProseReview.run(p.sha,checkNotNull(p.model))
         val selected=scope?.let { binding->
             DB(app).use{helper->NexusEpubSourceSlices.selected(helper.readableDatabase,p.sha,run,binding.key,p.next)}
@@ -1276,6 +1276,7 @@ class NexusTranslationQueue(context:Context){
         if(stop.get())return false
         if(!runLock.tryLock())return true
         try{
+            NexusTranslationSourceStage.cleanup(app)
             reconcileChineseModelAvailability()
             rearmLocalSources()
             // Same cooperative scheduling window as private book indexing.

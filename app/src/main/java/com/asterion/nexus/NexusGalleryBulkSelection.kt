@@ -25,6 +25,8 @@ internal object NexusGalleryBulkSelection{
     }
     data class Result(val verified:Long,val total:Long,val state:String,val note:String?)
     private val locks=ConcurrentHashMap<String,Any>()
+    private val activeStops=ConcurrentHashMap<String,AtomicBoolean>()
+    fun requestStop(id:String){activeStops[id]?.set(true)}
     private fun lock(id:String)=locks.computeIfAbsent(id){Any()}
     private fun dir(c:Context)=File(c.filesDir,"gallery-bulk-selections").apply{check(isDirectory||mkdirs()||isDirectory)}
     private fun file(c:Context,id:String):File{
@@ -154,22 +156,29 @@ internal object NexusGalleryBulkSelection{
                 active(stop)
                 val page=rows(db,current.scope,after,256)
                 if(page.isEmpty())break
-                for(item in page){
+                val checks=page.map{item->
                     active(stop)
                     if(mode=="Delete"){
                         val verified=NexusCloudOperations.inspectSelected(c,item.uri())
                         check(verified.fsId==item.id&&verified.bytes==item.bytes&&verified.path==item.path&&
                             verified.md5.isNotEmpty()&&(item.checksum==null||item.checksum==verified.md5)){"Selected original changed"}
-                        db.execSQL("UPDATE items SET verified_md5=? WHERE ordinal=?",arrayOf(verified.md5,item.ordinal))
-                    }else{
-                        val target=NexusCloudTreeOrganization.targets(listOf(item.pick()),checkNotNull(destination),null).single()
-                        try{db.execSQL("UPDATE items SET target=?,target_fold=? WHERE ordinal=?",
-                            arrayOf(target,NexusCloudTreeOrganization.fold(target),item.ordinal))}
+                        verified.md5
+                    }else NexusCloudTreeOrganization.targets(listOf(item.pick()),checkNotNull(destination),null).single()
+                }
+                active(stop)
+                db.beginTransaction()
+                try{
+                    for((index,item) in page.withIndex()){
+                        val proof=checks[index]
+                        if(mode=="Delete")db.execSQL("UPDATE items SET verified_md5=? WHERE ordinal=?",arrayOf(proof,item.ordinal))
+                        else try{db.execSQL("UPDATE items SET target=?,target_fold=? WHERE ordinal=?",
+                            arrayOf(proof,NexusCloudTreeOrganization.fold(proof),item.ordinal))}
                         catch(_:android.database.sqlite.SQLiteConstraintException){error("Selected filenames collide in the destination")}
                     }
-                    after=item.ordinal;count++
-                    if(count%64L==0L||count==current.count)progress("Checked $count / ${current.count} selected originals")
-                }
+                    db.setTransactionSuccessful()
+                }finally{db.endTransaction()}
+                after=page.last().ordinal;count+=page.size
+                progress("Checked $count / ${current.count} selected originals")
             }
             check(count==current.count)
             if(mode!="Delete"){
@@ -204,7 +213,27 @@ internal object NexusGalleryBulkSelection{
             read(db,ref.id)
         }
     }
+    /** Stop only the unsent remainder. Independent exact receipts for
+     * already submitted items remain intact and reconcile normally. */
+    fun cancelRemaining(c:Context,ref:Ref):Ref=synchronized(lock(ref.id)){
+        db(c,ref.id).use{db->
+            val current=read(db,ref.id)
+            if(current.state!="COMPLETE"){
+                check(current.state in setOf("AUTHORIZED","RUNNING","PAUSED"))
+                db.execSQL("UPDATE binding SET state='CANCELLED'")
+            }
+            val result=read(db,ref.id)
+            val prefs=prefs(c);val editor=prefs.edit()
+            if(prefs.getString(ref.selectionKey,null)==ref.id)editor.remove(ref.selectionKey)
+            if(pendingId(c,ref.scope,ref.folder)==ref.id)editor.remove(pendingKey(ref.scope,ref.folder))
+            editor.commit()
+            result
+        }
+    }
+
     fun execute(c:Context,ref:Ref,stop:AtomicBoolean,progress:(String)->Unit):Result=synchronized(lock(ref.id)){
+        activeStops[ref.id]=stop
+        try{
         db(c,ref.id).use{db->
             val current=read(db,ref.id)
             check(current.state in setOf("AUTHORIZED","RUNNING","PAUSED","COMPLETE"))
@@ -240,5 +269,6 @@ internal object NexusGalleryBulkSelection{
             db.execSQL("UPDATE binding SET state=?",arrayOf(state))
             Result(verified,current.count,state,note)
         }
+        }finally{activeStops.remove(ref.id,stop)}
     }
 }

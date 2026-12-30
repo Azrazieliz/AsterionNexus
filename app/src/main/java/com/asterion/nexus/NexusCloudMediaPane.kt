@@ -787,7 +787,7 @@ internal fun NexusCloudMediaPane(
         }else bulkRef=restored
     }
     var restoredBulkProjection by remember(directory,bulkId){mutableStateOf(false)}
-    LaunchedEffect(bulkRef?.id,directory.busy,restoredBulkProjection){
+    LaunchedEffect(bulkRef?.id,directory.busy){
         val ref=bulkRef?:return@LaunchedEffect
         if(directory.busy||restoredBulkProjection||ref.selectionKey!=bulkSelectionKey)return@LaunchedEffect
         restoredBulkProjection=true
@@ -868,7 +868,10 @@ internal fun NexusCloudMediaPane(
             if(bulkToggle||bulk.state!="SELECTED")return
             bulkToggle=true
             scope.launch{
-                try{bulkRef=runInterruptible(Dispatchers.IO){NexusGalleryBulkSelection.toggle(context,bulk,item.version)}}
+                try{
+                    val latest=runInterruptible(Dispatchers.IO){NexusGalleryBulkSelection.toggle(context,bulk,item.version)}
+                    if(bulkId==bulk.id)bulkRef=latest
+                }
                 catch(cancelled:CancellationException){throw cancelled}
                 catch(_:Exception){android.widget.Toast.makeText(activity,"Original is not part of the issued selection.",android.widget.Toast.LENGTH_SHORT).show()}
                 finally{bulkToggle=false}
