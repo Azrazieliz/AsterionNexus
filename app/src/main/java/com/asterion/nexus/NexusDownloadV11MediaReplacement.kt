@@ -306,6 +306,8 @@ internal object NexusDownloadV11MediaReplacement {
                 val exclusive=com.openlocal.office.core.FgActiveOriginalUse.tryDelete(c,old.account,path,old.remoteId)
                     ?:return@withFolderLocks
                 exclusive.use{
+                if(NexusSubtitleGroupOrganization.conflicts(c,old.account,path,old.remoteId)||
+                    NexusSubtitleGroupOrganization.conflicts(c,next.account,next.path,next.remoteId))return@withFolderLocks
                 val exactPacketAudio=j.optBoolean("packetAudio")&&module=="Audio"&&old.bytes>next.bytes&&
                     j.optString("method")=="same-member-exact-audio-packets-smaller-mp4-container/1"&&
                     j.optString("oldWork")==work&&j.optString("oldMember")==member&&

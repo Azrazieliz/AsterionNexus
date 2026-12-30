@@ -18,10 +18,14 @@ internal object NexusVerifiedCleanup {
         return row.sha256==sha&&row.path==r.path&&row.length==r.bytes&&row.md5==r.md5&&(!donor||!row.pinned)&&
             registry.hasVerifiedCloudLocation(row)&&!NexusAsterionPackage.supports(r.path,null)
     }
-    private fun protected(c:Context,r:NexusCloudOperations.Remote,sha:String,exact:Boolean):Boolean{
+    private fun protected(c:Context,r:NexusCloudOperations.Remote,sha:String,proof:NexusCloudOperations.Cleanup):Boolean{
         if(!FgTeraboxClient.scopeActive(c,r.account)||!retained(c,r,sha,true))return true
         if(NexusRegistry(c).retainedResultIndex().use{h->h.readableDatabase.rawQuery("SELECT 1 FROM publication_staging WHERE sha256=?",arrayOf(sha)).use{it.moveToFirst()}})return true
-        return !NexusDownloadV11Store(c).use{it.duplicateCleanupAllowed(r.account,r.fsId,sha,r.bytes,r.md5,exact)}
+        return !NexusDownloadV11Store(c).use{
+            if(proof.reason=="media-duplicate")it.equivalentMediaCleanupAllowed(r.account,r.fsId,sha,r.bytes,r.md5,
+                checkNotNull(proof.survivor),checkNotNull(proof.survivorSha))
+            else it.duplicateCleanupAllowed(r.account,r.fsId,sha,r.bytes,r.md5,proof.reason=="duplicate")
+        }
     }
     /** Exact duplicate comparison is stronger than visual similarity. If two
      * independent accepted Core descriptions conflict, retain both for the
@@ -44,13 +48,17 @@ internal object NexusVerifiedCleanup {
     /** Recheck survivor's exact provider selection and both verified SHA
      * receipts under the same ordered folder locks as destructive dispatch. */
     fun current(c:Context,old:NexusCloudOperations.Remote,rev:FgCloudRevision.Selection,proof:NexusCloudOperations.Cleanup):Boolean{
-        if(protected(c,old,proof.donorSha,proof.reason=="duplicate"))return false
+        if(protected(c,old,proof.donorSha,proof))return false
         val survivor=proof.survivor
         if(survivor==null)return proof.reason=="junk"
-        if(proof.reason=="visual-duplicate"){
+        if(proof.reason in setOf("visual-duplicate","media-duplicate")){
             val details=org.json.JSONObject(checkNotNull(proof.visualEvidence))
             if(details.optString("donorSha")!=proof.donorSha||details.optString("survivorSha")!=proof.survivorSha||
-                details.optString("witness").matches(Regex("[0-9a-f]{64}:[0-9a-f]{64}"))!=true)return false
+                (if(proof.reason=="visual-duplicate")!details.optString("witness").matches(Regex("[0-9a-f]{64}:[0-9a-f]{64}"))
+                 else details.optString("schema")!="asterion.verified-media-duplicate/1"||!details.optString("witness").matches(Regex("[0-9a-f]{64}"))))return false
+            if(proof.reason=="media-duplicate"&&details.optString("method")=="same-member-selected-original-audio-and-all-captions/1"&&
+                !NexusDownloadV11Store(c).use{survivor.fsId in it.mediaDuplicatePeers(old.account,old.fsId,old.bytes,old.md5,survivor.fsId-1L,1)})
+                return false
             return survivor.account==old.account&&survivor.fsId!=old.fsId&&
                 retained(c,survivor,checkNotNull(proof.survivorSha),false)&&
                 NexusCloudOperations.inspectSelected(c,uri(survivor,checkNotNull(proof.survivorModified)))==survivor
@@ -73,6 +81,17 @@ internal object NexusVerifiedCleanup {
         val next=proof.survivor?:return proof.reason=="junk"
         val newRev=pin(next,checkNotNull(proof.survivorModified))
         val registry=NexusRegistry(c);val hash=proof.donorSha
+        if(proof.reason=="media-duplicate"){
+            val evidence=org.json.JSONObject(checkNotNull(proof.visualEvidence))
+            if(NexusCorpusProtocol.digest(evidence)!=operation)return false
+            val successor=checkNotNull(proof.survivorSha)
+            if(!NexusGalleryEditionFacts.stage(c,old.account,rev,newRev,hash,successor,operation))return false
+            val method=evidence.getString("method")
+            val lossless=method in setOf("flac-exact","wav-flac-exact")
+            val packetAudio=method=="m4a-exact-packets"
+            return registry.preserveMediaEditionState(old.account,old.fsId,next.fsId,hash,successor,rev,newRev,
+                evidence.getLong("durationUs"),operation,lossless,method=="wav-flac-exact",packetAudio)
+        }
         if(proof.reason=="visual-duplicate"){
             val evidence=org.json.JSONObject(checkNotNull(proof.visualEvidence))
             if(NexusCorpusProtocol.digest(evidence)!=operation)return false
@@ -149,16 +168,31 @@ internal object NexusVerifiedCleanup {
         val old=entry.original;val cleanup=checkNotNull(entry.cleanup)
         val modified=checkNotNull(entry.selectedModified);val registry=NexusRegistry(c)
         val client=FgTeraboxClient.forScope(c,old.account)
+        // A temporary network error is not disappearance. Reconcile
+        // successor custody before mutating local donor state, so a restart
+        // cannot discard live work bindings merely due to an expired link.
+        val keeper=cleanup.survivor?.let{r->
+            try{
+                if(NexusCloudOperations.inspectSelected(c,uri(r,checkNotNull(cleanup.survivorModified)))!=r)return false
+                if(!retained(c,r,checkNotNull(cleanup.survivorSha),false))return false
+                r
+            }catch(e:Exception){
+                if(Thread.currentThread().isInterrupted)throw e
+                if(client.confirmedPathAbsent(r.account,r.path))null
+                else {
+                    val current=runCatching{NexusCloudOperations.inspect(c,r.account,r.path)}.getOrNull()
+                    if(current!=null&&current!=r)null else return false
+                }
+            }
+        }
         val exact=FgTeraboxSearchIndex(c,client,old.account,null).use{
             it.noteFileDepartureRevision(old.account,old.path,old.fsId,old.bytes,old.md5,modified)
         }
         if(!exact)return true // positively newer identity remains untouched
         if(!registry.retireRatingPolicyRemoteProof(old.account,old.fsId,old.path,old.bytes,old.md5,cleanup.donorSha,absentAt))return false
+        StandaloneRuntime.completeVerifiedArtworkCleanup(c,old.account,old.fsId,old.path,old.bytes,old.md5,modified,
+            cleanup.donorSha,cleanup.reason,checkNotNull(entry.ratingProof),absentAt)
         StandaloneRuntime.retireRatingPolicyArtwork(c,old.account,old.fsId,old.path,old.bytes,old.md5,modified,absentAt)
-        val keeper=cleanup.survivor?.takeIf{r->runCatching{
-            retained(c,r,checkNotNull(cleanup.survivorSha),false)&&
-                NexusCloudOperations.inspectSelected(c,uri(r,checkNotNull(cleanup.survivorModified)))==r
-        }.getOrDefault(false)}
         NexusDownloadV11Store(c).use{store->
             if(cleanup.reason=="junk")store.markVerifiedJunkRemote(old.account,old.fsId,cleanup.donorSha,old.bytes,old.md5,checkNotNull(entry.ratingProof),absentAt)
             else store.markExactDuplicateRemote(old.account,old.fsId,cleanup.donorSha,old.bytes,old.md5,

@@ -35,8 +35,23 @@ object NexusVideoExport {
     data class AudioTrack @JvmOverloads constructor(val index:Int,val language:String,val mime:String,val main:Boolean=false,
         val rate:Int=0,val channels:Int=0)
     data class Source @JvmOverloads constructor(val item:NexusRegistry.Item,val file:File,val duration:Long,val videoTrack:Int,
-        val audioTracks:List<AudioTrack>,val otherTracks:Int,val framesPerSecond:Double=0.0){
+        val audioTracks:List<AudioTrack>,val otherTracks:Int,val framesPerSecond:Double=0.0,
+        val videoMime:String="",val videoTracks:Int=1){
         val audio:Boolean get()=audioTracks.isNotEmpty()
+    }
+    /** Only actual container declarations rank the main source audio. If
+     * those optional flags are unavailable, preserve declared default and
+     * then container order; never substitute a guessed language or bitrate. */
+    @JvmStatic fun mainAudioRank(format:android.media.MediaFormat):Int{
+        fun flag(key:String)=runCatching{format.containsKey(key)&&format.getInteger(key)==1}.getOrDefault(false)
+        val auxiliary=flag("is-commentary")||flag("is-hearing-impaired")||flag("is-visual-impaired")
+        return when{
+            !auxiliary&&flag("is-original")->3
+            !auxiliary&&flag("is-default")->2
+            !auxiliary->1
+            flag("is-default")->0
+            else->-1
+        }
     }
     @JvmOverloads fun source(context:Context,sha:String,progress:NexusVideoInputs.InputProgress?=null):Source =
         sourceAt(context,sha,0L,progress)
@@ -50,8 +65,14 @@ object NexusVideoExport {
         }
         require(item.mime.startsWith("video/")){"Video required"}
         val file=NexusVideoInputs.file(context,item,progress,strictLocal=retained?.remote?.isEmpty()==true)
+        return inspectSource(item,file)
+    }
+    /** Inspect an already independently verified private exact-source stage;
+     * callers must own its byte/revision verification and custody. */
+    internal fun inspectSource(item:NexusRegistry.Item,file:File):Source {
+        require(item.mime.startsWith("video/")&&file.isFile&&file.length()==item.length)
         val extractor=MediaExtractor()
-        val audio=mutableListOf<AudioTrack>();var video=-1;var duration=0L;var other=0;var fps=0.0
+        val audio=mutableListOf<AudioTrack>();val audioRanks=mutableMapOf<Int,Int>();var video=-1;var duration=0L;var other=0;var fps=0.0;var videoMime="";var videoCount=0
         try{
             extractor.setDataSource(file.absolutePath)
             for(i in 0 until extractor.trackCount){
@@ -59,8 +80,9 @@ object NexusVideoExport {
                 val mime=format.getString("mime").orEmpty()
                 when{
                     mime.startsWith("video/")->{
-                        if(video>=0)continue
-                        video=i
+                        videoCount++
+                        if(video>=0){other++;continue}
+                        video=i;videoMime=mime
                         duration=if(format.containsKey("durationUs"))format.getLong("durationUs")/1000 else 0
                         // Some extractors supply a Float here and others an Int.
                         // Missing rate metadata is not evidence that the file is unplayable.
@@ -68,10 +90,10 @@ object NexusVideoExport {
                             ?.takeIf{it.isFinite()&&it>0}?:0.0
                     }
                     mime.startsWith("audio/")->{
-                        val main=format.containsKey("is-default")&&format.getInteger("is-default")==1
+                        audioRanks[i]=mainAudioRank(format)
                         val rate=if(format.containsKey("sample-rate"))format.getInteger("sample-rate") else 0
                         val channels=if(format.containsKey("channel-count"))format.getInteger("channel-count") else 0
-                        val track=AudioTrack(i,format.getString("language").orEmpty().ifBlank{"und"},mime,main,rate,channels)
+                        val track=AudioTrack(i,format.getString("language").orEmpty().ifBlank{"und"},mime,false,rate,channels)
                         audio.add(track)
                     }
                     else->other++
@@ -84,14 +106,15 @@ object NexusVideoExport {
             finally{retriever.release()}
         }
         require(video>=0&&duration>0){"One decodable video track required"}
-        return Source(item,file,duration,video,audio.sortedByDescending{it.main},other,fps)
+        val ordered=audio.sortedByDescending{audioRanks.getValue(it.index)}.mapIndexed{i,track->track.copy(main=i==0)}
+        return Source(item,file,duration,video,ordered,other,fps,videoMime,videoCount)
     }
     /** Episode Assembly only: select a deterministic standard MP4 canvas
      * and main audio, without requiring the professional editing surface. */
     internal fun automaticAssemblyProfile(sources:List<Source>):Profile? {
-        // The automatic codec route cannot carry arbitrary secondary tracks.
-        // Do not turn a review-only single-main-track export into certified
-        // automatic assembly when distinct audio/subtitle data would be lost.
+        // Auxiliary tracks never govern main-audio/video admission.
+        // The selected source streams reach Media3 directly if an exact
+        // compressed MP4 staging step cannot represent their codecs.
         if(sources.isEmpty())return null
         val layouts=sources.map{source->
             if(Thread.currentThread().isInterrupted)throw IOException("Assembly cancelled")
@@ -131,12 +154,7 @@ object NexusVideoExport {
                 val audio=main?.let{extractor.getTrackFormat(it.index)}
                 val channels=audio?.let{if(it.containsKey("channel-count"))it.getInteger("channel-count")else -1}?:0
                 val rate=audio?.let{if(it.containsKey("sample-rate"))it.getInteger("sample-rate")else -1}?:0
-                // The existing selected-track staging writes a standard MP4
-                // from compressed packets. Do not promise support for an
-                // arbitrary codec when that operation is required.
-                val stageable=source.audioTracks.size<=1||(main?.mime=="audio/mp4a-latm"&&
-                    video.getString("mime") in setOf("video/avc","video/hevc"))
-                NexusEpisodeFallbackPolicy.Layout(displayWidth,displayHeight,bitrate,channels,rate,stageable)
+                NexusEpisodeFallbackPolicy.Layout(displayWidth,displayHeight,bitrate,channels,rate,true)
             }finally{extractor.release()}
         }
         return NexusEpisodeFallbackPolicy.profile(layouts)
@@ -146,19 +164,20 @@ object NexusVideoExport {
      * tracks, not from the source's default language or another audio stream. */
     internal fun selectedAudioProfile(profile:Profile,tracks:List<AudioTrack>):Profile{
         if(profile.mute||profile.requiredAudioRate!=0||profile.requiredAudioChannels!=0||tracks.isEmpty()||
-            tracks.any{it.rate !in setOf(44100,48000)||it.channels !in 1..2})return profile
+            tracks.any{it.rate<=0||it.channels<=0})return profile
         val rates=tracks.map{it.rate}.distinct()
         val channels=tracks.map{it.channels}.distinct()
         if(rates.size==1&&channels.size==1)return profile // retain existing single-format export identities
-        return profile.copy(requiredAudioRate=rates.singleOrNull()?:48000,requiredAudioChannels=channels.max())
+        require(channels.size==1||channels.all{it in 1..2}){"Main audio channel layouts differ; no automatic downmix is allowed"}
+        return profile.copy(requiredAudioRate=rates.max(),requiredAudioChannels=channels.max())
     }
 
     /** One independently configured chain per clip. This operates on decoded
      * PCM before AAC encoding, preserving each selected track and play time. */
     internal fun assemblyAudioProcessors(track:AudioTrack?,profile:Profile):List<AudioProcessor>{
         if(track==null||profile.mute||profile.requiredAudioRate==0)return emptyList()
-        require(track.channels in 1..2&&profile.requiredAudioChannels in track.channels..2&&
-            track.rate in setOf(44100,48000)&&profile.requiredAudioRate in setOf(44100,48000)){
+        require(track.channels>0&&(track.channels==profile.requiredAudioChannels||
+            track.channels==1&&profile.requiredAudioChannels==2)&&track.rate>0&&profile.requiredAudioRate>=track.rate){
             "Selected audio no longer matches the assembly format"
         }
         return buildList{
@@ -319,12 +338,18 @@ object NexusVideoExport {
         val spec=JSONObject().put("version",2).put("title",title).put("clips",edl)
             .put("width",profile.width).put("height",profile.height).put("bitrate",profile.bitrate)
             .put("hevc",profile.hevc).put("mute",profile.mute).put("omit_other_tracks",profile.omitOtherTracks).put("duration_ms",duration)
+        // A pre-upgrade export did not distinguish a secondary video
+        // stream from the first source video unless staging happened for
+        // another reason. Preserve those historical outputs, but never
+        // certify one as a fresh exact-selected-main result by identity.
+        if(sources.any{it.videoTracks>1})spec.put("selected_main_policy","exact-source-indices/2")
         if(profile.requiredAudioChannels>0)spec.put("required_audio_channels",profile.requiredAudioChannels)
         if(profile.requiredAudioRate>0)spec.put("required_audio_rate",profile.requiredAudioRate)
         NexusEpisodeResources.requireHeap(Math.multiplyExact(reviewEvidence.length.toLong(),12L),"Complete video review evidence")
         val review=JSONArray(reviewEvidence)
-        NexusSceneCutReceipt.requireValid(clips,review,profile.mute)
-        NexusEpisodeProofReceipt.requireValid(clips,inputs.mapValues{it.value.duration},review,profile.mute,ownerEdit)
+        val selectedClips=clips.mapIndexed{i,clip->clip.copy(audioTrack=selected[i])}
+        NexusSceneCutReceipt.requireValid(selectedClips,review,profile.mute)
+        NexusEpisodeProofReceipt.requireValid(selectedClips,inputs.mapValues{it.value.duration},review,profile.mute,ownerEdit)
         if(review.length()>0)spec.put("review_evidence",review)
         if(locations.isNotEmpty())spec.put("source_locations",exactLocations)
         val identity="video-edl-v2:"+NexusOriginalStore.sourceKey(spec.toString())
@@ -354,11 +379,13 @@ object NexusVideoExport {
         var durableState="PROCESSING"
         var proof:NexusMediaOutputProof.Proof?=null
         var intervalProof:JSONArray?=null
+        var selectedInputProof:JSONArray?=null
         fun journal(state:String,error:String?=null){
             val row=JSONObject(spec.toString()).put("state",state)
             proof?.let{NexusMediaOutputProof.bind(row,it)}
             if(state in setOf("VERIFIED","INDEXED"))row.put("validation","track, duration and representative decode")
             intervalProof?.let{row.put("join_validation",NexusEpisodeJoinReadback.METHOD).put("reopened_intervals",it)}
+            selectedInputProof?.let{row.put("selected_input_method",NexusSelectedMediaInput.METHOD).put("selected_inputs",it)}
             if(error!=null)row.put("error",error.take(500))
             save(receipt,row)
         }
@@ -432,6 +459,8 @@ object NexusVideoExport {
                 proof=NexusMediaOutputProof.read(prior)
                 if(prior.optString("join_validation")==NexusEpisodeJoinReadback.METHOD)
                     intervalProof=prior.optJSONArray("reopened_intervals")
+                if(prior.optString("selected_input_method")==NexusSelectedMediaInput.METHOD)
+                    selectedInputProof=prior.optJSONArray("selected_inputs")
                 preserveComplete=true
                 durableState=if(prior.optString("state")=="BYTES_COMPLETE")"BYTES_COMPLETE" else "VERIFIED"
                 // A failed validation or registration retains exact completed
@@ -465,10 +494,18 @@ object NexusVideoExport {
             journal("PROCESSING")
             registry.job(identity,"RECEIVING",0,null)
             if(stageDir.exists())check(stageDir.deleteRecursively()){"Old staging files cannot be cleared"}
-            val stageKeys=clips.indices.filter{selected[it]>=0&&(sources[it].audioTracks.size>1||sources[it].otherTracks>0)}
-                .distinctBy{sources[it].item.sha256 to selected[it]}
-            val stagingBytes=stageKeys.fold(0L){total,i->Math.addExact(total,sources[i].item.length)}
-            room(dir,phaseBytes(estimate,stagingBytes,indexHeadroom))
+            fun needsExactSelection(i:Int)=sources[i].videoTracks>1||
+                selected[i]>=0&&sources[i].audioTracks.size>1
+            val stageCandidates=clips.indices.filter{i->
+                val source=sources[i];val audio=source.audioTracks.firstOrNull{it.index==selected[i]}
+                needsExactSelection(i)&&source.videoMime in setOf("video/avc","video/hevc")&&audio?.mime=="audio/mp4a-latm"
+            }.distinctBy{sources[it].item.sha256 to selected[it]}
+            val stagingBytes=stageCandidates.fold(0L){total,i->Math.addExact(total,sources[i].item.length)}
+            // Old staging is an exact packet path, not a prerequisite for
+            // an extra track. On incompatible containers/space pressure the
+            // original selected indices go directly into the same decoder.
+            val stageKeys=if(NexusPhoneBudget.spendable(dir)>=phaseBytes(estimate,stagingBytes,indexHeadroom))
+                stageCandidates else emptyList()
             val staged=mutableMapOf<Pair<String,Int>,File>()
             if(stageKeys.isNotEmpty()){
                 check(stageDir.mkdirs())
@@ -497,9 +534,22 @@ object NexusVideoExport {
                             priorIndex=index
                         }
                     }
-                    NexusTrackMapping.stage(source.file,target,source.videoTrack,selected[i],cancel,writeRoom::allocate)
-                    staged[key]=target
+                    try{
+                        NexusTrackMapping.stage(source.file,target,source.videoTrack,selected[i],cancel,writeRoom::allocate)
+                        staged[key]=target
+                    }catch(failure:IOException){
+                        stopped(cancel)
+                        // No staged packet or failed readback enters the
+                        // output. The original exact extractor indices are
+                        // an independent decoder input, not a certification
+                        // of a rejected remux.
+                        if(target.exists())check(target.delete()){"Rejected track staging could not be retired"}
+                    }
                 }
+            }
+            val direct=clips.indices.filter{i->needsExactSelection(i)&&
+                (sources[i].item.sha256 to selected[i]) !in staged}.associate{i->
+                "nexus-source-clip-$i" to NexusSelectedMediaInput.Selection(sources[i],selectedClips[i],selected[i])
             }
             recheckSources()
             handler.post {
@@ -508,7 +558,7 @@ object NexusVideoExport {
                     val edited=clips.mapIndexed{i,clip->
                         val source=sources[i]
                         val input=staged[source.item.sha256 to selected[i]]?:source.file
-                        val item=MediaItem.Builder().setUri(android.net.Uri.fromFile(input))
+                        val item=MediaItem.Builder().setUri(android.net.Uri.fromFile(input)).setMediaId("nexus-source-clip-$i")
                             .setClippingConfiguration(MediaItem.ClippingConfiguration.Builder()
                                 .setStartPositionMs(clip.startMs).setEndPositionMs(clip.endMs).build()).build()
                         val track=source.audioTracks.singleOrNull{it.index==selected[i]}
@@ -523,9 +573,10 @@ object NexusVideoExport {
                     val encoder=DefaultEncoderFactory.Builder(context)
                         .setEnableFallback(false)
                         .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(profile.bitrate).build()).build()
-                    val t=Transformer.Builder(context).setLooper(worker.looper).setVideoMimeType(mime)
+                    val builder=Transformer.Builder(context).setLooper(worker.looper).setVideoMimeType(mime)
                         .setAudioMimeType(MimeTypes.AUDIO_AAC).setPortraitEncodingEnabled(true).setEncoderFactory(encoder)
-                        .addListener(object:Transformer.Listener{
+                    if(direct.isNotEmpty())builder.setAssetLoaderFactory(NexusSelectedMediaInput.factory(context,direct,cancel))
+                    val t=builder.addListener(object:Transformer.Listener{
                             override fun onCompleted(composition:Composition,exportResult:ExportResult){done.countDown()}
                             override fun onError(composition:Composition,exportResult:ExportResult,exportException:ExportException){error.set(exportException);done.countDown()}
                         }).build()
@@ -548,6 +599,7 @@ object NexusVideoExport {
                 }
             }
             stopped(cancel);error.get()?.let{throw IOException("Codec export failed: "+it.message,it)}
+            if(direct.isNotEmpty())selectedInputProof=JSONArray(direct.values.map(NexusSelectedMediaInput.Selection::verify))
             check(output.isFile&&output.length()>0){"Empty export"}
             proof=NexusMediaOutputProof.capture(output,cancel::get)
             journal("BYTES_COMPLETE")

@@ -10,12 +10,14 @@ class ArtworkPreferenceTrainingTest{
     private val replacement="b".repeat(64)
     private val pixels=List(ArtworkVisualPreferenceModel.DESCRIPTOR_SIZE){it/20.0}
     private fun metadata(score:Int,origin:String="asterion_art_technical_v1")=JSONObject()
-        .put("precision_overall_set",true).put("precision_overall_score",score)
+        .put("precision_overall_set",true).put("precision_overall_scale",PersonalRating.SCHEMA).put("precision_overall_score",score)
         .put("aesthetic_score",5.2).put("aesthetic_model_source",origin)
     private fun label(score:Int)=checkNotNull(ArtworkPreferenceTraining.label(metadata(score),score,true))
 
     @Test fun trainingRejectsPreviewUnreviewedAndSupersededEvidenceWithoutLosingTheOwnerRating(){
-        assertEquals(ArtworkPreferenceTraining.Label(0,52),label(0))
+        assertEquals(ArtworkPreferenceTraining.Label(0,0),label(0))
+        assertEquals(ArtworkPreferenceTraining.Label(-80,0),label(-80))
+        assertNull(ArtworkPreferenceTraining.label(metadata(80).apply{remove("precision_overall_scale")},80,true))
         for(origin in listOf("verified_cached_technical_preview","unknown_previous_producer","Asterion Analysis","")){
             val row=metadata(80,origin)
             assertNull(ArtworkPreferenceTraining.label(row,80,true))
@@ -68,7 +70,7 @@ class ArtworkPreferenceTrainingTest{
         assertEquals(preserved,prefs.getString("image_2",null))
         assertEquals(92,preview.getInt("precision_overall_score"))
         ArtworkPreferenceTraining.teach(reopened,1,label(92),source,listOf("HC01"),pixels)
-        reopened.retractSupersededEdit(1,-1,false,source)
+        reopened.retractSupersededEdit(1,PersonalRating.UNRATED,false,source)
         assertEquals(preserved,prefs.getString("image_2",null))
         assertEquals(1,reopened.examples())
     }

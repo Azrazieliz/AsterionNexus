@@ -294,6 +294,7 @@ internal object NexusEpisodeSubtitleAssembly {
             extractor.sampleTime
         }finally{extractor.release()}
         require(durationUs>0)
+        NexusStandaloneVideoStage.recordInference(c,source,track,originUs,durationUs)
         val key=NexusOriginalStore.sourceKey("ovest-generated-subtitle/1:${source.item.sha256}:${source.item.locationId}:$track:$originUs:$durationUs:$model")
         val dir=File(root(c),"generated").also{check(it.isDirectory||it.mkdirs()||it.isDirectory)}
         val target=File(dir,"$key.srt")
@@ -317,7 +318,10 @@ internal object NexusEpisodeSubtitleAssembly {
                 prior.getInt("track")==track&&prior.getString("model")==model&&prior.optLong("originUs",Long.MIN_VALUE)==originUs&&
                 prior.optLong("durationUs",-1L)==durationUs&&target.isFile&&target.length()==length&&sha(target)==expected){
                 val duration=prior.getLong("durationMs");val count=inspect(target,duration)
-                if(count==prior.getLong("cueCount"))return Generated(target,expected,length,count,duration,model,source.item.locationId,track,originUs,durationUs)
+                if(count==prior.getLong("cueCount")){
+                    runCatching{NexusOvestOffline.release(c,source.item.sha256,track,originUs,durationUs)}
+                    return Generated(target,expected,length,count,duration,model,source.item.locationId,track,originUs,durationUs)
+                }
             }
         }
         if(stop())throw InterruptedIOException("English subtitle generation interrupted")
@@ -338,6 +342,9 @@ internal object NexusEpisodeSubtitleAssembly {
             write(receipt,JSONObject().put("sourceSha",source.item.sha256).put("location",source.item.locationId)
                 .put("track",track).put("model",model).put("sha",digest).put("bytes",bytes)
                 .put("durationMs",duration).put("durationUs",durationUs).put("originUs",originUs).put("cueCount",count))
+            // The final source-bound SRT receipt is now durable; only now
+            // discard the model's separate text-only restart checkpoint.
+            runCatching{NexusOvestOffline.release(c,source.item.sha256,track,originUs,durationUs)}
             return Generated(target,digest,bytes,count,duration,model,source.item.locationId,track,originUs,durationUs)
         }finally{staged.delete()}
     }
@@ -494,6 +501,187 @@ internal object NexusEpisodeSubtitleAssembly {
             .put("outputLocation",output.locationId).put("browser",plan.browser).put("parent",plan.parent)
             .put("inputs",sourcePins).put("companions",generated))
     }
+    /** Standalone publication uses the same admitted sidecar custody
+     * contract as assembly, but never republishes the source movie. */
+    private fun standalonePin(row:JSONObject):com.openlocal.office.core.FgCloudRevision.Selection =
+        com.openlocal.office.core.FgCloudRevision.Selection(row.getString("path"),row.getLong("id"),
+            row.getLong("size"),row.getLong("modified"),row.getString("md5"))
+    private fun standaloneCurrent(c:Context,video:NexusRegistry.Item,all:JSONObject,live:Boolean):Boolean=runCatching{
+        val binding=all.getJSONObject("standalone")
+        val pin=standalonePin(binding)
+        val account=binding.getString("scope")
+        check(all.getString("browser")==account&&all.getString("parent")==pin.path.substringBeforeLast('/').ifEmpty{"/"})
+        val remote=NexusRegistry(c).exactVerifiedCloudLocation(video)
+        check(remote!=null&&remote.account==account&&remote.path==pin.path&&remote.fsId==pin.objectId&&
+            remote.length==pin.size&&remote.md5.equals(pin.md5,true))
+        if(live){
+            val client=com.openlocal.office.core.FgTeraboxClient.forScope(c,account);client.requireScope(account)
+            pin.requireDetails(client.selectedFileMetadata(pin.path));client.requireScope(account)
+            if(all.has("companions")){
+                val names=all.getJSONArray("companions").let{a->(0 until a.length()).map{a.getJSONObject(it).getString("name")}.toSet()}
+                check(FgVideoSubtitles.assemblyCompanions(c,account,pin.path).none{row->
+                    row.name !in names&&row.checksum!=null&&row.size>0&&FgVideoSubtitles.englishCompanion(pin.path,row.name)
+                }){"A matching English subtitle already exists"}
+            }
+        }
+        true
+    }.getOrDefault(false)
+    /** The actual remote send holds this read lease until commit, not just
+     * during inference or initial enqueue. Group rename/delete cannot split
+     * a verified English companion from its exact original. */
+    fun sourceLease(c:Context,item:NexusRegistry.Item):Closeable?{
+        if(item.sourceKind!=KIND)return null
+        val own=read(file(c,item,true))?:return null
+        val video=NexusRegistry(c).findLocation(own.getLong("outputLocation"),own.getString("outputSha"))?:return null
+        val all=receipt(c,video)?:return null
+        val binding=all.optJSONObject("standalone")?:return null
+        val pin=standalonePin(binding)
+        val account=binding.getString("scope")
+        check(!NexusSubtitleGroupOrganization.conflicts(c,account,pin.path,pin.objectId)){"Source subtitle group is being organized"}
+        val lease=com.openlocal.office.core.FgActiveOriginalUse.read(c,account,pin.path,pin.objectId)
+        if(NexusSubtitleGroupOrganization.conflicts(c,account,pin.path,pin.objectId)||!standaloneCurrent(c,video,all,true)){
+            lease.close();error("Original revision or subtitle destination changed")
+        }
+        return lease
+    }
+    fun hasStandalone(c:Context,item:NexusRegistry.Item):Boolean=runCatching{
+        val row=receipt(c,item)?:return@runCatching false
+        row.has("standalone")&&standaloneCurrent(c,item,row,false)
+    }.getOrDefault(false)
+    private fun standaloneBinding(account:String,pin:com.openlocal.office.core.FgCloudRevision.Selection)=JSONObject()
+        .put("scope",account).put("path",pin.path).put("id",pin.objectId).put("size",pin.size).put("modified",pin.modified).put("md5",pin.md5)
+    private fun archiveStandalone(c:Context,video:NexusRegistry.Item,prior:JSONObject){
+        val old=prior.getJSONObject("standalone")
+        val key=NexusOriginalStore.sourceKey(NexusCorpusProtocol.canonical(old))
+        write(AtomicFile(File(root(c),"prior-${video.sha256}-${video.locationId}-$key.json")),prior)
+    }
+    private fun commitStandalone(c:Context,video:NexusRegistry.Item,account:String,
+                                 pin:com.openlocal.office.core.FgCloudRevision.Selection,g:Generated?){
+        val parent=pin.path.substringBeforeLast('/').ifEmpty{"/"}
+        val binding=standaloneBinding(account,pin)
+        val input=if(g==null)Input(video.sha256,pin.path,"silent",null,scope=account,silentLocation=video.locationId)
+            else Input(video.sha256,pin.path,"eng.generated",null,scope=account,generated=g)
+        val out=JSONObject().put("method",METHOD).put("outputSha",video.sha256).put("outputLocation",video.locationId)
+            .put("browser",account).put("parent",parent).put("standalone",binding).put("inputs",JSONArray().put(this.pin(input)))
+        check(standaloneCurrent(c,video,out,true))
+        val entries=JSONArray()
+        if(g!=null&&g.cueCount>0){
+            val name=pin.path.substringAfterLast('/').substringBeforeLast('.')+".eng.srt"
+            val origin=NexusOriginalStore.sourceKey("standalone-ovest/1:${video.sha256}:${video.locationId}:${pin.path}:${g.sha}:${g.model}")
+            val registry=NexusRegistry(c)
+            val item=g.file.inputStream().use{registry.ingestForPublication(it,name,MIME,KIND,"device",origin,g.bytes,g.sha)}
+            check(item.sha256==g.sha&&item.length==g.bytes)
+            registry.linkDerivative(item.sha256,video.sha256,"derived_from","offline-ovest/1")
+            val cueHash=MessageDigest.getInstance("SHA-256")
+            val observed=g.file.inputStream().use{cues(it){cue->digest(cue,cueHash)}}
+            check(observed==g.cueCount)
+            val entry=JSONObject().put("sha",item.sha256).put("location",item.locationId).put("name",name)
+                .put("bytes",item.length).put("cueCount",g.cueCount).put("retainedDuplicateCues",0L).put("cueDigest",hex(cueHash.digest()))
+            write(file(c,item,true),JSONObject().put("method",METHOD).put("outputSha",video.sha256)
+                .put("outputLocation",video.locationId).put("browser",account).put("parent",parent).put("companion",entry))
+            entries.put(entry)
+        }
+        write(file(c,video,false),out.put("companions",entries))
+    }
+    /** A verified move of the same original can reuse its existing English
+     * inference without another video read. A changed SHA/location or
+     * missing checkpoint does not inherit this proof. */
+    @Synchronized fun rebindStandalone(c:Context,video:NexusRegistry.Item,account:String,
+                                      pin:com.openlocal.office.core.FgCloudRevision.Selection):Boolean{
+        val prior=receipt(c,video)?:return false
+        if(!prior.has("standalone"))return false
+        if(standaloneCurrent(c,video,prior,false))return true
+        val old=prior.getJSONObject("standalone");val oldPin=standalonePin(old)
+        if(old.getString("scope")!=account||oldPin.objectId!=pin.objectId||oldPin.size!=pin.size||oldPin.md5!=pin.md5)return false
+        val input=prior.getJSONArray("inputs").getJSONObject(0)
+        if(input.optLong("silentSourceLocation")==video.locationId){
+            archiveStandalone(c,video,prior);commitStandalone(c,video,account,pin,null);return true
+        }
+        if(input.optLong("sourceLocation")!=video.locationId||input.optString("videoSha")!=video.sha256||
+            input.optString("model")!=NexusOvestOffline.MODEL_ID)return false
+        val track=input.getInt("sourceTrack");val origin=input.getLong("sourceOriginUs");val duration=input.getLong("durationUs")
+        val model=input.getString("model");val bytes=input.getLong("generatedBytes");val sha=input.getString("generatedSha")
+        val count=input.getLong("cueCount");val key=NexusOriginalStore.sourceKey("ovest-generated-subtitle/1:${video.sha256}:${video.locationId}:$track:$origin:$duration:$model")
+        val file=File(File(root(c),"generated"),"$key.srt")
+        val valid=if(bytes==0L)file.isFile&&file.length()==0L&&sha==hex(MessageDigest.getInstance("SHA-256").digest())
+            else NexusOriginalStore.matches(file,bytes,sha)
+        if(!valid)return false
+        val generated=Generated(file,sha,bytes,count,input.getLong("durationMs"),model,video.locationId,track,origin,duration)
+        archiveStandalone(c,video,prior);commitStandalone(c,video,account,pin,generated)
+        return true
+    }
+    @Synchronized fun prepareStandalone(c:Context,source:NexusVideoExport.Source,account:String,
+                        pin:com.openlocal.office.core.FgCloudRevision.Selection,stop:()->Boolean){
+        check(pin.md5!=null)
+        val video=source.item
+        if(rebindStandalone(c,video,account,pin))return
+        val prior=receipt(c,video)
+        if(prior!=null){
+            check(prior.has("standalone")){"Stored subtitle belongs to another output"}
+            val old=prior.getJSONObject("standalone");val oldPin=standalonePin(old)
+            check(old.getString("scope")==account&&oldPin.objectId==pin.objectId&&oldPin.size==pin.size&&oldPin.md5==pin.md5)
+            archiveStandalone(c,video,prior)
+        }
+        if(source.audioTracks.isEmpty()){
+            // SourceAt actually inspected every native track and established
+            // absence of audio for these exact immutable original bytes.
+            commitStandalone(c,video,account,pin,null);return
+        }
+        val extractor=MediaExtractor()
+        val duration=try{
+            extractor.setDataSource(source.file.absolutePath)
+            listOf(source.videoTrack,source.audioTracks.first().index).maxOf{index->
+                val format=extractor.getTrackFormat(index)
+                require(format.containsKey(MediaFormat.KEY_DURATION)){"Original main playback duration is not independently known"}
+                format.getLong(MediaFormat.KEY_DURATION).also{require(it>0L)}
+            }
+        }finally{extractor.release()}
+        val g=generateInput(c,source,duration,stop)
+        commitStandalone(c,video,account,pin,g)
+    }
+    fun standaloneNames(c:Context,video:NexusRegistry.Item):Set<String> = runCatching{
+        val row=checkNotNull(receipt(c,video));if(!row.has("standalone"))emptySet()
+        else row.getJSONArray("companions").let{a->(0 until a.length()).map{a.getJSONObject(it).getString("name")}.toSet()}
+    }.getOrDefault(emptySet())
+    /** Returns COMPLETE only when no dialogue was independently observed or
+     * all actual remote subtitle bytes have been certified. */
+    fun publishStandalone(c:Context,video:NexusRegistry.Item,stop:()->Boolean):Boolean {
+        val row=checkNotNull(receipt(c,video))
+        check(row.has("standalone")&&standaloneCurrent(c,video,row,true))
+        if(companions(c,video).isEmpty())return true
+        val folder=NexusPhoneUpload.approvedFolder(c,row.getString("browser"),row.getString("parent"),null,stop)
+        // A missing externally retired verified sidecar may be retried
+        // under this same automatic objective; explicit owner pause or
+        // cancellation is never resumed here.
+        for(item in companions(c,video)){
+            NduCloudQueue(c).use{queue->
+                val old=queue.phonePublication(NexusLibraryProvider.uriFor(c,item.sha256).toString(),folder.upload,item.displayName,folder.id)
+                if(old!=null&&old.destination==folder.path&&old.editionLocation==item.locationId&&
+                    old.state=="VERIFIED"&&!old.receiptValid&&!stop())
+                    queue.command(old,NduCloudQueue.PublicationAction.RETRY,folder.policy)
+            }
+        }
+        publish(c,video,folder,false,stop)
+        com.azrael.pixivdumpsync.NduCloudScheduler.requestImmediate(c)
+        val dest=NexusEpisodePublication.Destination(folder.browser,folder.path,folder.id,folder.upload,folder.policy)
+        if(!verified(c,video,dest))return false
+        val registry=NexusRegistry(c);val path=standalonePin(row.getJSONObject("standalone")).path
+        val liveRows=FgVideoSubtitles.assemblyCompanions(c,folder.browser,path)
+        return companions(c,video).all{item->
+            val old=NduCloudQueue(c).use{it.phonePublication(NexusLibraryProvider.uriFor(c,item.sha256).toString(),
+                folder.upload,item.displayName,folder.id)}?:return@all false
+            val remote=registry.remote(folder.browser,old.fsId?:return@all false)?:return@all false
+            if(remote.sha256!=item.sha256||remote.length!=item.length||remote.path!=NexusCloudOperations.target(folder.path,item.displayName))return@all false
+            if(liveRows.any{it.path==remote.path&&it.objectId==remote.fsId.toString()&&it.size==remote.length&&it.checksum.equals(remote.md5,true)})return@all true
+            val current=runCatching{NexusDownloadV11Publication.verify(c,NexusDownloadV11Contract.Receipt(remote.account,remote.path,
+                remote.fsId,remote.length,remote.sha256,remote.md5),stop)}.getOrDefault(false)
+            if(!current)NduCloudQueue(c).use{it.reconcileReceiptEvidence()}
+            current
+        }
+    }
+    fun standaloneNoSpeech(c:Context,video:NexusRegistry.Item):Boolean=runCatching{
+        val row=checkNotNull(receipt(c,video));row.has("standalone")&&row.getJSONArray("companions").length()==0
+    }.getOrDefault(false)
     private fun receipt(c:Context,output:NexusRegistry.Item):JSONObject?=read(file(c,output,false))?.also{
         check(it.getString("method")==METHOD&&it.getString("outputSha")==output.sha256&&it.getLong("outputLocation")==output.locationId)
     }
@@ -510,6 +698,7 @@ internal object NexusEpisodeSubtitleAssembly {
         val own=checkNotNull(read(file(c,item,true)));val registry=NexusRegistry(c)
         val video=checkNotNull(registry.findLocation(own.getLong("outputLocation"),own.getString("outputSha")))
         val all=checkNotNull(receipt(c,video))
+        if(all.has("standalone"))check(standaloneCurrent(c,video,all,browser!=null&&parent!=null))
         val entry=own.getJSONObject("companion")
         check(own.getString("method")==METHOD&&own.getString("browser")==all.getString("browser")&&own.getString("parent")==all.getString("parent"))
         check((browser==null||browser==own.getString("browser"))&&(parent==null||parent==own.getString("parent")))

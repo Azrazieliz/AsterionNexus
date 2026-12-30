@@ -24,6 +24,12 @@ internal object NexusSubtitleGroupOrganization {
                 body TEXT NOT NULL,state TEXT NOT NULL,retry_at INTEGER NOT NULL,updated INTEGER NOT NULL)""")
             db.execSQL("CREATE INDEX plans_due ON plans(account,state,retry_at,updated,key)")
             db.execSQL("CREATE UNIQUE INDEX plans_active_primary ON plans(account,primary_id) WHERE state='PENDING'")
+            db.execSQL("""CREATE TABLE plan_paths(plan_key TEXT NOT NULL,account TEXT NOT NULL,path TEXT NOT NULL,object_id INTEGER NOT NULL,
+                PRIMARY KEY(plan_key,path))""")
+            // Only active claims occupy this index; completed history
+            // remains in the immutable plan body, not the live reservation.
+            db.execSQL("CREATE UNIQUE INDEX plan_paths_location ON plan_paths(account,path COLLATE NOCASE)")
+            db.execSQL("CREATE INDEX plan_paths_object ON plan_paths(account,object_id)")
         }
         override fun onUpgrade(db:SQLiteDatabase,a:Int,b:Int)=error("Unknown subtitle organization journal")
         fun active(account:String,id:Long):JSONObject?=readableDatabase.rawQuery(
@@ -33,18 +39,51 @@ internal object NexusSubtitleGroupOrganization {
             "SELECT body FROM plans WHERE account=? AND state='PENDING' AND retry_at<=? ORDER BY updated,key LIMIT 1",
             arrayOf(account,System.currentTimeMillis().toString())).use{if(it.moveToFirst())JSONObject(it.getString(0))else null}
         fun insert(j:JSONObject){
-            check(writableDatabase.insertOrThrow("plans",null,ContentValues().apply{
-                put("key",j.getString("key"));put("account",j.getString("account"));put("primary_id",j.getLong("primary"))
-                put("body",j.toString());put("state","PENDING");put("retry_at",0L);put("updated",System.currentTimeMillis())
-            })>0)
+            val db=writableDatabase;db.beginTransactionNonExclusive()
+            try{
+                check(db.insertOrThrow("plans",null,ContentValues().apply{
+                    put("key",j.getString("key"));put("account",j.getString("account"));put("primary_id",j.getLong("primary"))
+                    put("body",j.toString());put("state","PENDING");put("retry_at",0L);put("updated",System.currentTimeMillis())
+                })>0)
+                val members=j.getJSONArray("members")
+                for(i in 0 until members.length()){
+                    val member=members.getJSONObject(i)
+                    for(path in listOf(member.getString("source"),member.getString("target"))){
+                        db.insertOrThrow("plan_paths",null,ContentValues().apply{
+                            put("plan_key",j.getString("key"));put("account",j.getString("account"))
+                            put("path",path);put("object_id",member.getLong("id"))
+                        })
+                    }
+                }
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
+        fun conflict(account:String,path:String,id:Long,except:String?,tree:Boolean):Boolean{
+            val condition=if(tree)"(r.path=? OR substr(r.path,1,length(?)+1)=?||'/')"else "(r.path=? OR (? > 0 AND r.object_id=?))"
+            val args=if(tree)arrayOf(account,except.orEmpty(),path,path,path)else arrayOf(account,except.orEmpty(),path,id.toString(),id.toString())
+            // Bind object id as integer in SQLite, rather than compare
+            // against a textual parameter with the wrong storage affinity.
+            val safeCondition=if(tree)condition else "(r.path=? OR (CAST(? AS INTEGER)>0 AND r.object_id=CAST(? AS INTEGER)))"
+            return readableDatabase.rawQuery("SELECT 1 FROM plan_paths r JOIN plans p ON p.key=r.plan_key WHERE r.account=? AND p.state='PENDING' AND p.key<>? AND "+safeCondition+" LIMIT 1",args)
+                .use{it.moveToFirst()}
         }
         fun state(j:JSONObject,state:String){
-            check(writableDatabase.update("plans",ContentValues().apply{
-                put("state",state);put("updated",System.currentTimeMillis())
-                put("retry_at",if(state=="PENDING")System.currentTimeMillis()+60_000L else 0L)
-            },"key=? AND state='PENDING'",arrayOf(j.getString("key")))==1)
+            val db=writableDatabase;db.beginTransactionNonExclusive()
+            try{
+                check(db.update("plans",ContentValues().apply{
+                    put("state",state);put("updated",System.currentTimeMillis())
+                    put("retry_at",if(state=="PENDING")System.currentTimeMillis()+60_000L else 0L)
+                },"key=? AND state='PENDING'",arrayOf(j.getString("key")))==1)
+                if(state!="PENDING")db.delete("plan_paths","plan_key=?",arrayOf(j.getString("key")))
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
         }
     }
+    /** Pending journal ownership persists across process death. Exact
+     * unrelated files remain available; destructive or path mutations of a
+     * participant wait until its group has settled. */
+    fun conflicts(c:Context,account:String,path:String,id:Long=0L,exceptKey:String?=null,tree:Boolean=false):Boolean=
+        Store(c).use{it.conflict(account,path,id,exceptKey,tree)}
     private data class Member(val pin:FgCloudRevision.Selection,val target:String)
     private data class Plan(val json:JSONObject,val account:String,val sourceFolder:String,val sourceId:Long,
                             val targetFolder:String,val targetId:Long,val authority:String,val members:List<Member>){
@@ -126,7 +165,7 @@ internal object NexusSubtitleGroupOrganization {
             ?:return outcome("DEFERRED","Exact source-backed video identity is unavailable")
         val primaryTarget=NexusCloudOperations.target(target,desired)
         val sourceFolder=parent(pin.path)
-        val key=NexusCorpusProtocol.digest(account+":"+pin.objectId+":"+pin.md5+":"+primaryTarget+":"+authority)
+        val key=NexusCorpusProtocol.digest(account+":"+pin.objectId+":"+pin.md5+":"+primaryTarget+":"+authority+":"+java.util.UUID.randomUUID())
         return NexusPublicationLock.withObjectLock(c.filesDir,"subtitle-organization",account+":"+pin.objectId,{stop()}){
             val existing=Store(c).use{it.active(account,pin.objectId)}
             if(existing!=null)return@withObjectLock run(c,cloud,parse(existing),stop)
@@ -165,7 +204,24 @@ internal object NexusSubtitleGroupOrganization {
             if(!checkedGroupRoster(c,cloud,plan,stop)||!folders(cloud,plan))return@withObjectLock outcome("DEFERRED","Other same-basename content makes the subtitle group ambiguous")
             if(NexusAcquiredOrganization.sourceNamingAuthority(c,account,pin)!=authority)
                 return@withObjectLock outcome("RETRY","Video identity changed before group authorization")
-            Store(c).use{it.insert(j)}
+            // Fence concurrent cleanup and playback over the complete
+            // exact roster while the durable group claim is installed.
+            val leases=ArrayList<FgActiveOriginalUse.Lease>()
+            try{
+                for(member in plan.members.sortedBy{it.pin.objectId}){
+                    active(stop)
+                    if(NexusCloudOperations.pendingConflicts(c,account,listOf(member.pin.path,member.target))||
+                        conflicts(c,account,member.pin.path,member.pin.objectId)||conflicts(c,account,member.target))
+                        return@withObjectLock outcome("RETRY","A participant already has an unresolved operation")
+                    leases.add(FgActiveOriginalUse.tryDelete(c,account,member.pin.path,member.pin.objectId)
+                        ?:return@withObjectLock outcome("RETRY","A video or subtitle companion is actively in use"))
+                }
+                if(plan.members.any{locate(cloud,account,it).where!=Location.SOURCE||
+                        NexusCloudOperations.pendingConflicts(c,account,listOf(it.pin.path,it.target))}||!folders(cloud,plan)||
+                    NexusAcquiredOrganization.sourceNamingAuthority(c,account,pin)!=authority)
+                    return@withObjectLock outcome("RETRY","Exact group changed before the durable claim")
+                Store(c).use{it.insert(j)}
+            }finally{leases.asReversed().forEach{it.close()}}
             run(c,cloud,plan,stop)
         }
     }
@@ -205,7 +261,7 @@ internal object NexusSubtitleGroupOrganization {
             try{
                 val selected=NexusCloudOperations.Remote(p.account,from.objectId,from.path,from.size,checkNotNull(from.md5))
                 val receipt=NexusCloudOperations.move(c,selected,parent(to),name(to),automatic=true,recoverAutomatically=true,
-                    expectedDestinationId=directoryId,allowVerifiedPriorMove=true,canProceed={
+                    expectedDestinationId=directoryId,allowVerifiedPriorMove=true,subtitleGroupKey=p.json.getString("key"),canProceed={
                         !stop()&&!Thread.currentThread().isInterrupted&&folders(cloud,p)&&authorized()&&
                             runCatching{from.requireDetails(cloud.selectedFileMetadata(from.path));true}.getOrDefault(false)
                     })

@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.CancellationSignal
 import android.util.AtomicFile
 import org.json.JSONObject
+import org.json.JSONArray
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
@@ -297,14 +298,54 @@ internal object NexusK07Wikidata {
         return sources+claims
     }
 
-    data class ImageSource(val url:String,val title:String,val mime:String,val size:Long,val metadata:Source,val sha1:String)
+    data class ImageSource(val url:String,val title:String,val mime:String,val size:Long,val metadata:Source,val sha1:String,
+                           val depiction:Source?=null,val depictionEntity:String?=null)
     /** A P18 identifies a concrete attributed source; a search result or
      * unrelated visual similarity never establishes Character identity. Only
      * actual Commons file metadata is retained with the original. */
-    fun characterImages(c:Context,member:Member,claims:Source,signal:CancellationSignal):List<ImageSource>{
-        val row=claims.json.getJSONObject("entities").getJSONObject(checkedId(member.id))
-        val statements=row.optJSONObject("claims")?.optJSONArray("P18")?:org.json.JSONArray()
-        return (0 until statements.length()).mapNotNull{index->
+    /** A search hit is not a verified depiction. The actual current
+     * Commons MediaInfo statement must name the exact canonical Wikidata
+     * character and no competing depicted entity. No caption/name matching. */
+    internal fun exactDepiction(row:JSONObject,entity:String,character:String):Boolean{
+        if(row.optString("id")!=entity||row.optString("type")!="mediainfo"||row.has("missing"))return false
+        val statements=(row.optJSONObject("statements")?:row.optJSONObject("claims"))?.optJSONArray("P180")?:return false
+        val depicted=linkedSetOf<String>()
+        for(i in 0 until statements.length()){
+            val statement=statements.optJSONObject(i)?:return false
+            if(statement.optString("rank")=="deprecated")continue
+            if(statement.optString("rank") !in setOf("normal","preferred"))return false
+            val snak=statement.optJSONObject("mainsnak")?:return false
+            val data=snak.optJSONObject("datavalue")?:return false
+            val value=data.optJSONObject("value")?:return false
+            if(snak.optString("property")!="P180"||snak.optString("snaktype")!="value"||
+                data.optString("type")!="wikibase-entityid"||value.optString("entity-type")!="item")return false
+            val item=value.optString("id")
+            if(!idPattern.matches(item))return false
+            depicted.add(item)
+        }
+        return depicted.singleOrNull()==character
+    }
+    private fun licensedImage(page:JSONObject,response:Source,depiction:Source?=null,entity:String?=null):ImageSource?{
+        val info=page.optJSONArray("imageinfo")?.optJSONObject(0)?:return null
+        val license=info.optJSONObject("extmetadata")?:return null
+        val short=license.optJSONObject("LicenseShortName")?.optString("value").orEmpty().lowercase(Locale.ROOT)
+        val link=license.optJSONObject("LicenseUrl")?.optString("value").orEmpty()
+        val free=short=="public domain"||short=="cc0"||short.startsWith("cc by ")||short.startsWith("cc by-sa ")
+        if(!free||short!="public domain"&&!link.startsWith("https://creativecommons.org/")&&!link.startsWith("http://creativecommons.org/"))return null
+        val url=info.optString("url");val parsed=runCatching{URL(url)}.getOrNull()?:return null
+        val mime=info.optString("mime");val size=info.optLong("size")
+        if(parsed.protocol!="https"||parsed.host!="upload.wikimedia.org"||parsed.userInfo!=null||
+            !parsed.path.startsWith("/wikipedia/commons/")||!mime.startsWith("image/")||size<=0)return null
+        val sha1=info.optString("sha1").lowercase(Locale.ROOT)
+        if(!NexusPublicCharacterEvidence.validProviderSha1(sha1))return null
+        return ImageSource(url,page.getString("title"),mime,size,response,sha1,depiction,entity)
+    }
+    fun characterImages(c:Context,member:Member,claims:Source,signal:CancellationSignal,forceDepictions:Boolean=false):List<ImageSource>{
+        val character=checkedId(member.id)
+        val row=claims.json.getJSONObject("entities").getJSONObject(character)
+        require(row.optString("id")==character)
+        val statements=row.optJSONObject("claims")?.optJSONArray("P18")?:JSONArray()
+        val direct=(0 until statements.length()).mapNotNull{index->
             val statement=statements.getJSONObject(index)
             if(statement.optString("rank") !in setOf("normal","preferred"))return@mapNotNull null
             val snak=statement.optJSONObject("mainsnak")?:return@mapNotNull null
@@ -316,20 +357,55 @@ internal object NexusK07Wikidata {
             if(pages.length()!=1)return@mapNotNull null
             val page=pages.getJSONObject(0)
             if(!normalized(page.optString("title")).replace('_',' ').equals(normalized("File:"+filename).replace('_',' ')))return@mapNotNull null
-            val info=page.optJSONArray("imageinfo")?.optJSONObject(0)?:return@mapNotNull null
-            val license=info.optJSONObject("extmetadata")?:return@mapNotNull null
-            val short=license.optJSONObject("LicenseShortName")?.optString("value").orEmpty().lowercase(Locale.ROOT)
-            val link=license.optJSONObject("LicenseUrl")?.optString("value").orEmpty()
-            val free=short=="public domain"||short=="cc0"||short.startsWith("cc by ")||short.startsWith("cc by-sa ")
-            if(!free||short!="public domain"&&!link.startsWith("https://creativecommons.org/")&&!link.startsWith("http://creativecommons.org/"))return@mapNotNull null
-            val url=info.optString("url");val parsed=runCatching{URL(url)}.getOrNull()?:return@mapNotNull null
-            val mime=info.optString("mime");val size=info.optLong("size")
-            if(parsed.protocol!="https"||parsed.host!="upload.wikimedia.org"||parsed.userInfo!=null||
-                !parsed.path.startsWith("/wikipedia/commons/")||!mime.startsWith("image/")||size<=0)return@mapNotNull null
-            val sha1=info.optString("sha1").lowercase(Locale.ROOT)
-            if(!NexusPublicCharacterEvidence.validProviderSha1(sha1))return@mapNotNull null
-            ImageSource(url,page.getString("title"),mime,size,response,sha1)
-        }.distinctBy{it.url}
+            licensedImage(page,response)
+        }.distinctBy{it.sha1}
+        if(direct.size>=2&&!forceDepictions)return direct
+        // A narrowly scoped structured-media lookup, not a generic web
+        // crawler. Many fictional characters lack P18 but have licensed
+        // explicit P180 depictions. Independently reopen actual statements.
+        val result=direct.associateByTo(linkedMapOf()){it.sha1}
+        val seen=hashSetOf<Long>();val continuations=hashSetOf<String>()
+        var continuation:Map<String,String> = emptyMap()
+        do{
+            signal.throwIfCanceled()
+            val response=call(c,COMMONS,mapOf("action" to "query","generator" to "search",
+                "gsrsearch" to "haswbstatement:P180=$character","gsrnamespace" to "6","gsrlimit" to "24",
+                "prop" to "imageinfo","iiprop" to "url|size|mime|sha1|extmetadata","format" to "json","formatversion" to "2")+continuation,signal)
+            val pages=response.json.optJSONObject("query")?.optJSONArray("pages")?:JSONArray()
+            val candidates=(0 until pages.length()).mapNotNull{index->
+                val page=pages.optJSONObject(index)?:return@mapNotNull null
+                val id=page.optLong("pageid")
+                if(id<=0||page.optInt("ns")!=6||licensedImage(page,response)==null||!seen.add(id))null else "M$id" to page
+            }
+            if(candidates.isNotEmpty()){
+                val attribution=call(c,COMMONS,mapOf("action" to "wbgetentities","ids" to candidates.joinToString("|"){it.first},
+                    "format" to "json"),signal)
+                val entities=attribution.json.optJSONObject("entities")?:JSONObject()
+                val exactCandidates=candidates.filter{(id,_)->entities.optJSONObject(id)?.let{exactDepiction(it,id,character)}==true}
+                if(exactCandidates.isNotEmpty()){
+                    // Bind the actual original revision observed on both
+                    // sides of the independent depiction statement read.
+                    val confirmed=call(c,COMMONS,mapOf("action" to "query",
+                        "pageids" to exactCandidates.joinToString("|"){it.first.removePrefix("M")},
+                        "prop" to "imageinfo","iiprop" to "url|size|mime|sha1|extmetadata","format" to "json","formatversion" to "2"),signal)
+                    val after=confirmed.json.optJSONObject("query")?.optJSONArray("pages")?:JSONArray()
+                    val current=(0 until after.length()).mapNotNull{after.optJSONObject(it)}.associateBy{it.optLong("pageid")}
+                    for((id,page) in exactCandidates){
+                        signal.throwIfCanceled()
+                        val earlier=licensedImage(page,response)?:continue
+                        val reopened=current[page.optLong("pageid")]?.let{licensedImage(it,confirmed,attribution,id)}?:continue
+                        if(reopened.sha1==earlier.sha1&&reopened.size==earlier.size&&reopened.url==earlier.url&&
+                            reopened.mime==earlier.mime&&reopened.title==earlier.title)result.putIfAbsent(reopened.sha1,reopened)
+                    }
+                }
+            }
+            val next=response.json.optJSONObject("continue")
+            continuation=if(next==null)emptyMap() else listOf("continue","gsroffset","iicontinue").mapNotNull{field->
+                next.opt(field)?.takeIf{it is String||it is Number}?.toString()?.let{field to it}
+            }.toMap()
+            require(next==null||continuation.isNotEmpty()&&continuations.add(NexusCorpusProtocol.canonical(next))){"Public depiction inventory continuation changed"}
+        }while(continuation.isNotEmpty())
+        return result.values.toList()
     }
 
     fun roster(c:Context,work:Work,locale:String,signal:CancellationSignal,blocked:(String)->Boolean={false},knownRevision:(String)->Long={0L}):Roster{

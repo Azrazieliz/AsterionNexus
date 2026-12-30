@@ -31,6 +31,9 @@ internal object NexusE08RawApertures{
         raw.size>=12&&String(raw,0,4,Charsets.US_ASCII)=="RIFF"&&String(raw,8,4,Charsets.US_ASCII)=="WEBP"->"webp"
         else->error("Exact reviewed original codec unavailable")
     }
+    private fun codec(file:File):String=file.inputStream().use{input->
+        val prefix=ByteArray(12);java.io.DataInputStream(input).readFully(prefix);codec(prefix)
+    }
     private fun signedRows(c:Context,signal:CancellationSignal)=NexusCoreRecognitionNative(c).rawReviewTerms(StandaloneRuntime.e08RawReviewedApertures(),signal)
     private fun sameRows(rows:List<JSONObject>)=p.digest(JSONArray(rows).toString())
     private fun currentRows(c:Context,row:JSONObject,signal:CancellationSignal):List<JSONObject>?{
@@ -77,12 +80,12 @@ internal object NexusE08RawApertures{
     }
     private fun acquireField(c:Context,head:JSONObject,source:StandaloneRuntime.E08SemanticOriginal,extent:JSONArray,signal:CancellationSignal,maximum:Long):JSONObject{
         cachedField(c,head,source,extent,signal)?.let{return it}
-        val bytes=StandaloneRuntime.readE08SemanticOriginal(source,(maximum-8192)/2,signal)
-        val original=JSONObject().put("source",source.sha).put("codec",codec(bytes)).put("extent",extent)
-            .put("recognition",p.hex(bytes))
-        val payload=JSONObject().put("schema","asterion.e08-raw-aperture-extract/1").put("canonicalWrite",false)
-            .put("originals",JSONArray().put(original))
-        val result=NexusCreatorTraining.rawRecognitionApertures(c,head,payload,signal)
+        val result=StandaloneRuntime.withE08SemanticOriginalFile(source,NexusPhoneBudget.spendable(c.cacheDir),signal){file->
+            val original=JSONObject().put("source",source.sha).put("codec",codec(file)).put("extent",extent)
+            val payload=JSONObject().put("schema","asterion.e08-raw-aperture-extract/1").put("canonicalWrite",false)
+                .put("originals",JSONArray().put(original))
+            NexusCreatorTraining.rawRecognitionApertures(c,head,payload,signal,originalFile=file)
+        }
         val page=result.getJSONObject("fieldPage")
         require(page.getString("source")==source.sha&&page.getString("edition")==result.getString("edition")&&
             page.getJSONArray("extent").toString()==extent.toString()&&StandaloneRuntime.e08SemanticOriginalCurrent(source))
@@ -121,7 +124,7 @@ internal object NexusE08RawApertures{
             val extent=review.map{it.getJSONObject("source_support_json").getJSONArray("sourceExtent").toString()}.distinct()
             val groups=review.map{it.getString("qualificationGroup")}.distinct()
             if(extent.size!=1||groups.size!=1)continue
-            val source=StandaloneRuntime.e08SemanticOriginal(sha,(maximum-8192)/2)?:continue
+            val source=StandaloneRuntime.e08SemanticOriginal(sha,Long.MAX_VALUE)?:continue
             try{
                 NexusVisualLessonVault.enforceBoundaries(c,setOf(sha),emptySet(),signal)
                 NexusCreatorPersonalVault.enforceBoundaries(c,setOf(sha),emptySet(),signal)
@@ -222,8 +225,7 @@ internal object NexusE08RawApertures{
         if(terms.isEmpty())return null
         val selected=JSONArray(terms.keys.sorted().map{eligible.getValue(it)})
         val localModel=p.copy(spatial).put("terms",selected)
-        val maximum=(NexusJournalWire.request-p.utf8(localModel.toString()).size-8192L)/2
-        if(maximum<=0)return null
+        if(p.utf8(localModel.toString()).size>=NexusJournalWire.request-8192L)return null
         currentOriginal()
         val (w,h)=NexusE08VisualSamples.extent(file,signal)
         val extent=JSONArray(listOf(h,w))
@@ -234,17 +236,12 @@ internal object NexusE08RawApertures{
         val original=JSONObject().put("source",sha).put("qualificationGroup",StandaloneRuntime.e08ReviewSourceFamily(sha))
             .put("partition","query").put("extent",extent)
         if(cached!=null)original.put("cachedField",cached)
-        else{
-            if(bytes>maximum)return null
-            val raw=file.readBytes()
-            require(raw.size.toLong()==bytes&&p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(raw))==sha)
-            original.put("codec",codec(raw)).put("recognition",p.hex(raw))
-        }
+        else original.put("codec",codec(file))
         val output=NexusCreatorTraining.rawRecognitionApertures(c,head,JSONObject()
             .put("schema","asterion.e08-raw-aperture-local-review/1").put("canonicalWrite",false)
             .put("selectedTerms",JSONArray(terms.keys.sorted())).put("spatialModel",localModel)
             .put("heldGroupWitnesses",JSONObject().also{w->terms.forEach{(term,pin)->w.put(term,pin.getJSONObject("heldGroupWitness"))}})
-            .put("originals",JSONArray().put(original)),signal)
+            .put("originals",JSONArray().put(original)),signal,originalFile=if(cached==null)file else null)
         currentOriginal()
         require(output.getString("edition")==spatial.getString("edition")&&current(c,modelRecord,signal)&&
             StandaloneRuntime.e08ReviewSourceFamily(sha)==original.getString("qualificationGroup")){
@@ -447,12 +444,10 @@ internal object NexusE08RawApertures{
         currentOriginal()
         val source=StandaloneRuntime.e08SemanticOriginal(sha,Long.MAX_VALUE)
         source?.takeIf{it.bytes==bytes}?.let{cachedField(c,head,it,extent,signal)}?.let{return it}
-        if(file.canonicalFile!=file||file.length()!=bytes||bytes<=0||bytes>(NexusJournalWire.request-8192L)/2)return null
-        val raw=file.readBytes()
-        require(raw.size.toLong()==bytes&&p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(raw))==sha)
-        val original=JSONObject().put("source",sha).put("codec",codec(raw)).put("extent",extent).put("recognition",p.hex(raw))
+        if(file.canonicalFile!=file||file.length()!=bytes||bytes<=0)return null
+        val original=JSONObject().put("source",sha).put("codec",codec(file)).put("extent",extent)
         val result=NexusCreatorTraining.rawRecognitionApertures(c,head,JSONObject()
-            .put("schema","asterion.e08-raw-aperture-extract/1").put("canonicalWrite",false).put("originals",JSONArray().put(original)),signal)
+            .put("schema","asterion.e08-raw-aperture-extract/1").put("canonicalWrite",false).put("originals",JSONArray().put(original)),signal,originalFile=file)
         currentOriginal()
         val field=result.getJSONObject("fieldPage")
         require(field.getString("source")==sha&&p.same(JSONObject().put("extent",field.getJSONArray("extent")),JSONObject().put("extent",extent)))
@@ -475,17 +470,24 @@ internal object NexusE08RawApertures{
         if(record==null||!current(c,record,signal))return NexusRawOrdinaryE08Motifs.analyze(c,uri,signal)
         val head=checkNotNull(parent(c))
         val model=record.getJSONObject("result").getJSONObject("model")
-        val maximum=(NexusJournalWire.request-p.utf8(model.toString()).size-8192L)/2
-        require(maximum>0){"The current signed source transport cannot hold this observation and model."}
-        return NexusIdentificationEvidence.capture(c,uri,c.cacheDir.canonicalFile,maximum,signal){file,source->
+        val modelFits=p.utf8(model.toString()).size<NexusJournalWire.request-8192L
+        val storageMaximum=NexusPhoneBudget.spendable(c.cacheDir)
+        require(storageMaximum>0){"Waiting for private original analysis storage"}
+        return NexusIdentificationEvidence.capture(c,uri,c.cacheDir.canonicalFile,storageMaximum,signal){file,source->
+            if(!modelFits){
+                // The exact learned ordinary raw vocabulary uses measured
+                // pixels, not the legacy whole-original inline wire. Keep
+                // the source usable, clearly without claiming local labels.
+                return@capture NexusRawOrdinaryE08Motifs.analyzeStaged(c,file,source,signal)
+                    .put("localApertureHold","Exact labelled-aperture model wire unavailable; ordinary learned observations retained")
+            }
             val (w,h)=NexusE08VisualSamples.extent(file,signal)
-            val raw=file.readBytes();require(p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(raw))==source.getString("sha256"))
             val sha=source.getString("sha256")
             val original=JSONObject().put("source",sha).put("qualificationGroup",sha).put("partition","query")
-                .put("codec",codec(raw)).put("extent",JSONArray(listOf(h,w))).put("recognition",p.hex(raw))
+                .put("codec",codec(file)).put("extent",JSONArray(listOf(h,w)))
                 .put("apertures",JSONArray().put(JSONArray(listOf(0,0,w,h))))
             val result=NexusCreatorTraining.rawRecognitionApertures(c,head,JSONObject().put("schema","asterion.e08-raw-aperture-query/1")
-                .put("canonicalWrite",false).put("model",model).put("originals",JSONArray().put(original)),signal)
+                .put("canonicalWrite",false).put("model",model).put("originals",JSONArray().put(original)),signal,originalFile=file)
             require(current(c,record,signal))
             JSONObject().put("original",source).put("interpretation","review-only-raw-aperture")
                 .put("rawReview",result).put("canonicalWrite",false)

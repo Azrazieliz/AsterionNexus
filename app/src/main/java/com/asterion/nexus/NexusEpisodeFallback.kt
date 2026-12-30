@@ -26,8 +26,12 @@ internal object NexusEpisodeFallbackPolicy {
         val width=(floor(largest.width*scale/2).toInt()*2).coerceIn(320,3840)
         val height=(floor(largest.height*scale/2).toInt()*2).coerceIn(240,2160)
         val silent=layouts.all{it.channels==0&&it.rate==0}
-        if(!silent&&layouts.any{!it.stageable||it.channels !in 1..2||it.rate !in setOf(44100,48000)})return null
-        val rate=if(silent)0 else layouts.map{it.rate}.distinct().singleOrNull()?:48000
+        if(!silent&&layouts.any{!it.stageable||it.channels<=0||it.rate<=0})return null
+        val channelCounts=layouts.map{it.channels}.distinct()
+        // Preserve homogeneous surround or other actual main audio layouts.
+        // A divergent surround layout is not silently downmixed or padded.
+        if(!silent&&channelCounts.size>1&&channelCounts.any{it>2})return null
+        val rate=if(silent)0 else layouts.maxOf{it.rate}
         val channels=if(silent)0 else layouts.maxOf{it.channels}
         return NexusVideoExport.Profile(width,height,layouts.maxOf{it.bitrate}.coerceIn(500_000L,50_000_000L).toInt(),
             hevc=false,mute=silent,omitOtherTracks=true,requiredAudioChannels=channels,requiredAudioRate=rate)
@@ -55,7 +59,7 @@ internal object NexusEpisodeFallback {
         val p=NexusVideoExport.Profile(profile.getInt("width"),profile.getInt("height"),profile.getInt("bitrate"),
             false,profile.getBoolean("mute"),true,profile.getInt("channels"),profile.getInt("rate"))
         require(p.width in 320..3840&&p.height in 240..2160&&p.width%2==0&&p.height%2==0&&p.bitrate in 500_000..50_000_000)
-        require(if(p.mute)p.requiredAudioChannels==0&&p.requiredAudioRate==0 else p.requiredAudioChannels in 1..2&&p.requiredAudioRate in setOf(44100,48000))
+        require(if(p.mute)p.requiredAudioChannels==0&&p.requiredAudioRate==0 else p.requiredAudioChannels>0&&p.requiredAudioRate>0)
         val rows=raw.getJSONArray("clips")
         require(rows.length()==ids.size)
         val evidence=JSONArray()

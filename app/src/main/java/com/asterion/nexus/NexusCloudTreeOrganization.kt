@@ -364,6 +364,8 @@ internal object NexusCloudTreeOrganization {
                     exclusive.add(com.openlocal.office.core.FgActiveOriginalUse.tryDelete(c,scope,path,node.id)
                         ?:error("An original is in use; close it before moving the selection"))
                 }
+            check((copy||!NexusSubtitleGroupOrganization.conflicts(c,scope,pick.path,pick.id,tree=pick.folder))&&
+                !NexusSubtitleGroupOrganization.conflicts(c,scope,target,tree=pick.folder)){"Matching video and subtitle group is being reconciled"}
             check(!conflicts(c,scope,listOf(pick.path,target))){"Reconcile the affected operation in cloud organization history first"}
             val current=locate(c,client,scope,pick.path,stop)?:error("Selected item unavailable")
             check(sameTree(before,snapshot(client,scope,current,false,stop),false)){"Selected tree changed"}

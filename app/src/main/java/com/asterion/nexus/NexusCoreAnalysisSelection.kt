@@ -95,6 +95,13 @@ internal object NexusCoreAnalysisSelection {
             override fun reviewedIdentities(ref:CoreOwnerArtworkAnalysis.Ref,values:List<String>):List<CoreOwnerArtworkAnalysis.CanonicalIdentity>? =
                 nativeRecognition.reviewedIdentities(ref,values)
             override fun reviewedRating(ref:CoreOwnerArtworkAnalysis.Ref,term:String):String? = nativeRecognition.reviewedRating(ref,term)
+            override fun reviewedField(ref:CoreOwnerArtworkAnalysis.Ref,term:String):CoreOwnerArtworkAnalysis.ReviewedField? =
+                nativeRecognition.reviewedField(ref,term)
+
+            override fun reviewSubjectFrame(ref:CoreOwnerArtworkAnalysis.Ref,retained:CoreOwnerArtworkAnalysis.RetainedLearning,
+                                            index:Int,signal:CancellationSignal,current:()->Unit):IntArray? =
+                nativeRecognition.reviewSubjectFrame(ref,retained,index,signal,current)
+
             override fun routeCurrent(ref:CoreOwnerArtworkAnalysis.Ref,route:CoreOwnerArtworkAnalysis.NativeRoute):Boolean =
                 nativeRecognition.routeCurrent(ref,route)
             override fun verify(ref:CoreOwnerArtworkAnalysis.Ref, signal:CancellationSignal, current:()->Unit):Long =

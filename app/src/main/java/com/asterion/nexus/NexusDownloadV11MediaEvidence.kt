@@ -49,6 +49,40 @@ internal object NexusDownloadV11MediaEvidence {
         if(newBytes in 1 until oldBytes&&old.metadata==new.metadata&&old.tracks==new.tracks&&
             old.tracks.isNotEmpty()&&old.tracks.all{it.handler=="soun"&&it.mime.startsWith("audio/")})
             "same-member-exact-audio-packets-smaller-mp4-container/1" else null
+    /** Exact requested-content compaction for two independently bound
+     * renditions of one publisher member. A verified unique declared default
+     * (or sole audio) is required; absent/ambiguous language or an extra
+     * same-language track cannot establish an unrelated dub. Retain every
+     * original video and caption stream (English included) exactly. */
+    fun selectedMainImprovement(oldFile:File,newFile:File,old:Proof,new:Proof,stop:()->Boolean):Boolean {
+        if(newFile.length() !in 1 until oldFile.length()||old.metadata!=new.metadata||
+            old.tracks.count{it.handler=="vide"}!=1||new.tracks.count{it.handler=="vide"}!=1||
+            !old.tracks.containsAll(new.tracks))return false
+        fun main(file:File,proof:Proof):Track? {
+            val reader=MediaExtractor()
+            try{
+                reader.setDataSource(file.absolutePath)
+                require(reader.trackCount==proof.tracks.size)
+                val audio=proof.tracks.filter{it.handler=="soun"}
+                val selected=ArrayList<Track>()
+                for(i in 0 until reader.trackCount){
+                    active(stop)
+                    val format=reader.getTrackFormat(i);val track=proof.tracks[i]
+                    require(format.getInteger("track-id")==track.id)
+                    if(track.handler=="soun"&&format.containsKey("is-default")&&format.getInteger("is-default")==1)
+                        selected.add(track)
+                }
+                return if(audio.size==1)audio.single() else selected.singleOrNull()
+            }finally{reader.release()}
+        }
+        val original=main(oldFile,old)?:return false
+        if(main(newFile,new)!=original)return false
+        val language=NexusEpisodeLanguage.declared(original.language)?:return false
+        val discarded=old.tracks.filter{it !in new.tracks}
+        return discarded.isNotEmpty()&&discarded.all{track->
+            track.handler=="soun"&&NexusEpisodeLanguage.declared(track.language)?.let{it!=language}==true
+        }
+    }
     private fun english(s:String)=s.equals("en",true)||s.equals("eng",true)||s.startsWith("en-",true)
     private fun active(stop:()->Boolean){if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Media edition assessment paused")}
     private fun digest()=MessageDigest.getInstance("SHA-256")

@@ -99,6 +99,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -3013,6 +3014,35 @@ private fun ExactOwnerReviewOriginal(ticket: StandaloneRuntime.OwnerReviewTicket
     }
 }
 
+/** Current source-bound native mask view. Failure leaves the full exact
+ * original available but cannot manufacture a selected subject preview. */
+@Composable
+private fun ExactOwnerReviewSubject(ticket:StandaloneRuntime.OwnerReviewTicket,index:Int){
+    var bitmap by remember(ticket,index){mutableStateOf<android.graphics.Bitmap?>(null)}
+    var unavailable by remember(ticket,index){mutableStateOf(false)}
+    LaunchedEffect(ticket,index){
+        val signal=android.os.CancellationSignal()
+        try{
+            val pixels=kotlinx.coroutines.runInterruptible(Dispatchers.IO){
+                StandaloneRuntime.ownerReviewSubjectFrame(ticket,index,signal)
+            }
+            if(pixels==null)unavailable=true
+            else{
+                bitmap=android.graphics.Bitmap.createBitmap(pixels,640,420,android.graphics.Bitmap.Config.ARGB_8888)
+                kotlinx.coroutines.awaitCancellation()
+            }
+        }catch(e:kotlinx.coroutines.CancellationException){signal.cancel();throw e}
+        catch(_:Exception){unavailable=true}
+        finally{bitmap=null}
+    }
+    Text("Recorded subject "+(index+1),style=MaterialTheme.typography.titleSmall)
+    val selected=bitmap
+    if(selected!=null)androidx.compose.foundation.Image(selected.asImageBitmap(),contentDescription="Exact native retained subject mask",
+        modifier=Modifier.fillMaxWidth().height(220.dp),contentScale=ContentScale.Fit)
+    else if(unavailable)Text("This exact subject view could not be recovered. The full original is still available.",style=MaterialTheme.typography.bodySmall)
+    else CircularProgressIndicator(modifier=Modifier.size(24.dp))
+}
+
 @Composable
 private fun ReviewSourcePreview(
     item: Map<String, Any>,
@@ -3922,12 +3952,41 @@ private fun ReviewQueueScreen(
                             style = MaterialTheme.typography.titleMedium)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if(ownerAnalysis)AssistChip(onClick={selectedSubjectIndex=null},
+                                label={Text((if(selectedSubjectIndex==null)"✓ "else "")+"Illustration")})
                             subjectIndices.forEach { subjectIndex ->
                                 AssistChip(onClick = { selectedSubjectIndex = subjectIndex },
                                     label = { Text(
                                         (if (selectedSubjectIndex == subjectIndex) "✓ " else "") +
                                             "Character " + (subjectIndex + 1)
                                     ) })
+                            }
+                        }
+                    }
+                    if(ownerAnalysis&&ownerTicket!=null&&selectedSubjectIndex!=null){
+                        ExactOwnerReviewSubject(ownerTicket,selectedSubjectIndex!!)
+                    }
+                    if(ownerAnalysis&&analysisPayload!=null){
+                        val fields=remember(analysisPayload,selectedSubjectIndex){
+                            nativeOwnerReviewFields(analysisPayload.optString("native_recognition"),selectedSubjectIndex)
+                        }
+                        if(fields.isNotEmpty()){
+                            var acceptedFields by rememberSaveable(id,selectedSubjectIndex){mutableStateOf(false)}
+                            Text("Recorded fields and uncertainty",style=MaterialTheme.typography.titleMedium)
+                            Text("Make a decision only on the visible field. Other fields and other subjects remain unchanged.",style=MaterialTheme.typography.bodySmall)
+                            if(fields.any{!it.uncertain})TextButton(onClick={acceptedFields=!acceptedFields}){
+                                Text(if(acceptedFields)"Hide already accepted fields" else "Inspect already accepted fields")
+                            }
+                            if(!acceptedFields&&fields.none{it.uncertain})Text("No additional uncertain attribute is reported for this scope.",style=MaterialTheme.typography.bodySmall)
+                            for(field in fields.filter{it.uncertain||acceptedFields}){
+                                Text(field.family+" · "+field.detail,style=MaterialTheme.typography.bodySmall)
+                                for((term,label) in field.terms){
+                                    Row(verticalAlignment=Alignment.CenterVertically){
+                                        Text(label,modifier=Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium)
+                                        TextButton(enabled=canCorrect,onClick={changeTag(currentImageId,term,true,field.index)}){Text("Accept")}
+                                        TextButton(enabled=canCorrect,onClick={changeTag(currentImageId,term,false,field.index)}){Text("Reject")}
+                                    }
+                                }
                             }
                         }
                     }
@@ -3990,7 +4049,7 @@ private fun ReviewQueueScreen(
                                         Text(listOf(candidate.id, candidate.series).filter(String::isNotBlank).joinToString(" · "),
                                             style = MaterialTheme.typography.labelMedium)
                                         val evidence = listOfNotNull(
-                                            candidate.confidence?.let { "Ranking score " + "%.0f%%".format(it * 100.0) },
+                                            candidate.confidence?.let { (if(ownerAnalysis)"Recorded comparison " else "Ranking score ") + "%.0f%%".format(it * 100.0) },
                                             candidate.attributeScore?.let { "Attributes " + "%.0f%%".format(it * 100.0) },
                                             candidate.visualScore?.let { "Visual " + "%.0f%%".format(it * 100.0) }
                                         )
@@ -4001,6 +4060,28 @@ private fun ReviewQueueScreen(
                                     TextButton(enabled = canCorrect, onClick = {
                                         onCorrect(id, candidate.id, false, candidate.subjectIndex, analysisKey)
                                     }) { Text("Confirm") }
+                                    val rejected=if(ownerAnalysis)runCatching{
+                                        val retained=org.json.JSONObject(analysisPayload?.optString("native_recognition").orEmpty())
+                                        val group=retained.getJSONArray("nativeSubjectSlots").getJSONObject(candidate.subjectIndex).getString("group")
+                                        val prior=org.json.JSONObject(item["correction_json"]?.toString().orEmpty())
+                                            .optJSONObject("rejected_native_identities")?.optJSONArray(group)
+                                        (0 until (prior?.length()?:0)).any{prior!!.getString(it)==candidate.id}
+                                    }.getOrDefault(false)else false
+                                    if(ownerAnalysis&&ownerTicket!=null)TextButton(enabled=canCorrect&&!rejected,onClick={
+                                        val ticket=ownerTicket
+                                        retryJob=retryScope.launch{
+                                            try{
+                                                val ok=withContext(Dispatchers.IO){
+                                                    StandaloneRuntime.rejectOwnerReviewIdentity(ticket,candidate.subjectIndex,candidate.id)
+                                                }
+                                                retryStatus=if(ok)"Rejected this proposed identity; other subjects retained." else "This exact retained candidate is no longer available."
+                                                if(ok){pageRetry++;onRefreshQueue()}
+                                            }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                                            catch(_:Exception){retryStatus="Identity rejection could not be saved."}
+                                            finally{retryJob=null}
+                                        }
+                                    }){Text(if(rejected)"Rejected"else "Reject")}
+
                                 }
                             }
                         }
@@ -4070,7 +4151,7 @@ private fun ReviewQueueScreen(
                     }
                     if (deferredTags.isNotEmpty()) {
                         Text("Withheld image observations", style = MaterialTheme.typography.titleMedium)
-                        Text("These scored observations were withheld by Fusion. Confirm only what is visible.",
+                        Text("These recorded observations were withheld. Confirm only what is visible.",
                             style = MaterialTheme.typography.bodySmall)
                         deferredTags.forEach { tag ->
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -4129,14 +4210,14 @@ private fun ReviewQueueScreen(
                             }
                         }
                         if (candidateOptions.isEmpty()) Text(
-                            "No native Fusion values loaded. Search by canonical name below.",
+                            "No signed K07 values loaded. Search by canonical name below.",
                             style = MaterialTheme.typography.bodySmall)
                     }
                     if(sourceAvailable)TextButton(onClick={showTagEditing=!showTagEditing},enabled=!busy){
                         Text(if(showTagEditing)"Hide other tags" else "Correct other tags")
                     }
                     if (sourceAvailable && showTagEditing) {
-                        TextButton(onClick = { manualPickerOpen = true }, enabled = canCorrect && (subjectIndices.size <= 1 || selectedSubjectIndex != null)) {
+                        TextButton(onClick = { manualPickerOpen = true }, enabled = canCorrect && (ownerAnalysis || subjectIndices.size <= 1 || selectedSubjectIndex != null)) {
                             Text("Add a canonical tag")
                         }
                         if (manualPickerOpen) {
@@ -7676,7 +7757,7 @@ private fun reviewIdentityCandidates(payloadJson: String, selectedSubjectIndex: 
                         val member=members.getJSONObject(j)
                         val best=member.optJSONObject("rankSummary")?.optJSONObject("best")
                         val witness=member.optJSONObject("alternateViewReview")
-                        for(candidate in listOfNotNull(best,witness)){
+                        for(candidate in listOfNotNull(best,member.optJSONObject("rankSummary")?.optJSONObject("runner"),witness)){
                             val id=candidate.optString("identity").takeIf{it.matches(Regex("CH[0-9]+"))}?:continue
                             add(ReviewIdentityCandidate(i,id,candidate.optString("canonicalName").ifBlank{id},
                                 candidate.optString("seriesCode"),candidate.reviewRecordedScore("probability"),null,null,true))
@@ -7705,6 +7786,50 @@ private fun reviewIdentityCandidates(payloadJson: String, selectedSubjectIndex: 
             }
         }.distinctBy { it.subjectIndex to it.id }
     }.getOrDefault(emptyList())
+
+private data class NativeOwnerReviewField(val index:Int?,val family:String,val detail:String,
+                                         val terms:List<Pair<String,String>>,val uncertain:Boolean)
+/** Read actual native characterization records. Scores remain labelled as
+ * recorded support, not inferred personal or identity confidence. */
+private fun nativeOwnerReviewFields(raw:String,index:Int?):List<NativeOwnerReviewField> = runCatching{
+    val body=org.json.JSONObject(raw)
+    if(body.optString("schema")!="nexus.core-native-recognition/1")return@runCatching emptyList()
+    val accepted=body.optJSONArray("acceptedTags")
+    val names=(0 until (accepted?.length()?:0)).mapNotNull{accepted!!.optJSONObject(it)}
+        .associate{it.optString("term") to it.optString("name")}
+    buildList{
+        fun fields(traversal:org.json.JSONObject?,subject:Int?){
+            val rows=traversal?.optJSONArray("rows")?:return
+            for(i in 0 until rows.length()){
+                val row=rows.getJSONObject(i);val family=row.getString("family")
+                if(family in setOf("CH","SE"))continue
+                val observation=row.optJSONObject("observation")?:continue
+                val values=observation.optJSONArray("values")
+                val terms=buildList{
+                    for(j in 0 until (values?.length()?:0)){
+                        val term=values!!.optString(j)
+                        if(term.startsWith(family)&&term.matches(Regex("[A-Za-z][A-Za-z0-9._:-]*")))add(term)
+                    }
+                }.distinct()
+                val labels=listOf(observation.optString("status"),observation.optString("visibility"),observation.optString("applicability"))
+                    .filter(String::isNotBlank).map{it.replace('-',' ')}
+                val reason=observation.optString("reason").takeIf{it.isNotBlank()}
+                val support=observation.optJSONObject("support")?.reviewRecordedScore("probability")
+                val detail=(labels+listOfNotNull(reason,support?.let{"recorded support "+String.format(java.util.Locale.ROOT,"%.1f%%",it*100)}))
+                    .distinct().joinToString(" · ")
+                val uncertain=observation.optString("status")!="accepted"||
+                    observation.optString("visibility")!="visible"||observation.optString("applicability")!="applicable"
+                add(NativeOwnerReviewField(subject,family,detail,terms.map{it to names[it].orEmpty().ifBlank{it}},uncertain))
+            }
+        }
+        fields(body.optJSONObject("scene"),null)
+        val slots=body.optJSONArray("nativeSubjectSlots")
+        if(index!=null&&slots?.optJSONObject(index)?.optInt("subjectIndex",-1)==index){
+            val members=body.optJSONArray("subjects")?.optJSONObject(index)?.optJSONArray("members")
+            for(i in 0 until (members?.length()?:0))fields(members!!.getJSONObject(i).optJSONObject("characterization"),index)
+        }
+    }.distinct()
+}.getOrDefault(emptyList())
 
 private data class ReviewDeferredImageTag(val id: String, val name: String, val score: Double?, val reason: String)
 private fun reviewDeferredImageTags(raw: String): List<ReviewDeferredImageTag> =

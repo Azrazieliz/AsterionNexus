@@ -177,6 +177,7 @@ object NexusArtworkCatalogBridge {
                         digest,{!keepGoing()}){allowed()&&current()}.state in setOf("DELETED","RESTORED")
                 }
             }
+            val mediaCopies=NexusMediaDuplicateDiscovery.run(app,scopes,keepGoing,excluded)
             val visual=StandaloneRuntime.runVisualDuplicateCandidates(app,scopes.toSet(),keepGoing){first,second,current->
                 NexusVisualDuplicateDiscovery.compare(app,first,second,current)
             }
@@ -198,8 +199,8 @@ object NexusArtworkCatalogBridge {
             // editions make this branch immediately unavailable.
             val frames=NexusVideoFrameAutomation.run(app,scopes,keepGoing,excluded)
             val audio=NexusOrdinaryAcousticObservation.run(app,scopes,keepGoing,excluded)
-            val retry=listOf(copies.retryAt,frames.retryAt,audio.retryAt,rated.retryAt,junk.retryAt,visual.retryAt).filter{it>0}.minOrNull()?:0L
-            StandaloneRuntime.LibraryDuplicateSlice(copies.more||frames.more||audio.more||rated.more||junk.more||visual.more,retry)
+            val retry=listOf(copies.retryAt,frames.retryAt,audio.retryAt,rated.retryAt,junk.retryAt,visual.retryAt,mediaCopies.retryAt).filter{it>0}.minOrNull()?:0L
+            StandaloneRuntime.LibraryDuplicateSlice(copies.more||frames.more||audio.more||rated.more||junk.more||visual.more||mediaCopies.more,retry)
         }
         StandaloneRuntime.installNexusArtworkCatalogPreparation { keepGoing -> prepare(app, keepGoing) }
         StandaloneRuntime.installNexusArtworkCatalogReconciliationProbe { checkFrontier, keepGoing ->
@@ -289,6 +290,8 @@ object NexusArtworkCatalogBridge {
     }
 
     private fun prepare(context: Context, keepGoing: () -> Boolean): Map<String, Any> {
+        // Keep catalogue/index progress independent of native package recovery.
+        if(keepGoing())NexusCoreRecognitionReadiness.request(context)
         val evidence = context.getSharedPreferences(EVIDENCE_PREFS, Context.MODE_PRIVATE)
         val sessionHolds = context.getSharedPreferences("nexus_automation_session_holds_v1", Context.MODE_PRIVATE)
         val store = StandaloneRuntime.nexusArtworkCatalogStore()

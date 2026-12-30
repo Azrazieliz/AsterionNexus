@@ -65,6 +65,15 @@ public final class FgVideoSubtitles {
             return potential;
         }
     }
+    /** Exact recognised English sidecar metadata, including compatible
+     * ASS/SSA and TTML ordinary playback; no filename similarity. */
+    public static boolean englishCompanion(String videoPath,String candidate){
+        String name=videoPath.substring(videoPath.lastIndexOf('/')+1);
+        int dot=name.lastIndexOf('.');
+        if(dot<=0)return false;
+        Label l=label(name.substring(0,dot),candidate);
+        return l!=null&&"en".equals(l.language());
+    }
     public static boolean unresolvedAssemblyCompanions(Context context,String scope,String path)throws java.io.IOException{
         return !assemblyCompanions(context,scope,path).isEmpty();
     }

@@ -251,6 +251,7 @@ internal object NexusK07Transfer {
         return published
     }
     private fun notifyRecognition(c:Context){
+        runCatching{NexusCoreRecognitionReadiness.request(c,changed=true)}
         runCatching{com.ailm.android.runtime.StandaloneRuntime.ownerArtworkRecognitionKnowledgeChanged()}
     }
     private fun enrollSeries(c:Context,g:NexusNativeMigration.Grant,result:JSONObject,name:String?,source:String?){

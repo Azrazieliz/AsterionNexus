@@ -180,6 +180,85 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
     fun recognitionRoster(expected:CoreOwnerArtworkAnalysis.Ref):String?=
         recognitionRosterSnapshot(expected,CancellationSignal())?.full
 
+    fun reviewSubjectFrame(ref:CoreOwnerArtworkAnalysis.Ref,retained:CoreOwnerArtworkAnalysis.RetainedLearning,
+                           index:Int,signal:CancellationSignal,current:()->Unit):IntArray? =
+        open(ref,signal,current){native,pin,_,_,_->
+            val evidence=JSONObject(retained.evidence)
+            require(p.digest(evidence)==retained.proof&&evidence.optString("schema")=="nexus.core-native-recognition/1")
+            val original=evidence.getJSONObject("original")
+            val slot=evidence.optJSONArray("nativeSubjectSlots")?.optJSONObject(index)?:return@open null
+            require(slot.getInt("subjectIndex")==index)
+            val group=slot.getString("group")
+            val task=evidence.getString("task");val id=evidence.getString("object")
+            val result=JSONObject(native.request(JSONObject().put("method","derivativeTask").put("operation","result")
+                .put("task",task).toString()))
+            require(p.same(NexusNativeRecognitionReview.witness(result,task,pin.namespace,pin.revision),evidence.getJSONObject("checkpoint")))
+            val outputs=result.getJSONArray("outputs")
+            require((0 until outputs.length()).map(outputs::getJSONObject).count{
+                it.optString("namespace")==pin.namespace&&it.optString("revision")==pin.revision&&it.opt("outputView")==false&&it.optString("object")==id
+            }==1)
+            require(query(native,pin,id,"/payload/canonical_write")==false&&query(native,pin,id,"/payload/interpretationState")=="grounded-interpretation"&&
+                p.same(query(native,pin,id,"/payload/source") as JSONObject,original))
+            val top=query(native,pin,id,"/payload/subjects/$index") as JSONObject
+            require(top.getString("identity")==group)
+            val reader=NexusNativeRecognitionReview(pin.namespace,pin.revision){q->
+                signal.throwIfCanceled();current();JSONObject(native.request(q.toString()))
+            }
+            // The generic native viewer uses interpretation-local subject
+            // ordinals. Check the actual mask and membership against the
+            // exact Core slot rather than equating unrelated array indices.
+            val output=NexusNativeRecognitionReview.Output(NexusNativeRecognitionReview.Task(task,task),
+                evidence.getJSONObject("checkpoint"),id,original,null)
+            var reading=0
+            while(true){
+                var after=0L
+                var count=0
+                do{
+                    val page=reader.subjects(output,reading,after);count=page.readingCount
+                    val matches=page.page.items.filter{it.offer.getString("subject")==group}
+                    for(subject in matches){
+                        val row=query(native,pin,id,"/payload/interpretations/$reading/subjects/${subject.index}") as JSONObject
+                        if(p.canonical(row.getJSONArray("mask"))!=p.canonical(top.getJSONArray("mask"))||
+                            p.canonical(row.getJSONArray("regions"))!=p.canonical(top.getJSONArray("regions")))continue
+                        val selection=reader.subjectView(NexusNativeRecognitionReview.Decision(output,reading,subject,null,null))
+                        signal.throwIfCanceled();current()
+                        native.request(selection.toString())
+                        val pixels=native.objectFrame(selection.toString(),640,420)
+                        require(pixels.size==640*420);signal.throwIfCanceled();current()
+                        return@open pixels
+                    }
+                    val next=page.page.next?:break
+                    after=next
+                }while(true)
+                reading++
+                if(reading>=count)break
+            }
+            null
+        }
+
+    fun reviewedField(expected:CoreOwnerArtworkAnalysis.Ref,term:String):CoreOwnerArtworkAnalysis.ReviewedField?=runCatching{
+        val family=Regex("^[A-Z]{2}").find(term)?.value?:error("Invalid canonical field")
+        require(family !in setOf("CH","SE","RT")&&term.matches(Regex("[A-Za-z][A-Za-z0-9._:-]*")))
+        val selected=checkNotNull(store.coreRecognitionPin(c));val edition=store.retained(c,selected)
+        require(!edition.candidate&&ref(edition.binding)==expected)
+        val signal=CancellationSignal()
+        store.ordinaryOpening(c,edition.binding,signal)
+        val catalog=recognitionRows(edition.admission.trust.getJSONObject("trustedKeys"),signal).single{it.profile=="K07"}
+        val row=checkNotNull(openCatalog(catalog,signal).use{reader->semanticTerm(reader,catalog,family,term,signal,signal::throwIfCanceled)})
+        require(row.optString("lifecycle")=="active"&&row.optString("canonicalName").isNotBlank())
+        val scope=row.getString("taxonomyScope")
+        require(scope in setOf("subject","image"))
+        require(selection()==CoreOwnerArtworkAnalysis.Selection.Selected(expected)&&
+            recognitionRows(edition.admission.trust.getJSONObject("trustedKeys"),signal).single{it.profile=="K07"}==catalog)
+        CoreOwnerArtworkAnalysis.ReviewedField(term,row.getString("canonicalName"),scope,
+            if(scope=="subject")termPin(catalog,row).toString() else JSONObject()
+                .put("schema","nexus.signed-k07-image-term/1").put("namespace",catalog.namespace)
+                .put("revision",catalog.revision).put("sha256",catalog.sha).put("entryDigest",row.getString("entryDigest"))
+                .put("term",term).put("family",family).put("name",row.getString("canonicalName"))
+                .put("scope","image").put("semanticDigest",NexusE08TaxonomyReviewScope.semanticDigest(row))
+                .put("canonicalWrite",false).toString())
+    }.getOrNull()
+
     fun reviewedRating(expected:CoreOwnerArtworkAnalysis.Ref,term:String):String?=runCatching{
         require(term.matches(Regex("RT[0-9]+")))
         val selected=checkNotNull(store.coreRecognitionPin(c));val edition=store.retained(c,selected)

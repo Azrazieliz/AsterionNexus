@@ -303,7 +303,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             END""")
     }
     internal data class AcquiredNamingBinding(val module:String,val work:String,val member:String,val title:String,
-        val metadata:String,val retained:String,val memberMetadata:String,val completeBook:Boolean,val sha:String,val mime:String)
+        val metadata:String,val retained:String,val retainedTitle:String,val memberMetadata:String,val completeBook:Boolean,val sha:String,val mime:String)
     /** Read actual currently published member metadata for this exact remote
      * object/revision. Multiple distinct bindings are retained as ambiguity,
      * never guessed from similar filenames or a different remote alias. */
@@ -318,10 +318,12 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             AND o.verified_at>0 AND b.verified_at>0 AND w.inventory=1 AND w.removed=0 AND m.active=1 AND m.removed=0""",
             listOf(account,id.toString(),path,bytes.toString(),md5)){row->
             val torrent=row.s("kind")=="torrent"
-            val retained=json(row.s("retained")).optJSONObject("preferenceContext")?.optJSONObject("metadata")?.toString().orEmpty()
+            val context=json(row.s("retained")).optJSONObject("preferenceContext")
+            val retained=context?.optJSONObject("metadata")?.toString().orEmpty()
+            val retainedTitle=context?.optString("title").orEmpty()
             val facts=if(torrent)row.s("member_metadata")else row.s("metadata")
             val title=if(torrent)json(facts).optString("title")else row.s("title")
-            AcquiredNamingBinding(row.s("module"),row.s("work"),row.s("member"),title,facts,retained,row.s("member_metadata"),
+            AcquiredNamingBinding(row.s("module"),row.s("work"),row.s("member"),title,facts,retained,retainedTitle,row.s("member_metadata"),
                 row.n("complete_book")==1L,row.s("sha"),row.s("mime"))
         }.distinct()
     }
@@ -1290,6 +1292,21 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     /** Context for an explicit rating on a verified physical original;
      * callers must not use the ownership count or automatic downloads as
      * preference labels. A multi-member package yields one distinct context. */
+    /** Current actual same-source logical member observations are candidate
+     * hints for independently proved media equivalence, not deletion proof.
+     * No inference from account-wide titles or source names. */
+    fun mediaDuplicatePeers(account:String,remoteId:Long,bytes:Long,checksum:String,after:Long,limit:Int):List<Long>{
+        return query(readableDatabase,"""SELECT DISTINCT candidate.remote_id AS remote_id
+            FROM objects original JOIN bindings b ON b.object_id=original.id
+            JOIN works w ON w.id=b.work_id JOIN works w2 ON w2.source_id=w.source_id AND w2.module=w.module
+                AND w2.identity=w.identity AND w2.edition=w.edition
+            JOIN bindings b2 ON b2.work_id=w2.id AND b2.member_id=b.member_id
+            JOIN objects candidate ON candidate.id=b2.object_id AND candidate.account=original.account
+            WHERE original.account=? AND original.remote_id=? AND original.bytes=? AND lower(original.checksum)=?
+                AND original.valid=1 AND candidate.valid=1 AND candidate.remote_id<>original.remote_id
+                AND candidate.remote_id>? AND candidate.sha<>original.sha
+            ORDER BY candidate.remote_id LIMIT ?""",listOf(account,remoteId.toString(),bytes.toString(),checksum,after.toString(),limit.toString())){it.n("remote_id")}
+    }
     fun workContextsForDigest(sha:String):List<WorkContext>{
         val hash=this.sha(sha)?:return emptyList()
         // Ratings are of exact original bytes. Preserve their historical
@@ -3178,6 +3195,27 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     /** Exact duplicate cleanup keeps Download's logical member/version
      * identity bound to the surviving bytes. A package/assembly reservation
      * is not a disposable file and must finish its own custody route. */
+    /** A different encoding may retire a Download package only if its
+     * independent publication already represents every active donor member.
+     * Actual media equivalence is verified separately, never asserted here. */
+    fun equivalentMediaCleanupAllowed(account:String,remoteId:Long,sha256:String,bytes:Long,md5:String,
+        keeper:NexusCloudOperations.Remote,keeperSha:String):Boolean{
+        if(!ratingDeletionAllowed(account,remoteId,bytes,md5,false)||keeper.account!=account)return false
+        val db=readableDatabase
+        val ids=query(db,"SELECT id,sha,bytes,checksum FROM objects WHERE account=? AND remote_id=? AND valid=1",
+            listOf(account,remoteId.toString())){listOf(it.n("id").toString(),it.s("sha"),it.n("bytes").toString(),it.s("checksum"))}
+        if(ids.any{it[1]!=sha256||it[2]!=bytes.toString()||!it[3].equals(md5,true)})return false
+        for(row in ids){
+            if(query(db,"SELECT 1 FROM book_packages WHERE object_id=? AND retired_by IS NULL LIMIT 1",listOf(row[0])){it.getInt(0)}.isNotEmpty())return false
+            if(query(db,"""SELECT 1 FROM media_packages p WHERE p.object_id=? AND p.retired_by IS NULL
+                AND NOT EXISTS(SELECT 1 FROM media_packages k JOIN objects x ON x.id=k.object_id
+                    WHERE k.work_id=p.work_id AND k.member_id=p.member_id AND k.retired_by IS NULL
+                    AND x.account=? AND x.remote_id=? AND x.path=? AND x.sha=? AND x.bytes=? AND lower(x.checksum)=? AND x.valid=1) LIMIT 1""",
+                listOf(row[0],account,keeper.fsId.toString(),keeper.path,keeperSha,keeper.bytes.toString(),keeper.md5)){it.getInt(0)}.isNotEmpty())return false
+        }
+        return true
+    }
+
     fun duplicateCleanupAllowed(account:String,remoteId:Long,sha256:String,bytes:Long,md5:String,allowExactPackages:Boolean=false):Boolean{
         if(!ratingDeletionAllowed(account,remoteId,bytes,md5,false))return false
         val db=readableDatabase
@@ -3243,6 +3281,12 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                                 AND k.object_id=? AND k.retired_by IS NULL AND k.metadata=media_packages.metadata)""",arrayOf(target,id,target))
                         db.execSQL("UPDATE content_elections SET verified_object_id=? WHERE verified_object_id=? AND account=? AND sha=? AND bytes=?",
                             arrayOf(target,id,account,sha256,bytes))
+                    }else{
+                        // A verified decoded-equivalent successor can replace
+                        // only an already independently published same member.
+                        db.execSQL("""UPDATE media_packages SET retired_by=? WHERE object_id=? AND retired_by IS NULL
+                            AND EXISTS(SELECT 1 FROM media_packages k WHERE k.work_id=media_packages.work_id AND k.member_id=media_packages.member_id
+                                AND k.object_id=? AND k.retired_by IS NULL)""",arrayOf(target,id,target))
                     }
                     for(binding in activeRetirementBindings(db,id)){
                         val metadata=json(binding.metadata).put("exactDuplicateCleanup",JSONObject().put("oldObject",id).put("newObject",target).put("oldSha",sha256).put("newSha",survivorSha).put("operation",operation))

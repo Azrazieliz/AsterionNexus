@@ -1,6 +1,8 @@
 package com.asterion.nexus
 
 import android.content.Context
+import android.app.ActivityManager
+import android.os.CancellationSignal
 import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
@@ -9,6 +11,8 @@ import android.os.SystemClock
 import android.util.AtomicFile
 import java.io.BufferedWriter
 import java.io.File
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.io.OutputStreamWriter
@@ -17,10 +21,13 @@ import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.Arrays
 import java.util.Locale
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
+import org.json.JSONObject
 
 /**
  * Standalone offline OVEST speech source. This does not use a microphone,
@@ -35,6 +42,31 @@ internal object NexusOvestOffline {
     private const val ASSETS = "ovest-models/whisper-small-int8"
     private const val RATE = 16000
     private const val WINDOW = 480000
+    // ASR is a single heavy local resident specialist. This does not serialize
+    // unrelated Automation/Download/preview work.
+    private val resident = Semaphore(1,true)
+    private val stageGuard=Any()
+    private var activeStage:File?=null
+    private fun ready(c:Context,stop:()->Boolean,opening:Boolean=true){
+        active(stop)
+        NexusPhoneBudget.ready(c,CancellationSignal())
+        if(!opening)return // resident allocation is already reflected in actual OS memory
+        val info=ActivityManager.MemoryInfo()
+        requireNotNull(c.getSystemService(ActivityManager::class.java)).getMemoryInfo(info)
+        // Actual pinned graph bytes + complete decoder/cross attention cache
+        // working set and conservative execution workspace, checked against
+        // current OS reserve rather than a source-duration or file-size cap.
+        val graphBytes=artifacts.getValue("encoder.onnx").first+artifacts.getValue("decoder.onnx").first
+        val cacheBytes=12L*12L*64L*2L*4L*(1500L+448L)
+        val working=Math.addExact(graphBytes,Math.addExact(cacheBytes*2,256L*1024*1024))
+        if(info.lowMemory||info.availMem-info.threshold<working)throw IOException("Waiting for local OVEST memory capacity")
+    }
+    private fun acquire(stop:()->Boolean){
+        while(true){
+            active(stop)
+            if(resident.tryAcquire(250,TimeUnit.MILLISECONDS))return
+        }
+    }
     private val artifacts = linkedMapOf(
         "encoder.onnx" to (92326160L to "a43a83f3c5361cd591cfa7c36f14b43cf7cb22f47a415cc14a8d557be800fa92"),
         "decoder.onnx" to (156750845L to "ec07c3cbb64172c39791e26ee870a65ac22b458c36722bfe2776b3dbf741e0c9"),
@@ -103,15 +135,85 @@ internal object NexusOvestOffline {
     private fun srtTime(ms:Long):String=String.format(Locale.ROOT,"%02d:%02d:%02d,%03d",
         ms/3_600_000L,(ms/60_000L)%60,(ms/1000L)%60,ms%1000L)
 
+    private data class Progress(val samples:Long,val cues:Int,val lastEnd:Long,val windows:Int,
+                                val bytes:Long,val sha:String)
+    private fun stage(c:Context,sourceSha:String,track:Int,origin:Long,duration:Long):File{
+        require(sourceSha.matches(Regex("[0-9a-f]{64}")))
+        val key=MessageDigest.getInstance("SHA-256").digest(
+            "$sourceSha:$track:$origin:$duration:$MODEL_ID".toByteArray(Charsets.UTF_8))
+            .joinToString(""){"%02x".format(it.toInt() and 255)}
+        val parent=File(c.noBackupFilesDir,"nexus-ovest-transcripts").canonicalFile
+        return File(parent,key).canonicalFile.also{require(it.parentFile==parent)}
+    }
+    private fun prefixDigest(file:File,bytes:Long,stop:()->Boolean):String{
+        require(bytes>=0&&bytes<=file.length())
+        val md=MessageDigest.getInstance("SHA-256")
+        file.inputStream().buffered().use{input->
+            val block=ByteArray(131072);var left=bytes
+            while(left>0){active(stop);val n=input.read(block,0,min(left,block.size.toLong()).toInt())
+                require(n>0);md.update(block,0,n);left-=n}
+        }
+        return md.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
+    }
+    private fun progress(directory:File,total:Long,stop:()->Boolean):Progress{
+        check(directory.isDirectory||directory.mkdirs()||directory.isDirectory)
+        val partial=File(directory,"subtitle.srt.part")
+        val receipt=AtomicFile(File(directory,"progress.json"))
+        val row=try{receipt.openRead().use{JSONObject(it.bufferedReader(Charsets.UTF_8).readText())}}
+                catch(_:IOException){null}catch(_:org.json.JSONException){null}
+        val p=row?.let{data->runCatching{
+            require(data.getString("schema")=="ovest-exact-model-window/1"&&data.getLong("total")==total)
+            Progress(data.getLong("samples"),data.getInt("cues"),data.getLong("lastEnd"),
+                data.getInt("modelWindows"),data.getLong("bytes"),data.getString("sha"))
+        }.getOrNull()}
+        if(p!=null&&p.samples in 0..total&&p.cues>=0&&p.lastEnd in 0..millis(p.samples)&&p.windows>=0&&
+            p.bytes>=0&&p.sha.matches(Regex("[0-9a-f]{64}"))&&partial.isFile&&partial.length()>=p.bytes&&
+            prefixDigest(partial,p.bytes,stop)==p.sha){
+            if(partial.length()!=p.bytes)RandomAccessFile(partial,"rw").use{it.setLength(p.bytes);it.fd.sync()}
+            return p
+        }
+        active(stop)
+        // The partial transcript is derived work, never the owner's source.
+        // An interrupted uncommitted suffix cannot be mistaken for a cue.
+        RandomAccessFile(partial,"rw").use{it.setLength(0);it.fd.sync()}
+        receipt.delete()
+        return Progress(0,0,0,0,0,prefixDigest(partial,0,stop))
+    }
+    private fun checkpoint(directory:File,total:Long,samples:Long,cues:Int,lastEnd:Long,windows:Int,
+                           writer:BufferedWriter,output:FileOutputStream,stop:()->Boolean){
+        active(stop);require(samples in 0..total&&lastEnd in 0..millis(samples))
+        writer.flush();output.fd.sync()
+        val partial=File(directory,"subtitle.srt.part");val bytes=partial.length()
+        val row=JSONObject().put("schema","ovest-exact-model-window/1").put("total",total)
+            .put("samples",samples).put("cues",cues).put("lastEnd",lastEnd).put("modelWindows",windows)
+            .put("bytes",bytes).put("sha",prefixDigest(partial,bytes,stop))
+        val receipt=AtomicFile(File(directory,"progress.json"));val stream=receipt.startWrite()
+        try{stream.write(row.toString().toByteArray(Charsets.UTF_8));receipt.finishWrite(stream)}
+        catch(e:Throwable){receipt.failWrite(stream);throw e}
+    }
+    fun release(c:Context,sourceSha:String,trackIndex:Int,sourceOriginUs:Long,sourceDurationUs:Long){
+        val directory=stage(c,sourceSha,trackIndex,sourceOriginUs,sourceDurationUs)
+        // Other source inference does not prevent deleting a settled
+        // text-only checkpoint. Never release the currently open exact stage.
+        synchronized(stageGuard){
+            if(activeStage==directory)return
+            File(directory,"subtitle.srt.part").delete()
+            AtomicFile(File(directory,"progress.json")).delete()
+            directory.delete()
+        }
+    }
+
     /** At most one model aperture; unconsumed tail retained, never silently skipped. */
     private class Transcript(private val engine:NexusWhisperOfflineEngine,private val writer:BufferedWriter,
-                             private val stop:()->Boolean){
+                             private val stop:()->Boolean,initial:Progress,private val ready:()->Unit,
+                             private val committed:(Long,Int,Long,Int)->Unit){
         private val buffer=FloatArray(WINDOW)
         private var size=0
-        private var base=0L
-        private var lastEnd=0L
-        var cueCount=0;private set
-        var windows=0;private set
+        private var base=initial.samples
+        private var lastEnd=initial.lastEnd
+        var cueCount=initial.cues;private set
+        var windows=initial.windows;private set
+        private fun commit()=committed(base,cueCount,lastEnd,windows)
         fun sample(value:Float){
             require(value.isFinite())
             buffer[size++]=value.coerceIn(-1f,1f)
@@ -131,8 +233,9 @@ internal object NexusOvestOffline {
         private fun advance(){
             active(stop);check(size>0)
             if((0 until size).all{buffer[it]==0f}){
-                base=Math.addExact(base,size.toLong());size=0;return // independently observed exact silent samples
+                base=Math.addExact(base,size.toLong());size=0;commit();return // independently observed exact silent samples
             }
+            ready()
             val decoded=engine.recognize(buffer.copyOf(size),stop)
             windows=Math.addExact(windows,1)
             val consumed=decoded.consumedSamples
@@ -158,14 +261,23 @@ internal object NexusOvestOffline {
             base=Math.addExact(base,consumed.toLong())
             if(consumed<size)System.arraycopy(buffer,consumed,buffer,0,size-consumed)
             size-=consumed
+            commit()
         }
-        fun finish(){while(size>0)advance()}
+        fun finish(total:Long){
+            while(size>0)advance()
+            // The complete decoded source ended. Any remaining verified
+            // video clock has no selected audio, not an inferred utterance.
+            require(base<=total)
+            if(base<total){base=total;commit()}
+        }
     }
 
     /** Interpolate within the actual adjacent decoded PCM samples. Real clock
      * gaps become zero samples; never infer dialogue from an absent stream. */
-    private class PcmClock(private val total:Long,private val origin:Long,private val transcript:Transcript){
-        var next=0L;private set
+    private class ResumeClockUnresolved:IOException("Seek did not reopen the committed subtitle clock")
+    private class PcmClock(private val total:Long,private val origin:Long,private val transcript:Transcript,
+                           private val resume:Long){
+        var next=resume;private set
         private var priorPosition=Double.NaN
         private var priorValue=0f
         private var lastStep=1.0
@@ -201,6 +313,7 @@ internal object NexusOvestOffline {
                 val position=start+i*step
                 require(position<=total+max(2.0,step*2)){"Decoded main audio extends beyond verified source clock"}
                 if(priorPosition.isNaN()){
+                    if(resume>0&&position>resume+max(2.0,step*2))throw ResumeClockUnresolved()
                     fill(ceil(position).toLong())
                 }else if(position<priorPosition-0.1){
                     throw IOException("Non-monotonic decoded main-audio clock")
@@ -225,11 +338,12 @@ internal object NexusOvestOffline {
                 val end=min(total,ceil(priorPosition+lastStep).toLong())
                 while(next<end)emit(priorValue)
             }
-            transcript.finish()
+            transcript.finish(total)
         }
     }
 
-    private fun decode(source:File,track:Int,clock:PcmClock,stop:()->Boolean){
+    private fun decode(source:File,track:Int,clock:PcmClock,origin:Long,resume:Long,
+                       seek:Boolean,stop:()->Boolean){
         val extractor=MediaExtractor()
         var codec:MediaCodec?=null
         try{
@@ -239,6 +353,15 @@ internal object NexusOvestOffline {
             val mime=format.getString(MediaFormat.KEY_MIME).orEmpty()
             require(mime.startsWith("audio/")){"Selected source track is not audio"}
             extractor.selectTrack(track)
+            if(seek&&resume>0){
+                val time=Math.addExact(origin,Math.addExact(Math.multiplyExact(resume/RATE,1_000_000L),
+                    (resume%RATE)*1_000_000L/RATE))
+                // Recover a preceding actual packet to preserve decoder
+                // priming. This is a working overlap, not a duration cap.
+                extractor.seekTo(max(0L,time-1_000_000L),MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                val first=extractor.sampleTime
+                if(first==-1L||first>time)extractor.seekTo(0L,MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            }
             val decoder=MediaCodec.createDecoderByType(mime);codec=decoder
             decoder.configure(format,null,null,0);decoder.start()
             var inputEnded=false;var outputEnded=false
@@ -308,7 +431,7 @@ internal object NexusOvestOffline {
         val total=samplesFor(sourceDurationUs)
         val atomic=AtomicFile(destination)
         val raw=atomic.startWrite()
-        var cues=0;var modelWindows=0;var identity=MODEL_ID
+        var cues=0;var modelWindows=0;var identity=MODEL_ID;var expectedOutputSha:String?=null
         try{
             val writer=OutputStreamWriter(raw,Charsets.UTF_8).buffered()
             if(mainAudioTrack<0){
@@ -320,10 +443,44 @@ internal object NexusOvestOffline {
                 }finally{ex.release()}
                 identity=NO_AUDIO_ID
             }else{
-                NexusWhisperOfflineEngine.open(modelDirectory(c,stop),stop).use{engine->
-                    val transcript=Transcript(engine,writer,stop)
-                    decode(source,mainAudioTrack,PcmClock(total,sourceOriginUs,transcript),stop)
-                    cues=transcript.cueCount;modelWindows=transcript.windows
+                acquire(stop)
+                try{
+                    val directory=stage(c,expectedSha,mainAudioTrack,sourceOriginUs,sourceDurationUs)
+                    synchronized(stageGuard){activeStage=directory}
+                    val initial=progress(directory,total,stop)
+                    val partial=File(directory,"subtitle.srt.part")
+                    if(initial.samples<total){
+                        ready(c,stop)
+                        NexusWhisperOfflineEngine.open(modelDirectory(c,stop),stop).use{engine->
+                            FileOutputStream(partial,true).use{journalOutput->
+                                val journalWriter=OutputStreamWriter(journalOutput,Charsets.UTF_8).buffered()
+                                val transcript=Transcript(engine,journalWriter,stop,initial,{ready(c,stop,false)}){samples,count,end,windows->
+                                    checkpoint(directory,total,samples,count,end,windows,journalWriter,journalOutput,stop)
+                                }
+                                try{
+                                    decode(source,mainAudioTrack,PcmClock(total,sourceOriginUs,transcript,initial.samples),
+                                        sourceOriginUs,initial.samples,true,stop)
+                                }catch(e:ResumeClockUnresolved){
+                                    active(stop);require(progress(directory,total,stop)==initial){"Committed resume clock changed"}
+                                    decode(source,mainAudioTrack,PcmClock(total,sourceOriginUs,transcript,initial.samples),
+                                        sourceOriginUs,initial.samples,false,stop)
+                                }
+                            }
+                        }
+                    }
+                    val complete=progress(directory,total,stop)
+                    require(complete.samples==total&&partial.length()==complete.bytes){"Subtitle source clock is not completely observed"}
+                    cues=complete.cues;modelWindows=complete.windows;expectedOutputSha=complete.sha
+                    // Writer has no buffered output yet. Copy exact verified
+                    // UTF-8 bytes from the completed private checkpoint so
+                    // destination publication is atomic and lossless.
+                    partial.inputStream().use{input->
+                        val block=ByteArray(131072)
+                        while(true){active(stop);val n=input.read(block);if(n<0)break;if(n>0)raw.write(block,0,n)}
+                    }
+                }finally{
+                    synchronized(stageGuard){activeStage=null}
+                    resident.release()
                 }
             }
             writer.flush()
@@ -331,6 +488,8 @@ internal object NexusOvestOffline {
             require(source.length()==length&&source.lastModified()==modified){"OVEST original changed during decoding"}
             atomic.finishWrite(raw)
         }catch(e:Throwable){atomic.failWrite(raw);throw e}
-        return Result(identity,expectedSha,mainAudioTrack,sourceDurationUs,cues,digest(destination,stop),destination.length(),modelWindows)
+        val outputSha=digest(destination,stop)
+        require(expectedOutputSha==null||expectedOutputSha==outputSha){"Final generated subtitle differs from committed model-window receipt"}
+        return Result(identity,expectedSha,mainAudioTrack,sourceDurationUs,cues,outputSha,destination.length(),modelWindows)
     }
 }

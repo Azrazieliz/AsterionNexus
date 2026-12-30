@@ -14,7 +14,11 @@ class ArtworkPrecisionRatingPolicyTest {
     @Test fun zeroIsARealManualRatingAndClearIsDistinct() {
         assertTrue(ArtworkPrecisionRatingPolicy.validManual(0))
         assertTrue(ArtworkPrecisionRatingPolicy.validManual(-1))
-        assertFalse(ArtworkPrecisionRatingPolicy.validManual(-2))
+        assertTrue(ArtworkPrecisionRatingPolicy.validManual(-100))
+        assertTrue(ArtworkPrecisionRatingPolicy.validManual(PersonalRating.UNRATED))
+        assertFalse(ArtworkPrecisionRatingPolicy.validManual(-102))
+        assertEquals(-1,ArtworkPrecisionRatingPolicy.displayedScore(-1,80))
+        assertEquals(80,ArtworkPrecisionRatingPolicy.displayedScore(PersonalRating.UNRATED,80))
         assertEquals(0, ArtworkPrecisionRatingPolicy.displayedScore(0, 80))
         assertEquals(80, ArtworkPrecisionRatingPolicy.displayedScore(null, 80))
     }
@@ -36,29 +40,26 @@ class ArtworkPrecisionRatingPolicyTest {
             "effective_score" to 99, "manual_score" to 99, "visual_training_examples" to 8,
             "visual_evidence_available" to true)
         val label = ArtworkPrecisionRatingPolicy.suggestionLabel(noMatch)
-        assertTrue(label.startsWith("Automatic base: 72/100"))
-        assertTrue("8/15 visual examples" in label)
+        assertTrue(label.contains("awaiting owner evidence"))
+        assertFalse("72/100" in label)
         assertFalse("99/100" in label)
-        val learned = noMatch + mapOf("automatic_score" to 0, "preference_matching_tags" to 1)
-        assertTrue(ArtworkPrecisionRatingPolicy.suggestionLabel(learned).startsWith("Learned suggestion: 0/100"))
-        assertTrue(ArtworkPrecisionRatingPolicy.suggestionLabel(noMatch + ("visual_model_confidence" to .4))
-            .startsWith("Learned suggestion: 72/100"))
-        assertFalse("72/100" in ArtworkPrecisionRatingPolicy.suggestionLabel(noMatch + ("read_state" to "checking")))
-        assertFalse("72/100" in ArtworkPrecisionRatingPolicy.suggestionLabel(noMatch + ("read_state" to "unavailable")))
-        assertFalse("72/100" in ArtworkPrecisionRatingPolicy.suggestionLabel(noMatch + ("automatic_model" to "")))
+        val learned = noMatch + mapOf("automatic_score" to 0, "rating_scale" to PersonalRating.SCHEMA)
+        assertEquals("Suggested personal rating: 0/100",ArtworkPrecisionRatingPolicy.suggestionLabel(learned))
+        assertEquals("Suggested personal rating: -72/100",ArtworkPrecisionRatingPolicy.suggestionLabel(learned+("automatic_score" to -72)))
+        assertFalse("0/100" in ArtworkPrecisionRatingPolicy.suggestionLabel(learned+("automatic_score" to PersonalRating.UNRATED)))
+        assertFalse("0/100" in ArtworkPrecisionRatingPolicy.suggestionLabel(learned + ("read_state" to "checking")))
+        assertFalse("0/100" in ArtworkPrecisionRatingPolicy.suggestionLabel(learned + ("read_state" to "unavailable")))
     }
 
     @Test fun coreLabelDoesNotApplyStalePreferenceEvidenceToAnUnreviewedScore(){
         val observed=mapOf<String,Any>("automatic_base_score" to 78,"automatic_score" to 33,
             "manual_score" to 99,"preference_matching_tags" to 4,"visual_model_confidence" to .8,
             "automatic_model" to "asterion_art_technical_v1")
-        assertEquals("Automatic base: 78/100 · current original analysis not verified",
-            ArtworkPrecisionRatingPolicy.suggestionLabel(observed))
-        assertEquals("Preview estimate: 78/100 · not a learned rating",
-            ArtworkPrecisionRatingPolicy.suggestionLabel(observed+mapOf(
-                "automatic_model" to "verified_cached_technical_preview","automatic_reviewed_original" to true)))
-        assertTrue(ArtworkPrecisionRatingPolicy.suggestionLabel(observed+("automatic_reviewed_original" to true))
-            .startsWith("Learned suggestion: 33/100"))
+        for (metadata in listOf(observed,observed+mapOf("automatic_model" to "verified_cached_technical_preview",
+            "automatic_reviewed_original" to true),observed+("automatic_reviewed_original" to true))) {
+            assertTrue(ArtworkPrecisionRatingPolicy.suggestionLabel(metadata).contains("awaiting owner evidence"))
+            assertFalse("33/100" in ArtworkPrecisionRatingPolicy.suggestionLabel(metadata))
+        }
     }
 
     @Test fun retainedReviewNeverUsesPreviewOrUnreviewedEvidenceAsLearnerInput(){

@@ -146,6 +146,9 @@ internal object NexusLibraryOrganizationAgenda {
         fun stopped()=stop()||Thread.currentThread().isInterrupted||
             !com.azrael.pixivdumpsync.AppPower.current(c,power)||paused()
         if(stopped())return NexusAutomaticOrganization.Cycle(0,0,0,0,"Automation paused · progress retained")
+        // Subtitle inference owns an independent durable worker, so lengthy
+        // speech decoding never serializes ordinary organization.
+        runCatching{NexusStandaloneOvestWorker.request(c,account)}
         // Old acknowledged moves may already have left their original
         // directory. Recovery observes durable issued receipts only; it
         // cannot submit a new move. Throttle history traversal separately

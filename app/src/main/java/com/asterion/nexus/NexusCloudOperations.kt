@@ -27,11 +27,11 @@ object NexusCloudOperations {
     data class ArtworkBinding(val imageId:Int,val sourceUri:String,val sha:String,val sourceFolder:String,val sourceRelative:String,val destinationRelative:String)
     data class Cleanup(val reason:String,val donorSha:String,val survivor:Remote?=null,val survivorModified:Long?=null,val survivorSha:String?=null,val visualEvidence:String?=null){
         init{
-            require(reason in setOf("duplicate","visual-duplicate","junk")&&donorSha.matches(Regex("[0-9a-f]{64}")))
+            require(reason in setOf("duplicate","visual-duplicate","media-duplicate","junk")&&donorSha.matches(Regex("[0-9a-f]{64}")))
             require(if(reason=="junk")survivor==null&&survivorModified==null&&survivorSha==null
                 else survivor!=null&&survivorModified!=null&&survivorModified>0&&survivorSha?.matches(Regex("[0-9a-f]{64}"))==true)
             if(reason=="duplicate")require(donorSha==survivorSha)
-            require(if(reason=="visual-duplicate")visualEvidence!=null&&donorSha!=survivorSha else visualEvidence==null)
+            require(if(reason in setOf("visual-duplicate","media-duplicate"))visualEvidence!=null&&donorSha!=survivorSha else visualEvidence==null)
         }
         fun json()=JSONObject().put("reason",reason).put("donorSha",donorSha).apply{
             visualEvidence?.let{put("visualEvidence",it)}
@@ -329,12 +329,12 @@ object NexusCloudOperations {
     private fun parent(path:String)=path.substringBeforeLast('/').ifEmpty{"/"}
     /** The source identity shown in the confirmation is re-read before mutation. */
     @Synchronized fun move(context:Context,expected:Remote,directory:String,name:String,automatic:Boolean=false,artwork:ArtworkBinding?=null,
-                           recoverAutomatically:Boolean=false,expectedDestinationId:Long?=null,allowVerifiedPriorMove:Boolean=false,canProceed:()->Boolean={true}):Move{
+                           recoverAutomatically:Boolean=false,expectedDestinationId:Long?=null,allowVerifiedPriorMove:Boolean=false,subtitleGroupKey:String?=null,canProceed:()->Boolean={true}):Move{
         require(!recoverAutomatically||automatic&&artwork==null)
         val destination=target(directory,name)
         return NexusPublicationLock.withFolderLocks(context.filesDir,expected.account,listOf(parent(expected.path),parent(destination)),{!canProceed()}){
             moveLocked(context,expected,destination,automatic,artwork,recoverAutomatically,canProceed,expectedDestinationId=expectedDestinationId,
-                allowVerifiedPriorMove=allowVerifiedPriorMove)
+                allowVerifiedPriorMove=allowVerifiedPriorMove,subtitleGroupKey=subtitleGroupKey)
         }
     }
     /** Reuse the normal verified move, with a durable receipt handed back
@@ -348,8 +348,11 @@ object NexusCloudOperations {
         }
     }
     private fun moveLocked(context:Context,expected:Remote,destination:String,automatic:Boolean,artwork:ArtworkBinding?,recoverAutomatically:Boolean,canProceed:()->Boolean,
-                           onPrepared:((Move)->Unit)?=null,expectedDestinationId:Long?=null,allowVerifiedPriorMove:Boolean=false):Move{
+                           onPrepared:((Move)->Unit)?=null,expectedDestinationId:Long?=null,allowVerifiedPriorMove:Boolean=false,subtitleGroupKey:String?=null):Move{
         require(destination!=expected.path){"Source and destination are identical"}
+        fun groupFree()=!NexusSubtitleGroupOrganization.conflicts(context,expected.account,expected.path,expected.fsId,subtitleGroupKey)&&
+            !NexusSubtitleGroupOrganization.conflicts(context,expected.account,destination,exceptKey=subtitleGroupKey)
+        check(groupFree()){"Matching video and subtitle group is being reconciled"}
         check(!NexusCloudTreeOrganization.conflicts(context,expected.account,listOf(expected.path,destination))){
             "Reconcile the affected cloud operation first"
         }
@@ -375,7 +378,7 @@ object NexusCloudOperations {
                     current.md5.isNotEmpty() && pin.checksum.equals(current.md5, ignoreCase = true)
             } == true
         } ?: true
-        check(canProceed() && artworkStillBound()) {"Artwork source is no longer eligible for organization"}
+        check(canProceed() && artworkStillBound()&&groupFree()) {"Artwork source is no longer eligible for organization"}
         var entry=persist(context,Move(UUID.randomUUID().toString(),current,destination,"PREPARED",System.currentTimeMillis(),"",artwork,automatic=recoverAutomatically))
         onPrepared?.invoke(entry)
         val job="nexus-cloud-move:"+entry.id
@@ -389,7 +392,7 @@ object NexusCloudOperations {
             entry=state(context,entry,"REQUESTED")
             registry.job(job,"RECEIVING",0,null)
             client.moveFileChecked(current.path,destination.substringBeforeLast('/').ifEmpty{"/"},destination.substringAfterLast('/'),current.bytes,current.fsId,current.md5){
-                !Thread.currentThread().isInterrupted && canProceed() && artworkStillBound() &&
+                !Thread.currentThread().isInterrupted && canProceed() && artworkStillBound() && groupFree() &&
                     (expectedDestinationId==null||client.directoryIdentity(current.account,parent(destination))==expectedDestinationId)
             }
             return reconcileInternal(context,entry,false)
@@ -459,6 +462,7 @@ object NexusCloudOperations {
             val exclusive=com.openlocal.office.core.FgActiveOriginalUse.tryDelete(context,expected.account,expected.path,expected.fsId)
                 ?:error("Close the opened original before deleting")
             exclusive.use{
+            check(!NexusSubtitleGroupOrganization.conflicts(context,expected.account,expected.path,expected.fsId)){"Matching video and subtitle group is being reconciled"}
             check(!NexusCloudTreeOrganization.conflicts(context,expected.account,listOf(expected.path))){"Reconcile the affected cloud operation first"}
             val client=FgTeraboxClient.forScope(context,expected.account)
             val actual=inspect(client,expected.account,expected.path,selection)
@@ -502,7 +506,9 @@ object NexusCloudOperations {
         require(file.scope==expected.account&&file.path==expected.path&&file.size==expected.bytes&&
             selection.objectId==expected.fsId&&selection.md5==expected.md5&&expected.md5.matches(Regex("[0-9a-f]{32}")))
         fun allowed()=!stop()&&!Thread.currentThread().isInterrupted&&
-            com.azrael.pixivdumpsync.AppPower.enabled(context)&&current()
+            com.azrael.pixivdumpsync.AppPower.enabled(context)&&current()&&
+            !NexusSubtitleGroupOrganization.conflicts(context,expected.account,expected.path,expected.fsId)&&
+            (cleanup?.survivor?.let{!NexusSubtitleGroupOrganization.conflicts(context,it.account,it.path,it.fsId)}?:true)
         check(allowed()){"Current signed rating policy is no longer applicable"}
         // An uncertain earlier request can refer to an old path for this
         // same provider object. Acquire all known pending source folders in
@@ -594,6 +600,13 @@ object NexusCloudOperations {
             registry.verifiedCloudReadbackAt(account,objectId,current.path,bytes,md5,current.sha256)>(history.confirmedDepartureAt?:history.updated))return false
         if(FgTeraboxSearchIndex.currentExactObjectLocation(context,account,objectId,bytes,md5)?.modified==modified)return false
         return true
+    }
+    /** Receipt recovery for an exact previously authorized cleanup.
+     * External absence alone is never this positive completion. */
+    internal fun confirmedVerifiedCleanupDeparture(context:Context,account:String,objectId:Long,proof:String,reason:String):Boolean{
+        return NexusCloudMoveReceiptIndex.objects(root(context),account,setOf(objectId)){accept->allReceipts(context,accept)}
+            .asSequence().map{load(context,it.id)}.filter{it.cleanup?.reason==reason&&it.ratingProof==proof&&it.deleteAccepted}
+            .maxByOrNull{it.updated}?.state=="DELETED"
     }
     internal fun recoverRatingDeletes(context:Context,account:String,stop:()->Boolean):Boolean{
         val rows=NexusCloudMoveReceiptIndex.pending(root(context),account,setOf("PREPARED","REQUESTED","UNKNOWN")){accept->allReceipts(context,accept)}

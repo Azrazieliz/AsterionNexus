@@ -9,13 +9,13 @@ class CoreOwnerArtworkRatingTest{
         "automatic_model" to "asterion_art_technical_v1","automatic_reviewed_original" to true,
         "preference_matching_tags" to 5,"visual_model_confidence" to 0.7)
 
-    @Test fun onlyExplicitlyUnselectedRetainsTheLegacyPersonalRating(){
+    @Test fun unselectedAnalysisDoesNotTurnHistoricalTechnicalBaseIntoPersonalRating(){
         val observed=CoreOwnerArtworkRating.Observation(80.0,false)
         val legacy=CoreOwnerArtworkRating.project(CoreOwnerArtworkAnalysis.Selection.Unselected,observed)
         assertTrue(legacy.permitsLegacy)
         assertNull(legacy.caption())
         assertTrue(ArtworkPrecisionRatingPolicy.suggestionLabel(previous+("owner_analysis_status" to legacy.status.name))
-            .startsWith("Learned suggestion: 19/100"))
+            .contains("awaiting owner evidence"))
         val held=CoreOwnerArtworkRating.project(CoreOwnerArtworkAnalysis.Selection.Held,observed)
         assertEquals(CoreOwnerArtworkRating.Status.HELD,held.status)
         assertFalse(held.permitsLegacy)
@@ -36,7 +36,8 @@ class CoreOwnerArtworkRatingTest{
             assertNull(actual.score)
             assertEquals(status,actual.status)
             val label=ArtworkPrecisionRatingPolicy.suggestionLabel(previous+("owner_analysis_status" to status.name))
-            assertEquals(actual.caption(),label)
+            assertTrue(label.contains("awaiting owner evidence"))
+            assertEquals(actual.caption(),CoreOwnerArtworkRating.retainedCaption(status.name,null))
             assertFalse(label.contains("19/100"))
         }
     }
@@ -49,7 +50,10 @@ class CoreOwnerArtworkRatingTest{
             assertFalse(actual.permitsLegacy)
             val visible=ArtworkPrecisionRatingPolicy.suggestionLabel(previous+mapOf(
                 "automatic_score" to rounded,"owner_analysis_status" to actual.status.name))
-            assertEquals("Asterion Analysis suggestion: $rounded/100",visible)
+            assertTrue(visible.contains("awaiting owner evidence"))
+            assertEquals("Asterion Analysis suggestion: $rounded/100",CoreOwnerArtworkRating.retainedCaption(actual.status.name,rounded))
+            assertEquals("Suggested personal rating: -24/100",ArtworkPrecisionRatingPolicy.suggestionLabel(previous+mapOf(
+                "automatic_score" to -24,"rating_scale" to PersonalRating.SCHEMA,"owner_analysis_status" to actual.status.name)))
             assertFalse(visible.contains("Learned"))
         }
         assertEquals("Asterion Analysis recorded evidence without a rating.",

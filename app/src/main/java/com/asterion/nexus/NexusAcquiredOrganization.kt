@@ -24,7 +24,13 @@ internal object NexusAcquiredOrganization {
     fun sourceNamingAuthority(c:Context,account:String,pin:FgCloudRevision.Selection):String? {
         val current=rows(c,account,pin)
         if(current.isEmpty())return null
-        return NexusCorpusProtocol.digest(current.joinToString("\u0000"){it.toString()})
+        val category=current.map{it.module}.distinct().singleOrNull()?.let{if(it=="Cosplays")"kyora"else "videos"}
+            ?:return null
+        // Explicit future destination changes revoke an unfinished naming
+        // intent; its already moved exact companions are restored before
+        // another ordinary group is planned.
+        val configured=NexusPublicationFolders.configured(c,account,category).orEmpty()
+        return NexusCorpusProtocol.digest(current.joinToString("\u0000"){it.toString()}+"\u0000"+configured)
     }
     fun evidenceRevision(c:Context,account:String,pin:FgCloudRevision.Selection):String {
         val retained=NexusRegistry(c).remote(account,pin.objectId)?.takeIf{it.path==pin.path&&it.length==pin.size&&it.md5.equals(pin.md5,true)}
@@ -112,7 +118,11 @@ internal object NexusAcquiredOrganization {
             }
             "Hentai"->{
                 if(ext!="mp4")return deferred("Original video container must remain intact")
-                val episodes=binding.map{agreeing(it,NexusAcquiredNaming::episode)}
+                val episodes=binding.map{entry->
+                    val current=NexusAcquiredNaming.episode(json(entry.metadata),entry.title)
+                    val retained=NexusAcquiredNaming.episode(json(entry.retained),entry.retainedTitle)
+                    current?.takeIf{it==retained}
+                }
                 val episode=episodes.firstOrNull()?.takeIf{episodes.all{other->other==it}}
                     ?:return review("Actual series and episode number are unresolved")
                 stem=episode.first;ordinal=episode.second;"videos"
@@ -133,7 +143,7 @@ internal object NexusAcquiredOrganization {
             }
             "Cosplays"->{
                 val performer=cosplayer(c,account,pin)?:return review("Cosplayer identity is unresolved")
-                val characters=binding.map{agreeing(it){facts->NexusAcquiredNaming.label(NexusAcquiredNaming.retained(facts).optString("character"))}}
+                val characters=binding.map{agreeing(it,NexusAcquiredNaming::character)}
                 val character=characters.firstOrNull()?.takeIf{characters.all{other->other==it}}
                     ?:return review("Cosplay character is unresolved")
                 val canonical=canonicalCharacter(c,character)?:return retry("Current K07 Character identity unavailable")
@@ -142,15 +152,15 @@ internal object NexusAcquiredOrganization {
             }
             else->{
                 val accepted=NexusCanonicalNaming.known(c,hash)
-                val facts=agreeing(first){row->NexusAcquiredNaming.retained(row).toString()}?.let(::json)
+                val facts=agreeing(first,NexusAcquiredNaming::model)
                 if(accepted!=null&&accepted.kind in setOf("character_model","object_model"))identity=accepted
                 else if(facts!=null){
-                    val character=NexusAcquiredNaming.label(facts.optString("character"))
-                    val objectName=NexusAcquiredNaming.label(facts.optString("object"))
+                    val character=facts.character
+                    val objectName=facts.objectName
                     if(character!=null&&objectName==null){
                         val canonical=canonicalCharacter(c,character)?:return retry("Current K07 Character identity unavailable")
                         identity=NexusCanonicalNaming.Identity("character_model",canonical.id,canonical.name,canonical.seriesName,
-                            transformation=NexusAcquiredNaming.label(facts.optString("transformation")).orEmpty())
+                            transformation=facts.transformation.orEmpty())
                     }else if(objectName!=null&&character==null)identity=NexusCanonicalNaming.Identity("object_model",objectName=objectName)
                 }
                 if(identity==null||binding.map{it.work}.distinct().size!=1)return review("Model subject or transformation identity is unresolved")

@@ -132,11 +132,12 @@ internal object NexusDownloadV11EnglishAdmission {
     /** New exact indexes use the same paged archive roster as translation;
      * no giant map or ZipFile central-directory list is materialized. Legacy
      * inline certificates (including PDF/comic) retain their old semantics. */
-    private fun <T> withMapping(c:Context,provenance:JSONObject,english:File,stop:()->Boolean,
+    private fun <T> withMapping(c:Context?,provenance:JSONObject,english:File,stop:()->Boolean,
                                 use:(find:(String)->JSONObject?,count:Int,entry:(String)->ReadingEntry?)->T):T{
         if(provenance.has("memberMapIndex")){
-            NexusEnglishMemberProofs.open(c,provenance,stop).use{index->
-                NexusZipExtraction.openPaged(c,english){stop()}.use{archive->
+            val context=requireNotNull(c){"Indexed English proof needs its authenticated application storage context"}
+            NexusEnglishMemberProofs.open(context,provenance,stop).use{index->
+                NexusZipExtraction.openPaged(context,english){stop()}.use{archive->
                     require(archive.roster.fileCount()==index.count)
                     return use(index::find,index.count){path->
                         archive.roster.find(path)?.let{ReadingEntry(it.length(),it.method(),it.crc())}
@@ -157,7 +158,7 @@ internal object NexusDownloadV11EnglishAdmission {
     /** The generated canonical source EPUB's intermediate member hashes
      * are not the raw document hashes. Each actual reading member must
      * independently correspond to its certified final reading member. */
-    internal fun verifyStandaloneMapping(c:Context,projection:JSONObject,provenance:JSONObject,english:File,stop:()->Boolean){
+    internal fun verifyStandaloneMapping(c:Context?,projection:JSONObject,provenance:JSONObject,english:File,stop:()->Boolean){
         val generated=projection.getJSONArray("generatedSourceMembers")
         require(generated.length()>0)
         val seen=hashSetOf<String>();val outputs=hashSetOf<String>()
@@ -178,7 +179,7 @@ internal object NexusDownloadV11EnglishAdmission {
     /** Retain direct pages and deterministic chapter containers with a
      * per-entry actual English proof; whole-archive reuse has its exact
      * outer receipt. Never leave a stale original CRC/hash after translation. */
-    internal fun mappedMembers(c:Context,original:JSONObject,provenance:JSONObject,english:File,outputSha:String,
+    internal fun mappedMembers(c:Context?,original:JSONObject,provenance:JSONObject,english:File,outputSha:String,
                                outputBytes:Long,changed:Boolean,stop:()->Boolean):JSONObject{
         val result=JSONObject()
         withMapping(c,provenance,english,stop){find,_,entryFor->

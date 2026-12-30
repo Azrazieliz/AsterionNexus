@@ -257,7 +257,7 @@ internal object NexusFirstFiles {
             NexusNativeMigration.pinned(c,checkNotNull(source),s,plan.sourceBytes){selected->
                 commit(c,plan,stage,target,selected,checkNotNull(signer),s)
             }
-        }
+        }.also{if(plan.profile in setOf("E08","K07"))NexusCoreRecognitionReadiness.request(c,changed=true)}
     }
 
     /** Caller holds the exact full-job lease, has already verified the signed
@@ -285,7 +285,7 @@ internal object NexusFirstFiles {
         return issue(c,plan,s,if(action=="resume")"new" else action,livePair){stage,target->
             require(pack.canonicalFile==pack&&pack.isFile)
             commit(c,plan,stage,target,pack,checkNotNull(signer),s,consumePair)
-        }
+        }.also{if(plan.profile in setOf("E08","K07"))NexusCoreRecognitionReadiness.request(c,changed=true)}
     }
 
     private fun issue(c:Context,plan:NexusFirstPlan.Plan,s:CancellationSignal,action:String?,livePair:(()->Unit)?=null,

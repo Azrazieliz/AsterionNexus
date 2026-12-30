@@ -4,6 +4,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
 import android.os.CancellationSignal
+import java.io.File
 import android.os.OperationCanceledException
 import com.ailm.android.runtime.LocalDatabase
 import com.ailm.android.runtime.StandaloneRuntime
@@ -641,16 +642,28 @@ internal object NexusRawOrdinaryE08Motifs {
      * vocabulary. The selected original is staged by the existing Analyze
      * flow; capture only the model's real overview input, once. */
     fun analyze(c:Context,uri:Uri,signal:CancellationSignal):JSONObject{
-        val head=NexusE08VisualTraining.head(c)?:error("Train the ordinary visual encoder first.")
-        val maximum=(NexusJournalWire.request.toLong()-8192)/2
+        // The acquired raw encoder receives only the measured compact RGB
+        // overview, not the compressed original in a journal JSON sample.
+        // Stage the exact original under actual temporary-storage accounting.
+        val maximum=NexusPhoneBudget.spendable(c.cacheDir)
+        require(maximum>0){"Waiting for private original analysis storage"}
         return NexusIdentificationEvidence.capture(c,uri,c.cacheDir.canonicalFile,maximum,signal){file,source->
+            analyzeStaged(c,file,source,signal)
+        }
+    }
+
+    /** Reuse already staged exact original bytes, including when a legacy
+     * inline-aperture transport cannot carry the whole compressed image. */
+    fun analyzeStaged(c:Context,file:File,source:JSONObject,signal:CancellationSignal):JSONObject{
+        val head=NexusE08VisualTraining.head(c)?:error("Train the ordinary visual encoder first.")
+        require(file.canonicalFile==file&&file.length()==source.getLong("size"))
             val (w,h)=NexusE08VisualSamples.extent(file,signal)
             val sha=source.getString("sha256")
             val sampled=NexusE08VisualSamples.aperture(file,w,h,NexusE08VisualApertures.Rect(0,0,w,h))
             require(NexusOriginalStore.matches(file,source.getLong("size"),sha){signal.throwIfCanceled()})
             val px=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(sampled))
             val overview=JSONObject().put("source",sha).put("pixelSha256",px).put("extent",JSONArray().put(h).put(w)).put("overviewRgb",p.hex(sampled))
-            LocalDatabase(c).use{local->
+            return LocalDatabase(c).use{local->
                 val db=local.readableDatabase;val scope=NexusE08VisualTraining.ordinaryRawScope(c)
                 val eligible=if(exists(db))banks(db,scope).filter{b->db.rawQuery("SELECT 1 FROM nx_e08_raw_motif WHERE scope=? AND basis=? AND held IS NOT NULL LIMIT 1",
                     arrayOf(scope,b.key)).use{it.moveToFirst()}}else emptyList()
@@ -755,6 +768,5 @@ internal object NexusRawOrdinaryE08Motifs {
                 }
                 throw (failure?:IllegalStateException("No retained ordinary raw visual checkpoint."))
             }
-        }
     }
 }

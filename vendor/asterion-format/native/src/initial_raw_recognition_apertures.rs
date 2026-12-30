@@ -117,20 +117,42 @@ fn pool(field:&Tensor,weights:&[u64],b:&mut Numeric,c:&AtomicBool)->Result<Vec<f
 /// orientation extent, then execute the same acquired encoder graph. The
 /// pooled field may contain contextual receptive-field information and is
 /// not certified pixel-wise semantic segmentation.
-fn original_field(original:&Value,graph:&Value,source:&dyn ParameterSource,b:&mut Budget<'_>,c:&AtomicBool)->Result<(Tensor,[u64;2])>{
+fn original_field(root:&std::path::Path,original:&Value,graph:&Value,source:&dyn ParameterSource,b:&mut Budget<'_>,c:&AtomicBool)->Result<(Tensor,[u64;2])>{
     let sha=digest(&original["source"])?;
     let codec=operative::field(original,"codec")?;
     if !matches!(codec,"png"|"jpeg"|"webp"){return Err("E_TYPE: raw aperture original still codec".into());}
-    let encoded=operative::field(original,"recognition")?;
-    if encoded.is_empty()||encoded.len()%2!=0||encoded.len()as u64>b.limits.memory_bytes{
-        return Err("E_RESOURCE_EXHAUSTED: actual compressed reviewed original".into());
-    }
-    let mut raw=Vec::new();raw.try_reserve_exact(encoded.len()/2)?;
-    for pair in encoded.as_bytes().chunks_exact(2){
-        b.charge(1,0)?;
-        if !pair.iter().all(|v|v.is_ascii_digit()||matches!(v,b'a'..=b'f')){return Err("E_TYPE: literal original bytes".into());}
-        raw.push(u8::from_str_radix(std::str::from_utf8(pair)?,16)?);
-    }
+    let raw=if let Some(size)=original["originalFileBytes"].as_u64(){
+        use std::io::Read;
+        if original.get("recognition").is_some()||size==0||size>b.limits.memory_bytes.saturating_sub(65536){
+            return Err("E_RESOURCE_EXHAUSTED: exact original file or ambiguous inline input".into());
+        }
+        let path=root.join(format!("e08-raw-original-{sha}.bin"));
+        let metadata=std::fs::symlink_metadata(&path)?;
+        if !metadata.file_type().is_file()||metadata.len()!=size{return Err("E_INTEGRITY: exact original file extent".into());}
+        let mut file=std::fs::File::open(path)?;
+        let mut raw=Vec::new();raw.try_reserve_exact(usize::try_from(size)?)?;
+        let mut buf=[0u8;65536];
+        loop{
+            if c.load(std::sync::atomic::Ordering::Relaxed){return Err("E_CANCELLED: raw original file read".into());}
+            let n=file.read(&mut buf)?;if n==0{break;}
+            if raw.len()as u64+n as u64>size{return Err("E_INTEGRITY: original file changed extent".into());}
+            b.charge(n as u64,n as u64)?;raw.extend_from_slice(&buf[..n]);
+        }
+        if raw.len()as u64!=size{return Err("E_INTEGRITY: short exact original file".into());}
+        raw
+    }else{
+        let encoded=operative::field(original,"recognition")?;
+        if encoded.is_empty()||encoded.len()%2!=0||encoded.len()as u64>b.limits.memory_bytes{
+            return Err("E_RESOURCE_EXHAUSTED: actual compressed reviewed original".into());
+        }
+        let mut raw=Vec::new();raw.try_reserve_exact(encoded.len()/2)?;
+        for pair in encoded.as_bytes().chunks_exact(2){
+            b.charge(1,0)?;
+            if !pair.iter().all(|v|v.is_ascii_digit()||matches!(v,b'a'..=b'f')){return Err("E_TYPE: literal original bytes".into());}
+            raw.push(u8::from_str_radix(std::str::from_utf8(pair)?,16)?);
+        }
+        raw
+    };
     if hash(&raw)!=sha{return Err("E_INTEGRITY: reviewed original changed".into());}
     let extent:[u64;2]=serde_json::from_value(original["extent"].clone())?;
     let maximum=usize::try_from(extent[0].checked_mul(extent[1]).filter(|v|*v>0).ok_or("E_LIMIT: actual oriented source extent")?)?;
@@ -289,7 +311,7 @@ pub(super) fn run(request:&Value,raw_request:&[u8],previous:&[u8],payload:&Value
         if originals.len()!=1{return Err("E_SCOPE: one actual original per independently retained field page".into())}
         let original=&originals[0];let sha=digest(&original["source"])?;
         if original.get("cachedField").is_some(){return Err("E_EVIDENCE: extract requires exact original bytes".into())}
-        let (field,extent)=original_field(original,&graph,&source,b,c)?;
+        let (field,extent)=original_field(&work.root,original,&graph,&source,b,c)?;
         if field.shape.as_slice()!=shape.as_slice(){return Err("E_SHAPE: actual learned field shape changed".into())}
         let page=encode_field(&field,extent,sha,&edition,b)?;
         let reply=json!({"schema":"asterion.e08-raw-aperture-concepts/1","basis":BASIS,"edition":edition,
@@ -487,7 +509,7 @@ pub(super) fn run(request:&Value,raw_request:&[u8],previous:&[u8],payload:&Value
             // existing acquired model; never mix a cache and replacement bytes.
             if original.get("recognition").is_some()||extent.contains(&0){return Err("E_SCOPE: exact retained field only".into())}
             decode_field(page,extent,sha,&edition,shape,b)?
-        }else{original_field(original,&graph,&source,b,c)?.0};
+        }else{original_field(&work.root,original,&graph,&source,b,c)?.0};
         if field.shape.as_slice()!=shape.as_slice(){return Err("E_SHAPE: acquired local field changed".into())}
         let region=spatial::suggest_for_terms(model,&edition,sha,group,&field,extent,Some(&terms),b)?;
         let reply=json!({"schema":"asterion.e08-raw-aperture-concepts/1","basis":BASIS,"edition":edition,
@@ -535,7 +557,7 @@ pub(super) fn run(request:&Value,raw_request:&[u8],previous:&[u8],payload:&Value
                 let extent:[u64;2]=serde_json::from_value(original["extent"].clone())?;
                 if extent.contains(&0){return Err("E_SHAPE: cached original extent".into())}
                 Ok((decode_field(page,extent,sha,&edition,shape,b)?,extent))
-            }else{original_field(original,&graph,&source,b,c)}
+            }else{original_field(&work.root,original,&graph,&source,b,c)}
         };
         let field_result=b.with_memory_cap(b.limits.memory_bytes.saturating_sub(retained).saturating_sub(spatial_bytes),|b|observe(b));
         let (field,extent)=match field_result{

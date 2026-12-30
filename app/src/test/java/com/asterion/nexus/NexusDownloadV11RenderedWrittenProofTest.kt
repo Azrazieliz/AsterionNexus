@@ -13,7 +13,7 @@ class NexusDownloadV11RenderedWrittenProofTest{
         return "<script type=\"application/ld+json\">"+row.toString()+"</script>"
     }
     private fun ready(body:String,metadata:String="")=
-        NexusDownloadV11WrittenChapter.renderedReady(doc(body,metadata)){false}
+        NexusDownloadV11WrittenChapter.renderedReady(doc(body,metadata),stop={false})
 
     @Test fun stableVisibleReaderAloneIsNotACompletenessWitness(){
         assertFalse(ready("<div id='chapter-content' data-nexus-reader-visible='1'><p>Actual words.</p></div>"))
@@ -52,9 +52,9 @@ class NexusDownloadV11RenderedWrittenProofTest{
 
     @Test fun completeStaticHttpReaderIsPreferredButExactPublisherContradictionRequiresRecovery(){
         val body="<div id='chapter-content'><p>Actual prose.</p></div>"
-        assertFalse(NexusDownloadV11WrittenChapter.staticNeedsRendered(doc(body)){false})
-        assertTrue(NexusDownloadV11WrittenChapter.staticNeedsRendered(doc(body,typed("Actual prose.\nMissing continuation."))){false})
-        assertFalse(NexusDownloadV11WrittenChapter.staticNeedsRendered(doc(body,typed("Actual prose."))){false})
-        assertTrue(NexusDownloadV11WrittenChapter.staticNeedsRendered(doc("<div id='chapter-content' aria-busy='true'></div>")){false})
+        assertFalse(NexusDownloadV11WrittenChapter.staticNeedsRendered(doc(body),stop={false}))
+        assertTrue(NexusDownloadV11WrittenChapter.staticNeedsRendered(doc(body,typed("Actual prose.\nMissing continuation.")),stop={false}))
+        assertFalse(NexusDownloadV11WrittenChapter.staticNeedsRendered(doc(body,typed("Actual prose.")),stop={false}))
+        assertTrue(NexusDownloadV11WrittenChapter.staticNeedsRendered(doc("<div id='chapter-content' aria-busy='true'></div>"),stop={false}))
     }
 }

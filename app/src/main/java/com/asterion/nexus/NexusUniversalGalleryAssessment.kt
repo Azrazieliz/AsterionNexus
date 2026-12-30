@@ -173,7 +173,14 @@ internal object NexusUniversalGalleryAssessment {
                             .maxByOrNull{it.observedAt}?.score?.let(PersonalRating::isScore)==true
                         val d=domain(c,t)
                         val examples=genuine.exactCohorts[d.lowercase(Locale.ROOT)]?:0L
-                        if(!explicit&&examples==0L){
+                        // Generic/extensionless containers may acquire a
+                        // proper factual domain only after exact source
+                        // admission. Do not indefinitely withhold that one
+                        // original observation merely because the unproved
+                        // fallback domain has no labels. The actual model
+                        // still must support a prediction after observation.
+                        val unresolvedDomain=d.equals("Library",true)&&genuine.exactCohorts.values.any{it>0L}
+                        if(!explicit&&examples==0L&&!unresolvedDomain){
                             db.execSQL("UPDATE pending SET waiting_revision=?,note='Awaiting genuine owner evidence' WHERE $EXACT",arrayOf<Any>(assessmentEpoch,*where(t)))
                             progress=true;continue
                         }

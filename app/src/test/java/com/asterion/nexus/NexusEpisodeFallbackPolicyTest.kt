@@ -20,6 +20,12 @@ class NexusEpisodeFallbackPolicyTest {
             layout(1920.0,1080.0,2,48000)))!!
         assertFalse(p.mute);assertEquals(2,p.requiredAudioChannels);assertEquals(48000,p.requiredAudioRate)
     }
+    @Test fun homogeneousSurroundPreservesEveryMainChannel(){
+        val p=NexusEpisodeFallbackPolicy.profile(listOf(layout(1280.0,720.0,6,48000),
+            layout(1920.0,1080.0,6,96000)))!!
+        assertEquals(6,p.requiredAudioChannels);assertEquals(96000,p.requiredAudioRate)
+        assertFalse(p.mute);assertTrue(p.omitOtherTracks)
+    }
     @Test fun onlyVideoOnlySourcesCanProduceAnAutomaticSilentResult(){
         val silent=layout(1280.0,720.0,0,0)
         val p=NexusEpisodeFallbackPolicy.profile(listOf(silent,silent))!!

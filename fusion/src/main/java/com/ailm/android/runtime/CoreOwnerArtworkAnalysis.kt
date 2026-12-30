@@ -55,6 +55,14 @@ interface CoreOwnerArtworkAnalysis {
      * signed K07, rejecting ambiguous aliases/primary-series relationships. */
     fun reviewedIdentities(ref:Ref,values:List<String>):List<CanonicalIdentity>? = null
     fun reviewedRating(ref:Ref,term:String):String? = null
+    data class ReviewedField(val term:String,val name:String,val scope:String,val signedTermPin:String?)
+    /** Validate a proposed observed term directly against the current signed K07. */
+    fun reviewedField(ref:Ref,term:String):ReviewedField? = null
+
+    /** Read actual retained E08 pixels and exact subject mask; no new
+     * inference and no approximate crop or reconstructed owner observation. */
+    fun reviewSubjectFrame(ref:Ref,retained:RetainedLearning,index:Int,signal:CancellationSignal,current:()->Unit):IntArray? = null
+
 
 
     /** Checks the exact signed package, limits, and native role. Returns the

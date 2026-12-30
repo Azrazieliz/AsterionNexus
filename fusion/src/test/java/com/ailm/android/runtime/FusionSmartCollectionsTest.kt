@@ -5,7 +5,9 @@ import org.junit.Test
 
 class FusionSmartCollectionsTest{
     @Test fun anExplicitZeroIsNotAnUnsetOrMalformedProfile(){
-        assertTrue(FusionSmartCollections.explicitRating("""{"precision_overall_set":true,"precision_overall_score":0}"""))
+        assertTrue(FusionSmartCollections.explicitRating("""{"precision_overall_set":true,"precision_overall_scale":"${PersonalRating.SCHEMA}","precision_overall_score":0}"""))
+        assertTrue(FusionSmartCollections.explicitRating("""{"precision_overall_set":true,"precision_overall_scale":"${PersonalRating.SCHEMA}","precision_overall_score":-99}"""))
+        assertFalse(FusionSmartCollections.explicitRating("""{"precision_overall_set":true,"precision_overall_score":0}"""))
         assertFalse(FusionSmartCollections.explicitRating("""{"precision_overall_set":false,"precision_overall_score":86}"""))
         assertFalse(FusionSmartCollections.explicitRating("""{"text":"precision_overall_set"}"""))
         assertFalse(FusionSmartCollections.explicitRating("{\"precision_overall_set\":true"))

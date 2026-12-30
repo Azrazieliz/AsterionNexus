@@ -17,7 +17,10 @@ import kotlin.concurrent.thread
 class PublicVideoConnectionTest{
     @Test fun noAmbientCookiesOrAuthenticatorAndNoAutoRedirect(){
         val cookies=CookieHandler.getDefault()
-        val authentication=Authenticator.getDefault()
+        // This local JVM fixture runs under JDK 17; Android's compile-time
+        // Authenticator API omits the host getter. Save and restore the actual
+        // host authenticator rather than leaving ambient global state changed.
+        val authentication=Authenticator::class.java.getMethod("getDefault").invoke(null) as Authenticator?
         val cookieReads=AtomicInteger(0)
         val authReads=AtomicInteger(0)
         try{

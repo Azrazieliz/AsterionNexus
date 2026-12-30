@@ -2166,7 +2166,7 @@ internal object NexusCreatorTraining {
      * manufacturing a full production E08 edition. No update to its weights,
      * training journal, signature approval or canonical filing occurs. */
     internal fun rawRecognitionApertures(c:Context,parent:JSONObject,observation:JSONObject,signal:CancellationSignal,
-                                        pages:List<JSONObject>?=null,preparePage:((JSONObject)->JSONObject)?=null):JSONObject{
+                                        pages:List<JSONObject>?=null,originalFile:File?=null,preparePage:((JSONObject)->JSONObject)?=null):JSONObject{
         val id=parent.getString("job")
         NexusNativeHost.initialize(c)
         return NexusCreatorDrafts(c,id).exclusive{
@@ -2186,6 +2186,48 @@ internal object NexusCreatorTraining {
             val pageName=Regex("e08-raw-fit-[a-f0-9]{64}\\.json")
             val staged=mutableListOf<File>()
             try{
+                if(originalFile!=null){
+                    require(!paged&&observation.optString("schema") in setOf("asterion.e08-raw-aperture-extract/1",
+                        "asterion.e08-raw-aperture-query/1","asterion.e08-raw-aperture-local-review/1"))
+                    val originals=payload.getJSONArray("originals")
+                    require(originals.length()==1)
+                    val original=originals.getJSONObject(0)
+                    val digest=original.getString("source")
+                    require(digest.matches(Regex("[a-f0-9]{64}"))&&!original.has("recognition")&&!original.has("cachedField"))
+                    val bytes=originalFile.length()
+                    require(originalFile.canonicalFile==originalFile.absoluteFile&&originalFile.isFile&&bytes>0)
+                    val namePattern=Regex("e08-raw-original-[a-f0-9]{64}\\.bin")
+                    var occupied=0L
+                    java.nio.file.Files.newDirectoryStream(journal.spans.toPath()).use{entries->
+                        for(entry in entries){
+                            signal.throwIfCanceled()
+                            require(java.nio.file.Files.isRegularFile(entry,java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                            if(namePattern.matches(entry.fileName.toString()))java.nio.file.Files.delete(entry)
+                            else occupied=Math.addExact(occupied,java.nio.file.Files.size(entry))
+                        }
+                    }
+                    require(bytes<=maximum-occupied&&bytes<=NexusPhoneBudget.spendable(journal.spans)){
+                        "Exact original requires more admitted private raw job storage."}
+                    val target=File(journal.spans,"e08-raw-original-$digest.bin")
+                    require(target.canonicalFile==target.absoluteFile&&!target.exists())
+                    staged.add(target)
+                    val hash=java.security.MessageDigest.getInstance("SHA-256")
+                    originalFile.inputStream().use{input->
+                        java.nio.channels.FileChannel.open(target.toPath(),java.nio.file.StandardOpenOption.CREATE_NEW,
+                            java.nio.file.StandardOpenOption.WRITE).use{channel->
+                            val buffer=ByteArray(65536);var count=0L
+                            while(true){
+                                signal.throwIfCanceled();val n=input.read(buffer);if(n<0)break
+                                count=Math.addExact(count,n.toLong());require(count<=bytes);hash.update(buffer,0,n)
+                                val data=java.nio.ByteBuffer.wrap(buffer,0,n)
+                                while(data.hasRemaining()){signal.throwIfCanceled();channel.write(data)}
+                            }
+                            require(count==bytes&&p.hex(hash.digest())==digest)
+                            channel.force(true)
+                        }
+                    }
+                    original.put("originalFileBytes",bytes)
+                }
                 if(paged){
                     // The same exact job lock encloses staging, signed
                     // manifest admission, the native read, and cleanup.

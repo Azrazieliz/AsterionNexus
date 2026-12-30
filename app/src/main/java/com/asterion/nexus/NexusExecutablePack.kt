@@ -255,6 +255,8 @@ internal object NexusExecutablePack {
                 stream.save(File(dir, name)) { it.write(data) }
             }
             result
+        }.also{verified->
+            if(verified.edition.files.any{it.profile=="E08"})NexusCoreRecognitionReadiness.request(c,changed=true)
         }
     }
 

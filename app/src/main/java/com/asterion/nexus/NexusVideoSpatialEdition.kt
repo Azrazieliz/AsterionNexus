@@ -288,6 +288,24 @@ internal object NexusVideoSpatialEdition {
         }
         require(received==length&&hex(digest)==expected){"Spatial proof original digest changed"}
     }
+    /** Exact same-resolution re-encoding: actual complete decoded native
+     * Y/U/V frames, all timestamps, non-VCL caption data and every other
+     * track/meaningful metadata must match. A smaller file is then a
+     * genuine lossless-in-presentation storage improvement. */
+    fun sameExtentReencoded(prior:File,next:File,priorSha:String,nextSha:String,stop:()->Boolean):Proof?{
+        if(next.length()>=prior.length())return null
+        val before=stamp(prior);val after=stamp(next)
+        val a=NexusDownloadV11MediaEvidence.inspectSpatial(prior,stop)
+        val b=NexusDownloadV11MediaEvidence.inspectSpatial(next,stop)
+        val geometry=a.geometry?:return null
+        if(geometry!=b.geometry||a.proof!=b.proof||a.videoTrack!=b.videoTrack||a.frames!=b.frames)return null
+        val decodedA=decode(prior,a,1,stop);val decodedB=decode(next,b,1,stop)
+        if(decodedA.decoder!=decodedB.decoder||decodedA.digest!=decodedB.digest||decodedA.frames!=decodedB.frames)return null
+        confirmBytes(prior,priorSha,before.st_size,stop);confirmBytes(next,nextSha,after.st_size,stop)
+        active(stop);require(same(before,stamp(prior))&&same(after,stamp(next)))
+        return Proof(geometry.width,geometry.height,geometry.width,geometry.height,decodedA.frames,decodedA.digest,
+            decodedA.detailFrames,a.proof.tracks.filter{it.handler in setOf("vide","soun")}.maxOf{it.clockUs},decodedA.decoder)
+    }
     fun improvement(prior:File,next:File,priorSha:String,nextSha:String,stop:()->Boolean):Proof?{
         val priorStamp=stamp(prior);val nextStamp=stamp(next)
         val a=NexusDownloadV11MediaEvidence.inspectSpatial(prior,stop)

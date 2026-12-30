@@ -87,7 +87,7 @@ internal object NexusSavedEpisodes {
         val spec=JSONObject()
         for(key in listOf("version","title","clips","width","height","bitrate","hevc","mute",
             "omit_other_tracks","duration_ms"))spec.put(key,row.get(key))
-        for(key in listOf("required_audio_channels","required_audio_rate","review_evidence","source_locations"))
+        for(key in listOf("selected_main_policy","required_audio_channels","required_audio_rate","review_evidence","source_locations"))
             if(row.has(key))spec.put(key,row.get(key))
         return NexusOriginalStore.sourceKey(spec.toString())
     }

@@ -20,7 +20,7 @@ class NexusDownloadV11EnglishAdmissionTest {
             val mapping=JSONObject().put("memberMap",JSONArray().put(JSONObject().put("sourcePath","001/001.jpg")
                 .put("sourceSha256",sourceSha).put("sourceBytes",12L).put("outputPath","001/001.png")
                 .put("outputSha256",englishSha).put("outputBytes",4L).put("changed",true)))
-            val page=NexusDownloadV11EnglishAdmission.mappedMembers(raw,mapping,zip,"c".repeat(64),zip.length(),true).getJSONObject("page")
+            val page=NexusDownloadV11EnglishAdmission.mappedMembers(null,raw,mapping,zip,"c".repeat(64),zip.length(),true){false}.getJSONObject("page")
             assertEquals("001/001.png",page.getString("path"))
             assertEquals(englishSha,page.getString("sha256"))
             assertEquals(4L,page.getLong("bytes"))
@@ -39,7 +39,7 @@ class NexusDownloadV11EnglishAdmissionTest {
             val mapping=JSONObject().put("sourceMappingKind","rendered-written-pdf-pages").put("memberMap",JSONArray().put(JSONObject()
                 .put("sourcePath","page-00001.png").put("sourceSha256",renderedSha).put("sourceBytes",12L)
                 .put("outputPath","page-00001.xhtml").put("changed",true)))
-            val binding=NexusDownloadV11EnglishAdmission.mappedMembers(raw,mapping,epub,outputSha,epub.length(),true).getJSONObject("original-pdf")
+            val binding=NexusDownloadV11EnglishAdmission.mappedMembers(null,raw,mapping,epub,outputSha,epub.length(),true){false}.getJSONObject("original-pdf")
             assertEquals("english-whole-archive-v1",binding.getString("kind"))
             assertEquals(outputSha,binding.getString("sha256"))
             assertEquals(epub.length(),binding.getLong("bytes"))
@@ -59,9 +59,9 @@ class NexusDownloadV11EnglishAdmissionTest {
             val member=JSONObject().put("sourcePath","EPUB/reading.xhtml").put("sourceSha256",sourceSha).put("sourceBytes",4L)
                 .put("outputPath","EPUB/reading.xhtml").put("outputSha256",outputSha).put("outputBytes",3L)
             val final=JSONObject().put("memberMap",JSONArray().put(member))
-            NexusDownloadV11EnglishAdmission.verifyStandaloneMapping(projection,final,epub)
+            NexusDownloadV11EnglishAdmission.verifyStandaloneMapping(null,projection,final,epub){false}
             member.put("sourceSha256","c".repeat(64))
-            assertTrue(runCatching{NexusDownloadV11EnglishAdmission.verifyStandaloneMapping(projection,final,epub)}.isFailure)
+            assertTrue(runCatching{NexusDownloadV11EnglishAdmission.verifyStandaloneMapping(null,projection,final,epub){false}}.isFailure)
         }finally{epub.delete()}
     }
 

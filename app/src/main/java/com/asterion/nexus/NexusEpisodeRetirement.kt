@@ -314,18 +314,26 @@ internal object NexusEpisodeRetirement {
                         if(companions){
                             entry.put("state","held").put("reason","External subtitle timeline not certified");save(c,j);return@withFolderLocks
                         }
+                        if(NexusSubtitleGroupOrganization.conflicts(c,old.account,path,old.remoteId)||
+                            NexusSubtitleGroupOrganization.conflicts(c,output.account,output.path,output.remoteId))return@withFolderLocks
                         if(!reg.preserveEpisodeRetirement(source,item,actual,currentOutput,revision,outPin.qualifiedRevision(),certificate,entry.toString())){
                             if(phase==NexusDownloadV11RetirementRecovery.Step.INSPECT_EXACT_OLD){entry.put("state","held").put("reason","Independent source history or derivative must remain available");save(c,j)}
                             return@withFolderLocks
                         }
-                        active(stop);if(NexusRounderPlaybackActivity.editionPlayerActive())return@withFolderLocks
-                        outPin.qualifiedRevision().requireDetails(cloud.selectedFileMetadata(currentOutput.path))
-                        recovery.request(entry,old,revision);save(c,j)
-                        if(!store.markEpisodeRetirementStarted(old,output,certificate))return@withFolderLocks
-                        cloud.deleteSelectedCloud(old.account,revision,old.checksum)
-                        entry.put("state","delete-accepted");save(c,j)
-                        if(!cloud.confirmedPathAbsent(old.account,path))return@withFolderLocks
-                        val result=recovery.observeAbsence(entry,path,System.currentTimeMillis());save(c,j);local(entry,old,result)
+                        active(stop)
+                        val exclusive=com.openlocal.office.core.FgActiveOriginalUse.tryDelete(c,old.account,path,old.remoteId)
+                            ?:return@withFolderLocks
+                        exclusive.use{
+                            if(NexusSubtitleGroupOrganization.conflicts(c,old.account,path,old.remoteId)||
+                                NexusSubtitleGroupOrganization.conflicts(c,output.account,output.path,output.remoteId))return@withFolderLocks
+                            outPin.qualifiedRevision().requireDetails(cloud.selectedFileMetadata(currentOutput.path))
+                            recovery.request(entry,old,revision);save(c,j)
+                            if(!store.markEpisodeRetirementStarted(old,output,certificate))return@withFolderLocks
+                            cloud.deleteSelectedCloud(old.account,revision,old.checksum)
+                            entry.put("state","delete-accepted");save(c,j)
+                            if(!cloud.confirmedPathAbsent(old.account,path))return@withFolderLocks
+                            val result=recovery.observeAbsence(entry,path,System.currentTimeMillis());save(c,j);local(entry,old,result)
+                        }
                     }finally{store.releaseEpisodeRetirement(old,output,certificate)}
                 }
             }

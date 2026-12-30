@@ -107,7 +107,7 @@ internal object NexusEpisodeLanguage {
         val ambiguous=sources.indices.firstOrNull{!uniqueMain(sources[it].audioTracks,tracks[it])}
         if(ambiguous!=null)throw NexusEpisodeFallback.ProfileReviewRequired(
             "Episode "+(ambiguous+1)+" does not use its original main audio.")
-        if(mixed(selected(sources,tracks)))throw NexusEpisodeFallback.ProfileReviewRequired(
-            "The original main audio changes declared language between episodes.")
+        // Source-specific original main audio remains authoritative even
+        // if its declared language differs from another episode.
     }
 }

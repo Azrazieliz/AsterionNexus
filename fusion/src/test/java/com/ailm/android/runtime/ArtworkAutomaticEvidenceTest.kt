@@ -52,8 +52,8 @@ class ArtworkAutomaticEvidenceTest {
     }
 
     @Test fun archivedOwnerScoresCannotBecomeSuggestionsForReplacementEvidence(){
-        for(score in listOf(0,93)){
-            val metadata=JSONObject().put("precision_overall_set",true).put("precision_overall_score",score)
+        for(score in listOf(-93,0,93)){
+            val metadata=JSONObject().put("precision_overall_set",true).put("precision_overall_scale",PersonalRating.SCHEMA).put("precision_overall_score",score)
                 .put("aesthetic_score",7.0)
             assertEquals(score,ArtworkAutomaticEvidence.currentOwnerScore(metadata,score))
             assertTrue(ArtworkAutomaticEvidence.archive(metadata))
@@ -66,6 +66,8 @@ class ArtworkAutomaticEvidenceTest {
             assertEquals(score,ArtworkAutomaticEvidence.currentOwnerScore(reopened,score))
         }
         val legacy=JSONObject().put("precision_overall_set",true)
+        assertNull(ArtworkAutomaticEvidence.currentOwnerScore(legacy,83))
+        legacy.put("precision_overall_scale",PersonalRating.SCHEMA)
         assertEquals(83,ArtworkAutomaticEvidence.currentOwnerScore(legacy,83))
         assertNull(ArtworkAutomaticEvidence.currentOwnerScore(JSONObject().put("aesthetic_score",9.0),90))
         for(unproven in listOf("83",83.9,82,JSONObject.NULL)){

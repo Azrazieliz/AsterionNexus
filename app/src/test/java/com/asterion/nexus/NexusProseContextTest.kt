@@ -13,13 +13,13 @@ class NexusProseContextTest {
             Float.NaN,Float.NaN,Float.NaN,
             0f,2f,0f,
             0f,0f,2f))
-        fun score(next:List<Long>)=NexusProseContext.score(rows,3,2,next){false}
+        fun score(next:List<Long>)=NexusProseContext.score(rows,3,2,next,stop={false})
         assertTrue(score(listOf(1L,2L))!! > score(listOf(1L,0L))!!)
         assertNull(score(listOf(1L)))
         assertNull(score(listOf(3L,0L)))
         assertNull(score(listOf(1L,2L,0L)))
         assertTrue(runCatching {
-            NexusProseContext.score(rows,3,2,listOf(1L,2L)){true}
+            NexusProseContext.score(rows,3,2,listOf(1L,2L),stop={true})
         }.exceptionOrNull() is InterruptedException)
     }
 

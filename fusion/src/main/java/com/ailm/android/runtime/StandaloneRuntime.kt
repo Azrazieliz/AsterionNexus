@@ -675,6 +675,39 @@ object StandaloneRuntime {
         NexusArtworkCatalogStore(libraryDatabase(context)).retireRatingPolicyLocation(account,id,path,bytes,md5,modified,absentAt)
     }
 
+    /** A local derived Review entry is not an approval event. Consume it
+     * only after acknowledged provider cleanup of this exact indexed source;
+     * preserve all explicit previous decisions and source observations. */
+    fun completeVerifiedArtworkCleanup(context:Context,account:String,id:Long,path:String,bytes:Long,md5:String,
+        modified:Long,sha:String,reason:String,proof:String,absentAt:Long){
+        val db=libraryDatabase(context).writableDatabase
+        db.transaction(exclusive=false){
+            val image=rawQuery("""SELECT i.image_id FROM images i JOIN nexus_artwork_catalog_bindings b ON b.image_id=i.image_id
+                JOIN fusion_image_fingerprints f ON f.image_id=i.image_id
+                WHERE b.account=? AND b.remote_id=? AND b.path=? AND lower(b.checksum)=? AND i.size_bytes=?
+                AND COALESCE(i.modified_at_ms,i.last_modified_ms)=? AND f.sha256=? AND COALESCE(i.scanned_at_ms,0)<=?""",
+                arrayOf(account,id.toString(),path,md5,bytes.toString(),modified.toString(),sha,absentAt.toString())).use{q->
+                if(q.moveToFirst())q.getInt(0)else null}?:return@transaction
+            val note=JSONObject().put("automatic_cleanup",reason).put("proof",proof).put("owner_decision",false)
+            // Indexed exact peer lookup, not a rescan of the entire Review
+            // queue every time one duplicate leaves the catalogue.
+            val peer="CASE WHEN json_valid(payload_json) THEN CAST(json_extract(payload_json,'$.duplicate_of_image_id') AS INTEGER) END"
+            execSQL("CREATE INDEX IF NOT EXISTS core_cleanup_review_peer ON review_items(review_type,status,($peer))")
+            val rows=rawQuery("""SELECT review_id FROM review_items WHERE image_id=? AND status='pending'
+                UNION SELECT review_id FROM review_items WHERE review_type IN ('duplicate_candidate','visual_variant') AND status='pending' AND ($peer)=?""",
+                arrayOf(image.toString(),image.toString())).use{q->buildList{while(q.moveToNext())add(q.getLong(0))}}
+            for(review in rows){
+                update("review_items",ContentValues().apply{put("status","auto_resolved");put("last_updated_ms",absentAt);put("correction_json",note.toString())},
+                    "review_id=? AND status='pending'",arrayOf(review.toString()))
+            }
+            if(reason=="junk"){
+                execSQL("CREATE TABLE IF NOT EXISTS core_verified_junk_retry(review INTEGER PRIMARY KEY,retry_at INTEGER NOT NULL)")
+                execSQL("INSERT OR REPLACE INTO core_verified_junk_retry(review,retry_at) SELECT review_id,? FROM fusion_e08_junk_decisions WHERE image_id=? AND source_sha=? AND junk=1",
+                    arrayOf(Long.MAX_VALUE,image,sha))
+            }
+        }
+    }
+
     private lateinit var repository: LocalRepository
     private lateinit var knowledgeDatabase: KnowledgeDatabase
     private lateinit var fusionKnowledge: FusionKnowledgeReader
@@ -2012,7 +2045,7 @@ object StandaloneRuntime {
         return current?.sha256==source.sha&&current.bytes==source.bytes&&
             !nexusArtworkCatalogStore().hasSourceConflict(source.imageId)
     }
-    fun readE08SemanticOriginal(source:E08SemanticOriginal,maximum:Long,signal:android.os.CancellationSignal):ByteArray{
+    fun <T> withE08SemanticOriginalFile(source:E08SemanticOriginal,maximum:Long,signal:android.os.CancellationSignal,body:(File)->T):T{
         ensureInitialized();signal.throwIfCanceled()
         require(source.bytes in 1..maximum&&e08SemanticOriginalCurrent(source))
         val pin=checkNotNull(nexusRatingSource(source.imageId))
@@ -2024,12 +2057,18 @@ object StandaloneRuntime {
         try{
             signal.throwIfCanceled()
             require(stage.sha256==source.sha&&file.length()==source.bytes&&pin.matchesRevision(nexusRatingSource(source.imageId))&&e08SemanticOriginalCurrent(source))
-            val bytes=file.readBytes()
-            require(bytes.size.toLong()==source.bytes&&MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }==source.sha&&e08SemanticOriginalCurrent(source))
+            val result=body(file)
+            require(pin.matchesRevision(nexusRatingSource(source.imageId))&&e08SemanticOriginalCurrent(source))
             signal.throwIfCanceled()
-            return bytes
+            return result
         }finally{file.delete()}
     }
+    fun readE08SemanticOriginal(source:E08SemanticOriginal,maximum:Long,signal:android.os.CancellationSignal):ByteArray=
+        withE08SemanticOriginalFile(source,maximum,signal){file->
+            file.readBytes().also{bytes->
+                require(bytes.size.toLong()==source.bytes&&MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }==source.sha)
+            }
+        }
     data class UnknownReconsideration(val state:String,val proof:String?=null)
     /** Re-observe a selected archived exact unknown through normal acquired
      * E08, distinct from training and filing. No requeue of completed storage
@@ -2295,9 +2334,23 @@ object StandaloneRuntime {
                     CoreOwnerArtworkEvidence.correctNativeRating(this,ticket.imageId,source.sha256?:return@transaction false,tag,name,include)
                     CoreOwnerArtworkEvidence.teachConcept(this,ticket.imageId,revision,selected.ref,tag,include,"content_rating",null)
                 }else{
-                    val target=aiWorkflowCoordinator.correctImageTag(ticket.imageId,tag,include,subjectIndex)?:return@transaction false
-                    if(selected!=null&&revision!=null)CoreOwnerArtworkEvidence.teachConcept(
-                        this,ticket.imageId,revision,selected.ref,tag,include,target.scope,target.subjectIndex)
+                    // Native Review never authorizes a legacy taxonomy path.
+                    if(selected==null||revision==null||port?.usesNativeRecognition(selected.ref)!=true)return@transaction false
+                    val retained=CoreOwnerArtworkEvidence.retainedLearning(this,selected.ref,ticket.imageId,revision)
+                        ?:return@transaction false
+                    if(analysisReviewKey(revision,selected.ref,retained.proof)!=ticket.analysisKey)return@transaction false
+                    val field=port.reviewedField(selected.ref,tag)?:return@transaction false
+                    if(currentOwnerReviewSource(this,ticket)!=source)return@transaction false
+                    if(!CoreOwnerArtworkEvidence.correctNativeField(this,selected.ref,ticket.imageId,revision,
+                            retained,field,include,subjectIndex))return@transaction false
+                    val review=pendingOwnerReview(ticket)?:return@transaction false
+                    val prior=JSONObject(review["correction"] as? Map<*,*>?:emptyMap<Any,Any>())
+                    // Prevent unrelated automatic reanalysis from dropping
+                    // a pending, explicitly selected field correction.
+                    prior.put("native_field_decisions",true)
+                    check(update("review_items",ContentValues().apply{
+                        put("correction_json",prior.toString());put("last_updated_ms",System.currentTimeMillis())
+                    },"review_id=? AND status='pending'",arrayOf(ticket.id.toString()))==1)
                 }
                 // Keep the new public deferred filing action: the last
                 // required correction can unblock an exact retained decision.
@@ -2315,6 +2368,22 @@ object StandaloneRuntime {
 
     /** Never reopen the provider URI by itself. Only the exact bytes matching
      * the pending signed Analysis receipt may reach a Review renderer. */
+    internal fun ownerReviewSubjectFrame(ticket:OwnerReviewTicket,index:Int,signal:android.os.CancellationSignal):IntArray?{
+        ensureInitialized()
+        val db=database.readableDatabase
+        val source=currentOwnerReviewSource(db,ticket)?:return null
+        val approval=selectedArtworkRatingEdition() as? CoreOwnerArtworkAnalysis.Selection.Selected?:return null
+        val revision=ReviewProcessing.revision(ticket.imageId,source)?:return null
+        val retained=CoreOwnerArtworkEvidence.retainedLearning(db,approval.ref,ticket.imageId,revision)?:return null
+        if(analysisReviewKey(revision,approval.ref,retained.proof)!=ticket.analysisKey)return null
+        fun current(){
+            signal.throwIfCanceled()
+            check(currentOwnerReviewSource(db,ticket)==source&&selectedArtworkRatingEdition()==approval){"Exact Review subject changed"}
+        }
+        current()
+        return ownerArtworkAnalysis?.reviewSubjectFrame(approval.ref,retained,index,signal,::current)?.also{current()}
+    }
+
     internal fun stageOwnerReviewOriginal(ticket: OwnerReviewTicket): File? {
         ensureInitialized()
         fun selected() = automationRuns.inspect {
@@ -2435,12 +2504,65 @@ object StandaloneRuntime {
         val full=if(all)port.reviewedIdentities(ref,slotRows.indices.map{resolved.getValue(it)}) else null
         val complete=full!=null&&full.map{it.id}==slotRows.indices.map{resolved.getValue(it)}
         return mapOf("accepted" to true,"manual_correction" to true,"all_subjects_resolved" to complete,
-            "queued_for_review" to !complete,"resolved_characters" to if(complete)full!!.mapIndexed{index,id->row(index,id)}
+            "queued_for_review" to !complete,
+            "explicit_group_corrections" to indices.zip(identities).map{(index,id)->mapOf("group" to slotRows[index].getString("group"),"identity" to id.id)},
+            "resolved_characters" to if(complete)full!!.mapIndexed{index,id->row(index,id)}
             else indices.zip(identities).map{(index,id)->row(index,id)})
     }
 
     /** Canonical correction and stored route decision share a single source
      * fence. No network request or worker wake is made inside this transaction. */
+    /** Reject one actual proposed identity for one exact retained group.
+     * This is not a declaration that all other identities are absent, or
+     * that the character is original. Other subjects remain untouched. */
+    internal fun rejectOwnerReviewIdentity(ticket:OwnerReviewTicket,index:Int,identity:String):Boolean{
+        ensureInitialized()
+        val accepted=automationRuns.inspect{
+            database.writableDatabase.transaction(exclusive=false){
+                val source=currentOwnerReviewSource(this,ticket)?:return@transaction false
+                val approval=selectedArtworkRatingEdition() as? CoreOwnerArtworkAnalysis.Selection.Selected?:return@transaction false
+                val revision=ReviewProcessing.revision(ticket.imageId,source)?:return@transaction false
+                val retained=CoreOwnerArtworkEvidence.retainedLearning(this,approval.ref,ticket.imageId,revision)?:return@transaction false
+                if(analysisReviewKey(revision,approval.ref,retained.proof)!=ticket.analysisKey)return@transaction false
+                val body=JSONObject(retained.evidence)
+                val slot=body.optJSONArray("nativeSubjectSlots")?.optJSONObject(index)?:return@transaction false
+                val subject=body.optJSONArray("subjects")?.optJSONObject(index)?:return@transaction false
+                if(slot.optInt("subjectIndex",-1)!=index||slot.optString("group")!=subject.optString("subject"))return@transaction false
+                val actual=subject.optJSONArray("members")?:return@transaction false
+                val proposed=(0 until actual.length()).any{i->
+                    val member=actual.getJSONObject(i);val rank=member.optJSONObject("rankSummary")
+                    listOfNotNull(rank?.optJSONObject("best"),rank?.optJSONObject("runner"),member.optJSONObject("alternateViewReview"))
+                        .any{it.optString("identity")==identity}
+                }
+                if(!proposed||ownerArtworkAnalysis?.reviewedIdentities(approval.ref,listOf(identity))?.singleOrNull()?.id!=identity||
+                    currentOwnerReviewSource(this,ticket)!=source)return@transaction false
+                CoreOwnerArtworkEvidence.teachExactNativeIdentity(this,approval.ref,ticket.imageId,revision,retained,index,identity,false)
+                // Clear only the actually rejected current identity.
+                val changed=update("fusion_image_subjects",ContentValues().apply{
+                    putNull("resolved_character_id");put("resolution_confidence",0.0);put("status","unresolved")
+                    put("updated_at_ms",System.currentTimeMillis())
+                },"image_id=? AND subject_index=? AND resolved_character_id=?",
+                    arrayOf(ticket.imageId.toString(),index.toString(),identity))
+                if(changed>0)delete("fusion_native_series_membership","image_id=? AND source_sha=? AND subject_index=? AND character_id=?",
+                    arrayOf(ticket.imageId.toString(),source.sha256!!,index.toString(),identity))
+                val row=pendingOwnerReview(ticket)?:return@transaction false
+                val prior=JSONObject(row["correction"] as? Map<*,*>?:emptyMap<Any,Any>())
+                val rejected=prior.optJSONObject("rejected_native_identities")?:JSONObject()
+                val group=slot.getString("group")
+                val ids=rejected.optJSONArray(group)?:JSONArray()
+                if((0 until ids.length()).none{ids.getString(it)==identity})ids.put(identity)
+                rejected.put(group,ids);prior.put("rejected_native_identities",rejected)
+                if(changed>0)prior.remove("reviewed_route")
+                check(update("review_items",ContentValues().apply{
+                    put("correction_json",prior.toString());put("last_updated_ms",System.currentTimeMillis())
+                },"review_id=? AND status='pending'",arrayOf(ticket.id.toString()))==1)
+                true
+            }
+        }
+        if(accepted)ownerArtworkRecognitionKnowledgeChanged()
+        return accepted
+    }
+
     private fun applyExactOwnerIdentity(ticket: OwnerReviewTicket, correction: Map<String, Any>): ExactOwnerDecision? =
         automationRuns.inspect {
             database.writableDatabase.transaction(exclusive = false) {
@@ -2455,6 +2577,20 @@ object StandaloneRuntime {
                     resolutionStore.currentResolvedSubjectIdentities(ticket.imageId))
                 val prior = JSONObject(row["correction"] as? Map<*, *> ?: emptyMap<Any, Any>())
                 prior.remove("reviewed_route")
+                // An owner can reverse a previous explicit rejection. The
+                // new positive decision retracts only that same group/ID
+                // rejection; other rejected alternatives remain history.
+                prior.optJSONObject("rejected_native_identities")?.let{rejected->
+                    (workflow["explicit_group_corrections"] as? List<*>)?.forEach{raw->
+                        val correction=raw as? Map<*,*>?:return@forEach
+                        val group=correction["group"] as? String?:return@forEach
+                        val identity=correction["identity"] as? String?:return@forEach
+                        val old=rejected.optJSONArray(group)?:return@forEach
+                        val remaining=JSONArray((0 until old.length()).map(old::getString).filter{it!=identity})
+                        if(remaining.length()==0)rejected.remove(group)else rejected.put(group,remaining)
+                    }
+                    if(rejected.length()==0)prior.remove("rejected_native_identities")
+                }
                 if (decision != null) prior.put("reviewed_route", decision.encode())
                 check(update("review_items", ContentValues().apply {
                     put("correction_json", prior.toString())

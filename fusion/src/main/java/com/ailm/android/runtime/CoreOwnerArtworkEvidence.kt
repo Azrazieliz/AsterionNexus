@@ -101,6 +101,11 @@ internal object CoreOwnerArtworkEvidence {
         // Latest exact source change per image, with monotonically increasing
         // sequence. This is a selection aid, not evidence of new learning.
         // No historical event-per-scan log or full catalog backfill.
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nexus_e08_owner_field_decisions(
+            image_id INTEGER NOT NULL REFERENCES images(image_id) ON DELETE CASCADE,
+            source_sha TEXT NOT NULL,proof TEXT NOT NULL,group_id TEXT NOT NULL,term TEXT NOT NULL,scope TEXT NOT NULL,
+            name TEXT NOT NULL,included INTEGER NOT NULL,taxonomy_pin TEXT NOT NULL,
+            PRIMARY KEY(image_id,source_sha,group_id,scope,term))""")
         db.execSQL("""CREATE TABLE IF NOT EXISTS fusion_native_rating_decisions(
             image_id INTEGER NOT NULL REFERENCES images(image_id) ON DELETE CASCADE,
             source_sha TEXT NOT NULL,term TEXT NOT NULL,included INTEGER NOT NULL,
@@ -207,7 +212,8 @@ internal object CoreOwnerArtworkEvidence {
     /** The owner's actual exact retained native group, rather than a
      * whole-image or manufactured region embedding, supplies teaching. */
     fun teachExactNativeIdentity(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,imageId:Int,revision:String,
-                                 evidence:CoreOwnerArtworkAnalysis.RetainedLearning,subjectIndex:Int,identity:String){
+                                 evidence:CoreOwnerArtworkAnalysis.RetainedLearning,subjectIndex:Int,identity:String,
+                                 positive:Boolean=true,taxonomyPin:JSONObject?=null){
         val body=JSONObject(evidence.evidence)
         val slots=body.optJSONArray("nativeSubjectSlots")?:return
         val slot=slots.optJSONObject(subjectIndex)?:return
@@ -224,9 +230,121 @@ internal object CoreOwnerArtworkEvidence {
         teachNativeRegion(db,ref,JSONObject().put("schema","nexus.e08-region-review-teaching/1")
             .put("canonicalWrite",false).put("scope","subject").put("source",source).put("aperture",group)
             .put("term",identity).put("reviewReceipt",evidence.proof).put("event","owner-correction")
-            .put("positive",true).put("embedding",embedding).put("decodedRasterWitness",body.optJSONObject("decodedRasterWitness")))
+            .put("positive",positive).put("embedding",embedding).put("decodedRasterWitness",body.optJSONObject("decodedRasterWitness"))
+            .put("taxonomyTermPin",taxonomyPin))
         retainReviewSource(db,ref,source,"core-image:$imageId")
     }
+    /** Exact owner edits are kept by original bytes and native group ID,
+     * never inferred from a flat tag union or applied to another subject. */
+    fun correctNativeField(db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,imageId:Int,revision:String,
+                           retained:CoreOwnerArtworkAnalysis.RetainedLearning,field:CoreOwnerArtworkAnalysis.ReviewedField,
+                           include:Boolean,selected:Int?):Boolean{
+        check(db.inTransaction())
+        val body=JSONObject(retained.evidence)
+        val sha=body.getJSONObject("original").getString("sha256")
+        val slots=body.optJSONArray("nativeSubjectSlots")?:JSONArray()
+        val index=if(field.scope=="subject")selected?:if(slots.length()==1)0 else return false
+            else if(selected==null)-1 else return false
+        val group=if(index>=0){
+            val slot=slots.optJSONObject(index)?:return false
+            if(slot.optInt("subjectIndex",-1)!=index)return false
+            slot.optString("group").takeIf{it.isNotBlank()}?:return false
+        }else ""
+        val scope=if(index>=0)"character_observed"else "illustration"
+        if(field.signedTermPin==null)return false
+        if(index>=0&&!db.rawQuery("SELECT prominence FROM fusion_image_subjects WHERE image_id=? AND subject_index=?",
+            arrayOf(imageId.toString(),index.toString())).use{it.moveToFirst()&&it.getDouble(0)==slots.getJSONObject(index).getDouble("prominence")})return false
+        // Old installations may not yet have materialized this retained
+        // exact receipt. Recover its metadata, never recalculate the source.
+        if(retainedGalleryProjection(db,imageId,sha)?.proof!=retained.proof){
+            val exact=galleryProjection(body,retained.proof)?:return false
+            saveGalleryProjection(db,imageId,exact)
+        }
+        upsert(db,"nexus_e08_owner_field_decisions",ContentValues().apply{
+            put("image_id",imageId);put("source_sha",sha);put("proof",retained.proof);put("group_id",group);put("term",field.term)
+            put("scope",scope);put("name",field.name);put("included",if(include)1 else 0);put("taxonomy_pin",field.signedTermPin.orEmpty())
+        })
+        applyOwnerFields(db,imageId,body,retained.proof)
+        if(index>=0)teachExactNativeIdentity(db,ref,imageId,revision,retained,index,field.term,include,
+            field.signedTermPin?.let(::JSONObject))
+        else teachConcept(db,imageId,revision,ref,field.term,include,"illustration",null)
+        return true
+    }
+
+    /** Reapply only exact affected groups, retaining all other observations.
+     * A changed subject partition cannot be silently reinterpreted using an
+     * old ordinal. The signed group ID and original bytes must still agree. */
+    private fun applyOwnerFields(db:SQLiteDatabase,image:Int,evidence:JSONObject,proof:String){
+        val sha=evidence.getJSONObject("original").getString("sha256")
+        val projection=retainedGalleryProjection(db,image,sha)?:return
+        // New native receipts must first have supplied their own projection.
+        if(projection.proof!=proof)return
+        val slots=evidence.optJSONArray("nativeSubjectSlots")?:JSONArray()
+        val groups=projection.subjects.mapValues{it.value.toMutableSet()}.toMutableMap()
+        data class Field(val id:String,val name:String,val scope:String,val group:String,val include:Boolean)
+        val decisions=db.rawQuery("""SELECT term,name,scope,group_id,included FROM nexus_e08_owner_field_decisions
+            WHERE image_id=? AND source_sha=?""",arrayOf(image.toString(),sha)).use{r->buildList{
+            while(r.moveToNext())add(Field(r.getString(0),r.getString(1),r.getString(2),r.getString(3),r.getInt(4)==1))
+        }}
+        if(decisions.isEmpty())return
+        val subjectTerms=linkedMapOf<String,String>()
+        for(field in decisions){
+            if(field.scope=="illustration"&&field.group.isEmpty()){
+                db.delete("fusion_image_canonical_tags","image_id=? AND tag_id=? AND tag_scope='illustration'",arrayOf(image.toString(),field.id))
+                if(field.include)writeOwnerFieldTag(db,image,field.id,field.name,field.scope)
+                continue
+            }
+            if(field.scope!="character_observed")continue
+            val matches=(0 until slots.length()).filter{slots.getJSONObject(it).optString("group")==field.group&&slots.getJSONObject(it).optInt("subjectIndex",-1)==it}
+            val index=matches.singleOrNull()?:continue
+            val observed=db.rawQuery("SELECT observations_json FROM fusion_image_subjects WHERE image_id=? AND subject_index=?",
+                arrayOf(image.toString(),index.toString())).use{r->if(r.moveToFirst())JSONObject(r.getString(0))else null}?:continue
+            val tags=groups[index]?:continue
+            if(field.include){observed.put(field.id,1.0);tags.add(field.id)}else{observed.remove(field.id);tags.remove(field.id)}
+            db.execSQL("UPDATE fusion_image_subjects SET observations_json=?,updated_at_ms=? WHERE image_id=? AND subject_index=?",
+                arrayOf(observed.toString(),System.currentTimeMillis(),image,index))
+            subjectTerms[field.id]=field.name
+        }
+        // Keep a tag still supported by any other subject. Only an explicit
+        // positive owner correction gets manual provenance; another subject's
+        // unaffected machine observation retains its original confidence.
+        for((term,name)in subjectTerms){
+            if(groups.values.none{term in it})
+                db.delete("fusion_image_canonical_tags","image_id=? AND tag_id=? AND tag_scope='character_observed'",arrayOf(image.toString(),term))
+            else if(decisions.any{decision->decision.scope=="character_observed"&&decision.id==term&&decision.include&&
+                    (0 until slots.length()).any{i->slots.getJSONObject(i).optString("group")==decision.group&&term in groups[i].orEmpty()}})
+                writeOwnerFieldTag(db,image,term,name,"character_observed")
+            else {
+                // A former owner-positive label may now be rejected for
+                // its own group but still valid on a peer. Do not retain
+                // false owner provenance; restore the actual surviving
+                // native comparison's confidence and label.
+                val accepted=evidence.optJSONArray("acceptedTags")?:JSONArray()
+                val native=(0 until accepted.length()).map(accepted::getJSONObject).filter{row->
+                    row.optString("term")==term&&row.optString("scope")=="character_observed"&&
+                        term in groups[row.optInt("subjectIndex",-1)].orEmpty()
+                }.maxByOrNull{it.optDouble("confidence",0.0)}
+                if(native!=null){
+                    db.delete("fusion_image_canonical_tags","image_id=? AND tag_id=? AND tag_scope='character_observed' AND source='manual'",
+                        arrayOf(image.toString(),term))
+                    db.execSQL("""INSERT OR IGNORE INTO fusion_image_canonical_tags
+                        (image_id,tag_id,tag_name,tag_scope,confidence,source,added_at_ms) VALUES(?,?,?,?,?,?,?)""",
+                        arrayOf(image,term,native.optString("name",name),"character_observed",
+                            native.getDouble("confidence"),"e08-native",System.currentTimeMillis()))
+                }
+            }
+        }
+        saveGalleryProjection(db,image,GalleryProjection(sha,proof,groups.mapValues{it.value.toSet()}))
+    }
+
+    private fun writeOwnerFieldTag(db:SQLiteDatabase,image:Int,id:String,name:String,scope:String){
+        db.delete("fusion_image_canonical_tags","image_id=? AND tag_id=? AND tag_scope=?",arrayOf(image.toString(),id,scope))
+        db.insertOrThrow("fusion_image_canonical_tags",null,ContentValues().apply{
+            put("image_id",image);put("tag_id",id);put("tag_name",name);put("tag_scope",scope)
+            put("confidence",1.0);put("source","manual");put("added_at_ms",System.currentTimeMillis())
+        })
+    }
+
     fun recognitionScope(ref:CoreOwnerArtworkAnalysis.Ref,roster:String,reviewDigest:String):String{
         require(roster.matches(Regex("[a-f0-9]{64}"))&&(reviewDigest.isEmpty()||reviewDigest.matches(Regex("[a-f0-9]{64}"))))
         return ref.encode()+":"+roster+":"+reviewDigest
@@ -924,6 +1042,7 @@ internal object CoreOwnerArtworkEvidence {
             projectNative(db,imageId,evidence)
             galleryProjection(evidence,result.receiptSha)?.let{saveGalleryProjection(db,imageId,it)}
                 ?:db.delete("nexus_e08_gallery_projection","image_id=?",arrayOf(imageId.toString()))
+            applyOwnerFields(db,imageId,evidence,result.receiptSha)
             // Exact source bytes, not a row ID or legacy roster, hold the
             // membership across a verified move. A different original
             // cannot inherit the prior identity.

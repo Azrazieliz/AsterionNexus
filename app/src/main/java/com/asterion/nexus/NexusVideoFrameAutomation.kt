@@ -1584,6 +1584,10 @@ internal object NexusVideoFrameAutomation {
                     if(!active())break
                     var done=false
                     try{
+                        val proof=p.digest("owner-confirmed-junk:"+label.event+":"+label.source)
+                        if(NexusCloudOperations.confirmedVerifiedCleanupDeparture(c,account,label.id,proof,"junk")){
+                            done=true;continue
+                        }
                         val binding=NexusRegistry(c).remote(account,label.id)?:continue
                         if(binding.sha256!=label.sha||!NexusRegistry(c).hasVerifiedCloudLocation(binding))continue
                         val remote=NexusCloudOperations.Remote(account,binding.fsId,binding.path,binding.length,binding.md5)
@@ -1591,7 +1595,6 @@ internal object NexusVideoFrameAutomation {
                         val selected=FgTeraboxSearchIndex.currentExactObjectLocation(c,account,remote.fsId,remote.bytes,remote.md5)?:continue
                         val uri=FgTeraboxDocumentsProvider.uriForAccountSelection(account,selected)
                         fun current()=active()&&store.junkCurrent(account,label.source)==(label.event to "junk")
-                        val proof=p.digest("owner-confirmed-junk:"+label.event+":"+label.source)
                         if(current())done=NexusCloudOperations.deleteAutomaticallyVerified(c,uri,remote,proof,
                             NexusCloudOperations.Cleanup("junk",label.sha),{!active()},::current).state=="DELETED"
                     }catch(cancel:OperationCanceledException){throw cancel}

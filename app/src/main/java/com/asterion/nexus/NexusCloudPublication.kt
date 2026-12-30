@@ -958,7 +958,8 @@ object NexusCloudPublication {
         val target=NexusCloudOperations.target(folder,NduTeraboxClient.safeFileName(name))
         // Exact destination coordination, shared with Revision 11. Distinct
         // files in the same folder can independently scan and transfer.
-        return NexusPublicationLock.withObjectLock(context.filesDir,account.browserScope,target,{stop()}){
+        val sourceLease=edition?.original?.let{NexusEpisodeSubtitleAssembly.sourceLease(context,it)}
+        try{return NexusPublicationLock.withObjectLock(context.filesDir,account.browserScope,target,{stop()}){
             val id=NexusPublicationLock.withFolderLock(context.filesDir,account.browserScope,folder,{stop()}){
                 bind().also{check(destinationFolderId==null||it==destinationFolderId){"Reserved folder changed"}}
             }
@@ -972,7 +973,7 @@ object NexusCloudPublication {
                 }
             }
             publishRegisteredLocked(context,client,uri,name,folder,account,::stop,progress,id,phoneSource,observe,edition,commit)
-        }
+        }}finally{sourceLease?.close()}
     }
     internal fun pinnedStageName(folderId:Long,sha:String,name:String):String{
         return com.azrael.pixivdumpsync.NduBoundUpload.folderStageName(folderId,sha,name)

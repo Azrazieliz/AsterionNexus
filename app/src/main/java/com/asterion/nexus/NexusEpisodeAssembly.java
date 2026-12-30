@@ -109,7 +109,7 @@ public final class NexusEpisodeAssembly {
     }
     private static Layout layout(MediaExtractor extractor)throws IOException{return layout(extractor,Collections.emptySet());}
     private static Layout layout(MediaExtractor extractor,Set<Integer> exported)throws IOException{
-        Layout l=new Layout();int firstAudio=-1,defaultAudio=-1;
+        Layout l=new Layout();int mainAudio=-1,mainRank=Integer.MIN_VALUE;
         for(int i=0;i<extractor.getTrackCount();i++){
             MediaFormat f=extractor.getTrackFormat(i);
             String mime=f.getString(MediaFormat.KEY_MIME);
@@ -120,11 +120,11 @@ public final class NexusEpisodeAssembly {
             if(mime!=null&&mime.startsWith("video/")){
                 if(l.tracks[0]<0){l.tracks[0]=i;l.formats[0]=f;l.count++;}
             }else if(mime!=null&&mime.startsWith("audio/")){
-                if(firstAudio<0)firstAudio=i;
-                if(defaultAudio<0&&f.containsKey("is-default")&&f.getInteger("is-default")==1)defaultAudio=i;
+                int rank=NexusVideoExport.mainAudioRank(f);
+                if(mainAudio<0||rank>mainRank){mainAudio=i;mainRank=rank;}
             }
         }
-        int audio=defaultAudio>=0?defaultAudio:firstAudio;
+        int audio=mainAudio;
         if(audio>=0){l.tracks[1]=audio;l.formats[1]=extractor.getTrackFormat(audio);l.count++;}
         require(l.exportedText.equals(exported),"Exported timed-text source roster changed");
         require(l.tracks[0]>=0,"Video track missing");
@@ -816,7 +816,6 @@ public final class NexusEpisodeAssembly {
         try{
             Layout expected=null;
             ArrayList<Layout> sourceLayouts=new ArrayList<>();
-            Set<String> declaredAudio=new HashSet<>();
             ArrayList<NexusRepeatedEdges.Episode> episodeEdges=new ArrayList<>();
             for(int index=0;index<ids.size();index++){
                 checkpoint();
@@ -841,9 +840,9 @@ public final class NexusEpisodeAssembly {
                 sourceLayouts.add(sourceLayout);
                 String language=sourceLayout.tracks[1]<0?null:NexusEpisodeLanguage.declared(
                     sourceLayout.formats[1].getString(MediaFormat.KEY_LANGUAGE));
-                if(language!=null)declaredAudio.add(language);
-                if(declaredAudio.size()>1)throw new TranscodingRequiredException(
-                    "Main audio declarations differ; review track selection",null);
+                // Each episode retains its actual independently selected
+                // original main stream. A differing language declaration
+                // never substitutes a dub or blocks otherwise exact packets.
                 checkpoint();
                 JSONObject sourceRow=new JSONObject().put("sha256",sha).put("name",item.displayName).put("bytes",item.length)
                     .put("audio_track",sourceLayout.tracks[1]).put("audio_language",language==null?"und":language);

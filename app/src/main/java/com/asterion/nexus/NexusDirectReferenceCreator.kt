@@ -270,7 +270,8 @@ internal object NexusDirectReferenceCreator {
         val sha=p.hex(full.digest())
         return Source(stage,picture.title,sha,picture.mime,count,
             NexusVisualKnowledge.sample(stage,sha,signal,true,false,null,null,c,fullResolution=true),pages,"wikimedia-commons-attributed-original",
-            JSONObject().put("url",picture.url).put("title",picture.title).put("metadataSha256",picture.metadata.sha).put("publicSha1",picture.sha1))
+            JSONObject().put("url",picture.url).put("title",picture.title).put("metadataSha256",picture.metadata.sha).put("publicSha1",picture.sha1)
+                .also{proof->picture.depiction?.let{proof.put("depictsStatementSha256",it.sha).put("mediaEntity",picture.depictionEntity)}})
     }
 
     class InsufficientPublicCharacterEvidence(val sourceSet:String?=null):Exception("No two distinct current attributed Character originals were available")
@@ -401,7 +402,8 @@ internal object NexusDirectReferenceCreator {
                             for(i in 0 until proofs.length()){val q=proofs.getJSONObject(i);q.put("depictionSignature",signatures.getValue(q.getString("sha256")))}
                             recheck()
                         }else{
-                        val pictures=NexusK07Wikidata.characterImages(c,observed.member,observed.sources.last(),signal)
+                        val pictures=NexusK07Wikidata.characterImages(c,observed.member,observed.sources.last(),signal,
+                            forceDepictions=previousPublicSourceSet!=null)
                             .distinctBy{it.sha1}.filterNot{picture->refs.any{ref->ref.localSha1?.let{NexusPublicCharacterEvidence.sameSha1(picture.sha1,it)}==true}}
                         val sourceSet=p.digest(JSONObject().put("character",observed.member.id)
                             .put("ownedSources",JSONArray(refs.map{it.sha}))
@@ -416,6 +418,7 @@ internal object NexusDirectReferenceCreator {
                                 source.file.delete();continue
                             }
                             refs.add(source);remaining-=source.bytes;publicEvidence.add(picture.metadata)
+                            picture.depiction?.let{publicEvidence.add(it)}
                             if(refs.size==2)break
                         }
                         if(refs.size!=2){
@@ -444,6 +447,7 @@ internal object NexusDirectReferenceCreator {
                             try{
                                 refs.add(acquirePublic(c,picture,lease.directory,refs.size,remaining,signal).also{remaining-=it.bytes})
                                 publicEvidence.add(picture.metadata)
+                                picture.depiction?.let{publicEvidence.add(it)}
                             }catch(stop:android.os.OperationCanceledException){throw stop}
                             catch(_:Exception){signal.throwIfCanceled()}
                         }

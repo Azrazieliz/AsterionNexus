@@ -108,6 +108,43 @@ object NexusVideoInputs{
         check(target.delete()){"Damaged temporary source could not be removed"}
         return null
     }
+    /** Reuse an already verified active editor original for a separate
+     * durable temporary job. Never open a remote stream here. The caller
+     * holds begin/end while adopting; only a same-volume hardlink or an
+     * independently verified bounded local copy may become the new stage. */
+    internal fun adoptCached(context:Context,item:NexusRegistry.Item,target:File,stop:()->Boolean):Boolean=locked{
+        cancelled()
+        check(!target.exists()&&target.canonicalFile==target.absoluteFile)
+        val active=synchronized(this){working?.directory}
+        val registry=NexusRegistry(context)
+        val source=active?.let{retained(File(it,item.sha256+".media"),item,null)}
+            ?:(if(registry.localPresent(item)&&!registry.isPublicationStaging(item.sha256))
+                registry.original(item).takeIf{NexusOriginalStore.matches(it,item.length,item.sha256)} else null)
+            ?:return@locked false
+        if(stop())throw InterruptedIOException("Private source adoption interrupted")
+        val exact=android.system.Os.lstat(source.path)
+        try{
+            if(exact.st_dev==android.system.Os.stat(checkNotNull(target.parentFile).path).st_dev)
+                android.system.Os.link(source.path,target.path)
+        }catch(_:android.system.ErrnoException){/* fallback to bounded local copy */}
+        try{
+            if(!target.exists()){
+                check(item.length<=NexusPhoneBudget.spendable(checkNotNull(target.parentFile))){"Insufficient private space for selected source"}
+                source.inputStream().use{input->FileOutputStream(target).use{output->
+                    val bytes=ByteArray(256*1024);var length=0L
+                    while(true){
+                        cancelled();if(stop())throw InterruptedIOException("Private source adoption interrupted")
+                        val n=input.read(bytes);if(n<0)break;if(n==0)continue
+                        length=Math.addExact(length,n.toLong());check(length<=item.length)
+                        output.write(bytes,0,n)
+                    }
+                    check(length==item.length);output.fd.sync()
+                }}
+            }
+            check(NexusOriginalStore.matches(target,item.length,item.sha256)){"Adopted source differs from exact original"}
+            true
+        }catch(t:Throwable){target.delete();throw t}
+    }
     /** Confirm what was selected, not what now occupies an old path.
      * This preflight does not contact TeraBox or allocate a working file. */
     internal fun selectedCloudUri(uri:Uri,identity:String):Uri {

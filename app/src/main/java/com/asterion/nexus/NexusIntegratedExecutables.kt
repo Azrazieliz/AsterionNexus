@@ -2154,11 +2154,18 @@ internal object NexusIntegratedExecutables {
     }
 
     private fun recoverSignedEdition(c:Context,profile:String,signal:CancellationSignal):Revision? {
+        // Ordinary E08 is one identity. With no selected route, several
+        // unrelated authorized retained packages are not an implicit choice.
+        // A unique indexed exact candidate can be reopened automatically.
+        val exact=if(profile=="E08")coreRecognitionPin(c)?:return null else null
+        fun matches(pin:NexusPrivateReviewSource.Binding)=exact==null||
+            (pin.profile==exact.profile&&pin.namespace==exact.namespace&&pin.revision==exact.revision&&pin.sha==exact.sha&&pin.bytes==exact.bytes)
         for (edition in NexusExecutablePack.installed(c)) {
             signal.throwIfCanceled()
             val entry = edition.files.singleOrNull { it.profile == profile } ?: continue
             val pin = NexusPrivateReviewSource.Binding("pack", edition.id, entry.namespace, profile,
                 entry.revision, entry.sha256, entry.bytes)
+            if(!matches(pin))continue
             try { return generalUse(c,install(c,profile,NexusPrivateReviewSource.file(c,pin),NexusExecutablePack.admission(c,pin),signal),signal) }
             catch (failure: Exception) {
                 signal.throwIfCanceled()
@@ -2169,6 +2176,7 @@ internal object NexusIntegratedExecutables {
             signal.throwIfCanceled()
             if (row.optBoolean("incomplete") || row.optString("profile") != profile) continue
             val pin = NexusFirstFiles.binding(row)
+            if(!matches(pin))continue
             val grant = row.optJSONObject("opening") ?: p.copy(row.getJSONObject("trust"))
                 .put("resources", NexusNativeTaskOptions.defaultResources())
                 .put("maximumStoreBytes", maxOf(pin.bytes, 256L shl 20))

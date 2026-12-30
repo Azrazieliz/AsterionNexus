@@ -17,7 +17,7 @@ class NativeTagFeedbackLearningTest {
             arrayOf(SharedPreferences.Editor::class.java),
         ) { _, method, args ->
             when (method.name) {
-                "putInt", "putString", "putFloat" -> {
+                "putInt", "putString", "putFloat", "putLong", "putStringSet" -> {
                     values[args!![0] as String] = args[1]!!
                     editor
                 }
@@ -32,6 +32,8 @@ class NativeTagFeedbackLearningTest {
             arrayOf(SharedPreferences::class.java),
         ) { _, method, args ->
             when (method.name) {
+                "getStringSet" -> values[args!![0] as String] as? Set<*> ?: args[1]
+                "getLong" -> values[args!![0] as String] as? Long ?: args[1] as Long
                 "getInt" -> values[args!![0] as String] as? Int ?: args[1] as Int
                 "getFloat" -> values[args!![0] as String] as? Float ?: args[1] as Float
                 "getString" -> values[args!![0] as String] as? String ?: args[1]
@@ -56,7 +58,7 @@ class NativeTagFeedbackLearningTest {
         learner().revise(7, 90, 60, tags.take(1), pixels)
         assertTrue(learner().evidence(tags).points > 0)
         assertEquals(1, learner().evidence(tags).matchingTags)
-        learner().revise(7, -1, 60, tags)
+        learner().revise(7, PersonalRating.UNRATED, 60, tags)
         assertEquals(0, learner().visualEvidence(pixels).examples)
         assertEquals(0, learner().examples())
         assertEquals(0, learner().evidence(tags).matchingTags)
