@@ -323,7 +323,7 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                 else if(controls.master&&!running)Button(onClick={
                     if(paused&&generation!=null) {
                         if(status=="paused")vm.resumeDisplayedLibraryAutomation(context,generation,status)
-                        else resumeConfirm=generation to status
+                        else if(status!=null)resumeConfirm=generation to status
                     } else start()
                 }){Text(if(paused)"Resume" else "Run pending work")}
                 TextButton(onClick={onRoute("Review")}){
@@ -339,7 +339,6 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                 if(ready)Text("Asterion E08 · signed K07",style=MaterialTheme.typography.bodySmall)
                 else Text("Waiting for native recognition or Knowledge readiness. Saved progress retained.",style=MaterialTheme.typography.bodySmall)
             }
-           }
            }
           }
         }

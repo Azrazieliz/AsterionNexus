@@ -2715,7 +2715,7 @@ object StandaloneRuntime {
                 // An unavailable account is not an absent original.
                 attempted=true;completed=false
             }else{
-                var verified=initial
+                var verified:NexusRatingSource=checkNotNull(initial)
                 val initialRevision=ReviewProcessing.revision(work.image,initial)
                 if(initialRevision!=null&&CoreE08JunkOnly.checked(db,work.image,initialRevision,basis)){
                     completed=true;attempted=true
