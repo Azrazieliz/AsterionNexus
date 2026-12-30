@@ -166,6 +166,7 @@ internal object NexusPreferenceEvidence {
         return view.work
     }
     @JvmStatic fun markLibraryChanged(c:Context,sha:String){
+        runCatching{NexusUsageEvidence.changed(c,sha)}
         runCatching{NexusLibraryPreferenceProjection.mark(c,sha);nudge(c)}
     }
     private fun authorityWork(sha:String)=NexusPersonalUnderstanding.Work("Library","sha:$sha")
@@ -179,6 +180,7 @@ internal object NexusPreferenceEvidence {
         if(dimension==null){
             NexusPreferencePredictionJournal.feedback(c,actual?:descriptor(c,sha),score,id,time)
             NexusPersonalUnderstanding.recordRating(c,work,score,id,time)
+            NexusUsageEvidence.changed(c,sha)
             // This is a subsequent genuine explicit whole-work judgement,
             // never the old predicted rating or the fact of deletion.
             if(time>0){
@@ -343,6 +345,7 @@ internal object NexusPreferenceEvidence {
                         if(active!=null&&active.observedAt>e.time)throw IllegalStateException("Newer selected cloud opinion awaits migration")
                     }else require(bound=="sha:$sha"){"Conflicting bound preference revision"}
                     NexusPersonalUnderstanding.migrateCloudRating(c,alias,exact,value,exactEvent,e.time)
+                    NexusUsageEvidence.changed(c,sha)
                     val work=descriptor(c,sha)
                     NexusPreferencePredictionJournal.feedback(c,work,e.score.takeIf{it in -100..100},exactEvent,e.time)
                     bindRatedDescriptor(c,db,sha,e.score,e.time,work)
@@ -583,6 +586,7 @@ internal object NexusPreferenceEvidence {
                 try{
                     val item=registry.find(sha)
                     if(item!=null&&registry.preferenceLocalOriginalAvailable(item)){
+                        NexusUsageEvidence.changed(c,sha)
                         val work=verifiedLibraryDescriptor(c,sha)
                         if(work!=null&&work.domain.equals("Audio",true)&&item.mime.startsWith("audio/")){
                             NexusOrdinaryAcousticObservation.noticeLocal(c,item)

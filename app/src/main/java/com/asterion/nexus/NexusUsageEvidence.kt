@@ -27,7 +27,7 @@ internal object NexusUsageEvidence {
     @JvmStatic fun session():String=UUID.randomUUID().toString()
     private data class Ref(val key:String,val sha:String?,val account:String?,val id:Long,val bytes:Long,
                            val modified:Long,val md5:String?,val path:String?)
-    private class Store(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus_local_usage.sqlite",null,2){
+    private class Store(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus_local_usage.sqlite",null,3){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("""CREATE TABLE source(key TEXT PRIMARY KEY,sha TEXT,account TEXT,id INTEGER NOT NULL,
                 bytes INTEGER NOT NULL,modified INTEGER NOT NULL,md5 TEXT,path TEXT)""")
@@ -43,15 +43,64 @@ internal object NexusUsageEvidence {
             db.execSQL("""CREATE TABLE disposition(sha TEXT PRIMARY KEY,kind TEXT NOT NULL,stamp INTEGER NOT NULL,
                 event TEXT)""")
             db.execSQL("CREATE TABLE frontier(slot TEXT PRIMARY KEY,after_key TEXT NOT NULL)")
-            candidates(db)
+            candidates(db);dirtySchema(db)
         }
         private fun candidates(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE IF NOT EXISTS candidate(sha TEXT PRIMARY KEY,domain TEXT NOT NULL,actions INTEGER NOT NULL,sessions INTEGER NOT NULL,last INTEGER NOT NULL)")
             db.execSQL("CREATE INDEX IF NOT EXISTS candidate_order ON candidate(last DESC,sha)")
         }
-        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            require(oldVersion==1&&newVersion==2);candidates(db)
+        private fun dirtySchema(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE IF NOT EXISTS prepare_dirty(sha TEXT PRIMARY KEY,token TEXT NOT NULL,due INTEGER NOT NULL,touched INTEGER NOT NULL)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS prepare_dirty_due ON prepare_dirty(due,touched DESC,sha)")
         }
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
+            require(oldVersion in 1..2&&newVersion==3);candidates(db);dirtySchema(db)
+        }
+    }
+    /** Exact durable invalidation, not a preference vote. A unique token
+     * prevents an older preparation from acknowledging a concurrent visit,
+     * custody correction, or owner judgement. Never queue unseen originals. */
+    private fun dirty(db:SQLiteDatabase,sha:String,seed:Boolean=false){
+        require(digest.matches(sha))
+        if(seed)db.execSQL("INSERT OR IGNORE INTO prepare_dirty VALUES(?,?,0,0)",arrayOf(sha,UUID.randomUUID().toString()))
+        else db.execSQL("INSERT OR REPLACE INTO prepare_dirty VALUES(?,?,0,?)",arrayOf<Any>(sha,UUID.randomUUID().toString(),System.currentTimeMillis()))
+    }
+    fun changed(c:Context,sha:String){
+        if(!digest.matches(sha)||!c.applicationContext.getDatabasePath("nexus_local_usage.sqlite").isFile)return
+        Store(c).use{h->
+            val db=h.writableDatabase;db.beginTransactionNonExclusive()
+            try{
+                if(db.rawQuery("SELECT 1 FROM source WHERE sha=? UNION SELECT 1 FROM candidate WHERE sha=? LIMIT 1",arrayOf(sha,sha)).use{it.moveToFirst()})
+                    dirty(db,sha)
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
+    }
+    /** One bounded migration pass over retained usage, never the Library.
+     * Newly committed interactions already enter the exact dirty queue. */
+    private fun seed(db:SQLiteDatabase,stop:()->Boolean):Boolean{
+        val after=db.rawQuery("SELECT after_key FROM frontier WHERE slot='prepare-seed'",null).use{q->
+            if(q.moveToFirst())q.getString(0)else ""}
+        if(after=="DONE"||stop())return false
+        val rows=db.rawQuery("""SELECT sha FROM (
+            SELECT sha FROM source WHERE sha IS NOT NULL AND sha>?
+            UNION SELECT sha FROM candidate WHERE sha>?)
+            ORDER BY sha LIMIT 96""",arrayOf(after,after)).use{q->buildList{while(q.moveToNext())add(q.getString(0))}}
+        db.beginTransactionNonExclusive()
+        try{
+            var edge=after
+            for(sha in rows){
+                if(stop())break
+                if(digest.matches(sha))dirty(db,sha,true)
+                edge=sha
+            }
+            if(edge==rows.lastOrNull()||rows.isEmpty()){
+                if(rows.size<96)edge="DONE"
+            }
+            db.execSQL("INSERT OR REPLACE INTO frontier VALUES('prepare-seed',?)",arrayOf(edge))
+            db.setTransactionSuccessful()
+            return edge!=after
+        }finally{db.endTransaction()}
     }
     private fun exact(c:Context,uri:Uri):Ref?=runCatching{
         val local=NexusPlaybackHistory.retainedSha(c,uri)
@@ -136,6 +185,12 @@ internal object NexusUsageEvidence {
                     arrayOf<Any>(r.key,session,surface,observed,observed,if(deliberate)1 else 0,if(action=="choose")1 else 0,
                         if(action=="replay")1 else 0,gain,nextPosition,nextElapsed,if(playback&&playing)1 else 0,
                         duration.coerceAtLeast(0L),position.coerceAtLeast(0L),if(action=="finish")1 else 0))
+                // The exact alias may already have resolved since this UI
+                // observation was captured. Enqueue its current exact SHA.
+                if(deliberate||gain>0L||action=="finish")
+                    db.rawQuery("SELECT sha FROM source WHERE key=? AND sha IS NOT NULL",arrayOf(r.key)).use{q->
+                        if(q.moveToFirst())dirty(db,q.getString(0))
+                    }
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
         }
@@ -156,7 +211,16 @@ internal object NexusUsageEvidence {
         for(row in rows){
             if(stop()||Thread.currentThread().isInterrupted)break
             val sha=resolved(c,row)
-            if(sha!=null)db.execSQL("UPDATE source SET sha=? WHERE key=? AND sha IS NULL",arrayOf(sha,row.key))
+            if(sha!=null){
+                db.beginTransactionNonExclusive()
+                try{
+                    db.execSQL("UPDATE source SET sha=? WHERE key=? AND sha IS NULL",arrayOf(sha,row.key))
+                    db.rawQuery("SELECT sha FROM source WHERE key=? AND sha IS NOT NULL",arrayOf(row.key)).use{q->
+                        if(q.moveToFirst())dirty(db,q.getString(0))
+                    }
+                    db.setTransactionSuccessful()
+                }finally{db.endTransaction()}
+            }
             edge=row.key
         }
         if(rows.size<96&&edge==(rows.lastOrNull()?.key?:after))edge=""
@@ -188,7 +252,7 @@ internal object NexusUsageEvidence {
             NexusPersonalUnderstanding.retractRepresentationsForSource(c,old,"owner-usage-factual:",receipt,System.currentTimeMillis())
             db.beginTransactionNonExclusive()
             try{db.execSQL("UPDATE source SET sha=? WHERE key=? AND sha=?",arrayOf(binding.sha256,row.key,old))
-                db.delete("candidate","sha=?",arrayOf(old));db.setTransactionSuccessful()}
+                db.delete("candidate","sha=?",arrayOf(old));dirty(db,old);dirty(db,binding.sha256);db.setTransactionSuccessful()}
             finally{db.endTransaction()}
             changed=true
         }
@@ -226,52 +290,78 @@ internal object NexusUsageEvidence {
         Store(c).use{h->
             val db=h.writableDatabase;resolvePage(c,db,stop)
             progressed=reconcileBoundPage(c,db,stop)||progressed
-            val after=db.rawQuery("SELECT after_key FROM frontier WHERE slot='prepare'",null).use{q->if(q.moveToFirst())q.getString(0)else ""}
-            val page=db.rawQuery("""SELECT s.sha,SUM(v.actions),COUNT(DISTINCT v.session),MAX(v.last)
-                FROM source s JOIN visit v ON v.ref=s.key WHERE s.sha IS NOT NULL AND s.sha>? AND v.actions>0
-                GROUP BY s.sha HAVING COUNT(DISTINCT v.session)>1
-                AND (SUM(v.actions)>COUNT(DISTINCT v.session) OR SUM(v.progress)>0)
-                ORDER BY s.sha LIMIT 96""",arrayOf(after)).use{q->
-                buildList{while(q.moveToNext())add(Row(q.getString(0),q.getInt(1),q.getInt(2),q.getLong(3)))} }
-            var edge=after
-            for(row in page){
+            progressed=seed(db,stop)||progressed
+            data class Claim(val sha:String,val token:String)
+            val claims=db.rawQuery("SELECT sha,token FROM prepare_dirty WHERE due<=? ORDER BY due,touched DESC,sha LIMIT 24",
+                arrayOf(System.currentTimeMillis().toString())).use{q->buildList{while(q.moveToNext())add(Claim(q.getString(0),q.getString(1)))}}
+            for(claim in claims){
                 if(stop()||Thread.currentThread().isInterrupted)break
-                edge=row.sha
-                val w=currentWork(c,row.sha)?:continue
-                if(NexusPersonalUnderstanding.ownerRating(c,w)==null&&!pendingOwnerDecision(c,db,row.sha)){
-                    // Each surface uses compatible observed quantities only.
-                    // Do not count unchosen automatic plays, seeks as progress,
-                    // or restored offsets. No feature represents appreciation.
-                    data class Sample(val surface:String,val sessions:Int,val actions:Long,val replays:Long,val progress:Long,val duration:Long,val last:Long)
-                    val samples=db.rawQuery("""SELECT v.surface,COUNT(DISTINCT v.session),SUM(v.actions),SUM(v.replays),SUM(v.progress),MAX(v.duration),MAX(v.last)
-                        FROM source s JOIN visit v ON v.ref=s.key WHERE s.sha=? AND v.chosen>0 AND v.actions>0
-                        GROUP BY v.surface HAVING COUNT(DISTINCT v.session)>1""",arrayOf(row.sha)).use{q->
-                        buildList{while(q.moveToNext())add(Sample(q.getString(0),q.getInt(1),q.getLong(2),q.getLong(3),q.getLong(4),q.getLong(5),q.getLong(6)))}}
-                    for(sample in samples){
-                        if(stop())break
-                        val n=sample.sessions.toDouble()
-                        val values=listOf(kotlin.math.ln1p(n),kotlin.math.ln1p(sample.actions/n),kotlin.math.ln1p(sample.replays/n),
-                            if(sample.duration>0)kotlin.math.ln1p(sample.progress.toDouble()/sample.duration/n) else 0.0)
-                        val receipt="local-deliberate-session:"+hash(listOf(row.sha,sample.surface,sample.sessions,sample.actions,sample.replays,sample.progress,sample.duration,sample.last).joinToString(":"))
-                        val r=NexusPersonalUnderstanding.Representation("owner-usage-factual:"+sample.surface,"pre-feedback-v1",row.sha,values,receipt)
-                        if(NexusPersonalUnderstanding.recordExactUsageRepresentation(c,w,r,sample.last))progressed=true
+                try{
+                    val row=db.rawQuery("""SELECT s.sha,SUM(v.actions),COUNT(DISTINCT v.session),MAX(v.last)
+                        FROM source s JOIN visit v ON v.ref=s.key WHERE s.sha=? AND v.actions>0
+                        GROUP BY s.sha HAVING COUNT(DISTINCT v.session)>1
+                        AND (SUM(v.actions)>COUNT(DISTINCT v.session) OR SUM(v.progress)>0)""",arrayOf(claim.sha)).use{q->
+                        if(q.moveToFirst())Row(q.getString(0),q.getInt(1),q.getInt(2),q.getLong(3))else null
                     }
+                    if(row==null){
+                        finish(db,claim.sha,claim.token,null)
+                        progressed=true;continue
+                    }
+                    val w=currentWork(c,row.sha)
+                    if(w==null){defer(db,claim.sha,claim.token);continue}
+                    if(NexusPersonalUnderstanding.ownerRating(c,w)==null&&!pendingOwnerDecision(c,db,row.sha)){
+                        // Each surface uses compatible observed quantities only.
+                        // Do not count unchosen automatic plays, seeks as progress,
+                        // or restored offsets. No feature represents appreciation.
+                        data class Sample(val surface:String,val sessions:Int,val actions:Long,val replays:Long,val progress:Long,val duration:Long,val last:Long)
+                        val samples=db.rawQuery("""SELECT v.surface,COUNT(DISTINCT v.session),SUM(v.actions),SUM(v.replays),SUM(v.progress),MAX(v.duration),MAX(v.last)
+                            FROM source s JOIN visit v ON v.ref=s.key WHERE s.sha=? AND v.chosen>0 AND v.actions>0
+                            GROUP BY v.surface HAVING COUNT(DISTINCT v.session)>1""",arrayOf(row.sha)).use{q->
+                            buildList{while(q.moveToNext())add(Sample(q.getString(0),q.getInt(1),q.getLong(2),q.getLong(3),q.getLong(4),q.getLong(5),q.getLong(6)))}}
+                        for(sample in samples){
+                            if(stop())break
+                            val n=sample.sessions.toDouble()
+                            val values=listOf(kotlin.math.ln1p(n),kotlin.math.ln1p(sample.actions/n),kotlin.math.ln1p(sample.replays/n),
+                                if(sample.duration>0)kotlin.math.ln1p(sample.progress.toDouble()/sample.duration/n) else 0.0)
+                            val receipt="local-deliberate-session:"+hash(listOf(row.sha,sample.surface,sample.sessions,sample.actions,sample.replays,sample.progress,sample.duration,sample.last).joinToString(":"))
+                            val r=NexusPersonalUnderstanding.Representation("owner-usage-factual:"+sample.surface,"pre-feedback-v1",row.sha,values,receipt)
+                            if(NexusPersonalUnderstanding.recordExactUsageRepresentation(c,w,r,sample.last))progressed=true
+                        }
+                    }
+                    if(stop()||Thread.currentThread().isInterrupted)break
+                    val suppressed=db.rawQuery("SELECT 1 FROM disposition WHERE sha=?",arrayOf(row.sha)).use{it.moveToFirst()}
+                    val eligible=!suppressed&&!NexusPersonalUnderstanding.hasConfirmedConsumption(c,row.sha)&&
+                        NexusPersonalUnderstanding.ownerRating(c,w)==null&&!pendingOwnerDecision(c,db,row.sha)
+                    finish(db,claim.sha,claim.token,if(eligible)row to w.domain else null)
+                    progressed=true
+                }catch(_:Exception){
+                    if(stop())break
+                    defer(db,claim.sha,claim.token)
                 }
-                val suppressed=db.rawQuery("SELECT 1 FROM disposition WHERE sha=?",arrayOf(row.sha)).use{it.moveToFirst()}
-                if(suppressed||NexusPersonalUnderstanding.hasConfirmedConsumption(c,row.sha)||NexusPersonalUnderstanding.ownerRating(c,w)!=null||pendingOwnerDecision(c,db,row.sha)){
-                    if(db.delete("candidate","sha=?",arrayOf(row.sha))>0)progressed=true
-                    continue
-                }
-                val known=db.rawQuery("SELECT domain,actions,sessions,last FROM candidate WHERE sha=?",arrayOf(row.sha)).use{q->
-                    q.moveToFirst()&&q.getString(0)==w.domain&&q.getInt(1)==row.actions&&q.getInt(2)==row.sessions&&q.getLong(3)==row.last
-                }
-                if(!known){db.execSQL("INSERT OR REPLACE INTO candidate VALUES(?,?,?,?,?)",arrayOf<Any>(row.sha,w.domain,row.actions,row.sessions,row.last));progressed=true}
             }
-            if(page.size<96&&edge==(page.lastOrNull()?.sha?:after))edge=""
-            db.execSQL("INSERT OR REPLACE INTO frontier VALUES('prepare',?)",arrayOf(edge))
-            if(edge.isNotEmpty()&&edge!=after)progressed=true
         }
         return progressed
+    }
+    private fun defer(db:SQLiteDatabase,sha:String,token:String){
+        // Device/descriptor unavailability is not a negative judgement.
+        db.execSQL("UPDATE prepare_dirty SET due=? WHERE sha=? AND token=?",arrayOf<Any>(
+            System.currentTimeMillis()+15*60_000L,sha,token))
+    }
+    private fun finish(db:SQLiteDatabase,sha:String,token:String,prepared:Pair<Row,String>?){
+        db.beginTransactionNonExclusive()
+        try{
+            val current=db.rawQuery("SELECT 1 FROM prepare_dirty WHERE sha=? AND token=?",arrayOf(sha,token)).use{it.moveToFirst()}
+            if(current){
+                if(prepared==null)db.delete("candidate","sha=?",arrayOf(sha))
+                else{
+                    val (row,domain)=prepared
+                    db.execSQL("INSERT OR REPLACE INTO candidate VALUES(?,?,?,?,?)",arrayOf<Any>(
+                        sha,domain,row.actions,row.sessions,row.last))
+                }
+                db.delete("prepare_dirty","sha=? AND token=?",arrayOf(sha,token))
+            }
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
     }
     fun pending(c:Context,limit:Int,stop:()->Boolean,excludedSha:Set<String> = emptySet()):List<Candidate>{
         require(limit>0)
@@ -301,8 +391,13 @@ internal object NexusUsageEvidence {
     }
     fun dismiss(c:Context,sourceSha:String){
         require(digest.matches(sourceSha))
-        Store(c).use{h->h.writableDatabase.execSQL("INSERT OR REPLACE INTO disposition VALUES(?,?,?,NULL)",
-            arrayOf<Any>(sourceSha,"dismissed",System.currentTimeMillis()))}
+        Store(c).use{h->
+            val db=h.writableDatabase;db.beginTransactionNonExclusive()
+            try{
+                db.execSQL("INSERT OR REPLACE INTO disposition VALUES(?,?,?,NULL)",arrayOf<Any>(sourceSha,"dismissed",System.currentTimeMillis()))
+                db.delete("candidate","sha=?",arrayOf(sourceSha));dirty(db,sourceSha);db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
     }
     /** The caller is an actual explicit Nexus owner choice, never the
      * automatic session ledger. Preserve the same immutable owner-event
@@ -315,8 +410,13 @@ internal object NexusUsageEvidence {
             authority.getLong("revision"),authority.getString("knowledgeAuthority")){source->
             NexusPreferenceEvidence.verifiedLibraryDescriptor(c,source,true)
         }
-        Store(c).use{h->h.writableDatabase.execSQL("INSERT OR REPLACE INTO disposition VALUES(?,?,?,?)",
-            arrayOf<Any>(sha,"confirmed",observedAt,eventId))}
+        Store(c).use{h->
+            val db=h.writableDatabase;db.beginTransactionNonExclusive()
+            try{
+                db.execSQL("INSERT OR REPLACE INTO disposition VALUES(?,?,?,?)",arrayOf<Any>(sha,"confirmed",observedAt,eventId))
+                db.delete("candidate","sha=?",arrayOf(sha));dirty(db,sha);db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
         NexusPreferenceEvidence.nudge(c)
     }
 }

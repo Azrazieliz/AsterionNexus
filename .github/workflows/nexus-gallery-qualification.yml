@@ -61,6 +61,7 @@ jobs:
           python3 scripts/test_nexus_federated_sql.py
           python3 scripts/test_nexus_rating_source.py
           python3 scripts/test_nexus_preference_agenda.py
+          python3 scripts/test_nexus_usage_incremental.py
           python3 scripts/test_admit_asterion_runtime.py
           python3 scripts/test_nexus_core_analysis_recovery_wiring.py
       - name: Keep source and physical qualification distinct
