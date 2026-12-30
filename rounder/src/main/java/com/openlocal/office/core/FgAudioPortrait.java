@@ -116,7 +116,6 @@ final class FgAudioPortrait implements Player.Listener,AutoCloseable {
         Button changeMode=action("End: "+mode.get(),change);
         changeMode.setOnClickListener(v->{change.run();changeMode.setText("End: "+mode.get());});
         tools.addView(changeMode);
-        tools.addView(action("Tracks",trackPicker));
         if(details!=null)tools.addView(action("Details",details));
         strip.addView(tools,new FrameLayout.LayoutParams(-2,-2));
         stack.addView(strip,new LinearLayout.LayoutParams(-1,-2));

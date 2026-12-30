@@ -8,7 +8,7 @@ import android.database.sqlite.SQLiteOpenHelper
 /** Incremental discovery cursor, not a second taxonomy authority. A record
  * here only says an exact provider item was already reconciled with the
  * writer named by the watch; the signed K07 retains the actual CH record. */
-internal class NexusK07RosterLedger(c:Context):SQLiteOpenHelper(c,"nexus-k07-roster-ledger.db",null,3) {
+internal class NexusK07RosterLedger(c:Context):SQLiteOpenHelper(c,"nexus-k07-roster-ledger.db",null,4) {
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("CREATE TABLE roster_seen(watch TEXT NOT NULL, work TEXT NOT NULL, external_id TEXT NOT NULL, canonical_id TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(watch,work,external_id))")
         db.execSQL("CREATE TABLE roster_scanned(watch TEXT NOT NULL, work TEXT NOT NULL, PRIMARY KEY(watch,work))")
@@ -16,13 +16,17 @@ internal class NexusK07RosterLedger(c:Context):SQLiteOpenHelper(c,"nexus-k07-ros
         createPostings(db)
     }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-        require(oldVersion in 1..2&&newVersion==3)
+        require(oldVersion in 1..3&&newVersion==4)
         if(oldVersion==1){
             db.execSQL("ALTER TABLE roster_seen ADD COLUMN revision INTEGER NOT NULL DEFAULT 0")
             db.execSQL("CREATE TABLE roster_scanned(watch TEXT NOT NULL, work TEXT NOT NULL, PRIMARY KEY(watch,work))")
             db.execSQL("CREATE TABLE roster_bindings(watch TEXT NOT NULL, work TEXT NOT NULL, external_id TEXT NOT NULL, canonical_id TEXT NOT NULL, PRIMARY KEY(watch,work,external_id,canonical_id))")
         }
-        createPostings(db)
+        if(oldVersion<3)createPostings(db) else createKnowledgeFrontier(db)
+    }
+    private fun createKnowledgeFrontier(db:SQLiteDatabase){
+        db.execSQL("CREATE INDEX IF NOT EXISTS roster_knowledge_paging ON roster_indexed(watch,work,canonical_id)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS roster_knowledge_frontier(watch TEXT NOT NULL, work TEXT NOT NULL, revision TEXT NOT NULL,last_id TEXT NOT NULL,complete INTEGER NOT NULL, PRIMARY KEY(watch,work))")
     }
     private fun createPostings(db:SQLiteDatabase){
         for(table in listOf("roster_indexed","roster_index_stage")){
@@ -30,6 +34,7 @@ internal class NexusK07RosterLedger(c:Context):SQLiteOpenHelper(c,"nexus-k07-ros
         }
         db.execSQL("CREATE TABLE roster_blocked(watch TEXT NOT NULL, work TEXT NOT NULL, external_id TEXT NOT NULL, PRIMARY KEY(watch,work,external_id))")
         db.execSQL("CREATE TABLE roster_index_snapshot(watch TEXT NOT NULL, work TEXT NOT NULL, revision TEXT NOT NULL, PRIMARY KEY(watch,work))")
+        createKnowledgeFrontier(db)
     }
     fun beginPostings(watch:String,work:String){
         writableDatabase.delete("roster_index_stage","watch=? AND work=?",arrayOf(watch,work))
@@ -71,6 +76,30 @@ internal class NexusK07RosterLedger(c:Context):SQLiteOpenHelper(c,"nexus-k07-ros
             db.insertWithOnConflict("roster_index_snapshot",null,snapshot,SQLiteDatabase.CONFLICT_REPLACE)
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
+    }
+    /** Recover every admitted existing K07 roster entry without Gallery
+     * media. A completed signed snapshot is read in stable bounded pages;
+     * duplicate/conflicted external bindings cannot enqueue a Character. */
+    data class KnowledgeFrontier(val revision:String,val last:String,val complete:Boolean)
+    fun knowledgeFrontier(watch:String,work:String,revision:String):KnowledgeFrontier{
+        val state=readableDatabase.rawQuery("SELECT revision,last_id,complete FROM roster_knowledge_frontier WHERE watch=? AND work=?",
+            arrayOf(watch,work)).use{r->if(r.moveToFirst())KnowledgeFrontier(r.getString(0),r.getString(1),r.getInt(2)!=0)else null}
+        return state?.takeIf{it.revision==revision}?:KnowledgeFrontier(revision,"",false)
+    }
+    fun knowledgePage(watch:String,work:String,state:KnowledgeFrontier,limit:Int):List<String>{
+        require(limit>0&&snapshotRevision(watch,work)==state.revision)
+        return readableDatabase.rawQuery("""SELECT DISTINCT i.canonical_id FROM roster_indexed i
+            WHERE i.watch=? AND i.work=? AND i.canonical_id>? AND i.admissible=1
+            AND NOT EXISTS(SELECT 1 FROM roster_blocked b WHERE b.watch=i.watch AND b.work=i.work AND b.external_id=i.external_id)
+            AND (SELECT COUNT(*) FROM roster_indexed a WHERE a.watch=i.watch AND a.work=i.work AND a.external_id=i.external_id)=1
+            ORDER BY i.canonical_id LIMIT ?""",arrayOf(watch,work,state.last,limit.toString())).use{r->buildList{
+            while(r.moveToNext())add(r.getString(0))
+        }}
+    }
+    fun knowledgeAdvance(watch:String,work:String,state:KnowledgeFrontier,rows:List<String>,limit:Int){
+        check(snapshotRevision(watch,work)==state.revision)
+        writableDatabase.execSQL("INSERT OR REPLACE INTO roster_knowledge_frontier VALUES(?,?,?,?,?)",
+            arrayOf<Any>(watch,work,state.revision,rows.lastOrNull()?:state.last,if(rows.size<limit)1 else 0))
     }
     data class Legacy(val external:String,val canonical:String)
     // Old sourceRecord/evidence links can predate the incoming index. Only

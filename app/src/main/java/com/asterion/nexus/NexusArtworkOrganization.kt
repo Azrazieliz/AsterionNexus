@@ -16,7 +16,8 @@ object NexusArtworkOrganization{
     fun install(c:Context){
         val app=c.applicationContext
         StandaloneRuntime.installNexusCloudArtworkMover{request->route(app,request)}
-        StandaloneRuntime.installNexusArtworkCategoryEvidence{pin->NexusArtworkCategoryEvidence.category(app,pin)}
+        StandaloneRuntime.installNexusArtworkCategoryEvidence{pin->NexusArtworkCategoryEvidence.category(app,pin)
+            ?:NexusAcquiredOrganization.acquiredArtworkCategory(app,pin)}
         StandaloneRuntime.installNexusArtworkCategoryPrediction{pin,ref,evidence->NexusE08CategoryReadout.observe(app,pin,ref,evidence)}
     }
     internal fun sequence(names:List<String>,prefix:String,extension:String):Int{
@@ -34,7 +35,7 @@ object NexusArtworkOrganization{
         val root=when(category){"artwork"->artworkRoot;"cosplay"->cosplayRoot;else->null}
         // Retain already organized physical subfolders. Unknown media type
         // does not imply a category mismatch or authorize a guessed move.
-        return if(root==null||currentParent==root||inside(currentParent,root))currentParent else root
+        return if(category=="cosplay"&&root!=null)root else if(root==null||currentParent==root||inside(currentParent,root))currentParent else root
     }
 
     @Synchronized private fun route(c:Context,r:StandaloneRuntime.NexusCloudArtworkRequest):Map<String,Any>{
@@ -83,9 +84,25 @@ object NexusArtworkOrganization{
                 root.takeIf{category=="cosplay"}?.first,category)
             val targetId=if(root!=null&&target==root.first)root.second
                 else cloud.directoryIdentity(selected.scope,target)
-            fun current()=!stop()&&StandaloneRuntime.nexusRatingSource(r.imageId)==pin
+            // The visual Character decision and the actual acquisition
+            // performer association are separate authorities. Never turn
+            // a publisher account or a series title into a real person.
+            val selection=com.openlocal.office.core.FgCloudRevision.Selection(selected.path,remote.fsId,remote.bytes,
+                pin.modified?:return blocked("Exact artwork revision unavailable"),remote.md5)
+            val cosplayer=if(category=="cosplay")NexusAcquiredOrganization.cosplayer(c,selected.scope,selection)
+                ?:NexusCanonicalNaming.known(c,r.sha)?.takeIf{it.kind=="cosplay"}?.cosplayer
+                ?:return blocked("Cosplayer identity is unresolved") else null
+            val prefix=if(cosplayer!=null){
+                val character=r.folders.lastOrNull()
+                if(r.folders.size!=2||character==null||r.prefix!=character+" - "+r.folders.first())
+                    return blocked("Cosplay Character identity is unresolved")
+                character+" - "+cosplayer
+            }else r.prefix
+            fun current()=!stop()&&StandaloneRuntime.nexusRatingSource(r.imageId)==pin&&
+                (cosplayer==null||cosplayer==(NexusAcquiredOrganization.cosplayer(c,selected.scope,selection)
+                    ?:NexusCanonicalNaming.known(c,r.sha)?.takeIf{it.kind=="cosplay"}?.cosplayer))
             val name=selected.path.substringAfterLast('/')
-            val oldCounter=canonicalCounter(name,r.prefix,r.extension)
+            val oldCounter=canonicalCounter(name,prefix,r.extension)
             if(parent==target&&oldCounter!=null){
                 check(current()&&!NexusCloudOperations.pendingConflicts(c,selected.scope,listOf(selected.path))){
                     "Artwork operation needs reconciliation"
@@ -98,7 +115,7 @@ object NexusArtworkOrganization{
                     "folder" to target,"source_cleanup_pending" to false)
             }
             val companions=NexusAutomaticOrganization.Companions(listOf(name))
-            var sequence=NexusCanonicalNaming.Numbering(r.prefix,r.extension,true)
+            var sequence=NexusCanonicalNaming.Numbering(prefix,r.extension,true)
             val stem=name.substringBeforeLast('.').trimEnd()
             fun catalog(folder:String,terms:Array<String>,consume:(String,Long)->Unit):Boolean{
                 val epoch=cloud.directoryObservationEpoch(selected.scope,folder)
@@ -116,13 +133,13 @@ object NexusArtworkOrganization{
                 if(parent==target)sequence.accept(candidate)
             }
             val sourceFromCatalogue=stem.isNotEmpty()&&catalog(parent,
-                if(parent==target)arrayOf(stem,r.prefix) else arrayOf(stem),::sourceName)
+                if(parent==target)arrayOf(stem,prefix) else arrayOf(stem),::sourceName)
             if(!sourceFromCatalogue)NexusOrganizationListing.walk(c,cloud,selected.scope,parent,::stopFast){_,row->
                 if(!row.folder)sourceName(row.name,row.id) else if(parent==target)sequence.accept(row.name)
             }
             check(current()){"Recognition or the original changed"}
             if(companions.protects(name))return blocked("This original has companion files. Review them together.")
-            val targetFromCatalogue=if(parent==target)sourceFromCatalogue else catalog(target,arrayOf(r.prefix)){candidate,_->sequence.accept(candidate)}
+            val targetFromCatalogue=if(parent==target)sourceFromCatalogue else catalog(target,arrayOf(prefix)){candidate,_->sequence.accept(candidate)}
             if(parent!=target&&!targetFromCatalogue)NexusOrganizationListing.walk(c,cloud,selected.scope,target,::stopFast,expectedParentId=targetId){_,row->
                 sequence.accept(row.name)
             }
@@ -131,14 +148,14 @@ object NexusArtworkOrganization{
             // provider cannot prove this exact candidate free, obtain the
             // live destination list once instead of issuing a doomed move.
             if(targetFromCatalogue&&!runCatching{cloud.confirmedPathAbsent(selected.scope,
-                    NexusCloudOperations.target(target,r.prefix+" "+counter+"."+r.extension))}.getOrDefault(false)){
-                sequence=NexusCanonicalNaming.Numbering(r.prefix,r.extension,true)
+                    NexusCloudOperations.target(target,prefix+" "+counter+"."+r.extension))}.getOrDefault(false)){
+                sequence=NexusCanonicalNaming.Numbering(prefix,r.extension,true)
                 NexusOrganizationListing.walk(c,cloud,selected.scope,target,::stopFast,expectedParentId=targetId,refresh=true){_,row->
                     sequence.accept(row.name)
                 }
                 counter=sequence.next()
             }
-            val filename=r.prefix+" "+counter+"."+r.extension
+            val filename=prefix+" "+counter+"."+r.extension
             check(filename.length<=255&&filename.toByteArray(Charsets.UTF_8).size<=255){"Canonical filename exceeds provider limit"}
             val targetPath=NexusCloudOperations.target(target,filename)
             check(current()&&cloud.directoryIdentity(selected.scope,target)==targetId&&current()){"Artwork destination changed"}

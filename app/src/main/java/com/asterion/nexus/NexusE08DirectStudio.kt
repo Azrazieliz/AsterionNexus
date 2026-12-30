@@ -107,6 +107,7 @@ internal object NexusE08DirectEvidence {
     fun lines(record:JSONObject):List<String> = buildList{
         val body=record.getJSONObject("evidence")
         CoreE08ReviewPriority.publicationHint(body)?.let{add(it)}
+        CoreE08ReviewPriority.cosplayerHint(body)?.let{add(it)}
         if(body.optString("interpretation")=="review-only-raw-ordinary-motifs"){
             val result=body.getJSONObject("rawReview")
             val motifs=result.getJSONArray("ordinaryMotifs")
@@ -175,6 +176,7 @@ internal object NexusE08DirectEvidence {
         val subjects=body.optJSONArray("subjects")?:JSONArray()
         for(i in 0 until subjects.length()){
             val subject=subjects.getJSONObject(i);val label="Subject "+(i+1)
+            CoreE08ReviewPriority.calibratedComparisonHint(body,i)?.let{add(label+" · "+it)}
             val members=subject.optJSONArray("members")?:continue
             if(subject.isNull("identity")){
                 val hint=CoreE08ReviewPriority.consensus(members)
@@ -204,8 +206,10 @@ internal object NexusE08DirectEvidence {
             val row=ordinaryAttributes.getJSONObject(i)
             if(row.opt("candidateOnly")!=true||row.opt("semanticLabelEstablished")!=false||row.opt("heldUsedByFit")!=false)continue
             val subject=row.optString("scope")=="subject"
-            if(subject&&row.opt("identityDisjointHeld")!=true)continue
-            add((if(subject)"Sole subject" else "Illustration")+" · held "+(if(subject)"cross-Character" else "source")+" visual contrast · "+
+            val subjectIndex=row.optInt("subjectIndex",-1)
+            if(subject&&(row.opt("identityDisjointHeld")!=true||subjectIndex<0||
+                    CoreE08ReviewPriority.subjectRegionMap(body)[row.optInt("matchedRegion",-1)]!=subjectIndex))continue
+            add((if(subject)"Subject "+(subjectIndex+1) else "Illustration")+" · held "+(if(subject)"cross-Character" else "source")+" visual contrast · "+
                 row.getString("name")+" ("+row.getString("term")+") · Review only")
         }
         val ordinaryCandidates=body.optJSONObject("ordinaryIdentityCandidates")?.optJSONArray("candidates")?:JSONArray()

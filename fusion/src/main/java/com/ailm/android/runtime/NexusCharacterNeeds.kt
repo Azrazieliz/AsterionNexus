@@ -134,13 +134,13 @@ class NexusCharacterNeeds(private val store:LocalDatabase){
         try{
             db.compileStatement("""INSERT OR IGNORE INTO nexus_character_need(series,character)
                 SELECT ?,? WHERE NOT EXISTS(SELECT 1 FROM nexus_character_knowledge_task WHERE series=? AND character=?
-                    AND (namespace IS NOT NULL OR state NOT IN ('awaiting-evidence','waiting-public-source','awaiting-public-authorization')))""").use{sql->
+                    AND (namespace IS NOT NULL OR state NOT IN ('awaiting-evidence','waiting-public-source','awaiting-public-authorization','waiting-roster-reference')))""").use{sql->
                 for((series,character) in entries){
                     require(series.matches(Regex("SE[0-9]+(?:-[0-9]+)?"))&&character.matches(Regex("CH[0-9]+(?:-[0-9]+)?")))
                     sql.bindString(1,series);sql.bindString(2,character);sql.bindString(3,series);sql.bindString(4,character)
                     sql.executeInsert()
                     db.execSQL("""UPDATE nexus_character_knowledge_task SET next_attempt=0 WHERE series=? AND character=? AND namespace IS NULL
-                        AND state IN ('awaiting-evidence','waiting-public-source','awaiting-public-authorization')""",arrayOf(series,character))
+                        AND state IN ('awaiting-evidence','waiting-public-source','awaiting-public-authorization','waiting-roster-reference')""",arrayOf(series,character))
                 }
             }
             db.setTransactionSuccessful()

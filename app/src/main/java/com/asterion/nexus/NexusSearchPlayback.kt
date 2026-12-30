@@ -18,7 +18,7 @@ import java.io.InterruptedIOException
  */
 internal object NexusSearchPlayback {
     data class Ready(val item:NexusFileOpen.PlaybackItem,val token:String)
-    private fun active(){if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Search playlist cancelled")}
+    private fun active(){if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Search playback queue cancelled")}
     fun prepare(c:Context,selected:FolderMatch,exact:Uri,query:NexusCloudFilenameQuery,displayed:List<FolderMatch>):Ready {
         val scope=selected.account.scope
         val family=selected.mime.substringBefore('/')
@@ -54,7 +54,7 @@ internal object NexusSearchPlayback {
                             }
                             db.setTransactionSuccessful()
                         }finally{db.endTransaction()}
-                        if(NexusPhoneBudget.spendable(directory)<temp.length())throw IOException("Insufficient space for complete search playlist metadata")
+                        if(NexusPhoneBudget.spendable(directory)<temp.length())throw IOException("Insufficient space for complete search playback queue metadata")
                         after=page.nextAfter.orEmpty()
                     }while(after.isNotEmpty())
                 }

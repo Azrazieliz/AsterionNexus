@@ -28,16 +28,17 @@ internal object NexusEpisodeEncodedContent {
     /** Read actual packet clocks, flags and order of each track. No table of
      * timestamps or frames resides in heap. The raw sample proof separately
      * certifies the physical MP4 packet extents and actual audio bytes. */
-    private fun clocks(file:File,ranges:List<Pair<Long,Long>>,stop:()->Boolean):Clocks{
+    private fun clocks(file:File,ranges:List<Pair<Long,Long>>,stop:()->Boolean,indices:List<Int>?=null):Clocks{
         require(ranges.isNotEmpty());var duration=0L
         for((from,until) in ranges){require(from==duration&&until>from);duration=until}
-        return clocksIndependently(file,ranges,duration,stop)
+        return clocksIndependently(file,ranges,duration,stop,indices)
     }
-    private fun clocksIndependently(file:File,ranges:List<Pair<Long,Long>>,duration:Long,stop:()->Boolean):Clocks{
+    private fun clocksIndependently(file:File,ranges:List<Pair<Long,Long>>,duration:Long,stop:()->Boolean,indices:List<Int>?):Clocks{
         val header=MediaExtractor();val formats=try{header.setDataSource(file.absolutePath);(0 until header.trackCount).map{header.getTrackFormat(it)}}finally{header.release()}
-        require(formats.size in 1..2)
+        val selected=indices?:formats.indices.toList()
+        require(selected.size in 1..2&&selected.distinct().size==selected.size&&selected.all{it in formats.indices})
         var video:PacketClock?=null;var audio:PacketClock?=null
-        for(track in formats.indices){
+        for(track in selected){
             val format=formats[track];val mime=format.getString(MediaFormat.KEY_MIME)
             require(mime in setOf("video/avc","audio/mp4a-latm")&&format.getLong(MediaFormat.KEY_DURATION)==duration)
             val hashes=List(ranges.size){MessageDigest.getInstance("SHA-256")};val counts=LongArray(ranges.size);var previousSegment=0
@@ -57,9 +58,16 @@ internal object NexusEpisodeEncodedContent {
         return Clocks(checkNotNull(video),audio)
     }
     private data class Complete(val clocks:Clocks,val metadata:NexusDownloadV11MediaEvidence.AssemblyMetadata)
-    private fun inspect(file:File,ranges:List<Pair<Long,Long>>,stop:()->Boolean):Complete{
-        val clock=clocks(file,ranges,stop)
-        val facts=NexusDownloadV11MediaEvidence.inspectAssemblyMetadata(file,clock.video.counts,clock.audio?.counts,stop)
+    private fun inspect(file:File,ranges:List<Pair<Long,Long>>,stop:()->Boolean,indices:List<Int>?=null):Complete{
+        val clock=clocks(file,ranges,stop,indices)
+        val ids=if(indices==null)null else MediaExtractor().let{extractor->
+            try{extractor.setDataSource(file.absolutePath);indices.map{index->
+                val format=extractor.getTrackFormat(index)
+                require(format.containsKey("track-id"))
+                format.getInteger("track-id").also{require(it>0)}
+            }.toSet().also{require(it.size==indices.size)}}finally{extractor.release()}
+        }
+        val facts=NexusDownloadV11MediaEvidence.inspectAssemblyMetadata(file,clock.video.counts,clock.audio?.counts,stop,ids)
         return Complete(clock,facts)
     }
     fun certify(sources:List<NexusVideoExport.Source>,spans:List<NexusEpisodeRetirementProof.Span>,output:File,
@@ -68,15 +76,15 @@ internal object NexusEpisodeEncodedContent {
         var clock=0L
         for(i in sources.indices){val source=sources[i];val span=spans[i];val duration=Math.multiplyExact(source.duration,1000L)
             require(span.sha==source.item.sha256&&span.from==0L&&span.until==duration&&span.outputFrom==clock&&
-                span.outputUntil-span.outputFrom==duration&&source.otherTracks==0&&source.audioTracks.size<=1&&
-                span.audioTrack==(source.audioTracks.singleOrNull()?.index?:-1));clock=span.outputUntil}
+                span.outputUntil-span.outputFrom==duration&&
+                span.audioTrack==(source.audioTracks.firstOrNull()?.index?:-1));clock=span.outputUntil}
         val targetStamp=stamp(output);val ranges=spans.map{it.outputFrom to it.outputUntil};val target=inspect(output,ranges,stop)
         // Metadata and full raw AAC payload comparison is deliberately
         // first. Most ordinary lossy encodes cannot pass this subset;
         // do not spend a full video decode session on those cases.
         val priors=sources.map{stamp(it.file)}
         val originals=sources.mapIndexed{i,source->active(stop);val span=spans[i]
-            val length=span.outputUntil-span.outputFrom;val actual=inspect(source.file,listOf(0L to length),stop)
+            val length=span.outputUntil-span.outputFrom;val actual=inspect(source.file,listOf(0L to length),stop,listOf(source.videoTrack,span.audioTrack).filter{it>=0})
             val a=actual.metadata;val b=target.metadata
             require(a.geometry==b.geometry&&a.global==b.global&&a.videoMetadata==b.videoMetadata&&a.audioMetadata==b.audioMetadata)
             require(actual.clocks.video.counts.single()==target.clocks.video.counts[i]&&actual.clocks.video.clocks.single()==target.clocks.video.clocks[i]&&a.videoSides.single()==b.videoSides[i])

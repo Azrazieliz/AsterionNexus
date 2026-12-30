@@ -242,6 +242,12 @@ internal object NexusLibraryStyleDiscovery {
             db.execSQL("UPDATE ${prefix}groups SET due=?,state=?,attempt=? WHERE cohort=?",
                 arrayOf<Any>(if(delay==Long.MAX_VALUE)Long.MAX_VALUE else System.currentTimeMillis()+delay,value,attempt,cohort))
         }
+        val current=NexusKnowledgeFiles.current(c,ns)
+        if(current==null){
+            // Preserve all observations already enrolled, without reopening
+            // media merely to establish a prohibited creation candidate.
+            state("observed-only",Long.MAX_VALUE);return@use true
+        }
         val search=select(c,db,cohort,s)
         val selected=search.views
         if(selected.size<3){
@@ -255,12 +261,6 @@ internal object NexusLibraryStyleDiscovery {
             .put("selectionOriginal",originals.last()).put("artistIdentityEstablished",false)
             .put("independentlyAccepted",false)
         val batch=p.digest(proof)
-        val current=NexusKnowledgeFiles.current(c,ns)
-        if(current==null){
-            // Preserve the observations, but a media cohort is not authority
-            // to create a new Theme or Art Style Knowledge file.
-            state("observed-only",Long.MAX_VALUE,batch);return@use true
-        }
         if(current!=null&&current.optJSONObject("autonomousStudy")?.optString("group")!=cohort){
             state("namespace-conflict",Long.MAX_VALUE,batch);return@use changed
         }

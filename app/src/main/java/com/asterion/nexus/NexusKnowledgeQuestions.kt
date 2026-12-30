@@ -49,6 +49,20 @@ internal object NexusKnowledgeQuestions {
             try{s.throwIfCanceled();use(reader)}finally{s.setOnCancelListener(null)}
         }
     }
+    /** Gallery's read-only catalog projection. The exact K07 pin is
+     * verified by the same reader as ordinary Knowledge consultation;
+     * this grants no construction, edit or inference authority. */
+    internal fun <T> galleryTaxonomy(c:Context,pin:NexusPrivateReviewSource.Binding,s:CancellationSignal,use:(NativePackage)->T):T {
+        require(pin.profile=="K07"&&pin.kind in setOf("first","knowledge"))
+        return open(c,pin,s){native->
+            val cap=JSONObject(native.request("""{"method":"capabilities"}"""))
+            require(cap.getString("authority")=="Authorized"&&cap.getString("profile")=="K07"&&
+                cap.getString("namespace")==pin.namespace&&cap.getString("revision")==pin.revision&&
+                !cap.getBoolean("compute")&&!cap.getBoolean("edit"))
+            use(native)
+        }
+    }
+
     /** Exact signed read-only catalog lease for Creator teaching. The
      * callback cannot open an editor or inherit the living writer key. */
     internal fun <T> creatorTaxonomyStudy(c:Context,pin:NexusPrivateReviewSource.Binding,s:CancellationSignal,use:(NativePackage)->T):T{

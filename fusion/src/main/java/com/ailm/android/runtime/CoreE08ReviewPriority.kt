@@ -73,6 +73,102 @@ object CoreE08ReviewPriority{
             " · not visually identified"
     }
 
+    fun cosplayerHint(evidence:JSONObject):String?{
+        val row=evidence.optJSONObject("publicationCosplayerCandidate")?:return null
+        if(row.optString("schema")!="nexus.e08-current-cosplay-publication-credit/1"||
+            row.optString("source")!=evidence.optJSONObject("original")?.optString("sha256")||
+            !row.optString("publicationRevision").matches(Regex("[a-f0-9]{64}"))||
+            row.opt("sourceLevelOnly")!=true||row.opt("identityAccepted")!=false||
+            row.opt("confidenceCalibrated")!=false||row.opt("canonicalWrite")!=false||
+            row.opt("automaticFilingAuthority")!=false||row.opt("fictionalCharacterEstablished")!=false)return null
+        return row.optString("name").takeIf{it.isNotBlank()}?.let{
+            "Download cosplay performer credit · $it · independent of fictional Character recognition"
+        }
+    }
+
+    /** Exact grounded native group membership, not inferred assignment.
+     * A shared region, missing partition or changed subject ID abstains.
+     * This permits distinct subject-local Review candidates in one image. */
+    fun subjectRegionMap(evidence:JSONObject):Map<Int,Int>{
+        if(evidence.optString("interpretation")!="grounded-interpretation")return emptyMap()
+        val subjects=evidence.optJSONArray("subjects")?:return emptyMap()
+        val learned=evidence.optJSONObject("learnedFeatures")?:return emptyMap()
+        val groups=learned.optJSONArray("subjects")?:return emptyMap()
+        if(groups.length()!=subjects.length()||learned.optInt("groupCount",-1)!=groups.length())return emptyMap()
+        val assigned=linkedMapOf<Int,Int>()
+        val conflicted=hashSetOf<Int>();val indices=hashSetOf<Int>()
+        for(i in 0 until groups.length()){
+            val group=groups.optJSONObject(i)?:return emptyMap()
+            val index=group.optInt("subjectIndex",-1)
+            val actual=subjects.optJSONObject(index)?:return emptyMap()
+            val identity=group.optString("subject")
+            if(!indices.add(index)||identity.isBlank()||actual.optString("subject")!=identity)return emptyMap()
+            val regions=group.optJSONArray("regions")?:return emptyMap()
+            for(j in 0 until regions.length()){
+                val region=regions.optInt(j,-1)
+                if(region<0)return emptyMap()
+                val old=assigned.putIfAbsent(region,index)
+                if(old!=null&&old!=index)conflicted.add(region)
+            }
+        }
+        conflicted.forEach{assigned.remove(it)}
+        return assigned
+    }
+
+    /** Report actual independently calibrated pairwise candidate comparisons,
+     * never an invented subject-level or catalogue posterior. A small runner
+     * margin can leave identity uncertain even with a large leading score. */
+    fun calibratedComparisonHint(evidence:JSONObject,index:Int):String?{
+        val proof=evidence.optJSONObject("identityCalibrationReview")?:return null
+        if(proof.optString("schema")!="nexus.e08-independent-pairwise-calibration-review/1"||
+            proof.optString("source")!=evidence.optJSONObject("original")?.optString("sha256")||
+            proof.opt("independent")!=true||proof.opt("catalogPosteriorAvailable")!=false||
+            proof.optString("scoreScope")!="binary-pairwise-candidate-compatibility"||
+            !proof.optString("evidence").matches(Regex("[a-f0-9]{64}")))return null
+        val revision=proof.optString("revision").takeIf{it.isNotBlank()}?:return null
+        val subject=evidence.optJSONArray("subjects")?.optJSONObject(index)?:return null
+        val members=subject.optJSONArray("members")?:return null
+        if(members.length()==0)return null
+        val leaders=hashSetOf<String>();val scores=mutableListOf<Double>();val margins=mutableListOf<Double>()
+        var complete=true;var missing=0L
+        for(i in 0 until members.length()){
+            val member=members.optJSONObject(i)?:return null
+            val open=member.optJSONObject("openSetHypothesis")?:return null
+            if(member.opt("canonical_write")!=false||member.optString("calibration")!=revision||
+                open.optString("candidateCalibration")!=revision||open.optString("candidateScoreScope")!=proof.optString("scoreScope")||
+                open.opt("catalogPosteriorAvailable")!=false)return null
+            val absent=open.optLong("missingCandidateComparisons",-1)
+            if(absent<0||absent>Long.MAX_VALUE-missing)return null
+            missing=Math.addExact(missing,absent)
+            complete=complete&&member.optBoolean("pageScanComplete")&&open.optBoolean("candidateCoverageComplete")&&absent==0L
+            val rank=member.optJSONObject("rankSummary")?:return null
+            val first=rank.optJSONObject("best")?:continue
+            val id=first.optString("identity").takeIf{it.matches(Regex("CH[0-9]+(?:-[0-9]+)?"))}?:return null
+            val score=first.optDouble("probability",Double.NaN)
+            if(first.optString("status")!="compared-inferred"||!score.isFinite()||score !in 0.0..1.0)return null
+            leaders.add(id);scores.add(score)
+            rank.optJSONObject("runner")?.let{second->
+                val runner=second.optDouble("probability",Double.NaN)
+                if(second.optString("status")!="compared-inferred"||!runner.isFinite()||runner !in 0.0..score)return null
+                margins.add(score-runner)
+            }
+        }
+        fun pct(v:Double)=String.format(java.util.Locale.ROOT,"%.1f",v*100)
+        val state=when(subject.optString("status")){
+            "identified-inferred"->"identified under native threshold"
+            "unknown-under-calibrated-scope"->"no known match under native threshold"
+            "unknown-perceptual-domain"->"outside learned perceptual domain"
+            else->"identity uncertain"
+        }
+        if(scores.isEmpty())return if(!complete)"Comparison evidence incomplete · $state" else null
+        val low=scores.minOrNull()!!;val high=scores.maxOrNull()!!
+        val range=if(low==high)pct(low)+"%" else pct(low)+"–"+pct(high)+"%"
+        val leader=if(leaders.size==1)leaders.single() else "regions disagree"
+        return "Calibrated pairwise comparison $range · $leader"+
+            (margins.minOrNull()?.let{" · smallest measured lead "+pct(it)+" points"}.orEmpty())+
+            (if(complete)"" else " · incomplete comparison coverage ($missing unavailable)")+" · $state"
+    }
+
     fun consensus(members:JSONArray):Hint?{
         if(members.length()==0)return null
         var identity:String?=null

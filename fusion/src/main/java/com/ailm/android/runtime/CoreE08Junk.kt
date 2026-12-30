@@ -10,7 +10,7 @@ import kotlin.math.sqrt
  * observation, not on filenames, content ratings, or unknown identities. */
 internal object CoreE08Junk {
     const val REVIEW = "native_junk_candidate"
-    data class Suggestion(val kind:String,val reason:String)
+    data class Suggestion(val kind:String,val reason:String,val observationProof:String?=null)
     private data class Example(val sha:String,val location:String,val raster:String?,val vector:DoubleArray,val junk:Boolean)
     private data class Group(val rows:List<Example>,val junk:Boolean)
     private data class Model(val weights:DoubleArray,val bias:Double,val threshold:Double) {
@@ -77,12 +77,36 @@ internal object CoreE08Junk {
         return null
     }
     fun textSuggestion(text:String):Suggestion?{
+        val witness=java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it.toInt()and 255)}
         if(ContentTriagePolicy.unequivocalPaidPreviewOcr(text))
-            return Suggestion("promotion","The original contains an explicit paid-preview offer.")
+            return Suggestion("promotion","The original contains an explicit paid-preview offer.",witness)
         val s=text.lowercase(java.util.Locale.ROOT).replace(Regex("\\s+")," ")
         val action=listOf("subscribe now","buy now","order now","shop now","join now","sign up now","limited time offer","use code","discount code").any{it in s}
         val offer=listOf("discount","% off","special offer","limited time","subscription","exclusive access","free trial","promo code").any{it in s}
-        return if(action&&offer)Suggestion("promotion","Text in the original contains both an offer and a promotional call to action.")else null
+        return if(action&&offer)Suggestion("promotion","Text in the original contains both an offer and a promotional call to action.",witness)else null
+    }
+
+    /** Two distinct ordinary observation routes must concur on the actual
+     * unwanted work. A promotional word, watermark, content classification,
+     * an uncertain character or an uncalibrated visual resemblance alone
+     * is never enough for irreversible cleanup. */
+    fun automaticPromotionProof(raw:String,pin:StandaloneRuntime.NexusRatingSource,ocr:Suggestion?):String?{
+        val value=verified(raw,pin.sha256?:return null,pin.bytes?:return null)?:return null
+        val text=ocr?.takeIf{it.kind=="promotion"}?.observationProof?.takeIf{it.matches(Regex("[0-9a-f]{64}"))}?:return null
+        val tags=value.optJSONArray("acceptedTags")?:return null
+        val qualifying=(0 until tags.length()).mapNotNull{tags.optJSONObject(it)}.filter{
+            it.optString("scope")=="illustration"&&it.optDouble("confidence",Double.NaN).let{n->n.isFinite()&&n in 0.95..1.0}&&
+                it.optString("name").trim().lowercase(java.util.Locale.ROOT).replace('_',' ') in
+                    setOf("advertisement","promotional material","promotional preview","paid preview","advertising banner")
+        }
+        // A genuine recognized illustration subject is a conflicting
+        // signal, not disposable just because an ad text appeared in it.
+        if(qualifying.isEmpty()||value.optJSONArray("subjects")?.length()!=0||
+            value.optJSONArray("acceptedSeriesSubjects")?.length()?.let{it>0}==true)return null
+        val receipt=JSONObject().put("schema","asterion.verified-promotion/1").put("sha",pin.sha256)
+            .put("native",java.security.MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it.toInt()and 255)})
+            .put("ocr",text).put("tags",JSONArray(qualifying))
+        return java.security.MessageDigest.getInstance("SHA-256").digest(receipt.toString().toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it.toInt()and 255)}
     }
 
     /** Reuse the exact saved native filing proposal after a rejected Junk

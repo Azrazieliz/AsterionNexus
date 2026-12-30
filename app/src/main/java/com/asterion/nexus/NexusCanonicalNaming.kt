@@ -22,7 +22,7 @@ internal object NexusCanonicalNaming{
                         val cosplayer:String="",val transformation:String="",val objectName:String="",val album:String="")
     private fun segment(raw:String):String{
         val value=raw.trim()
-        require(value.length in 1..96&&value!="."&&value!=".."&&value.none{it=='/'||it=='\\'||it.isISOControl()}){"Invalid canonical name"}
+        require(value.isNotEmpty()&&value.toByteArray(Charsets.UTF_8).size<=255&&value!="."&&value!=".."&&value.none{it=='/'||it=='\\'||it.isISOControl()}){"Invalid canonical name"}
         return value
     }
     fun prefix(i:Identity):String=when(i.kind){
@@ -36,6 +36,9 @@ internal object NexusCanonicalNaming{
         return when{
             lower.endsWith(".gltf.zip")->"gltf.zip"
             lower.endsWith(".glb.zip")->"glb.zip"
+            lower.endsWith(".obj.zip")->"obj.zip"
+            lower.endsWith(".pmx.zip")->"pmx.zip"
+            lower.endsWith(".pmd.zip")->"pmd.zip"
             else->name.substringAfterLast('.',"").also{require(it.matches(Regex("[A-Za-z0-9]{1,12}"))){"Original extension unavailable"}}
         }
     }
@@ -129,7 +132,7 @@ internal object NexusCanonicalNaming{
         // Model dependencies stay together. Loose projects and OBJ/MTL sets
         // cannot be renamed as if they were independent content.
         val ext=extension(name).lowercase(Locale.ROOT)
-        require(ext in setOf("glb","gltf","glb.zip","gltf.zip","stl")){"Dependency-sensitive model: retain its original path"}
+        require(ext in setOf("glb","gltf","obj","pmx","pmd","glb.zip","gltf.zip","obj.zip","pmx.zip","pmd.zip","stl")){"Dependency-sensitive model: retain its original path"}
         if(ext!="stl"){
             val signal=android.os.CancellationSignal()
             // Naming must prove the selected asset is independently movable,
@@ -155,7 +158,7 @@ internal object NexusCanonicalNaming{
                 if(remote!=null)require(remote.md5.matches(Regex("[0-9a-f]{32}"))){"Model revision lacks a checksum"}
                 val bytes=NexusModelInput.bytes(c,uri,budget,remote?.bytes?:-1L,remote?.md5.orEmpty(),signal)
                 if(remote!=null)require(NexusCloudOperations.inspectSelected(c,uri)==remote){"Model revision changed"}
-                NexusGltfBundle.normalize(bytes)
+                NexusGltfBundle.model(bytes,null,null)
             }
             NexusGltfAdmission.verify(normalized)
         }
@@ -165,6 +168,7 @@ internal object NexusCanonicalNaming{
         val item=NexusCloudIdentity.verify(c,uri,title,mime,{Thread.currentThread().isInterrupted}){_,_->}
         independentlyNamed(c,uri,title,i)
         record(c,item.sha256,i)
+        runCatching{NexusLibraryOrganizationAgenda.reconsider(c,f.scope,f.path)}
         val remote=NexusCloudOperations.inspect(c,f.scope,f.path)
         check(remote.bytes==item.length&&NexusCloudIdentity.known(c,uri)==item.sha256){"Cloud identity changed"}
         val folder=remote.path.substringBeforeLast('/').ifEmpty{"/"}

@@ -145,8 +145,8 @@ def obtain(authorization, run_id):
         assert part.stat().st_size==receipt["bytes"] and sha(part)==receipt["sha256"],"APK digest mismatch"
         part.replace(unsigned)
     with zipfile.ZipFile(unsigned) as z:
-        required={"assets/bundled_wd_vit_v3.zip","assets/bundled_ppocrv5_cjk.zip","assets/bundled_ppocrv5_korean.zip",
-                  "assets/bundled_anime_person_v11_n.onnx","lib/arm64-v8a/libonnxruntime.so",
+        required={"assets/bundled_ppocrv5_cjk.zip","assets/bundled_ppocrv5_korean.zip",
+                  "lib/arm64-v8a/libonnxruntime.so",
                   "lib/arm64-v8a/libonnxruntime4j_jni.so",
                   "lib/arm64-v8a/libnexus_sentencepiece.so","lib/arm64-v8a/libfilament-jni.so",
                   "assets/yt_dlp-2026.10.26-py3-none-any.whl"}
@@ -155,6 +155,7 @@ def obtain(authorization, run_id):
             required.update("assets/translation-models/"+lang+"/"+n for n in
                 ("manifest.json","encoder.onnx","decoder.onnx","source.spm","target.spm","vocab.json","config.json"))
         assert required <= set(receipt["model_components"]) and required <= set(z.namelist())
+        assert not {"assets/bundled_wd_vit_v3.zip","assets/bundled_anime_person_v11_n.onnx"} & set(z.namelist()), "Retired classifier packaged"
         assert all(z.getinfo(n).file_size>0 for n in required)
         taxonomy = "assets/nexus_reference_knowledge/owner_taxonomy_20261128/"
         manifest = json.loads(z.read(taxonomy+"manifest.json"))
@@ -164,8 +165,6 @@ def obtain(authorization, run_id):
         required.update(taxonomy+n for n in manifest["files"])
         digests = receipt["component_sha256"]
         assert required <= set(digests) and set(digests) == set(receipt["model_components"])
-        assert digests["assets/bundled_anime_person_v11_n.onnx"] == "6fcdfc6af18b3a26aca62aad0e00faffbeea23413abf868808d2d98d399999c9"
-        assert z.getinfo("assets/bundled_anime_person_v11_n.onnx").file_size == 12102560
         assert digests["assets/video-models/transnetv2.onnx"] == "43d4e5c404c8ae06f8cb5a196c13bebf739381d432ddb6bd2d9d3a488e77b436"
         for n in required:
             assert re.fullmatch(r"[a-f0-9]{64}", digests[n])

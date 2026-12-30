@@ -3534,7 +3534,9 @@ private fun ReviewQueueScreen(
     var pageLoading by remember { mutableStateOf(false) }
     var pageError by remember { mutableStateOf("") }
     var pageRetry by remember { mutableStateOf(0) }
-    var filter by rememberSaveable { mutableStateOf("all") }
+    val requiredScope=LocalNexusReviewScope.current
+    var freeFilter by rememberSaveable { mutableStateOf("all") }
+    val filter=requiredScope?:freeFilter
     val retryScope=rememberCoroutineScope()
     var retryJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var retryStatus by remember { mutableStateOf("") }
@@ -3583,12 +3585,12 @@ private fun ReviewQueueScreen(
         }
 
         FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-            for((value,label) in listOf("all" to "All","decisions" to "Decisions","processing" to "Processing")){
+            for((value,label) in if(requiredScope==null)listOf("all" to "All","decisions" to "Decisions","processing" to "Processing") else emptyList()){
                 androidx.compose.material3.FilterChip(selected=value==filter,enabled=!busy,
                     onClick={
-                        if(filter!=value){
+                        if(filter!=value&&requiredScope==null){
                             currentIndex=0;pageStarts=longArrayOf();olderItems=emptyList()
-                            pageLoading=value!="all";pageError="";filter=value
+                            pageLoading=value!="all";pageError="";freeFilter=value
                         }
                     },label={Text(label)})
             }
@@ -3624,7 +3626,8 @@ private fun ReviewQueueScreen(
                     filter=="processing"->"No processing notices"
                     else->"Review queue is clear"
                 },
-                detail = "New low-confidence recognition and automation results will appear here for confirmation.",
+                detail = if(requiredScope=="processing")"Technical failures are retained for independent recovery, not owner recognition decisions."
+                    else "Only decisions that require your judgement appear here.",
             )
         } else {
             val item = visibleItems[boundedIndex]
@@ -4332,7 +4335,7 @@ private fun ReviewQueueScreen(
                     AssistChip(onClick = { currentIndex = (boundedIndex + 1).coerceAtMost(visibleItems.lastIndex) },
                         enabled = boundedIndex < visibleItems.lastIndex, label = { Text("Next unresolved") })
                 }
-                Box{
+                if(requiredScope!="processing")Box{
                     TextButton(onClick={batchOptions=true}){Text("More")}
                     DropdownMenu(expanded=batchOptions,onDismissRequest={batchOptions=false}){
                         val remaining = visibleItems.drop(boundedIndex)
@@ -4346,7 +4349,7 @@ private fun ReviewQueueScreen(
                                 batchOptions=false;onResolveMany(optional,"reject")
                             })
                         }
-                        DropdownMenuItem(text={Text("Discard all Review notices")},enabled=!busy,onClick={
+                        if(requiredScope==null)DropdownMenuItem(text={Text("Discard all Review notices")},enabled=!busy,onClick={
                             batchOptions=false;confirmDiscardAll=true
                         })
                     }
@@ -6306,6 +6309,16 @@ private fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         if(!LocalEmbeddedCore.current)Text("Settings", style = MaterialTheme.typography.headlineMedium)
+        if(LocalEmbeddedCore.current){
+            Text("Nexus settings",style=MaterialTheme.typography.titleMedium)
+            Text("Gallery and Automation use the permanent indexed Library. E08 and its signed Knowledge are selected automatically.",
+                style=MaterialTheme.typography.bodyMedium)
+            TextButton(onClick=onRefresh){Text("Refresh application status")}
+            state.lastActionMessage?.let { AsterionStatusNotice(it) }
+            state.errorMessage?.let { AsterionStatusNotice(it,isError=true) }
+            TextButton(onClick={onNavigate(AppDestination.Dashboard)}){Text("Back to Gallery")}
+            return@Column
+        }
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Artwork library", style = MaterialTheme.typography.titleMedium)

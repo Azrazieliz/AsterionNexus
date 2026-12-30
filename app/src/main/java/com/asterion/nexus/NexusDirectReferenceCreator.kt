@@ -300,18 +300,11 @@ internal object NexusDirectReferenceCreator {
                 require(profile=="K01"&&originalDesign==null&&projectComposition==null&&
                     title==plan.binding.name&&series==plan.binding.seriesName&&identity==plan.binding.character&&
                     character?.indexed?.let{NexusPublicCharacterEvidence.binding(it)}==plan.binding)
-                if(attributedLibraryRoster!=null){
-                    require(originals.size==2&&publicRosterLocalProof==null&&pinnedRosterEvidence!=null&&
-                        NexusPublicCharacterEvidence.attributedLibraryPair(attributedLibraryRoster)&&
-                        listOf("series","character","work","providerCharacter","sourceRecordDigest","taxonomyNamespace","watch","writer")
-                            .all{attributedLibraryRoster.getString(it)==plan.proof().getString(it)}&&
-                        (0 until 2).map{attributedLibraryRoster.getJSONArray("sources").getJSONObject(it).getString("sha256")}.toSet()==libraryRoots?.values?.toSet())
-                }else if(originals.isEmpty())require(libraryRoots==null&&publicRosterLocalProof==null)else{
-                    require(originals.size==1)
-                    val proof=checkNotNull(publicRosterLocalProof)
-                    require(libraryRoots?.get(originals.single())==proof.getString("sha256")&&p.sha.matches(proof.getString("proof"))&&
-                        proof.getString("series")==plan.binding.series&&proof.getString("character")==plan.binding.character)
-                }
+                // Canonical public roster construction obtains its own
+                // independently attributed originals. Gallery evidence
+                // cannot become an autonomous Character construction input.
+                require(originals.isEmpty()&&libraryRoots==null&&publicRosterLocalProof==null&&
+                    attributedLibraryRoster==null&&pinnedRosterEvidence==null)
             }
             require(attributedLibraryRoster==null&&pinnedRosterEvidence==null||publicRoster!=null&&attributedLibraryRoster!=null&&pinnedRosterEvidence!=null)
             projectComposition?.let{refs->require(profile=="K03"&&selected!=null&&originals.isEmpty()&&libraryRoots==null&&originalDesign==null&&

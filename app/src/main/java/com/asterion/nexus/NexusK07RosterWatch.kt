@@ -353,14 +353,29 @@ class NexusK07RosterWatchWorker(context:Context,parameters:WorkerParameters):Wor
                             require(checked.getString("revision")==revision&&checked.optBoolean("complete")){"Signed roster changed during residual verification"}
                             val entries=checked.getJSONArray("entries")
                             val byIdentity=(0 until entries.length()).associate{entries.getJSONObject(it).getString("canonicalId") to entries.getJSONObject(it)}
+                            val admitted=mutableListOf<Pair<String,String>>()
                             for(legacy in batch){
                                 val row=byIdentity[legacy.canonical]
                                 val bindings=row?.optJSONArray("sourceBindings")
                                 if(row?.optBoolean("admissible")!=true||bindings==null||
                                     (0 until bindings.length()).none{bindings.getString(it)==prefix+legacy.external}){
                                     ledger.blockLegacy(id,work.id,legacy.external)
-                                }
+                                }else admitted.add(code to legacy.canonical)
                             }
+                            NexusKnowledgeAutonomy.rosterRegistered(c,admitted)
+                        }
+                        // Previous installations already recorded many signed
+                        // canonical roster rows. Queue their missing K01
+                        // independently of visual Library recognition, once
+                        // per exact committed roster snapshot and resumably.
+                        val observedRevision=checkNotNull(revision)
+                        while(true){
+                            active()
+                            val frontier=ledger.knowledgeFrontier(id,work.id,observedRevision)
+                            if(frontier.complete)break
+                            val page=ledger.knowledgePage(id,work.id,frontier,128)
+                            NexusKnowledgeAutonomy.rosterRegistered(c,page.map{code to it})
+                            ledger.knowledgeAdvance(id,work.id,frontier,page,128)
                         }
                         val roster=NexusK07Wikidata.roster(c,work,locale,signal,
                             blocked={external->ledger.blocked(id,work.id,external)}){external->

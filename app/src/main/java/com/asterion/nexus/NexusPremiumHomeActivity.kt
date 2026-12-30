@@ -632,11 +632,6 @@ class NexusPremiumHomeActivity : ComponentActivity() {
             if(com.ailm.android.startup.AppBootstrap.isRuntimeInitialized()){
                 kotlinx.coroutines.delay(8000)
                 withContext(Dispatchers.IO){
-                    try { com.ailm.android.runtime.StandaloneRuntime.beginDeferredBundledModelSetup() }
-                    catch(failure:Exception) {
-                        if(failure is kotlinx.coroutines.CancellationException)throw failure
-                        android.util.Log.e("NexusStartup","Bundled model setup could not be started",failure)
-                    }
                     try { NexusBookIndex(applicationContext).retryBlocked() }
                     catch(failure:Exception) {
                         if(failure is kotlinx.coroutines.CancellationException)throw failure
@@ -991,45 +986,6 @@ private fun NexusHome(
     LaunchedEffect(section,deviceRequest.restoring){
         if(section!="Library:DeviceFolders"&&!deviceRequest.restoring)requestedDeviceFolder=emptyList()
     }
-    var showMigration by remember { mutableStateOf(false) }
-    var knowledgeImport by remember { mutableStateOf<String?>(null) }
-    var importingKnowledge by remember { mutableStateOf(false) }
-    val knowledgeScope=rememberCoroutineScope()
-    val characterWorkbook=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
-        if(uri!=null&&!importingKnowledge){
-            importingKnowledge=true
-            knowledgeScope.launch{
-                try{
-                    knowledgeImport=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
-                        val resolver=activity.contentResolver
-                        val name=resolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)?.use{
-                            if(it.moveToFirst())it.getString(0) else null
-                        }?:"Character Knowledge"
-                        if(!com.ailm.android.runtime.StandaloneRuntime.characterWorkbookImportAvailable())
-                            return@withContext "K07 protects these read-only reference sources. Nothing imported."
-                        val results=NexusSpreadsheetStream.characterWorkbook(activity,uri).use{rows->
-                            com.ailm.android.runtime.StandaloneRuntime.importCharacterWorkbook(name,rows)
-                        }
-                        val failure=results.firstOrNull{it["ok"]!=true}
-                        if(failure!=null)failure["message"]?.toString()?.take(320)?:"Character import unavailable"
-                        else {
-                            val receipt=results.first()
-                            "Added ${receipt["characters_imported"]} characters. Preserved ${receipt["characters_preserved"]} existing records."+
-                                (receipt["character_conflicts_review"] as? Number)?.toInt()?.takeIf{it>0}
-                                    ?.let{" Kept existing fields in $it conflicting records."}.orEmpty()
-                        }
-                    }
-                }catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
-                catch(failure:Exception){knowledgeImport=failure.message?.take(320)?:"Character import unavailable"}
-                finally{importingKnowledge=false}
-            }
-        }
-    }
-    knowledgeImport?.let{ result ->
-        AlertDialog(onDismissRequest={knowledgeImport=null},title={Text("Character Knowledge")},text={Text(result)},
-            confirmButton={TextButton(onClick={knowledgeImport=null}){Text("Close")}})
-    }
-    if(showMigration)NexusMigrationDialog{showMigration=false}
     var localVideoFeed by rememberSaveable{mutableStateOf(false)}
     var localBookDeck by rememberSaveable{mutableStateOf(false)}
     var registeredVisible by remember(section){mutableStateOf(false)}
@@ -1255,21 +1211,9 @@ private fun NexusHome(
                             DropdownMenuItem(text={Text(label)},onClick={done{openSpecialist("Core:"+route)}})
                         }
                     }
-                    "knowledge"->{
-                        DropdownMenuItem(text={Text(if(importingKnowledge)"Importing Character Knowledge…" else "Import Character Knowledge")},
-                            enabled=!importingKnowledge,onClick={done{
-                                characterWorkbook.launch(arrayOf(NexusSpreadsheet.XLSX,"application/zip","application/x-zip-compressed"))
-                            }})
-                        listOf("Recognition results" to "RecognitionResults","Fusion knowledge" to "FusionDatabase",
-                            "Statistics" to "Statistics").forEach{(label,route)->
-                            DropdownMenuItem(text={Text(label)},onClick={done{openSpecialist("Core:"+route)}})
-                        }
-                    }
                     "processing"->{
-                        DropdownMenuItem(text={Text("Automatic cloud organization")},onClick={done{NexusOrganizationActions.show(activity)}})
                         DropdownMenuItem(text={Text("Cloud move history")},onClick={done{NexusCloudActions.history(activity)}})
-                        DropdownMenuItem(text={Text("Migrate donor data")},onClick={done{showMigration=true}})
-                        listOf("Bulk operations" to "BulkOperations","Processing history" to "Logs","Settings" to "Settings").forEach{(label,route)->
+                        listOf("Processing history" to "Logs").forEach{(label,route)->
                             DropdownMenuItem(text={Text(label)},onClick={done{openSpecialist("Core:"+route)}})
                         }
                     }
@@ -1283,8 +1227,6 @@ private fun NexusHome(
                                 }})
                         }
                         else->{
-                            DropdownMenuItem(text={Text("Installed model tools")},onClick={done{openSpecialist("Core:PluginManager")}})
-                            DropdownMenuItem(text={Text("Knowledge")},onClick={toolGroup="knowledge"})
                             DropdownMenuItem(text={Text("Processing tools")},onClick={toolGroup="processing"})
                         }
                     }

@@ -104,6 +104,8 @@ internal object NexusDecodedRasterEditionEvidence {
         }
     }
 
+    internal fun plainExtent(file:File,mime:String,stop:()->Boolean)=extent(file,mime,stop)
+
     private fun extent(file:File,mime:String,stop:()->Boolean):Pair<Int,Int>?=when(mime){
         JPEG->jpeg(file,stop)
         PNG->NexusPngEditionEvidence.plainOpaqueExtent(file,stop)

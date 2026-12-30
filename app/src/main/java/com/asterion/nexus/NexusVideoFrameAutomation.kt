@@ -472,6 +472,20 @@ internal object NexusVideoFrameAutomation {
         fun junkCurrent(account:String,sourceKey:String):Pair<String,String>?=readableDatabase.rawQuery(
             "SELECT e.event_id,e.judgement FROM video_junk_current c JOIN video_junk_event e ON e.event_id=c.event_id WHERE c.account=? AND c.source_key=?",
             arrayOf(account,sourceKey)).use{r->if(r.moveToFirst())r.getString(0) to r.getString(1)else null}
+        data class CleanupLabel(val event:String,val source:String,val id:Long,val sha:String)
+        fun dueExplicitCleanup(account:String,now:Long):List<CleanupLabel>{
+            val db=writableDatabase
+            db.execSQL("CREATE TABLE IF NOT EXISTS video_junk_cleanup(event TEXT PRIMARY KEY,retry_at INTEGER NOT NULL)")
+            return db.rawQuery("""SELECT e.event_id,e.source_key,e.fs_id,e.original_sha FROM video_junk_current c
+                JOIN video_junk_event e ON e.event_id=c.event_id LEFT JOIN video_junk_cleanup q ON q.event=e.event_id
+                WHERE c.account=? AND e.judgement='junk' AND COALESCE(q.retry_at,0)<=?
+                ORDER BY e.observed_at,e.event_id LIMIT 4""",arrayOf(account,now.toString())).use{q->
+                buildList{while(q.moveToNext())add(CleanupLabel(q.getString(0),q.getString(1),q.getLong(2),q.getString(3)))}}
+        }
+        fun cleanupResult(label:CleanupLabel,done:Boolean){
+            writableDatabase.execSQL("INSERT OR REPLACE INTO video_junk_cleanup VALUES(?,?)",
+                arrayOf(label.event,if(done)Long.MAX_VALUE else System.currentTimeMillis()+15*60_000L))
+        }
         fun recordJunk(account:String,sourceKey:String,fsId:Long,sha:String,producer:String?,study:String?,expected:String?,judgement:String,event:String,current:()->Unit){
             require(p.sha.matches(sha)&&p.sha.matches(sourceKey)&&
                 (producer==null&&study==null||producer!=null&&study!=null&&p.sha.matches(producer)&&p.sha.matches(study))&&
@@ -1556,6 +1570,39 @@ internal object NexusVideoFrameAutomation {
         return true
     }
 
+    /** An explicit current Junk judgement concerns the whole authenticated
+     * source independently of whether a native video model is available.
+     * Sampled-frame advisory suggestions never enter this mutation path. */
+    private fun cleanExplicitJunk(c:Context,accounts:List<String>,signal:CancellationSignal,active:()->Boolean):Slice{
+        var more=false;var pending=false
+        Store(c).use{store->
+            for(account in accounts){
+                if(!active())break
+                val labels=store.dueExplicitCleanup(account,System.currentTimeMillis())
+                more=more||labels.size==4
+                for(label in labels){
+                    if(!active())break
+                    var done=false
+                    try{
+                        val binding=NexusRegistry(c).remote(account,label.id)?:continue
+                        if(binding.sha256!=label.sha||!NexusRegistry(c).hasVerifiedCloudLocation(binding))continue
+                        val remote=NexusCloudOperations.Remote(account,binding.fsId,binding.path,binding.length,binding.md5)
+                        if(junkSourceKey(remote,label.sha)!=label.source)continue
+                        val selected=FgTeraboxSearchIndex.currentExactObjectLocation(c,account,remote.fsId,remote.bytes,remote.md5)?:continue
+                        val uri=FgTeraboxDocumentsProvider.uriForAccountSelection(account,selected)
+                        fun current()=active()&&store.junkCurrent(account,label.source)==(label.event to "junk")
+                        val proof=p.digest("owner-confirmed-junk:"+label.event+":"+label.source)
+                        if(current())done=NexusCloudOperations.deleteAutomaticallyVerified(c,uri,remote,proof,
+                            NexusCloudOperations.Cleanup("junk",label.sha),{!active()},::current).state=="DELETED"
+                    }catch(cancel:OperationCanceledException){throw cancel}
+                    catch(failure:Exception){if(!active()||failure is InterruptedException)throw failure}
+                    finally{store.cleanupResult(label,done);pending=pending||!done}
+                }
+            }
+        }
+        return Slice(more,if(pending)System.currentTimeMillis()+15*60_000L else 0L)
+    }
+
     @Synchronized fun run(c:Context,accounts:List<String>,keepGoing:()->Boolean,excluded:(String)->List<String>):Slice{
         val owner=Thread.currentThread()
         val finished=AtomicBoolean(false)
@@ -1570,10 +1617,11 @@ internal object NexusVideoFrameAutomation {
         }
         try{
             if(!active())return Slice(false)
+            val explicit=cleanExplicitJunk(c,accounts,signal,::active)
             val observer=try{retained(c,signal)}catch(e:OperationCanceledException){return Slice(false)}
-                catch(_:Exception){return Slice(false,System.currentTimeMillis()+15*60_000L)}
-            if(observer==null)return Slice(false)
-            val registry=NexusRegistry(c);var more=false;var retryAt=0L
+                catch(_:Exception){return Slice(explicit.more,listOf(explicit.retryAt,System.currentTimeMillis()+15*60_000L).filter{it>0}.minOrNull()?:0L)}
+            if(observer==null)return explicit
+            val registry=NexusRegistry(c);var more=explicit.more;var retryAt=explicit.retryAt
             fun retry(time:Long){if(time>0)retryAt=if(retryAt==0L)time else minOf(retryAt,time)}
             Store(c).use{store->
                 for(account in accounts){

@@ -93,33 +93,12 @@ class NexusControlLibraryProvider : ContentProvider() {
     }
     /** Exact authenticated peer, no library token, no file descriptor,
      * no ability to select, run or withdraw a model on behalf of the owner. */
-    private fun coreApproval(method: String, arg: String?, extras: Bundle?, uid: Int, who: ControlPrincipal): Bundle {
-        if (arg != null || who != NexusControlGrants.OWNER) return failure("OUT_OF_SCOPE")
-        return try {
-            val result = when (method) {
-                NexusCoreApproval.REQUEST -> {
-                    if (extras != null && !extras.isEmpty) return failure("INVALID_REQUEST")
-                    if (NexusControlCaller.check(app(), uid) != who) return failure("CALLER_DENIED")
-                    val request = asNexus { NexusCoreAnalysisSelection.controlRequest(app(), who) }
-                        ?: return failure("NOT_APPROVED")
-                    request.encode().toString()
-                }
-                NexusCoreApproval.APPROVE -> {
-                    if (extras?.keySet() != setOf("receipt_json")) return failure("INVALID_REQUEST")
-                    val body = extras.getString("receipt_json") ?: return failure("INVALID_REQUEST")
-                    if (body.toByteArray(Charsets.UTF_8).size !in 1..8192) return failure("INVALID_REQUEST")
-                    val receipt = NexusCoreApproval.Receipt.parse(NexusBaselineDocuments.parse(body))
-                    if (NexusControlCaller.check(app(), uid) != who) return failure("CALLER_DENIED")
-                    if (!asNexus { NexusCoreAnalysisSelection.returnControlReceipt(app(), who, receipt) })
-                        return failure("OUT_OF_SCOPE")
-                    receipt.encode().toString()
-                }
-                else -> return failure("UNSUPPORTED")
-            }
-            Bundle().apply { putBoolean("ok", true); putString("result_json", result) }
-        } catch (_: Exception) {
-            failure("INVALID_REQUEST")
-        }
+    private fun coreApproval(method:String,arg:String?,extras:Bundle?,uid:Int,who:ControlPrincipal):Bundle {
+        if(who!=NexusControlGrants.OWNER||arg!=null)return failure("OUT_OF_SCOPE")
+        if(NexusControlCaller.check(app(),uid)!=who)return failure("CALLER_DENIED")
+        // Historical approval requests remain stored but cannot form a
+        // new model authority. Current E08 is independent of this exchange.
+        return failure("UNSUPPORTED")
     }
 
     private fun requireAuthority(uri: Uri) {

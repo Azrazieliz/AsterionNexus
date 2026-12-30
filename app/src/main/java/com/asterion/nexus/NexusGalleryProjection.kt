@@ -12,7 +12,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.ailm.android.runtime.PersonalRating
 import com.ailm.android.runtime.StandaloneRuntime
-import com.ailm.android.runtime.FusionSmartCollections
 import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.FgTeraboxSearchIndex
 import org.json.JSONArray
@@ -69,15 +68,15 @@ internal data class NexusGalleryFilter(val terms:List<NexusGalleryTerm> = emptyL
     var draft by remember{mutableStateOf(current)}
     var kind by remember{mutableStateOf("series")}
     var query by remember{mutableStateOf("")}
-    var edge by remember(kind,query){mutableStateOf<FusionSmartCollections.Option?>(null)}
-    var page by remember(kind,query){mutableStateOf<FusionSmartCollections.OptionPage?>(null)}
+    var edge by remember(kind,query){mutableStateOf<NexusGalleryTaxonomy.Option?>(null)}
+    var page by remember(kind,query){mutableStateOf<NexusGalleryTaxonomy.OptionPage?>(null)}
     var backwards by remember{mutableStateOf(false)}
     var mediaTags by remember(kind){mutableStateOf(false)}
     var error by remember{mutableStateOf(false)}
     LaunchedEffect(kind,query,edge,backwards,mediaTags){
         error=false
-        try{page=withContext(Dispatchers.IO){if(kind=="tag"&&mediaTags)NexusGalleryProjection.mediaTagOptions(context,query,edge,backwards)
-                else StandaloneRuntime.nexusSmartCollections(context).optionPage(kind,query,edge,backwards,50)}}
+        try{page=kotlinx.coroutines.runInterruptible(Dispatchers.IO){if(kind=="tag"&&mediaTags)NexusGalleryProjection.mediaTagOptions(context,query,edge,backwards)
+                else NexusGalleryTaxonomy.options(context,kind,query,edge,backwards)}}
         catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
         catch(_:Exception){error=true}
     }
@@ -135,7 +134,7 @@ internal object NexusGalleryProjection {
         val value=f.value.trim().lowercase(java.util.Locale.ROOT)
         return "media:"+JSONArray(listOf("observed",key,value)).toString()
     }
-    fun mediaTagOptions(c:Context,query:String,anchor:FusionSmartCollections.Option?,backwards:Boolean):FusionSmartCollections.OptionPage {
+    fun mediaTagOptions(c:Context,query:String,anchor:NexusGalleryTaxonomy.Option?,backwards:Boolean):NexusGalleryTaxonomy.OptionPage {
         val boundary=anchor?.id?.removePrefix("media:")
         val direction=if(backwards)"DESC"else "ASC"
         val compare=if(backwards)"<"else ">"
@@ -150,11 +149,11 @@ internal object NexusGalleryProjection {
             ${if(boundary!=null)"AND term $compare ?"else ""} ORDER BY term $direction LIMIT 51""",args.toTypedArray()).use{r->
             buildList{while(r.moveToNext()){
                 val raw=r.getString(0);val term=JSONArray(raw)
-                if(term.length()==3)add(FusionSmartCollections.Option("media:$raw",term.getString(2)+" · "+term.getString(1)))
+                if(term.length()==3)add(NexusGalleryTaxonomy.Option("media:$raw",term.getString(2)+" · "+term.getString(1)))
             }}}}
         val page=rows.take(50)
-        return if(backwards)FusionSmartCollections.OptionPage(page.reversed(),rows.size>50,anchor!=null)
-            else FusionSmartCollections.OptionPage(page,anchor!=null,rows.size>50)
+        return if(backwards)NexusGalleryTaxonomy.OptionPage(page.reversed(),rows.size>50,anchor!=null)
+            else NexusGalleryTaxonomy.OptionPage(page,anchor!=null,rows.size>50)
     }
     private val tokenPattern=Regex("[a-f0-9-]{36}")
     private val snapshots=java.util.concurrent.ConcurrentHashMap<String,String>()
@@ -227,16 +226,18 @@ internal object NexusGalleryProjection {
     data class SeriesPage<T>(val rows:List<T>,val hasMore:Boolean)
     fun buildSeries(c:Context,index:FgTeraboxSearchIndex,scope:String,path:String,
                     filter:NexusGalleryFilter,filename:String):SeriesSnapshot? {
+        if(!NexusFolderPolicy.seriesEligible(path,false))return null
         val id=build(c,index,scope,path,0,"Folder order",filter,0L,series=true,filename=filename)?:return null
         return resumeSeries(c,id,scope,path,filter,filename)
     }
     fun resumeSeries(c:Context,id:String,scope:String,path:String,filter:NexusGalleryFilter,filename:String):SeriesSnapshot? {
+        if(!NexusFolderPolicy.seriesEligible(path,false))return null
         val target=file(c,id);if(!target.isFile)return null
         if(!FgTeraboxClient.retainedScopeActive(c,scope))return null
         return SQLiteDatabase.openDatabase(target.path,null,SQLiteDatabase.OPEN_READONLY).use{db->
             db.rawQuery("SELECT complete,revision,knowledge FROM binding WHERE scope=? AND folder=? AND view_filter=? AND filename_query=?",
                 arrayOf(scope,path,filter.encode(),filename)).use{r->
-                if(!r.moveToFirst())null else SeriesSnapshot(id,r.getInt(0)==1,r.getLong(1),r.getString(2)).also{target.setLastModified(System.currentTimeMillis())}
+                if(!r.moveToFirst()||!r.getString(2).startsWith("illustration-context-v2:"))null else SeriesSnapshot(id,r.getInt(0)==1,r.getLong(1),r.getString(2).removePrefix("illustration-context-v2:")).also{target.setLastModified(System.currentTimeMillis())}
             }
         }
     }
@@ -245,7 +246,7 @@ internal object NexusGalleryProjection {
         require(order in orders)
         val baseline=index.retainedDirectoryPage(path,"",1,generation)?:return null
         val frontier=index.previewFrontier()
-        val knowledgeRevision=if(series)StandaloneRuntime.nexusGallerySeriesRevision(c) else ""
+        val knowledgeRevision=if(series)"illustration-context-v2:"+StandaloneRuntime.nexusGallerySeriesRevision(c) else ""
         check(frontier.generation==baseline.generation)
         prune(c)
         val coreRevision=if(filter.active||order.startsWith("Rating"))StandaloneRuntime.nexusSmartCollections(c).viewStamp() else ""
@@ -270,7 +271,7 @@ internal object NexusGalleryProjection {
                     try{
                         for(row in source.rows){
                             val folder=row.kind=="folder"
-                            if(series&&(folder||row.kind!="image"||!filenameQuery.matches(row.name)))continue
+                            if(series&&(folder||row.kind!="image"||!NexusFolderPolicy.seriesEligible(row.parent,false)||!filenameQuery.matches(row.name)))continue
                             val artwork=if(!folder&&(series||filter.active||order.startsWith("Rating")))bound(c,row)else null
                             val currentFacts=artwork?.let{StandaloneRuntime.nexusGalleryFacts(c,it.imageId,it.uri,includeTags=filter.active)}
                             val facts=if(!folder&&row.kind=="image"&&(series||filter.active)&&
@@ -328,7 +329,7 @@ internal object NexusGalleryProjection {
                 db.execSQL("INSERT INTO sequence(path) SELECT path FROM rows ORDER BY $orderBy")
                 if(series){
                     db.execSQL("CREATE INDEX series_members ON membership(series,character,path)")
-                    check(StandaloneRuntime.nexusGallerySeriesRevision(c)==knowledgeRevision){"Series knowledge changed; retry"}
+                    check("illustration-context-v2:"+StandaloneRuntime.nexusGallerySeriesRevision(c)==knowledgeRevision){"Series knowledge changed; retry"}
                 }
             }
             if(!series)snapshots[signature]=id

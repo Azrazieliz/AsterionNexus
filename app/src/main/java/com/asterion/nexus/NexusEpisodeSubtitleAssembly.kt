@@ -29,8 +29,11 @@ internal object NexusEpisodeSubtitleAssembly {
     private const val VTT_METHOD="exact-webvtt-timeline/1"
     private fun method(mime:String)=if(mime==VTT_MIME)VTT_METHOD else METHOD
     private data class Embedded(val source:NexusVideoExport.Source,val track:Int,val language:String,val mime:String)
+    private data class Generated(val file:File,val sha:String,val bytes:Long,val cueCount:Long,val durationMs:Long,
+                                 val model:String,val location:Long,val track:Int,val sourceOriginUs:Long,val durationUs:Long)
     private data class Input(val videoSha:String,val videoPath:String,val key:String,val row:FgTeraboxSearchIndex.HomeMedia?,
-                             val embedded:Embedded?=null,val scope:String?=null,val mime:String=MIME)
+                             val embedded:Embedded?=null,val scope:String?=null,val mime:String=MIME,
+                             val generated:Generated?=null,val silentLocation:Long?=null)
     private data class Plan(val browser:String,val parent:String,val inputs:List<Input>)
     private data class Cue(val from:Long,val until:Long,val text:List<String>)
     private val clock=Regex("""(\d+):([0-5]\d):([0-5]\d),(\d{3}) --> (\d+):([0-5]\d):([0-5]\d),(\d{3})""")
@@ -43,6 +46,11 @@ internal object NexusEpisodeSubtitleAssembly {
         val row=input.row
         if(row!=null)p.put("scope",row.scope).put("path",row.path).put("id",row.objectId).put("size",row.size)
             .put("modified",row.modified).put("md5",row.checksum).also{if(input.mime==VTT_MIME)it.put("mime",input.mime)}
+        else if(input.generated!=null){val g=input.generated;p.put("scope",input.scope).put("generatedSha",g.sha)
+            .put("generatedBytes",g.bytes).put("cueCount",g.cueCount).put("durationMs",g.durationMs)
+            .put("model",g.model).put("sourceLocation",g.location).put("sourceTrack",g.track)
+            .put("sourceOriginUs",g.sourceOriginUs).put("durationUs",g.durationUs)}
+        else if(input.silentLocation!=null)p.put("scope",input.scope).put("silentSourceLocation",input.silentLocation)
         else{val embedded=checkNotNull(input.embedded);p.put("scope",input.scope).put("embeddedTrack",embedded.track)
             .put("language",embedded.language).put("mime",embedded.mime).put("sourceLocation",embedded.source.item.locationId)}
     }
@@ -62,8 +70,11 @@ internal object NexusEpisodeSubtitleAssembly {
             return found
         }finally{r.release()}
     }
-    private fun plan(c:Context,ids:List<String>,locations:Map<String,Long>):Plan?{
+    private fun plan(c:Context,ids:List<String>,locations:Map<String,Long>,generate:Boolean=false,
+                     stop:()->Boolean={Thread.currentThread().isInterrupted},sourceDurations:Map<String,Long> = emptyMap()):Plan?{
         val registry=NexusRegistry(c);val all=ArrayList<Input>()
+        val admitted=linkedMapOf<String,Pair<NexusVideoExport.Source,NexusRegistry.RemoteLocation>>()
+
         val folders=linkedSetOf<Pair<String,String>>()
         for(sha in ids){
             val item=registry.findLocation(locations[sha]?:0L,sha)?:continue
@@ -71,6 +82,7 @@ internal object NexusEpisodeSubtitleAssembly {
             val internal=embedded(source)
             val remote=registry.exactVerifiedCloudLocation(item)
             if(remote==null){require(internal.isEmpty()){"Embedded subtitle assembly requires an exact publication folder"};continue}
+            admitted[sha]=source to remote
             folders.add(remote.account to remote.path.substringBeforeLast('/').ifEmpty{"/"})
             val companions=FgVideoSubtitles.assemblyCompanions(c,remote.account,remote.path)
             for(row in companions){
@@ -83,14 +95,25 @@ internal object NexusEpisodeSubtitleAssembly {
             }
             for(text in internal)all.add(Input(sha,remote.path,"eng.embedded",null,text,remote.account))
         }
-        if(all.isEmpty())return null
+        if(!generate&&all.isEmpty())return null
+        if(admitted.isEmpty())return null
         val folder=folders.singleOrNull()?:throw IOException("Subtitle companions require one exact selected publication folder.")
         // A single complete English rendition is wanted, preferably OVEST.
         // An unrelated language/version cannot veto that rendition.
-        val complete=all.groupBy{it.key to it.mime}.values.filter{track->track.map{it.videoSha}==ids}
-        val chosen=complete.minByOrNull{track->when(track.first().key){
-            "ovest"->0;"en","eng"->1;else->2
-        }}?:throw IOException("No complete matching English subtitle rendition covers all selected episodes.")
+        fun priority(input:Input)=when(input.key){"ovest"->0;"en","eng"->1;else->2}
+        val chosen=ids.mapNotNull{sha->
+            val candidates=all.filter{it.videoSha==sha}
+            val existing=candidates.minWithOrNull(compareBy<Input>({priority(it)},{if(it.mime==MIME)0 else 1},
+                {it.row?.path.orEmpty()},{it.embedded?.track?:-1}))
+            if(existing!=null)return@mapNotNull existing
+            if(!generate)return@mapNotNull null
+            val (source,remote)=admitted[sha]?:throw IOException("Missing exact episode subtitle source")
+            if(source.audioTracks.isEmpty())
+                return@mapNotNull Input(sha,remote.path,"silent",null,scope=remote.account,silentLocation=source.item.locationId)
+            val generated=generateInput(c,source,sourceDurations.getValue(sha),stop)
+            Input(sha,remote.path,"eng.generated",null,scope=remote.account,generated=generated)
+        }
+        if(chosen.isEmpty()||chosen.all{it.silentLocation!=null})return null
         return Plan(folder.first,folder.second,chosen)
     }
     /** Called before the renderer. Unknown inventories/unsupported companion
@@ -260,7 +283,75 @@ internal object NexusEpisodeSubtitleAssembly {
             return count
         }finally{text.release()}
     }
+    private fun generateInput(c:Context,source:NexusVideoExport.Source,durationUs:Long,stop:()->Boolean):Generated{
+        val track=source.audioTracks.first().index
+        val model=NexusOvestOffline.MODEL_ID
+        val extractor=MediaExtractor()
+        val originUs=try{
+            extractor.setDataSource(source.file.absolutePath)
+            extractor.selectTrack(source.videoTrack);extractor.selectTrack(track)
+            require(extractor.sampleTrackIndex>=0){"Source presentation origin unavailable"}
+            extractor.sampleTime
+        }finally{extractor.release()}
+        require(durationUs>0)
+        val key=NexusOriginalStore.sourceKey("ovest-generated-subtitle/1:${source.item.sha256}:${source.item.locationId}:$track:$originUs:$durationUs:$model")
+        val dir=File(root(c),"generated").also{check(it.isDirectory||it.mkdirs()||it.isDirectory)}
+        val target=File(dir,"$key.srt")
+        val receipt=AtomicFile(File(dir,"$key.json"))
+        fun sha(file:File):String {
+            val digest=MessageDigest.getInstance("SHA-256")
+            file.inputStream().use{input->
+                val buffer=ByteArray(128*1024)
+                while(true){if(stop())throw InterruptedIOException("English subtitle generation interrupted")
+                    val n=input.read(buffer);if(n<0)break;if(n>0)digest.update(buffer,0,n)}
+            }
+            return hex(digest.digest())
+        }
+        fun inspect(file:File,durationMs:Long):Long=if(file.length()==0L)0L else file.inputStream().use{stream->
+            cues(stream){cue->require(cue.from>=0&&cue.until<=durationMs){"Generated subtitle falls outside the observed source clock"}}
+        }
+        val prior=runCatching{read(receipt)}.getOrNull()
+        if(prior!=null){
+            val expected=prior.getString("sha");val length=prior.getLong("bytes")
+            if(prior.getString("sourceSha")==source.item.sha256&&prior.getLong("location")==source.item.locationId&&
+                prior.getInt("track")==track&&prior.getString("model")==model&&prior.optLong("originUs",Long.MIN_VALUE)==originUs&&
+                prior.optLong("durationUs",-1L)==durationUs&&target.isFile&&target.length()==length&&sha(target)==expected){
+                val duration=prior.getLong("durationMs");val count=inspect(target,duration)
+                if(count==prior.getLong("cueCount"))return Generated(target,expected,length,count,duration,model,source.item.locationId,track,originUs,durationUs)
+            }
+        }
+        if(stop())throw InterruptedIOException("English subtitle generation interrupted")
+        val staged=File.createTempFile("ovest-",".srt",dir)
+        try{
+            val observed=NexusOvestOffline.generate(c,source.file,source.item.sha256,track,originUs,durationUs,staged,stop)
+            require(observed.modelIdentity==model&&observed.sourceSha==source.item.sha256&&observed.trackIndex==track&&
+                observed.durationUs==durationUs){"Generated English subtitle belongs to another original or clock"}
+            val duration=durationUs/1000L
+            val count=inspect(staged,duration)
+            require(count==observed.cueCount.toLong()){"Generated English subtitle cue roster changed"}
+            val digest=sha(staged);val bytes=staged.length()
+            require(bytes==observed.bytes&&digest==observed.sha256){"Generated English subtitle bytes differ from the actual inference receipt"}
+            RandomAccessFile(staged,"rw").use{it.fd.sync()}
+            // Atomic rename then atomic receipt. A crash between these two
+            // leaves no accepted checkpoint and repeats generation safely.
+            android.system.Os.rename(staged.absolutePath,target.absolutePath)
+            write(receipt,JSONObject().put("sourceSha",source.item.sha256).put("location",source.item.locationId)
+                .put("track",track).put("model",model).put("sha",digest).put("bytes",bytes)
+                .put("durationMs",duration).put("durationUs",durationUs).put("originUs",originUs).put("cueCount",count))
+            return Generated(target,digest,bytes,count,duration,model,source.item.locationId,track,originUs,durationUs)
+        }finally{staged.delete()}
+    }
+
     private fun verifiedRead(c:Context,input:Input,receive:(Cue)->Unit):Long{
+        if(input.silentLocation!=null)return 0
+        input.generated?.let{g->
+            fun matches()=if(g.bytes==0L)g.file.isFile&&g.file.length()==0L&&g.sha==hex(MessageDigest.getInstance("SHA-256").digest())
+                else NexusOriginalStore.matches(g.file,g.bytes,g.sha)
+            require(matches()){"Generated English subtitle checkpoint changed"}
+            val count=if(g.bytes==0L)0L else g.file.inputStream().use{cues(it,receive)}
+            require(count==g.cueCount&&matches()){"Generated English subtitle checkpoint changed during read"}
+            return count
+        }
         input.embedded?.let{return readEmbedded(it,receive)}
         val row=checkNotNull(input.row)
         val md5=MessageDigest.getInstance("MD5");var bytes=0L
@@ -275,8 +366,20 @@ internal object NexusEpisodeSubtitleAssembly {
     }
     /** Actual generated file is reopened and every normalized cue independently
      * hashed before it may be staged for ordinary TeraBox publication. */
-    @Synchronized fun prepare(c:Context,output:NexusRegistry.Item,ids:List<String>,locations:Map<String,Long>,journal:String,encoded:Boolean){
-        val plan=plan(c,ids,locations)?:return
+    @Synchronized fun prepare(c:Context,output:NexusRegistry.Item,ids:List<String>,locations:Map<String,Long>,journal:String,encoded:Boolean,
+                              stop:()->Boolean={Thread.currentThread().isInterrupted}){
+        val renderer=File(File(c.filesDir,if(encoded)"nexus-video-projects" else "nexus-assemblies"),"$journal.json")
+        val proof=AtomicFile(renderer).openRead().use{JSONObject(NexusEpisodeResources.readReceipt(it,"Subtitle assembly clock").toString(Charsets.UTF_8))}
+        check(proof.getString("state")=="INDEXED"&&NexusMediaOutputProof.read(proof).sha256()==output.sha256)
+        NexusEpisodeJoinReview.requireLocations(proof,ids,ids.map{locations.getValue(it)},encoded)
+        val durations=ids.associateWith{sha->
+            if(!encoded){
+                val rows=proof.getJSONArray("sources")
+                val row=(0 until rows.length()).map(rows::getJSONObject).single{it.getString("sha256")==sha}
+                row.getLong("source_duration_us").also{require(it>0L)}
+            }else Math.multiplyExact(NexusVideoExport.sourceAt(c,sha,locations.getValue(sha)).duration,1000L)
+        }
+        val plan=plan(c,ids,locations,true,stop,durations)?:return
         val sourcePins=JSONArray(plan.inputs.map(::pin))
         val prior=read(file(c,output,false))
         if(prior!=null){
@@ -285,10 +388,6 @@ internal object NexusEpisodeSubtitleAssembly {
             companions(c,output).forEach{check(admitted(c,it))}
             return
         }
-        val renderer=File(File(c.filesDir,if(encoded)"nexus-video-projects" else "nexus-assemblies"),"$journal.json")
-        val proof=AtomicFile(renderer).openRead().use{JSONObject(NexusEpisodeResources.readReceipt(it,"Subtitle assembly clock").toString(Charsets.UTF_8))}
-        check(proof.getString("state")=="INDEXED"&&NexusMediaOutputProof.read(proof).sha256()==output.sha256)
-        NexusEpisodeJoinReview.requireLocations(proof,ids,ids.map{locations.getValue(it)},encoded)
         val internal=plan.inputs.filter{it.embedded!=null}.groupBy{it.videoSha}
         if(internal.isNotEmpty()&&!encoded){
             val rows=proof.getJSONArray("sources")
@@ -310,8 +409,13 @@ internal object NexusEpisodeSubtitleAssembly {
         val repeats=NexusEpisodeRetirementProof.repeats(exact)
         val registry=NexusRegistry(c);val generated=JSONArray()
         val title=output.displayName.substringBeforeLast('.')
-        for((identity,track) in plan.inputs.groupBy{it.key to it.mime}){
-            val (key,mime)=identity
+        run {
+            val track=plan.inputs
+            // Different episodes can have English subtitle representations
+            // from different containers. Produce one English timeline, not
+            // an incomplete separate output per extension or filename.
+            val key=if(track.all{it.key=="ovest"})"ovest" else "eng"
+            val mime=if(track.any{it.mime==VTT_MIME})VTT_MIME else MIME
             val extension=if(mime==VTT_MIME)".vtt" else ".srt"
             val temp=File.createTempFile("episode-subtitles-",extension,c.cacheDir)
             try{
@@ -325,6 +429,12 @@ internal object NexusEpisodeSubtitleAssembly {
                     for(input in track){
                         val intervals=spans.getValue(input.videoSha)
                         verifiedRead(c,input){original->
+                            // Mixed WebVTT and SRT can be represented exactly
+                            // only when the SRT text needs no format-specific
+                            // markup, entities, or formatting controls.
+                            if(mime==VTT_MIME&&input.mime!=VTT_MIME)
+                                require(original.text.none{line->line.any{it in "<>&"||it.isISOControl()&&it!='\t'}}){
+                                    "An English subtitle's markup requires a format-preserving treatment"}
                             val from=Math.multiplyExact(original.from,1000L);val until=Math.multiplyExact(original.until,1000L)
                             val mapped=withCueClock(original,intervals)
                             if(mapped!=null){
@@ -360,6 +470,9 @@ internal object NexusEpisodeSubtitleAssembly {
                 check(requiredWitness.all{(key,quantity)->(observedWitness[key.substringAfter(':')]?:0)>=quantity}){
                     "A removed subtitle cue has no exact retained wording and clock witness; originals retained."
                 }
+                if(count==0L){
+                    require(track.all{it.silentLocation!=null||it.generated?.cueCount==0L}){"No complete retained English subtitle cues"}
+                }else{
                 val reopened=MessageDigest.getInstance("SHA-256")
                 val observed=temp.inputStream().use{readCues(mime,it){cue->digest(cue,reopened)}}
                 val expectedDigest=hex(expected.digest())
@@ -374,6 +487,7 @@ internal object NexusEpisodeSubtitleAssembly {
                 write(file(c,item,true),JSONObject().put("method",METHOD).put("outputSha",output.sha256)
                     .put("outputLocation",output.locationId).put("browser",plan.browser).put("parent",plan.parent).put("companion",entry))
                 generated.put(entry)
+                }
             }finally{temp.delete()}
         }
         write(file(c,output,false),JSONObject().put("method",METHOD).put("outputSha",output.sha256)

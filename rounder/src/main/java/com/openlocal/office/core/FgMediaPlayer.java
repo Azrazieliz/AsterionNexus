@@ -609,7 +609,7 @@ public final class FgMediaPlayer implements AutoCloseable {
                     playbackMode=completionNavigator==null?(playbackMode==1?0:1):(playbackMode+1)%3;
                     activity.getSharedPreferences("nexus_playback_mode",Activity.MODE_PRIVATE).edit()
                             .putInt("mode",playbackMode).apply();
-                },playbackTracks::open,onDetails,onExit);
+                },null,onDetails,onExit);
         }
         final int[] bufferingSequence={0};
         status.setOnClickListener(v->{

@@ -35,6 +35,10 @@ import kotlinx.coroutines.runInterruptible
 @Composable internal fun NexusSeriesLibrary(modifier:Modifier,account:String,refresh:Boolean,
     onOpen:(Uri,String,String,Int)->Unit,folderPath:String?=null,onClose:()->Unit={},
     filterDraft:String="",filenameQuery:String=""){
+    if(folderPath==null||!NexusFolderPolicy.seriesEligible(folderPath,false)){
+        LaunchedEffect(folderPath){onClose()}
+        return
+    }
     val activity=LocalContext.current as Activity
     val navigationKey=org.json.JSONArray(listOf(account,folderPath,filterDraft,filenameQuery)).toString()
     val navigation=remember(activity){activity.getSharedPreferences("nexus_gallery_series_navigation",android.content.Context.MODE_PRIVATE)}

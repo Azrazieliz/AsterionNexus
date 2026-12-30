@@ -20,7 +20,7 @@ import com.asterion.nexus.NexusDownloadV11Contract.Receipt
  * short claim transactions shared by all agents. No network or file transfer
  * belongs inside a transaction. Expired tokens never authorize a commit. */
 internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
-    context.applicationContext,"nexus-download-revision11.db",null,21) {
+    context.applicationContext,"nexus-download-revision11.db",null,22) {
 
     data class Position(val cursor:String?,val complete:Boolean,val updated:Long=0,val generation:Long=0)
     data class Status(val state:String,val total:Int,val verified:Int,val error:String?=null,
@@ -125,6 +125,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         upgradeRatingMemberProvenance(db)
         upgradeRatingPolicyCauses(db)
         upgradeRatingPolicyRestores(db)
+        upgradeAcquisitionNaming(db)
     }
     private fun upgradeV2(db:SQLiteDatabase){
         db.execSQL("ALTER TABLE positions ADD COLUMN generation INTEGER NOT NULL DEFAULT 0")
@@ -239,7 +240,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         db.execSQL("""CREATE TABLE preference_indexed(work_id TEXT PRIMARY KEY,FOREIGN KEY(work_id) REFERENCES works(id) ON DELETE CASCADE)""")
     }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-        require(oldVersion in 1..20&&newVersion==21){"Unsupported download store schema migration $oldVersion to $newVersion"}
+        require(oldVersion in 1..21&&newVersion==22){"Unsupported download store schema migration $oldVersion to $newVersion"}
         if(oldVersion==1)upgradeV2(db)
         if(oldVersion<=2)upgradeV3(db)
         if(oldVersion<=3)upgradeV4(db)
@@ -259,7 +260,109 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         if(oldVersion<=17)upgradeRatingRemoval(db)
         if(oldVersion<=18)upgradeRatingMemberProvenance(db)
         if(oldVersion<=19)upgradeRatingPolicyCauses(db)
-        upgradeRatingPolicyRestores(db)
+        if(oldVersion<=20)upgradeRatingPolicyRestores(db)
+        upgradeAcquisitionNaming(db)
+    }
+    /** Preserve acquisition order independently of live objects/bindings.
+     * Upgrade copies only retained database evidence, never Library originals.
+     * Events and allocated ordinals are append-only: deletion, relocation,
+     * re-binding and verified edition replacement cannot recycle a number. */
+    private fun upgradeAcquisitionNaming(db:SQLiteDatabase){
+        db.execSQL("""CREATE TABLE naming_acquisitions(id INTEGER PRIMARY KEY AUTOINCREMENT,account TEXT NOT NULL,work TEXT NOT NULL,
+            member TEXT NOT NULL,metadata TEXT NOT NULL,acquired INTEGER NOT NULL,sha TEXT NOT NULL,bytes INTEGER NOT NULL)""")
+        db.execSQL("CREATE INDEX naming_acquisitions_account ON naming_acquisitions(account,id)")
+        db.execSQL("CREATE INDEX naming_acquisitions_member ON naming_acquisitions(account,work,member,id)")
+        db.execSQL("""CREATE TABLE naming_ordinals(account TEXT NOT NULL,work TEXT NOT NULL,member TEXT NOT NULL,combination TEXT NOT NULL,
+            ordinal INTEGER NOT NULL,event INTEGER NOT NULL,PRIMARY KEY(account,work,member,combination))""")
+        db.execSQL("CREATE INDEX naming_ordinals_combination ON naming_ordinals(account,combination,ordinal)")
+        db.execSQL("""CREATE TABLE naming_exact_content(account TEXT NOT NULL,combination TEXT NOT NULL,sha TEXT NOT NULL,bytes INTEGER NOT NULL,
+            ordinal INTEGER NOT NULL,PRIMARY KEY(account,combination,sha,bytes))""")
+        db.execSQL("""CREATE TABLE naming_acquisition_frontier(account TEXT PRIMARY KEY,after_event INTEGER NOT NULL)""")
+        db.execSQL("""INSERT INTO naming_acquisitions(account,work,member,metadata,acquired,sha,bytes)
+            SELECT account,work,member,metadata,acquired,sha,bytes FROM (
+                SELECT o.account,b.work_id AS work,b.member_id AS member,b.metadata,b.verified_at AS acquired,o.sha,o.bytes,o.id AS object_id
+                FROM bindings b JOIN objects o ON o.id=b.object_id JOIN works w ON w.id=b.work_id JOIN members m ON m.work_id=b.work_id AND m.id=b.member_id
+                WHERE COALESCE(m.destination,w.module)='Porn' AND b.verified_at>0 AND o.verified_at>0 AND
+                    (lower(o.path) GLOB '*.mp4' OR lower(o.path) GLOB '*.mkv' OR lower(o.path) GLOB '*.webm' OR lower(o.path) GLOB '*.mov' OR
+                        lower(o.path) GLOB '*.avi' OR lower(o.path) GLOB '*.m4v' OR lower(o.path) GLOB '*.wmv')
+                UNION ALL
+                SELECT o.account,p.work_id,p.member_id,p.metadata,p.recorded,o.sha,o.bytes,o.id
+                FROM media_packages p JOIN objects o ON o.id=p.object_id JOIN object_modules om ON om.object_id=o.id
+                WHERE om.module='Porn' AND p.recorded>0 AND o.verified_at>0 AND
+                    (lower(o.path) GLOB '*.mp4' OR lower(o.path) GLOB '*.mkv' OR lower(o.path) GLOB '*.webm' OR lower(o.path) GLOB '*.mov' OR
+                        lower(o.path) GLOB '*.avi' OR lower(o.path) GLOB '*.m4v' OR lower(o.path) GLOB '*.wmv')
+            ) ORDER BY acquired,object_id,work,member""")
+        db.execSQL("""CREATE TRIGGER naming_acquisition_insert AFTER INSERT ON bindings
+            WHEN new.verified_at>0 BEGIN
+                INSERT INTO naming_acquisitions(account,work,member,metadata,acquired,sha,bytes)
+                SELECT o.account,new.work_id,new.member_id,new.metadata,new.verified_at,o.sha,o.bytes FROM objects o
+                JOIN works w ON w.id=new.work_id JOIN members m ON m.work_id=w.id AND m.id=new.member_id
+                WHERE o.id=new.object_id AND o.verified_at>0 AND COALESCE(m.destination,w.module)='Porn' AND
+                    (lower(o.path) GLOB '*.mp4' OR lower(o.path) GLOB '*.mkv' OR lower(o.path) GLOB '*.webm' OR lower(o.path) GLOB '*.mov' OR
+                        lower(o.path) GLOB '*.avi' OR lower(o.path) GLOB '*.m4v' OR lower(o.path) GLOB '*.wmv');
+            END""")
+    }
+    internal data class AcquiredNamingBinding(val module:String,val work:String,val member:String,val title:String,
+        val metadata:String,val retained:String,val memberMetadata:String,val completeBook:Boolean,val sha:String,val mime:String)
+    /** Read actual currently published member metadata for this exact remote
+     * object/revision. Multiple distinct bindings are retained as ambiguity,
+     * never guessed from similar filenames or a different remote alias. */
+    internal fun acquiredNamingBindings(account:String,id:Long,path:String,bytes:Long,md5:String):List<AcquiredNamingBinding>{
+        if(account!=currentBrowser()||id<=0||bytes<=0||!md5.matches(Regex("[a-f0-9]{32}")))return emptyList()
+        return query(readableDatabase,"""SELECT COALESCE(m.destination,w.module) AS module,w.id AS work,m.id AS member,w.title,
+            w.metadata,m.metadata AS member_metadata,b.metadata AS retained,o.sha,m.mime,w.kind,
+            EXISTS(SELECT 1 FROM book_packages p WHERE p.work_id=w.id AND p.object_id=o.id AND p.retired_by IS NULL) AS complete_book
+            FROM objects o JOIN bindings b ON b.object_id=o.id JOIN works w ON w.id=b.work_id
+            JOIN members m ON m.work_id=b.work_id AND m.id=b.member_id AND m.version=b.version
+            WHERE o.account=? AND o.remote_id=? AND o.path=? AND o.bytes=? AND lower(o.checksum)=? AND o.valid=1
+            AND o.verified_at>0 AND b.verified_at>0 AND w.inventory=1 AND w.removed=0 AND m.active=1 AND m.removed=0""",
+            listOf(account,id.toString(),path,bytes.toString(),md5)){row->
+            val torrent=row.s("kind")=="torrent"
+            val retained=json(row.s("retained")).optJSONObject("preferenceContext")?.optJSONObject("metadata")?.toString().orEmpty()
+            val facts=if(torrent)row.s("member_metadata")else row.s("metadata")
+            val title=if(torrent)json(facts).optString("title")else row.s("title")
+            AcquiredNamingBinding(row.s("module"),row.s("work"),row.s("member"),title,facts,retained,row.s("member_metadata"),
+                row.n("complete_book")==1L,row.s("sha"),row.s("mime"))
+        }.distinct()
+    }
+    /** Advance in immutable acquisition order using a bounded transactional
+     * window. A missing roster cannot allocate a fabricated group. A later
+     * event for a previously known work/member reuses its exact allocation. */
+    internal fun acquisitionOrdinal(account:String,work:String,member:String,combination:String):Long?=tx{db->
+        require(account==currentBrowser()&&combination.matches(Regex("[a-f0-9]{64}")))
+        fun existing(w:String,m:String,g:String)=query(db,"SELECT ordinal FROM naming_ordinals WHERE account=? AND work=? AND member=? AND combination=?",
+            listOf(account,w,m,g)){it.n("ordinal")}.singleOrNull()
+        existing(work,member,combination)?.let{return@tx it}
+        val after=query(db,"SELECT after_event FROM naming_acquisition_frontier WHERE account=?",listOf(account)){it.n("after_event")}.singleOrNull()?:0L
+        data class Event(val id:Long,val w:String,val m:String,val metadata:String,val sha:String,val bytes:Long)
+        val rows=query(db,"SELECT id,work,member,metadata,sha,bytes FROM naming_acquisitions WHERE account=? AND id>? ORDER BY id LIMIT 256",
+            listOf(account,after.toString())){Event(it.n("id"),it.s("work"),it.s("member"),it.s("metadata"),it.s("sha"),it.n("bytes"))}
+        var cursor=after
+        for(event in rows){
+            val facts=json(event.metadata).optJSONObject("preferenceContext")?.optJSONObject("metadata")
+            val roster=facts?.let(NexusAcquiredNaming::actresses)
+            if(roster!=null){
+                val group=NexusAcquiredNaming.combination(roster)
+                val assigned=existing(event.w,event.m,group)
+                val exact=query(db,"SELECT ordinal FROM naming_exact_content WHERE account=? AND combination=? AND sha=? AND bytes=?",
+                    listOf(account,group,event.sha,event.bytes.toString())){it.n("ordinal")}.singleOrNull()
+                val next=assigned?:exact?:run{
+                    val high=query(db,"SELECT MAX(ordinal) AS highest FROM naming_ordinals WHERE account=? AND combination=?",
+                        listOf(account,group)){it.number("highest")}.singleOrNull()?:0L
+                    Math.addExact(high,1L)
+                }
+                // A verified representation replacement keeps its logical
+                // number. Exact-byte acquisitions from other source aliases
+                // reuse the same number instead of consuming another.
+                if(assigned==null)db.insertOrThrow("naming_ordinals",null,values("account" to account,"work" to event.w,
+                    "member" to event.m,"combination" to group,"ordinal" to next,"event" to event.id))
+                if(exact==null)db.insertOrThrow("naming_exact_content",null,values("account" to account,
+                    "combination" to group,"sha" to event.sha,"bytes" to event.bytes,"ordinal" to next))
+            }
+            cursor=event.id
+        }
+        if(cursor!=after)db.insertWithOnConflict("naming_acquisition_frontier",null,values("account" to account,"after_event" to cursor),SQLiteDatabase.CONFLICT_REPLACE)
+        existing(work,member,combination)
     }
     private fun upgradeRatingMemberProvenance(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE rating_policy_members(work_id TEXT NOT NULL,member_id TEXT NOT NULL,version TEXT NOT NULL,
@@ -2555,6 +2658,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         // Only committed verified Library bindings can enrich exact
         // preference descriptors. This is a dirty observation signal,
         // never a vote or a reason to redownload the original.
+        outputs.forEach{output->runCatching{NexusLibraryOrganizationAgenda.reconsider(app,output.receipt.account,output.receipt.path)}}
         outputs.map{it.receipt.sha256}.distinct().forEach{sha->
             runCatching{NexusPreferenceEvidence.markLibraryChanged(app,sha)}
             if(claim.work.module=="Artworks"&&NexusPublicIdentityLead.parse(json(claim.work.metadata))!=null)
@@ -3071,6 +3175,107 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         db.update("works",values("removed" to false,"retry_at" to 0L),"id=?",arrayOf(workId))
         Unit
     }
+    /** Exact duplicate cleanup keeps Download's logical member/version
+     * identity bound to the surviving bytes. A package/assembly reservation
+     * is not a disposable file and must finish its own custody route. */
+    fun duplicateCleanupAllowed(account:String,remoteId:Long,sha256:String,bytes:Long,md5:String,allowExactPackages:Boolean=false):Boolean{
+        if(!ratingDeletionAllowed(account,remoteId,bytes,md5,false))return false
+        val db=readableDatabase
+        val ids=query(db,"SELECT id,sha,bytes,checksum FROM objects WHERE account=? AND remote_id=? AND valid=1",
+            listOf(account,remoteId.toString())){listOf(it.n("id").toString(),it.s("sha"),it.n("bytes").toString(),it.s("checksum"))}
+        if(ids.any{it[1]!=sha256||it[2]!=bytes.toString()||!it[3].equals(md5,true)})return false
+        if(allowExactPackages)return true
+        return ids.none{row->query(db,"SELECT object_id FROM book_packages WHERE object_id=? UNION SELECT object_id FROM media_packages WHERE object_id=? LIMIT 1",
+            listOf(row[0],row[0])){it.n("object_id")}.isNotEmpty()}
+    }
+
+    /** Same verified bytes retain every edition's independent metadata.
+     * Conflicting logical package records cannot silently be merged. */
+    fun exactDuplicatePackageCompatible(account:String,oldRemote:Long,newRemote:Long,hash:String,bytes:Long,md5:String):Boolean{
+        val db=readableDatabase
+        fun id(remote:Long)=query(db,"SELECT id FROM objects WHERE account=? AND remote_id=? AND sha=? AND bytes=? AND lower(checksum)=? AND valid=1",
+            listOf(account,remote.toString(),hash,bytes.toString(),md5)){it.n("id")}.singleOrNull()
+        val old=id(oldRemote)?:return true;val next=id(newRemote)?:return true
+        val args=listOf(old.toString(),next.toString())
+        return query(db,"""SELECT 1 FROM book_packages a JOIN book_packages b ON a.work_id=b.work_id
+            WHERE a.object_id=? AND b.object_id=? AND a.retired_by IS NULL
+            AND (b.retired_by IS NOT NULL OR a.metadata<>b.metadata OR a.member_ids<>b.member_ids) LIMIT 1""",args){it.getInt(0)}.isEmpty()&&
+            query(db,"""SELECT 1 FROM media_packages a JOIN media_packages b ON a.work_id=b.work_id AND a.member_id=b.member_id
+            WHERE a.object_id=? AND b.object_id=? AND a.retired_by IS NULL
+            AND (b.retired_by IS NOT NULL OR a.metadata<>b.metadata) LIMIT 1""",args){it.getInt(0)}.isEmpty()
+    }
+
+    /** Called only after provider-acknowledged, confirmed exact departure.
+     * Rebind live logical members to the still independently verified copy.
+     * If its custody was subsequently lost, leave members eligible for
+     * normal recovery; never create a global owner or rating exclusion. */
+    fun markExactDuplicateRemote(account:String,oldId:Long,sha256:String,bytes:Long,md5:String,
+        survivor:NexusCloudOperations.Remote?,operation:String,observedAt:Long,survivorSha:String=sha256)=tx{db->
+        require(sha(sha256)==sha256&&sha(survivorSha)==survivorSha&&sha(operation)==operation&&bytes>0L&&md5.matches(Regex("[0-9a-f]{32}")))
+        val old=query(db,"SELECT id,module,path,verified_at FROM objects WHERE account=? AND remote_id=? AND sha=? AND bytes=? AND lower(checksum)=?",
+            listOf(account,oldId.toString(),sha256,bytes.toString(),md5)){listOf(it.n("id"),it.s("module"),it.s("path"),it.n("verified_at"))}
+        if(old.any{(it[3] as Long)>observedAt})return@tx
+        for(row in old){
+            val id=row[0] as Long;val module=row[1] as String
+            if(survivor!=null){
+                require(survivor.account==account&&survivor.fsId!=oldId&&
+                    (survivorSha!=sha256||survivor.bytes==bytes&&survivor.md5==md5))
+                db.insertWithOnConflict("objects",null,values("account" to account,"path" to survivor.path,"remote_id" to survivor.fsId,
+                    "bytes" to survivor.bytes,"sha" to survivorSha,"checksum" to survivor.md5,"module" to module,"verified_at" to observedAt,"valid" to true),SQLiteDatabase.CONFLICT_IGNORE)
+                val keeper=query(db,"SELECT id,path,checksum,valid FROM objects WHERE account=? AND remote_id=? AND sha=? AND bytes=?",
+                    listOf(account,survivor.fsId.toString(),survivorSha,survivor.bytes.toString())){listOf(it.n("id"),it.s("path"),it.s("checksum"),it.b("valid"))}.singleOrNull()
+                if(keeper!=null&&keeper[1]==survivor.path&&keeper[2]==survivor.md5&&keeper[3]==true){
+                    val target=keeper[0] as Long
+                    db.execSQL("INSERT OR IGNORE INTO object_modules(object_id,module) SELECT ?,module FROM object_modules WHERE object_id=?",arrayOf(target,id))
+                    if(survivorSha==sha256){
+                        // Book/video package metadata is bound to the exact
+                        // bytes, not this one provider alias. Keep historical
+                        // predecessor rows and the distinct work identities.
+                        db.execSQL("""INSERT OR IGNORE INTO book_packages(work_id,object_id,metadata,member_ids,recorded)
+                            SELECT work_id,?,metadata,member_ids,recorded FROM book_packages WHERE object_id=? AND retired_by IS NULL""",arrayOf(target,id))
+                        db.execSQL("""UPDATE book_packages SET retired_by=? WHERE object_id=? AND retired_by IS NULL
+                            AND EXISTS(SELECT 1 FROM book_packages k WHERE k.work_id=book_packages.work_id AND k.object_id=? AND k.retired_by IS NULL
+                                AND k.metadata=book_packages.metadata AND k.member_ids=book_packages.member_ids)""",arrayOf(target,id,target))
+                        db.execSQL("""INSERT OR IGNORE INTO media_packages(work_id,member_id,object_id,metadata,recorded)
+                            SELECT work_id,member_id,?,metadata,recorded FROM media_packages WHERE object_id=? AND retired_by IS NULL""",arrayOf(target,id))
+                        db.execSQL("""UPDATE media_packages SET retired_by=? WHERE object_id=? AND retired_by IS NULL
+                            AND EXISTS(SELECT 1 FROM media_packages k WHERE k.work_id=media_packages.work_id AND k.member_id=media_packages.member_id
+                                AND k.object_id=? AND k.retired_by IS NULL AND k.metadata=media_packages.metadata)""",arrayOf(target,id,target))
+                        db.execSQL("UPDATE content_elections SET verified_object_id=? WHERE verified_object_id=? AND account=? AND sha=? AND bytes=?",
+                            arrayOf(target,id,account,sha256,bytes))
+                    }
+                    for(binding in activeRetirementBindings(db,id)){
+                        val metadata=json(binding.metadata).put("exactDuplicateCleanup",JSONObject().put("oldObject",id).put("newObject",target).put("oldSha",sha256).put("newSha",survivorSha).put("operation",operation))
+                        redirectRetirementBinding(db,binding,id,target,metadata)
+                    }
+                }
+            }
+            db.update("objects",values("valid" to false),"id=? AND verified_at<=?",arrayOf(id.toString(),observedAt.toString()))
+        }
+        Unit
+    }
+
+    /** Independently verified Junk cleanup has its own deliberate policy
+     * cause, not a low rating or a user dislike. Suppress only these exact
+     * bytes to avoid automatic reacquisition; the existing explicit Restore
+     * path can release it. Never upgrade another precise cause to owner. */
+    fun markVerifiedJunkRemote(account:String,remoteId:Long,sha256:String,bytes:Long,md5:String,proof:String,observedAt:Long)=tx{db->
+        require(sha(sha256)==sha256&&sha(proof)==proof&&bytes>0L&&md5.matches(Regex("[0-9a-f]{32}")))
+        db.insertWithOnConflict("removed_originals",null,values("sha" to sha256,"bytes" to bytes,"created" to observedAt,
+            "removal_kind" to "junk-policy","rating_proof" to proof),SQLiteDatabase.CONFLICT_IGNORE)
+        val ids=query(db,"SELECT id FROM objects WHERE account=? AND remote_id=? AND sha=? AND bytes=? AND lower(checksum)=? AND valid=1 AND verified_at<=?",
+            listOf(account,remoteId.toString(),sha256,bytes.toString(),md5,observedAt.toString())){it.n("id")}
+        for(id in ids){
+            val affected=activeRetirementBindings(db,id)
+            db.update("objects",values("valid" to false),"id=?",arrayOf(id.toString()))
+            for(b in affected){
+                db.update("members",values("removed" to true),"work_id=? AND id=? AND version=?",arrayOf(b.work,b.member,b.version))
+                db.delete("claims","work_id=?",arrayOf(b.work))
+            }
+        }
+        Unit
+    }
+
     /** Apply only after a deliberate remote removal has been confirmed.
      * Preserve every old binding for provenance, but exclude the deleted
      * object and remember the associated logical original(s). */

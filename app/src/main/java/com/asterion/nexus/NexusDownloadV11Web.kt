@@ -652,6 +652,8 @@ internal object NexusDownloadV11Web : Adapter {
         return JSONObject().put("workUrl",doc.location()).put("tags",JSONArray(tags)).apply{
             creator?.takeIf(String::isNotBlank)?.let{put("creator",it)}
             if(creditedNames.isNotEmpty())put("creditedNames",JSONArray(creditedNames))
+            val naming=NexusAcquiredNaming.extract(first)
+            if(naming.length()>0)put("publisherNaming",naming)
             val audio=audioCreditFacts(first)
             audio.keys().forEach{field->put(field,audio.get(field))}
             cover?.let{put("cover",it)}

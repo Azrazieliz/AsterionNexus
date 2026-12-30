@@ -76,10 +76,8 @@ def main():
     if args.stage == "release":
         need(shutil.which("gradle") is not None, "The authorised Gradle installation on PATH.")
         for relative, label in [
-            ("fusion/src/main/assets/bundled_wd_vit_v3.zip", "Core tagger bundle"),
             ("fusion/src/main/assets/bundled_ppocrv5_cjk.zip", "Chinese/Japanese OCR bundle"),
             ("fusion/src/main/assets/bundled_ppocrv5_korean.zip", "Korean OCR bundle"),
-            ("fusion/src/main/assets/bundled_anime_person_v11_n.onnx", "Artwork subject detector"),
             ("app/src/main/assets/video-models/transnetv2.onnx", "Scene-cut model"),
             ("app/src/main/assets/video-models/transnetv2.json", "Scene-cut model manifest"),
             ("app/src/main/assets/video-models/LICENSE-TransNetV2.txt", "Scene-cut model license"),

@@ -114,11 +114,23 @@ internal object NexusFilePreferenceReview {
         }
         return null
     }
-    private fun assess(c:Context,registry:NexusRegistry,s:Source,threshold:Int):Row?{
-        if(!nonCore(c,s))return null
+    private fun assess(c:Context,registry:NexusRegistry,s:Source,threshold:Int,automatic:Boolean=false):Row?{
         val cloud=s.cloud
-        val decisions=registry.selectedRatingDecisions(s.sha,s.account,cloud?.objectId?:0L,
+        val core=if(!nonCore(c,s)){
+            // Gallery already displays the shared current exact-work
+            // forecast when native Core has no estimate. An automatic policy
+            // must use that same supported result, without bypassing Keep or
+            // an existing native score. Ordinary Review remains nonduplicated.
+            if(!automatic||cloud==null||s.account==null||cloud.md5==null||s.sha==null)return null
+            val remote=NexusCloudOperations.Remote(s.account,cloud.objectId,cloud.path,cloud.size,checkNotNull(cloud.md5))
+            val bound=NexusCloudIdentity.boundArtwork(c,s.uri,remote)?:return null
+            if(!StandaloneRuntime.nexusSharedRatingFallbackAllowed(c,bound.imageId,bound.uri))return null
+            bound
+        }else null
+        val decisions=registry.galleryRatingDecisions(s.sha,s.account,cloud?.objectId?:0L,
             cloud?.size?:0L,cloud?.modified?:0L,cloud?.md5).map{PersonalRating.Decision(it.score,it.observedAt)}.toMutableList()
+        s.sha?.let{NexusGalleryEditionFacts.retained(c,it)?.decision}?.let{decisions+=it}
+        core?.decision?.let{decisions+=it}
         s.sha?.let{hash->CorePreferenceEvidence.port?.ownerJudgement(hash)?.let{
             decisions+=PersonalRating.Decision(it.score?:PersonalRating.UNRATED,it.observedAt)
         }}
@@ -177,7 +189,7 @@ internal object NexusFilePreferenceReview {
             val db=h.readableDatabase;val d=dismissed.readableDatabase
             fun add(source:Source?){
                 if(source==null)return
-                val row=try{assess(c,registry,source,threshold)}catch(cancel:android.os.OperationCanceledException){throw cancel}
+                val row=try{assess(c,registry,source,threshold,automatic)}catch(cancel:android.os.OperationCanceledException){throw cancel}
                     catch(_:Exception){
                         signal.throwIfCanceled()
                         if(automatic)source.sha?.let{awaiting+=it}?:source.cloud?.let{cloud->
@@ -291,7 +303,7 @@ internal object NexusFilePreferenceReview {
                         val source=cloudSource(c,accountCursor,idCursor,bytes,md5,sha=sha,mime=q.getString(5),
                             liveFallback=true,knownPath=q.getString(2))
                         if(source==null){awaiting=true;continue}
-                        val row=assess(c,registry,source,threshold)
+                        val row=assess(c,registry,source,threshold,true)
                         if(row!=null&&visible(row,dismissed.readableDatabase)){
                             val revision=checkNotNull(source.cloud)
                             targets+=CloudWait(accountCursor,idCursor,bytes,revision.modified,md5)
@@ -328,7 +340,7 @@ internal object NexusFilePreferenceReview {
             }==true
             return AutomaticCandidate(null,pending)
         }
-        val row=assess(c,registry,source,threshold)?:return AutomaticCandidate(null,false)
+        val row=assess(c,registry,source,threshold,true)?:return AutomaticCandidate(null,false)
         return AutomaticCandidate(Decisions(c).use{h->row.takeIf{visible(row,h.readableDatabase)}},false)
     }
     fun checked(c:Context,row:Row,threshold:Int,scopes:Set<String>,signal:CancellationSignal,live:Boolean,respectDismissal:Boolean=false):Source{
@@ -347,7 +359,7 @@ internal object NexusFilePreferenceReview {
             }else if(old.cloud==null&&old.sha!=null)sourceForSha(c,registry,h.readableDatabase,old.sha,scopes,signal)else null
         }?:error("The selected original is no longer available")
         require(source.uri==row.source.uri&&source.sha==row.source.sha&&source.mime==row.source.mime){"The selected original changed"}
-        val current=assess(c,registry,source,threshold)
+        val current=assess(c,registry,source,threshold,respectDismissal)
         require(current!=null&&current.key==row.key&&current.witness==row.witness){"The rating or its supporting evidence changed; refresh Review"}
         if(respectDismissal)require(Decisions(c).use{visible(row,it.readableDatabase)}){"This exact suggestion was dismissed"}
         if(live&&source.cloud!=null){

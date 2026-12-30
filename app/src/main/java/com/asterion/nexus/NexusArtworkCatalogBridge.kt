@@ -19,9 +19,14 @@ object NexusArtworkCatalogBridge {
         val app = context.applicationContext
         StandaloneRuntime.installDuplicateRetention(NexusDuplicateRetention(app))
         StandaloneRuntime.installNexusExactCloudRatingAuthority{pin->
-            NexusRegistry(app).selectedRatingDecisions(pin.sha256,checkNotNull(pin.account),checkNotNull(pin.remoteId),
+            // This bridge is a read-only effective-rating authority for
+            // candidate projection/Review and final policy, not owner-event
+            // ingress. Verified equivalent lineage retains the real prior
+            // personal rating without creating another training feedback.
+            NexusRegistry(app).galleryRatingDecisions(pin.sha256,checkNotNull(pin.account),checkNotNull(pin.remoteId),
                 checkNotNull(pin.bytes),checkNotNull(pin.modified),checkNotNull(pin.checksum).lowercase(java.util.Locale.ROOT))
-                .map{com.ailm.android.runtime.PersonalRating.Decision(it.score,it.observedAt)}
+                .map{com.ailm.android.runtime.PersonalRating.Decision(it.score,it.observedAt)}+
+                listOfNotNull(pin.sha256?.let{NexusGalleryEditionFacts.retained(app,it)?.decision})
         }
         fun existingRatingProof(pin:StandaloneRuntime.NexusRatingSource):StandaloneRuntime.NexusExactRatingProof?{
             val account=pin.account?:return null
@@ -172,12 +177,29 @@ object NexusArtworkCatalogBridge {
                         digest,{!keepGoing()}){allowed()&&current()}.state in setOf("DELETED","RESTORED")
                 }
             }
+            val visual=StandaloneRuntime.runVisualDuplicateCandidates(app,scopes.toSet(),keepGoing){first,second,current->
+                NexusVisualDuplicateDiscovery.compare(app,first,second,current)
+            }
+            val junk=StandaloneRuntime.runAutomaticArtworkJunkDeletion(app,scopes.toSet(),keepGoing){pin,proof,current->
+                val account=checkNotNull(pin.account);val path=checkNotNull(pin.path);val id=checkNotNull(pin.remoteId)
+                val bytes=checkNotNull(pin.bytes);val modified=checkNotNull(pin.modified);val md5=checkNotNull(pin.checksum).lowercase(java.util.Locale.ROOT)
+                val sha=checkNotNull(pin.sha256)
+                val expected=NexusCloudOperations.Remote(account,id,path,bytes,md5)
+                val uri=FgTeraboxDocumentsProvider.uriForAccountVersion(account,path,bytes,id.toString(),modified,md5)
+                if(NexusCloudIdentity.verifiedRegistration(app,expected)?.sha256!=sha){
+                    val original=NexusCloudIdentity.verifySelectedResumable(app,uri,path.substringAfterLast('/'),FgTeraboxClient.mime(path),
+                        expected,{!keepGoing()||!current()}){_,_->}
+                    check(original.sha256==sha)
+                }
+                if(!current())false else NexusCloudOperations.deleteAutomaticallyVerified(app,uri,expected,proof,
+                    NexusCloudOperations.Cleanup("junk",sha),{!keepGoing()},current).state=="DELETED"
+            }
             // Separately admitted signed E08 frame observations; old image
             // editions make this branch immediately unavailable.
             val frames=NexusVideoFrameAutomation.run(app,scopes,keepGoing,excluded)
             val audio=NexusOrdinaryAcousticObservation.run(app,scopes,keepGoing,excluded)
-            val retry=listOf(copies.retryAt,frames.retryAt,audio.retryAt,rated.retryAt).filter{it>0}.minOrNull()?:0L
-            StandaloneRuntime.LibraryDuplicateSlice(copies.more||frames.more||audio.more||rated.more,retry)
+            val retry=listOf(copies.retryAt,frames.retryAt,audio.retryAt,rated.retryAt,junk.retryAt,visual.retryAt).filter{it>0}.minOrNull()?:0L
+            StandaloneRuntime.LibraryDuplicateSlice(copies.more||frames.more||audio.more||rated.more||junk.more||visual.more,retry)
         }
         StandaloneRuntime.installNexusArtworkCatalogPreparation { keepGoing -> prepare(app, keepGoing) }
         StandaloneRuntime.installNexusArtworkCatalogReconciliationProbe { checkFrontier, keepGoing ->

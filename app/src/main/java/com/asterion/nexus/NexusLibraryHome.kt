@@ -279,7 +279,7 @@ internal fun NexusLibraryHome(
                                 0,entry.position(),null,{canOpen(ticket)},finished)
                         }
                         if(!opened&&canOpen(ticket))
-                            resumeFailure="Could not open this playlist. Check available storage and try again."
+                            resumeFailure="Could not open this playback queue. Check available storage and try again."
                     }else NexusFileOpen.resumeReading(activity,entry)
                 }catch(e:CancellationException){throw e}
                 catch(_:Exception){if(canOpen(ticket))

@@ -142,8 +142,8 @@ internal object NexusKnowledgeAutonomy {
     /** An already authorized living roster can supply exact public
      * reference evidence for a named, active missing Character project.
      * Its provider identity must be signed and current: no name search is
-     * initiated for private or unresolved observations. Library alternatives
-     * take precedence even when access to their original is uncertain. */
+     * initiated for private or unresolved observations. Independent public
+     * references alone establish the initial K01 construction authority. */
     private fun publicRoster(c:Context,match:JSONObject,signal:CancellationSignal):NexusDirectReferenceCreator.PublicRosterPlan?{
         val binding=NexusPublicCharacterEvidence.binding(match)?:return null
         if(!NexusK07RosterWatch.automatic(c))return null
@@ -276,20 +276,15 @@ internal object NexusKnowledgeAutonomy {
                     })return true
                 }
                 if(domainTurn==2){
-                    val motionTurn=turns.getBoolean("ordinaryMotionTurn",false)
-                    check(turns.edit().putBoolean("ordinaryMotionTurn",!motionTurn).commit())
-                    fun motion()=try{NexusOrdinaryMotionDiscovery.runSlice(c,signal)}
+                    // The retired ordinary-motion discovery was a Gallery
+                    // K06 creation campaign that redundantly decoded whole
+                    // videos. E08 ordinary video observation and existing
+                    // signed Knowledge studies remain independent.
+                    val found=try{NexusObservedArtistDiscovery.discover(c,signal)}
                         catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();false}
-                    fun artists():Boolean{
-                        val found=try{NexusObservedArtistDiscovery.discover(c,signal)}
-                            catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();false}
-                        val studied=try{NexusObservedArtistDiscovery.runSlice(c,signal)}
-                            catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();false}
-                        return studied||found
-                    }
-                    if(motionTurn&&motion())return true
-                    if(artists())return true
-                    if(!motionTurn&&motion())return true
+                    val studied=try{NexusObservedArtistDiscovery.runSlice(c,signal)}
+                        catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();false}
+                    if(found||studied)return true
                 }
                 if(domainTurn==3&&NexusOriginalCharacterDesign.runSlice(c,signal))return true
                 if(domainTurn==4){

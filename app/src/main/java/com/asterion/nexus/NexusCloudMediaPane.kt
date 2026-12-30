@@ -1170,7 +1170,7 @@ internal fun NexusCloudMediaPane(
             failedQueue?.let{(item,position)->
                 val same=sameRow(item)
                 Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
-                    Text(if(same)"Playlist unavailable. Check storage and TeraBox access." else
+                    Text(if(same)"Playback queue unavailable. Check storage and TeraBox access." else
                         "The selected file changed. Refresh and choose it again.",
                         Modifier.weight(1f),fontSize=12.sp,color=NexusVisual.text)
                     if(same)TextButton(onClick={

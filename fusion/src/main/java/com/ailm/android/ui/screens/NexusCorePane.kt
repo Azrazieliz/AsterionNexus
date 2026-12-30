@@ -71,9 +71,9 @@ fun NexusCorePane(section:String,onRoute:(String)->Unit,activityExtras:@Composab
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 if(!bootReady) {
                     CircularProgressIndicator()
-                    Text("Opening the artwork catalog", style = MaterialTheme.typography.bodyMedium)
+                    Text("Opening Library automation", style = MaterialTheme.typography.bodyMedium)
                 } else {
-                    Text("The artwork catalog could not be opened", style = MaterialTheme.typography.bodyMedium)
+                    Text("Library automation could not be opened", style = MaterialTheme.typography.bodyMedium)
                     TextButton(onClick = {
                         bootReady = false
                         AppBootstrap.retryInitialization(context.applicationContext)
@@ -129,12 +129,14 @@ fun NexusCorePane(section:String,onRoute:(String)->Unit,activityExtras:@Composab
             else->push(next)
         }
     }
-    CompositionLocalProvider(LocalEmbeddedCore provides true){
+    CompositionLocalProvider(LocalEmbeddedCore provides true,
+        LocalNexusReviewScope provides if(section=="Core:ReviewQueue")"processing" else "decisions"){
         ScreenScaffold(destination=screen,onNavigate=::navigate,appViewModel=vm,
             artworkSuggestionsOnly=section=="Preference suggestions"&&screen==root)
     }
 }
 internal val LocalEmbeddedCore=staticCompositionLocalOf{false}
+internal val LocalNexusReviewScope=staticCompositionLocalOf<String?>{null}
 
 /** Host-supplied original image renderer. Fusion remains independently
  * buildable; Nexus uses its single original-resolution image surface. */
@@ -189,8 +191,6 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
     val recognitionMode=info["automation_readiness_recognition_mode"]
     val ownerAnalysisHeld=recognitionMode=="owner_core_analysis" &&
         (info["automation_model_wait"]==true || !ready)
-    val fallbackAllowed=info["automation_readiness_core_wd_fallback_allowed"] as? Boolean
-    val fallbackAuthority=info["automation_readiness_core_wd_fallback_authority"] as? Long
     fun count(key:String)=(info["automation_"+key] as? Number)?.toInt()?.coerceAtLeast(0)?:0
     val total=count("total")
     val processed=count("processed")
@@ -198,11 +198,10 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
     val deferred=count("skipped")
     val completed=AutomationStartPolicy.completed(processed,failed,deferred,count("review"))
     val current=count("current_image_id")
-    val reviews=(info["automation_pending_review_count"] as? Number)?.toInt()?.takeIf{it>=0}
+    val reviews=(info["automation_pending_decision_count"] as? Number)?.toInt()?.takeIf{it>=0}
     var menu by remember{mutableStateOf(false)}
     var stopConfirmGeneration by remember{mutableStateOf<Long?>(null)}
     var resumeConfirm by remember{mutableStateOf<Pair<Long,String>?>(null)}
-    var fallbackConfirm by remember{mutableStateOf<Triple<Long,Long,Boolean>?>(null)}
     val notifications=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     fun start(failedOnly:Boolean=false){
         // Submit the exact scope at tap time. Android can delay or discard a
@@ -225,9 +224,9 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
            Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 Column(Modifier.weight(1f)){
-                    Text(if(restoreWorker)"Artwork run interrupted" else AutomationStartPolicy.terminalTitle(info) ?: when(status){
-                        null->"Checking artwork automation"
-                        "running"->"Organising artwork"
+                    Text(if(restoreWorker)"Automation interrupted" else AutomationStartPolicy.terminalTitle(info) ?: when(status){
+                        null->"Checking Library automation"
+                        "running"->"Organising Library"
                         "queued"->when(waitingSource){
                             AutomationSourcePolicy.DNS,AutomationSourcePolicy.CONNECTION->"Waiting for TeraBox"
                             AutomationSourcePolicy.COOLDOWN->"Waiting for TeraBox’s retry window"
@@ -253,8 +252,7 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                     DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
                         if(!running&&!paused&&(failed>0||deferred>0))
                             DropdownMenuItem(text={Text("Retry failed or unavailable files")},onClick={menu=false;start(true)})
-                        DropdownMenuItem(text={Text("Artwork folders")},onClick={menu=false;onRoute("Core:FolderBrowser")})
-                        DropdownMenuItem(text={Text("Automation settings")},onClick={menu=false;onRoute("Core:Automation")})
+                        DropdownMenuItem(text={Text("Processing notices")},onClick={menu=false;onRoute("Core:ReviewQueue")})
                         DropdownMenuItem(text={Text("Processing history")},onClick={menu=false;onRoute("Core:Logs")})
                     }
                 }
@@ -280,7 +278,7 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                         if(status=="paused")vm.resumeDisplayedLibraryAutomation(context,generation,status)
                         else resumeConfirm=generation to status
                     } else start()
-                }){Text(if(paused)"Resume" else "Start")}
+                }){Text(if(paused)"Resume" else "Run pending work")}
                 TextButton(onClick={onRoute("Review")}){
                     Text(if(reviews==null||reviews==0)"Review" else "Review · $reviews")
                 }
@@ -298,13 +296,6 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                     Text("Retry source access now")
                 }
             }
-            if(fallbackAllowed!=null&&generation!=null&&fallbackAuthority!=null&&
-                (fallbackAllowed||fallbackAuthority>0L)){
-                TextButton(enabled=!state.modelActionPending,onClick={fallbackConfirm=Triple(generation,fallbackAuthority,!fallbackAllowed)}){
-                    Text(if(fallbackAllowed)"Turn off WD ViT" else "Enable WD ViT")
-                }
-
-            }
             if(ownerAnalysisHeld)Text("Waiting for the exact approved Analysis edition. Your progress is kept.",
                 style=MaterialTheme.typography.bodySmall)
             else if(ready) when(recognitionMode){
@@ -314,10 +305,6 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                     style=MaterialTheme.typography.bodySmall)
                 else->Unit
             }
-            if(!running&&!ready&&!waitingForSetup&&status!=null&&!ownerAnalysisHeld)
-                TextButton(onClick={onRoute("Core:PluginManager")}){Text("Check visual model")}
-            else if(!running&&total==0&&status!=null)
-                TextButton(onClick={onRoute("Core:FolderBrowser")}){Text("Choose or scan artwork folders")}
            }
           }
         }
@@ -349,32 +336,18 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
             val reason=info["automation_readiness_message"]?.toString().orEmpty()
             if(reason.isNotBlank())Text(reason,style=MaterialTheme.typography.bodyMedium)
         }
-        if(fallbackAllowed!=null&&!state.modelActionNotice.isNullOrBlank())item{
-            Text(state.modelActionNotice.orEmpty(),style=MaterialTheme.typography.bodySmall)
-        }
         if(!state.errorMessage.isNullOrBlank())item{
             Text(state.errorMessage.orEmpty(),color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodyMedium)
         }
         item{activityExtras()}
-    }
-    fallbackConfirm?.let{(expected,authority,enable)->
-        AlertDialog(onDismissRequest={fallbackConfirm=null},
-            title={Text(if(enable)"Enable Core’s WD ViT classifier?" else "Turn off Core’s WD ViT classifier?")},
-            text={Text(if(enable)
-                "Core uses its verified bundled WD ViT edition when no separately approved Asterion Analysis is selected."
-                else "Core will keep your saved work and wait for an approved analysis model.")},
-            confirmButton={TextButton(onClick={
-                fallbackConfirm=null;vm.changeCoreWdFallback(expected,authority,enable)
-            }){Text(if(enable)"Enable WD ViT" else "Turn off WD ViT")}},
-            dismissButton={TextButton(onClick={fallbackConfirm=null}){Text("Not now")}})
     }
     resumeConfirm?.let{(expected,heldStatus)->
         AlertDialog(onDismissRequest={resumeConfirm=null},title={Text("Resume saved processing?")},
             text={Text(if(info["automation_held_between_passes"]==true)
                 "Turn automatic discovery back on for new or changed originals?"
                 else if(heldStatus=="stopped")
-                "Processing was stopped. Resume the same artwork selection from its saved progress?"
-                else "Resume the same artwork selection from its saved progress?")},
+                "Processing was stopped. Resume the same Library work from its saved progress?"
+                else "Resume the same Library work from its saved progress?")},
             confirmButton={TextButton(onClick={
                 resumeConfirm=null;vm.resumeDisplayedLibraryAutomation(context,expected,heldStatus)
             }){Text("Resume")}},

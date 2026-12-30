@@ -18,35 +18,17 @@ class NexusSeriesLibraryQuery(private val database: LocalDatabase) {
                 JOIN images i ON i.image_id=n.image_id
                 JOIN fusion_image_fingerprints f ON f.image_id=n.image_id AND f.sha256=n.source_sha
                 WHERE i.active=1 AND (${FusionArtworkOrder.currentFingerprint})
-            ), accepted(image_id,character_id) AS (
-                SELECT subject.image_id,subject.resolved_character_id FROM fusion_image_subjects subject
-                JOIN images source ON source.image_id=subject.image_id
-                JOIN fusion_automation_state state ON state.image_id=subject.image_id
-                WHERE subject.status IN ('resolved','corrected') AND subject.resolved_character_id IS NOT NULL
-                AND state.source_modified_at_ms=COALESCE(source.modified_at_ms,source.last_modified_ms,0)
-                AND NOT EXISTS (SELECT 1 FROM fusion_native_series_membership n WHERE n.image_id=subject.image_id
-                    AND n.subject_index=subject.subject_index)
-                AND (subject.status='corrected' OR NOT EXISTS
-                    (SELECT 1 FROM fusion_native_recognition_evidence e WHERE e.image_id=subject.image_id))
-                UNION SELECT image_id,character_id FROM fusion_image_characters WHERE source='manual'
-            ), canonical(character_id,series_code) AS (
-                SELECT character_id,primary_series_code FROM fusion_characters WHERE primary_series_code IS NOT NULL
-                UNION SELECT character_id,series_code FROM fusion_character_series
             ), membership(image_id,series_code,character_id) AS (
                 SELECT image_id,series_code,character_id FROM native_current
-                UNION SELECT a.image_id,c.series_code,a.character_id FROM accepted a JOIN canonical c USING(character_id)
-                UNION SELECT image_id,series_code,NULL FROM fusion_image_series WHERE source='manual'
             ), visible_membership(image_id,series_code,character_id) AS (
                 SELECT image_id,series_code,COALESCE(character_id,'~unidentified') FROM membership
                 UNION SELECT i.image_id,'~unassigned','~unidentified' FROM images i
                     WHERE NOT EXISTS (SELECT 1 FROM membership m WHERE m.image_id=i.image_id)
             ), series_names(id,name,priority) AS (
-                SELECT series_code,canonical_title,0 FROM fusion_series
-                UNION ALL SELECT series_code,series_name,1 FROM native_current
+                SELECT series_code,series_name,1 FROM native_current
                 UNION ALL SELECT '~unassigned','Unassigned illustrations',1
             ), character_names(id,name,priority) AS (
-                SELECT character_id,canonical_name,0 FROM fusion_characters
-                UNION ALL SELECT character_id,character_name,1 FROM native_current
+                SELECT character_id,character_name,1 FROM native_current
                 UNION ALL SELECT '~unidentified','Unidentified / original subjects',1
             ), series_dictionary(id,name) AS (
                 SELECT id,COALESCE(MAX(CASE WHEN priority=1 THEN name END),MAX(name)) FROM series_names GROUP BY id

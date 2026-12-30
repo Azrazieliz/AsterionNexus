@@ -2,9 +2,6 @@ package com.asterion.nexus
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
-import android.net.Uri
-import com.azrael.pixivdumpsync.NduSettings
-import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import android.os.CancellationSignal
 import android.os.OperationCanceledException
 import com.ailm.android.runtime.CoreOwnerArtworkAnalysis
@@ -150,71 +147,6 @@ internal object NexusUnknownPublicIdentity {
     private fun paused(c:Context,writer:String,work:String,series:String?=null)=NexusK07RosterWatch.rows(c).any{
         it.optString("writer")==writer&&!it.optBoolean("enabled")&&
             (it.optString("sourceItem")==work||series!=null&&it.optString("canonicalSeries")==series)
-    }
-    /** Obtain original locators from the already verified current Library,
-     * never from the provider metadata or a generated link. The exact
-     * attributed pair is used only for a working K01; no recognition record
-     * or canonical Character assignment is made for either image. */
-    private fun constructOwned(c:Context,db:SQLiteDatabase,cursor:Cursor,ref:CoreOwnerArtworkAnalysis.Ref,
-                               candidate:Lead,binding:NexusPublicCharacterEvidence.Binding,watch:JSONObject,
-                               public:NexusK07Wikidata.PinnedCharacter,signal:CancellationSignal,current:()->Unit,
-                               indexed:JSONObject):String{
-        current()
-        val plan=NexusDirectReferenceCreator.PublicRosterPlan(binding,watch.getString("id"),watch.getString("writer"),
-            watch.optString("locale").ifBlank{"en"})
-        if(NexusKnowledgeAutonomy.existing(c,binding.name,binding.character,binding.seriesName,signal)!=null){
-            NexusKnowledgeAutonomy.rosterRegistered(c,listOf(binding.series to binding.character))
-            return "existing-character"
-        }
-        val roots=linkedMapOf<Uri,String>();val sources=JSONArray()
-        for(stored in candidate.supporting){
-            val witness=witnesses(db,cursor.group,ref,0,stored.image).singleOrNull()?:return "owned-original-unavailable"
-            val pin=StandaloneRuntime.nexusRatingSource(stored.image)?:return "owned-original-unavailable"
-            val sha=stored.claim.original
-            val lineage=NexusDownloadV11Store(c).use{catalogue->catalogue.publicIdentityClaims(sha,checkNotNull(pin.bytes))
-                .singleOrNull{it.pair==stored.claim.pair&&it.publisher==stored.claim.publisher&&it.publication==stored.claim.publication}?.lineage}
-                ?:return "source-lineage-unresolved"
-            val qualified=NexusCoreRecognitionNative(c).verifyTaxonomyStudySource(ref,witness.proof,witness.evidence,signal,current)
-            require(qualified.getString("proof")==witness.proof&&qualified.getString("raster")==stored.claim.raster&&
-                qualified.getJSONObject("source").getString("sha256")==sha){"Exact retained native original study changed"}
-            if(pin.sha256!=sha||exactReviewSourceRevision(stored.image,pin)!=witness.revision)return "owned-original-unavailable"
-            val uri=if(pin.account==null)Uri.parse(pin.uri).takeUnless{it.authority==FgTeraboxDocumentsProvider.AUTHORITY}
-                ?:return "owned-original-unavailable"
-                else {
-                    val account=checkNotNull(pin.account);if(!NduSettings.hasAccount(c,account))return "owned-original-unavailable"
-                    FgTeraboxDocumentsProvider.uriForAccountVersion(account,checkNotNull(pin.path),checkNotNull(pin.bytes),
-                        checkNotNull(pin.remoteId).toString(),checkNotNull(pin.modified),checkNotNull(pin.checksum))
-                }
-            if(roots.put(uri,sha)!=null)return "owned-original-unavailable"
-            sources.put(JSONObject().put("kind","independently-attributed-library-original")
-                .put("imageId",stored.image).put("sha256",sha).put("raster",stored.claim.raster)
-                .put("publisher",stored.claim.publisher).put("publication",stored.claim.publication)
-                .put("work",binding.work).put("providerCharacter",binding.external)
-                .put("sourceRevision",witness.revision).put("nativeUnknownProof",witness.proof)
-                .put("nativeStudy",qualified).put("lineage",lineage.wire()).put("attributionProof",stored.proof).put("ownerConfirmed",false).put("independentlyAccepted",false))
-        }
-        val proof=plan.proof().put("referenceRoute","independent-publisher-library").put("sources",sources)
-        if(!NexusPublicCharacterEvidence.attributedLibraryPair(proof)||
-            NexusUnknownSubjectReconsideration.knownSharedSource(db,ref,roots.values.first(),roots.values.last(),signal))
-            return "shared-or-unresolved-source-lineage"
-        fun exact(){
-            current()
-            require(NexusK07RosterWatch.read(c,plan.watch)?.let{it.optBoolean("enabled")&&it.optString("writer")==plan.writer&&
-                it.optString("sourceItem")==binding.work&&it.optString("canonicalSeries")==binding.series}==true)
-            val actual=NexusK07Transfer.characterLookup(c,binding.character,binding.series,signal,exactIds=true).singleOrNull()
-            require(actual?.let(NexusPublicCharacterEvidence::binding)==binding){"Current signed Character or association changed"}
-        }
-        val member=NexusDirectCharacterLookup.Member(binding.name,binding.seriesName,binding.character,null,indexed=indexed)
-        exact()
-        val row=NexusDirectReferenceCreator.run(c,"K01",binding.name,
-            "Current missing Character: construct working Knowledge from independently attributed exact Library references.",
-            binding.seriesName,binding.character,roots.keys.toList(),member,null,
-            "autonomous-public-library:"+binding.series+":"+binding.character,signal,
-            libraryRoots=roots,publicRoster=plan,attributedLibraryRoster=proof,pinnedRosterEvidence=public,recheck=::exact)
-        require(row.optString("profile")=="K01"&&row.optString("directReferenceIdentity")==binding.character&&
-            row.optBoolean("autonomousPublicRosterSource")&&!row.optBoolean("independentCreatorAdmitted"))
-        NexusKnowledgeAutonomy.rosterRegistered(c,listOf(binding.series to binding.character))
-        return "working-owned-character"
     }
     private fun register(c:Context,db:SQLiteDatabase,cursor:Cursor,ref:CoreOwnerArtworkAnalysis.Ref,opening:NexusK07LivingIndex.Opening,
                          candidate:Lead,s:CancellationSignal,current:()->Unit):String{

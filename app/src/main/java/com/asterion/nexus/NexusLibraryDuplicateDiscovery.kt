@@ -19,7 +19,7 @@ import org.json.JSONObject
  * measure their real SHA-256, and then partition by that actual content.
  * Neither a blocked first peer nor a mismatched checksum collision can
  * suppress a different verified duplicate inside the same candidate group.
- * The entire route is Review only, without deletion or taste authority.
+ * Verified complete originals enter exact automatic cleanup, never taste evidence. Ambiguous metadata or unavailable custody remains pending/Review.
  */
 internal object NexusLibraryDuplicateDiscovery {
     data class Slice(val more:Boolean,val retryAt:Long=0)
@@ -200,7 +200,7 @@ internal object NexusLibraryDuplicateDiscovery {
         private val projection="fs_id,path,modified,kind,sha,verified_at"
         fun multipleEligible(account:String,g:Group):Boolean{
             val args=groupArgs(account,g)
-            if(!readableDatabase.rawQuery("SELECT 1 FROM cohort_member WHERE $sameGroup AND state<>'retired' AND kind<>'image' LIMIT 1",args).use{it.moveToFirst()})return false
+            if(!readableDatabase.rawQuery("SELECT 1 FROM cohort_member WHERE $sameGroup AND state<>'retired'  LIMIT 1",args).use{it.moveToFirst()})return false
             return readableDatabase.rawQuery("""SELECT fs_id FROM cohort_member WHERE $sameGroup AND state<>'retired'
                 GROUP BY fs_id ORDER BY fs_id LIMIT 2""",args).use{it.moveToFirst()&&it.moveToNext()}
         }
@@ -275,7 +275,7 @@ internal object NexusLibraryDuplicateDiscovery {
                 "$sameGroup AND fs_id=?",groupArgs(account,g)+m.id.toString())
         }
         fun nextReview(account:String,g:Group,now:Long):MemberWork?=readableDatabase.rawQuery(
-            """SELECT $projection FROM cohort_member WHERE $sameGroup AND state='verified' AND kind<>'image'
+            """SELECT $projection FROM cohort_member WHERE $sameGroup AND state='verified'
                 AND review_state='pending' AND review_due<=? ORDER BY review_due,fs_id,path LIMIT 1""",
             groupArgs(account,g)+now.toString()).use{if(it.moveToFirst())member(it,g)else null}
         fun keeper(account:String,g:Group,sha:String,now:Long):MemberWork?=readableDatabase.rawQuery(
@@ -434,7 +434,7 @@ internal object NexusLibraryDuplicateDiscovery {
             val args=groupArgs(account,g)
             return readableDatabase.rawQuery("""SELECT MIN(at) FROM(
                 SELECT verify_due AS at FROM cohort_member WHERE $sameGroup AND state='pending'
-                UNION ALL SELECT review_due AS at FROM cohort_member WHERE $sameGroup AND state='verified' AND kind<>'image' AND review_state='pending'
+                UNION ALL SELECT review_due AS at FROM cohort_member WHERE $sameGroup AND state='verified'  AND review_state='pending'
                 )""",args+args).use{if(it.moveToFirst()&&!it.isNull(0))it.getLong(0)else null}
         }
         fun beginCleanup(account:String,g:Group)=due(account,g,System.currentTimeMillis(),"cleanup")
@@ -588,7 +588,7 @@ internal object NexusLibraryDuplicateDiscovery {
                             else->{
                                 val remote=live(member)
                                 val retained=registry.remote(account,member.id)?.sha256?.takeIf{proof(store,registry,account,member,it)>0}
-                                val sha=retained?:NexusCloudIdentity.verifySelected(c,member.uri(account),member.path.substringAfterLast('/'),
+                                val sha=retained?:NexusCloudIdentity.verifySelectedResumable(c,member.uri(account),member.path.substringAfterLast('/'),
                                     FgTeraboxClient.mime(member.path),remote,{!active()}){_,_->}.sha256
                                 if(!scopeCurrent())throw InterruptedIOException("Duplicate study paused")
                                 // The actual just-completed readback was
@@ -615,7 +615,7 @@ internal object NexusLibraryDuplicateDiscovery {
                     val donor=donorWork.member;val sha=checkNotNull(donorWork.sha)
                     val keeperWork=store.keeper(account,g,sha,now)
                     if(keeperWork==null||keeperWork.member.id==donor.id||
-                        (keeperWork.member.kind!="image"&&keeperWork.member.id>donor.id)){
+                        (keeperWork.member.kind!="image"&&donor.kind=="image")){
                         val postponed=store.deferredPeer(account,g,sha,donor.id,now)
                         store.reviewState(account,g,donor,if(postponed==null)"survivor" else "pending",postponed?:0)
                     }else{
@@ -649,12 +649,42 @@ internal object NexusLibraryDuplicateDiscovery {
                                 }else{
                                     check(scopeCurrent()&&current(donor)&&current(keeper))
                                     val found=pair(donor,keeper)
-                                    store.preparePair(account,found)
-                                    if(registry.noteVerifiedDuplicateReview(account,donor.path,donor.id,donor.bytes,donor.md5,sha,
-                                            keeper.path,keeper.id,keeper.md5,reason(found,sha),{scopeCurrent()})||
-                                        refreshPending(index,registry,store,account,frontier,found,sha,scopeCurrent)){
-                                        store.pairReceipt(account,found);store.reviewState(account,g,donor,"reviewed")
-                                    }else store.reviewState(account,g,donor,"pending",now+24*60*60_000L)
+                                    fun remote(m:Member)=NexusCloudOperations.Remote(account,m.id,m.path,m.bytes,m.md5)
+                                    fun revision(m:Member)=FgCloudRevision.Selection(m.path,m.id,m.bytes,m.modified,m.md5)
+                                    fun cleanup(d:Member,k:Member)=NexusCloudOperations.Cleanup("duplicate",sha,remote(k),k.modified,sha)
+                                    // Prefer the deterministic physical survivor. If
+                                    // an accepted description/protected binding
+                                    // belongs to the other exact copy, invert the
+                                    // pair only when that really preserves it.
+                                    val normal=NexusVerifiedCleanup.current(c,remote(donor),revision(donor),cleanup(donor,keeper))
+                                    val reverse=!normal&&NexusVerifiedCleanup.current(c,remote(keeper),revision(keeper),cleanup(keeper,donor))
+                                    if(normal||reverse){
+                                        val drop=if(normal)donor else keeper
+                                        val kept=if(normal)keeper else donor
+                                        val witness=pair(drop,kept)
+                                        val policy=cleanup(drop,kept)
+                                        val removed=NexusCloudOperations.deleteAutomaticallyVerified(c,drop.uri(account),remote(drop),
+                                            witness.key,policy,{!active()}){scopeCurrent()&&current(drop)&&current(kept)&&
+                                            proof(store,registry,account,drop,sha)>0&&proof(store,registry,account,kept,sha)>0}
+                                        when(removed.state){
+                                            "DELETED"->{
+                                                store.retire(account,g,if(normal)donorWork else keeperWork)
+                                                if(reverse)store.reviewState(account,g,donor,"survivor")
+                                            }
+                                            "RESTORED"->store.reviewState(account,g,donor,"survivor")
+                                            else->store.reviewState(account,g,donor,"pending",now+15*60_000L)
+                                        }
+                                    }else{
+                                        // Only genuinely blocked equivalence
+                                        // metadata/active custody reaches Review.
+                                        store.preparePair(account,found)
+                                        if(registry.noteVerifiedDuplicateReview(account,donor.path,donor.id,donor.bytes,donor.md5,sha,
+                                                keeper.path,keeper.id,keeper.md5,reason(found,sha),{scopeCurrent()})||
+                                            refreshPending(index,registry,store,account,frontier,found,sha,scopeCurrent)){
+                                            store.pairReceipt(account,found)
+                                        }
+                                        store.reviewState(account,g,donor,"pending",now+24*60*60_000L)
+                                    }
                                 }
                             }
                         }catch(failure:Exception){
@@ -685,12 +715,13 @@ internal object NexusLibraryDuplicateDiscovery {
                 if(!active())break
                 try{
                     val client=FgTeraboxClient.forScope(c,account);client.requireScope(account)
+                    more=NexusCloudOperations.recoverRatingDeletes(c,account){!active()}||more
                     val roots=excluded(account).distinct().sorted()
                     FgTeraboxSearchIndex(c,client,account,null).use{index->
                         val frontier=index.artworkIntakeFrontier()
                         if(frontier.generation<=0)return@use
                         val identity=index.corpusCatalogueIdentity()
-                        val policy=JSONObject().put("catalogue",identity).put("excluded",org.json.JSONArray(roots)).toString()
+                        val policy=JSONObject().put("catalogue",identity).put("exactCleanup",1).put("excluded",org.json.JSONArray(roots)).toString()
                         fun currentPolicy()=active()&&excluded(account).distinct().sorted()==roots
                         var lastPolicyCheck=0L;var policyOkay=true
                         fun currentDuringRead():Boolean{

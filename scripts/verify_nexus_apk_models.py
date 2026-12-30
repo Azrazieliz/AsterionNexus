@@ -6,14 +6,14 @@ import pathlib
 import sys
 import zipfile
 import admit_asterion_runtime as runtime
+import prepare_nexus_ovest as ovest
 
 SDK_OUTPUT = pathlib.Path(__file__).resolve().parents[1] / "app/build/asterion-sdk"
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 FUSION = ROOT / "fusion/src/main/assets"
 APP = ROOT / "app/src/main/assets"
-DETECTOR_SHA = "6fcdfc6af18b3a26aca62aad0e00faffbeea23413abf868808d2d98d399999c9"
-DETECTOR = "assets/bundled_anime_person_v11_n.onnx"
+RETIRED_VISUAL_ASSETS = {"assets/bundled_wd_vit_v3.zip", "assets/bundled_anime_person_v11_n.onnx"}
 TRANSLATION_FILES = ("manifest.json", "encoder.onnx", "decoder.onnx", "source.spm", "target.spm", "vocab.json", "config.json")
 TAXONOMY = "nexus_reference_knowledge/owner_taxonomy_20261128"
 # Frozen symbolic operators only, checked again by each intake at point
@@ -89,8 +89,8 @@ def entry_hash(apk, name):
 
 def source_assets(fusion=FUSION, app=APP):
     entries = {f"assets/{name}": fusion / name for name in (
-        "bundled_wd_vit_v3.zip", "bundled_ppocrv5_cjk.zip", "bundled_ppocrv5_korean.zip",
-        "bundled_anime_person_v11_n.onnx", "nexus_reference_knowledge/series_1623_entries.json")}
+        "bundled_ppocrv5_cjk.zip", "bundled_ppocrv5_korean.zip",
+        "nexus_reference_knowledge/series_1623_entries.json")}
     manifest_path = fusion / TAXONOMY / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert manifest["taxonomy_entries"] == 1278 and manifest["series_entries"] == 1621
@@ -106,6 +106,14 @@ def source_assets(fusion=FUSION, app=APP):
         for name in TRANSLATION_FILES:
             relative = f"translation-models/{language}/{name}"
             entries[f"assets/{relative}"] = app / relative
+    ovest_root = app / "ovest-models/whisper-small-int8"
+    ovest_manifest = json.loads((ovest_root / "manifest.json").read_text(encoding="utf-8"))
+    assert ovest_manifest["revision"] == ovest.REV
+    for name, (_, size, sha) in ovest.FILES.items():
+        assert ovest.matches(ovest_root / name, size, sha), name
+        entries[f"assets/ovest-models/whisper-small-int8/{name}"] = ovest_root / name
+    for name in ("manifest.json", "LICENSE-OVEST-Whisper.txt"):
+        entries[f"assets/ovest-models/whisper-small-int8/{name}"] = ovest_root / name
     for name in ("transnetv2.onnx", "transnetv2.json", "LICENSE-TransNetV2.txt"):
         entries[f"assets/video-models/{name}"] = app / "video-models" / name
     wheel = "yt_dlp-2026.10.26-py3-none-any.whl"
@@ -167,6 +175,7 @@ def verify_apk(path, sources, sdk=SDK_OUTPUT):
         first_files = {entry.rsplit("/", 1)[0] + "/libnexus_first_files.so"
                        for entry in expected_runtime if entry.endswith("/libasterion_store.so")}
         runtime.require(first_files and first_files <= set(names), "Missing Nexus first-file construction adapter")
+        assert not RETIRED_VISUAL_ASSETS.intersection(names), "Retired classifier assets in E08-only release"
         required = set(sources) | native | set(expected_runtime) | first_files
         assert required <= set(names), sorted(required - set(names))
         if profile == "phone":
@@ -187,9 +196,7 @@ def verify_apk(path, sources, sdk=SDK_OUTPUT):
                 size, expected = expected_runtime[name]
                 runtime.require(size == info.file_size and digest == expected, "APK changed pinned runtime bytes: " + name)
             digests[name] = digest
-        assert digests[DETECTOR] == DETECTOR_SHA
         assert digests['assets/video-models/transnetv2.onnx'] == '43d4e5c404c8ae06f8cb5a196c13bebf739381d432ddb6bd2d9d3a488e77b436'
-        assert apk.getinfo(DETECTOR).file_size == 12102560
         return digests
 
 def main():

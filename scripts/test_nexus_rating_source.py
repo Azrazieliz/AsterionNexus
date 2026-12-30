@@ -246,18 +246,25 @@ class RatingSourceTest(unittest.TestCase):
 
     def test_preference_training_can_only_consume_the_committed_reviewed_manual_revision(self):
         writer = RUNTIME.split("private fun refreshArtworkPreference(", 1)[1].split("fun setArtworkRating(", 1)[0]
-        self.assertLess(writer.index("database.writableDatabase.transaction"), writer.index("REVIEWED_LABEL_SQL"))
-        self.assertLess(writer.index("REVIEWED_LABEL_SQL"), writer.index("ArtworkPreferenceTraining.teach("))
-        self.assertIn("ownerArtworkAnalysisSelection(includeHeldPass=false)==CoreOwnerArtworkAnalysis.Selection.Unselected", writer)
-        self.assertIn("if(!legacyCurrent()||readNexusRatingSource(this,imageId)!=original)", writer)
-        self.assertNotIn('automaticScore(', writer)
+        self.assertIn("database.writableDatabase.transaction", writer)
+        self.assertIn("sample?.manual!=null", writer)
+        self.assertIn("sample.source==original", writer)
+        self.assertIn("personalInput(this,imageId,original.uri)==sample", writer)
+        self.assertIn("personal.revise(imageId,sample.manual", writer)
+        self.assertIn("observed.choice==selection", writer)
+        self.assertIn("retainedOwnerArtworkRating(this,imageId,original.uri)==observed", writer)
+        self.assertIn("readNexusRatingSource(this,imageId)==original", writer)
+        self.assertIn("native.revise(imageId,manual,0,tags", writer)
+        self.assertNotIn("ArtworkPreferenceTraining", RUNTIME)
+        self.assertNotIn("automaticScore(", writer)
         edit = RUNTIME.split("private fun setArtworkRatingChecked(", 1)[1].split("private fun updateRatingMetadata(", 1)[0]
-        self.assertLess(edit.index('db.endTransaction()'), edit.index('refreshArtworkPreference('))
+        self.assertLess(edit.index("db.beginTransaction()"), edit.index("sourceCheck!=null&&!sourceCheck()"))
+        self.assertLess(edit.index("CorePreferenceEvidence.capture("), edit.index("db.setTransactionSuccessful()"))
+        self.assertLess(edit.index("db.setTransactionSuccessful()"), edit.index("db.endTransaction()"))
+        self.assertLess(edit.index("db.endTransaction()"), edit.index("refreshArtworkPreference("))
         self.assertNotIn(".revise(", edit)
-        workflow = RUNTIME.split('val sourceCleanupPending = organization["source_cleanup_pending"]',1)[1].split(
-            "val finalCanonicalIds",1)[0]
-        self.assertLess(workflow.index("markAutomationState("),
-                        workflow.index("refreshArtworkPreference(imageId,expected=published,stillCurrent=::runCurrent)"))
+        self.assertIn("PersonalRating.isScore(score)", edit)
+        self.assertIn('json.put("precision_overall_scale",PersonalRating.SCHEMA)', edit)
 
     def test_low_rating_review_proof_is_current_and_does_not_remove_manual_rows(self):
         self.rating_revision()

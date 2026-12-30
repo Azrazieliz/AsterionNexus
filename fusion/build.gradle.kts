@@ -6,7 +6,10 @@ android {
  buildFeatures { compose = true; buildConfig = true }
  compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
  kotlinOptions { jvmTarget = "17" }
- androidResources { noCompress += listOf("zip") }
+ androidResources {
+     noCompress += listOf("zip")
+     ignoreAssetsPatterns.addAll(listOf("bundled_wd_vit_v3.zip","bundled_anime_person_v11_n.onnx"))
+ }
 }
 dependencies {
  implementation(project(":rounder"))

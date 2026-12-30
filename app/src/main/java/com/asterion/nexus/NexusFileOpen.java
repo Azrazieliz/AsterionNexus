@@ -191,7 +191,7 @@ public final class NexusFileOpen {
         if(activity.isFinishing()||activity.isDestroyed())return;
         if(activity instanceof androidx.lifecycle.LifecycleOwner owner
                 && !owner.getLifecycle().getCurrentState().isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED))return;
-        if(token==null||token.isBlank())throw new IllegalArgumentException("Missing device playlist");
+        if(token==null||token.isBlank())throw new IllegalArgumentException("Missing device playback queue");
         synchronized(opening){opening.remove(activity);}
         activity.startActivity(new Intent(activity,NexusRounderPlaybackActivity.class)
             .putExtra("nexus_position_ms",positionMs)
@@ -296,7 +296,7 @@ public final class NexusFileOpen {
                         android.widget.Toast.LENGTH_LONG).show();
                     return;
                 }else if(snapshot.size()>Math.max(window.size(),1)||continuation!=null)android.widget.Toast.makeText(activity,
-                    "Only the nearby playlist could be opened. Reopen the folder for all items.",
+                    "Only the nearby playback queue could be opened. Reopen the folder for all items.",
                     android.widget.Toast.LENGTH_LONG).show();
                 intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 try{activity.startActivity(intent);launched=true;}

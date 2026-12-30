@@ -139,7 +139,7 @@ public final class NexusRounderPlaybackActivity extends Activity {
             if(currentWitness!=null){
                 int at=state.getInt("queue_position",-1);
                 if(at<0||at>=queue.size()||!currentWitness.equals(NexusQueueParcel.witness(queue.get(at)))){
-                    Toast.makeText(this,"This playlist changed. Select the original again.",Toast.LENGTH_LONG).show();
+                    Toast.makeText(this,"This playback queue changed. Select the original again.",Toast.LENGTH_LONG).show();
                     finish();return;
                 }
                 index=at;restored=true;

@@ -659,7 +659,7 @@ internal fun NexusDeviceFolders(
                             NexusFileOpen.openDeviceSnapshot(activity,queue.chosen,queue.token,position)
                     }catch(e:CancellationException){throw e}
                     catch(_:Exception){if(handoff.accepts(ticket)&&stillHere())
-                        issue=DeviceActionIssue("The playlist could not open. Check storage and folder access.","Retry"){
+                        issue=DeviceActionIssue("The playback queue could not open. Check storage and folder access.","Retry"){
                             if(selected.isEmpty()&&stillHere())open(row,position)
                         }}
                     finally{if(preparingQueue===ticket)preparingQueue=null}
@@ -740,7 +740,7 @@ internal fun NexusDeviceFolders(
             }
             if(preparingQueue!=null)Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),
                 verticalAlignment=Alignment.CenterVertically){
-                Text("Preparing playlist…",Modifier.weight(1f),fontSize=12.sp,color=NexusVisual.muted)
+                Text("Preparing playback queue…",Modifier.weight(1f),fontSize=12.sp,color=NexusVisual.muted)
                 TextButton(onClick=::cancelPlaylist){Text("Cancel")}
             }
             if(problem.isNotBlank())Row(verticalAlignment=Alignment.CenterVertically){

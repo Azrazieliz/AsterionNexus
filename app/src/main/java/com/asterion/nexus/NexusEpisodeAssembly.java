@@ -127,7 +127,12 @@ public final class NexusEpisodeAssembly {
         int audio=defaultAudio>=0?defaultAudio:firstAudio;
         if(audio>=0){l.tracks[1]=audio;l.formats[1]=extractor.getTrackFormat(audio);l.count++;}
         require(l.exportedText.equals(exported),"Exported timed-text source roster changed");
-        require(l.tracks[0]>=0,"Video track missing");return l;
+        require(l.tracks[0]>=0,"Video track missing");
+        // Only the two actually retained tracks must be compatible with the
+        // exact MP4 writer. Unrelated extra tracks cannot force transcoding.
+        requireRemux(kind(l.formats[0])==0,"Selected video requires transcoding");
+        if(audio>=0)requireRemux(kind(l.formats[1])==1,"Selected main audio requires transcoding");
+        return l;
     }
     /** Analysis can inspect the selected main A/V pair even when the original
      * has other tracks or needs transcoding. It is not a remux admission. */
@@ -842,6 +847,10 @@ public final class NexusEpisodeAssembly {
                 checkpoint();
                 JSONObject sourceRow=new JSONObject().put("sha256",sha).put("name",item.displayName).put("bytes",item.length)
                     .put("audio_track",sourceLayout.tracks[1]).put("audio_language",language==null?"und":language);
+                if(sourceLayout.formats[0].containsKey("track-id"))
+                    sourceRow.put("video_track_id",sourceLayout.formats[0].getInteger("track-id"));
+                if(sourceLayout.formats[1]!=null&&sourceLayout.formats[1].containsKey("track-id"))
+                    sourceRow.put("audio_track_id",sourceLayout.formats[1].getInteger("track-id"));
                 if(!sourceLayout.exportedText.isEmpty())sourceRow.put("exported_text_tracks",new JSONArray(sourceLayout.exportedText));
                 sources.put(sourceRow);
             }
@@ -960,7 +969,10 @@ public final class NexusEpisodeAssembly {
                     row.put("end_us",offset).put("video_packet_count",evidence.counts[0]-videoBefore)
                         .put("audio_packet_count",evidence.counts[1]-audioBefore)
                         .put("reordered_video_packets",evidence.reorderedVideoPackets-reorderBefore);
-                    if(unchanged(ranges,duration))row.put("full_source_span_us",Math.subtractExact(offset,before));
+                    if(unchanged(ranges,duration)){
+                        long exactSpan=Math.subtractExact(offset,before);
+                        row.put("full_source_span_us",exactSpan).put("source_duration_us",exactSpan);
+                    }
                 }catch(RemuxIncompatible mismatch){
                     // The partially muxed output is discarded in finally.
                     // Only input packet/layout incompatibility is eligible

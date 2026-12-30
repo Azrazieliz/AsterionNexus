@@ -666,6 +666,19 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                 .put("recognitionCharacterRosterDigest",rosterDigest(rows.filter{it.profile=="K01"}))
                 .put("recognitionReviewDigest",original.reviewedConceptSnapshot?.reviewDigest.orEmpty())
                 .put("scene",scene?:JSONObject.NULL)
+            // The owned executable returns pairwise candidate compatibility,
+            // not a catalogue identity posterior. Retain the actual independent
+            // calibration witness for precise Review, without a new cutoff.
+            val decisionCalibrations=try{query(native,pin,id,"/payload/calibrations") as? JSONObject}
+                catch(cancel:android.os.OperationCanceledException){throw cancel}
+                catch(_:Exception){signal.throwIfCanceled();current();null}
+            decisionCalibrations?.optJSONObject("identity_calibration")?.takeIf{rule->
+                rule.optBoolean("independent")&&rule.optString("revision").isNotBlank()&&rule.has("evidence")&&!rule.isNull("evidence")
+            }?.let{rule->evidence.put("identityCalibrationReview",JSONObject()
+                .put("schema","nexus.e08-independent-pairwise-calibration-review/1")
+                .put("source",original.sha).put("revision",rule.getString("revision"))
+                .put("evidence",p.digest(rule)).put("independent",true)
+                .put("scoreScope","binary-pairwise-candidate-compatibility").put("catalogPosteriorAvailable",false))}
             consensusHold?.let{evidence.put("partitionConsensusHold",it)}
             invariant?.let{actual->
                 // Store exact group identifiers and region addresses, not another
@@ -733,7 +746,7 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                 catch(failure:Exception){signal.throwIfCanceled();current();evidence.put("conceptLearningHold",failure.javaClass.simpleName)}
             }
             val recognized=if(state=="grounded-interpretation"||invariantGroups!=null)try{
-                recognizedSubjects(native,pin,id,subjects,taxonomy,rows,signal,current,invariantGroups)
+                recognizedSubjects(native,pin,id,subjects,taxonomy,rows,signal,current,invariantGroups,decisionCalibrations)
             }catch(cancel:android.os.OperationCanceledException){throw cancel}
             catch(failure:Exception){signal.throwIfCanceled();current();evidence.put("seriesMembershipHold",failure.javaClass.simpleName);emptyList()}
             else emptyList()
@@ -752,7 +765,7 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
             }catch(cancel:android.os.OperationCanceledException){throw cancel}
             catch(_:Exception){signal.throwIfCanceled();current()}
             if(state=="grounded-interpretation")try{
-                noKnownMatchStudy(native,pin,id,subjects,taxonomy,rows)?.let{evidence.put("openSetStudy",it)}
+                noKnownMatchStudy(native,pin,id,subjects,taxonomy,rows,decisionCalibrations)?.let{evidence.put("openSetStudy",it)}
             }catch(cancel:android.os.OperationCanceledException){throw cancel}
             catch(failure:Exception){signal.throwIfCanceled();current();evidence.put("openSetStudyHold",failure.javaClass.simpleName)}
             // Exact retained Download attribution is a source-level lead
@@ -761,8 +774,12 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                 catch(cancel:android.os.OperationCanceledException){throw cancel}
                 catch(_:Exception){signal.throwIfCanceled();current();null}
             publication?.let{evidence.put("publicationIdentityCandidate",it)}
+            try{acquiredCosplayerCandidate(original.sha,original.bytes,signal,current)?.let{
+                evidence.put("publicationCosplayerCandidate",it)
+            }}catch(cancel:android.os.OperationCanceledException){throw cancel}
+            catch(_:Exception){signal.throwIfCanceled();current()}
             val route=if(state=="grounded-interpretation")try{
-                route(native,pin,id,subjects,scene as? JSONObject,taxonomy,rows,recognized,signal,current)
+                route(native,pin,id,subjects,scene as? JSONObject,taxonomy,rows,recognized,signal,current,decisionCalibrations)
             }catch(cancel:android.os.OperationCanceledException){throw cancel}
             catch(failure:Exception){
                 signal.throwIfCanceled();current()
@@ -910,6 +927,33 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
         }
     }
 
+    /** Reuse the acquisition lane's typed current publisher credit, not a
+     * second concept of performer identity. It is context for E08 Review
+     * and stays independent of fictional Character comparison and ratings. */
+    fun acquiredCosplayerCandidate(sha:String,bytes:Long,signal:CancellationSignal,current:()->Unit=signal::throwIfCanceled):JSONObject?{
+        signal.throwIfCanceled();current()
+        val runtime=com.ailm.android.runtime.StandaloneRuntime
+        val source=runtime.e08SemanticOriginal(sha,bytes)?.takeIf{it.bytes==bytes}?:return null
+        val original=runtime.nexusRatingSource(source.imageId)?:return null
+        if(original.sha256!=sha||original.bytes!=bytes||!runtime.e08SemanticOriginalCurrent(source)||
+            NexusAcquiredOrganization.acquiredArtworkCategory(c,original)!="cosplay")return null
+        val account=original.account?:return null
+        val path=original.path?:return null
+        val id=original.remoteId?:return null
+        val modified=original.modified?:return null
+        val checksum=original.checksum?:return null
+        val revision=com.openlocal.office.core.FgCloudRevision.Selection(path,id,bytes,modified,checksum)
+        val before=NexusAcquiredOrganization.evidenceRevision(c,account,revision)
+        val name=NexusAcquiredOrganization.cosplayer(c,account,revision)?:return null
+        current();signal.throwIfCanceled()
+        if(!original.matchesRevision(runtime.nexusRatingSource(source.imageId))||
+            !runtime.e08SemanticOriginalCurrent(source)||before!=NexusAcquiredOrganization.evidenceRevision(c,account,revision))return null
+        return JSONObject().put("schema","nexus.e08-current-cosplay-publication-credit/1").put("source",sha)
+            .put("name",name).put("publicationRevision",before).put("sourceLevelOnly",true)
+            .put("identityAccepted",false).put("confidenceCalibrated",false).put("canonicalWrite",false)
+            .put("automaticFilingAuthority",false).put("fictionalCharacterEstablished",false)
+    }
+
     /** Same exact source-context retrieval for initial raw E08 before a
      * calibrated production edition is available. */
     fun rawPublicationCandidate(sha:String,bytes:Long,signal:CancellationSignal):JSONObject?{
@@ -1009,11 +1053,9 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
         val votes=ordinary.optJSONArray("identityRetrievalVotes")?:return null
         val eligible=(0 until votes.length()).map(votes::getJSONObject).filter{it.optString("basis")=="owner-reviewed-attribute-contrast"}
         if(eligible.isEmpty())return null
-        val learned=evidence.optJSONObject("learnedFeatures")?:return null
-        val group=learned.optJSONArray("subjects")?.takeIf{learned.optInt("groupCount")==1&&it.length()==1}?.optJSONObject(0)
-        val groupRegions=group?.optJSONArray("regions")?.let{a->(0 until a.length()).map(a::getInt).toSet()}.orEmpty()
+        val subjectRegions=com.ailm.android.runtime.CoreE08ReviewPriority.subjectRegionMap(evidence)
         val accepted=evidence.optJSONArray("acceptedTags")?:JSONArray()
-        val candidates=linkedMapOf<Pair<String,String>,JSONObject>()
+        val candidates=linkedMapOf<Triple<String,String,Int>,JSONObject>()
         val history=hashMapOf<String,NexusPrivateReviewSource.Binding?>()
         var historicalReader:NativePackage?=null
         var historicalRevision:String?=null
@@ -1028,12 +1070,16 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                         vote.optString("taxonomyNamespace")!=catalog.namespace)continue
                     val family=vote.optString("family");val term=vote.optString("term");val scope=vote.optString("scope")
                     if(family.isBlank()||family in setOf("CH","SE","RT")||!term.startsWith(family)||scope !in setOf("subject","image"))continue
-                    if(scope=="subject"&&(vote.opt("identityDisjointHeld")!=true||group==null||
-                        group.optInt("subjectIndex",-1)!=0||vote.optInt("matchedRegion",-1) !in groupRegions))continue
+                    val subjectIndex=if(scope=="subject"){
+                        if(vote.opt("identityDisjointHeld")!=true)continue
+                        val exact=subjectRegions[vote.optInt("matchedRegion",-1)]?:continue
+                        if(vote.has("subjectIndex")&&vote.optInt("subjectIndex",-1)!=exact)continue
+                        exact
+                    }else -1
                     // Explicitly inapplicable or invisible family evidence
                     // cannot be converted into a review candidate by context.
                     val familyRows=if(scope=="image")listOfNotNull(evidence.optJSONObject("scene"))
-                        else evidence.optJSONArray("subjects")?.optJSONObject(0)?.optJSONArray("members")?.let{a->
+                        else evidence.optJSONArray("subjects")?.optJSONObject(subjectIndex)?.optJSONArray("members")?.let{a->
                             (0 until a.length()).mapNotNull{a.getJSONObject(it).optJSONObject("characterization")}
                         }.orEmpty()
                     if(familyRows.any{traversal->
@@ -1048,7 +1094,7 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                     // An actual accepted tag is not replaced or duplicated.
                     val acceptedScope=if(scope=="image")"illustration"else "character_observed"
                     if((0 until accepted.length()).any{i->accepted.getJSONObject(i).let{it.optString("term")==term&&
-                        it.optString("scope")==acceptedScope&&(scope=="image"||it.optInt("subjectIndex",-1)==0)}})continue
+                        it.optString("scope")==acceptedScope&&(scope=="image"||it.optInt("subjectIndex",-1)==subjectIndex)}})continue
                     val key=family to term
                     if(!currentTerms.containsKey(key))currentTerms[key]=semanticTerm(reader,catalog,family,term,signal,current)
                     val row=currentTerms[key]?.takeIf{it.optString("lifecycle")=="active"&&it.optString("taxonomyScope")==scope&&
@@ -1084,8 +1130,8 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                     val output=p.copy(vote).put("name",row.getString("canonicalName")).put("currentTermDigest",row.getString("entryDigest"))
                         .put("currentSemanticDigest",meaning).put("currentTaxonomyRevision",catalog.revision)
                         .put("localAttributeEstablished",false).put("candidateOnly",true)
-                    if(scope=="subject")output.put("subjectIndex",0)
-                    val candidateKey=scope to term
+                    if(scope=="subject")output.put("subjectIndex",subjectIndex)
+                    val candidateKey=Triple(scope,term,subjectIndex)
                     val old=candidates[candidateKey]
                     if(old==null||old.getDouble("studyLogLikelihoodRatio")<score)candidates[candidateKey]=output
                 }
@@ -1356,10 +1402,10 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
      * independently matched Character from the virtual Series catalogue. */
     private fun recognizedSubjects(native:NativePackage,pin:NexusPrivateReviewSource.Binding,id:String,subjects:JSONArray,
                      taxonomy:JSONObject,rows:List<NexusPrivateReviewSource.Binding>,signal:CancellationSignal,current:()->Unit,
-                     invariantGroups:JSONArray?=null):List<Pair<Int,CoreOwnerArtworkAnalysis.RecognizedSubject>> {
+                     invariantGroups:JSONArray?=null,decisionCalibrations:JSONObject?=null):List<Pair<Int,CoreOwnerArtworkAnalysis.RecognizedSubject>> {
         val catalog=rows.single{it.profile=="K07"}
         if(taxonomy.optString("namespace")!=catalog.namespace||taxonomy.optString("revision")!=catalog.revision)return emptyList()
-        val calibrated=query(native,pin,id,"/payload/calibrations") as JSONObject
+        val calibrated=decisionCalibrations?:query(native,pin,id,"/payload/calibrations") as JSONObject
         for(key in listOf("mask_calibration","identity_calibration","knownness_calibration","partition_calibration")){
             val rule=calibrated.optJSONObject(key)?:return emptyList()
             if(!rule.optBoolean("independent")||rule.optString("revision").isBlank()||!rule.has("evidence")||rule.isNull("evidence"))return emptyList()
@@ -1439,7 +1485,7 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
      * Sole grounded subject only: existing K01 cohort construction uses
      * whole-original references and cannot assign mixed-scene identities. */
     private fun noKnownMatchStudy(native:NativePackage,pin:NexusPrivateReviewSource.Binding,id:String,subjects:JSONArray,
-                                  taxonomy:JSONObject,rows:List<NexusPrivateReviewSource.Binding>):JSONObject?{
+                                  taxonomy:JSONObject,rows:List<NexusPrivateReviewSource.Binding>,decisionCalibrations:JSONObject?=null):JSONObject?{
         if(subjects.length()!=1)return null
         val subject=subjects.getJSONObject(0)
         if(!subject.has("identity")||!subject.isNull("identity")||subject.optString("status")!="unknown-under-calibrated-scope")return null
@@ -1452,7 +1498,7 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
             })return null
         val catalog=rows.single{it.profile=="K07"}
         if(taxonomy.optString("namespace")!=catalog.namespace||taxonomy.optString("revision")!=catalog.revision)return null
-        val calibrated=query(native,pin,id,"/payload/calibrations") as JSONObject
+        val calibrated=decisionCalibrations?:query(native,pin,id,"/payload/calibrations") as JSONObject
         for(key in listOf("mask_calibration","identity_calibration","knownness_calibration","partition_calibration")){
             val rule=calibrated.optJSONObject(key)?:return null
             if(!rule.optBoolean("independent")||rule.optString("revision").isBlank()||!rule.has("evidence")||rule.isNull("evidence"))return null
@@ -1470,7 +1516,7 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
     private fun route(native:NativePackage,pin:NexusPrivateReviewSource.Binding,id:String,subjects:JSONArray,
                       scene:JSONObject?,taxonomy:JSONObject,rows:List<NexusPrivateReviewSource.Binding>,
                       recognized:List<Pair<Int,CoreOwnerArtworkAnalysis.RecognizedSubject>>,
-                      signal:CancellationSignal,current:()->Unit):CoreOwnerArtworkAnalysis.NativeRoute? {
+                      signal:CancellationSignal,current:()->Unit,decisionCalibrations:JSONObject?=null):CoreOwnerArtworkAnalysis.NativeRoute? {
         if(subjects.length()==0||scene==null)return null
         val sceneRows=scene.optJSONArray("rows")?:return null
         val observations=(0 until sceneRows.length()).map{sceneRows.getJSONObject(it)}
@@ -1481,7 +1527,7 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
         if(ratings.size!=1||ratings.single().getJSONObject("observation").optJSONArray("values")?.length()!=1)return null
         val catalog=rows.single{it.profile=="K07"}
         if(taxonomy.optString("namespace")!=catalog.namespace||taxonomy.optString("revision")!=catalog.revision)return null
-        val calibrated=query(native,pin,id,"/payload/calibrations") as JSONObject
+        val calibrated=decisionCalibrations?:query(native,pin,id,"/payload/calibrations") as JSONObject
         for(key in listOf("mask_calibration","identity_calibration","knownness_calibration","partition_calibration")){
             val rule=calibrated.optJSONObject(key)?:return null
             if(!rule.optBoolean("independent")||rule.optString("revision").isBlank()||!rule.has("evidence")||rule.isNull("evidence"))return null

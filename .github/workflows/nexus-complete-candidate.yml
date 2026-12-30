@@ -26,18 +26,13 @@ jobs:
           gradle-version: '8.13'
       - name: Validate integrated source contract before expensive model downloads
         run: python scripts/test_unified_nexus_contract.py
-      - name: Validate full Core model
+      - name: Validate episode scene-boundary model
         env:
           OPENBLAS_NUM_THREADS: '1'
         run: |
-          python -m venv "$RUNNER_TEMP/core-env"
-          source "$RUNNER_TEMP/core-env/bin/activate"
+          python -m venv "$RUNNER_TEMP/video-env"
+          source "$RUNNER_TEMP/video-env/bin/activate"
           pip install -r scripts/requirements-core-model.txt
-          python scripts/prepare_bundled_wd_vit_v3.py
-          python scripts/test_bundled_wd_vit_v3.py
-          python scripts/test_fusion_wd_training.py
-          python scripts/test_fusion_wd_graph.py
-          python scripts/prepare_nexus_subject_detector.py
           python scripts/prepare_nexus_transnetv2.py
       - name: Validate OCR and accepted Japanese/Korean translation
         run: |
@@ -50,6 +45,7 @@ jobs:
           python scripts/prepare_nexus_korean_ocr.py
           python scripts/prepare_nexus_translation.py --languages ja ko
           python scripts/prepare_nexus_m2m100.py
+          python scripts/prepare_nexus_ovest.py
           python scripts/verify_spec.py
           python scripts/test_unified_nexus_contract.py
       - name: Install Android SDK and pinned native toolchain
@@ -77,8 +73,6 @@ jobs:
           path: |
             app/build/outputs/apk/release/app-release-unsigned.apk
             nexus-release-receipt.json
-            model_inference_smoke.json
-            nexus_subject_detector_smoke.json
             nexus_transnetv2_smoke.json
             nexus_ocr_smoke.json
             nexus_korean_ocr_smoke.json

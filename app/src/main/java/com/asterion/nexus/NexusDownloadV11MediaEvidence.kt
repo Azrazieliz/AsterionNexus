@@ -283,16 +283,27 @@ internal object NexusDownloadV11MediaEvidence {
         val at=when(b.type){"mvhd","mdhd"->if(version==0)16 else 24;else->if(version==0)20 else 28}
         normalized.fill(0,at,at+if(version==0)4 else 8)
         if(b.type=="mvhd")normalized.fill(0,normalized.size-4,normalized.size)
+        // Track number is an independently bound container identity, not
+        // a picture or soundtrack attribute; the muxer may renumber it.
+        if(b.type=="tkhd"){val idAt=if(version==0)12 else 20;normalized.fill(0,idAt,idAt+4)}
         field(d,b.type);number(d,b.size);d.update(normalized);return ByteBuffer.wrap(bytes)
     }
-    fun inspectAssemblyMetadata(file:File,videoCounts:List<Long>,audioCounts:List<Long>?,stop:()->Boolean):AssemblyMetadata=RandomAccessFile(file,"r").use{f->
+    fun inspectAssemblyMetadata(file:File,videoCounts:List<Long>,audioCounts:List<Long>?,stop:()->Boolean,selectedTrackIds:Set<Int>?=null):AssemblyMetadata=RandomAccessFile(file,"r").use{f->
         require(videoCounts.isNotEmpty()&&(audioCounts==null||audioCounts.size==videoCounts.size))
         fun permitted(list:List<Box>,types:Set<String>){require(list.all{it.type in types}){"Unverified authored container metadata or side track"}}
         val top=boxes(f,0,f.length(),stop);permitted(top,setOf("ftyp","moov","mdat","free","skip","wide"))
         require(top.count{it.type=="ftyp"}==1&&top.count{it.type=="moov"}==1&&top.any{it.type=="mdat"})
         val movie=child(f,top.single{it.type=="moov"},stop);permitted(movie,setOf("mvhd","trak","free","skip"))
         val global=digest();assemblyHeader(f,movie.single{it.type=="mvhd"},global,stop)
-        val tracks=movie.filter{it.type=="trak"};require(tracks.size==(if(audioCounts==null)1 else 2))
+        val inventory=movie.filter{it.type=="trak"}
+        val byId=inventory.associateBy{box->
+            val tk=child(f,box,stop).single{it.type=="tkhd"}
+            require(tk.size>=24);f.seek(tk.data);val version=f.readUnsignedByte();require(version in 0..1)
+            f.seek(tk.data+(if(version==0)12 else 20));f.readInt().also{require(it>0)}
+        }
+        require(byId.size==inventory.size)
+        val tracks=if(selectedTrackIds==null)inventory else selectedTrackIds.map{byId.getValue(it)}
+        require(tracks.size==(if(audioCounts==null)1 else 2))
         val allExtents=ArrayList<Extent>();val videoSides=ArrayList<String>();val audioPackets=ArrayList<String>()
         var geometry:NexusAvcSpatialEvidence.Geometry?=null;var videoMetadata:String?=null;var audioMetadata:String?=null
         for(box in tracks){
@@ -320,7 +331,16 @@ internal object NexusDownloadV11MediaEvidence {
             val packetHash=digest();val (_,extents)=sampleExtents(f,table,packetHash,stop,video,counts,if(video)videoSides else audioPackets)
             allExtents.addAll(extents)
         }
-        verifyCoverage(f,top.filter{it.type=="mdat"},allExtents,stop)
+        val mediaExtents=top.filter{it.type=="mdat"}
+        if(selectedTrackIds==null||tracks.size==inventory.size)verifyCoverage(f,mediaExtents,allExtents,stop)
+        else {
+            var end=-1L
+            for(extent in allExtents.sortedBy{it.start}){
+                active(stop)
+                require(extent.start>=end&&mediaExtents.any{extent.start>=it.data&&extent.end<=it.end})
+                end=extent.end
+            }
+        }
         AssemblyMetadata(checkNotNull(geometry),hex(global),checkNotNull(videoMetadata),audioMetadata,videoSides,audioPackets)
     }
     private fun format(format:MediaFormat,geometry:NexusAvcSpatialEvidence.Geometry?=null):String{

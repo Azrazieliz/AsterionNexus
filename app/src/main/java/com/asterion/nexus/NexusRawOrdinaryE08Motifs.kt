@@ -735,10 +735,14 @@ internal object NexusRawOrdinaryE08Motifs {
                         val publication=try{NexusCoreRecognitionNative(c).rawPublicationCandidate(sha,source.getLong("size"),signal)}
                         catch(cancel:OperationCanceledException){throw cancel}
                         catch(_:Exception){signal.throwIfCanceled();null}
+                        val cosplayer=try{NexusCoreRecognitionNative(c).acquiredCosplayerCandidate(sha,source.getLong("size"),signal)}
+                        catch(cancel:OperationCanceledException){throw cancel}
+                        catch(_:Exception){signal.throwIfCanceled();null}
                         return@use JSONObject().put("original",source).put("interpretation","review-only-raw-ordinary-motifs")
                             .also{out->
                                 candidateEvidence?.put("source",sha)?.let{out.put("ordinaryIdentityCandidates",it)}
                                 publication?.let{out.put("publicationIdentityCandidate",it)}
+                                cosplayer?.let{out.put("publicationCosplayerCandidate",it)}
                             }
                             .put("rawReview",JSONObject().put("edition",result.getString("edition")).put("rawCheckpointSha256",b.head.getString("checkpointSha256"))
                                  .put("ordinaryMotifs",JSONArray(proposals)).put("ordinaryRegionCount",value.getJSONArray("regions").length())

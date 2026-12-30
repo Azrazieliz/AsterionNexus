@@ -16,6 +16,15 @@ internal object CoreOwnerArtworkEvidence {
     fun ensureSchema(db: SQLiteDatabase) {
         CoreE08Junk.ensureSchema(db)
         NexusCharacterNeeds.ensureOriginalCorrections(db)
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nexus_e08_gallery_projection(
+            image_id INTEGER PRIMARY KEY REFERENCES images(image_id) ON DELETE CASCADE,
+            source_sha TEXT NOT NULL,proof TEXT NOT NULL,subjects TEXT NOT NULL)""")
+        // Existing legacy observations remain historical data, never a
+        // competing live taxonomy or prediction source.
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nexus_retired_tag_evidence(
+            image_id INTEGER NOT NULL,tag_id TEXT NOT NULL,tag_name TEXT NOT NULL,tag_scope TEXT NOT NULL,
+            confidence REAL NOT NULL,source TEXT NOT NULL,added_at_ms INTEGER NOT NULL,
+            PRIMARY KEY(image_id,tag_id,tag_scope,source,added_at_ms))""")
         db.execSQL("""
             CREATE TABLE IF NOT EXISTS fusion_owner_analysis_evidence (
                 image_id INTEGER NOT NULL REFERENCES images(image_id) ON DELETE CASCADE,
@@ -109,6 +118,13 @@ internal object CoreOwnerArtworkEvidence {
         db.execSQL("""CREATE TABLE IF NOT EXISTS fusion_native_series_backfill(
             slot INTEGER PRIMARY KEY CHECK(slot=1),after_image INTEGER NOT NULL,complete INTEGER NOT NULL)""")
         db.execSQL("INSERT OR IGNORE INTO fusion_native_series_backfill(slot,after_image,complete) VALUES(1,0,0)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS nexus_e08_gallery_projection_version(slot INTEGER PRIMARY KEY CHECK(slot=1),version INTEGER NOT NULL)")
+        if(!db.rawQuery("SELECT 1 FROM nexus_e08_gallery_projection_version WHERE slot=1 AND version=1",null).use{it.moveToFirst()}){
+            // Replay only historical native receipt metadata, not media or
+            // E08 interpretation. The existing bounded cursor is resumable.
+            db.execSQL("UPDATE fusion_native_series_backfill SET after_image=0,complete=0 WHERE slot=1")
+            db.execSQL("INSERT OR REPLACE INTO nexus_e08_gallery_projection_version(slot,version) VALUES(1,1)")
+        }
         db.execSQL("""CREATE TABLE IF NOT EXISTS fusion_native_category_refile(
             image_id INTEGER PRIMARY KEY REFERENCES images(image_id) ON DELETE CASCADE,
             source_sha TEXT NOT NULL,account TEXT NOT NULL,bytes INTEGER NOT NULL,
@@ -495,6 +511,7 @@ internal object CoreOwnerArtworkEvidence {
         val evidence=JSONObject(raw)
         val result=mutableListOf<String>()
         CoreE08ReviewPriority.publicationHint(evidence)?.let(result::add)
+        CoreE08ReviewPriority.cosplayerHint(evidence)?.let(result::add)
         fun rows(label:String,value:JSONObject?){
             val list=value?.optJSONArray("rows")?:return
             for(i in 0 until list.length()){
@@ -510,6 +527,7 @@ internal object CoreOwnerArtworkEvidence {
         for(i in 0 until subjects.length()){
             val subject=subjects.getJSONObject(i)
             val label="Subject "+(i+1)
+            CoreE08ReviewPriority.calibratedComparisonHint(evidence,i)?.let{result.add(label+" · "+it)}
             if(!subject.isNull("identity")&&subject.optString("status")=="identified-inferred")
                 result.add(label+" · Identity candidate: "+subject.getString("identity"))
             val members=subject.optJSONArray("members")?:continue
@@ -561,8 +579,10 @@ internal object CoreOwnerArtworkEvidence {
             val row=ordinaryAttributes!!.getJSONObject(i)
             if(row.opt("candidateOnly")!=true||row.opt("semanticLabelEstablished")!=false||row.opt("heldUsedByFit")!=false)continue
             val subject=row.optString("scope")=="subject"
-            if(subject&&row.opt("identityDisjointHeld")!=true)continue
-            result.add((if(subject)"Sole subject" else "Illustration")+" · held "+(if(subject)"cross-Character" else "source")+" visual contrast · "+
+            val subjectIndex=row.optInt("subjectIndex",-1)
+            if(subject&&(row.opt("identityDisjointHeld")!=true||subjectIndex<0||
+                    CoreE08ReviewPriority.subjectRegionMap(evidence)[row.optInt("matchedRegion",-1)]!=subjectIndex))continue
+            result.add((if(subject)"Subject "+(subjectIndex+1) else "Illustration")+" · held "+(if(subject)"cross-Character" else "source")+" visual contrast · "+
                 row.getString("name")+" ("+row.getString("term")+") · Review only")
         }
         val ordinaryCandidates=evidence.optJSONObject("ordinaryIdentityCandidates")?.takeIf{
@@ -743,6 +763,54 @@ internal object CoreOwnerArtworkEvidence {
     /** Materialize the native observations into the existing searchable
      * Core metadata without unioning subjects or trampling manual decisions.
      * E08's original structured/native evidence remains authoritative. */
+    /** Compact derivative of accepted E08 per-subject terms. Exact bytes
+     * rather than a URI hold valid metadata across a verified remote move. */
+    data class GalleryProjection(val sha:String,val proof:String,val subjects:Map<Int,Set<String>>)
+    private fun galleryProjection(evidence:JSONObject,proof:String):GalleryProjection?{
+        val sha=evidence.optJSONObject("original")?.optString("sha256")?:return null
+        if(evidence.optString("schema")!="nexus.core-native-recognition/1"||
+            !sha.matches(Regex("[a-f0-9]{64}"))||!proof.matches(Regex("[a-f0-9]{64}")))return null
+        val accepted=evidence.optJSONArray("acceptedTags")?:JSONArray()
+        val slots=evidence.optJSONArray("nativeSubjectSlots")?:JSONArray()
+        val groups=linkedMapOf<Int,MutableSet<String>>()
+        for(i in 0 until slots.length()){
+            if(slots.getJSONObject(i).optInt("subjectIndex",-1)!=i)return null
+            groups[i]=linkedSetOf()
+        }
+        for(i in 0 until accepted.length()){
+            val row=accepted.getJSONObject(i)
+            val index=row.optInt("subjectIndex",-1)
+            if(index<0||row.optString("scope")!="character_observed"||row.optDouble("confidence",0.0)<0.65)continue
+            val term=row.optString("term").takeIf(String::isNotBlank)?:continue
+            groups[index]?.add(term)
+        }
+        return GalleryProjection(sha,proof,groups.mapValues{it.value.toSet()})
+    }
+    private fun saveGalleryProjection(db:SQLiteDatabase,image:Int,value:GalleryProjection){
+        val subjects=JSONObject()
+        value.subjects.forEach{(index,tags)->subjects.put(index.toString(),JSONArray(tags.sorted()))}
+        db.execSQL("INSERT OR REPLACE INTO nexus_e08_gallery_projection(image_id,source_sha,proof,subjects) VALUES(?,?,?,?)",
+            arrayOf(image,value.sha,value.proof,subjects.toString()))
+    }
+    /** Older native receipts can be recovered without opening source media.
+     * Always take the actually last projected result, never combine prior
+     * model candidates or legacy classifier groups. */
+    fun retainedGalleryProjection(db:SQLiteDatabase,image:Int,sourceSha:String,retain:Boolean=false):GalleryProjection?{
+        val found=db.rawQuery("SELECT source_sha,proof,subjects FROM nexus_e08_gallery_projection WHERE image_id=?",
+            arrayOf(image.toString())).use{r->if(!r.moveToFirst())null else{
+            val rows=JSONObject(r.getString(2))
+            GalleryProjection(r.getString(0),r.getString(1),rows.keys().asSequence().associate{key->
+                val a=rows.getJSONArray(key);key.toInt() to (0 until a.length()).map(a::getString).toSet()
+            })
+        }}
+        if(found!=null)return found.takeIf{it.sha==sourceSha}
+        val latest=db.rawQuery("SELECT proof,evidence FROM fusion_native_recognition_evidence WHERE image_id=? ORDER BY rowid DESC LIMIT 1",
+            arrayOf(image.toString())).use{r->if(r.moveToFirst())runCatching{galleryProjection(JSONObject(r.getString(1)),r.getString(0))}.getOrNull()else null}
+            ?:return null
+        if(retain)saveGalleryProjection(db,image,latest)
+        return latest.takeIf{it.sha==sourceSha}
+    }
+
     private fun projectNative(db:SQLiteDatabase,imageId:Int,evidence:JSONObject){
         val tags=evidence.optJSONArray("acceptedTags")?:return
         val slots=evidence.optJSONArray("nativeSubjectSlots")?:JSONArray()
@@ -798,6 +866,12 @@ internal object CoreOwnerArtworkEvidence {
         }
         for((key,observed)in flat){
             val (id,scope)=key;val(confidence,name)=observed
+            db.execSQL("""INSERT OR IGNORE INTO nexus_retired_tag_evidence
+                SELECT image_id,tag_id,tag_name,tag_scope,confidence,source,added_at_ms
+                FROM fusion_image_canonical_tags WHERE image_id=? AND tag_id=? AND tag_scope=?
+                AND source NOT IN ('manual','e08-native')""",arrayOf(imageId.toString(),id,scope))
+            db.delete("fusion_image_canonical_tags","image_id=? AND tag_id=? AND tag_scope=? AND source NOT IN ('manual','e08-native')",
+                arrayOf(imageId.toString(),id,scope))
             db.execSQL("""INSERT OR IGNORE INTO fusion_image_canonical_tags
                 (image_id,tag_id,tag_name,tag_scope,confidence,source,added_at_ms)
                 SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM fusion_image_canonical_tags
@@ -848,6 +922,8 @@ internal object CoreOwnerArtworkEvidence {
                 }
             }
             projectNative(db,imageId,evidence)
+            galleryProjection(evidence,result.receiptSha)?.let{saveGalleryProjection(db,imageId,it)}
+                ?:db.delete("nexus_e08_gallery_projection","image_id=?",arrayOf(imageId.toString()))
             // Exact source bytes, not a row ID or legacy roster, hold the
             // membership across a verified move. A different original
             // cannot inherit the prior identity.

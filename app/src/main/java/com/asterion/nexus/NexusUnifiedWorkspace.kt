@@ -220,8 +220,6 @@ fun NexusWorkspace(
         "Review","Review:files"->NexusCombinedReview(onCoreRoute,section=="Review:files")
         "Activity"->com.ailm.android.ui.screens.NexusCorePane(section,onCoreRoute){
             Column {
-                NexusAnalysisChoiceAction()
-                NexusAnalysisRecoveryAction()
                 NexusProcessingActivity(onCoreRoute)
             }
         }
@@ -241,14 +239,16 @@ fun NexusWorkspace(
 @Composable
 private fun NexusProcessingActivity(onRoute:(String)->Unit){
     val activity=LocalContext.current as Activity
-    data class CloudCycle(val label:String,val status:String,val enabled:Int,val scope:String,
-                          val powered:Boolean)
+    data class CloudCycle(val label:String,val status:String,val scope:String,
+                          val powered:Boolean,val counts:NexusLibraryOrganizationAgenda.Counts)
     var cloud by remember{mutableStateOf<List<CloudCycle>>(emptyList())}
     var translations by remember{mutableStateOf<List<NexusTranslationQueue.ActivityEntry>>(emptyList())}
     var cloudError by remember{mutableStateOf(false)}
     var translationError by remember{mutableStateOf(false)}
     var ready by remember{mutableStateOf(false)}
     var expanded by rememberSaveable{mutableStateOf(false)}
+    var technicalScope by remember{mutableStateOf<String?>(null)}
+    technicalScope?.let{scope->NexusFileTechnicalNotices(scope){technicalScope=null}}
     var showReconnect by remember{mutableStateOf(false)}
     var reconnectNotice by remember{mutableStateOf(false)}
     val teraBoxSessions=rememberTeraBoxSessions(cloud.map{it.scope}.toSet())
@@ -259,10 +259,10 @@ private fun NexusProcessingActivity(onRoute:(String)->Unit){
         while(true){
             val result=withContext(Dispatchers.IO){
                 val c=runCatching{FgTeraboxClient.accounts(activity).map{account->
-                    val sources=NexusAutomaticOrganization.sources(activity,account.scope)
                     CloudCycle(account.label,NexusAutomaticOrganization.lastStatus(activity,account.scope),
-                        sources.count{it.enabled},account.scope,
-                        com.azrael.pixivdumpsync.AppPower.enabled(activity))
+                        account.scope,
+                        com.azrael.pixivdumpsync.AppPower.enabled(activity),
+                        NexusLibraryOrganizationAgenda.counts(activity,account.scope))
                 }}
                 val t=runCatching{NexusTranslationQueue(activity).activityPage(if(expanded)24 else 5)}
                 c to t
@@ -279,33 +279,28 @@ private fun NexusProcessingActivity(onRoute:(String)->Unit){
             Text("File organisation",style=MaterialTheme.typography.titleMedium,modifier=Modifier.weight(1f))
             if(ready&&cloud.isEmpty()&&!cloudError)
                 TextButton(onClick={onRoute("CloudConnect")}){Text("Connect")}
-            else TextButton(onClick={NexusOrganizationActions.show(activity)}){Text("Organisation settings")}
         }
-        if(cloudError)Text("Could not load organisation settings. Try again.",fontSize=12.sp,color=C_MUTED)
+        if(cloudError)Text("Could not check Library processing status. Try again.",fontSize=12.sp,color=C_MUTED)
         else if(ready&&cloud.isEmpty())Text("Connect to organise files.",fontSize=12.sp,color=C_MUTED)
         if(ready&&cloud.any{teraBoxSessions.disconnected(it.scope)})TextButton(onClick={
             reconnectNotice=false;showReconnect=true
         }){Text("Reconnect")}
-        if(reconnectNotice)Text("Access restored. Organisation rules and folders are unchanged.",
+        if(reconnectNotice)Text("Access restored. Automation will continue from its saved checkpoints.",
             modifier=Modifier.semantics{liveRegion=LiveRegionMode.Polite},fontSize=12.sp,color=C_MUTED)
         cloud.forEach{cycle->
             Column(Modifier.fillMaxWidth().padding(vertical=4.dp)){
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                     Text(cycle.label,color=C_TEXT,fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f))
-                    if(cycle.powered&&cycle.enabled>0)
-                        TextButton(onClick={NexusOrganizationActions.runNow(activity,cycle.scope,cycle.label)}){Text("Run files")}
+                    Text("Entire Library",fontSize=12.sp,color=C_MUTED)
                 }
-                val files=when(cycle.enabled){
-                    0->"File moves off"
-                    1->"1 file source enabled"
-                    else->"${cycle.enabled} file sources enabled"
-                }
-                Text(files+" · Artwork organization automatic",fontSize=12.sp,color=C_MUTED)
-                if(!cycle.powered)Text("Nexus paused · Folder choices retained",fontSize=12.sp,color=C_MUTED)
-                else if(cycle.enabled>0)Text(cycle.status,fontSize=12.sp,color=C_MUTED)
-                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                    TextButton(onClick={NexusOrganizationActions.configureAccount(activity,cycle.scope,cycle.label)}){Text("File sources")}
-                    TextButton(onClick={NexusOrganizationActions.artwork(activity,cycle.scope,cycle.label)}){Text("Artwork organization")}
+                if(!cycle.powered)Text("Nexus paused · Progress retained",fontSize=12.sp,color=C_MUTED)
+                else Text(cycle.status,fontSize=12.sp,color=C_MUTED)
+                Text("${cycle.counts.completed} exact revisions completed · ${cycle.counts.pending} awaiting processing",
+                    fontSize=12.sp,color=C_MUTED)
+                Text("${cycle.counts.unresolved} awaiting evidence · ${cycle.counts.review} owner review",
+                    fontSize=12.sp,color=C_MUTED)
+                if(cycle.counts.technical>0) TextButton(onClick={technicalScope=cycle.scope}){
+                    Text("Technical issues · ${cycle.counts.technical}")
                 }
             }
         }
@@ -322,7 +317,7 @@ private fun NexusProcessingActivity(onRoute:(String)->Unit){
         }
         TextButton(onClick={NexusTranslationBrowser.show(activity,index=true)}){Text("Private book index · coverage and gaps")}
         if(translationError)Text("Translation activity unavailable",fontSize=12.sp,color=C_MUTED)
-        else if(translations.isEmpty())Text("No active books here. Open a book’s file actions to check its language and private index.",fontSize=12.sp,color=C_MUTED)
+        else if(translations.isEmpty())Text("No active book processing.",fontSize=12.sp,color=C_MUTED)
         translations.forEach{entry->
             val label=when(entry.state){
                 "queued"->"Queued"
@@ -348,6 +343,51 @@ private fun NexusProcessingActivity(onRoute:(String)->Unit){
         }
         }
     }
+}
+
+/** Technical file failures are recoverable notices, never owner
+ * recognition decisions. Page the durable agenda rather than loading it. */
+@Composable
+private fun NexusFileTechnicalNotices(scope:String,close:()->Unit){
+    val app=LocalContext.current.applicationContext
+    var edge by rememberSaveable(scope){mutableStateOf("")}
+    var history by rememberSaveable(scope){mutableStateOf(arrayListOf<String>())}
+    var retry by remember{mutableIntStateOf(0)}
+    var rows by remember{mutableStateOf<List<NexusLibraryOrganizationAgenda.Notice>>(emptyList())}
+    var loading by remember{mutableStateOf(true)}
+    var error by remember{mutableStateOf(false)}
+    val worker=rememberCoroutineScope()
+    LaunchedEffect(scope,edge,retry){
+        loading=true;error=false
+        try{rows=withContext(Dispatchers.IO){NexusLibraryOrganizationAgenda.technicalPage(app,scope,edge)}}
+        catch(e:CancellationException){throw e}
+        catch(_:Exception){error=true}
+        finally{loading=false}
+    }
+    AlertDialog(onDismissRequest=close,title={Text("File processing issues")},text={
+        Column{
+            if(loading)Text("Reading saved notices…")
+            else if(error)TextButton(onClick={retry++}){Text("Retry reading status")}
+            else if(rows.isEmpty())Text("No more technical notices.")
+            else LazyColumn(Modifier.heightIn(max=360.dp)){
+                items(rows,key={it.path}){notice->
+                    Column(Modifier.fillMaxWidth().padding(vertical=6.dp)){
+                        Text(notice.path,fontSize=12.sp)
+                        Text(notice.note,fontSize=12.sp,color=C_MUTED)
+                        TextButton(onClick={worker.launch{
+                            try{withContext(Dispatchers.IO){NexusLibraryOrganizationAgenda.reconsider(app,scope,notice.path)};retry++}
+                            catch(e:CancellationException){throw e}
+                            catch(_:Exception){error=true}
+                        }}){Text("Retry this file")}
+                    }
+                }
+            }
+            Row{
+                if(history.isNotEmpty())TextButton(onClick={edge=history.last();history=ArrayList(history.dropLast(1))}){Text("Previous")}
+                if(rows.size==50&&!loading)TextButton(onClick={history=ArrayList(history+edge);edge=rows.last().path}){Text("Next")}
+            }
+        }
+    },confirmButton={TextButton(onClick=close){Text("Close")}})
 }
 
 /** One Review destination, with Core recognition, file organization

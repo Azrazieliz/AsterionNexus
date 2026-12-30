@@ -43,7 +43,7 @@ internal object AutomationPathPolicy {
         ) ?: characters.first()
         if (primary.seriesName.isBlank() || primary.canonicalName.isBlank()) return null
 
-        val sameSeries = characters.map { it.seriesCode }.filter(String::isNotBlank).distinct().size == 1
+        val sameSeries = characters.all { it.seriesCode.isNotBlank() } && characters.map { it.seriesCode }.distinct().size == 1
         val folderSegments = when {
             characters.size == 1 -> listOf(primary.seriesName, primary.canonicalName)
             sameSeries -> listOf(primary.seriesName)
@@ -57,7 +57,7 @@ internal object AutomationPathPolicy {
 
         return AutomationPathPlan(
             folderSegments = folderSegments,
-            filenameParts = orderedNames + primary.seriesName,
+            filenameParts = if (sameSeries || characters.size == 1) orderedNames + primary.seriesName else orderedNames,
             primarySeries = primary.seriesName,
             primaryCharacter = primary.canonicalName,
         )

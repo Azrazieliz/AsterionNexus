@@ -891,6 +891,11 @@ class LocalRepository(
         emptyArray(),
     ).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else 0 }
 
+    fun countPendingOwnerReviews(): Int = database.readableDatabase.rawQuery(
+        "SELECT COUNT(*) FROM review_items r WHERE status = 'pending' AND ${ReviewProcessing.where("decisions")}",
+        emptyArray(),
+    ).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else 0 }
+
     fun reviewQueue(limit: Int = 250, beforeTime: Long = Long.MAX_VALUE, beforeId: Long = Long.MAX_VALUE,
                     filter:String="all"): List<Map<String, Any>> {
         require(limit in 1..250)

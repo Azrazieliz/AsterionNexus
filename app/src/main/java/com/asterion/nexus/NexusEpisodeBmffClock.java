@@ -123,7 +123,8 @@ final class NexusEpisodeBmffClock {
     }
     private static final class Movie implements Closeable {
         final RandomAccessFile file;Track video,audio;
-        Movie(File source)throws Exception{
+        Movie(File source)throws Exception{this(source,-1,-1);}
+        Movie(File source,int videoId,int audioId)throws Exception{
             file=new RandomAccessFile(source,"r");boolean ok=false;
             try{
                 Map<String,Box> top=selected(file,0,file.length(),Set.of("ftyp","moov"),Set.of("moof","mfra"));
@@ -131,12 +132,19 @@ final class NexusEpisodeBmffClock {
                 children(file,moov.data,moov.end,trak->{
                     require(!"mvex".equals(trak.type),"Fragmented source movie clock is unresolved");
                     if(!"trak".equals(trak.type))return;
+                    Box tkhd=must(selected(file,trak.data,trak.end,Set.of("tkhd"),Set.of()),"tkhd");
+                    file.seek(tkhd.data);int version=file.readUnsignedByte();
+                    require(version==0||version==1,"Unknown track header version");
+                    require(tkhd.size()>=(version==0?16:24),"Truncated track identity");
+                    file.seek(tkhd.data+(version==0?12:20));int id=file.readInt();
+                    require(id>0,"Invalid raw track identity");
+                    if(videoId>0&&id!=videoId&&id!=audioId)return;
                     Box media=must(selected(file,trak.data,trak.end,Set.of("mdia"),Set.of("edts")),"mdia");
                     Box handler=must(selected(file,media.data,media.end,Set.of("hdlr"),Set.of()),"hdlr");
                     require(handler.size()>=12,"Missing media handler");file.seek(handler.data+8);byte[] kind=new byte[4];file.readFully(kind);
                     String type=new String(kind,java.nio.charset.StandardCharsets.ISO_8859_1);
-                    if(type.equals("vide")){require(video==null,"Multiple video clocks unresolved");video=new Track(file,media);}
-                    else if(type.equals("soun")){require(audio==null,"Multiple audio clocks unresolved");audio=new Track(file,media);}
+                    if(type.equals("vide")){require((videoId<0||id==videoId)&&video==null,"Multiple video clocks unresolved");video=new Track(file,media);}
+                    else if(type.equals("soun")){require((videoId<0||id==audioId)&&audio==null,"Multiple audio clocks unresolved");audio=new Track(file,media);}
                     else throw new IOException("Unresolved extra source clock");
                 });
                 require(video!=null,"No video clock");ok=true;
@@ -176,7 +184,11 @@ final class NexusEpisodeBmffClock {
                     start==until&&span>0&&span==row.getLong("full_source_span_us"),"Only complete uncut source movies admit this clock proof");
                 require(joined.video.span(duration),"Joined video duration differs");
                 long vc=row.getLong("video_packet_count"),ac=row.getLong("audio_packet_count");
-                try(Movie original=new Movie(inputs.get(i))){
+                int videoId=row.optInt("video_track_id",-1),audioId=row.optInt("audio_track_id",-1);
+                // Only ignore unrelated raw tracks after both selected IDs
+                // have independently been observed by the actual extractor.
+                boolean mapped=videoId>0&&(ac==0||audioId>0);
+                try(Movie original=new Movie(inputs.get(i),mapped?videoId:-1,mapped?audioId:-1)){
                     require(vc>0&&ac>=0&&(original.audio==null)==(ac==0)&&(joined.audio==null)==(original.audio==null),
                         "Raw movie tracks differ");
                     String video=compare(original.video,joined.video,vc,span);

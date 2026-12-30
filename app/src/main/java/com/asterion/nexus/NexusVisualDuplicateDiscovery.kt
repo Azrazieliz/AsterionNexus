@@ -1,0 +1,101 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import com.ailm.android.runtime.StandaloneRuntime
+import com.openlocal.office.core.FgCloudRevision
+import com.openlocal.office.core.FgTeraboxClient
+import com.openlocal.office.core.FgTeraboxDocumentsProvider
+import java.io.File
+import java.io.FileOutputStream
+import java.io.InterruptedIOException
+import org.json.JSONObject
+
+/** Ordinary E08 fingerprint candidates have no destructive authority.
+ * Independently verify the full two source objects, compare original pixels,
+ * persist exact pair outcome and only dispatch an actually proved rendition
+ * cleanup. Failed/uncertain comparisons never become a dislike or label. */
+internal object NexusVisualDuplicateDiscovery {
+    private class Store(c:Context):SQLiteOpenHelper(c,"nexus_visual_duplicate_proofs.sqlite",null,1){
+        override fun onCreate(db:SQLiteDatabase){db.execSQL("CREATE TABLE pair(key TEXT PRIMARY KEY,state TEXT NOT NULL,proof TEXT)")}
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("Unknown visual duplicate proof schema")
+    }
+    private data class Source(val remote:NexusCloudOperations.Remote,val modified:Long,val sha:String){
+        val uri get()=FgTeraboxDocumentsProvider.uriForAccountVersion(remote.account,remote.path,remote.bytes,remote.fsId.toString(),modified,remote.md5)
+        val mime get()=FgTeraboxClient.mime(remote.path)
+        fun json()=JSONObject().put("account",remote.account).put("id",remote.fsId).put("path",remote.path).put("bytes",remote.bytes)
+            .put("md5",remote.md5).put("modified",modified).put("sha",sha)
+    }
+    private fun source(s:StandaloneRuntime.NexusRatingSource):Source?{
+        val account=s.account?:return null;val path=s.path?:return null;val id=s.remoteId?:return null
+        val bytes=s.bytes?:return null;val modified=s.modified?:return null;val sha=s.sha256?:return null
+        val md5=s.checksum?.lowercase(java.util.Locale.ROOT)?:return null
+        if(id<=0||bytes<=0||modified<=0||!sha.matches(Regex("[0-9a-f]{64}"))||!md5.matches(Regex("[0-9a-f]{32}")))return null
+        if(FgTeraboxClient.mime(path) !in setOf("image/jpeg","image/png","image/webp"))return null
+        return Source(NexusCloudOperations.Remote(account,id,path,bytes,md5),FgCloudRevision.canonicalMillis(modified),sha)
+    }
+    private fun <T> withOriginal(c:Context,s:Source,current:()->Boolean,block:(File)->T):T{
+        if(!current())throw InterruptedIOException("Visual comparison paused")
+        check(NexusCloudIdentity.selected(c,s.uri)==s.remote)
+        val known=NexusCloudIdentity.verifiedRegistration(c,s.remote)
+        if(known!=null){
+            check(known.sha256==s.sha)
+            return NexusCloudRetention.processingFile(c,known){!current()}.use{block(it.file)}
+        }
+        return NexusProcessingScratch.obtain(c,{!current()}){check(s.remote.bytes<=NexusPhoneBudget.spendable(c.cacheDir))}.use{lease->
+            val result=FileOutputStream(lease.file).use{out->NexusCloudIdentity.verifySelectedTo(c,s.uri,s.remote.path.substringAfterLast('/'),s.mime,
+                s.remote,out,{!current()}){_,_->}.also{out.fd.sync()}}
+            check(result.sha256==s.sha&&result.length==s.remote.bytes&&current())
+            block(lease.file)
+        }
+    }
+    fun compare(c:Context,first:StandaloneRuntime.NexusRatingSource,second:StandaloneRuntime.NexusRatingSource,current:()->Boolean):Boolean{
+        val one=source(first)?:return true;val two=source(second)?:return true
+        if(one.remote.account!=two.remote.account||one.remote.fsId==two.remote.fsId||one.sha==two.sha)return true
+        val (a,b)=if(one.remote.fsId<two.remote.fsId)one to two else two to one
+        val key=NexusCorpusProtocol.digest(JSONObject().put("first",a.json()).put("second",b.json()).put("algorithm","complete-raster-variant/1"))
+        return Store(c).use{h->
+            val db=h.writableDatabase
+            val row=db.rawQuery("SELECT state,proof FROM pair WHERE key=?",arrayOf(key)).use{q->
+                if(q.moveToFirst())q.getString(0) to q.getString(1)else null}
+            if(row?.first in setOf("different","removed"))return@use true
+            val evidence=if(row?.first=="proved")JSONObject(row.second)else{
+                val proof=withOriginal(c,a,current){left->withOriginal(c,b,current){right->NexusRasterVariantProof.compare(left,a.mime,right,b.mime){!current()}}}
+                if(!current())return@use false
+                if(proof==null){db.execSQL("INSERT OR REPLACE INTO pair VALUES(?,'different',NULL)",arrayOf(key));return@use true}
+                val donor=if(proof.donorFirst)a else b;val keeper=if(proof.donorFirst)b else a
+                // Exact containment alone can also mean an independently
+                // authored emblem reused in a new composition. Corroborate
+                // a substantial two-dimensional crop with meaningful source
+                // identity (the same name or actual shared native identity)
+                // rather than deleting an unrelated logo.
+                if(proof.method=="exact-contained-crop"){
+                    val sameName=a.remote.path.substringAfterLast('/').substringBeforeLast('.').equals(
+                        b.remote.path.substringAfterLast('/').substringBeforeLast('.'),true)
+                    fun subjects(s:Source):Set<String>{
+                        val bound=NexusCloudIdentity.boundArtwork(c,s.uri,s.remote)?:return emptySet()
+                        return StandaloneRuntime.nexusGalleryFacts(c,bound.imageId,bound.uri)?.characters.orEmpty()
+                    }
+                    val sa=subjects(a);val sb=subjects(b)
+                    val sameSubjects=sa.isNotEmpty()&&sa==sb
+                    if(!sameName&&!sameSubjects){db.execSQL("INSERT OR REPLACE INTO pair VALUES(?,'different',NULL)",arrayOf(key));return@use true}
+                }
+                JSONObject().put("schema","asterion.verified-visual-duplicate/1").put("donor",donor.json()).put("survivor",keeper.json())
+                    .put("donorSha",donor.sha).put("survivorSha",keeper.sha).put("method",proof.method).put("transform",proof.transform)
+                    .put("cropX",proof.x).put("cropY",proof.y).put("donorWidth",proof.donorWidth).put("donorHeight",proof.donorHeight)
+                    .put("survivorWidth",proof.survivorWidth).put("survivorHeight",proof.survivorHeight).put("witness",proof.witness)
+                    .also{db.execSQL("INSERT OR REPLACE INTO pair VALUES(?,'proved',?)",arrayOf(key,it.toString()))}
+            }
+            if(!current())return@use false
+            val donor=if(evidence.getString("donorSha")==a.sha)a else b
+            val keeper=if(donor==a)b else a
+            val cleanup=NexusCloudOperations.Cleanup("visual-duplicate",donor.sha,keeper.remote,keeper.modified,keeper.sha,evidence.toString())
+            val result=NexusCloudOperations.deleteAutomaticallyVerified(c,donor.uri,donor.remote,NexusCorpusProtocol.digest(evidence),cleanup,
+                {!current()},current)
+            if(result.state=="DELETED"||result.state=="RESTORED"){
+                db.execSQL("UPDATE pair SET state='removed' WHERE key=?",arrayOf(key));true
+            }else false
+        }
+    }
+}

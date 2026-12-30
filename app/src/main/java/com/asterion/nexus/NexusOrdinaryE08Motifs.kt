@@ -1466,9 +1466,7 @@ internal object NexusOrdinaryE08Motifs {
         val strongestByRegion=linkedMapOf<Int,JSONObject>()
         val strongestByLabel=linkedMapOf<Pair<String,String>,JSONObject>()
         val queryKeys=recognitionContext?.let(NexusE08OpenObservationContext::queryKeys).orEmpty()
-        val actualLearned=recognitionContext?.optJSONObject("learnedFeatures")
-        val soleSubjectRegions=actualLearned?.optJSONArray("subjects")?.takeIf{actualLearned?.optInt("groupCount")==1&&it.length()==1}
-            ?.optJSONObject(0)?.optJSONArray("regions")?.let{a->(0 until a.length()).map(a::getInt).toSet()}.orEmpty()
+        val subjectRegions=recognitionContext?.let(com.ailm.android.runtime.CoreE08ReviewPriority::subjectRegionMap).orEmpty()
         var compared=0L
         var queryHold:String?=null
         val runtime=Runtime.getRuntime()
@@ -1516,10 +1514,12 @@ internal object NexusOrdinaryE08Motifs {
                                     else->vote.optString("alias")
                                 }
                                 if(label.isBlank())continue
-                                val key=basis to label
+                                val subject=if(basis=="owner-reviewed-attribute-contrast"&&vote.optString("scope")=="subject")
+                                    subjectRegions[region]?:continue else null
+                                val key=basis to if(subject==null)label else "$label:subject:$subject"
                                 if(basis=="owner-reviewed-attribute-contrast"){
-                                    if(vote.optString("scope")=="subject"&&region !in soleSubjectRegions)continue
                                     vote.put("matchedRegion",region)
+                                    subject?.let{vote.put("subjectIndex",it)}
                                 }
                                 val previous=strongestByLabel[key]
                                 if(previous==null||vote.getDouble("studyLogLikelihoodRatio")>previous.getDouble("studyLogLikelihoodRatio")){

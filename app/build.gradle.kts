@@ -200,7 +200,11 @@ android {
         }
     }
     // These are already bundled binary models or archives; avoid duplicate deflation and its large heap allocations.
-    androidResources { noCompress += listOf("zip", "onnx", "spm", "whl") }
+    androidResources {
+        noCompress += listOf("zip", "onnx", "spm", "whl")
+        // A stale local model file must not re-enter an E08-only release.
+        ignoreAssetsPatterns.addAll(listOf("bundled_wd_vit_v3.zip","bundled_anime_person_v11_n.onnx"))
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -489,43 +493,6 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
     }
 }
 
-/** A signed production candidate must carry the genuine Core model package.
- * Debug source checks may run without fetching large model weights. */
-val requireCoreReleaseModel = tasks.register("requireCoreReleaseModel") {
-    val bundle = rootProject.file("fusion/src/main/assets/bundled_wd_vit_v3.zip")
-    inputs.file(bundle).optional()
-    doLast {
-        require(bundle.isFile && bundle.length() > 10_000_000L) {
-            "Core model missing: run scripts/prepare_bundled_wd_vit_v3.py and its inference test"
-        }
-        ZipFile(bundle).use { zip ->
-            val model = zip.getEntry("model.onnx")
-            val metadata = zip.getEntry("metadata.json")
-            require(model != null && model.size > 10_000_000L && metadata != null) {
-                "Invalid inherited Core model bundle"
-            }
-            val digest = MessageDigest.getInstance("SHA-256")
-            zip.getInputStream(model).use { input ->
-                val buffer = ByteArray(1024 * 1024)
-                while (true) {
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    digest.update(buffer, 0, count)
-                }
-            }
-            val sha = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
-            val descriptor = zip.getInputStream(metadata).bufferedReader().use { it.readText() }
-            require(descriptor.contains("\"model_id\":\"asterion-wd-vit-tagger-v3\"") &&
-                descriptor.contains("\"upstream_model_sha256\":\"35f23693620b668f4d53fd3c62bf65e40af739bc52c7eb0fbc49258b58d065b6\"") &&
-                descriptor.contains("\"packaged_model_sha256\":\"$sha\"") &&
-                descriptor.contains("fusion_wd_features")) {
-                "Core model descriptor or graph checksum mismatch"
-            }
-        }
-    }
-}
-tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(requireCoreReleaseModel) }
-
 /** Production release requires the actual offline reading model, not an empty
  * app claiming OCR capability. Debug/source builds remain independent. */
 val requireBookOcrReleaseModel = tasks.register("requireBookOcrReleaseModel") {
@@ -606,26 +573,39 @@ val requireTranslationReleaseModels = tasks.register("requireTranslationReleaseM
 }
 tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(requireTranslationReleaseModels) }
 
-/** The original per-subject Core detector must be available offline in release. */
-val requireSubjectDetectorReleaseModel = tasks.register("requireSubjectDetectorReleaseModel") {
-    val model = rootProject.file("fusion/src/main/assets/bundled_anime_person_v11_n.onnx")
-    inputs.file(model).optional()
+// OVEST is local speech inference for media subtitles, not an E08 model.
+val requireOfflineOvestReleaseModel = tasks.register("requireOfflineOvestReleaseModel") {
     doLast {
-        require(model.isFile && model.length() == 12_102_560L) {
-            "Pinned Core subject detector missing: run scripts/prepare_nexus_subject_detector.py"
+        val root = file("src/main/assets/ovest-models/whisper-small-int8")
+        val pins = linkedMapOf(
+            "encoder.onnx" to "a43a83f3c5361cd591cfa7c36f14b43cf7cb22f47a415cc14a8d557be800fa92",
+            "decoder.onnx" to "ec07c3cbb64172c39791e26ee870a65ac22b458c36722bfe2776b3dbf741e0c9",
+            "config.json" to "457854d452f17661e197d74aee12b8e74fb75ba30ebfaa7426d0d61ea1e08a18",
+            "generation_config.json" to "f538b28220c6a6d6f1af1458d4141cacb4ef4963df3de98a19490440c412ddf0",
+            "preprocessor_config.json" to "a6a76d28c93edb273669eb9e0b0636a2bddbb1272c3261e47b7ca6dfdbac1b8d",
+            "tokenizer.json" to "27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566",
+            "LICENSE-OVEST-Whisper.txt" to "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        )
+        val manifest = root.resolve("manifest.json")
+        require(manifest.isFile && manifest.readText().contains("36050c46d777d46dc4b5f43f6d90574fc38f8732")) {
+            "Required local OVEST model missing: run scripts/prepare_nexus_ovest.py"
         }
-        val md = MessageDigest.getInstance("SHA-256")
-        model.inputStream().buffered().use { input ->
-            val bytes = ByteArray(131072)
-            while (true) { val n = input.read(bytes); if (n < 0) break; if(n>0)md.update(bytes,0,n) }
-        }
-        val actual = md.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
-        require(actual == "6fcdfc6af18b3a26aca62aad0e00faffbeea23413abf868808d2d98d399999c9") {
-            "Subject detector SHA-256 mismatch"
+        for ((name, pin) in pins) {
+            val asset = root.resolve(name)
+            require(asset.isFile && asset.length() > 0) { "Missing OVEST artifact: $name" }
+            val digest = MessageDigest.getInstance("SHA-256")
+            asset.inputStream().buffered().use { input ->
+                val buffer = ByteArray(131072)
+                while (true) { val n = input.read(buffer); if(n<0)break; if(n>0)digest.update(buffer,0,n) }
+            }
+            require(digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) } == pin) {
+                "OVEST artifact hash differs: $name"
+            }
         }
     }
 }
-tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(requireSubjectDetectorReleaseModel) }
+tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(requireOfflineOvestReleaseModel) }
+
 
 // Nexus-only Korean OCR package is mandatory; preserve the original Core/CJK models.
 val requireKoreanOcrReleaseModel = tasks.register("requireKoreanOcrReleaseModel") {

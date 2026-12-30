@@ -98,9 +98,6 @@ public final class NexusLibraryActivity extends Activity {
             new Intent(this,NexusCloudActivity.class)));
         LinearLayout.LayoutParams n1=new LinearLayout.LayoutParams(0,-2,1);
         n1.rightMargin=dp(8);workspaces.addView(cloudNav,n1);
-        workspaces.addView(action("Fusion",()->startActivity(
-            new Intent(this,NexusFusionActivity.class))),
-            new LinearLayout.LayoutParams(0,-2,1));
         column.addView(workspaces,space(18));
         column.addView(action("Search all sources",()->startActivity(
             new Intent(this,NexusSearchActivity.class))),space(10));

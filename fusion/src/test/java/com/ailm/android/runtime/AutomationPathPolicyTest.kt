@@ -41,7 +41,7 @@ class AutomationPathPolicyTest {
     }
 
     @Test
-    fun `interseries image is owned by most prominent character but keeps all names`() {
+    fun `interseries image retains logical primary identity but filename contains no series`() {
         val plan = AutomationPathPolicy.plan(
             listOf(
                 ResolvedCharacterPathInput(0, 0.35, "Character A", "SE0001", "Series A"),
@@ -51,7 +51,7 @@ class AutomationPathPolicyTest {
 
         assertNotNull(plan)
         assertEquals(listOf("Series B", "Character B"), plan!!.folderSegments)
-        assertEquals("Character A - Character B - Series B", plan.filenamePrefix)
+        assertEquals("Character A - Character B", plan.filenamePrefix)
         assertEquals("Character B", plan.primaryCharacter)
         assertEquals("Series B", plan.primarySeries)
     }

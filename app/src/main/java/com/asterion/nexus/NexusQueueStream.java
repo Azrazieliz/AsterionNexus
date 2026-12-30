@@ -14,7 +14,7 @@ import java.util.List;
  * Do not allocate list + JSON tree + complete String + complete byte[]. */
 final class NexusQueueStream {
     private static void active()throws InterruptedIOException{
-        if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Playlist interrupted");
+        if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Playback queue interrupted");
     }
     private static void require(boolean ok)throws IOException{
         if(!ok)throw new IOException("Invalid or oversized playback snapshot");

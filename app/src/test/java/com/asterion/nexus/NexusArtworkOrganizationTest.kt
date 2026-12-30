@@ -10,6 +10,7 @@ class NexusArtworkOrganizationTest {
         assertEquals(art,NexusArtworkOrganization.physicalTarget(art,art,cosplay,"artwork"))
         assertEquals("$art/Fate/Artoria",NexusArtworkOrganization.physicalTarget("$art/Fate/Artoria",art,cosplay,"artwork"))
         assertEquals(cosplay,NexusArtworkOrganization.physicalTarget(art,art,cosplay,"cosplay"))
+        assertEquals(cosplay,NexusArtworkOrganization.physicalTarget("$cosplay/Nested",art,cosplay,"cosplay"))
         assertEquals(art,NexusArtworkOrganization.physicalTarget(cosplay,art,cosplay,"artwork"))
         assertEquals("/Other",NexusArtworkOrganization.physicalTarget("/Other",art,cosplay,null))
         assertEquals("/Other",NexusArtworkOrganization.physicalTarget("/Other",null,cosplay,"artwork"))

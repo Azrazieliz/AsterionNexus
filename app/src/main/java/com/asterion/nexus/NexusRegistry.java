@@ -3864,6 +3864,9 @@ public final class NexusRegistry {
             db.setTransactionSuccessful();return true;
         }finally{db.endTransaction();helper.close();}
     }
+    boolean hasExplicitCleanupTrackChoice(String sha,String account,com.openlocal.office.core.FgCloudRevision.Selection revision){
+        return hasExplicitMediaTrackChoice(sha,account,revision);
+    }
     private boolean hasExplicitMediaTrackChoice(String sha,String account,com.openlocal.office.core.FgCloudRevision.Selection revision){
         String cloudKey;
         try{
@@ -5084,6 +5087,45 @@ public final class NexusRegistry {
         }finally{helper.close();}
     }
 
+    /** New agenda does not override duplicate, rating, or independent
+     * recognition decisions held in the existing Review ledger. */
+    public void noteAgendaOrganizationReview(String account,String path,long fsId,long bytes,String reason,String destination,String previousReason){
+        if(reason==null||reason.isBlank()||fsId<=0||bytes<0)return;
+        Database helper=new Database(app);
+        try{
+            SQLiteDatabase db=helper.getWritableDatabase();db.beginTransaction();
+            try{
+                boolean write=true;
+                try(Cursor c=db.rawQuery("SELECT fs_id,bytes,reason,proposed_folder FROM organization_review WHERE account=? AND path=?",new String[]{account,path})){
+                    if(c.moveToFirst()&&c.getLong(0)==fsId&&c.getLong(1)==bytes){
+                        String old=c.getString(2);
+                        if(old.equals(reason)&&java.util.Objects.equals(c.getString(3),destination))write=false;
+                        else if(!old.equals(previousReason)&&!isTechnicalOrganizationReason(old))write=false;
+                    }
+                }
+                if(write){
+                    ContentValues row=new ContentValues();
+                    row.put("account",account);row.put("path",path);row.put("fs_id",fsId);row.put("bytes",bytes);
+                    row.put("reason",reason);row.put("proposed_folder",destination==null?"":destination);
+                    row.put("updated_at",System.currentTimeMillis());row.put("state","pending");
+                    db.insertWithOnConflict("organization_review",null,row,SQLiteDatabase.CONFLICT_REPLACE);
+                }
+                db.setTransactionSuccessful();
+            }finally{db.endTransaction();}
+        }finally{helper.close();}
+    }
+    public void resolveOrganizationReviewReason(String account,String path,long fsId,String reason){
+        Database helper=new Database(app);
+        try{helper.getWritableDatabase().delete("organization_review","account=? AND path=? AND fs_id=? AND reason=?",
+            new String[]{account,path,Long.toString(fsId),reason});}finally{helper.close();}
+    }
+    private static boolean isTechnicalOrganizationReason(String reason){
+        return reason.startsWith("Organization incomplete:")||java.util.Set.of(
+            "Listed source changed before organization","Previous move needs reconciliation","Original checksum unavailable",
+            "Exact source revision unavailable","Existing destination unavailable","Native container evidence unavailable; original preserved",
+            "Exact source changed before organization","Move authorization changed before dispatch","Move outcome requires reconciliation",
+            "No established destination","Source folder changed · verify it in Manage sources").contains(reason);
+    }
     public List<OrganizationReview> organizationReviews(Set<String> accounts,int limit,int offset){
         if(limit<1||limit>200||offset<0)throw new IllegalArgumentException("Invalid review page");
         if(accounts.isEmpty())return Collections.emptyList();
@@ -5095,6 +5137,7 @@ public final class NexusRegistry {
         try(Cursor c=helper.getReadableDatabase().rawQuery(
             "SELECT account,path,fs_id,bytes,reason,proposed_folder,updated_at FROM organization_review WHERE state='pending'"+
             " AND account IN ("+String.join(",",Collections.nCopies(accounts.size(),"?"))+")"+
+            " AND reason NOT LIKE 'Organization incomplete:%' AND reason NOT IN ('Listed source changed before organization','Previous move needs reconciliation','Original checksum unavailable','Exact source revision unavailable','Existing destination unavailable','Native container evidence unavailable; original preserved','Exact source changed before organization','Move authorization changed before dispatch','Move outcome requires reconciliation','No established destination','Source folder changed · verify it in Manage sources')"+
             " ORDER BY updated_at DESC,account,path LIMIT ? OFFSET ?",parameters.toArray(new String[0]))){
             while(c.moveToNext())rows.add(new OrganizationReview(c.getString(0),c.getString(1),c.getLong(2),c.getLong(3),c.getString(4),c.getString(5),c.getLong(6)));
         }finally{helper.close();}

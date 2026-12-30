@@ -80,6 +80,7 @@ object NexusCloudPublication {
         if(owner.expired){
             NexusFilesystemCatalogueJob.cancel(context)
             NexusRegisteredRelocation.cancel(context)
+            NexusOrganizationJob.schedule(context)
             com.openlocal.office.core.FgSavedBrowseAccess.restoreExpired(owner.browser)
             return
         }
@@ -89,6 +90,11 @@ object NexusCloudPublication {
         fun schedule(action:()->Unit){try{action()}catch(error:Exception){scheduleFailures.add(error)}}
         schedule{NexusFilesystemCatalogueJob.configure(context)}
         schedule{NexusRegisteredRelocation.configure(context)}
+        // Existing fully indexed installations may have no catalogue delta
+        // on first launch after upgrading. Restore Automation regardless of
+        // former source registration or the upload-only pause setting.
+        schedule{NexusOrganizationJob.schedule(context,immediate=true)}
+        if(com.azrael.pixivdumpsync.AppPower.enabled(context))schedule{com.ailm.android.workers.LibraryAutomationWorker.requestLibraryDiscovery(context)}
         schedule{NduCloudScheduler.configure(context,!owner.paused)}
         // Periodic archive outbox recovery also runs on ordinary reopen,
         // without enumerating the private Knowledge roster on every launch.

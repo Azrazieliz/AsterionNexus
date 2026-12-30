@@ -49,6 +49,7 @@ __pycache__/
 
 # Build-generated pinned translation engines and weights
 /app/src/main/assets/translation-models/
+/app/src/main/assets/ovest-models/
 /app/src/main/cpp/third_party/sentencepiece/
 /nexus_translation_smoke.json
 

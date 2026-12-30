@@ -124,7 +124,7 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
                         }
                     }
                     val subtitleClock=NexusEpisodeOutput.journal(NexusRegistry(app),output,encodedJournal)
-                    NexusEpisodeSubtitleAssembly.prepare(app,output,ids,ids.zip(locations).toMap(),subtitleClock,encodedJournal!=null)
+                    NexusEpisodeSubtitleAssembly.prepare(app,output,ids,ids.zip(locations).toMap(),subtitleClock,encodedJournal!=null){isStopped||Thread.currentThread().isInterrupted}
                     val ranges=if(encodedJournal==null)runCatching{
                         val journal=NexusEpisodeOutput.journal(NexusRegistry(app),output,null)
                         val proof=org.json.JSONObject(File(app.filesDir,"nexus-assemblies/"+journal+".json").readText())
