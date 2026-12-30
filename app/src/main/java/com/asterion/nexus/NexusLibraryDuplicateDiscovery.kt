@@ -38,6 +38,12 @@ internal object NexusLibraryDuplicateDiscovery {
         fun matches(remote:NexusCloudOperations.Remote)=remote.path==path&&remote.fsId==id&&remote.bytes==bytes&&remote.md5==md5
         companion object{
             fun from(row:FgTeraboxSearchIndex.HomeMedia)=Member(row.path,row.objectId.toLong(),row.size,row.modified,row.checksum,row.kind)
+            fun restored(row:JSONObject):Member{
+                val id=FgCloudRevision.number(row,"id",-1L);val bytes=FgCloudRevision.number(row,"bytes",-1L)
+                val modified=FgCloudRevision.number(row,"modified",-1L);val path=row.getString("path");val md5=row.getString("md5")
+                require(id>0&&bytes>0&&modified>0&&path.startsWith("/")&&md5.matches(Regex("[0-9a-f]{32}")))
+                return Member(path,id,bytes,modified,md5,"")
+            }
         }
     }
     private data class MemberWork(val member:Member,val sha:String?,val verifiedAt:Long)
@@ -248,11 +254,30 @@ internal object NexusLibraryDuplicateDiscovery {
             writableDatabase.update("cohort_member",ContentValues().apply{put("review_state",state);put("review_due",until)},
                 "$sameGroup AND fs_id=? AND path=?",memberArgs(account,g,m))
         }
+        /** A recoverable typed pair precedes publishing a Review note.
+         * Interruption after note commit cannot strand its evidence key.
+         * A prepared row alone is never a claim that Review happened. */
+        fun preparePair(account:String,pair:PairWork){
+            writableDatabase.execSQL("""INSERT OR IGNORE INTO work(account,work_key,donor,keeper,state,retry)
+                VALUES(?,?,?,?,'prepared',0)""",arrayOf(account,pair.key,pair.donor.json().toString(),pair.keeper.json().toString()))
+        }
         fun pairReceipt(account:String,pair:PairWork){
             writableDatabase.execSQL("""INSERT OR IGNORE INTO work(account,work_key,donor,keeper,state,retry)
                 VALUES(?,?,?,?, 'reviewed',0)""",arrayOf(account,pair.key,pair.donor.json().toString(),pair.keeper.json().toString()))
             writableDatabase.execSQL("UPDATE work SET state='reviewed',retry=0 WHERE account=? AND work_key=?",
                 arrayOf(account,pair.key))
+        }
+        /** Reopen old typed exact pair evidence directly by its existing
+         * digest key. Never infer old peer identity from Review prose. */
+        fun priorPair(account:String,key:String):PairWork?{
+            if(!key.matches(Regex("[0-9a-f]{64}")))return null
+            return readableDatabase.rawQuery("SELECT donor,keeper FROM work WHERE account=? AND work_key=? AND state IN ('reviewed','prepared','pending')",
+                arrayOf(account,key)).use{r->
+                if(!r.moveToFirst())null else runCatching{
+                    pair(Member.restored(JSONObject(r.getString(0))),Member.restored(JSONObject(r.getString(1))))
+                        .takeIf{it.key==key}
+                }.getOrNull()
+            }
         }
         fun waiting(account:String,g:Group):Long?{
             val args=groupArgs(account,g)
@@ -294,6 +319,30 @@ internal object NexusLibraryDuplicateDiscovery {
     private fun allowed(member:Member,roots:List<String>)=roots.none{root->
         root=="/"||member.path==root||member.path.startsWith(root.trimEnd('/')+"/")
     }&&!member.path.startsWith("/Asterion Learning/")&&member.path.split('/').none{it=="Nexus publishing"}
+
+    private fun reason(pair:PairWork,sha:String)=
+        "Verified exact duplicate: ${pair.keeper.path} · SHA-256 $sha · pair ${pair.key} · both originals preserved"
+
+    private fun refreshPending(catalogue:FgTeraboxSearchIndex,registry:NexusRegistry,store:Store,account:String,
+                               frontier:FgTeraboxSearchIndex.PreviewFrontier,pair:PairWork,sha:String,
+                               scopeCurrent:()->Boolean):Boolean{
+        if(!frontier.complete)return false
+        val donor=pair.donor;val keeper=pair.keeper
+        val formerReason=registry.pendingExactDuplicateReason(account,donor.path,donor.id,donor.bytes)?:return false
+        // The text is only a lookup key; the exact older physical pair and
+        // complete canonical reason are independently rederived from the
+        // retained typed pair record and the same current content proof.
+        val oldKey=Regex(" · pair ([0-9a-f]{64}) · both originals preserved$").find(formerReason)?.groupValues?.get(1)?:return false
+        val old=store.priorPair(account,oldKey)?:return false
+        if(old.key==pair.key||old.donor.json().toString()!=donor.json().toString()||reason(old,sha)!=formerReason)return false
+        fun formerlySuperseded()=catalogue.duplicateMemberSuperseded(frontier.generation,old.keeper.path,
+            old.keeper.id,old.keeper.bytes,old.keeper.modified,old.keeper.md5)
+        fun current(m:Member)=catalogue.duplicateMemberCurrent(frontier.generation,m.path,m.id,m.bytes,m.modified,m.md5)
+        if(!scopeCurrent()||!formerlySuperseded())return false
+        return registry.refreshVerifiedDuplicateReview(account,donor.path,donor.id,donor.bytes,donor.md5,sha,
+            keeper.path,keeper.id,keeper.md5,formerReason,reason(pair,sha),
+            {scopeCurrent()&&current(donor)&&current(keeper)&&formerlySuperseded()})
+    }
 
     /** Only a still-current provider selection can reuse a full readback;
      * a fresh metadata-only timestamp does not certify its bytes. */
@@ -393,9 +442,10 @@ internal object NexusLibraryDuplicateDiscovery {
                                 }else{
                                     check(scopeCurrent()&&current(donor)&&current(keeper))
                                     val found=pair(donor,keeper)
-                                    val reason="Verified exact duplicate: ${keeper.path} · SHA-256 $sha · pair ${found.key} · both originals preserved"
+                                    store.preparePair(account,found)
                                     if(registry.noteVerifiedDuplicateReview(account,donor.path,donor.id,donor.bytes,donor.md5,sha,
-                                            keeper.path,keeper.id,keeper.md5,reason,{scopeCurrent()})){
+                                            keeper.path,keeper.id,keeper.md5,reason(found,sha),{scopeCurrent()})||
+                                        refreshPending(index,registry,store,account,frontier,found,sha,scopeCurrent)){
                                         store.pairReceipt(account,found);store.reviewState(account,g,donor,"reviewed")
                                     }else store.reviewState(account,g,donor,"pending",now+24*60*60_000L)
                                 }

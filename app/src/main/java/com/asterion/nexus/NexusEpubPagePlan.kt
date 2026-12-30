@@ -8,6 +8,7 @@ import java.io.Closeable
 import java.io.File
 import java.io.IOException
 import java.util.Locale
+import org.json.JSONObject
 
 /** Complete ordered markup roster, not a copy of the archive/member names
  * in Java heap. Actual reader spine comes first, remaining markup follows
@@ -17,6 +18,23 @@ internal class NexusEpubPagePlan(private val scratch:NexusSpreadsheetStream.Scra
                                  private val roster:NexusZipExtraction.Roster):Closeable{
     var count=0;private set
     var spineCount=0;private set
+    var readerSpineCount=0;private set
+    fun spineMember(index:Int):String{
+        require(index in 0 until readerSpineCount)
+        val ordinal=db.rawQuery("SELECT archive_ord FROM spine WHERE seq=?",arrayOf(index.toString())).use{
+            check(it.moveToFirst());it.getInt(0)
+        }
+        return roster.file(ordinal).originalPath()
+    }
+    private var proofWrites=0
+    fun putProof(archiveOrdinal:Int,row:JSONObject){
+        require(archiveOrdinal in 0 until roster.fileCount())
+        db.execSQL("INSERT INTO proofs(archive_ord,proof) VALUES(?,?)",arrayOf<Any>(archiveOrdinal,row.toString()))
+        if(++proofWrites%512==0)NexusSpreadsheetStream.available(scratch.directory)
+    }
+    fun proof(archiveOrdinal:Int):JSONObject?=db.rawQuery("SELECT proof FROM proofs WHERE archive_ord=?",arrayOf(archiveOrdinal.toString())).use{
+        if(it.moveToFirst())JSONObject(it.getString(0))else null
+    }
     fun part(index:Int):NexusZipExtraction.PagedEntry{
         require(index in 0 until count)
         val ordinal=db.rawQuery("SELECT archive_ord FROM parts WHERE part=?",arrayOf(index.toString())).use{
@@ -40,7 +58,8 @@ internal class NexusEpubPagePlan(private val scratch:NexusSpreadsheetStream.Scra
     companion object{
         private fun markup(entry:NexusZipExtraction.PagedEntry)=entry.path().substringAfterLast('.',"").lowercase(Locale.ROOT) in
             setOf("xhtml","html","htm","opf","ncx")
-        fun open(c:Context,source:File,roster:NexusZipExtraction.Roster,contextual:Boolean,stop:()->Boolean):NexusEpubPagePlan{
+        fun open(c:Context,source:File,roster:NexusZipExtraction.Roster,contextual:Boolean,stop:()->Boolean,
+                 repeatedSpine:Boolean=false):NexusEpubPagePlan{
             val scratch=NexusSpreadsheetStream.Scratch(c,"epub-translation-plans")
             var db:SQLiteDatabase?=null
             var success=false
@@ -49,6 +68,8 @@ internal class NexusEpubPagePlan(private val scratch:NexusSpreadsheetStream.Scra
                 db=sql
                 sql.execSQL("PRAGMA temp_store=FILE");sql.execSQL("PRAGMA cache_size=-4096")
                 sql.execSQL("CREATE TABLE parts(part INTEGER PRIMARY KEY,archive_ord INTEGER UNIQUE NOT NULL)")
+                sql.execSQL("CREATE TABLE spine(seq INTEGER PRIMARY KEY,archive_ord INTEGER NOT NULL)")
+                sql.execSQL("CREATE TABLE proofs(archive_ord INTEGER PRIMARY KEY,proof TEXT NOT NULL)")
                 val plan=NexusEpubPagePlan(scratch,sql,roster)
                 fun active(){if(stop()||Thread.currentThread().isInterrupted)throw InterruptedException()}
                 var writes=0
@@ -71,7 +92,12 @@ internal class NexusEpubPagePlan(private val scratch:NexusSpreadsheetStream.Scra
                                 val member=checkNotNull(book.chapterMember(i))
                                 val entry=roster.find(member)?:throw IOException("Actual source spine member unavailable")
                                 require(markup(entry)){"Actual EPUB reader chapter is unsupported markup"}
-                                admit(entry,true)
+                                // Download may retain a repeated actual spine
+                                // member as a repeated reading position while
+                                // translating its immutable markup only once.
+                                sql.execSQL("INSERT INTO spine(seq,archive_ord) VALUES(?,?)",arrayOf<Any>(i,entry.ordinal()))
+                                plan.readerSpineCount=Math.addExact(plan.readerSpineCount,1)
+                                admit(entry,!repeatedSpine)
                             }
                             plan.spineCount=plan.count
                         }

@@ -4576,6 +4576,47 @@ public final class NexusRegistry {
             }finally{db.endTransaction();}
         }finally{helper.close();}
     }
+    /** Only a still-pending derived duplicate suggestion can be refreshed.
+     * No other organization case, confirmed user dismissal, or physical
+     * original is affected by this read-only exact reason lookup. */
+    String pendingExactDuplicateReason(String account,String path,long fsId,long bytes){
+        Database helper=new Database(app);
+        try(Cursor row=helper.getReadableDatabase().rawQuery(
+            "SELECT reason FROM organization_review WHERE account=? AND path=? AND fs_id=? AND bytes=? AND state='pending' AND proposed_folder=''",
+            new String[]{account,path,Long.toString(fsId),Long.toString(bytes)})){
+            if(!row.moveToFirst())return null;
+            String reason=row.getString(0);
+            return reason!=null&&reason.startsWith("Verified exact duplicate:")?reason:null;
+        }finally{helper.close();}
+    }
+
+    /** Refresh the exact previously retained pending suggestion only after
+     * the caller has reauthenticated its old typed pair and observed
+     * positive catalogue supersession of its former survivor. Recheck the
+     * new independent full-content pair in this same transaction. */
+    boolean refreshVerifiedDuplicateReview(String account,String path,long fsId,long bytes,String md5,String sha,
+            String peerPath,long peerId,String peerMd5,String formerReason,String replacementReason,
+            java.util.function.BooleanSupplier current){
+        if(formerReason==null||replacementReason==null||!formerReason.startsWith("Verified exact duplicate:")||
+            !replacementReason.startsWith("Verified exact duplicate:")||formerReason.equals(replacementReason))
+            throw new IllegalArgumentException("Invalid exact duplicate refresh");
+        Database helper=new Database(app);
+        try{
+            SQLiteDatabase db=helper.getWritableDatabase();db.beginTransaction();
+            try{
+                if(fsId==peerId||path.equals(peerPath)||!current.getAsBoolean()||
+                    !verifiedLocation(db,account,fsId,path,bytes,md5,sha,false)||
+                    !verifiedLocation(db,account,peerId,peerPath,bytes,peerMd5,sha,false))return false;
+                ContentValues values=new ContentValues();values.put("reason",replacementReason);
+                values.put("updated_at",System.currentTimeMillis());
+                int changed=db.update("organization_review",values,
+                    "account=? AND path=? AND fs_id=? AND bytes=? AND state='pending' AND proposed_folder='' AND reason=?",
+                    new String[]{account,path,Long.toString(fsId),Long.toString(bytes),formerReason});
+                db.setTransactionSuccessful();return changed==1;
+            }finally{db.endTransaction();}
+        }finally{helper.close();}
+    }
+
     public List<OrganizationReview> organizationReviews(Set<String> accounts,int limit,int offset){
         if(limit<1||limit>200||offset<0)throw new IllegalArgumentException("Invalid review page");
         if(accounts.isEmpty())return Collections.emptyList();

@@ -176,6 +176,7 @@ internal class NexusEpubZipWriter(private val work:File,private val source:Strin
         catch(e:Throwable){journal.failWrite(stream);throw e}
         savedEntries=entries;savedBytes=m.length()
     }
+    fun park(){if(!completed&&hasFirst)checkpoint(true)}
     fun finish(){
         if(completed)return
         require(cursor==total&&entries==total.toLong())
@@ -224,7 +225,7 @@ internal class NexusEpubZipWriter(private val work:File,private val source:Strin
     fun proofs():SourceProofs{check(completed);return SourceProofs(proofFile.bufferedReader(Charsets.UTF_8),chain)}
     fun promote(destination:File):File{
         check(completed);active();close()
-        require(destination.parentFile==work&&destination.name=="edition.epub")
+        require(destination.parentFile==work&&destination.name in setOf("edition.epub","english.epub"))
         if(destination.exists()&&!destination.delete()||!file.renameTo(destination))throw IOException("Cannot retain independently verified EPUB")
         journal.delete();directoryFile.delete();proofFile.delete()
         return destination

@@ -241,6 +241,13 @@ internal class NexusMarianEngine private constructor(
         private val files=listOf("encoder.onnx","decoder.onnx","source.spm","target.spm","vocab.json","config.json")
         private val revisions=mapOf("ja" to "1a906cfaaf7c8f4193f67f5885c082aa6dbd9d16",
             "ko" to "d9fa1ac6008242100fecb4fff9b0a5917a1be81f")
+        internal fun expectedIdentity(language:String):String?{
+            val revision=revisions[language]?:return null
+            val multilingual=language=="zh"
+            val precision=if(language=="ko")"fp32" else "int8"
+            val policy=if(multilingual)"beam4-m2m100-v1" else "beam4-v1"
+            return (if(multilingual)"m2m100-" else "marian-")+language+"-"+revision+"-"+policy+"-"+precision
+        }
         private fun active(stop:()->Boolean){
             if(Thread.currentThread().isInterrupted || stop())throw InterruptedException("Translation paused")
         }
@@ -330,7 +337,7 @@ internal class NexusMarianEngine private constructor(
                 }
                 check(encoder!!.inputNames==setOf("input_ids","attention_mask"))
                 check(decoder!!.inputNames==setOf("input_ids","encoder_attention_mask","encoder_hidden_states"))
-                return NexusMarianEngine(source,target,encoder!!,decoder!!,vocabulary,reverse,eos,unknown,sourcePrefix.toLongArray(),targetPrefix,suppressed,(if(multilingual)"m2m100-" else "marian-")+language+"-"+revision+"-"+policy+"-"+precision)
+                return NexusMarianEngine(source,target,encoder!!,decoder!!,vocabulary,reverse,eos,unknown,sourcePrefix.toLongArray(),targetPrefix,suppressed,checkNotNull(expectedIdentity(language)))
             }catch(t:Throwable){
                 runCatching{encoder?.close()};runCatching{decoder?.close()}
                 if(source!=0L)NexusSentencePiece.close(source)

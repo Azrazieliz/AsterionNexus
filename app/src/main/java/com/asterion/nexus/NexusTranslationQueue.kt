@@ -856,7 +856,7 @@ class NexusTranslationQueue(context:Context){
                 doc.getAllElements().firstOrNull{it.nodeName().substringAfter(':').equals("metadata",true)}
                     ?.appendElement("dc:language")?.attr("xmlns:dc","http://purl.org/dc/elements/1.1/")?.text("en")
             }
-        }else if(changedReadable&&extension in setOf("xhtml","html","htm")){
+        }else if(changedReadable&&extension in setOf("xhtml","html","htm","opf","ncx")){
             // A declared translation block becomes English. Other
             // explicitly labelled quotations keep their source tag.
             languageOwners.forEach { owner->
@@ -886,7 +886,7 @@ class NexusTranslationQueue(context:Context){
         }
         if(scope!=null&&selected!=null&&selected.index+1<selected.count){
             val part=partIdentity(p,p.next,selected.path)
-            val large=selected.length>NexusEpubSourceSlices.DOM_MARKUP&&selected.path.substringAfterLast('.').lowercase(java.util.Locale.ROOT) in setOf("xhtml","html","htm")
+            val large=selected.length>NexusEpubSourceSlices.DOM_MARKUP&&selected.path.substringAfterLast('.').lowercase(java.util.Locale.ROOT) in setOf("xhtml","html","htm","opf","ncx")
             val eligible=selected.length<=NexusEpubSourceSlices.DOM_MARKUP||large
             if(eligible){
                 val retained=NexusTranslationCheckpoint.retained(work,part,stop)
@@ -991,7 +991,7 @@ class NexusTranslationQueue(context:Context){
                             }}finally{super.close()}
                         }
                     }
-                    if(entry.length()>NexusEpubSourceSlices.DOM_MARKUP&&entry.path().substringAfterLast('.').lowercase(java.util.Locale.ROOT) in setOf("xhtml","html","htm")){
+                    if(entry.length()>NexusEpubSourceSlices.DOM_MARKUP&&entry.path().substringAfterLast('.').lowercase(java.util.Locale.ROOT) in setOf("xhtml","html","htm","opf","ncx")){
                         translateLargeEpub(work,part,entry.path(),i,p,engine,memory,stop,review,::open)
                     }else{
                         require(entry.length() in 0..NexusEpubSourceSlices.DOM_MARKUP){"EPUB metadata markup exceeds the supported DOM route"}

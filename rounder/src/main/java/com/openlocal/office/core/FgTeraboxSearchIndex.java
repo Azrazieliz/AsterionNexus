@@ -1992,6 +1992,41 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         return result;
     }
 
+    /**
+     * An obsolete exact duplicate-review peer requires positive local
+     * catalogue supersession: a confirmed departure of that very location
+     * or a newly observed different revision at its path/physical object.
+     * A suspect lookup, omitted page or mere missing row is not evidence.
+     * This is only a stale suggestion gate, never a remote delete authority.
+     */
+    public boolean duplicateMemberSuperseded(int generation,String path,long id,long size,long modified,String checksum)throws java.io.IOException{
+        String scope=connectedScope();cloud.requireScope(scope);
+        PreviewFrontier before=artworkIntakeFrontier(state(getReadableDatabase(),scope));
+        if(before.generation!=generation||!before.complete||id<=0||size<=0||modified<=0||
+                checksum==null||!checksum.matches("[0-9a-f]{32}"))return false;
+        String gen=Integer.toString(generation),object=Long.toString(id),extent=Long.toString(size),clock=Long.toString(modified);
+        boolean changed;
+        try(Cursor row=getReadableDatabase().rawQuery(
+            "SELECT (NOT EXISTS(SELECT 1 FROM objects o WHERE o.scope=? AND o.generation=? AND o.path=? "+
+            "AND o.fs_id=? AND o.size=? AND o.modified=? AND o.checksum=? AND o.folder=0)) AND "+
+            "(EXISTS(SELECT 1 FROM removed_objects r WHERE r.scope=? AND r.generation=? AND r.path=? "+
+            "AND r.fs_id=? AND r.size=? AND r.modified=? AND r.checksum=?) OR "+
+            "EXISTS(SELECT 1 FROM objects n WHERE n.scope=? AND n.generation=? AND (n.path=? OR n.fs_id=?) "+
+            "AND n.folder=0 AND n.fs_id>0 AND n.size>0 AND n.modified>0 AND length(n.checksum)=32 "+
+            "AND n.checksum NOT GLOB '*[^0-9a-f]*' AND "+
+            "(n.path<>? OR n.fs_id<>? OR n.size<>? OR n.modified<>? OR n.checksum<>?) AND NOT EXISTS "+
+            "(SELECT 1 FROM suspect_locations x WHERE x.scope=n.scope AND x.generation=n.generation AND x.path=n.path)))",
+            new String[]{scope,gen,path,object,extent,clock,checksum,scope,gen,path,object,extent,clock,checksum,
+                scope,gen,path,object,path,object,extent,clock,checksum})){
+            changed=row.moveToFirst()&&row.getInt(0)!=0;
+        }
+        cloud.requireScope(scope);
+        PreviewFrontier after=artworkIntakeFrontier(state(getReadableDatabase(),scope));
+        // Hold on a concurrent catalogue mutation; a later ordinary tick
+        // opens a fresh exact supersession observation.
+        return changed&&after.generation==generation&&after.complete&&before.revision==after.revision;
+    }
+
     /** Candidate eligibility only: no absence judgement about an original. */
     public boolean duplicateMemberCurrent(int generation,String path,long id,long size,long modified,String checksum)throws java.io.IOException{
         String scope=connectedScope();cloud.requireScope(scope);
