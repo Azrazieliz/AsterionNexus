@@ -7,6 +7,7 @@ import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
 import java.io.Closeable
+import java.io.File
 import java.io.InterruptedIOException
 import java.security.MessageDigest
 
@@ -18,8 +19,44 @@ import java.security.MessageDigest
  * only through the independent exact remote-delivery descriptor route. */
 internal class NexusGeneratedResultLease private constructor(
     val saved:NexusIntegratedResults.Saved,
-    private var descriptor:ParcelFileDescriptor?
+    private var descriptor:ParcelFileDescriptor?,private val remote:Boolean=false
 ):Closeable{
+    /** A same-process read-only random-access adapter for existing literal
+     * verification code. The descriptor owns an already authenticated inode
+     * (including an unlinked temporary cloud copy). Never return this path,
+     * resolve its parent, pass it to another process, or use it for writes. */
+    @Synchronized fun <T> inspect(c:Context,requested:Uri,signal:CancellationSignal?,
+                                  block:(File,()->Unit)->T):T{
+        require(requested==NexusIntegratedResults.uri(c,saved)){"Exact inspection locator required"}
+        val held=checkNotNull(descriptor){"Generated result lease closed"}
+        val before=NexusPrivateFileStamp(Os.fstat(held.fileDescriptor))
+        val path=File("/proc/self/fd/"+held.fd)
+        val master=NexusIntegratedResults.expectedLocalPath(c,saved)
+        val receipt=File(master.parentFile,"receipt.json")
+        val envelope=NexusPrivateFileStamp(Os.lstat(receipt.path))
+        require(OsConstants.S_ISREG(envelope.mode)&&envelope.bytes>0)
+        require(NexusGeneratedCloudResult.metadata(c,requested)==saved){"Generated result receipt changed"}
+        fun current(){
+            signal?.throwIfCanceled()
+            if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Generated result inspection stopped")
+            require(OsConstants.S_ISREG(before.mode)&&before.bytes==saved.bytes&&
+                before==NexusPrivateFileStamp(Os.fstat(held.fileDescriptor))&&
+                before==NexusPrivateFileStamp(Os.stat(path.path))){"Generated result inode changed"}
+            require(NexusPrivateFileStamp(Os.lstat(receipt.path))==envelope){"Generated result receipt changed"}
+            if(remote){
+                val missing=try{Os.lstat(master.path);false}catch(e:android.system.ErrnoException){
+                    if(e.errno==OsConstants.ENOENT)true else throw e
+                }
+                require(missing){"Local master reappeared"}
+            }else require(before==NexusPrivateFileStamp(Os.lstat(master.path))){"Local generated original changed"}
+        }
+        current()
+        val result=block(path,::current)
+        require(NexusGeneratedCloudResult.metadata(c,requested)==saved){"Generated result receipt changed"}
+        current()
+        return result
+    }
+
     @Synchronized fun transfer():ParcelFileDescriptor{
         val held=checkNotNull(descriptor){"Generated result lease closed"}
         descriptor=null
@@ -43,7 +80,7 @@ internal class NexusGeneratedResultLease private constructor(
             active()
             require(NexusGeneratedAudioPlayback.metadata(c,requested)==saved){"Generated result receipt changed"}
             if(NexusGeneratedCloudResult.missingLocal(c,saved))
-                return NexusGeneratedResultLease(saved,NexusGeneratedCloudResult.open(c,requested,saved,signal))
+                return NexusGeneratedResultLease(saved,NexusGeneratedCloudResult.open(c,requested,saved,signal),true)
             val file=NexusIntegratedResults.localFile(c,saved)
             // Refuse a replacement symlink or a FIFO between metadata
             // selection and descriptor acquisition. The actual held inode is

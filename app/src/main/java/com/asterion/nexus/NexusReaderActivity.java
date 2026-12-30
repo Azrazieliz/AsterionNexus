@@ -78,8 +78,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private boolean seekDragging,seekCancelled;
     private android.widget.ProgressBar opening;
     private int requestedPage=-1;
-    private String expectedHtmlUrl;
-    private int htmlIndex=-1,htmlGeneration=-1;
+    private volatile String expectedHtmlUrl;
+    private volatile int htmlIndex=-1,htmlGeneration=-1;
     private volatile boolean ready;
     private boolean initializing=false,renderFailed=false;
     private boolean fixedChapter=false;
@@ -385,6 +385,15 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     WordFlow opened=wordFlow.get();
                     if(opened!=null&&mode==3){
                         verifyOriginalRevision();verifyPageScope();
+                        if(request.isForMainFrame()&&opened instanceof PagedDocxPreview paged&&
+                            htmlGeneration==renderGeneration&&htmlIndex==requestedPage&&uri.toString().equals(expectedHtmlUrl)){
+                            final int generation=htmlGeneration,index=htmlIndex,focus=wordFocus;
+                            final String url=uri.toString();
+                            java.util.function.BooleanSupplier current=()->!readerClosed&&wordFlow.get()==opened&&
+                                generation==renderGeneration&&index==requestedPage&&url.equals(expectedHtmlUrl);
+                            WebResourceResponse page=paged.pageResponse(uri.getEncodedPath(),index*WORD_PAGE,WORD_PAGE,focus,generation,current);
+                            return checkedAsset(page,current);
+                        }
                         WebResourceResponse image=opened.response(uri.getEncodedPath());
                         return checkedAsset(image,()->wordFlow.get()==opened);
                     }
@@ -460,6 +469,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     }catch(IllegalArgumentException malformed){/* A source link cannot select a member. */}
                     return true;
                 }
+                if(mode==3&&wordFlow.get() instanceof PagedDocxPreview&&htmlGeneration==renderGeneration&&
+                    htmlIndex==requestedPage&&uri.toString().equals(expectedHtmlUrl))return false;
                 if(mode==3&&wordFocus>=0&&wordFocus/WORD_PAGE==current&&current==requestedPage&&
                     "word-review".equals(uri.getFragment())&&uri.buildUpon().fragment(null).build().toString().equals(expectedHtmlUrl))
                     return false;
@@ -1260,6 +1271,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 final int memoryLimit=24*1024*1024;
                 String officeKind=NexusOfficeDocuments.INSTANCE.kind(getIntent().getType(),getIntent().getStringExtra("title"));
                 boolean rawKind=java.util.Set.of("txt","md","markdown").contains(officeKind);
+                boolean fictionBook="fb2".equals(officeKind);
                 boolean richText=java.util.Set.of("rtf","html","htm","xhtml").contains(officeKind);
                 boolean legacy=java.util.Set.of("doc","xls").contains(officeKind);
                 boolean plain="text/plain".equalsIgnoreCase(getIntent().getType())&&
@@ -1298,7 +1310,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                         }
                     }
                 }
-                if(!indexedPlain&&!indexedDocument&&officeTextFlow.get()==null&&(plain||rawKind||richText||legacy)){
+                if(!indexedPlain&&!indexedDocument&&officeTextFlow.get()==null&&(plain||rawKind||richText||legacy||fictionBook)){
                     // Open the actual selected original directly. A private
                     // text index is reusable but not required; ordinary read
                     // must not force a Library import, translation or pin.
@@ -1317,7 +1329,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                         boolean resource=reason.contains("temporary phone space")||reason.contains("private reader workspace")||reason.contains("reader lease");
                         // Existing in-memory path remains available only for
                         // a genuinely small original when scratch is unavailable.
-                        if(!resource||Thread.currentThread().isInterrupted())throw unavailable;
+                        if(!resource||fictionBook||Thread.currentThread().isInterrupted())throw unavailable;
                         if(expected<0||expected>memoryLimit){
                             if(plain&&!scopedGeneratedWriting){
                                 if(canonicalSha!=null){
@@ -2251,6 +2263,10 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                         "https://fg-assets.invalid/",index,generation);
                 } else if(mode==3){
                     WordFlow opened=wordFlow.get();
+                    if(opened instanceof PagedDocxPreview paged){
+                        verifyOriginalRevision();verifyPageScope();
+                        showStreamedWord(paged,index,generation,wordFocus);return;
+                    }
                     JSONArray chunks=new JSONArray(opened==null?
                         RichDocxPreview.window(document,index*WORD_PAGE,WORD_PAGE):opened.window(index*WORD_PAGE,WORD_PAGE));
                     if(opened!=null){verifyOriginalRevision();verifyPageScope();}
@@ -2362,6 +2378,23 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             "pre,table{max-width:100%;overflow:auto}p,li,blockquote{max-width:100%;overflow-wrap:break-word}";
         return horizontal?css+HORIZONTAL_COLUMNS+"img,svg,video{max-width:100%!important;max-height:calc(100vh - 2em)!important;"+
             "height:auto!important;object-fit:contain;break-inside:avoid}h1,h2,h3{break-after:avoid-column}":css;
+    }
+    /** The ordinary Word visual page remains unchanged. A private streamed
+     * HTML main frame removes the intermediate giant table JSON/string. */
+    private void showStreamedWord(PagedDocxPreview projection,int index,int generation,int focus)throws IOException{
+        verifyOriginalRevision();
+        final String url="https://"+ASSET_HOST+projection.pagePath(index*WORD_PAGE,WORD_PAGE,focus,generation);
+        runOnUiThread(()->{
+            if(readerClosed||isDestroyed()||requestedPage!=index||renderGeneration!=generation||
+                wordFlow.get()!=projection||focus!=wordFocus||rasterContinuous())return;
+            closeLargeEpub();
+            image.setVisibility(View.GONE);web.setVisibility(View.VISIBLE);fixedChapter=false;
+            web.getSettings().setSupportZoom(!proseContinuous());
+            web.getSettings().setBuiltInZoomControls(!proseContinuous());
+            web.getSettings().setLoadWithOverviewMode(false);web.getSettings().setTextZoom(textScale);
+            htmlIndex=index;htmlGeneration=generation;expectedHtmlUrl=url;
+            web.loadUrl(url);
+        });
     }
     private void showLargeEpub(NexusLargeEpubReader projection,int index,int generation,boolean fixed)throws IOException{
         try{verifyOriginalRevision();}catch(IOException issue){projection.close();throw issue;}

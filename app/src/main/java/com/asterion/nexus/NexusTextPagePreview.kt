@@ -52,6 +52,16 @@ internal object NexusTextPagePreview{
         }
         val page=when{
             kind in setOf("txt","md")->FgTextPagePreview.firstText(input())
+            kind=="fb2"->{
+                val digest=java.security.MessageDigest.getInstance("MD5")
+                val selected=java.security.DigestInputStream(input(),digest)
+                try{
+                    NexusOfficeTextStream.raw(c,{selected},length,item?.sha256,"fb2").use{
+                        verifyDigest(digest.digest())
+                        return FgTextPagePreview.render(it.page(0),it.firstSourceText())
+                    }
+                }finally{selected.close()}
+            }
             kind=="csv"->{
                 val digest=java.security.MessageDigest.getInstance("MD5")
                 val selected=java.security.DigestInputStream(input(),digest)

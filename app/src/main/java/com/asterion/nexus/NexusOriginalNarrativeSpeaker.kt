@@ -33,14 +33,14 @@ internal object NexusOriginalNarrativeSpeaker {
         else if(!literal.startsWith(prefix)||text.contains('"')||text.contains('“')||text.contains('”'))return null
         return text.takeIf{it.isNotBlank()&&it==it.trim()&&!it.contains('\n')&&!it.contains('\r')}
     }
-    private fun saved(c:Context,source:JSONObject):Pair<NexusIntegratedResults.Saved,File>{
+    private fun saved(c:Context,source:JSONObject):NexusIntegratedResults.Saved{
         require(source.getString("profile")=="E07"&&source.getString("mime")=="text/plain")
         val uri=Uri.Builder().scheme("content").authority(c.packageName+".generated-content").appendPath("E07")
             .appendPath(source.getString("id")).appendPath(source.getString("file")).build()
-        val (item,file)=NexusIntegratedResults.resolve(c,uri)
+        val item=NexusGeneratedCloudResult.metadata(c,uri)
         require(item.sha==source.getString("sha")&&item.bytes==source.getLong("bytes")&&item.project!=null&&
             item.producer==source.getString("producer")&&item.namespace==source.getString("namespace")&&item.revision==source.getString("revision"))
-        return item to file
+        return item
     }
     /** Read actual selected UTF-8 bytes and one scalar-span with the same
      * source offset semantics as native Writing. Memory is limited to the
@@ -99,7 +99,7 @@ internal object NexusOriginalNarrativeSpeaker {
     /** One exact native-authored utterance at a time. Existing source-span
      * reservations are checked before reading its literal or K01. */
     fun candidate(c:Context,project:String,storyWork:String,source:JSONObject,signal:CancellationSignal,unused:(String)->Boolean):JSONObject?{
-        val (item,file)=saved(c,source);require(item.project==project)
+        val item=saved(c,source);require(item.project==project)
         val raw=checkNotNull(NexusIntegratedResults.observationReceipt(c,item.id));val digest=p.hex(MessageDigest.getInstance("SHA-256").digest(raw))
         // Metadata-only candidate traversal, never an accepted source.
         // Before reservation the caller reopens the exact complete native
@@ -112,7 +112,8 @@ internal object NexusOriginalNarrativeSpeaker {
         val index=NexusAnimationWriting.index(record,item).getJSONArray("sections")
         require(sections.size==index.length())
         val actorCache=HashMap<String,Pair<JSONObject,JSONObject>?>()
-        for(i in sections.indices){
+        var lease:NexusGeneratedResultLease?=null
+        try{for(i in sections.indices){
             signal.throwIfCanceled()
             val part=E04Writing.Passage.read(index.getJSONObject(i));val observation=sections[i].optJSONObject("narrativeObservation")?:continue
             if(observation.getString("schema")!="asterion.writing-narrative-observation/1"||observation.getString("literalSha256")!=part.sha||
@@ -137,7 +138,11 @@ internal object NexusOriginalNarrativeSpeaker {
                     actorCache[cacheKey]=if(actor==null||assertion==null)null else actor to assertion
                 }
                 val (actor,assertion)=actorCache[cacheKey]?:continue
-                val text=literal(file,part,claim,signal::throwIfCanceled);val utterance=direct(text,speaker)?:continue
+                val held=lease?:NexusGeneratedWritingSource.open(c,item,signal).also{lease=it}
+                val text=NexusGeneratedWritingSource.inspect(c,item,held,signal){file,_->
+                    literal(file,part,claim,signal::throwIfCanceled)
+                }
+                val utterance=direct(text,speaker)?:continue
                 return JSONObject().put("schema",SCHEMA).put("project",project).put("storyWork",storyWork).put("source",source)
                     .put("receiptSha256",digest).put("section",i+1).put("quote",claim).put("span",text).put("literal",utterance)
                     .put("literalSha256",p.digest(utterance)).put("utteranceKey",key).put("character",actor)
@@ -145,9 +150,10 @@ internal object NexusOriginalNarrativeSpeaker {
             }
         }
         return null
+        }finally{lease?.close()}
     }
     fun current(c:Context,value:JSONObject){
-        validate(value);val (item,_)=saved(c,value.getJSONObject("source"));require(item.project==value.getString("project"))
+        validate(value);val item=saved(c,value.getJSONObject("source"));require(item.project==value.getString("project"))
         val raw=checkNotNull(NexusIntegratedResults.observationReceipt(c,item.id))
         require(p.hex(MessageDigest.getInstance("SHA-256").digest(raw))==value.getString("receiptSha256"))
     }
@@ -156,8 +162,9 @@ internal object NexusOriginalNarrativeSpeaker {
      * fictional identity; the original observation retains its exact pin. */
     fun reopen(c:Context,value:JSONObject,signal:CancellationSignal){
         validate(value);val project=value.getString("project");val actor=value.getJSONObject("character")
-        val (item,file)=saved(c,value.getJSONObject("source"));require(item.project==project)
-        val receipt=NexusIntegratedResults.evolutionReceipt(c,item.id,value.getString("receiptSha256"),signal).getJSONObject("nativeResult")
+        val item=saved(c,value.getJSONObject("source"));require(item.project==project)
+        NexusGeneratedWritingSource.open(c,item,signal).use{lease->
+        val receipt=NexusGeneratedWritingSource.receipt(c,item,value.getString("receiptSha256"),lease,signal).getJSONObject("nativeResult")
         require(receipt.getBoolean("complete"))
         val at=value.getInt("section")-1;val sections=NexusWritingSequence.effectiveSections(receipt)
         val part=E04Writing.Passage.read(NexusAnimationWriting.index(receipt,item).getJSONArray("sections").getJSONObject(at))
@@ -165,7 +172,12 @@ internal object NexusOriginalNarrativeSpeaker {
         require(observed.getString("schema")=="asterion.writing-narrative-observation/1"&&observed.getString("literalSha256")==part.sha&&
             observed.getString("parserProgramDigest")==actor.getString("parser")&&!observed.getBoolean("canonicalWrite")&&!observed.getBoolean("independentAcceptance"))
         val claims=observed.getJSONArray("claims");val exact=value.getJSONObject("quote")
-        require((0 until claims.length()).any{p.same(claims.getJSONObject(it),exact)}&&literal(file,part,exact,signal::throwIfCanceled)==value.getString("span"))
+        require((0 until claims.length()).any{p.same(claims.getJSONObject(it),exact)})
+        val span=NexusGeneratedWritingSource.inspect(c,item,lease,signal){file,_->
+            literal(file,part,exact,signal::throwIfCanceled)
+        }
+        require(span==value.getString("span"))
+        }
         val assertion=NexusOriginalStoryState.witnesses(c,project,item.sha,actor.getString("speaker"),actor.getString("scope"),actor.getString("parser"),0,1).single()
         require(p.digest(assertion)==value.getString("assertedIdentityWitness"))
         val current=checkNotNull(resolveActor(c,project,actor.getString("speaker"),actor.getString("scope"),actor.getString("parser"),signal))

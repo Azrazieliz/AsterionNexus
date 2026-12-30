@@ -10,8 +10,8 @@ import java.util.zip.CRC32
 import java.util.zip.ZipFile
 import javax.xml.parsers.DocumentBuilderFactory
 
-/** Bounded structural Word-part rewrite. Only a genuine paragraph or visible
- * table block is materialized; other member bytes are streamed. Preserve exact
+/** Bounded structural Word-part rewrite. Only a genuine outer paragraph is
+ * materialized; table/row/cell wrappers and other member bytes are streamed. Preserve exact
  * source occurrence order and independently verify the emitted structure. */
 internal object NexusDocxStreaming {
     private const val W="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -110,6 +110,7 @@ internal object NexusDocxStreaming {
     private class Shape {
         private val digest=MessageDigest.getInstance("SHA-256")
         private var reading=-1
+        private var paragraphDepth=0
         private var pending:MessageDigest?=null
         private fun add(value:String){
             val bytes=value.toByteArray(Charsets.UTF_8);digest.update(java.nio.ByteBuffer.allocate(4).putInt(bytes.size).array());digest.update(bytes)
@@ -120,14 +121,16 @@ internal object NexusDocxStreaming {
                 XmlPullParser.START_TAG->{
                     finishText();add("start");add(p.namespace?: "");add(p.name);add(p.prefix?: "")
                     val ns=sortedMapOf<String,String>();namespaces(p){k,v->ns[k]=v};ns.forEach{(k,v)->add("ns");add(k);add(v)}
-                    val text=word(p.namespace)&&p.name=="t"
+                    if(word(p.namespace)&&p.name=="p")paragraphDepth++
+                    val text=paragraphDepth>0&&word(p.namespace)&&p.name=="t"
                     if(text)reading=p.depth
                     val attrs=(0 until p.attributeCount).filterNot{text&&p.getAttributeNamespace(it)==XML&&p.getAttributeName(it)=="space"}
                         .map{listOf(p.getAttributeNamespace(it)?: "",p.getAttributePrefix(it)?: "",p.getAttributeName(it),p.getAttributeValue(it))}
                         .sortedWith(compareBy({it[0]},{it[2]}))
                     for(a in attrs){add("attr");a.forEach(::add)}
                 }
-                XmlPullParser.END_TAG->{finishText();add("end");add(p.namespace?: "");add(p.name);if(p.depth==reading)reading=-1}
+                XmlPullParser.END_TAG->{finishText();add("end");add(p.namespace?: "");add(p.name);if(p.depth==reading)reading=-1
+                    if(word(p.namespace)&&p.name=="p")paragraphDepth--}
                 XmlPullParser.TEXT,XmlPullParser.CDSECT,XmlPullParser.ENTITY_REF,XmlPullParser.IGNORABLE_WHITESPACE->
                     if(reading<0){if(pending==null)pending=MessageDigest.getInstance("SHA-256");pending!!.update((p.text?: "").toByteArray(Charsets.UTF_8))}
                 XmlPullParser.COMMENT,XmlPullParser.PROCESSING_INSTRUCTION->{finishText();add(event.toString());add(p.text?: "")}
@@ -135,11 +138,154 @@ internal object NexusDocxStreaming {
         }
         fun hash():ByteArray{finishText();return digest.digest()}
     }
+    /** Each table, row and cell is an ordinary event wrapper. Keep only
+     * the current outer paragraph DOM, including any nested drawing/textbox
+     * paragraph whose placement and exclusions must be preserved. */
+    private class ParagraphStream(private val stop:()->Boolean,
+                                  private val raw:(XmlPullParser,Int)->Unit,
+                                  private val paragraph:(Document,Int?,Boolean)->Unit){
+        private data class Frame(val ns:String?,val local:String,val block:Int?)
+        private val order=BodyOrder()
+        private val frames=ArrayList<Frame>()
+        private val builder=DocumentBuilderFactory.newInstance().apply{isNamespaceAware=true}.newDocumentBuilder()
+        private var doc:Document?=null
+        private var at:Element?=null
+        private var rootDepth=-1
+        private var estimate=0L
+        private var allowance=0L
+        private var block:Int?=null
+        private var outsideExcluded=false
+        val count get()=order.count
+        private fun charge(n:Long){
+            estimate=Math.addExact(estimate,n)
+            check(estimate<=allowance){"A real Word paragraph exceeds available working memory"}
+        }
+        private fun paragraphBlock():Int?{
+            // Mirror RichDocxPreview.BodyOrder.block: visible W paragraphs
+            // may ascend only exact tc / tr / tbl triples to the original
+            // top-level block. A wrapper, textbox, strict namespace, or
+            // unsupported nested depth cannot invent a Reader location.
+            var i=frames.lastIndex
+            if(frames[i].ns!=W)return null
+            for(depth in 0..6){
+                frames[i].block?.let{return it}
+                for(name in listOf("tc","tr","tbl")){
+                    i--
+                    if(i<0||frames[i].ns!=W||frames[i].local!=name)return null
+                }
+            }
+            return null
+        }
+        private fun element(p:XmlPullParser):Element{
+            val e=checkNotNull(doc).createElementNS(p.namespace.takeUnless{it.isNullOrEmpty()},q(p.prefix,p.name))
+            charge(320L+2L*e.nodeName.length)
+            namespaces(p){k,v->e.setAttributeNS(XMLNS,if(k.isEmpty())"xmlns" else "xmlns:$k",v);charge(128L+2L*(k.length+v.length))}
+            for(i in 0 until p.attributeCount){
+                val name=q(p.getAttributePrefix(i),p.getAttributeName(i));val value=p.getAttributeValue(i)
+                e.setAttributeNS(p.getAttributeNamespace(i).takeUnless{it.isNullOrEmpty()},name,value)
+                charge(128L+2L*(name.length+value.length))
+            }
+            return e
+        }
+        fun event(p:XmlPullParser,event:Int){
+            active(stop)
+            val index=order.event(p,event)
+            when(event){
+                XmlPullParser.START_TAG->{
+                    frames.add(Frame(p.namespace,p.name,index))
+                    if(doc!=null){val e=element(p);checkNotNull(at).appendChild(e);at=e}
+                    else if(word(p.namespace)&&p.name=="p"){
+                        outsideExcluded=frames.dropLast(1).any{word(it.ns)&&it.local in excluded}
+                        block=paragraphBlock()
+                        doc=builder.newDocument();estimate=0;allowance=availableHeap()/3;rootDepth=p.depth
+                        at=element(p);checkNotNull(doc).appendChild(at)
+                    }else raw(p,event)
+                }
+                XmlPullParser.END_TAG->{
+                    require(frames.isNotEmpty()&&frames.last().local==p.name&&frames.last().ns==p.namespace)
+                    if(doc!=null){
+                        if(p.depth==rootDepth){
+                            paragraph(checkNotNull(doc),block,outsideExcluded)
+                            doc=null;at=null;rootDepth=-1;block=null;outsideExcluded=false
+                        }else at=checkNotNull(at).parentNode as Element
+                    }else raw(p,event)
+                    frames.removeAt(frames.lastIndex)
+                }
+                XmlPullParser.TEXT,XmlPullParser.CDSECT,XmlPullParser.ENTITY_REF,XmlPullParser.IGNORABLE_WHITESPACE->{
+                    if(doc!=null){
+                        val value=checkNotNull(p.text);charge(64L+2L*value.length)
+                        checkNotNull(at).appendChild(checkNotNull(doc).createTextNode(value))
+                    }else raw(p,event)
+                }
+                XmlPullParser.COMMENT,XmlPullParser.PROCESSING_INSTRUCTION->{
+                    if(doc!=null){
+                        val value=checkNotNull(p.text);charge(64L+2L*value.length)
+                        val node=if(event==XmlPullParser.COMMENT)checkNotNull(doc).createComment(value)
+                            else checkNotNull(doc).createProcessingInstruction(value.substringBefore(' '),value.substringAfter(' ',""))
+                        checkNotNull(at).appendChild(node)
+                    }else raw(p,event)
+                }
+            }
+        }
+        fun finish(){check(doc==null&&frames.isEmpty()){"Incomplete streamed Word paragraph structure"}}
+    }
+    private fun eligible(doc:Document,outsideExcluded:Boolean,stop:()->Boolean):List<Element>{
+        if(outsideExcluded)return emptyList()
+        val nodes=doc.getElementsByTagNameNS("*","p")
+        return buildList{
+            for(i in 0 until nodes.length){
+                active(stop)
+                val p=nodes.item(i) as Element
+                if(!word(p.namespaceURI))continue
+                var parent=p.parentNode;var forbidden=false
+                while(parent is Element){
+                    if(word(parent.namespaceURI)&&parent.localName in excluded){forbidden=true;break}
+                    parent=parent.parentNode
+                }
+                if(forbidden)continue
+                val children=p.childNodes;var field=false
+                for(j in 0 until children.length){
+                    val r=children.item(j).childNodes
+                    for(k in 0 until r.length){
+                        val n=r.item(k)
+                        if(word(n.namespaceURI)&&n.localName in setOf("fldChar","instrText"))field=true
+                    }
+                }
+                if(!field)add(p)
+            }
+        }
+    }
+    /** Complement the independent structural hash's reading-text holes.
+     * Field-result paragraphs, tracked/excluded wrappers, opaque runs and
+     * nested non-readable drawing text must reopen with identical wording
+     * and xml:space attributes, even though their w:t tags look ordinary. */
+    private class ProtectedWording{
+        private val digest=MessageDigest.getInstance("SHA-256")
+        private fun add(value:String){
+            val bytes=value.toByteArray(Charsets.UTF_8)
+            digest.update(java.nio.ByteBuffer.allocate(8).putLong(bytes.size.toLong()).array());digest.update(bytes)
+        }
+        fun paragraph(doc:Document,allowed:List<Element>,stop:()->Boolean){
+            val mutable=java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Element,Boolean>())
+            for(p in allowed)NexusDocxEdition.mutableTextNodes(p){mutable.add(it)}
+            add("paragraph")
+            val all=doc.getElementsByTagNameNS("*","t")
+            for(i in 0 until all.length){
+                if(i%64==0)active(stop)
+                val node=all.item(i) as Element
+                if(!word(node.namespaceURI))continue
+                add(i.toString())
+                if(node in mutable){add("reading");continue}
+                add("protected");add(node.textContent);add(node.hasAttributeNS(XML,"space").toString())
+                if(node.hasAttributeNS(XML,"space"))add(node.getAttributeNS(XML,"space"))
+            }
+        }
+        fun hash()=digest.digest()
+    }
     fun rewrite(zip:ZipFile,part:NexusZipExtraction.Entry,file:File,stop:()->Boolean,locate:((NexusDocxEdition.Block?)->Unit)?,translate:(String)->String){
         val inventory=BodyOrder();val expected=Shape()
         source(zip,part,stop){p,event->inventory.event(p,event);expected.event(p,event)}
         val total=inventory.count
-        val order=BodyOrder()
         val pending=File(file.parentFile,file.name+".working")
         val raw=FileOutputStream(pending,false)
         try{
@@ -149,83 +295,43 @@ internal object NexusDocxStreaming {
                 override fun write(value:Int){active(stop);check(remaining>0);out.write(value);remaining--}
             }
             val writer=Xml.newSerializer();writer.setOutput(BufferedOutputStream(output),"UTF-8");writer.startDocument("UTF-8",null)
-            val builder=DocumentBuilderFactory.newInstance().apply{isNamespaceAware=true}.newDocumentBuilder()
-            var doc:Document?=null;var at:Element?=null;var rootDepth=-1;var block:Int?=null
-            var estimate=0L;var allowance=0L
-            val skip=hashSetOf<Int>()
-            fun charge(n:Long){estimate=Math.addExact(estimate,n);check(estimate<=allowance){"A real Word paragraph/table exceeds available working memory"}}
-            fun element(p:XmlPullParser):Element{
-                val e=checkNotNull(doc).createElementNS(p.namespace.takeUnless{it.isNullOrEmpty()},q(p.prefix,p.name));charge(320L+2L*e.nodeName.length)
-                namespaces(p){k,v->e.setAttributeNS(XMLNS,if(k.isEmpty())"xmlns" else "xmlns:$k",v);charge(128L+2L*(k.length+v.length))}
-                for(i in 0 until p.attributeCount){
-                    val name=q(p.getAttributePrefix(i),p.getAttributeName(i));val value=p.getAttributeValue(i)
-                    e.setAttributeNS(p.getAttributeNamespace(i).takeUnless{it.isNullOrEmpty()},name,value);charge(128L+2L*(name.length+value.length))
+            val protectedSource=ProtectedWording()
+            val stream=ParagraphStream(stop,{p,event->
+                when(event){
+                    XmlPullParser.START_TAG->start(writer,p)
+                    XmlPullParser.END_TAG->writer.endTag(p.namespace?: "",p.name)
+                    XmlPullParser.TEXT,XmlPullParser.CDSECT,XmlPullParser.ENTITY_REF,XmlPullParser.IGNORABLE_WHITESPACE->writer.text(checkNotNull(p.text))
+                    XmlPullParser.COMMENT->writer.comment(checkNotNull(p.text))
+                    XmlPullParser.PROCESSING_INSTRUCTION->writer.processingInstruction(checkNotNull(p.text))
+                    else->Unit
                 }
-                return e
-            }
-            fun finish(){
-                val d=checkNotNull(doc);val root=d.documentElement
-                val nodes=d.getElementsByTagNameNS("*","p")
-                for(i in 0 until nodes.length){
+            }){doc,block,outsideExcluded->
+                val paragraphs=eligible(doc,outsideExcluded,stop)
+                protectedSource.paragraph(doc,paragraphs,stop)
+                for(p in paragraphs){
                     active(stop)
-                    val p=nodes.item(i) as Element
-                    if(!word(p.namespaceURI)||skip.isNotEmpty())continue
-                    var parent=p.parentNode;var forbidden=false
-                    while(parent is Element){if(word(parent.namespaceURI)&&parent.localName in excluded){forbidden=true;break};parent=parent.parentNode}
-                    if(forbidden)continue
-                    val children=p.childNodes
-                    var field=false
-                    for(j in 0 until children.length){val r=children.item(j).childNodes;for(k in 0 until r.length){val n=r.item(k);if(word(n.namespaceURI)&&n.localName in setOf("fldChar","instrText"))field=true}}
-                    if(field)continue
-                    // Match the native reader's actual paragraph-to-table path.
-                    var anchor:Node=p;var depth=0
-                    while(anchor!==root&&depth<=6){
-                        for(name in listOf("tc","tr","tbl")){
-                            val next=anchor.parentNode
-                            if(next !is Element||next.namespaceURI!=W||next.localName!=name){anchor=p;depth=99;break}
-                            anchor=next
-                        }
-                        depth++
-                    }
-                    locate?.invoke(if(anchor===root&&block!=null&&total>0)NexusDocxEdition.Block(block!!,total) else null)
+                    locate?.invoke(if(p===doc.documentElement&&block!=null&&total>0)NexusDocxEdition.Block(block,total) else null)
                     NexusDocxEdition.translateContainer(p,stop,translate)
                 }
-                emit(writer,root);doc=null;at=null;rootDepth=-1;block=null
+                emit(writer,doc.documentElement)
             }
-            source(zip,part,stop){p,event->
-                val index=order.event(p,event)
-                if(event==XmlPullParser.START_TAG){
-                    if(doc!=null){val e=element(p);checkNotNull(at).appendChild(e);at=e}
-                    else if(word(p.namespace)&&(p.name=="p"||index!=null&&p.name=="tbl")){
-                        doc=builder.newDocument();estimate=0;allowance=availableHeap()/3;rootDepth=p.depth;block=index
-                        at=element(p);checkNotNull(doc).appendChild(at)
-                    }else{
-                        if(word(p.namespace)&&p.name in excluded)skip.add(p.depth)
-                        start(writer,p)
-                    }
-                }else if(event==XmlPullParser.END_TAG){
-                    if(doc!=null){if(p.depth==rootDepth)finish()else at=checkNotNull(at).parentNode as Element}
-                    else{writer.endTag(p.namespace?: "",p.name);skip.remove(p.depth)}
-                }else if(event in setOf(XmlPullParser.TEXT,XmlPullParser.CDSECT,XmlPullParser.ENTITY_REF,XmlPullParser.IGNORABLE_WHITESPACE)){
-                    val value=checkNotNull(p.text)
-                    if(doc!=null){charge(64L+2L*value.length);checkNotNull(at).appendChild(checkNotNull(doc).createTextNode(value))}else writer.text(value)
-                }else if(event==XmlPullParser.COMMENT||event==XmlPullParser.PROCESSING_INSTRUCTION){
-                    val value=checkNotNull(p.text)
-                    if(doc!=null){
-                        charge(64L+2L*value.length)
-                        val node=if(event==XmlPullParser.COMMENT)checkNotNull(doc).createComment(value)
-                            else checkNotNull(doc).createProcessingInstruction(value.substringBefore(' '),value.substringAfter(' ',""))
-                        checkNotNull(at).appendChild(node)
-                    }else if(event==XmlPullParser.COMMENT)writer.comment(value)else writer.processingInstruction(value)
-                }
-            }
-            check(doc==null&&order.count==total)
+            source(zip,part,stop,stream::event)
+            stream.finish()
+            check(stream.count==total)
             writer.endDocument();writer.flush()
             // Verify before committing, independently reopening actual bytes.
             val emitted=Shape()
+            val actualProtected=ProtectedWording()
+            val readback=ParagraphStream(stop,{_,_->}){doc,_,outsideExcluded->
+                actualProtected.paragraph(doc,eligible(doc,outsideExcluded,stop),stop)
+            }
             raw.fd.sync()
-            pending.inputStream().use{walk(it,stop,emitted::event)}
-            check(expected.hash().contentEquals(emitted.hash())){"Translated Word structure changed; original retained"}
+            pending.inputStream().use{input->walk(input,stop){parser,event->
+                emitted.event(parser,event);readback.event(parser,event)
+            }}
+            readback.finish()
+            check(readback.count==total&&expected.hash().contentEquals(emitted.hash())&&
+                protectedSource.hash().contentEquals(actualProtected.hash())){"Translated Word structure or protected wording changed; original retained"}
             raw.close()
             android.system.Os.rename(pending.absolutePath,file.absolutePath)
         }catch(e:Throwable){try{raw.close()}finally{pending.delete()};throw e}

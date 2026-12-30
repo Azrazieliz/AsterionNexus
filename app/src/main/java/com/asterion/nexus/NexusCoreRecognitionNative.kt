@@ -743,6 +743,15 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                     .put("series",subject.seriesName).put("seriesCode",subject.seriesCode).put("prominence",subject.prominence)
                     .put("knowledge",JSONObject().put("namespace",subject.knowledge.namespace).put("revision",subject.knowledge.revision).put("sha",subject.knowledge.sha))
             }))
+            // Context only prioritizes an already compared K01 candidate;
+            // it cannot alter native identity, knownness, partition or route.
+            if(recognized.isNotEmpty()&&state=="grounded-interpretation")try{
+                NexusSceneIdentityContext.suggest(c,ref,evidence,signal,current){candidate->
+                    val link=candidate.optJSONObject("character")
+                    link!=null&&rows.any{it.profile=="K01"&&it.namespace==link.optString("namespace")&&it.revision==link.optString("revision")}
+                }?.let{evidence.put("sceneIdentityContext",it)}
+            }catch(cancel:android.os.OperationCanceledException){throw cancel}
+            catch(_:Exception){signal.throwIfCanceled();current()}
             if(state=="grounded-interpretation")try{
                 noKnownMatchStudy(native,pin,id,subjects,taxonomy,rows)?.let{evidence.put("openSetStudy",it)}
             }catch(cancel:android.os.OperationCanceledException){throw cancel}

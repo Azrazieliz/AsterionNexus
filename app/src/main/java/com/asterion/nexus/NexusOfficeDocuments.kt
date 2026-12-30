@@ -19,6 +19,9 @@ internal object NexusOfficeDocuments {
         "application/vnd.oasis.opendocument.spreadsheet" to "ods",
         "application/vnd.oasis.opendocument.presentation" to "odp",
         "application/x-sdocx" to "sdocx",
+        "application/x-fictionbook+xml" to "fb2",
+        "application/x-fictionbook" to "fb2",
+        "application/fb2+xml" to "fb2",
         "application/rtf" to "rtf",
         "text/rtf" to "rtf",
         "text/html" to "html",
@@ -26,7 +29,7 @@ internal object NexusOfficeDocuments {
         "text/markdown" to "md",
         "text/csv" to "csv"
     )
-    private val textKinds = setOf("doc", "xls", "pptx", "odt", "ods", "odp", "sdocx", "rtf", "html", "htm", "xhtml", "md", "markdown", "txt")
+    private val textKinds = setOf("doc", "xls", "pptx", "odt", "ods", "odp", "sdocx", "rtf", "html", "htm", "xhtml", "md", "markdown", "txt", "fb2")
     private val editableKinds = setOf("docx", "xlsx", "sdocx", "csv")
 
     fun kind(mime: String?, name: String?) = kindsByMime[mime]

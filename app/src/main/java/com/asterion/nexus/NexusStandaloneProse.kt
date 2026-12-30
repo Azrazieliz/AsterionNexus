@@ -438,17 +438,125 @@ internal object NexusStandaloneProse {
             .put("title",before.title) to outputAssets
     }
 
-    /** Restrict Word conversion to the exact rich body subset understood by
-     * the existing Reader; no headings, notes, drawings, tables, custom
-     * numbering or hidden text may be silently dropped. Basic headings,
-     * paragraphs, blank lines, emphasis, alignment and ordinary wrapping
-     * remain in the native rendered markup. */
+    /** Digest the actual canonical Reader markup, including table structure,
+     * spans, ordered inline tags/attributes and exact text. Event-adjacent
+     * text is combined independently of parser token/entity boundaries. */
+    private class WordProjectionShape{
+        private val digest=MessageDigest.getInstance("SHA-256")
+        private var pending:MessageDigest?=null
+        private val xhtml="http://www.w3.org/1999/xhtml"
+        private fun field(value:String){
+            val raw=value.toByteArray(Charsets.UTF_8)
+            digest.update(java.nio.ByteBuffer.allocate(8).putLong(raw.size.toLong()).array());digest.update(raw)
+        }
+        private fun flush(){
+            pending?.let{field("text");digest.update(it.digest())};pending=null
+        }
+        private fun start(ns:String,name:String,attributes:List<Triple<String,String,String>>){
+            flush();field("start");field(ns);field(name)
+            for((n,k,v) in attributes.sortedWith(compareBy<Triple<String,String,String>>{it.first}.thenBy{it.second})){
+                field("attr");field(n);field(k);field(v)
+            }
+        }
+        private fun end(ns:String,name:String){flush();field("end");field(ns);field(name)}
+        private fun text(value:String){
+            if(value.isEmpty())return
+            val d=pending?:MessageDigest.getInstance("SHA-256").also{pending=it}
+            // UTF-16 code-unit hashing keeps the exact text sequence even if
+            // one parser exposes a surrogate pair or an entity in two events.
+            for(ch in value){d.update((ch.code ushr 8).toByte());d.update(ch.code.toByte())}
+        }
+        fun event(parser:XmlPullParser,event:Int){
+            when(event){
+                XmlPullParser.START_TAG->{
+                    if(parser.namespace!=xhtml)incomplete("Word projection has non-XHTML reading markup")
+                    start(parser.namespace,parser.name,(0 until parser.attributeCount).map{i->
+                        Triple(parser.getAttributeNamespace(i).orEmpty(),parser.getAttributeName(i),parser.getAttributeValue(i))
+                    })
+                }
+                XmlPullParser.END_TAG->end(parser.namespace.orEmpty(),parser.name)
+                XmlPullParser.TEXT,XmlPullParser.CDSECT,XmlPullParser.ENTITY_REF,XmlPullParser.IGNORABLE_WHITESPACE->
+                    text(parser.text?:incomplete("Unresolved Word XHTML entity"))
+                XmlPullParser.COMMENT->{flush();field("comment");field(parser.text.orEmpty())}
+                XmlPullParser.PROCESSING_INSTRUCTION,XmlPullParser.DOCDECL->incomplete("Unexpected active Word projection markup")
+            }
+        }
+        fun paragraph(html:String,stop:()->Boolean){
+            val parser=android.util.Xml.newPullParser().apply{
+                setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES,true)
+                setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL,false)
+                setInput(StringReader("<root xmlns=\""+xhtml+"\">"+html+"</root>"))
+            }
+            while(true){
+                active(stop);val event=parser.nextToken()
+                if(event==XmlPullParser.END_DOCUMENT)break
+                if(parser.depth>1||event !in setOf(XmlPullParser.START_TAG,XmlPullParser.END_TAG)&&parser.depth==1)
+                    this.event(parser,event)
+            }
+        }
+        fun wrapper(markup:String){
+            fun open(name:String,vararg attrs:Pair<String,String>)=start(xhtml,name,attrs.map{Triple("",it.first,it.second)})
+            fun close(name:String)=end(xhtml,name)
+            when(markup){
+                "<div class=\"fg-docx-table-scroll\"><table class=\"fg-docx-table\"><tbody>"->{
+                    open("div","class" to "fg-docx-table-scroll");open("table","class" to "fg-docx-table");open("tbody")
+                }
+                "</tbody></table></div>"->{close("tbody");close("table");close("div")}
+                "<tr>"->open("tr")
+                "</tr>"->close("tr")
+                "<td>"->open("td")
+                "</td>"->close("td")
+                "&nbsp;"->text("\u00a0")
+                else->{
+                    val span=Regex("<td colspan=\"([1-9][0-9]*)\">").matchEntire(markup)?.groupValues?.get(1)
+                        ?:incomplete("Unrecognized native Word table markup")
+                    open("td","colspan" to span)
+                }
+            }
+        }
+        fun hash():String{flush();return hex(digest)}
+    }
+    private fun reopenedWordShape(file:File,stop:()->Boolean):String{
+        val proof=WordProjectionShape()
+        file.inputStream().use{input->
+            val parser=android.util.Xml.newPullParser().apply{
+                setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES,true)
+                setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL,false)
+                setInput(input,"UTF-8")
+            }
+            var body=-1;var seen=false
+            while(true){
+                active(stop);val event=parser.nextToken()
+                if(event==XmlPullParser.END_DOCUMENT)break
+                if(event==XmlPullParser.DOCDECL)incomplete("Unexpected Word XHTML declaration")
+                if(event==XmlPullParser.START_TAG&&parser.name=="body"&&parser.namespace=="http://www.w3.org/1999/xhtml"){
+                    if(seen)incomplete("Duplicate Word XHTML body");seen=true;body=parser.depth;continue
+                }
+                if(event==XmlPullParser.END_TAG&&parser.depth==body){body=-1;continue}
+                if(body>=0)proof.event(parser,event)
+            }
+            if(!seen||body>=0)incomplete("Incomplete Word XHTML body")
+        }
+        return proof.hash()
+    }
+
+    /** Exact rich Word reading subset understood by the existing Reader.
+     * Direct tables, rows, cells, nested admitted tables and visible
+     * paragraphs remain in native markup. Complex print-only layout,
+     * merged vertical cells, notes, drawings, custom numbering and hidden
+     * content are held rather than silently flattened or dropped. */
     private fun docx(c:Context,source:File,work:File,declared:String?,stop:()->Boolean):Pair<JSONObject,Map<String,File>>{
         val ledger=File(work,"docx-source-blocks.txt")
-        var count=0;val all=MessageDigest.getInstance("SHA-256");val languages=linkedSetOf<String>()
+        var count=0;var paragraphCount=0L;var tableCount=0L;var rowCount=0L;var cellCount=0L
+        val all=MessageDigest.getInstance("SHA-256");val languages=linkedSetOf<String>()
         val usedStyles=linkedSetOf("normal")
         val permitted=setOf("document","body","p","pPr","pStyle","jc","spacing","outlineLvl","keepNext","keepLines","widowControl","r","rPr","t",
-            "b","i","u","strike","vertAlign","lang","tab","br","cr","noBreakHyphen","softHyphen","sectPr","pgSz","pgMar","docGrid","cols")
+            "b","i","u","strike","vertAlign","lang","tab","br","cr","noBreakHyphen","softHyphen","sectPr","pgSz","pgMar","docGrid","cols",
+            // Structural table boundaries are preserved exactly; spacing,
+            // borders and print dimensions may reflow as ordinary Reader HTML.
+            "tbl","tr","tc","tblPr","tblGrid","gridCol","tblW","tblLayout","tblBorders","tblCellMar","tblInd","tblCellSpacing",
+            "tcPr","tcW","gridSpan","tcBorders","tcMar","trPr","trHeight","tblHeader","cantSplit","shd","vAlign","tblLook","tblStyle",
+            "top","bottom","left","right","start","end","insideH","insideV")
         ZipFile(source).use{zip->
             val entries=zip.entries().asSequence().filterNot{it.isDirectory}.map{it.name}.toList()
             if(entries.any{it.startsWith("word/media/")||it.matches(Regex("word/(header[0-9]+|footer[0-9]+|footnotes|endnotes|comments[^/]*|documentProtection)\\.xml"))||
@@ -459,27 +567,91 @@ internal object NexusStandaloneProse {
                     incomplete("Word source has protection, tracked or hidden reading semantics")
             }
             withOutput(ledger,stop){writer->
-                var body=-1;var paragraph=-1;var textDepth=-1;var expected="p";var digest=MessageDigest.getInstance("SHA-256")
+                var body=-1;var paragraph=-1;var block=-1;var textDepth=-1;var expected="p";var digest=MessageDigest.getInstance("SHA-256")
                 var seenBody=false;var hasText=false
+                data class Frame(val kind:String,val depth:Int,var opened:Boolean=false,var any:Boolean=false,
+                    var propertiesDepth:Int=-1,var seenProperties:Boolean=false,var span:Int=1)
+                val tables=ArrayList<Frame>()
+                val names=ArrayList<String>()
+                fun wrapper(value:String){
+                    if(block<0)incomplete("Word table outside a reading block")
+                    writer.write(JSONObject().put("block",block).put("kind","wrapper").put("markup",value).toString())
+                    writer.write("\n")
+                }
+                fun openCell(cell:Frame){
+                    if(cell.opened)return
+                    wrapper(if(cell.span==1)"<td>" else "<td colspan=\""+cell.span+"\">")
+                    cell.opened=true
+                }
                 checkedXml(zip,"word/document.xml",stop){parser,event->
                     val ns=parser.namespace;val name=parser.name.orEmpty();val depth=parser.depth
                     fun attr(k:String)=parser.getAttributeValue(W,k)
                     when(event){
                         XmlPullParser.START_TAG->{
                             if(ns!=W||name !in permitted)incomplete("Unsupported Word reading structure: "+name)
+                            val parent=names.lastOrNull();names.add(name)
                             if(name=="body"){if(seenBody)incomplete("Duplicate Word body");seenBody=true;body=depth}
-                            if(name=="p"){
-                                if(body<0||depth!=body+1||paragraph>=0)incomplete("Nested or unsupported Word reading block")
-                                paragraph=depth;expected="p";digest=MessageDigest.getInstance("SHA-256");hasText=false
+                            when(name){
+                                "tbl"->{
+                                    if(body<0||paragraph>=0)incomplete("Word table outside supported reading body")
+                                    val outer=tables.lastOrNull()
+                                    if(parent=="body"&&depth==body+1&&outer==null&&block<0){
+                                        block=count;count=Math.incrementExact(count)
+                                    }else if(parent=="tc"&&outer!=null&&outer.kind=="tc"&&depth==outer.depth+1){
+                                        if(tables.count{it.kind=="tbl"}>=6)incomplete("Nested Word table exceeds actual Reader layout support")
+                                        openCell(outer);outer.any=true
+                                    }else incomplete("Word table outside a direct reading cell")
+                                    wrapper("<div class=\"fg-docx-table-scroll\"><table class=\"fg-docx-table\"><tbody>")
+                                    tables.add(Frame("tbl",depth));tableCount++
+                                }
+                                "tr"->{
+                                    val outer=tables.lastOrNull()
+                                    if(parent!="tbl"||outer==null||outer.kind!="tbl"||depth!=outer.depth+1||paragraph>=0)
+                                        incomplete("Word row outside a direct table")
+                                    wrapper("<tr>");tables.add(Frame("tr",depth));rowCount++
+                                }
+                                "tc"->{
+                                    val outer=tables.lastOrNull()
+                                    if(parent!="tr"||outer==null||outer.kind!="tr"||depth!=outer.depth+1||paragraph>=0)
+                                        incomplete("Word cell outside a direct table row")
+                                    tables.add(Frame("tc",depth));cellCount++
+                                }
+                                "tcPr"->{
+                                    val cell=tables.lastOrNull()
+                                    if(parent!="tc"||cell==null||cell.kind!="tc"||depth!=cell.depth+1||cell.seenProperties)
+                                        incomplete("Ambiguous Word cell properties")
+                                    cell.seenProperties=true;cell.propertiesDepth=depth
+                                }
+                                "gridSpan"->{
+                                    val cell=tables.lastOrNull()
+                                    if(parent!="tcPr"||cell==null||cell.kind!="tc"||cell.propertiesDepth<0||depth!=cell.propertiesDepth+1)
+                                        incomplete("Word grid span outside a supported cell")
+                                    val span=attr("val")?.toIntOrNull()?:incomplete("Invalid Word cell column span")
+                                    if(span !in 1..1000)incomplete("Word cell span exceeds XHTML table cell representation")
+                                    if(cell.opened&&span!=cell.span)incomplete("Word cell span appeared after visible content")
+                                    cell.span=span;cell.propertiesDepth=-1
+                                }
+                                "p"->{
+                                    if(body<0||paragraph>=0)incomplete("Nested or unsupported Word reading paragraph")
+                                    val cell=tables.lastOrNull()
+                                    if(parent=="body"&&depth==body+1&&cell==null&&block<0){
+                                        block=count;count=Math.incrementExact(count)
+                                    }else if(parent=="tc"&&cell!=null&&cell.kind=="tc"&&depth==cell.depth+1){
+                                        openCell(cell);cell.any=true
+                                    }else incomplete("Word paragraph outside a supported body or direct table cell")
+                                    paragraph=depth;expected="p";digest=MessageDigest.getInstance("SHA-256");hasText=false
+                                }
                             }
                             if(name=="pStyle"){
+                                if(paragraph<0)incomplete("Word paragraph style outside reading text")
                                 attr("val")?.lowercase(Locale.ROOT)?.let(usedStyles::add)
                                 expected=when(attr("val")?.lowercase(Locale.ROOT)){
                                     null,"normal","quote"->"p";"title"->"h1";"heading1"->"h2";"heading2"->"h3";"heading3"->"h4"
                                     else->incomplete("Custom Word paragraph style is outside the verified reflow subset")
                                 }
                             }
-                            if(name=="outlineLvl")expected=when(attr("val")){"0"->"h2";"1"->"h3";"2"->"h4";else->incomplete("Unsupported Word heading level")}
+                            if(name=="tblStyle")attr("val")?.lowercase(Locale.ROOT)?.let(usedStyles::add)
+                            if(name=="outlineLvl"){if(paragraph<0)incomplete("Word heading level outside a paragraph");expected=when(attr("val")){"0"->"h2";"1"->"h3";"2"->"h4";else->incomplete("Unsupported Word heading level")}}
                             if(name=="lang")NexusBookEnglishStaging.language(attr("val").orEmpty())?.let(languages::add)
                             if(name=="u"&&attr("val")?.let{it !in setOf("single","none","0","1","true","false")}==true)
                                 incomplete("Unsupported Word underline formatting")
@@ -487,9 +659,9 @@ internal object NexusStandaloneProse {
                                 incomplete("Unsupported Word paragraph alignment")
                             if(name=="cols"&&attr("num")?.toIntOrNull()?.let{it!=1}==true)incomplete("Multicolumn Word print layout cannot be preserved by this reflow")
                             if(name=="br"&&attr("type")?.let{it!="textWrapping"}==true)incomplete("Explicit Word pagination is outside the verified reflow subset")
-                            if(name=="t"){if(paragraph<0)incomplete("Word text outside a reading paragraph");textDepth=depth}
-                            if(name=="noBreakHyphen"){contribute(digest,"\u2011");contribute(all,"\u2011");hasText=true}
-                            if(name=="softHyphen"){contribute(digest,"\u00ad");contribute(all,"\u00ad");hasText=true}
+                            if(name=="t"){if(paragraph<0||textDepth>=0)incomplete("Word text outside a reading paragraph");textDepth=depth}
+                            if(name=="noBreakHyphen"){if(paragraph<0)incomplete("Word glyph outside reading text");contribute(digest,"\u2011");contribute(all,"\u2011");hasText=true}
+                            if(name=="softHyphen"){if(paragraph<0)incomplete("Word glyph outside reading text");contribute(digest,"\u00ad");contribute(all,"\u00ad");hasText=true}
                         }
                         XmlPullParser.TEXT,XmlPullParser.CDSECT,XmlPullParser.ENTITY_REF->{
                             val value=parser.text?:incomplete("Unresolved Word text entity")
@@ -497,16 +669,33 @@ internal object NexusStandaloneProse {
                             else if(body>=0&&value.isNotBlank())incomplete("Word reading text is outside its supported text runs")
                         }
                         XmlPullParser.END_TAG->{
+                            if(names.lastOrNull()!=name)incomplete("Word reading XML ancestry changed")
+                            names.removeAt(names.lastIndex)
                             if(depth==textDepth)textDepth=-1
                             if(depth==paragraph&&name=="p"){
-                                writer.write(JSONObject().put("index",count++).put("tag",if(hasText)expected else "p").put("text",hex(digest)).toString())
-                                writer.write("\n");paragraph=-1
+                                writer.write(JSONObject().put("block",block).put("kind","paragraph").put("index",paragraphCount)
+                                    .put("tag",if(hasText)expected else "p").put("text",hex(digest)).toString())
+                                writer.write("\n");paragraphCount++;paragraph=-1
+                                if(tables.isEmpty())block=-1
+                            }
+                            val frame=tables.lastOrNull()
+                            if(frame?.propertiesDepth==depth)frame.propertiesDepth=-1
+                            if(frame!=null&&depth==frame.depth){
+                                if(frame.kind!=name)incomplete("Word table wrapper changed")
+                                when(name){
+                                    "tc"->{openCell(frame);if(!frame.any)wrapper("&nbsp;");wrapper("</td>")}
+                                    "tr"->wrapper("</tr>")
+                                    "tbl"->wrapper("</tbody></table></div>")
+                                }
+                                tables.removeAt(tables.lastIndex)
+                                if(tables.isEmpty())block=-1
                             }
                             if(depth==body)body=-1
                         }
                     }
                 }
-                if(!seenBody||count==0||paragraph>=0)incomplete("Word reading body is incomplete")
+                if(!seenBody||count==0||paragraphCount==0||paragraph>=0||block>=0||tables.isNotEmpty()||names.isNotEmpty())
+                    incomplete("Word reading body is incomplete")
             }
             if(zip.getEntry("word/styles.xml")!=null){
                 // Only actual paragraph ancestry affects the reading
@@ -553,39 +742,55 @@ internal object NexusStandaloneProse {
         if(!session.mkdirs())throw IOException("Cannot prepare private Word projection")
         val fd=ParcelFileDescriptor.open(source,ParcelFileDescriptor.MODE_READ_ONLY)
         val reader=PagedDocxPreview.open(fd,source.length(),session,Closeable{session.deleteRecursively()},AtomicBoolean(stop()))
+        val shape=WordProjectionShape()
         reader.use{projection->
             if(projection.blockCount()!=count)incomplete("Native Word Reader block count differs from actual source body")
             ledger.bufferedReader().use{expected->
                 withOutput(bodyFile(work),stop){writer->
                     writer.write(markupStart("Reading document"))
-                    var at=0
-                    while(at<count){
+                    var paragraphs=0L
+                    for(block in 0 until count){
                         active(stop)
-                        val rows=JSONArray(projection.window(at,RichDocxPreview.BLOCKS_PER_PAGE))
-                        if(rows.length()==0)incomplete("Native Word Reader made no progress")
-                        for(i in 0 until rows.length()){
+                        projection.visitBlockMarkup(block){paragraph,html->
                             active(stop)
-                            val row=rows.getJSONArray(i);val binding=JSONObject(expected.readLine()?:incomplete("Missing exact Word reading block"))
-                            val parsed=Jsoup.parseBodyFragment(row.getString(1))
-                            parsed.outputSettings().syntax(Document.OutputSettings.Syntax.xml).escapeMode(Entities.EscapeMode.xhtml).prettyPrint(false)
-                            val visible=parsed.body()
-                            if(row.getInt(0)!=at||binding.getInt("index")!=at||visible.children().size!=1||
-                                visible.child(0).tagName()!=binding.getString("tag")||
-                                compactDigest(visible.wholeText())!=binding.getString("text")||
-                                visible.select("img,.fg-docx-image-fallback,.fg-docx-marker").isNotEmpty())
-                                incomplete("Native Word Reader omitted or altered an original reading block")
-                            contribute(renderedText,visible.wholeText())
-                            writer.write(visible.html());at++
+                            val binding=JSONObject(expected.readLine()?:incomplete("Missing exact Word reading fragment"))
+                            if(binding.getInt("block")!=block)incomplete("Native Word Reader changed table or paragraph order")
+                            if(paragraph){
+                                if(binding.getString("kind")!="paragraph"||binding.getLong("index")!=paragraphs)
+                                    incomplete("Native Word Reader changed a paragraph occurrence")
+                                val parsed=Jsoup.parseBodyFragment(html)
+                                parsed.outputSettings().syntax(Document.OutputSettings.Syntax.xml).escapeMode(Entities.EscapeMode.xhtml).prettyPrint(false)
+                                val visible=parsed.body()
+                                if(visible.children().size!=1||visible.child(0).tagName()!=binding.getString("tag")||
+                                    compactDigest(visible.wholeText())!=binding.getString("text")||
+                                    visible.select("img,.fg-docx-image-fallback,.fg-docx-marker").isNotEmpty())
+                                    incomplete("Native Word Reader omitted or altered an original reading paragraph")
+                                contribute(renderedText,visible.wholeText())
+                                val canonical=visible.html();shape.paragraph(canonical,stop);writer.write(canonical)
+                                paragraphs++
+                            }else{
+                                if(binding.getString("kind")!="wrapper"||binding.getString("markup")!=html)
+                                    incomplete("Native Word Reader changed table, row, cell or span structure")
+                                shape.wrapper(html)
+                                // Native HTML's named nonbreaking space is
+                                // written as the identical XHTML scalar.
+                                writer.write(if(html=="&nbsp;")"&#160;" else html)
+                            }
                         }
                     }
-                    if(expected.readLine()!=null)incomplete("Word Reader omitted source paragraphs")
+                    if(paragraphs!=paragraphCount||expected.readLine()!=null)incomplete("Word Reader omitted source paragraphs or table structure")
                     writer.write("</body></html>")
                 }
             }
         }
+        val expectedShape=shape.hash()
+        if(reopenedWordShape(bodyFile(work),stop)!=expectedShape)
+            incomplete("The independently reopened Word XHTML changed reading markup or text")
         if(hex(renderedText)!=sourceText)incomplete("Word body wording changed during reflow")
         return JSONObject().put("sourceFormat","docx-rich-reader-projection").put("language",actualLanguage?:JSONObject.NULL)
-            .put("sourceBodyTextSha256",sourceText).put("actualReaderBlocks",count).put("readingMarkupPreserved",true)
+            .put("sourceBodyTextSha256",sourceText).put("actualReaderBlocks",count).put("actualReaderParagraphs",paragraphCount)
+            .put("actualReaderTables",tableCount).put("actualReaderRows",rowCount).put("actualReaderCells",cellCount)
+            .put("exactReadingStructureSha256",expectedShape).put("readingMarkupPreserved",true)
             .put("editableSourceLayoutFidelityProven",false).put("title","Reading document") to emptyMap()
     }
 

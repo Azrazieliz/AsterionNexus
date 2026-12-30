@@ -66,6 +66,7 @@ internal object NexusKnowledgeQuestionSearch {
             }
             return found
         }
+        fun explicitlyNames(field:String,check:()->Unit)=hits(field,check).any{it}
         fun match(field:String,value:String,check:()->Unit):Int{
             if(count==0)return 0
             val names=hits(field,check);val body=hits(value,check)
@@ -90,7 +91,8 @@ internal object NexusKnowledgeQuestionSearch {
     }
     /** Keep the best visible passages while scanning any number of pages;
      * long numerical media arrays are not turned into fictitious answers. */
-    class Collector(question:String,private val capacity:Int=25,private val check:()->Unit={},private val after:Cursor?=null,private val scope:String="scan"){
+    class Collector(question:String,private val capacity:Int=25,private val check:()->Unit={},private val after:Cursor?=null,private val scope:String="scan",
+                    private val writeMatch:((Fact)->Unit)?=null){
         init{require(capacity>0&&(after==null||after.scope==scope))}
         private val matcher=Matcher(terms(question))
         private val order=compareBy<Fact>{it.score}.thenByDescending{it.source}.thenByDescending{it.path}
@@ -103,6 +105,7 @@ internal object NexusKnowledgeQuestionSearch {
             check()
             val score=if(exact)Int.MAX_VALUE else using.match(label,value,check)
             if(score==0)return
+            if(writeMatch!=null){writeMatch.invoke(Fact(label,value,source,path,score));return}
             val key=source+"#"+path
             if(key in seen)return
             matched=Math.incrementExact(matched)
@@ -146,7 +149,7 @@ internal object NexusKnowledgeQuestionSearch {
                         val children=sequence{
                             for(key in node.keys()){
                                 check()
-                                if(!descriptiveKey(key))continue
+                                if(!descriptiveKey(key)&&!using.explicitlyNames(title(key),check))continue
                                 val heading=if(key in setOf("data","value","content","payload"))context else "$context · "+title(key)
                                 yield(Visit(node.opt(key),heading,item.path+"/"+keyPath(key)))
                             }
@@ -163,9 +166,13 @@ internal object NexusKnowledgeQuestionSearch {
                             val text=(0 until size).mapNotNull{plain(node.opt(it))}.joinToString(", ")
                             if(text.isNotBlank())offer(item.label,text,id,item.path,using)
                         }else if(size>8&&(0 until size).all{check();node.opt(it) is Number}){
-                            // Pure numerical media vectors are intentionally
-                            // not prose; a mixed array must never be skipped
-                            // based on an initial sample of its children.
+                            // Numerical vectors are not prose. If a field
+                            // is explicitly asked about, report the actual
+                            // stored array element count, not invented values
+                            // or a sampled claim about its contents.
+                            val field=item.path.substringAfterLast('/').replace("~1","/").replace("~0","~")
+                            if(using.explicitlyNames(title(field),check))
+                                offer(item.label+" · stored element count",size.toString(),id,item.path,using)
                             continue
                         }else{
                             pending.addLast((0 until size).asSequence().map{i->

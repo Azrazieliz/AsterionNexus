@@ -86,6 +86,64 @@ internal class NexusDownloadV11WorkPages(
     fun release(addresses:Collection<String>){
         for(address in addresses)NexusPublicationLock.withObjectLock(context.filesDir,"v11-work-page",key(address),stop){file(address).delete()}
     }
+    /** Each dynamic viewport contributes only newly observed original
+     * descriptors. The frame key includes the actual current physical scope
+     * and exact freshly observed first viewport; every retained page still
+     * needs the independently witnessed whole-work revision. */
+    data class ScrollPrefix(val rows:List<NexusDownloadV11Web.Candidate>,val next:Long)
+    fun qualifies(doc:Document,selected:List<JSONObject>)=witness(doc,root,authority,selected)
+    private fun scrollAddress(address:String,scope:String,index:Long)="scroll\n"+address+"\n"+scope+"\n"+index
+    fun readScroll(address:String,scope:String):ScrollPrefix{
+        val rows=mutableListOf<NexusDownloadV11Web.Candidate>()
+        var at=0L
+        while(!stop()){
+            val k=scrollAddress(address,scope,at)
+            val saved=NexusPublicationLock.withObjectLock(context.filesDir,"v11-work-page",key(k),stop){
+                runCatching{
+                    val sealed=JSONObject(file(k).readFully().toString(Charsets.UTF_8))
+                    val raw=sealed.getString("payload")
+                    require(sealed.getString("sha256")==NexusCorpusProtocol.digest(raw))
+                    val row=JSONObject(raw)
+                    require(row.getString("binding")==binding&&row.getString("address")==address&&
+                        row.getString("scope")==scope&&row.getLong("index")==at)
+                    val found=row.getJSONArray("rows").let{a->List(a.length()){decode(a.getJSONObject(it))}}
+                    require(found.isNotEmpty()&&found.all(::admissible))
+                    found
+                }.getOrNull()
+            }?:break
+            rows+=saved;at=Math.addExact(at,1L)
+        }
+        return ScrollPrefix(rows,at)
+    }
+    fun writeScroll(doc:Document,scope:String,index:Long,rows:List<NexusDownloadV11Web.Candidate>,selected:List<JSONObject>):Boolean{
+        if(rows.isEmpty()||rows.any{!admissible(it)}||!qualifies(doc,selected))return false
+        val address=doc.location()
+        val k=scrollAddress(address,scope,index)
+        val raw=JSONObject().put("binding",binding).put("address",address).put("scope",scope)
+            .put("index",index).put("rows",JSONArray(rows.map(::wire))).toString()
+        val bytes=JSONObject().put("payload",raw).put("sha256",NexusCorpusProtocol.digest(raw)).toString().toByteArray(Charsets.UTF_8)
+        if(!directory.isDirectory&&!directory.mkdirs()&&!directory.isDirectory||directory.usableSpace<bytes.size.toLong())return false
+        return NexusPublicationLock.withObjectLock(context.filesDir,"v11-work-page",key(k),stop){
+            val target=file(k)
+            // An independently competing observation cannot replace an
+            // already recorded frame with a different membership ordering.
+            val previous=runCatching{JSONObject(target.readFully().toString(Charsets.UTF_8))}.getOrNull()
+            if(previous!=null)return@withObjectLock previous.optString("payload")==raw&&
+                previous.optString("sha256")==NexusCorpusProtocol.digest(raw)
+            val out=try{target.startWrite()}catch(e:IOException){return@withObjectLock false}
+            try{out.write(bytes);target.finishWrite(out);true}
+            catch(e:IOException){target.failWrite(out);false}
+            catch(t:Throwable){target.failWrite(out);throw t}
+        }
+    }
+    fun releaseScroll(address:String,scope:String,next:Long){
+        var at=0L
+        while(at<next){
+            val k=scrollAddress(address,scope,at)
+            NexusPublicationLock.withObjectLock(context.filesDir,"v11-work-page",key(k),stop){file(k).delete()}
+            at++
+        }
+    }
     companion object{
         private fun text(row:JSONObject,k:String)=row.optString(k).takeIf{it.isNotBlank()&&it!="null"}
         private fun address(doc:Document,row:JSONObject)= (text(row,"url")?:text(row,"@id"))?.let{

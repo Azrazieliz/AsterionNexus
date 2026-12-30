@@ -29,7 +29,7 @@ internal object NexusOriginalStoryState {
     fun capture(c:Context,source:NexusIntegratedResults.Saved,record:JSONObject,signal:CancellationSignal){
         require(source.profile=="E07"&&source.project!=null&&record.getBoolean("complete"))
         val project=checkNotNull(source.project)
-        val (exact,file)=NexusIntegratedResults.resolve(c,NexusIntegratedResults.uri(c,source));require(exact==source)
+        require(NexusGeneratedCloudResult.metadata(c,NexusIntegratedResults.uri(c,source))==source)
         val index=NexusAnimationWriting.index(record,source).getJSONArray("sections")
         val sections=NexusWritingSequence.effectiveSections(record)
         require(sections.size==index.length())
@@ -41,7 +41,8 @@ internal object NexusOriginalStoryState {
                 require(it.moveToFirst()&&it.getInt(2)==sections.size);it.getInt(0) to (it.getInt(1)==1)
             }
             if(progress.second)return
-            NexusIntegratedResults.verify(file,exact,signal)
+            NexusGeneratedWritingSource.open(c,source,signal).use{lease->
+            NexusGeneratedWritingSource.inspect(c,source,lease,signal){file,current->
             for(i in progress.first until sections.size){
                 signal.throwIfCanceled()
                 val passage=E04Writing.Passage.read(index.getJSONObject(i))
@@ -54,6 +55,7 @@ internal object NexusOriginalStoryState {
                         it.optString("commitment")=="asserted"&&it.isNull("speaker")&&it.optJSONObject("atom")!=null
                     },signal)
                 }else emptyList()
+                current()
                 db.beginTransaction()
                 try{
                     for(claim in accepted){
@@ -78,8 +80,11 @@ internal object NexusOriginalStoryState {
                         }
                     }
                     db.execSQL("UPDATE sources SET next=?,ready=? WHERE project=? AND sha=?",arrayOf<Any>(i+1,if(i+1==sections.size)1 else 0,project,source.sha))
+                    current()
                     db.setTransactionSuccessful()
                 }finally{db.endTransaction()}
+            }
+            }
             }
         }finally{helper.close()}
     }

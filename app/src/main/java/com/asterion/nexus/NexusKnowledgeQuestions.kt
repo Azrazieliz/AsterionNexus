@@ -108,7 +108,7 @@ internal object NexusKnowledgeQuestions {
         require(text.isNotBlank())
         val answer=open(c,pin,s){native->
             if(pin.profile=="K07")catalog(native,pin,text,s,after)
-            else study(native,pin,text,s,after)
+            else study(c,native,pin,text,s,after)
         }
         // Unaccepted named source hypotheses belong only to the current
         // live Identification investigation, not a historical signed file.
@@ -131,7 +131,7 @@ internal object NexusKnowledgeQuestions {
             note=listOf(answer.note,"Separate unsigned source hypotheses and ordinary source-topic associations establish no canonical K07 identity or qualified recognition.")
                 .filter(String::isNotBlank).joinToString(" "))
     }
-    private fun study(native:NativePackage,pin:NexusPrivateReviewSource.Binding,text:String,s:CancellationSignal,after:NexusKnowledgeQuestionSearch.Cursor?):Answer{
+    private fun study(c:Context,native:NativePackage,pin:NexusPrivateReviewSource.Binding,text:String,s:CancellationSignal,after:NexusKnowledgeQuestionSearch.Cursor?):Answer{
         fun call(q:JSONObject):JSONObject{s.throwIfCanceled();return JSONObject(native.request(q.toString())).also{s.throwIfCanceled()}}
         require(after==null||after.scope in setOf("typed","scan"))
         val capability=call(JSONObject().put("method","capabilities"))
@@ -172,63 +172,84 @@ internal object NexusKnowledgeQuestions {
 
         }
         require(after?.scope!="typed"){"The original typed answer could not be reopened; retry this exact page."}
-        // Older signed studies may have no acquired resolver yet. Their
-        // actual content is still searchable without E09 or a model.
-        var complete=true
-        val index=NexusKnowledgeQuestionSearch.Collector(text,check=s::throwIfCanceled,after=after)
-        for(kind in listOf("assertions","relations","objects")){
-            var cursor:JSONObject?=null
-            var pageSize=16
-            var previous=""
+        // Older signed studies may have no acquired resolver yet. The
+        // exact read-only scan is now durably indexed by selected signed
+        // revision and query. Process every leaf once per query; a later
+        // page or interrupted process resumes its exact cursor rather than
+        // re-reading all of the earlier native semantic records.
+        val kinds=listOf("assertions","relations","objects")
+        return NexusKnowledgeQuestionIndex(c,pin,text,s).use{cache->
+            var size=16
             while(true){
                 s.throwIfCanceled()
-                val request=query(pin,"scan").put("kind",kind).put("limit",pageSize)
-                if(cursor!=null)request.put("cursor",cursor)
+                val state=cache.state()
+                if(state.complete)break
+                val kind=kinds.getOrNull(state.kind)?:error("Invalid retained Knowledge scan frontier")
+                val request=query(pin,"scan").put("kind",kind).put("limit",size)
+                state.cursor?.let{request.put("cursor",JSONObject(it))}
                 val page=try{call(request)}catch(e:Exception){
                     s.throwIfCanceled()
-                    if(pageSize>1){pageSize=maxOf(1,pageSize/2);continue}
-                    complete=false;break
+                    if(size>1){size=maxOf(1,size/2);continue}
+                    // Exact preceding pages remain available and the old
+                    // current cursor will retry, not silently skip a record.
+                    break
                 }
                 checked(pin,page)
                 val rows=page.getJSONArray("records")
-                for(i in 0 until rows.length()){
-                    s.throwIfCanceled()
-                    val row=rows.getJSONObject(i)
-                    index.record(row,kind)
-                    // Relations have typed, named ports. Resolve their local
-                    // labels rather than claiming opaque identifiers are names.
-                    if(kind=="relations"&&row.optJSONObject("ports")!=null){
-                        val role=row.optString("role",row.optString("type"))
-                        if(NexusKnowledgeQuestionSearch.match(NexusKnowledgeQuestionSearch.terms(text),role,role)>0){
-                            val ports=row.getJSONObject("ports")
-                            for(port in ports.keys()){
-                                val id=ports.optString(port);if(id.isBlank())continue
-                                val endpoint=runCatching{
-                                    val record=call(query(pin,"get").put("kind","objects").put("id",id))
-                                    checked(pin,record);record.getJSONArray("records").optJSONObject(0)
-                                }.getOrNull()
-                                s.throwIfCanceled()
-                                val payload=endpoint?.optJSONObject("payload")?:endpoint
-                                val label=listOf("name","title","label","canonicalName","canonicalForm").firstNotNullOfOrNull{
-                                    (payload?.opt(it) as? String)?.takeIf(String::isNotBlank)
+                val next=page.optJSONObject("next")?.toString()
+                if(next!=null&&next==state.cursor||next==null&&!page.optBoolean("complete"))break
+                val nextKind=if(next==null)state.kind+1 else state.kind
+                val complete=nextKind==kinds.size
+                try{
+                    cache.append(state,nextKind,next,complete){write->
+                        val index=NexusKnowledgeQuestionSearch.Collector(text,check=s::throwIfCanceled,writeMatch=write)
+                        for(i in 0 until rows.length()){
+                            s.throwIfCanceled()
+                            val row=rows.getJSONObject(i)
+                            index.record(row,kind)
+                            if(kind=="relations"&&row.optJSONObject("ports")!=null){
+                                val role=row.optString("role",row.optString("type"))
+                                if(NexusKnowledgeQuestionSearch.match(NexusKnowledgeQuestionSearch.terms(text),role,role)>0){
+                                    val ports=row.getJSONObject("ports")
+                                    for(port in ports.keys()){
+                                        val id=ports.optString(port);if(id.isBlank())continue
+                                        val endpoint=runCatching{
+                                            val record=call(query(pin,"get").put("kind","objects").put("id",id))
+                                            checked(pin,record);record.getJSONArray("records").optJSONObject(0)
+                                        }.getOrNull()
+                                        s.throwIfCanceled()
+                                        val payload=endpoint?.optJSONObject("payload")?:endpoint
+                                        val label=listOf("name","title","label","canonicalName","canonicalForm").firstNotNullOfOrNull{
+                                            (payload?.opt(it) as? String)?.takeIf(String::isNotBlank)
+                                        }
+                                        index.fact("$role · $port",if(label==null)id else "$label ($id)",row.getString("id"),
+                                            "/ports/"+port.replace("~","~0").replace("/","~1"))
+                                    }
                                 }
-                                index.fact("$role · $port",if(label==null)id else "$label ($id)",row.getString("id"),
-                                    "/ports/"+port.replace("~","~0").replace("/","~1"))
                             }
                         }
                     }
+                }catch(e:Exception){
+                    s.throwIfCanceled()
+                    // A failed transaction, resource grant or native read
+                    // has not advanced the signed scan frontier.
+                    break
                 }
-                cursor=page.optJSONObject("next")
-                if(cursor==null){if(!page.optBoolean("complete"))complete=false;break}
-                val marker=cursor.toString()
-                if(marker==previous){complete=false;break}
-                previous=marker
             }
+            val result=try{cache.page(after)}catch(_:NexusKnowledgeQuestionIndex.InvalidDerivedEvidence){
+                cache.invalidateDerived()
+                return@use Answer("Retained search proof changed",emptyList(),false,
+                    "Only the private derived search index was reset. Retry to read the same signed Knowledge; no original was changed.")
+            }
+            val note=when{
+                result.resourceLimited->"The complete matching fields remain indexed. This page is limited by current available workspace; continue or retry when memory is available."
+                !result.complete->"Verified matching fields are retained; the unfinished signed read resumes from its exact previous cursor when this question is retried."
+                result.facts.isEmpty()->"Try a more specific term or the name of a field in this Knowledge file."
+                else->"These are retrieved passages, not generated conclusions."
+            }
+            Answer(if(result.facts.isEmpty()&&result.complete)"No matching stored fact"else if(result.facts.isEmpty())"Search incomplete"else "Relevant stored facts",
+                result.facts,result.complete,note,result.matched,next=result.next,shownBefore=after?.shown?:0L)
         }
-        val matches=index.facts()
-        return Answer(if(matches.isEmpty())"No matching stored fact" else "Relevant stored facts",matches,complete,
-            if(matches.isEmpty())"Try a more specific term or the name of a field in this Knowledge file."
-            else "These are retrieved passages, not generated conclusions.",index.matched,next=if(complete)index.next()else null,shownBefore=after?.shown?:0L)
     }
     internal fun preferredCatalog(rows:List<JSONObject>):JSONObject?{
         val active=rows.filter{it.optBoolean("workingK07")}

@@ -1,6 +1,7 @@
 package com.ailm.android.runtime
 
 import org.json.JSONArray
+import org.json.JSONObject
 
 /** Only Review ordering for one actual grouped subject. Correlated regions
  * never multiply confidence. A complete candidate scan can offer an exact
@@ -17,6 +18,43 @@ object CoreE08ReviewPriority{
             agreeingIdentifiedRegions>0->"alternate viewpoint and agreeing identified region"
             else->"alternate viewpoint"
         }
+    }
+    /** Authenticated host result only, explicitly Review ordering. The
+     * proposed identity must already be a genuinely compared candidate of
+     * every actual grouped region; no unobserved Character is introduced. */
+    fun contextHint(evidence:JSONObject,subjectIndex:Int):String?{
+        val body=evidence.optJSONObject("sceneIdentityContext")?:return null
+        if(body.optString("schema")!="nexus.e08-reviewed-scene-context/1"||
+            body.optString("source")!=evidence.optJSONObject("original")?.optString("sha256")||
+            body.opt("reviewOrderingOnly")!=true||body.opt("identityAccepted")!=false||
+            body.opt("canonicalWrite")!=false||body.opt("automaticFilingAuthority")!=false)return null
+        val proposals=body.optJSONArray("candidates")?:return null
+        val candidate=(0 until proposals.length()).mapNotNull(proposals::optJSONObject)
+            .singleOrNull{it.optInt("subjectIndex")==subjectIndex}?:return null
+        val id=candidate.optString("identity");val leading=candidate.optString("visualLeading")
+        if(!id.matches(Regex("CH[0-9]+(?:-[0-9]+)?"))||candidate.opt("reviewOrderingOnly")!=true||
+            candidate.opt("identityAccepted")!=false||candidate.opt("confidenceCalibrated")!=false||
+            candidate.opt("exclusionAuthority")!=false||candidate.opt("automaticFilingAuthority")!=false||
+            candidate.opt("canonicalWrite")!=false)return null
+        val held=candidate.optJSONArray("independentAnchorContexts")?:return null
+        if(held.length()==0||(0 until held.length()).any{i->
+            val row=held.optJSONObject(i);row==null||row.optInt("heldGainSources")<2||
+                row.optInt("heldRegressions",-1)!=0||row.optInt("heldConsultedSources")<2
+        })return null
+        val subject=evidence.optJSONArray("subjects")?.optJSONObject(subjectIndex)?:return null
+        if(subject.optString("status")!="ambiguous"||!subject.isNull("identity"))return null
+        val members=subject.optJSONArray("members")?:return null
+        if(members.length()==0)return null
+        for(i in 0 until members.length()){
+            val row=members.optJSONObject(i)?:return null
+            val ranks=row.optJSONObject("rankSummary")?:return null
+            val a=ranks.optJSONObject("best")?:return null;val z=ranks.optJSONObject("runner")?:return null
+            if(!row.optBoolean("pageScanComplete")||row.optJSONObject("knownness")?.optBoolean("permitsIdentity")!=true||
+                a.optString("status")!="compared-inferred"||z.optString("status")!="compared-inferred"||
+                a.optString("identity")!=leading||z.optString("identity")!=id)return null
+        }
+        val protected=consensus(members)
+        return id.takeIf{protected==null||protected.identity==id}
     }
     fun consensus(members:JSONArray):Hint?{
         if(members.length()==0)return null

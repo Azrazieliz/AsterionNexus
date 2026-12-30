@@ -59,6 +59,9 @@ public final class RichDocxPreview {
         if(key!=null&&counters.getOrDefault(key,0)==before)counters.put(key,before+1);
         return html;
     }
+    /** Exact visible cell paragraph semantics for a streamed table. */
+    String streamCellParagraph(Element paragraph){return paragraph(paragraph,new HashMap<>(),true);}
+    static boolean streamTableDepthAllowed(int depth){return depth<=TABLE_DEPTH;}
     private byte[] xml(String name)throws java.io.IOException{
         return pkg==null?projection.xml(name):pkg.entries.get(name);
     }
@@ -322,7 +325,11 @@ public final class RichDocxPreview {
             out.append("<tr>");
             for(Element cell:direct(row,"tc")){
                 Element properties=first(cell,"tcPr"),span=properties==null?null:first(properties,"gridSpan");
-                int colspan=Math.max(1,Math.min(24,intAttr(span,"val",1)));
+                int colspan=Math.max(1,intAttr(span,"val",1));
+                // HTML's table-cell colspan representation admits at most
+                // 1000. Do not silently reduce a valid wider Word span to
+                // the former arbitrary 24-column preview value.
+                if(colspan>1000)throw new IllegalArgumentException("Word cell span exceeds HTML table representation");
                 out.append("<td");
                 if(colspan>1)out.append(" colspan=\"").append(colspan).append('"');
                 out.append('>');

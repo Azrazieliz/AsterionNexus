@@ -3377,11 +3377,17 @@ private fun ArtworkPreferenceSuggestions(
     onStop: () -> Unit,
     onOpenSuggestion:(Map<String,Any>)->Unit
 ) {
-    var threshold by rememberSaveable { mutableStateOf(lowRatingAppliedThreshold.toFloat()) }
+    val thresholdContext=androidx.compose.ui.platform.LocalContext.current
+    val thresholdStore=com.ailm.android.runtime.PersonalRatingReviewThreshold
+    var threshold by rememberSaveable { mutableStateOf(thresholdStore.read(thresholdContext).toFloat()) }
     val scroll=rememberScrollState()
     val scope=rememberCoroutineScope()
     LaunchedEffect(Unit){
-        if(lowRatingStatus.isBlank()&&!lowRatingLoading)onFindLowRated(lowRatingAppliedThreshold,true,false)
+        val saved=thresholdStore.read(thresholdContext)
+        if(!lowRatingLoading&&(lowRatingStatus.isBlank()||lowRatingAppliedThreshold!=saved)){
+            threshold=saved.toFloat()
+            onFindLowRated(saved,true,false)
+        }
     }
     Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(16.dp),
         verticalArrangement=Arrangement.spacedBy(12.dp)) {
@@ -3392,7 +3398,7 @@ private fun ArtworkPreferenceSuggestions(
         Slider(value=threshold,onValueChange={threshold=it},valueRange=PersonalRating.MIN.toFloat()..PersonalRating.MAX.toFloat(),steps=199,
             enabled=!lowRatingLoading)
         FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-            Button(onClick={onFindLowRated(threshold.toInt(),true,false)},enabled=!lowRatingLoading) {
+            Button(onClick={thresholdStore.write(thresholdContext,threshold.toInt());onFindLowRated(threshold.toInt(),true,false)},enabled=!lowRatingLoading) {
                 Text("Find suggestions")
             }
             TextButton(onClick={onFindLowRated(threshold.toInt(),true,true)},enabled=!lowRatingLoading) {

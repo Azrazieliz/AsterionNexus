@@ -369,7 +369,7 @@ private fun NexusCombinedReview(onCoreRoute:(String)->Unit,showFilesInitially:Bo
     var junkTarget by remember{mutableStateOf<NexusVideoFrameAutomation.JunkTarget?>(null)}
     var junkSuggestions by remember{mutableStateOf<List<NexusVideoFrameAutomation.JunkSuggestion>>(emptyList())}
     var junkOffset by rememberSaveable{mutableIntStateOf(0)}
-    var ratingThreshold by rememberSaveable{mutableIntStateOf(com.ailm.android.runtime.PersonalRating.DEFAULT_LOW)}
+    var ratingThreshold by rememberSaveable{mutableIntStateOf(com.ailm.android.runtime.PersonalRatingReviewThreshold.read(activity))}
     var ratingText by rememberSaveable{mutableStateOf(ratingThreshold.toString())}
     var ratingCursor by rememberSaveable{mutableStateOf<String?>(null)}
     var ratingPage by remember{mutableStateOf<NexusFilePreferenceReview.Page?>(null)}
@@ -502,7 +502,7 @@ private fun NexusCombinedReview(onCoreRoute:(String)->Unit,showFilesInitially:Bo
                     OutlinedTextField(ratingText,{ratingText=it},label={Text("Below score (−100 to +100)")},
                         singleLine=true,modifier=Modifier.weight(1f))
                     TextButton(enabled=!ratingLoading&&ratingText.toIntOrNull()?.let(com.ailm.android.runtime.PersonalRating::isScore)==true,onClick={
-                        ratingThreshold=checkNotNull(ratingText.toIntOrNull());ratingCursor=null;refresh++
+                        ratingThreshold=checkNotNull(ratingText.toIntOrNull());com.ailm.android.runtime.PersonalRatingReviewThreshold.write(activity,ratingThreshold);ratingCursor=null;refresh++
                     }){Text("Find")}
                 }
                 Text("Personal ratings take precedence. Suggested ratings are advisory and never delete files.",color=C_MUTED,fontSize=12.sp)

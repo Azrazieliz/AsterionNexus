@@ -950,6 +950,7 @@ object NexusCloudPublication {
                     admit().also{
                         record(it)
                         forgetPrivateV11(context,account.browserScope,it.fsId,checkNotNull(it.readbackSha256))
+                        NexusLocalPublicationProof.forget(context,checkNotNull(it.readbackSha256))
                     }
                 }
             }
@@ -1033,12 +1034,13 @@ object NexusCloudPublication {
         // that single pass. Multipart transfer still verifies every part
         // against the manifest; an edited or replaced source cannot pass.
         require(item.length in 1..NduBoundUpload.MAX_SOURCE_BYTES)
-        val plan=retainedOriginal().buffered().use{
-            observe(TransferPhase.SOURCE,0L,item.length)
-            NduBoundUpload.scan(it,item.length,NduTeraboxClient.chunkSizeFor(item.length),stop,item.sha256){bytes->
-                observe(TransferPhase.SOURCE,bytes,item.length)
-            }
+        requireEdition()
+        observe(TransferPhase.SOURCE,0L,item.length)
+        val prepared=NexusLocalPublicationProof.manifest(context,item,stop){bytes->
+            observe(TransferPhase.SOURCE,bytes,item.length)
         }
+        requireEdition()
+        val plan=prepared.plan
         // On retry, credit a pre-existing final path only if its actual
         // remote whole-file hash matches the original.
         val reviewedFinal:(()->Unit)?=if(phoneSource)::folderCheck else null
@@ -1048,7 +1050,7 @@ object NexusCloudPublication {
             }
         if(existing?.hashVerified==true){
             check(existing.remoteMd5.equals(plan.md5,true))
-            return certifyRegisteredFinal(context,cloud,account.browserScope,item,existing,stop,observe,::folderCheck,commit)
+            return certifyRegisteredFinal(context,cloud,account.browserScope,item,existing,stop,observe,::folderCheck,commit,prepared.witness)
         }
         check(!stop()){"Publication cancelled"}
         val browserScope=account.browserScope
@@ -1090,7 +1092,7 @@ object NexusCloudPublication {
         }
         check(final.hashVerified){"Remote final checksum is unavailable"}
         check(final.remoteMd5.equals(plan.md5,true))
-        return certifyRegisteredFinal(context,cloud,account.browserScope,item,final,stop,observe,::folderCheck,commit)
+        return certifyRegisteredFinal(context,cloud,account.browserScope,item,final,stop,observe,::folderCheck,commit,prepared.witness)
     }
 
     /** Reconcile a lost move response against the actual exact final path.
@@ -1238,6 +1240,8 @@ object NexusCloudPublication {
                     admit().also{
                         record(it)
                         forgetPrivateV11(context,scope,it.fsId,checkNotNull(it.readbackSha256))
+                        if(uri.authority==context.packageName+".library")
+                            NexusLocalPublicationProof.forget(context,checkNotNull(it.readbackSha256))
                     }
                 }
             }
@@ -1274,7 +1278,8 @@ object NexusCloudPublication {
      * is required independently on every retry. */
     private fun certifyRegisteredFinal(context:Context,cloud:FgTeraboxClient,scope:String,item:NexusRegistry.Item,
             receipt:NduRemoteReceipt,stop:()->Boolean,observe:(TransferPhase,Long,Long)->Unit,
-            requirePublication:()->Unit,commit:(()->NduRemoteReceipt)->NduRemoteReceipt={it()}):NduRemoteReceipt{
+            requirePublication:()->Unit,commit:(()->NduRemoteReceipt)->NduRemoteReceipt={it()},
+            priorLocal:NexusLocalPublicationProof.Witness?=null):NduRemoteReceipt{
         check(receipt.hashVerified&&receipt.size==item.length){"Registered original changed"}
         requirePublication()
         val md5=checkNotNull(receipt.remoteMd5).lowercase(java.util.Locale.ROOT)
@@ -1291,13 +1296,18 @@ object NexusCloudPublication {
         val selection=confirm()
         val exact=receipt.copy(remoteModifiedSeconds=selection.modified/1000L)
         val at=provePrivateV11(context,scope,exact,item.sha256,stop){read->observe(TransferPhase.FINAL,read,item.length)}
+        // No complete local byte scan belongs inside destination/Registry
+        // admission locks. The exact manifest or resumed source digest
+        // supplies the independently observed local witness instead.
+        requirePublication()
+        val localProof=NexusLocalPublicationProof.prepare(context,item,md5,priorLocal,stop)
         return commit{
             requirePublication()
             val current=confirm()
             check(current.path==selection.path&&current.suffix()==selection.suffix()){"Publication revision changed before Registry admission"}
             val metadataVerifiedAt=System.currentTimeMillis()
             NexusRegistry(context).bindRevalidatedReadbackRemote(item,scope,exact.fsId,exact.path,
-                exact.size,md5,at,metadataVerifiedAt)
+                exact.size,md5,at,metadataVerifiedAt,localProof)
             exact.withReadback(item.sha256,at)
         }
     }

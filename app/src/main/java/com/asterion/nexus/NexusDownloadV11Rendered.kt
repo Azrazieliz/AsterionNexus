@@ -73,9 +73,10 @@ internal object NexusDownloadV11Rendered {
                 const r=e.getBoundingClientRect();return r.width>0&&r.height>0;
             };
             const hasRows=e=>{
-                for(const n of e.querySelectorAll('a[href],a[download],[data-original-url],[data-download-url],[data-file-url]')){
-                    if(usable(n)&&(n.hasAttribute('data-original-url')||n.hasAttribute('data-download-url')||n.hasAttribute('data-file-url')||
-                        (n.tagName==='A'&&/^https:\/\//i.test(n.href)&&!String(n.getAttribute('href')||'').startsWith('#'))))return true;
+                for(const n of e.querySelectorAll('a[href],a[download],[data-original-url],[data-download-url],[data-file-url],video[src],audio[src],video source[src],audio source[src]')){
+                    if((usable(n)||n.tagName==='SOURCE'&&usable(n.parentElement))&&(n.hasAttribute('data-original-url')||n.hasAttribute('data-download-url')||n.hasAttribute('data-file-url')||
+                        (n.tagName==='A'&&/^https:\/\//i.test(n.href)&&!String(n.getAttribute('href')||'').startsWith('#'))||
+                        ['VIDEO','AUDIO','SOURCE'].includes(n.tagName)&&n.hasAttribute('src')))return true;
                 }
                 return false;
             };
@@ -142,11 +143,25 @@ internal object NexusDownloadV11Rendered {
     /** Retain structural wrappers for source selectors, actual links and
      * media element parentage, but no scripts (except the existing inert
      * JSON-LD projection), event handlers, forms, or arbitrary DOM values. */
-    internal fun projection(maximum:Long=AdaptiveCatalogueResources.projectionCharacters(),written:Boolean=false):String="""
+    internal fun projection(maximum:Long=AdaptiveCatalogueResources.projectionCharacters(),written:Boolean=false,memberScroll:Boolean=false):String="""
         (function(){
             const esc=v=>String(v||'').replace(/&/g,'&amp;').replace(/</g,'&lt;')
                 .replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-            const written=$written;
+            const written=$written,memberScroll=$memberScroll;
+            const memberPhysical=memberScroll?${scrollSelection()}:null;
+            if(memberScroll&&!memberPhysical)return '${RenderedCatalogueEvidence.UNREADABLE}';
+            let memberRoot=memberPhysical&&memberPhysical.element;
+            if(memberScroll&&memberPhysical.root==='document'){
+                // A document can contain several unrelated lazy panels.
+                // Keep one actual selected logical work scope only.
+                const marks=[...document.querySelectorAll('[data-has-more],[data-next-cursor],[data-infinite-scroll]')].filter(e=>
+                    !e.closest('header,nav,footer,aside,.related,.recommended,.recommendations,.preview,.trailer,.ads,.advertisement,[data-ad],.carousel,.slider,[hidden],[aria-hidden=true],[inert],iframe')&&
+                    e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden');
+                const roots=[...new Set(marks.map(e=>e.closest('main,[role=main],article')||
+                    (e===document.body||e===document.scrollingElement?document.body:null)))];
+                if(roots.length!==1||!roots[0])return '${RenderedCatalogueEvidence.UNREADABLE}';
+                memberRoot=roots[0];
+            }
             const readerSelector=${JSONObject.quote(NexusDownloadV11WrittenChapter.READER_SELECTOR)};
             const catalogue=${RenderedCatalogueEvidence.projection(maximum,written)};
             if(!catalogue||catalogue.invalid)return '${RenderedCatalogueEvidence.UNREADABLE}';
@@ -154,10 +169,10 @@ internal object NexusDownloadV11Rendered {
                 'SPAN','P','FIGURE','FIGCAPTION','IMG','VIDEO','AUDIO','SOURCE','TRACK','BUTTON','META','TIME',
                 'TABLE','THEAD','TBODY','TR','TH','TD','DL','DT','DD']);
             const keys=['id','class','rel','href','src','type','itemprop','content','name','title','alt','download',
-                'aria-label','aria-current','aria-disabled','role','lang','srclang','kind','poster','width','height','itemtype','itemscope','datetime',
+                'aria-label','aria-current','aria-disabled','role','lang','hreflang','srclang','kind','poster','width','height','itemtype','itemscope','datetime',
                 'data-width','data-height','data-bitrate','data-kind','data-role','data-duration','data-bytes',
                 'data-sha256','data-original-id','data-original-url','data-download-url','data-file-url',
-                'data-relative-path','data-volume-number','data-position','data-work-kind','data-video-count','data-photo-count',
+                'data-relative-path','data-required-relative-path','data-resource-identity','data-version','data-volume-number','data-position','data-work-kind','data-video-count','data-photo-count',
                 'data-number-of-items','data-next-url','data-next-page','data-has-more','data-next-cursor','data-load-more',
                 'data-infinite-scroll','data-next','data-full-src','data-full','data-highres','data-original','data-orig-file','data-zoom-image',
                 'data-torrent-id','data-torrent-url','data-total-torrents','data-chapter-number','data-chapter-list',
@@ -198,16 +213,18 @@ internal object NexusDownloadV11Rendered {
                         written&&parent.closest(readerSelector)))append(esc(node.nodeValue||''));
                 }else if(node.nodeType===1){
                     const name=node.tagName.toUpperCase(),inReader=written&&node.closest(readerSelector);
+                    const memberScopeRoot=memberScroll&&node===memberRoot;
                     if(inReader&&unsupported.has(name)){
                         // Keep only an inert witness that this source has
                         // unsupported embedded content. Never acquire it
                         // here or silently flatten it into text.
                         append('<'+name.toLowerCase()+' data-nexus-reader-unsupported="1"></'+name.toLowerCase()+'>');
-                    }else if(!node.matches(rejected)&&name!=='OPTION'){
+                    }else if(!node.matches(rejected)&&name!=='OPTION'&&
+                        (!memberScroll||node.contains(memberRoot)||memberRoot.contains(node)&&!hidden(node))){
                         const concealed=inReader&&hidden(node);
                         const readerRoot=written&&node.matches(readerSelector);
-                        const keep=allowed.has(name)||concealed||readerRoot;
-                        const outputName=allowed.has(name)?name.toLowerCase():readerRoot?'div':'span';
+                        const keep=allowed.has(name)||concealed||readerRoot||memberScopeRoot;
+                        const outputName=allowed.has(name)?name.toLowerCase():(readerRoot||memberScopeRoot)?'div':'span';
                         if(keep){
                             const attributes=keys.filter(k=>node.hasAttribute(k)).map(k=>{
                                 const raw=node.getAttribute(k)||'';
@@ -216,7 +233,8 @@ internal object NexusDownloadV11Rendered {
                             }).join('');
                             const observed=written&&visibleReader(node)?' data-nexus-reader-visible="1"':'';
                             const hiddenProof=concealed?' data-nexus-reader-hidden="1"':'';
-                            append('<'+outputName+attributes+observed+hiddenProof+(node.hasAttribute('disabled')?' disabled':'')+
+                            const memberProof=memberScopeRoot?' data-nexus-member-scroll-root="'+esc(memberPhysical.root)+'"':'';
+                            append('<'+outputName+attributes+observed+hiddenProof+memberProof+(node.hasAttribute('disabled')?' disabled':'')+
                                 (node.hasAttribute('hidden')?' hidden':'')+'>');
                         }
                         if(!voids.has(name)){
@@ -242,6 +260,9 @@ internal object NexusDownloadV11Rendered {
     fun scrollPage(context:Context,publisher:String,address:String,stop:()->Boolean,ready:(Document)->Boolean,
                    observeViewport:(Document,Viewport?)->Boolean):Document?=
         observePage(context,publisher,address,stop,ready,observeViewport)
+    internal fun memberScrollPage(context:Context,publisher:String,address:String,stop:()->Boolean,ready:(Document)->Boolean,
+                                  observeViewport:(Document,Viewport?)->Boolean):Document?=
+        observePage(context,publisher,address,stop,ready,observeViewport,memberScroll=true)
     /** Acquire actual inert reader prose only through the already bound
      * browser's exact selected page. The caller must establish positive
      * completeness from the scoped publisher declarations; stable DOM
@@ -260,6 +281,7 @@ internal object NexusDownloadV11Rendered {
                             observeViewport:((Document,Viewport?)->Boolean)?,
                             written:Boolean=false,
                             writtenPages:Boolean=false,
+                            memberScroll:Boolean=false,
                             consumeBlob:((Document,(String)->Any?,()->Unit)->Unit)?=null):Document?{
         active(stop)
         val app=context.applicationContext
@@ -406,7 +428,7 @@ internal object NexusDownloadV11Rendered {
                 // small bounded IPC chunks cross WebView's Binder bridge.
                 // The worker writes those exact UTF-16 ranges to a private
                 // streamed UTF-8 file and independently parses complete EOF.
-                val captured=evaluate("""(function(){const value=${projection(maximum,written)};
+                val captured=evaluate("""(function(){const value=${projection(maximum,written,memberScroll)};
                     if(value==='${RenderedCatalogueEvidence.TOO_LARGE}'||value==='${RenderedCatalogueEvidence.UNREADABLE}')return value;
                     if(typeof value!=='string')return '${RenderedCatalogueEvidence.UNREADABLE}';
                     Object.defineProperty(window,$slot,{value:value,writable:false,enumerable:false,configurable:true});return value.length;})()""")

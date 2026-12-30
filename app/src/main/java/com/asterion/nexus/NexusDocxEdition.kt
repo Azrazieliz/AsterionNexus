@@ -5,7 +5,6 @@ import android.os.ParcelFileDescriptor
 import com.openlocal.office.core.RichDocxPreview
 import com.openlocal.office.core.PagedDocxPreview
 import org.jsoup.Jsoup
-import org.json.JSONArray
 import java.io.*
 import java.util.zip.*
 import javax.xml.transform.TransformerFactory
@@ -34,9 +33,18 @@ internal object NexusDocxEdition{
         private var target=next()
         private var seen=0
         private var matched=0
-        fun visit(index:Int,html:String){
-            check(index==seen&&index<extent){"Word reading order changed."}
-            seen++
+        private var activeBlock=-1
+        fun begin(index:Int){
+            check(activeBlock<0&&index==seen&&index<extent){"Word reading order changed."}
+            activeBlock=index;seen++
+        }
+        /** The Reader can render a large logical table as independently
+         * stored paragraph fragments. An expected located occurrence may
+         * be in a later cell of the SAME block, never in a different block.
+         * A translation run cannot cross a Word paragraph boundary. */
+        fun fragment(html:String){
+            val index=activeBlock
+            check(index>=0){"Word block was not opened."}
             val body=Jsoup.parseBodyFragment(html).body()
             body.select(".fg-docx-marker,.fg-docx-image-fallback,img").remove()
             val text=normal(body.wholeText())
@@ -51,19 +59,22 @@ internal object NexusDocxEdition{
                 val phrase=normal(expected.english)
                 check(phrase.isNotBlank())
                 val found=text.indexOf(phrase,from)
-                if(found<0){
-                    check(slot==null){"The selected passage is missing from its Word block."}
-                    // Historical entries had no locator. Check actual text in
-                    // order without inventing or saving a page for them.
-                    break
-                }
+                if(found<0)break
                 from=found+phrase.length
                 matched++
                 target=next()
             }
         }
+        fun end(){
+            val index=activeBlock
+            check(index>=0)
+            val slot=target?.location
+            check(slot==null||slot.count==extent&&slot.index>index){"The selected passage is missing from its Word block."}
+            activeBlock=-1
+        }
+        fun visit(index:Int,html:String){begin(index);fragment(html);end()}
         fun finish(){
-            check(seen==extent&&target==null&&matched>0){
+            check(activeBlock<0&&seen==extent&&target==null&&matched>0){
                 "The Word draft did not reopen with the captured body wording. The original was retained."
             }
         }
@@ -76,18 +87,19 @@ internal object NexusDocxEdition{
         PagedDocxPreview.open(ParcelFileDescriptor.open(out,ParcelFileDescriptor.MODE_READ_ONLY),
             out.length(),projection,Closeable{projection.deleteRecursively()},java.util.concurrent.atomic.AtomicBoolean(stop())).use{reader->
             val count=reader.blockCount()
-            val size=RichDocxPreview.BLOCKS_PER_PAGE
             review.readWordBody{next->
                 val visible=VisibleBody(count,next)
-                for(first in 0 until count step size){
+                for(index in 0 until count){
                     if(stop())throw InterruptedException()
-                    val page=JSONArray(reader.window(first,size))
-                    check(page.length()==minOf(size,count-first))
-                    for(i in 0 until page.length()){
+                    visible.begin(index)
+                    // Reopen the very same rendered Reader body fragments
+                    // stored on disk; a table's HTML is never joined into
+                    // one potentially unbounded string for verification.
+                    reader.visitBlockFragments(index){html->
                         if(stop())throw InterruptedException()
-                        val block=page.getJSONArray(i)
-                        visible.visit(block.getInt(0),block.getString(1))
+                        visible.fragment(html)
                     }
+                    visible.end()
                 }
                 visible.finish()
             }
@@ -128,6 +140,15 @@ internal object NexusDocxEdition{
         return children.filter{it.localName=="t"}.takeIf{it.isNotEmpty()}
     }
     private fun properties(run:Element):Element?=elements(run).firstOrNull{supported(it)&&it.localName=="rPr"}
+    /** Same structural eligibility as translateContainer, used for
+     * independent protected-text custody on a streamed paragraph. */
+    internal fun mutableTextNodes(container:Element,accept:(Element)->Unit){
+        for(child in elements(container)){
+            val runs=readableRun(child)
+            if(runs!=null)runs.forEach(accept)
+            else if(supported(child)&&child.localName=="hyperlink")mutableTextNodes(child,accept)
+        }
+    }
     private fun same(a:Element?,b:Element?)=if(a==null)b==null else b!=null&&a.isEqualNode(b)
     /** Adjacent identical-format runs are translated together, preventing
      * artificial token boundaries introduced by Word spellchecking edits. */

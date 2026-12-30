@@ -95,7 +95,14 @@ object NexusCloudRetention{
         val remote=if(interrupted&&missing)
             checkNotNull(registry.evictedLocation(item)?.takeIf{it.account==account&&it.fsId==fsId})
         else{
-            check(!missing&&registry.verifyOriginal(item)){"Local original changed"}
+            check(!missing){"Local original changed"}
+            if(approval==null)check(registry.verifyOriginal(item)){"Local original changed"}
+            else {
+                // Unlike a synchronous registry hash, this exact private
+                // source proof resumes after a bounded worker interruption.
+                val local=NexusLocalPublicationProof.prepare(context,item,expected.md5,null,stop)
+                check(!local.absent){"Local original changed"}
+            }
             if(approval!=null&&registry.canReleaseStaging(expected,approval))expected
             else checkNotNull(registry.cleanupCandidate(sha,account,fsId)){"No authorized cleanup candidate"}
         }
@@ -103,23 +110,77 @@ object NexusCloudRetention{
             remote.sha256==sha&&item.length==expected.length){"Selected surviving copy changed"}
         val binding=ReadBinding(context,remote)
         val client=binding.client
-        val digest=NexusCloudReadback.recoverStagedOriginal(null,stop,{binding.confirm()}){complete,parts->
-            val source=when{
-                parts->NexusImageRead.ranges(remote.length,{
-                    if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
-                    client.requireScope(remote.account)
-                }){offset,length->client.readOriginalVerificationRange(binding.revision,offset,length)}
-                complete->client.openCompleteVerificationStream(remote.path,binding.revision)
-                else->client.openVerificationStream(remote.path,remote.length,binding.revision)
+        val verifiedAt=if(approval==null){
+            val digest=NexusCloudReadback.recoverStagedOriginal(null,stop,{binding.confirm()}){complete,parts->
+                val source=when{
+                    parts->NexusImageRead.ranges(remote.length,{
+                        if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
+                        client.requireScope(remote.account)
+                    }){offset,length->client.readOriginalVerificationRange(binding.revision,offset,length)}
+                    complete->client.openCompleteVerificationStream(remote.path,binding.revision)
+                    else->client.openVerificationStream(remote.path,remote.length,binding.revision)
+                }
+                source.use{input->
+                    NexusCloudReadback.read(input,remote.length,remote.md5,null,stop){client.requireScope(remote.account)}
+                }
             }
-            source.use{input->
-                NexusCloudReadback.read(input,remote.length,remote.md5,null,stop){client.requireScope(remote.account)}
-            }
-        }
-        check(remote.length==item.length&&digest==item.sha256){"Complete remote bytes do not match the local original"}
+            check(remote.length==item.length&&digest==item.sha256){"Complete remote bytes do not match the local original"}
+            System.currentTimeMillis()
+        }else stagingReadback(context,remote,binding,stop)
         binding.confirm()
         if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
-        return Proof(sha,remote,System.currentTimeMillis(),binding.revision)
+        return Proof(sha,remote,verifiedAt,binding.revision)
+    }
+    /** Exact resumable readback for existing authorized temporary staging
+     * recovery. This journal is independent of publication's short-lived
+     * witness. No media is retained and no remote selection is substituted. */
+    private fun stagingKey(remote:NexusRegistry.RemoteLocation)=
+        NexusV11Readback.objectKey("nexus-temporary-release/1:"+remote.account,remote.fsId,remote.sha256)
+    private fun stagingReadback(context:Context,remote:NexusRegistry.RemoteLocation,binding:ReadBinding,stop:()->Boolean):Long{
+        val client=binding.client
+        val revision=binding.revision
+        val key=stagingKey(remote)
+        val identity=NexusV11Readback.Identity(remote.account,remote.path,remote.fsId,revision.modified,
+            remote.length,remote.sha256,remote.md5)
+        fun active(){
+            if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
+            client.requireScope(remote.account)
+        }
+        fun current(){active();binding.confirm();active()}
+        return NexusPublicationLock.withObjectLock(context.filesDir,"temporary-release-readback",key,{stop()}){
+            val journal=NexusV11Readback.Journal(NexusV11Readback.file(context.noBackupFilesDir,key),identity)
+            // Preserve Registry's existing five-minute fresh-complete proof
+            // requirement. Reserve one minute for final admission and never
+            // turn a metadata check into a new full-readback timestamp.
+            journal.expireCompleted(240_000L)
+            NexusCloudReadback.recoverBoundedOriginal(stop,::current){complete,parts->
+                journal.verify({active();false},::current){offset->
+                    active()
+                    when{
+                        parts||complete&&offset>0L->NexusImageRead.ranges(remote.length-offset,::active){position,length->
+                            client.readOriginalVerificationRange(revision,offset+position,length)
+                        }
+                        complete->client.openCompleteVerificationStream(remote.path,revision)
+                        offset==0L->client.openVerificationStream(remote.path,remote.length,revision)
+                        else->client.openRangeStream(remote.path,offset,remote.length,revision)
+                    }
+                }
+            }
+        }
+    }
+    private fun forgetStagingReadback(context:Context,remote:NexusRegistry.RemoteLocation){
+        runCatching{
+            val key=stagingKey(remote);val started=System.nanoTime()
+            NexusPublicationLock.withObjectLock(context.filesDir,"temporary-release-readback",key,{
+                Thread.currentThread().isInterrupted||System.nanoTime()-started>=1_000_000_000L
+            }){
+                val file=NexusV11Readback.file(context.noBackupFilesDir,key)
+                val pending=File(file.parentFile,file.name+".new")
+                if(file.isFile)file.delete()
+                if(pending.isFile&&pending.canonicalFile==pending)pending.delete()
+                Unit
+            }
+        }
     }
     /** Storage and Duplicate decisions share publication's folder → intake
      * lock order. A move begun while the confirmation sheet was open must
@@ -159,22 +220,36 @@ object NexusCloudRetention{
                                 approval:NexusRegistry.StagingAuthorization){
         if(stop())return
         val registry=NexusRegistry(context)
-        // Use the same folder → intake order as explicit owner release.
-        // A pending organization move cannot race the selected survivor.
+        // Probe eligibility before lengthy proof, without holding an
+        // unrelated destination lane or the intake lock. No staging release
+        // is authorized by this probe: recheck both exact obligations and
+        // the same pinned remote clock after acquiring the normal locks.
         val folder=location.path.substringBeforeLast('/').ifEmpty{"/"}
-        NexusPublicationLock.withFolderLock(context.filesDir,location.account,folder,{stop()}){
-            if(!registry.canReleaseStaging(location,approval)||
-                NexusCloudTreeOrganization.conflicts(context,location.account,listOf(location.path)))return@withFolderLock Unit
-            val item=registry.find(location.sha256)?:error("Original not registered")
-            val interrupted=!registry.localPresent(item)
-            val proof=verify(context,location,stop,interrupted,approval)
+        if(!registry.canReleaseStaging(location,approval)||
+            NexusCloudTreeOrganization.conflicts(context,location.account,listOf(location.path)))return
+        val item=registry.find(location.sha256)?:error("Original not registered")
+        val interrupted=!registry.localPresent(item)
+        val proof=verify(context,location,stop,interrupted,approval)
+        val finished=NexusPublicationLock.withFolderLock(context.filesDir,location.account,folder,{stop()}){
+            if(stop()||!registry.canReleaseStaging(location,approval)||
+                NexusCloudTreeOrganization.conflicts(context,location.account,listOf(location.path)))return@withFolderLock false
             NexusCloudPublication.withArtworkIntakeLock(context){
-                if(!stop()&&registry.canReleaseStaging(proof.remote,approval)){
-                    if(interrupted)registry.completeInterruptedEviction(item,proof.remote,proof.verifiedAt,approval,
-                        BooleanSupplier{!stop()&&FgTeraboxClient.scopeActive(context,proof.remote.account)})
-                    else evict(context,proof,approval,stop)
-                }
+                if(stop()||!registry.canReleaseStaging(proof.remote,approval))return@withArtworkIntakeLock false
+                // Even interrupted recovery (no local original) requires
+                // live validation of the exact selected remote revision at
+                // final admission. Never rebind to a later same-sized object.
+                ReadBinding(context,proof.remote,proof.revision)
+                if(interrupted)registry.completeInterruptedEviction(item,proof.remote,proof.verifiedAt,approval,
+                    BooleanSupplier{!stop()&&FgTeraboxClient.scopeActive(context,proof.remote.account)})
+                else evict(context,proof,approval,stop)
+                true
             }
+        }
+        if(finished){
+            // Reclaim derived witnesses only after the existing transaction
+            // succeeded; no new cleanup/eviction authorization was added.
+            forgetStagingReadback(context,location)
+            NexusLocalPublicationProof.forget(context,location.sha256)
         }
     }
     // Only the historic digest-only URI can try alternate verified copies.

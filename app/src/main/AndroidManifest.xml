@@ -210,6 +210,9 @@
                 <data android:mimeType="audio/*"/>
                 <data android:mimeType="application/pdf"/>
                 <data android:mimeType="application/epub+zip"/>
+                <data android:mimeType="application/x-fictionbook+xml"/>
+                <data android:mimeType="application/x-fictionbook"/>
+                <data android:mimeType="application/fb2+xml"/>
                 <data android:mimeType="application/zip"/>
                 <data android:mimeType="application/x-bittorrent"/>
                 <data android:mimeType="application/vnd.comicbook+zip"/>

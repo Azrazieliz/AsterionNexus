@@ -211,8 +211,8 @@ public final class NexusBookIndex {
         NexusRegistry.BookSeedPage page=new NexusRegistry(app).bookCandidatesAfter(prefs.getLong("cursor",0),100);
         for(NexusRegistry.Item item:page.items)enqueueRecord(item);
         if(!prefs.edit().putLong("cursor",page.cursor).commit())throw new IllegalStateException("Book seed cursor not saved");
-        boolean zip=seedZipBooks(),documents=seedDocuments(),grids=seedGridDocuments();
-        return page.more||zip||documents||grids;
+        boolean zip=seedZipBooks(),documents=seedDocuments(),grids=seedGridDocuments(),fiction=seedFictionBooks();
+        return page.more||zip||documents||grids||fiction;
     }
     private boolean seedZipBooks(){
         android.content.SharedPreferences prefs=app.getSharedPreferences("nexus_book_zip_seed_v1",0);
@@ -234,6 +234,14 @@ public final class NexusBookIndex {
         for(NexusRegistry.Item item:page.items)
             if(NexusSpreadsheetTextIndex.grid(NexusDocumentTextIndex.profile(item.mime,item.displayName)))enqueueRecord(item);
         if(!prefs.edit().putLong("cursor",page.cursor).commit())throw new IllegalStateException("Spreadsheet text seed cursor not saved");
+        return page.more;
+    }
+    private boolean seedFictionBooks(){
+        android.content.SharedPreferences prefs=app.getSharedPreferences("nexus_fb2_text_seed_v1",0);
+        NexusRegistry.BookSeedPage page=new NexusRegistry(app).fictionBookCandidatesAfter(prefs.getLong("cursor",0),100);
+        for(NexusRegistry.Item item:page.items)
+            if((NexusDocumentTextIndex.METHOD+":fb2").equals(NexusDocumentTextIndex.profile(item.mime,item.displayName)))enqueueRecord(item);
+        if(!prefs.edit().putLong("cursor",page.cursor).commit())throw new IllegalStateException("FictionBook seed cursor not saved");
         return page.more;
     }
     private boolean automaticBook(NexusRegistry.Item item){
@@ -268,7 +276,7 @@ public final class NexusBookIndex {
                 db.insertWithOnConflict("books",null,row,SQLiteDatabase.CONFLICT_IGNORE);
                 if(profile!=null){
                     boolean bound=NexusDocumentTextIndex.ensure(db,item,profile,false);
-                    if(!bound&&NexusSpreadsheetTextIndex.grid(profile)){
+                    if(!bound&&(NexusSpreadsheetTextIndex.grid(profile)||(NexusDocumentTextIndex.METHOD+":fb2").equals(profile))){
                         String previous=null;
                         try(Cursor legacy=db.rawQuery("SELECT title FROM books WHERE sha=? AND source_location IS NULL",new String[]{item.sha256})){
                             if(legacy.moveToFirst())previous=legacy.getString(0);

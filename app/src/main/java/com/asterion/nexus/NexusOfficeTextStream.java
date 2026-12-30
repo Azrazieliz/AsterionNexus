@@ -81,7 +81,8 @@ public final class NexusOfficeTextStream implements Closeable {
                 CountedInput verified=new CountedInput(original,digest,expected);
                 try(FileOutputStream file=new FileOutputStream(projection);
                     DataOutputStream out=new DataOutputStream(new BufferedOutputStream(file,64*1024))){
-                    if("rtf".equals(kind))NexusRtfTextStream.project(verified,value->result.append(out,value));
+                    if("fb2".equals(kind))NexusFictionBookText.project(verified,value->result.sourceText(out,value));
+                    else if("rtf".equals(kind))NexusRtfTextStream.project(verified,value->result.append(out,value));
                     else {
                         // Closing the outer original handles both paths.
                         boolean html="html".equals(kind)||"htm".equals(kind)||"xhtml".equals(kind);

@@ -513,7 +513,9 @@ internal object CoreOwnerArtworkEvidence {
                 result.add(label+" · Identity candidate: "+subject.getString("identity"))
             val members=subject.optJSONArray("members")?:continue
             if(subject.isNull("identity")){
-                CoreE08ReviewPriority.consensus(members)?.let{result.add(label+" · Review first ("+it.explanation()+"): "+it.identity)}
+                val context=CoreE08ReviewPriority.contextHint(evidence,i)
+                if(context!=null)result.add(label+" · Review first (held scene context, not identified): "+context)
+                else CoreE08ReviewPriority.consensus(members)?.let{result.add(label+" · Review first ("+it.explanation()+"): "+it.identity)}
             }
             for(j in 0 until members.length())rows(label+" · Region "+(j+1),members.getJSONObject(j).optJSONObject("characterization"))
         }

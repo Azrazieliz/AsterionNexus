@@ -26,19 +26,27 @@ internal object NexusV11Readback {
             val b=v.toByteArray(Charsets.UTF_8);d.writeInt(b.size);d.write(b)
         }}
     }.toByteArray()
-    data class Identity(val account:String,val path:String,val id:Long,val modified:Long,val extent:Long,
-                        val sha:String,val md5:String){
+    // Local exact-file and remote account/object evidence have independent
+    // identity bindings. Share only the digest checkpoint mechanism, not a
+    // fabricated remote identity or custody authority.
+    interface DigestBinding{
+        val extent:Long
+        val binding:ByteArray
+        fun matches(digests:ByteArray):Boolean
+    }
+    data class Identity(val account:String,val path:String,val id:Long,val modified:Long,override val extent:Long,
+                        val sha:String,val md5:String):DigestBinding{
         init{require(account.isNotBlank()&&path.startsWith("/")&&id>0&&modified>0&&extent>0&&
             sha.matches(Regex("[0-9a-f]{64}"))&&md5.matches(Regex("[0-9a-f]{32}")))}
         val key=objectKey(account,id,sha)
-        val binding=hash(framed("nexus-v11-readback/1",account,path,id.toString(),modified.toString(),extent.toString(),sha,md5))
-        fun matches(digests:ByteArray)=digests.size==48&&hex(digests.copyOfRange(0,32))==sha&&hex(digests.copyOfRange(32,48))==md5
+        override val binding=hash(framed("nexus-v11-readback/1",account,path,id.toString(),modified.toString(),extent.toString(),sha,md5))
+        override fun matches(digests:ByteArray)=digests.size==48&&hex(digests.copyOfRange(0,32))==sha&&hex(digests.copyOfRange(32,48))==md5
     }
     fun objectKey(account:String,id:Long,sha:String)=hex(hash(framed(account,id.toString(),sha)))
     private data class Saved(val state:NexusReadbackDigest?=null,val at:Long=0L)
-    class Journal(private val file:File,private val identity:Identity){
+    class Journal(private val file:File,private val identity:DigestBinding,private val persist:Boolean=true){
         private fun decode():Saved{
-            if(!file.isFile)return Saved()
+            if(!persist||!file.isFile)return Saved()
             val raw=file.inputStream().use{input->
                 if(input.channel.size()!=RECORD_BYTES.toLong())return Saved()
                 val b=ByteArray(RECORD_BYTES);java.io.DataInputStream(input).readFully(b)
@@ -65,6 +73,7 @@ internal object NexusV11Readback {
             }
         }
         private fun write(kind:Int,body:ByteArray){
+            if(!persist)return
             require(body.size==56)
             val data=ByteBuffer.allocate(RECORD_BYTES-32).putInt(MAGIC).putInt(VERSION)
                 .put(identity.binding).put(kind.toByte()).put(body).array()
@@ -78,7 +87,17 @@ internal object NexusV11Readback {
                 Files.move(stage.toPath(),file.toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING)
             }finally{if(stage.exists())stage.delete()}
         }
-        fun forget(){if(file.exists()&&!file.delete())throw IOException("Readback checkpoint could not be removed")}
+        fun forget(){if(persist&&file.exists()&&!file.delete())throw IOException("Readback checkpoint could not be removed")}
+        /** A destructive-operation caller may require a fresh completed
+         * whole-readback witness, not only a currently unchanged remote
+         * revision. Preserve valid aligned progress; expire only a completed
+         * witness outside that caller's time window, with its object lock held. */
+        fun expireCompleted(maxAgeMillis:Long,now:Long=System.currentTimeMillis()){
+            require(maxAgeMillis>0&&now>0)
+            val at=decode().at
+            if(at>0&&(at>now||now-at>maxAgeMillis))forget()
+        }
+
         private fun partial(digest:NexusReadbackDigest){
             if(digest.offset() in 1 until identity.extent)write(0,digest.state())
         }
@@ -89,7 +108,8 @@ internal object NexusV11Readback {
          * owns the exact object lock and verifies current source and target
          * through the move operation. Partial hashes never transfer. */
         fun rebindAcknowledgedMove(next:Identity):Long?{
-            if(identity.path==next.path||identity.account!=next.account||identity.id!=next.id||
+            val identity=identity as? Identity?:return null
+            if(!persist||identity.path==next.path||identity.account!=next.account||identity.id!=next.id||
                 identity.modified!=next.modified||identity.extent!=next.extent||
                 identity.sha!=next.sha||identity.md5!=next.md5)return null
             val prior=decode()

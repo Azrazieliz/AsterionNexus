@@ -789,6 +789,8 @@ internal object NexusDownloadV11Web : Adapter {
         var current:Document?=first
         var memberAddress:String?=first.location()
         var blocked=false;var unresolvedBlob=false
+        var scrollAuthority=false
+        var scrollCounts:Map<String,Long>?=null
         while(memberAddress!=null){
             active(stop)
             val address=checkNotNull(memberAddress)
@@ -800,8 +802,31 @@ internal object NexusDownloadV11Web : Adapter {
                 else observedPage
             }catch(e:Exception){active(stop);blocked=true;break}
             if(doc!=null&&!AdaptiveProviderUrl.sameSelection(address,doc.location())){blocked=true;break}
-            val actual=cached?.rows?:if(doc===first)firstRows else selectedMembers(checkNotNull(doc),source,r)
-            if(doc!=null&&NexusDownloadV11BrowserBlob.unresolved(doc)){blocked=true;unresolvedBlob=true}
+            var actual=cached?.rows?:if(doc===first)firstRows else selectedMembers(checkNotNull(doc),source,r)
+            var observedNext=if(cached!=null)AdaptiveProviderEngine.Continuation(cached.next,explicitEnd=cached.explicitEnd)
+                else memberContinuation(checkNotNull(doc),source,r,memberPagination)
+            var memberScroll=false
+            // A selected work can itself be a dynamically populated album,
+            // not just a catalogue of cards. Ordinary whole-work pagination
+            // and its independent inventory proof must cover that roster too.
+            if(doc!=null&&source.module!="Unassigned"&&NexusDownloadV11Rendered.scrollRequested(doc)&&
+                (observedNext.address==null||observedNext.blocked)){
+                memberScroll=true
+                val result=NexusDownloadV11WorkScroll.observe(context,source,address,actual,frontier,
+                    extract={visible->selectedMembers(visible,source,r)},
+                    selected=::subjects,next={visible->memberContinuation(visible,source,r,memberPagination)},
+                    explicitNext={visible->typedNextDeclarations(visible).isNotEmpty()||
+                        visible.select("a[rel~=next],link[rel~=next],[data-next-url]").any{e->
+                            e.closest(excludedSelector+",[hidden],[disabled],[aria-disabled=true],.disabled")==null&&
+                                (e.attr("href").isNotBlank()||e.attr("data-next-url").isNotBlank())
+                        }},stop=stop)
+                actual=result.rows;observedNext=result.continuation
+                if(result.contradictory)blocked=true
+                if(!observedNext.blocked&&observedNext.explicitEnd){
+                    scrollAuthority=true
+                    if(visited.size==1)scrollCounts=result.counts
+                }
+            }else if(doc!=null&&NexusDownloadV11BrowserBlob.unresolved(doc)){blocked=true;unresolvedBlob=true}
             val signature=digest(actual.joinToString("\n"){it.key})
             if(actual.isEmpty()||!pageMembership.add(signature)){blocked=true;break}
             for(item in actual){
@@ -827,15 +852,14 @@ internal object NexusDownloadV11Web : Adapter {
                     observed.putIfAbsent(key,item.copy(key=key))
                 }
             }
-            val next=if(cached!=null)AdaptiveProviderEngine.Continuation(cached.next,explicitEnd=cached.explicitEnd)
-                else memberContinuation(checkNotNull(doc),source,r,memberPagination)
+            val next=observedNext
             if(next.blocked){blocked=true;break}
             val target=next.address
             val opaque=target?.let{memberPagination.observedKey(address,it)}
             val scoped=target==null||safe(target)&&samePublisher(source.url,target)&&
                 (memberPagination.knownSuccessor(address,target)||opaque!=null)&&target !in visited
             if(!scoped||cached!=null&&cached.cursorKey!=opaque){blocked=true;break}
-            if(doc!=null&&doc!==first&&!unresolvedBlob){
+            if(doc!=null&&doc!==first&&!unresolvedBlob&&!memberScroll){
                 frontier?.write(doc,actual,target,opaque,next.explicitEnd,subjects(doc))
             }
             if(opaque!=null&&memberPagination.retainedKey==null)
@@ -865,9 +889,9 @@ internal object NexusDownloadV11Web : Adapter {
         val candidates=observed.values.toList()
         val photos=candidates.count{it.mime.startsWith("image/")}
         val videos=candidates.count{it.mime.startsWith("video/")||manifest(it.mime)}
-        val expectedPhotos=expectedCount(first,entities,"photoCount")
-        val expectedVideos=expectedCount(first,entities,"videoCount")
-        val expectedTotal=expectedCount(first,entities,"numberOfItems")
+        val expectedPhotos=if(scrollCounts!=null)scrollCounts?.get("photoCount")?.takeIf{it in 0L..Int.MAX_VALUE.toLong()}?.toInt()else expectedCount(first,entities,"photoCount")
+        val expectedVideos=if(scrollCounts!=null)scrollCounts?.get("videoCount")?.takeIf{it in 0L..Int.MAX_VALUE.toLong()}?.toInt()else expectedCount(first,entities,"videoCount")
+        val expectedTotal=if(scrollCounts!=null)scrollCounts?.get("numberOfItems")?.takeIf{it in 0L..Int.MAX_VALUE.toLong()}?.toInt()else expectedCount(first,entities,"numberOfItems")
         val archiveOnly=source.module=="Cosplays"&&candidates.size==1&&kind(candidates.single().mime)==MediaKind.ARCHIVE
         data.put("photoCount",expectedPhotos?:photos).put("videoCount",expectedVideos?:videos)
             .put("expectedPhotoCount",expectedPhotos).put("expectedVideoCount",expectedVideos).put("expectedTotal",expectedTotal)
@@ -878,13 +902,13 @@ internal object NexusDownloadV11Web : Adapter {
         val declaredBlobRoster=NexusDownloadV11Rendered.liveEvidence(first)&&visited.size==1&&blobSpecs.size==candidates.size&&
             NexusDownloadV11BrowserBlob.declaredComplete(first,blobSpecs)
         val selectedRoster=declaredBlobRoster||entities.any{objects(it.opt("hasPart")).isNotEmpty()||objects(it.opt("associatedMedia")).isNotEmpty()||types(it).any{type->type in mediaTypes}&&opt(it,"contentUrl")!=null}
-        val authority=r.optBoolean("completeInventory")||selectedRoster||
+        val authority=r.optBoolean("completeInventory")||selectedRoster||scrollAuthority||
             (adaptiveAuthority&&(source.module!="Cosplays"||first.select("video,source[type^=video],[data-video-count]").isEmpty()))||expectedTotal!=null||
             (source.module=="Cosplays"&&expectedPhotos!=null&&expectedVideos!=null)
         val countsOkay=archiveOnly||((expectedPhotos==null||photos==expectedPhotos)&&(expectedVideos==null||videos==expectedVideos)&&
             (expectedTotal==null||candidates.size==expectedTotal))
         val complete=authority&&!blocked&&countsOkay&&candidates.isNotEmpty()&&
-            !(source.module=="Cosplays"&&!archiveOnly&&expectedPhotos==null&&expectedVideos==null&&!r.optBoolean("completeInventory")&&!selectedRoster&&!adaptiveAuthority)
+            !(source.module=="Cosplays"&&!archiveOnly&&expectedPhotos==null&&expectedVideos==null&&!r.optBoolean("completeInventory")&&!selectedRoster&&!adaptiveAuthority&&!scrollAuthority)
         val members=candidates.mapIndexedNotNull{index,c->
             if(source.module in videoModules&&c.mime in subtitleTypes&&c.language?.lowercase(Locale.ROOT)?.let{it!="en"&&it!="eng"&&!it.startsWith("en-")}==true)null
             else workMember(source,id,title,c,index)
@@ -892,6 +916,7 @@ internal object NexusDownloadV11Web : Adapter {
         data.put("declaredRosterComplete",complete).put("membershipDigest",digest(members.joinToString("\n"){it.id}))
         if(complete)frontier?.release(visited.filter{!AdaptiveProviderUrl.sameSelection(first.location(),it)})
         memberPagination.retainedKey?.let{data.put("publisherMemberCursorKey",it)}
+        if(scrollAuthority)data.put("publisherScopedMemberScrollEnd",true)
         if(source.module=="Books"&&complete&&visited.size==1&&!adaptiveAuthority){
             // Exact selected typed Book/volume declares the whole actual
             // attachment roster. A generic page label or site language

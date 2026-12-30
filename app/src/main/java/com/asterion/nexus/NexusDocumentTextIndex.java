@@ -15,12 +15,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class NexusDocumentTextIndex {
     static final String METHOD="native_projection_v1";
     private static final Set<String> KINDS=Set.of("doc","xls","pptx","odt","ods","odp","sdocx",
-        "rtf","html","htm","xhtml","md","markdown","txt");
+        "rtf","html","htm","xhtml","md","markdown","txt","fb2");
     private static final Set<String> MIMES=Set.of("application/msword","application/vnd.ms-excel",
         "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         "application/vnd.oasis.opendocument.text","application/vnd.oasis.opendocument.spreadsheet",
         "application/vnd.oasis.opendocument.presentation","application/x-sdocx","application/rtf","text/rtf",
-        "text/html","application/xhtml+xml","text/markdown");
+        "text/html","application/xhtml+xml","text/markdown","application/x-fictionbook+xml","application/x-fictionbook","application/fb2+xml");
     private NexusDocumentTextIndex(){}
     static String profile(String mime,String name){
         if(mime==null)return null;
@@ -35,6 +35,7 @@ final class NexusDocumentTextIndex {
         String kind=NexusOfficeDocuments.INSTANCE.kind(m,name);
         if(!KINDS.contains(kind))return null;
         if(m.equals("text/plain")&&Set.of("txt","md","markdown").contains(kind))return null; // existing exact TXT cursor
+        if("fb2".equals(kind)&&Set.of("application/xml","text/xml").contains(m))return METHOD+":"+kind;
         if(!MIMES.contains(m)&&!Set.of("text/plain","application/octet-stream","*/*").contains(m)&&
             !(NexusFileOpen.zipReader(m)&&NexusOfficeTextStream.supported(kind)))return null;
         return METHOD+":"+kind;

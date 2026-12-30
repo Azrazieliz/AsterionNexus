@@ -2055,7 +2055,7 @@ public final class NexusRegistry {
     void bindReadbackRemote(Item item,String account,long fsId,String path,long bytes,String md5,long verifiedAt)throws IOException{
         if(md5==null||!md5.matches("[0-9a-f]{32}")||verifiedAt<=0||Math.abs(System.currentTimeMillis()-verifiedAt)>300000L)
             throw new IOException("Fresh complete cloud readback required");
-        bindRemote(item,account,fsId,path,bytes,md5,verifiedAt);
+        bindRemote(item,account,fsId,path,bytes,md5,verifiedAt,null);
     }
     /** An authenticated local digest witness can resume a publication after
      * interruption, without converting its original readback timestamp into
@@ -2064,13 +2064,18 @@ public final class NexusRegistry {
      * this admission. Never callable for a metadata-only provider receipt. */
     void bindRevalidatedReadbackRemote(Item item,String account,long fsId,String path,long bytes,String md5,
             long readbackAt,long metadataVerifiedAt)throws IOException{
+        bindRevalidatedReadbackRemote(item,account,fsId,path,bytes,md5,readbackAt,metadataVerifiedAt,null);
+    }
+    void bindRevalidatedReadbackRemote(Item item,String account,long fsId,String path,long bytes,String md5,
+            long readbackAt,long metadataVerifiedAt,NexusLocalPublicationProof.Witness localProof)throws IOException{
         long now=System.currentTimeMillis();
         if(md5==null||!md5.matches("[0-9a-f]{32}")||readbackAt<=0||readbackAt>metadataVerifiedAt||
             metadataVerifiedAt<=0||Math.abs(now-metadataVerifiedAt)>300000L)
             throw new IOException("Fresh exact original revision confirmation required");
-        bindRemote(item,account,fsId,path,bytes,md5,readbackAt);
+        bindRemote(item,account,fsId,path,bytes,md5,readbackAt,localProof);
     }
-    private void bindRemote(Item item,String account,long fsId,String path,long bytes,String md5,long readbackAt)throws IOException{
+    private void bindRemote(Item item,String account,long fsId,String path,long bytes,String md5,long readbackAt,
+            NexusLocalPublicationProof.Witness localProof)throws IOException{
         boolean pinned=false;
         remoteIdentity(account,fsId,path,bytes,md5);
         if(item==null||item.length!=bytes)throw new IOException("Verified content required for remote binding");
@@ -2078,13 +2083,30 @@ public final class NexusRegistry {
         SQLiteDatabase db=helper.getWritableDatabase();
         db.beginTransaction();
         try{
-            if(!verifyOriginal(item)){
-                // Complete remote readback may recover a formerly verified
-                // original whose temporary local staging was evicted. A
-                // damaged present original or metadata-only binding never
-                // qualifies. Retain the registered immutable identity.
-                if(readbackAt<=0||localPresent(item))
+            boolean absent;
+            if(localProof!=null){
+                // Complete local bytes were verified outside this write
+                // transaction. Only the exact selected row and unchanged
+                // descriptor/path identity can reuse that evidence.
+                try(Cursor c=db.rawQuery("SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length "+
+                    "FROM locations l JOIN originals o ON o.sha256=l.sha256 WHERE l.id=? AND l.sha256=?",
+                    new String[]{Long.toString(item.locationId),item.sha256})){
+                    if(!c.moveToFirst()||!item.registeredSelectionKey().equals(item(c).registeredSelectionKey()))
+                        throw new IOException("Selected registered original changed before publication admission");
+                }
+                File local=new File(new File(privateRoot,"originals"),item.sha256);
+                localProof.requireCurrent(item,local,md5);
+                absent=localProof.getAbsent();
+            }else{
+                absent=!verifyOriginal(item);
+                if(absent&&(readbackAt<=0||localPresent(item)))
                     throw new IOException("Verified content required for remote binding");
+            }
+            if(absent){
+                // Only conclusively absent local staging can recover via
+                // complete exact remote readback; damaged present bytes
+                // are not absence and never grant publication.
+                if(readbackAt<=0)throw new IOException("Verified content required for remote binding");
                 try(Cursor c=db.rawQuery("SELECT byte_length FROM originals WHERE sha256=?",
                     new String[]{item.sha256})){
                     if(!c.moveToFirst()||c.getLong(0)!=bytes)
@@ -4154,6 +4176,26 @@ public final class NexusRegistry {
             return new BookSeedPage(items,more?cursor:ceiling,more);
         }
     }
+    /** Newly supported FictionBook originals have their own durable
+     * metadata frontier, not a restart of the existing Library indexes. */
+    public BookSeedPage fictionBookCandidatesAfter(long after,int limit){
+        if(after<0||limit<1||limit>200)throw new IllegalArgumentException("Invalid FictionBook seed cursor");
+        ArrayList<Item> items=new ArrayList<>();
+        try(Database helper=new Database(app)){
+            SQLiteDatabase db=helper.getReadableDatabase();long ceiling=after;
+            try(Cursor c=db.rawQuery("SELECT COALESCE(MAX(id),0) FROM locations",null)){if(c.moveToFirst())ceiling=Math.max(after,c.getLong(0));}
+            long cursor=after;
+            String candidate="(o.mime IN ('application/x-fictionbook+xml','application/x-fictionbook','application/fb2+xml') OR "+
+                "(o.mime IN ('application/octet-stream','text/plain','application/xml','text/xml','*/*') AND LOWER(l.display_name) LIKE '%.fb2'))";
+            try(Cursor c=db.rawQuery("SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length FROM locations l "+
+                "JOIN originals o ON l.sha256=o.sha256 WHERE l.id>? AND l.id<=? AND "+candidate+" ORDER BY l.id LIMIT ?",
+                new String[]{Long.toString(after),Long.toString(ceiling),Integer.toString(limit)})){
+                while(c.moveToNext()){Item row=item(c);items.add(row);cursor=row.locationId;}
+            }
+            boolean more=items.size()==limit&&cursor<ceiling;
+            return new BookSeedPage(items,more?cursor:ceiling,more);
+        }
+    }
     /** Separate metadata-only one-time catch-up for grid formats. This
      * does not revisit the already indexed ordinary document populations. */
     public BookSeedPage gridTextCandidatesAfter(long after,int limit){
@@ -4178,7 +4220,7 @@ public final class NexusRegistry {
     // Prior preview frontier omitted the already supported local model and
     // art-package producers. Keep this exact subset separate for one-time
     // historical catch-up; do not revisit the entire retained Library.
-    private static final String ADDED_PREVIEW_FORMATS="LOWER(l.display_name) LIKE '%.obj' OR LOWER(l.display_name) LIKE '%.stl' OR LOWER(l.display_name) LIKE '%.glb' OR LOWER(l.display_name) LIKE '%.gltf' OR LOWER(l.display_name) LIKE '%.pmx' OR LOWER(l.display_name) LIKE '%.pmd' OR LOWER(l.display_name) LIKE '%.glb.zip' OR LOWER(l.display_name) LIKE '%.gltf.zip' OR LOWER(l.display_name) LIKE '%.pmx.zip' OR LOWER(l.display_name) LIKE '%.pmd.zip' OR LOWER(l.display_name) LIKE '%.odg' OR LOWER(l.display_name) LIKE '%.ora' OR LOWER(l.display_name) LIKE '%.kra'";
+    private static final String ADDED_PREVIEW_FORMATS="LOWER(l.display_name) LIKE '%.obj' OR LOWER(l.display_name) LIKE '%.stl' OR LOWER(l.display_name) LIKE '%.glb' OR LOWER(l.display_name) LIKE '%.gltf' OR LOWER(l.display_name) LIKE '%.pmx' OR LOWER(l.display_name) LIKE '%.pmd' OR LOWER(l.display_name) LIKE '%.glb.zip' OR LOWER(l.display_name) LIKE '%.gltf.zip' OR LOWER(l.display_name) LIKE '%.pmx.zip' OR LOWER(l.display_name) LIKE '%.pmd.zip' OR LOWER(l.display_name) LIKE '%.odg' OR LOWER(l.display_name) LIKE '%.ora' OR LOWER(l.display_name) LIKE '%.kra' OR LOWER(l.display_name) LIKE '%.fb2'";
     private static final String ORIGINAL_PREVIEW_FORMATS="o.mime LIKE 'image/%' OR o.mime LIKE 'video/%' OR o.mime LIKE 'audio/%' OR o.mime LIKE '%pdf%' OR o.mime LIKE '%epub%' OR o.mime LIKE '%comic%' OR o.mime IN ('application/x-cbz','application/x-cbr','application/vnd.rar') OR LOWER(l.display_name) LIKE '%.cbr' OR LOWER(l.display_name) LIKE '%.txt' OR LOWER(l.display_name) LIKE '%.md' OR LOWER(l.display_name) LIKE '%.docx' OR LOWER(l.display_name) LIKE '%.doc' OR LOWER(l.display_name) LIKE '%.rtf' OR LOWER(l.display_name) LIKE '%.html' OR LOWER(l.display_name) LIKE '%.htm' OR LOWER(l.display_name) LIKE '%.pptx' OR LOWER(l.display_name) LIKE '%.odt' OR LOWER(l.display_name) LIKE '%.ods' OR LOWER(l.display_name) LIKE '%.odp' OR LOWER(l.display_name) LIKE '%.sdocx' OR LOWER(l.display_name) LIKE '%.csv' OR LOWER(l.display_name) LIKE '%.xlsx'";
     /** Metadata-only incremental coverage of registered preview-bearing originals. */
     public BookSeedPage previewCandidatesAfter(long after,int limit){
