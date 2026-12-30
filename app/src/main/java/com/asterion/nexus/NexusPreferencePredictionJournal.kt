@@ -274,7 +274,7 @@ internal object NexusPreferencePredictionJournal {
      * audio, documents and unfamiliar media lacking a subject dimension.
      * Do not suppress their later genuine calibration, or equate them to
      * verified unfamiliar/known subjects. */
-    internal fun familiarityFilter(familiar:Boolean?):Pair<String,List<String>>=
+    internal fun familiarityFilter(familiar:Boolean?):Pair<String,List<String>> =
         if(familiar==null)"familiar_subject IS NULL" to emptyList()
         else "familiar_subject=?" to listOf(if(familiar)"1"else "0")
     private val adjustments=object:LinkedHashMap<FamilyKey,NexusPreferenceCalibration.Adjustment?>(64,0.75f,true){

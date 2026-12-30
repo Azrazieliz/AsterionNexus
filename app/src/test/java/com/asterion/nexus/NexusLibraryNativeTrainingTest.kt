@@ -151,14 +151,16 @@ class NexusLibraryNativeTrainingTest {
     }
 
     @Test fun executableTrainHasRealProfilesAndDoesNotMatchADifferentDerivative(){
-        val admitted=(1..8).map{"E0"+it}.toSet()
+        val admitted=(1..9).map{"E0"+it}.toSet()
         assertEquals(admitted,NexusInitialBaselines.profiles.keys.filter(NexusExecutableTraining::supports).toSet())
-        for(profile in admitted){
+        // E09 has an independent ordinary local self-training route,
+        // not an arbitrary matching Library derivative.
+        assertTrue(NexusExecutableTraining.supports("E09"))
+        for(profile in admitted-"E09"){
             assertTrue(NexusExecutableTraining.matches(profile,profile))
             for(other in (admitted+setOf("E09","K01","")).filter{it!=profile})
                 assertFalse(NexusExecutableTraining.matches(profile,other))
         }
-        assertFalse(NexusExecutableTraining.supports("E09"))
         assertFalse(NexusExecutableTraining.matches("E09","E09"))
         assertFalse(NexusExecutableTraining.supports("e01"))
     }

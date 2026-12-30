@@ -8,7 +8,9 @@ class NexusVoiceDirectMaterializationTest{
         assertFalse(NexusIntegratedLearning.requiresWriting("E06"))
         assertFalse(NexusIntegratedLearning.requiresWriting("E07"))
         assertFalse(NexusIntegratedLearning.requiresWriting("E09"))
-        for(profile in listOf("E01","E02","E03","E04","E05","E08"))
+        assertFalse(NexusIntegratedLearning.requiresWriting("E08"))
+        assertFalse(NexusIntegratedLearning.retainsWriting("E08",org.json.JSONObject().put("directRecognitionOnly",true)))
+        for(profile in listOf("E01","E02","E03","E04","E05"))
             assertTrue(profile,NexusIntegratedLearning.requiresWriting(profile))
     }
     @Test fun directEstimateCannotBeReusedWithAnUnexpectedInterpreter(){

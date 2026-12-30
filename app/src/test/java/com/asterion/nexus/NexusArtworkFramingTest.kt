@@ -25,7 +25,12 @@ class NexusArtworkFramingTest {
         assertArrayEquals(expected,crop.bytes(pixels,4,6))
     }
     @Test fun oldArtworkPlansStillReopenWithoutMutatingTheirRequestIdentity(){
-        val legacy=NexusArtworkPlan(frameFit="stretch/legacy",subjectReconciliation=false,observeLatentPreference=false,globalContextFusion=false,overlapEvidence=false,textureCodecAlternative=false,sharedFoundationLattice=false,analyticFoundation=false).wire()
+        // Actual historical wire had no newer feature fields. Construct
+        // that wire, not a new plan with today's later defaults enabled.
+        val legacy=JSONObject().put("schema","nexus.artwork-five-phases/1").put("candidates",3)
+            .put("steps",JSONObject.NULL).put("themeVersion",JSONObject.NULL).put("themeScores",JSONObject())
+            .put("preference",JSONObject.NULL)
+        assertEquals(NexusCorpusProtocol.canonical(legacy),NexusCorpusProtocol.canonical(NexusArtworkJobs.plan(legacy).wire()))
         assertFalse(legacy.has("frameFit"))
         assertEquals("stretch/legacy",NexusArtworkJobs.plan(legacy).frameFit)
         assertFalse(NexusArtworkJobs.plan(legacy).subjectReconciliation)

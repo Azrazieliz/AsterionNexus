@@ -7,7 +7,7 @@ import org.junit.Test
 
 class NexusCreatorObservationTest {
     private val p = NexusCorpusProtocol
-    private fun study() = JSONObject().put("schema", NexusCreatorSpans.SCHEMA)
+    private fun study() = JSONObject().put("schema", NexusCreatorSpans.SCHEMA).put("profile","E09")
         .put("proposal", JSONObject().put("acquisition", JSONObject().put("steps",16)
             .put("stages", JSONArray().put(JSONObject().put("weight",1)))))
         .put("samples", JSONArray((0..15).map { n ->
@@ -31,6 +31,21 @@ class NexusCreatorObservationTest {
         assertTrue(NexusCreatorTraining.observation(request, actual, 8).getBoolean("reportedOrdinalMatches"))
         actual.getJSONObject("last").remove("sample")
         assertFalse(NexusCreatorTraining.observation(request, actual, 8).getBoolean("reportedOrdinalMatches"))
+    }
+
+    @Test fun actualE08ShortWindowUsesBoundCursorAndEvidenceWithoutExpandingEnrollment() {
+        val request = study().put("profile","E08")
+        val samples = request.getJSONArray("samples")
+        while(samples.length() > 3) samples.remove(samples.length()-1)
+        val actual = progress()
+        actual.getJSONObject("last").put("evidence",JSONArray().put(p.digest("source-1")))
+        val before = p.canonical(actual)
+        val observed = NexusCreatorTraining.observation(request,actual,8)
+        assertEquals(1,observed.getInt("ordinal"))
+        assertEquals(p.digest("sample-1"),observed.getString("sampleSha256"))
+        assertEquals(before,p.canonical(actual))
+        request.put("profile","E09")
+        assertTrue(runCatching { NexusCreatorTraining.observation(request,actual,8) }.isFailure)
     }
 
     @Test fun changedCursorStageEvidenceOrEnrollmentIsNeverMatchedByAReportedIndex() {

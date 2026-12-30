@@ -89,7 +89,9 @@ class NexusGenesisWritingTest {
     }
 
     @Test fun partialReceiptMustBindActualPredecessorAndStageLocalSample() {
-        val q=selection()
+        // Native progress now binds the actual staged V2 request and its
+        // immutable explicit storage grant, not the pre-stage V1 input.
+        val q=NexusCreatorSpans(folder.newFolder("checkpoint-spans").canonicalFile).stage(selection()){}
         val first=q.getJSONArray("samples").getJSONObject(1)
         val request=p.digest(q)
         val signer=p.digest("host")
@@ -101,7 +103,7 @@ class NexusGenesisWritingTest {
             .put("loss",1).put("gradientNorm",1).put("evidence",first.getJSONArray("evidence"))
         val row=JSONObject().put("schema","asterion.initial-native-progress/2").put("storage","native-spans")
             .put("phase","private-component-acquisition").put("profile","E07").put("job",job)
-            .put("maximumStorageBytes",NexusCreatorSpans.MAX_BYTES).put("acquisitionPerformed",true)
+            .put("maximumStorageBytes",NexusCreatorSpans.maximum(q)).put("acquisitionPerformed",true)
             .put("complete",false).put("signerSha256",signer).put("requestSha256",request)
             .put("sourceRevision",request).put("previousSha256",previous).put("last",last).put("checkpoint",checkpoint)
             .put("qualityVerified",false).put("packageCreated",false).put("accepted",false)
@@ -111,7 +113,7 @@ class NexusGenesisWritingTest {
         fun check(receipt:JSONObject)=policy.checkpoint(q,receipt,8,request,signer,previous)
         check(row)
         for(change in listOf<(JSONObject)->Unit>(
-            {it.put("previousSha256",JSONObject.NULL)},{it.put("requestSha256",p.digest("foreign"))},
+            {it.put("maximumStorageBytes",NexusCreatorSpans.maximum(q)+1L)},{it.put("previousSha256",JSONObject.NULL)},{it.put("requestSha256",p.digest("foreign"))},
             {it.put("signerSha256",p.digest("foreign"))},{it.put("complete",true)},{it.put("accepted",true)},
             {it.getJSONObject("last").put("sample",0)}, {it.getJSONObject("last").put("stage","stage-1")},
             {it.getJSONObject("checkpoint").getJSONObject("cursors").put("stage-3",2)}

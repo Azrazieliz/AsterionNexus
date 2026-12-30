@@ -38,11 +38,17 @@ class NexusAnimationStudioPlanTest {
         assertFalse(legacy.json().has("studioRigTimeline"));assertEquals(legacy,E04Take.read(legacy.json()))
     }
     @Test fun directIllustrationAndMultipleMotionsDoNotNeedAPlan(){
-        val images=listOf(original('b'),original('c'));val roles=listOf(knowledge('d',"K06","Walk"),knowledge('e',"K06","Wind"))
+        val images=listOf(original('b'),original('c'));val roles=listOf(knowledge('d',"K06","Walk").put("visual",true),knowledge('e',"K06","Wind").put("visual",true))
         val take=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.REFERENCE,"",roles,images,4,24,true)
         assertTrue(take.shotMotion&&take.studioLoop);assertEquals(96,take.check());assertEquals(images.first(),take.shots.single().originalKeys.first().original)
         assertEquals(images.first(),take.shots.single().originalKeys.last().original);assertEquals(95,take.shots.single().originalKeys.last().frame)
         assertEquals(2,take.knowledge.size);assertEquals(take,E04Take.read(take.json()))
+    }
+    @Test fun motionNameOrTimingOnlyEvidenceDoesNotInventTrajectory(){
+        val timing=knowledge('a',"K06","Walk").put("motionPhaseIntent",true)
+        val take=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.PLANNED,"Walk.",listOf(timing),emptyList(),4,24,false)
+        assertFalse(take.shotMotion);assertFalse(take.studioMotionTimeline)
+        assertEquals(1,take.knowledge.size);assertEquals(take,E04Take.read(take.json()))
     }
     @Test fun explicitAuthoredMotionRendersOriginalResolutionWithoutLearnedScreenClock(){
         val source=E04Original("b".repeat(64),100,4096,2160,"image/png")
@@ -56,7 +62,7 @@ class NexusAnimationStudioPlanTest {
     @Test fun authoredCutsShareOneExactMotionPhaseWithoutChangingOldTakeWire(){
         val take=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.PLANNED,
             "The traveler begins walking.\n\nCut 2: A new camera sees the ongoing walk.",
-            listOf(knowledge('a',"K06","Walk")),emptyList(),12,24,true)
+            listOf(knowledge('a',"K06","Walk").put("visual",true)),emptyList(),12,24,true)
         assertEquals(2,take.shots.size);assertEquals(288,take.check());assertTrue(take.studioMotionTimeline)
         assertEquals(E04Take.FILM_MOTION_CLOCK,take.json().getString("studioMotionTimeline"))
         assertEquals(take,E04Take.read(take.json()))

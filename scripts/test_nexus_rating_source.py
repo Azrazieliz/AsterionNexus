@@ -101,8 +101,8 @@ class RatingSourceTest(unittest.TestCase):
     def test_suggestion_requires_current_scoped_metadata_without_mutating_owner_score(self):
         # The old display-only technical rating SQL was retired. Exercise
         # the actual source pin and exact personal learner input queried by
-        # the typed Gallery suggestion; technical preview quality is not a
-        # substitute when both learned models abstain.
+        # the typed Gallery suggestion; neither technical preview quality nor
+        # an unqualified residual replaces the shared authority.
         source = RUNTIME.split("fun nexusRetainedRatingAssessment(", 1)[1].split("private data class PersonalInput",1)[0]
         estimator = RUNTIME.split("private fun currentPreferenceSuggestion(",1)[1].split("private data class PreferenceEstimate",1)[0]
         sql = runtime_query("personalInput")
@@ -157,7 +157,9 @@ class RatingSourceTest(unittest.TestCase):
         self.assertIn("retainedOwnerArtworkRating(db,imageId,sourceUri)==owner",source)
         self.assertIn("preferenceWork(db,imageId,uri)==work",estimator)
         self.assertIn("predictionDisplay(work)",estimator)
-        self.assertIn("personalEstimate(context,db,imageId,uri)",estimator)
+        self.assertIn("it.prediction(work)",estimator)
+        self.assertIn("if(estimate.provisional||estimate.displayedConfidence !in 0.5..1.0)return null",estimator)
+        self.assertNotIn("personalEstimate(context,db,imageId,uri)",estimator)
         self.assertNotIn("automaticScore(",estimator)
         self.assertEqual(self.db.execute("SELECT rating FROM fusion_image_profiles").fetchone(), (-99,))
         self.assertNotIn("writableDatabase",source)

@@ -175,14 +175,23 @@ internal object NexusSelfTraining {
         require(owner.getString("id")==objective&&owner.getLong("generation")==generation)
         pauseCourse(c,profile,root)
     }
-    fun objectiveAllowsWork(c:Context,row:JSONObject):Boolean{
-        val owner=row.optJSONObject("ownedObjective")?:return true
-        return NexusPersistentIntent.learningMayExecute(c,owner.getString("id"),owner.getLong("generation"),
-            row.getString("profile"),courseRoot(row))
+    data class ObjectiveFence(val objective:String,val generation:Long,val profile:String,val courseRoot:String){
+        init{require(p.uuid.matches(objective)&&generation>0&&profile in profiles&&p.uuid.matches(courseRoot))}
+        /** The already verified course opening is immutable. A poll reads
+         * only the current durable objective, never the large signed course
+         * or its potentially multi-megabyte learning observations. */
+        fun permits(c:Context)=NexusPersistentIntent.learningMayExecute(c,objective,generation,profile,courseRoot)
     }
-    fun objectiveAllowsWork(c:Context,profile:String,id:String):Boolean=status(c,profile)?.let{
-        it.getString("id")==id&&objectiveAllowsWork(c,it)
-    }==true
+    data class WorkerOpening(val automatic:Boolean,val owner:ObjectiveFence?)
+    private fun objectiveFence(row:JSONObject):ObjectiveFence?{
+        val owner=row.optJSONObject("ownedObjective")?:return null
+        return ObjectiveFence(owner.getString("id"),owner.getLong("generation"),row.getString("profile"),courseRoot(row))
+    }
+    fun objectiveAllowsWork(c:Context,row:JSONObject)=objectiveFence(row)?.permits(c)?:true
+    fun workerOpening(c:Context,profile:String,id:String):WorkerOpening?{
+        val row=status(c,profile)?.takeIf{it.getString("id")==id&&it.getString("profile")==profile&&it.getString("phase") in active}?:return null
+        return WorkerOpening(automatic(row),objectiveFence(row))
+    }
     /** A genuine observed output defect can request another independent
      * local lab only inside an existing retained Train authority. Failed
      * production evidence is a reason to investigate, not teaching truth.
@@ -219,7 +228,6 @@ internal object NexusSelfTraining {
         schedule(c,row)
         return id
     }
-    fun automaticWork(c:Context,profile:String,id:String)=status(c,profile)?.let{it.optString("id")==id&&automatic(it)}==true
     internal fun localStudyAvailable(c:Context,profile:String):Boolean{
         if(profile !in deficitProfiles)return false
         val row=status(c,profile)?:return false
@@ -327,15 +335,25 @@ internal object NexusSelfTraining {
         save(c,profile,row);WorkManager.getInstance(c).cancelUniqueWork(name(row.getString("id")))
         row.optString("nativeJob").takeIf{it.isNotBlank()}?.let{NexusNativeAcquisitionJobs.pause(c,it)}
     }
-    private fun current(c:Context,row:JSONObject,s:CancellationSignal){
+    private fun current(c:Context,row:JSONObject,s:CancellationSignal):JSONObject{
         s.throwIfCanceled();val live=status(c,row.getString("profile"))
-        require(live!=null&&live.getString("id")==row.getString("id")&&live.getString("phase") in active){"Laboratory paused or superseded."}
+        require(live!=null&&live.getString("id")==row.getString("id")&&live.getString("phase") in active&&
+            courseRoot(live)==courseRoot(row)&&objectiveFence(live)==objectiveFence(row)){"Laboratory paused or superseded."}
         if(!objectiveAllowsWork(c,live))throw OperationCanceledException()
+        s.throwIfCanceled()
+        return live
+    }
+    @Synchronized private fun publishAccepted(c:Context,row:JSONObject,s:CancellationSignal,value:JSONObject){
+        // Reopen the real current signed course at the actual numerical
+        // parent publication boundary. A direct local pause/correction wins
+        // the same monitor; a changed owner objective fails the live fence.
+        current(c,row,s)
+        NexusPhoneReview.save(accepted(c,row.getString("profile")),value)
     }
     @Synchronized private fun record(c:Context,row:JSONObject,phase:String,message:String,s:CancellationSignal){
-        current(c,row,s)
-        if(row.getString("profile")=="E09")status(c,"E09")?.opt("creatorFutureEnabled")?.let{row.put("creatorFutureEnabled",it)}
-        if(row.getString("profile") in deficitProfiles)status(c,row.getString("profile"))?.opt("localFutureEnabled")?.let{row.put("localFutureEnabled",it)}
+        val live=current(c,row,s)
+        if(row.getString("profile")=="E09")live.opt("creatorFutureEnabled")?.let{row.put("creatorFutureEnabled",it)}
+        if(row.getString("profile") in deficitProfiles)live.opt("localFutureEnabled")?.let{row.put("localFutureEnabled",it)}
         row.put("phase",phase).put("message",message)
         save(c,row.getString("profile"),row)
         if(row.getString("profile")=="E09"&&phase=="complete")runCatching{NexusCreatorAutoStudy.noteCompletion(c,row)}
@@ -441,8 +459,9 @@ internal object NexusSelfTraining {
             val next=JSONObject().put("lab",id).put("nativeJob",nativeId).put("populationIdentity",populationIdentity)
                 .put("acquisition",JSONObject().put("job",g.job).put("requestDigest",receipt.getString("requestDigest")).put("sourceRevision",g.revision))
                 .put("development",development).put("sealed",sealed)
-            NexusPhoneReview.save(accepted(c,profile),next)
+            publishAccepted(c,row,s,next)
             val construction=NexusAnimationLabTrial.evaluate(c,nativeId,g,population,"construction",s)
+            current(c,row,s)
             row.put("verifiedOwnOutputRetained",NexusAnimationLabDataset.retainOwnOutput(c,construction,population,row.getJSONObject("approval").getJSONObject("body"),s))
             // A genuinely new independently checked construction work may
             // teach the next ordinary local course. A marginally improved
@@ -456,7 +475,7 @@ internal object NexusSelfTraining {
         }else{
             val retained=incumbent?.let(p::copy)?:JSONObject()
             retained.put("attemptedPopulationIdentity",populationIdentity).put("attemptedSourceRevision",g.revision).put("attemptedParentJob",parentId.orEmpty()).put("lastUnqualifiedCandidate",nativeId)
-            NexusPhoneReview.save(accepted(c,profile),retained)
+            publishAccepted(c,row,s,retained)
         }
         record(c,row,"complete",if(acceptedCandidate)"Actual editable spatial motion improved on independent local exercises; candidate retained for local learning. Artistic quality not established."
             else "Independent local motion tests did not establish improvement. Retained the previous numerical bank and private candidate.",s)
@@ -597,7 +616,7 @@ internal object NexusSelfTraining {
         correction?.let{next.put("geometryLabFocus",it)}
         if(acceptedCandidate){
             // Numerical parent only; this does not promote artistic quality.
-            NexusPhoneReview.save(accepted(c,profile),next)
+            publishAccepted(c,row,s,next)
             if(correction!=null){
                 nextSpatialRound(c,row,"E03","Correcting the actual locally measured geometry deficiency on independent originals",s)
                 return false
@@ -613,7 +632,7 @@ internal object NexusSelfTraining {
             val incumbent=parent?.takeUnless{it.optBoolean("researchOnly")}
             val retained=incumbent?.let(p::copy)?:JSONObject().put("curriculumVersion",population.getInt("curriculumVersion"))
             val failedCourse=if(incumbent==null)"no-focus"else courseIdentity
-            NexusPhoneReview.save(accepted(c,profile),retained.put("attemptedGeometryFocus",failedCourse)
+            publishAccepted(c,row,s,retained.put("attemptedGeometryFocus",failedCourse)
                 .put("attemptedGeometryPopulationIdentity",populationIdentity).put("attemptedGeometrySourceRevision",g.revision))
         }
         record(c,row,"complete",if(acceptedCandidate)"Native candidate retained as numerical parent after independent sealed structure test. Matched local development evidence retained; artistic quality remains unverified."
@@ -891,6 +910,7 @@ internal object NexusSelfTraining {
             current(c,row,s)
             if(improved){
                 NexusIntegratedExecutables.learning(c,profile,intake.job,"learned","Full Creator analytic holdout improved.",result)
+                current(c,row,s)
                 NexusIntegratedLearning.completed(c,profile,s)
                 // Relative learning trajectories may guide future diagnosis,
                 // but improvement in every independently held observation is
@@ -943,7 +963,7 @@ internal object NexusSelfTraining {
                     val old=state.optJSONArray("fullPairLearned")?.let{a->(0 until a.length()).map(a::getString).toSet()}.orEmpty()
                     state.put("fullPairLearned",JSONArray((old+fullSeen+NexusCreatorFullPair.learnedSources(pair)-actualRoots).sorted()))
                         .put("fullPairComparison",p.digest(tested)).put("fullPairJob",intake.job)
-                    NexusPhoneReview.save(accepted(c,profile),state)
+                    publishAccepted(c,row,s,state)
                 }
             }else{
                 NexusIntegratedExecutables.learning(c,profile,intake.job,"failed","Independent Creator comparison did not improve; previous usable edition retained.",result)
@@ -1022,7 +1042,7 @@ internal object NexusSelfTraining {
         row.put("comparison",tested).put("componentImproved",improved)
         if(improved){
             val terminal=NexusCreatorDrafts(c,id).exclusive{NexusCreatorTraining.creatorStructureTerminal(c,id,s)}
-            live();NexusPhoneReview.save(accepted(c,profile),JSONObject().put("lab",id).put("job",id)
+            publishAccepted(c,row,s,JSONObject().put("lab",id).put("job",id)
                 .put("comparison",p.digest(tested)).put("population",binding).put("parentPin",terminal)
                 .put("learned",JSONArray((learned+(0 until training.length()).mapNotNull{training.getJSONObject(it).optString("fileSha256").takeIf(p.sha::matches)}).sorted()))
                 .apply{row.optJSONObject("parent")?.optJSONArray("fullPairLearned")?.let{put("fullPairLearned",it)}})
@@ -1190,7 +1210,7 @@ internal object NexusSelfTraining {
             val acceptedRow=JSONObject().put("lab",id).put("parent",NexusVoiceIntake.Parent.read(terminal).wire())
                 .put("learned",JSONArray(roots)).put("comparison",p.digest(tested))
                 .apply{if(studio)put("capacityEdition","nexus.voice.studio48k.v3");if(spectral)put("acousticEdition","spectral/1")}
-            live();NexusPhoneReview.save(accepted(c,profile),acceptedRow)
+            publishAccepted(c,row,s,acceptedRow)
         }
         NexusSelfTrainingCoverage(c).use{
             it.mark(campaign,roots,approved)
@@ -1244,14 +1264,14 @@ class NexusSelfTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
     override fun doWork():Result{
         val c=applicationContext;val profile=inputData.getString("profile")?:return Result.failure()
         val id=inputData.getString("lab")?:return Result.failure()
-        val automatic=NexusSelfTraining.automaticWork(c,profile,id)
-        if(automatic&&!NexusInitiativePower.intensiveReady(c))return Result.retry()
-        val owned=NexusSelfTraining.status(c,profile)?.takeIf{it.getString("id")==id}?.has("ownedObjective")==true
-        if(owned&&!NexusSelfTraining.objectiveAllowsWork(c,profile,id))return Result.retry()
-        val power=if(automatic)NexusInitiativePower.watch(c,signal)else null
-        val authorityWatch=if(owned)Thread({
+        val opening=NexusSelfTraining.workerOpening(c,profile,id)?:return Result.success()
+        if(opening.automatic&&!NexusInitiativePower.intensiveReady(c))return Result.retry()
+        val owner=opening.owner
+        if(owner!=null&&!owner.permits(c))return Result.retry()
+        val power=if(opening.automatic)NexusInitiativePower.watch(c,signal)else null
+        val authorityWatch=if(owner!=null)Thread({
             try{while(!signal.isCanceled&&!Thread.currentThread().isInterrupted){
-                if(!NexusSelfTraining.objectiveAllowsWork(c,profile,id)){signal.cancel();break}
+                if(!owner.permits(c)){signal.cancel();break}
                 Thread.sleep(250L)
             }}catch(_:InterruptedException){ }
             catch(_:Exception){signal.cancel()}

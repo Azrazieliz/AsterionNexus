@@ -1,5 +1,4 @@
 package com.asterion.nexus
-import android.os.CancellationSignal
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import org.junit.Assert.*
@@ -7,9 +6,9 @@ import org.junit.Test
 class NexusLearningCapsuleCompressionTest {
     private val pass="exact-learning-checkpoint".toCharArray()
     private fun encode(raw:ByteArray,version:Int=2)=ByteArrayOutputStream().also{sink->
-        NexusLearningCapsule.encrypt(sink,pass,CancellationSignal(),version){it.write(raw)}
+        NexusLearningCapsule.encryptChecked(sink,pass,{},version){it.write(raw)}
     }.toByteArray()
-    private fun decode(bytes:ByteArray)=NexusLearningCapsule.decrypt(ByteArrayInputStream(bytes),pass,CancellationSignal()){it.readBytes()}
+    private fun decode(bytes:ByteArray)=NexusLearningCapsule.decryptChecked(ByteArrayInputStream(bytes),pass,{}){it.readBytes()}
     @Test fun exactCompressedAndLegacyFramesReopenIncludingRandomTail(){
         val raw=ByteArray(2*1024*1024+117)
         val random=ByteArray(65536);java.util.Random(13).nextBytes(random);random.copyInto(raw,raw.size-random.size)
@@ -34,5 +33,23 @@ class NexusLearningCapsuleCompressionTest {
         assertThrows(Exception::class.java){decode(changed)}
         assertThrows(Exception::class.java){decode(encoded.copyOf(encoded.size-1))}
         assertArrayEquals(raw,decode(encoded))
+    }
+    @Test fun cancellationReachesActualCryptoFrameBoundariesWithoutAcceptingPartialOutput(){
+        val raw=ByteArray(200000){it.toByte()}
+        val sink=ByteArrayOutputStream()
+        var checks=0
+        assertThrows(java.util.concurrent.CancellationException::class.java){
+            NexusLearningCapsule.encryptChecked(sink,pass,{
+                if(++checks>=5)throw java.util.concurrent.CancellationException()
+            }){it.write(raw)}
+        }
+        assertThrows(Exception::class.java){decode(sink.toByteArray())}
+        val stop=encode(raw)
+        var reads=0
+        assertThrows(java.util.concurrent.CancellationException::class.java){
+            NexusLearningCapsule.decryptChecked(ByteArrayInputStream(stop),pass,{
+                if(++reads>=5)throw java.util.concurrent.CancellationException()
+            }){it.readBytes()}
+        }
     }
 }

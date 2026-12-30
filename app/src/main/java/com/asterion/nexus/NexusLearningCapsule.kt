@@ -43,13 +43,13 @@ internal object NexusLearningCapsule {
             input.readInt()==CHUNK){"Unsupported encrypted learning checkpoint format"}
         return header(ByteArray(16).also(input::readFully),ByteArray(8).also(input::readFully),version)
     }
-    private fun key(password:CharArray,header:Header,signal:CancellationSignal):SecretKeySpec {
+    private fun key(password:CharArray,header:Header,checkCancellation:()->Unit):SecretKeySpec {
         require(password.size in 12..1024){"Use a checkpoint passphrase of at least 12 characters"}
-        signal.throwIfCanceled()
+        checkCancellation()
         val spec=PBEKeySpec(password,header.salt,ITERATIONS,256)
         try {
             val raw=SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
-            try { signal.throwIfCanceled();return SecretKeySpec(raw,"AES") }
+            try { checkCancellation();return SecretKeySpec(raw,"AES") }
             finally { raw.fill(0) }
         } finally { spec.clearPassword() }
     }
@@ -89,7 +89,7 @@ internal object NexusLearningCapsule {
         check(at==size)
     }
     private class Encrypted(val out:DataOutputStream,val key:SecretKeySpec,val header:Header,
-                            val signal:CancellationSignal):OutputStream() {
+                            val checkCancellation:()->Unit):OutputStream() {
         private val buffer=ByteArray(CHUNK)
         private val packed=ByteArray(CHUNK)
         private val shuffled=ByteArray(CHUNK)
@@ -100,7 +100,7 @@ internal object NexusLearningCapsule {
         private var total=0L
         private var done=false
         private fun frame(final:Boolean=false) {
-            signal.throwIfCanceled();check(!done)
+            checkCancellation();check(!done)
             if(size==0&&!final)return
             require(total<=MAX_PLAIN-size)
             var stored=size;var data=buffer;var codec=0
@@ -124,7 +124,7 @@ internal object NexusLearningCapsule {
                         if(compressor.finished()&&other in 1 until stored){stored=other;data=alternate;codec=word}
                     }
                 }
-                signal.throwIfCanceled()
+                checkCancellation()
             }
             val result=cipher(Cipher.ENCRYPT_MODE,key,header,index,total,size,stored,codec).doFinal(data,0,stored)
             out.writeInt(size);if(header.version!=LEGACY_VERSION)out.writeInt(stored)
@@ -137,7 +137,7 @@ internal object NexusLearningCapsule {
         override fun write(bytes:ByteArray,offset:Int,length:Int) {
             if(offset<0||length<0||offset>bytes.size-length)throw IndexOutOfBoundsException()
             check(!done);var pos=offset;var left=length
-            while(left>0){signal.throwIfCanceled();val n=minOf(left,CHUNK-size)
+            while(left>0){checkCancellation();val n=minOf(left,CHUNK-size)
                 bytes.copyInto(buffer,size,pos,pos+n);size+=n;pos+=n;left-=n
                 if(size==CHUNK)frame()}
         }
@@ -145,7 +145,7 @@ internal object NexusLearningCapsule {
         fun discard() { buffer.fill(0);packed.fill(0);shuffled.fill(0);alternate.fill(0);compressor.end() }
     }
     private class Decrypted(val input:DataInputStream,val key:SecretKeySpec,val header:Header,
-                            val signal:CancellationSignal):InputStream() {
+                            val checkCancellation:()->Unit):InputStream() {
         private var buffer=ByteArray(0)
         private var at=0
         private var index=0L
@@ -154,7 +154,7 @@ internal object NexusLearningCapsule {
         private fun fill():Boolean {
             if(at<buffer.size)return true
             if(done)return false
-            signal.throwIfCanceled();buffer.fill(0)
+            checkCancellation();buffer.fill(0)
             val count=input.readInt();require(count in 0..CHUNK&&total<=MAX_PLAIN-count){"Invalid encrypted checkpoint extent"}
             val stored=if(header.version==LEGACY_VERSION)count else input.readInt()
             require(if(count==0)stored==0 else stored in 1..count){"Invalid compressed checkpoint extent"}
@@ -168,7 +168,7 @@ internal object NexusLearningCapsule {
                 try{
                     inflater.setInput(clear);var written=0
                     while(written<count&&!inflater.finished()){
-                        signal.throwIfCanceled();val n=inflater.inflate(decoded,written,count-written)
+                        checkCancellation();val n=inflater.inflate(decoded,written,count-written)
                         require(n>0){"Incomplete compressed checkpoint frame"};written+=n
                     }
                     require(written==count&&inflater.finished()&&inflater.remaining==0){"Compressed checkpoint frame differs from its authenticated extent"}
@@ -189,16 +189,23 @@ internal object NexusLearningCapsule {
         fun finish(){require(read()==-1){"Unexpected encrypted checkpoint entries"};check(done)}
         fun discard(){buffer.fill(0)}
     }
-    fun <T> encrypt(output:OutputStream,password:CharArray,signal:CancellationSignal,version:Int=VERSION,write:(DataOutputStream)->T):T {
+    fun <T> encrypt(output:OutputStream,password:CharArray,signal:CancellationSignal,version:Int=VERSION,write:(DataOutputStream)->T):T =
+        encryptChecked(output,password,signal::throwIfCanceled,version,write)
+    /** Same exact codec on Android and host. The platform wrapper always
+     * passes the live cancellation signal; host tests exercise the real
+     * cryptographic implementation without Android's mock-only constructor. */
+    internal fun <T> encryptChecked(output:OutputStream,password:CharArray,checkCancellation:()->Unit,version:Int=VERSION,write:(DataOutputStream)->T):T {
         val random=SecureRandom();val header=header(ByteArray(16).also(random::nextBytes),ByteArray(8).also(random::nextBytes),version)
-        val key=key(password,header,signal);val out=DataOutputStream(output);out.write(header.bytes)
-        val stream=Encrypted(out,key,header,signal)
+        val key=key(password,header,checkCancellation);val out=DataOutputStream(output);out.write(header.bytes)
+        val stream=Encrypted(out,key,header,checkCancellation)
         try { val value=write(DataOutputStream(stream));stream.finish();return value }
         finally { stream.discard() }
     }
-    fun <T> decrypt(input:InputStream,password:CharArray,signal:CancellationSignal,read:(DataInputStream)->T):T {
-        val source=DataInputStream(input);val header=readHeader(source);val key=key(password,header,signal)
-        val stream=Decrypted(source,key,header,signal)
+    fun <T> decrypt(input:InputStream,password:CharArray,signal:CancellationSignal,read:(DataInputStream)->T):T =
+        decryptChecked(input,password,signal::throwIfCanceled,read)
+    internal fun <T> decryptChecked(input:InputStream,password:CharArray,checkCancellation:()->Unit,read:(DataInputStream)->T):T {
+        val source=DataInputStream(input);val header=readHeader(source);val key=key(password,header,checkCancellation)
+        val stream=Decrypted(source,key,header,checkCancellation)
         try { val value=read(DataInputStream(stream));stream.finish();return value }
         finally { stream.discard() }
     }

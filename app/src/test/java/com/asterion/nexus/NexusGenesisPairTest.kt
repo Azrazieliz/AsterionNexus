@@ -57,6 +57,10 @@ class NexusGenesisPairTest{
         val grant=parseLower(lowering(),200)
         assertEquals(listOf(resolver,target),grant.lockOrder)
         assertEquals(8L shl 30,grant.lowering!!.maximum)
+        // The signed byte grant now follows the exact portable storage
+        // range rather than the old 8 GiB demonstration ceiling.
+        val expanded=parseLower(lowering().put("maximumSourceBytes",(8L shl 30)+1))
+        assertEquals((8L shl 30)+1,expanded.lowering!!.maximum)
         assertTrue(runCatching{parseLower(selection())}.isFailure)
         assertTrue(runCatching{parse(lowering())}.isFailure)
         assertTrue(runCatching{parseLower(lowering(),500)}.isFailure)
@@ -66,7 +70,7 @@ class NexusGenesisPairTest{
             {it.put("schema","asterion.initial-native-resolver-pair/1")},
             {it.put("namespace",resolver)},{it.put("namespace",target)},
             {it.put("authorityEpoch",-1)},{it.put("authorityEpoch","0")},
-            {it.put("maximumSourceBytes",0)},{it.put("maximumSourceBytes",(8L shl 30)+1)},
+            {it.put("maximumSourceBytes",0)},{it.put("maximumSourceBytes",NexusCreatorSpans.STORAGE_LIMIT+1)},
             {it.put("heldOutSha256",JSONArray().put("0".repeat(64)))},
             {it.getJSONArray("heldOutSha256").put("2".repeat(64))},
             {it.getJSONArray("heldOutSha256").put("1".repeat(64))},

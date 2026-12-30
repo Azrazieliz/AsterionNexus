@@ -67,13 +67,13 @@ class NexusFullAcquisitionTest {
             val route = checkNotNull(host.route(profile))
             val roots = route.roles.indices.map { NexusCorpusProtocol.digest("original-$it") }
             val perRole=if(profile=="E08")roots.size else 1
-            val selection = JSONObject().put("job","synthetic").put("schema",NexusCreatorSpans.SCHEMA)
+            val selection = JSONObject().put("job","synthetic").put("profile",profile).put("schema",NexusCreatorSpans.SCHEMA)
                 .put("authority",JSONObject().put("maximumStorageBytes",NexusCreatorSpans.MAX_BYTES).put("originals",JSONArray(roots)))
                 .put("samples",JSONArray(route.roles.indices.flatMap { stage->
                     (0 until perRole).map { ordinal->JSONObject().put("stage","stage-$stage")
                         .put("evidence",JSONArray(listOf(roots[if(profile=="E08")ordinal else stage]))) }
                 }))
-                .put("proposal",JSONObject().put("acquisition",JSONObject().put("stages",JSONArray(route.roles.map{JSONObject().put("weight",1)})))
+                .put("proposal",JSONObject().put("acquisition",JSONObject().put("checkpoint_every",route.slice).put("stages",JSONArray(route.roles.map{JSONObject().put("weight",1)})))
                     .put("architecture",JSONObject().put("parameters",JSONObject().put("a",1)).put("source",JSONObject())))
             for (step in route.slice..route.steps step route.slice) {
                 val index = (step - 1) % route.roles.size

@@ -10,14 +10,15 @@ class NexusMatrixDeviceCheckTest {
     private val settings = NexusLearningExperiment
 
     private fun draft() = JSONObject().put("profile","E05").put("authority",JSONObject())
-        .put("proposal",JSONObject().put("acquisition",JSONObject().put("device","cpu")))
+        .put("proposal",JSONObject().put("acquisition",JSONObject().put("device","cpu"))
+            .put("architecture",JSONObject().put("source",JSONObject())))
 
     private fun native() = draft().also { request ->
         request.getJSONObject("authority").put(checks.FIELD,checks.GPU)
         checks.bindPlan(request,null)
     }
 
-    @Test fun defaultRemainsCpuAndCampaignChoiceCannotLeakOrRebindOnResume() {
+    @Test fun ordinaryHeterogeneousTrainingAndExperimentChoiceCannotLeakOrRebindOnResume() {
         settings.matrix("E05",checks.GPU)
         try {
             val frozen = settings.campaignSettings("E05")
@@ -35,7 +36,15 @@ class NexusMatrixDeviceCheckTest {
             assertEquals(checks.BOTH,second.getJSONObject("authority").get(checks.FIELD))
             val ordinary = draft()
             settings.bind(ordinary,null)
-            assertTrue(NexusCorpusProtocol.same(draft(),ordinary))
+            assertFalse(ordinary.getJSONObject("authority").has(checks.FIELD))
+            assertEquals(NexusTrainingAcceleration.MODE,ordinary.getJSONObject("authority").get(NexusTrainingAcceleration.FIELD))
+            assertEquals("native",ordinary.getJSONObject("proposal").getJSONObject("acquisition").getString("device"))
+            // A historical signed CPU run remains frozen, not silently
+            // migrated into the fresh default policy.
+            val old=draft()
+            val oldResumed=draft()
+            settings.bind(oldResumed,old)
+            assertTrue(NexusCorpusProtocol.same(old,oldResumed))
         } finally {
             settings.matrix("E05",null)
         }

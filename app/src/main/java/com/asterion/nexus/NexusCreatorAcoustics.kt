@@ -113,7 +113,7 @@ internal class NexusCreatorAcoustics {
             }
             fields.put("acousticMedia", tensor(listOf(1, 1, n)).put("values", JSONArray(prefix)))
             if(window.projection!=null)fields.put("media",tensor(listOf(1,1,n)).put("values",JSONArray(prefix)))
-                .put("laterAcoustics", tensor(listOf(1, n / stride, width)).put("values", target))
+            fields.put("laterAcoustics", tensor(listOf(1, n / stride, width)).put("values", target))
             manifest.put(JSONObject().put("sourceSha256", window.sha).put("sampleRate", window.hz)
                 .put("sourceFrames", window.frames).put("sourceChannels", window.channels)
                 .put("firstFrame", window.split - n).put("frames", n).put("targetStart", window.split)

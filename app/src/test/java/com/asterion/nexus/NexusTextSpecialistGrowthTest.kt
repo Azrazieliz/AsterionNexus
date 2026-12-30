@@ -19,7 +19,15 @@ class NexusTextSpecialistGrowthTest{
         assertTrue(p.capacity.newParameters>0);assertTrue(p.capacity.depth>1)
         val c=p.plan.getJSONArray("components").getJSONObject(0)
         assertTrue(c.getBoolean("deepResidual"));assertTrue(c.getBoolean("optionalSpecialist"))
-        assertEquals(NexusCapacityGrowthPlanner.deepParameters(p.primary.channels,p.capacity.width.toLong(),p.capacity.depth.toLong()),p.capacity.newParameters)
+        // Count each actual native shared projection once. Contextual
+        // branches add factorized Q/K/V/out and may factorize the hidden
+        // feed-forward matrix; the obsolete dense-only formula misses both.
+        val w=p.capacity.width.toLong();val layers=p.capacity.depth-1L
+        val rank=c.optLong("attentionRank",0L);val hidden=c.optLong("hiddenRank",0L)
+        val feedForward=if(hidden>0)2*w*hidden else w*w
+        val expected=p.primary.channels+2*p.primary.channels*w+layers*(feedForward+w+4*w*rank)
+        assertEquals(p.capacity.attentionRank.toLong(),rank);assertEquals(p.capacity.hiddenRank.toLong(),hidden)
+        assertEquals(expected,p.capacity.newParameters)
         return p
     }
     @Test fun writingUsesActualServingAndTeachingMirrors(){
