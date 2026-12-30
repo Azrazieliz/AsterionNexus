@@ -24,7 +24,50 @@ internal class NexusOriginalMotionRasters private constructor(
     private var next=0
     private var total=0L
     private var extent:Pair<Int,Int>?=null
+    private val rosterFile=File(directory,"motion-roster.ndjson")
+    private val rosterHash=MessageDigest.getInstance("SHA-256")
+    private var rosterBytes=0L
+    private var rosterPin:JSONObject?=null
     override fun close(){lease.close()}
+    fun roster():JSONObject{
+        rosterPin?.let{return it}
+        require(next>=4&&rosterFile.isFile&&rosterFile.length()==rosterBytes)
+        RandomAccessFile(rosterFile,"rw").use{it.fd.sync()}
+        return JSONObject().put("frames",next).put("bytes",rosterBytes).put("sha256",NexusCorpusProtocol.hex(rosterHash.digest())).put("packMaximum",minOf((ceiling-total).coerceAtLeast(0),NexusPhoneBudget.spendable(directory))).also{rosterPin=it}
+    }
+    /** Actual generated pack stays in the scoped lease until the ordinary
+     * signed writer has consumed verified contiguous byte ranges. */
+    fun bind(candidate:JSONObject,maximum:Long,signal:CancellationSignal):org.json.JSONArray{
+        val p=NexusCorpusProtocol
+        require(candidate.getString("derivative")=="K06"&&candidate.getJSONObject("motionPack").getString("rosterSha256")==roster().getString("sha256"))
+        val file=File(directory,"motion-issued.pack");val bytes=candidate.getJSONObject("motionPack").getLong("bytes")
+        require(bytes in 1..minOf(maximum,roster().getLong("packMaximum"))&&file.canonicalFile==file&&file.isFile&&file.length()==bytes)
+        val chunks=candidate.getJSONArray("chunks");val assembled=org.json.JSONArray();var offset=0L
+        val declared=candidate.getJSONArray("ownedRoots").let{a->(0 until a.length()).map(a::getString).toSet()}
+        val seen=HashSet<String>()
+        val domain=p.utf8("chunk/v1/")+byteArrayOf(6,0)
+        RandomAccessFile(file,"r").use{input->
+            val buffer=ByteArray(65536)
+            for(i in 0 until chunks.length()){
+                signal.throwIfCanceled();val row=chunks.getJSONObject(i)
+                require(row.keys().asSequence().toSet()==setOf("kind","motionPackOffset","length","expectedDigest","expectedSha256")&&row.getInt("kind")==6&&row.getLong("motionPackOffset")==offset)
+                val n=row.getLong("length");require(n in 1..(bytes-offset))
+                val raw=MessageDigest.getInstance("SHA-256");val native=MessageDigest.getInstance("SHA-256")
+                val prefix=java.nio.ByteBuffer.allocate(16+domain.size).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                    .putLong(domain.size.toLong()).put(domain).putLong(n).array()
+                native.update(p.utf8("ASTERION\u0000SHA256\u0000"));native.update(prefix)
+                var left=n
+                while(left>0){signal.throwIfCanceled();val count=minOf(buffer.size.toLong(),left).toInt();input.readFully(buffer,0,count);raw.update(buffer,0,count);native.update(buffer,0,count);left-=count}
+                require(p.hex(raw.digest())==row.getString("expectedSha256")&&p.hex(native.digest())==row.getString("expectedDigest")&&row.getString("expectedDigest") in declared)
+                seen+=row.getString("expectedDigest")
+                assembled.put(JSONObject().put("kind",6).put("path",file.path).put("offset",offset).put("length",n)
+                    .put("expectedDigest",row.getString("expectedDigest")).put("expectedSha256",row.getString("expectedSha256")))
+                offset+=n
+            }
+            require(offset==bytes&&input.read()==-1&&seen==declared)
+        }
+        return assembled
+    }
     fun witness():JSONObject=JSONObject().put("capsule",lease.directory.name).put("source",directory.name)
 
     @Suppress("DEPRECATION")
@@ -111,9 +154,15 @@ internal class NexusOriginalMotionRasters private constructor(
             signal.throwIfCanceled()
             extent=shape
             total+=bytes
-            return JSONObject().put("ordinal",next++).put("sha256",sourceSha)
+            val descriptor=JSONObject().put("ordinal",next).put("sha256",sourceSha)
                 .put("rasterSha256",NexusCorpusProtocol.hex(digest.digest())).put("bytes",bytes)
                 .put("width",w).put("height",h)
+            check(rosterPin==null)
+            val row=NexusCorpusProtocol.utf8(JSONObject().put("preview",preview).put("raster",descriptor).toString()+"\n")
+            require(row.size.toLong()<=minOf(ceiling-total,NexusPhoneBudget.spendable(directory)))
+            rosterFile.appendBytes(row);rosterHash.update(row);rosterBytes=Math.addExact(rosterBytes,row.size.toLong())
+            total=Math.addExact(total,row.size.toLong());next=Math.incrementExact(next)
+            return descriptor
         }finally{decoder.recycle()}
     }
 

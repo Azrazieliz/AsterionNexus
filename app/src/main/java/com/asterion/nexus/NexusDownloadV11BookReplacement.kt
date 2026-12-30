@@ -82,7 +82,7 @@ internal object NexusDownloadV11BookReplacement {
             require(sourceSha.matches(Regex("[0-9a-f]{64}"))&&sourceBytes>0&&m.sha256?.let{it.equals(sourceSha,true)}!=false&&m.bytes?.let{it==sourceBytes}!=false)
             JSONObject().put("id",m.id).put("sha256",sourceSha).put("bytes",sourceBytes)
         })
-        val generatedJoin=output.mime=="application/epub+zip"&&w.members.size>1&&w.members.all{it.name.endsWith(".epub",true)}
+        val generatedJoin=meta.optJSONObject("actualArchiveChapterComparison")==null&&output.mime=="application/epub+zip"&&w.members.size>1&&w.members.all{it.name.endsWith(".epub",true)}
         meta.put("bookGeneratedJoin",generatedJoin)
         meta.put("bookWork",w.id).put("bookIdentity",w.identity).put("bookEdition",w.edition).put("bookSourceRoster",source)
         val predecessors=store.bookPredecessors(w.id).filter{it.receipt.sha256!=sha}

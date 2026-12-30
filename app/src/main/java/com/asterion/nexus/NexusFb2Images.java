@@ -76,6 +76,26 @@ final class NexusFb2Images implements NexusFictionBookText.Assets,Closeable {
         }
         db.setTransactionSuccessful();db.endTransaction();transaction=false;sealed=true;
     }
+    /** Exact ordinal/fragment binding for a private reading-edition
+     * projection. A second parser must consume every source occurrence in
+     * order; duplicate uses of one raster remain distinct occurrences. */
+    static final class ProjectionAsset {
+        final File file;final String mime;final long ordinal,bytes;
+        ProjectionAsset(File file,String mime,long ordinal,long bytes){this.file=file;this.mime=mime;this.ordinal=ordinal;this.bytes=bytes;}
+    }
+    synchronized long referenceCount(){if(!sealed||closed)throw new IllegalStateException("Unsealed FictionBook assets");return ordinal;}
+    synchronized ProjectionAsset projectionAsset(long occurrence,String href)throws IOException{
+        if(!sealed||closed||occurrence<=0||href==null||!href.startsWith("#"))
+            throw new IOException("FictionBook projection image unavailable");
+        try(Cursor row=db.rawQuery("SELECT a.ordinal,a.mime,a.bytes,r.id FROM refs r JOIN assets a ON a.id=r.id WHERE r.ordinal=?",
+                new String[]{Long.toString(occurrence)})){
+            if(!row.moveToFirst()||!href.substring(1).equals(row.getString(3)))
+                throw new IOException("FictionBook image occurrence order changed");
+            File actual=assetFile(row.getLong(0));long bytes=row.getLong(2);
+            if(bytes<=0||!actual.isFile()||actual.length()!=bytes)throw new IOException("FictionBook raster changed");
+            return new ProjectionAsset(actual,row.getString(1),row.getLong(0),bytes);
+        }
+    }
     private File assetFile(long index){return new File(directory,"fb2-raster-"+index);}
     private static boolean signature(File file,String mime)throws IOException{
         byte[] b;try(InputStream input=new FileInputStream(file)){b=input.readNBytes(12);}

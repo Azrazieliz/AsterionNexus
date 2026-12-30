@@ -3023,6 +3023,42 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         }finally{db.endTransaction();}
         notifyCatalogueChanged();
     }
+    /** Provider-acknowledged policy departure, fenced by the selected
+     * modification clock as well as identity/content. A known moved or
+     * restored same-ID observation must not retire that current object. */
+    public boolean noteFileDepartureRevision(String scope,String path,long fsId,long size,String md5,long modified)throws java.io.IOException{
+        if(fsId<=0||size<=0||modified<=0||md5==null||!md5.matches("[0-9a-f]{32}")||path==null||
+            !path.startsWith("/")||path.endsWith("/")||scope==null||!scope.equals(connectedScope()))
+            throw new java.io.IOException("Cloud identity changed");
+        SQLiteDatabase db=getWritableDatabase();boolean exact=true;
+        db.beginTransactionNonExclusive();
+        try{
+            State latest=state(db,scope);int gen=latest.active>0?latest.active:latest.building;
+            if(gen>0){
+                String[] identity={scope,Integer.toString(gen),Long.toString(fsId)};
+                try(Cursor rows=db.rawQuery("SELECT path,size,modified,checksum,folder FROM objects WHERE scope=? AND generation=? AND fs_id=?",identity)){
+                    int count=0;
+                    while(rows.moveToNext()){
+                        count++;
+                        String checksum=rows.getString(3);
+                        if(count>1||!path.equals(rows.getString(0))||rows.getLong(1)!=size||rows.getLong(2)!=modified||
+                            (checksum!=null&&!checksum.isEmpty()&&!md5.equalsIgnoreCase(checksum))||rows.getInt(4)!=0){exact=false;break;}
+                    }
+                }
+                if(exact&&android.database.DatabaseUtils.longForQuery(db,
+                    "SELECT count(*) FROM objects WHERE scope=? AND generation=? AND path=? AND fs_id=?",
+                    new String[]{scope,Integer.toString(gen),path,Long.toString(fsId)})==1){
+                    if(android.database.DatabaseUtils.longForQuery(db,
+                        "SELECT count(*) FROM objects WHERE scope=? AND generation=? AND path>=? AND path<?",
+                        new String[]{scope,Integer.toString(gen),path+"/",path+"0"})>0)exact=false;
+                    else retireLocation(db,scope,gen,path);
+                }
+                invalidateDirectory(db,scope,gen,parentPath(path));
+            }
+            cloud.requireScope(scope);db.setTransactionSuccessful();
+        }finally{db.endTransaction();}
+        notifyCatalogueChanged();return exact;
+    }
     /** Keep recursive search accurate after a confirmed owner operation. */
     public void noteDeleted(String expectedScope,String oldPath){
         if(expectedScope==null||!expectedScope.equals(connectedScope()))return;

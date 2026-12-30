@@ -16,6 +16,12 @@ const NARRATIVE:&str="nexus.writing-library-derived-course/2";
 const BOUNDARY:&str="Source-derived transition and masked span studies v2;";
 const SCENE:&str="nexus.writing-library-derived-course/3";
 const SCENE_BOUNDARY:&str="Source-derived cross-scene retention and masked span studies v3;";
+const EXPANDED:&str="nexus.writing-library-derived-course/4";
+const EXPANDED_BOUNDARY:&str="Source-derived exact full transition spans and masked studies v4;";
+const EXPANDED_SCENE:&str="nexus.writing-library-derived-course/5";
+const EXPANDED_SCENE_BOUNDARY:&str="Source-derived exact full cross-scene spans and masked studies v5;";
+fn expanded(schema:Option<&str>)->bool{matches!(schema,Some(EXPANDED|EXPANDED_SCENE))}
+fn cue(text:&str,tail:bool,full:bool)->&str{if full{text}else{clip(text,tail)}}
 const SEPARATORS:&str=" .,!?:;()[]{}<>\"'\\/|\t\r\n—–…、。！？：；「」『』（）";
 fn runs(text:&str)->Vec<&str>{text.split(|ch|SEPARATORS.contains(ch)).filter(|s|!s.is_empty()).collect()}
 fn clip(text:&str,tail:bool)->&str{
@@ -38,22 +44,22 @@ fn quote(text:&str)->String{
 fn parser_prefix(text:&str)->String{
     format!("{{\"clauses\":[{{\"span\":{{\"start\":0,\"end\":{},\"text\":{}}},\"claims\":",text.chars().count(),quote(text))
 }
-fn damaged(text:&str,prior:&str,i:usize)->String{
+fn damaged(text:&str,prior:&str,i:usize,full:bool)->String{
     let middle=text.char_indices().nth(text.chars().count()/2).map(|(i,_)|i).unwrap_or(text.len());
     let(a,z)=text.split_at(middle);
-    let value=match i%3{0=>format!("{z}{a}"),1=>format!("{a}[gap]"),_=>format!("{}{z}",clip(prior,true))};
+    let value=match i%3{0=>format!("{z}{a}"),1=>format!("{a}[gap]"),_=>format!("{}{z}",cue(prior,true,full))};
     if value==text||value.trim().is_empty(){format!("[gap]{text}")}else{value}
 }
-fn narrative_row(a:&str,z:&str,i:usize,role:&mut [Vec<String>;4]){
+fn narrative_row(a:&str,z:&str,i:usize,role:&mut [Vec<String>;4],full:bool){
     let x=runs(a);let y=runs(z);let mut repeated=Vec::new();
     for token in &x{if y.contains(token)&&!repeated.contains(token){repeated.push(*token);}}
     // Prefer the first longest exact repeated run, as in the host.
     let mut best="";for token in &repeated{if token.len()>best.len(){best=token;}}
-    let repeat_cue=clip(best,false);
-    let first=clip(y.first().copied().unwrap_or(z),false);
-    let last=clip(y.last().copied().unwrap_or(z),true);
-    let previous=clip(x.last().copied().unwrap_or(a),true);
-    let next_new=clip(y.iter().copied().find(|t|!x.contains(t)).unwrap_or(""),false);
+    let repeat_cue=cue(best,false,full);
+    let first=cue(y.first().copied().unwrap_or(z),false,full);
+    let last=cue(y.last().copied().unwrap_or(z),true,full);
+    let previous=cue(x.last().copied().unwrap_or(a),true,full);
+    let next_new=cue(y.iter().copied().find(|t|!x.contains(t)).unwrap_or(""),false,full);
     let new=y.iter().copied().filter(|t|!x.contains(t)).collect::<BTreeSet<_>>().len();
     let overlap=if repeated.is_empty(){"no exact shared runs".to_owned()}else{format!("repeat [{repeat_cue}]")};
     let lead=format!("Continue from [{a}]. Plan the next presentation.");
@@ -67,12 +73,12 @@ fn narrative_row(a:&str,z:&str,i:usize,role:&mut [Vec<String>;4]){
     role[0].extend([lead.clone(),z.to_owned()]);
     role[1].extend([lead,plan,revised,parser_prefix(z)]);
     role[2].extend([premise,statement,label.to_owned()]);
-    role[3].extend([damaged(z,a,i),z.to_owned(),format!("[{a}] then [{z}]")]);
+    role[3].extend([damaged(z,a,i,full),z.to_owned(),format!("[{a}] then [{z}]")]);
 }
-fn scene_row(earlier:&str,a:&str,z:&str,i:usize,role:&mut [Vec<String>;4]){
+fn scene_row(earlier:&str,a:&str,z:&str,i:usize,role:&mut [Vec<String>;4],full:bool){
     let lead=format!("Earlier [{earlier}]; later [{a}] [{z}]. Recover the earlier complete span.");
-    let plan=format!("Select earlier [{}], not later [{}].",clip(earlier,false),clip(a,false));
-    let revised=format!("Restore earlier span ending [{}]; retain later [{}] separately.",clip(earlier,true),clip(z,true));
+    let plan=format!("Select earlier [{}], not later [{}].",cue(earlier,false,full),cue(a,false,full));
+    let revised=format!("Restore earlier span ending [{}]; retain later [{}] separately.",cue(earlier,true,full),cue(z,true,full));
     let premise=if i%3==2{format!("Observed complete earlier span [{earlier}]; later spans unspecified.")}
         else{format!("Observed complete earlier span [{earlier}], later span [{a}]; other complete spans are unspecified.")};
     let (statement,label)=match i%3{
@@ -85,19 +91,20 @@ fn scene_row(earlier:&str,a:&str,z:&str,i:usize,role:&mut [Vec<String>;4]){
     role[3].extend([format!("Earlier [{a}]"),earlier.to_owned(),format!("Earlier [{earlier}]; later [{a}] [{z}].")]);
 }
 pub(crate) fn selected(request:&Value)->bool{
-    request["profile"]=="E07"&&matches!(request["proposal"]["architecture"]["source"]["libraryDerivedWriting"]["schema"].as_str(),Some(NARRATIVE|SCENE))
+    request["profile"]=="E07"&&matches!(request["proposal"]["architecture"]["source"]["libraryDerivedWriting"]["schema"].as_str(),Some(NARRATIVE|SCENE|EXPANDED|EXPANDED_SCENE))
 }
 pub(super) fn verify(proof:&Value,studies:&Value,b:&mut Budget<'_>)->Result<Value>{
-    let cross=proof["schema"]==SCENE;let narrative=proof["schema"]==NARRATIVE||cross;
+    let full=expanded(proof["schema"].as_str());let cross=proof["schema"]==SCENE||proof["schema"]==EXPANDED_SCENE;
+    let narrative=proof["schema"]==NARRATIVE||proof["schema"]==EXPANDED||cross;
     if !(narrative||proof["schema"]==LEGACY)||operative::field(proof,"account")?.parse::<crate::neutral::identity::NamespaceId>().is_err(){
         return Err("E_EVIDENCE: source-derived Writing course".into());
     }
     pin(proof,"approval")?;pin(&proof["foundation"],"checkpointSha256")?;
-    let rows=proof["rows"].as_array().filter(|v|!v.is_empty()&&(!narrative||v.len()<=4)).ok_or("E_EVIDENCE: actual Writing source windows")?;
+    let rows=proof["rows"].as_array().filter(|v|!v.is_empty()&&(!narrative||full||v.len()<=4)).ok_or("E_EVIDENCE: actual Writing source windows")?;
     let mut roots=BTreeSet::new();let mut projection=BTreeSet::new();
     let mut regions=BTreeMap::<String,(String,Vec<(u64,u64)>)>::new();let mut pairs=BTreeSet::new();
     let mut role:[Vec<String>;4]=std::array::from_fn(|_|Vec::new());
-    let mut cross_scenes=0usize;
+    let mut cross_scenes=0usize;let mut held=0u64;
     for (i,row) in rows.iter().enumerate(){
         b.check()?;let source=&row["source"];let root=pin(source,"originalSha256")?;
         if !roots.insert(root.to_owned())&&!narrative{return Err("E_EVIDENCE: repeated original in derived Writing course".into());}
@@ -121,7 +128,13 @@ pub(super) fn verify(proof:&Value,studies:&Value,b:&mut Budget<'_>)->Result<Valu
         }
         if a==z{return Err("E_EVIDENCE: distinct adjacent source spans".into());}
         if narrative{
-            if left_raw.len()>1022||right_raw.len()>254||a.len()>58||z.len()>58||!pairs.insert((a,z)){
+            // Generated role documents and temporary exact comparisons
+            // coexist with the request. Charge the actual span-derived
+            // workspace before materialization; no fixed row-count ceiling.
+            let addition=((a.len()+z.len())as u64).checked_mul(32).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: Writer role evidence workspace")?;
+            held=held.checked_add(addition).filter(|n|*n<=b.limits.memory_bytes/2).ok_or("E_RESOURCE_EXHAUSTED: Writer role evidence workspace")?;
+            b.charge(addition,0)?;
+            if left_raw.len()>1022||right_raw.len()>254||(!full&&(a.len()>58||z.len()>58))||!pairs.insert((a,z)){
                 return Err("E_EVIDENCE: distinct bounded exact source exercise".into())
             }
             let entry=regions.entry(root.to_owned()).or_insert_with(||(projection_sha.to_owned(),Vec::new()));
@@ -136,8 +149,8 @@ pub(super) fn verify(proof:&Value,studies:&Value,b:&mut Budget<'_>)->Result<Valu
                         src["targetEnd"].as_u64().is_some_and(|until|until<start)&&old["second"]!=a&&old["second"]!=z
                 }).min_by_key(|old|old["source"]["targetStart"].as_u64().unwrap_or(u64::MAX))
             }else{None};
-            if let Some(old)=earlier{scene_row(operative::field(old,"second")?,a,z,i,&mut role);cross_scenes+=1;}
-            else{narrative_row(a,z,i,&mut role);}
+            if let Some(old)=earlier{scene_row(operative::field(old,"second")?,a,z,i,&mut role,full);cross_scenes+=1;}
+            else{narrative_row(a,z,i,&mut role,full);}
             continue;
         }
         let length=z.chars().count();let bytes=z.len();
@@ -162,7 +175,7 @@ pub(super) fn verify(proof:&Value,studies:&Value,b:&mut Budget<'_>)->Result<Valu
     }
     if narrative{
         if cross&&cross_scenes==0{return Err("E_EVIDENCE: missing separated earlier source region".into())}
-        if role.iter().flatten().any(|line|!clean(line)||line.len()>254){return Err("E_EVIDENCE: narrative role exceeds exact byte-token field".into())}
+        if role.iter().flatten().any(|line|!clean(line)||(!full&&line.len()>254)){return Err("E_EVIDENCE: narrative role exceeds exact byte-token field".into())}
         let mut result=json!({"originals":roots,"projections":projection,"authorRevision":false,"literaryTruth":false,
             "sourceRegions":rows.len(),"distinctSourceWorks":regions.len(),"partialParserSupervision":true,
             "unknownClaimsAndCommitmentMasked":true,"independentWorksEstablished":false});
@@ -181,8 +194,9 @@ pub(crate) fn admit(request:&Value,b:&mut Budget<'_>)->Result<()>{
     let study=&source["ownedAssets"]["initialWriting"];
     let boundary=study["declaredBoundaries"][0].as_str().unwrap_or("");
     let schema=source["libraryDerivedWriting"]["schema"].as_str();
-    if selected(request)!=(boundary.starts_with(BOUNDARY)||boundary.starts_with(SCENE_BOUNDARY))||
-        (schema==Some(NARRATIVE)&&!boundary.starts_with(BOUNDARY))||(schema==Some(SCENE)&&!boundary.starts_with(SCENE_BOUNDARY)){
+    if selected(request)!=(boundary.starts_with(BOUNDARY)||boundary.starts_with(SCENE_BOUNDARY)||boundary.starts_with(EXPANDED_BOUNDARY)||boundary.starts_with(EXPANDED_SCENE_BOUNDARY))||
+        (schema==Some(NARRATIVE)&&!boundary.starts_with(BOUNDARY))||(schema==Some(SCENE)&&!boundary.starts_with(SCENE_BOUNDARY))||
+        (schema==Some(EXPANDED)&&!boundary.starts_with(EXPANDED_BOUNDARY))||(schema==Some(EXPANDED_SCENE)&&!boundary.starts_with(EXPANDED_SCENE_BOUNDARY)){
         return Err("E_EVIDENCE: exact narrative study protocol".into())
     }
     if selected(request){
@@ -197,11 +211,11 @@ pub(crate) fn admit(request:&Value,b:&mut Budget<'_>)->Result<()>{
     }
     Ok(())
 }
-fn check_field(value:&Value,expected:&[i64],target:bool,b:&mut Budget<'_>)->Result<()>{
-    if value["shape"]!=json!([1,256])||value["dtype"]!=(if target{"f32le"}else{"int32"})||expected.len()>256{
+fn check_field(value:&Value,expected:&[i64],target:bool,extent:usize,b:&mut Budget<'_>)->Result<()>{
+    if value["shape"]!=json!([1,extent])||value["dtype"]!=(if target{"f32le"}else{"int32"})||expected.len()>extent{
         return Err("E_INTEGRITY: exact narrative teacher tensor".into())
     }
-    let rows=value["values"].as_array().filter(|v|v.len()==256).ok_or("E_EVIDENCE: exact narrative tensor values")?;
+    let rows=value["values"].as_array().filter(|v|v.len()==extent).ok_or("E_EVIDENCE: exact narrative tensor values")?;
     b.charge(rows.len()as u64,0)?;
     for(i,row)in rows.iter().enumerate(){if row.as_i64()!=Some(expected.get(i).copied().unwrap_or(if target{-100}else{0})){
         return Err("E_EVIDENCE: narrative tensor differs from exact observed exercise".into())
@@ -212,6 +226,11 @@ fn token_bytes(text:&str)->Vec<i64>{text.bytes().map(|v|v as i64+8).collect()}
 pub(crate) fn check_sample(request:&Value,ordinal:usize,sample:&Value,b:&mut Budget<'_>)->Result<()> {
     if !selected(request){return Ok(())}
     let studies=&request["proposal"]["architecture"]["source"]["ownedAssets"]["initialWriting"]["studies"];
+    let full=expanded(request["proposal"]["architecture"]["source"]["libraryDerivedWriting"]["schema"].as_str());
+    let extent=if full{
+        request["proposal"]["architecture"]["programs"]["discourse-plan"]["inputs"]["brief_tokens"]["shape"][1].as_u64()
+            .filter(|n|*n>=256&&*n%128==0).and_then(|n|usize::try_from(n).ok()).ok_or("E_SHAPE: exact expanded Writer teaching extent")?
+    }else{256};
     let field=|name:&str,width:usize,index:usize|->Result<&str>{
         operative::field(studies,name)?.split('\n').nth(ordinal.checked_mul(width).and_then(|n|n.checked_add(index)).ok_or("E_LIMIT: exact narrative record index")?)
             .ok_or_else(||"E_EVIDENCE: exact narrative role field".into())
@@ -232,7 +251,7 @@ pub(crate) fn check_sample(request:&Value,ordinal:usize,sample:&Value,b:&mut Bud
     if fields.len()!=inputs.len()+(if stage=="stage-6"{1}else{2}){return Err("E_EVIDENCE: exact narrative teacher fields".into())}
     for (name,text) in inputs{
         let mut tokens=vec![1];tokens.extend(token_bytes(text));tokens.push(2);
-        check_field(&sample["fields"][name],&tokens,false,b)?;
+        check_field(&sample["fields"][name],&tokens,false,extent,b)?;
     }
     if stage=="stage-6"{
         let label=["entailed","contradicted","unknown"].iter().position(|v|*v==answer).ok_or("E_EVIDENCE: actual narrative literal observation label")?;
@@ -242,8 +261,8 @@ pub(crate) fn check_sample(request:&Value,ordinal:usize,sample:&Value,b:&mut Bud
     }else{
         let mut target=token_bytes(answer);let mut tokens=vec![1];tokens.extend(&target);
         if !partial{target.push(2)}
-        check_field(&sample["fields"]["tokens"],&tokens,false,b)?;
-        check_field(&sample["fields"]["targets"],&target,true,b)?;
+        check_field(&sample["fields"]["tokens"],&tokens,false,extent,b)?;
+        check_field(&sample["fields"]["targets"],&target,true,extent,b)?;
     }
     Ok(())
 }
@@ -290,7 +309,7 @@ mod tests{
         let proof=json!({"schema":SCENE,"account":"11111111-1111-4111-8111-111111111111",
             "approval":"a".repeat(64),"foundation":{"checkpointSha256":"b".repeat(64)},"rows":rows});
         let mut roles:[Vec<String>;4]=std::array::from_fn(|_|Vec::new());
-        narrative_row(a,z,0,&mut roles);scene_row(z,v,w,1,&mut roles);
+        narrative_row(a,z,0,&mut roles,false);scene_row(z,v,w,1,&mut roles,false);
         let studies=json!({"language":roles[0].join("\n"),"narrative":roles[1].join("\n"),"continuity":roles[2].join("\n"),"revision":roles[3].join("\n")});
         assert_eq!(roles[0][3],z);assert_eq!(roles[1][7],parser_prefix(z));assert_eq!(roles[2][5],"contradicted");
         let flag=std::sync::atomic::AtomicBool::new(false);
@@ -317,7 +336,7 @@ mod tests{
         let proof=json!({"schema":NARRATIVE,"account":"11111111-1111-4111-8111-111111111111",
             "approval":"a".repeat(64),"foundation":{"checkpointSha256":"b".repeat(64)},"rows":rows});
         let mut roles:[Vec<String>;4]=std::array::from_fn(|_|Vec::new());
-        narrative_row(a,z,0,&mut roles);narrative_row(v,w,1,&mut roles);
+        narrative_row(a,z,0,&mut roles,false);narrative_row(v,w,1,&mut roles,false);
         let studies=json!({"language":roles[0].join("\n"),"narrative":roles[1].join("\n"),"continuity":roles[2].join("\n"),"revision":roles[3].join("\n")});
         assert_ne!(roles[1][1],roles[1][5]);
         let flag=std::sync::atomic::AtomicBool::new(false);
@@ -342,4 +361,42 @@ mod tests{
         assert!(verify(&duplicate,&studies,&mut b).is_err());
         Ok(())
     }
+    #[test]
+    fn expanded_actual_source_spans_retain_more_than_four_records_and_256_tokens()->Result<()>{
+        let flag=std::sync::atomic::AtomicBool::new(false);
+        let limits=crate::operative::Limits{work:64<<20,read_bytes:2<<20,output_bytes:2<<20,memory_bytes:32<<20,branches:1024,depth:32};
+        let mut b=Budget::new(limits,&flag);
+        let mut rows=Vec::new();let mut roles:[Vec<String>;4]=std::array::from_fn(|_|Vec::new());
+        for i in 0..6{
+            let a=format!("{} transition-{i}.","PriorObservedLongRun".repeat(20));
+            let z=format!("{} result-{i}.","後続".repeat(30));
+            let root=hash(&format!("{a}{z}"));
+            let mid=a.len()as u64;let end=mid+z.len()as u64;
+            rows.push(json!({"source":{"originalSha256":root,"projectionSha256":root,"prefixStart":0,
+                "targetStart":mid,"targetEnd":end,"prefixSha256":hash(&a),"targetSha256":hash(&z),"endOfWork":true},
+                "prefix":a,"target":z,"first":a,"second":z,"firstStart":0,"firstEnd":mid,"secondStart":mid,"secondEnd":end}));
+            narrative_row(&a,&z,i,&mut roles,true);
+        }
+        let proof=json!({"schema":EXPANDED,"account":"11111111-1111-4111-8111-111111111111",
+            "approval":"a".repeat(64),"foundation":{"checkpointSha256":"b".repeat(64)},"rows":rows});
+        let studies=json!({"language":roles[0].join("\n"),"narrative":roles[1].join("\n"),"continuity":roles[2].join("\n"),"revision":roles[3].join("\n")});
+        assert_eq!(verify(&proof,&studies,&mut b)?["sourceRegions"],6);
+        assert!(roles.iter().flatten().any(|field|field.len()>254));
+        let extent=roles.iter().flatten().map(|field|field.len()+2).max().unwrap().div_ceil(128)*128;
+        let request=json!({"profile":"E07","proposal":{"architecture":{"source":{"libraryDerivedWriting":proof,
+            "ownedAssets":{"initialWriting":{"studies":studies}}},"programs":{"discourse-plan":{"inputs":{"brief_tokens":{"shape":[1,extent]}}}}}}});
+        let mut literal=vec![1];literal.extend(token_bytes(&roles[0][1]));literal.push(2);
+        let answer=token_bytes(&roles[1][3]);let mut tokens=vec![1];tokens.extend(&answer);
+        let tensor=|mut values:Vec<i64>,target:bool|{
+            values.resize(extent,if target{-100}else{0});json!({"shape":[1,extent],"dtype":if target{"f32le"}else{"int32"},"values":values})
+        };
+        let sample=json!({"stage":"stage-5","fields":{"source_text":tensor(literal,false),"tokens":tensor(tokens,false),"targets":tensor(answer.clone(),true)}});
+        check_sample(&request,0,&sample,&mut b)?;
+        let mut changed=sample.clone();changed["fields"]["targets"]["values"][answer.len()]=json!(2);
+        assert!(check_sample(&request,0,&changed,&mut b).is_err());
+        let mut old=request["proposal"]["architecture"]["source"]["libraryDerivedWriting"].clone();old["schema"]=json!(NARRATIVE);
+        assert!(verify(&old,&request["proposal"]["architecture"]["source"]["ownedAssets"]["initialWriting"]["studies"],&mut b).is_err());
+        Ok(())
+    }
+
 }

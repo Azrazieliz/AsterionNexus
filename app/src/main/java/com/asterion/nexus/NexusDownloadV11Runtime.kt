@@ -1407,7 +1407,7 @@ internal object NexusDownloadV11Runtime {
         val assemblyIdentity=digest(w.id+"\n"+w.edition+"\n"+w.members.joinToString("\n"){m->
             val file=files.getValue(m.id);m.id+":"+hashes.getValue(file)+":"+file.length()
         })
-        val source=NexusDownloadV11Specialist.assembleBook(w,files,group,stop,assemblyIdentity=assemblyIdentity).single()
+        val source=NexusDownloadV11Specialist.assembleBook(w,files,group,stop,emptyMap(),assemblyIdentity=assemblyIdentity,context=c).single()
         val canonical=source.copy(file=source.file.canonicalFile)
         require(canonical.module=="Books"&&under(canonical.file,dir)&&canonical.file.isFile&&canonical.memberIds.toSet()==files.keys)
         val sourceSha=hashes[canonical.file]?:hash(canonical.file,stop)
@@ -1527,7 +1527,8 @@ internal object NexusDownloadV11Runtime {
                         MemberIntake(m,null,null,NexusDownloadV11Store.Published(listOf(m.id),candidate))
                     }else{
                         val prior=if(completeAssembly&&w.module=="Books")bookInput(claim,m,store)else null
-                        val derived=if(prior!=null&&m.name.endsWith(".epub",true)&&
+                        val derived=if(!json(w.metadata).optJSONObject("originalChapterCoverage")
+                            .let{it?.optBoolean("archiveComparisonRequired")==true}&&prior!=null&&m.name.endsWith(".epub",true)&&
                             prior.metadata.optString("kind") in setOf("english-whole-archive-v1","english-chapter-epub-v1")){
                             val archive=bookArchive(c,prior,groupDir,bookSeals,{stop()||!stagingSpace(c)})
                             val target=File(groupDir,digest(m.id)+".retained-english.epub")
@@ -1564,7 +1565,7 @@ internal object NexusDownloadV11Runtime {
                             member.id+":"+(if(f!=null)checkNotNull(hashes[f.canonicalFile])+":"+f.length()
                                 else checkNotNull(retained).sha256+":"+retained.bytes)
                         })
-                        NexusDownloadV11Specialist.assembleBook(w,files,groupDir,stop,retainedPages,identity)
+                        NexusDownloadV11Specialist.assembleBook(w,files,groupDir,stop,retainedPages,identity,context=c)
                     }else a.outputs(c,claim.source,processing,files,groupDir,stop)
                     check(outputs.isNotEmpty()&&outputs.flatMap{it.memberIds}.toSet()==files.keys+retainedPages.keys){"Output roster does not account for every acquired member"}
                     val deliveries=NexusDownloadV11Concurrency.withSpareLane(outputs,permits,borrow&&first.secondaryAllowed(claim.work.module),stop){raw->

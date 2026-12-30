@@ -12,17 +12,24 @@ import org.jsoup.Jsoup
 internal object NexusDownloadV11WrittenProse {
     const val DOCX="application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     const val ODT="application/vnd.oasis.opendocument.text"
-    val mimes=setOf("text/html","application/xhtml+xml",DOCX,ODT)
-    val extensions=setOf("html","htm","xhtml","docx","odt")
+    const val FB2="application/x-fictionbook+xml"
+    private val fb2Aliases=setOf("application/x-fictionbook","application/fb2+xml")
+    val mimes=setOf("text/html","application/xhtml+xml",DOCX,ODT,FB2)
+    val extensions=setOf("html","htm","xhtml","docx","odt","fb2")
     fun fromName(name:String)=when(name.substringAfterLast('.',"").lowercase(Locale.ROOT)){
-        "html","htm"->"text/html";"xhtml"->"application/xhtml+xml";"docx"->DOCX;"odt"->ODT;else->null
+        "html","htm"->"text/html";"xhtml"->"application/xhtml+xml";"docx"->DOCX;"odt"->ODT;"fb2"->FB2;else->null
     }
-    fun extension(mime:String)=when(mime){"text/html"->"html";"application/xhtml+xml"->"xhtml";DOCX->"docx";ODT->"odt";else->null}
-    fun format(mime:String)=when(mime){"text/html","application/xhtml+xml"->"standalone-html";DOCX->"docx-rich-reader-projection";ODT->"odt-native-reader-projection";else->null}
+    fun extension(mime:String)=when(mime){"text/html"->"html";"application/xhtml+xml"->"xhtml";DOCX->"docx";ODT->"odt";FB2->"fb2";else->null}
+    fun format(mime:String)=when(mime){"text/html","application/xhtml+xml"->"standalone-html";DOCX->"docx-rich-reader-projection";ODT->"odt-native-reader-projection";FB2->"fb2-native-reader-projection";else->null}
     fun matches(name:String,mime:String)=mime in mimes&&fromName(name)==mime
     fun declaredMime(name:String,locatorName:String,hint:String?):String?{
-        val typed=hint?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
+        val raw=hint?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
         val named=fromName(name);val located=fromName(locatorName)
+        val typed=when{
+            raw in fb2Aliases->FB2
+            raw in setOf("application/xml","text/xml")&&listOfNotNull(named,located).contains(FB2)->FB2
+            else->raw
+        }
         if(named!=null&&located!=null&&named!=located)return null
         if(typed in mimes&&listOfNotNull(named,located).any{it!=typed})return null
         if(typed in mimes)return typed
@@ -31,7 +38,9 @@ internal object NexusDownloadV11WrittenProse {
     }
     fun acceptsResponse(mime:String,actual:String?):Boolean{
         val response=actual.orEmpty().substringBefore(';').trim().lowercase(Locale.ROOT)
-        return response in setOf(mime,"application/octet-stream")||mime in setOf(DOCX,ODT)&&response=="application/zip"
+        return response in setOf(mime,"application/octet-stream")||
+            mime in setOf(DOCX,ODT)&&response=="application/zip"||
+            mime==FB2&&(response in fb2Aliases||response in setOf("application/xml","text/xml"))
     }
     /** Structural transport preflight only. No raw file is published as
      * English or accepted as a full reading result on this basis. */
@@ -44,6 +53,23 @@ internal object NexusDownloadV11WrittenProse {
                 val required=if(mime==DOCX)listOf("[Content_Types].xml","_rels/.rels","word/document.xml")else listOf("mimetype","content.xml")
                 require(required.all{archive.getEntry(it)?.let{entry->!entry.isDirectory&&entry.size>0L}==true}){"Selected written package subtype is incomplete"}
                 if(mime==ODT)require(archive.getInputStream(archive.getEntry("mimetype")).use{String(it.readNBytes(128),Charsets.US_ASCII)}==ODT){"Wrong ODT subtype"}
+            }
+        }else if(mime==FB2){
+            // Positive exact root only; full native and structural coverage
+            // remains the independently checked English stage.
+            file.inputStream().use{input->
+                val parser=android.util.Xml.newPullParser()
+                parser.setFeature(org.xmlpull.v1.XmlPullParser.FEATURE_PROCESS_NAMESPACES,true)
+                parser.setFeature(org.xmlpull.v1.XmlPullParser.FEATURE_PROCESS_DOCDECL,false)
+                parser.setInput(input,null)
+                while(true){
+                    if(stop()||Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("FictionBook source paused")
+                    when(parser.nextToken()){
+                        org.xmlpull.v1.XmlPullParser.DOCDECL->error("FictionBook DTD prohibited")
+                        org.xmlpull.v1.XmlPullParser.START_TAG->{require(parser.namespace=="http://www.gribuser.ru/xml/fictionbook/2.0"&&parser.name=="FictionBook"){"Not exact FictionBook XML"};break}
+                        org.xmlpull.v1.XmlPullParser.END_DOCUMENT->error("FictionBook root missing")
+                    }
+                }
             }
         }else{
             // The converter performs complete strict decoding, dependency

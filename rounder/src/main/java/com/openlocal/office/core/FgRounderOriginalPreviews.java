@@ -453,6 +453,26 @@ public final class FgRounderOriginalPreviews {
             cloud.requireScope(scope);return result;
         }catch(NoEmbeddedArtwork absent){return null;}
     }
+    /** Distinct persistent signal representation, never a fabricated cover.
+     * Only positive structural absence and actual exact decoded samples can
+     * produce it. Unsupported containers remain unresolved in preparation. */
+    public Bitmap prepareAudioSignal(String path,long size,long modified,String objectId,String md5)throws Exception{
+        String scope=cloud.metadataScope();cloud.requireScope(scope);
+        if(md5==null||!md5.matches("[0-9a-f]{32}"))throw new IOException("Audio signal content checksum unavailable");
+        String identity=FgDerivedPreviewCache.cloudPreparedIdentity(scope,path,objectId,size,modified,FgAudioSignalPreview.KIND,md5);
+        try{
+            Bitmap result=FgDerivedPreviewCache.load(context,identity,()->{
+                FgCloudPreviewRevision pin=FgCloudPreviewRevision.observe(cloud,scope,path,objectId,size,modified,md5);
+                Bitmap image=FgRounderVideoPreviews.cloudAudioSignal(cloud,pin.selection());
+                try{
+                    pin.verify(cloud);
+                    if(image==null)throw new NoEmbeddedArtwork();
+                    return new FgDerivedPreviewCache.Produced(image,pin.durable());
+                }catch(Exception changed){if(image!=null)image.recycle();throw changed;}
+            });
+            cloud.requireScope(scope);return result;
+        }catch(NoEmbeddedArtwork unresolved){return null;}
+    }
     public Bitmap loadPreview(String path,long size,long modified,String objectId,String parent,int page,boolean allowOriginal)throws Exception{
         String scope=cloud.metadataScope();cloud.requireScope(scope);
         if(FgTeraboxClient.image(path))

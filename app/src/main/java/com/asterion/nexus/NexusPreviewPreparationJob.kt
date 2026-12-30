@@ -398,9 +398,8 @@ internal object NexusPreviewPreparation {
             registryOutcome(db,item,false)
         }
         fun ready(item:NexusRegistry.Item):Boolean{
-            val key=NexusContentThumbnail.identity(item)
             return if(item.sourceKind=="cloud-verified")NexusContentThumbnail.sharedCloudReady(c,item)
-                else FgDerivedPreviewCache.hasVerifiedDurable(c,key)
+                else NexusContentThumbnail.localReady(c,item)
         }
         fun record(item:NexusRegistry.Item,success:Boolean,error:Exception?,attempt:Int){
             db.beginTransactionNonExclusive()

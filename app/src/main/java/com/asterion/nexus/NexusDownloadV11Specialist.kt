@@ -284,13 +284,13 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             if(!selected.completeInventory||selected.members.isEmpty()||!matchingEnglishVariant(data,declared,actual))continue
             val originFormat=data.optString("bookFormat")
             val targetFormat=actual.optString("bookFormat").ifBlank{
-                if(selected.members.all{ext(it.name) in setOf("epub","txt")})"written" else if(selected.members.all{ext(it.name) in setOf("zip","cbz")})"illustrated" else ""
+                if(selected.members.all{ext(it.name) in setOf("epub","txt")||NexusDownloadV11WrittenProse.matches(it.name,it.mime)})"written" else if(selected.members.all{ext(it.name) in setOf("zip","cbz")})"illustrated" else ""
             }
             if(targetFormat !in setOf("written","illustrated")||originFormat.isNotBlank()&&originFormat!=targetFormat)continue
-            val plan=NexusDownloadV11BookCoverage.plan(origin,selected)?.takeIf{it.englishUnits>0}?:continue
+            val plan=NexusDownloadV11BookCoverage.plan(origin,selected)?.takeIf{it.englishUnits>0||it.coverage.optBoolean("archiveComparisonRequired")}?:continue
             if(best==null||plan.englishUnits>checkNotNull(best).second.second.englishUnits)
                 best=(selected to variantSource) to (declared to plan)
-            if(plan.englishUnits==plan.originalUnits)break
+            if(plan.originalUnits>0&&plan.englishUnits==plan.originalUnits)break
         }
         val chosen=best?:return origin
         val (selected,variantSource)=chosen.first
@@ -333,7 +333,7 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             val plan=NexusDownloadV11BookCoverage.plan(original,englishWork)?:continue
             if(best==null||plan.englishUnits>checkNotNull(best).third.second.englishUnits)
                 best=Triple(original,originalSource,reciprocal to plan)
-            if(plan.englishUnits==plan.originalUnits)break
+            if(plan.originalUnits>0&&plan.englishUnits==plan.originalUnits)break
         }
         val selected=best?:return pending("Original publisher chapter inventory and exact English correspondence remain unresolved")
         return completeBookRoster(NexusDownloadV11BookCoverage.compose(englishWork,source,selected.first,selected.second,
@@ -351,7 +351,8 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             when{
                 NovelEpubParser.supportedSeries(address)->"written"
                 BookEntryPolicy.series(address)->"illustrated"
-                work.members.isNotEmpty()&&work.members.all{ext(it.name) in setOf("epub","txt")}->"written"
+                work.members.isNotEmpty()&&work.members.all{ext(it.name) in setOf("epub","txt")||
+                    NexusDownloadV11WrittenProse.matches(it.name,it.mime)}->"written"
                 work.members.isNotEmpty()&&work.members.all{ext(it.name) in setOf("zip","cbz")}->"illustrated"
                 else->""
             }
@@ -894,7 +895,7 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             member.bytes?.let{require(file.length()==it)}
         }
         return when(work.module){
-            "Books"->assembleBook(work,files,directory,stop)
+            "Books"->assembleBook(work,files,directory,stop,emptyMap(),context=context)
             "Audio"->listOf(audio(work,files,stop))
             "Games","3D Assets"->{
                 if(gameUpdate(work))require(NexusDownloadV11Store(context).use{it.verifiedGameBase(work)}){"The exact compatible base game is not verified in the Library"}
@@ -933,7 +934,7 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
     internal fun assembleBook(work:Work,files:Map<String,File>,directory:File,stop:()->Boolean):List<Output> =
         assembleBook(work,files,directory,stop,emptyMap())
     internal fun assembleBook(work:Work,files:Map<String,File>,directory:File,stop:()->Boolean,
-                              retainedPages:Map<String,RetainedBookPage>,assemblyIdentity:String?=null):List<Output>{
+                              retainedPages:Map<String,RetainedBookPage>,assemblyIdentity:String?=null,context:Context?=null):List<Output>{
         NexusDownloadV11BookCoverage.requireCompleteComparison(work)
         require(files.keys.intersect(retainedPages.keys).isEmpty()&&files.keys+retainedPages.keys==work.members.map{it.id}.toSet())
         require(retainedPages.isEmpty()||work.members.all(::supportedImage))
@@ -944,6 +945,22 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         val filename=clean(work.title)+(if(written)".epub" else ".zip")
         val facts=JSONObject(m.toString()).put("completePackage",true)
             .put("destinationCategory",if(written)"books" else "comics")
+        val archiveCoverage=m.optJSONObject("originalChapterCoverage")
+        if(archiveCoverage?.optBoolean("archiveComparisonRequired")==true){
+            require(retainedPages.isEmpty()&&context!=null&&members.size==2)
+            val original=archiveCoverage.getString("originalArchiveMember")
+            val english=archiveCoverage.getString("englishArchiveMember")
+            val originalFile=files.getValue(original);val englishFile=files.getValue(english)
+            verifyArchive(originalFile,stop,written);verifyArchive(englishFile,stop,written)
+            val selected=NexusDownloadV11ArchiveChapters.select(context,originalFile,englishFile,written,directory,
+                key(work.id+"\n"+work.edition),stop,work.title)
+            facts.put("actualArchiveChapterComparison",selected.proof)
+            verifyArchive(selected.file,stop,written)
+            if(selected.file==originalFile||selected.file==englishFile)facts.put("archiveMembers",JSONObject().put(
+                if(selected.file==originalFile)original else english,JSONObject().put("kind","whole-archive-v1")))
+            return listOf(Output(selected.file,filename,if(written)"application/epub+zip" else "application/zip",
+                "Books",members.map{it.id},metadata=facts.toString()))
+        }
         // A verified, explicitly selected single written text input goes
         // to the B04 converter in private staging. It is not published as
         // a TXT book, nor accepted as an EPUB based on its file extension.

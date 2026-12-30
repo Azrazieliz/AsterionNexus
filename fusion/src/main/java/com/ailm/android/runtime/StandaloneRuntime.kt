@@ -524,6 +524,11 @@ object StandaloneRuntime {
         NexusArtworkCatalogStore(libraryDatabase(context)).storedSelection(
             selectedUri,catalogueUri,account,path,objectId,bytes,checksum)
 
+    fun retireRatingPolicyArtwork(context:Context,account:String,id:Long,path:String,bytes:Long,md5:String,
+                                  modified:Long,absentAt:Long){
+        NexusArtworkCatalogStore(libraryDatabase(context)).retireRatingPolicyLocation(account,id,path,bytes,md5,modified,absentAt)
+    }
+
     private lateinit var repository: LocalRepository
     private lateinit var knowledgeDatabase: KnowledgeDatabase
     private lateinit var fusionKnowledge: FusionKnowledgeReader

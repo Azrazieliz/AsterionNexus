@@ -70,6 +70,24 @@ internal object NexusDownloadV11BookCoverage{
         if(out.map{it.key}.distinct().size!=out.size)return null
         return out
     }
+    /** The positive publisher attachment roster is only the intake
+     * authority. Two whole archives must be acquired as private inputs
+     * before their actual reading rosters can be compared. */
+    private fun archivePlan(origin:Work,english:Work,format:String):Plan?{
+        if(!origin.completeInventory||!english.completeInventory||origin.members.size!=1||english.members.size!=1||
+            json(english.metadata).optString("bookFormat")!=format)return null
+        val a=origin.members.single();val b=english.members.single()
+        val types=if(format=="written")setOf("epub")else setOf("zip","cbz")
+        if(a.id==b.id||listOf(a,b).any{it.method!="direct"||
+            it.name.substringAfterLast('.',"").lowercase() !in types||!GalleryListing.retainable(it.url)})return null
+        val proof=JSONObject().put("schema",schema).put("format",format)
+            .put("archiveComparisonRequired",true).put("originalPublisherInventoryComplete",true)
+            .put("englishPublisherInventoryComplete",true).put("englishChapterInventoryComparable",false)
+            .put("originalArchiveMember",a.id).put("englishArchiveMember",b.id)
+            .put("alignmentAuthority","reciprocal-edition-paired-archive-intake")
+            .put("independentSemanticEquivalence",false)
+        return Plan(listOf(a,b),proof,0,0,setOf(b.id))
+    }
     /** Exact same edition and ordered chapter positions are the positive
      * source roster authority. They do not independently establish that
      * two translations have identical semantic content. For illustrated
@@ -78,7 +96,7 @@ internal object NexusDownloadV11BookCoverage{
     fun plan(origin:Work,english:Work):Plan?{
         val format=json(origin.metadata).optString("bookFormat")
         if(format !in setOf("written","illustrated"))return null
-        val original=units(origin,format)?:return null
+        val original=units(origin,format)?:return archivePlan(origin,english,format)
         if(!english.completeInventory)return null
         val donor=units(english,format)
         val expected=original.associateBy(Unit::key);val candidates=donor.orEmpty().associateBy(Unit::key)
@@ -154,7 +172,7 @@ internal object NexusDownloadV11BookCoverage{
             .put("originalWork",workWire(origin)).put("englishWork",workWire(english)).put("coverage",plan.coverage)
         val data=json(base.metadata).put("englishSourceVariant",route)
             .put("originalChapterCoverage",plan.coverage).put("sourceLanguage",originMeta.optString("language"))
-            .put("language",if(plan.englishUnits==plan.originalUnits)"en"else "mul")
+            .put("language",if(plan.originalUnits>0&&plan.englishUnits==plan.originalUnits)"en"else "mul")
             .put("inventorySource","original-anchored-english-chapter-composition")
         data.remove("sourceEditionLanguageEvidence")
         return base.copy(members=plan.members,metadata=data.toString(),completeInventory=true)

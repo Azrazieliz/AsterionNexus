@@ -23,7 +23,10 @@ internal object NexusWritingCloudTraining {
         // acquisition without replacing the current best Writer.
         if(NexusWritingLibraryTeacher.ready(c,account)){
             val lesson=NexusWritingLibraryTeacher.advance(c,account,signal,active)
-            return if(!lesson.pending&&lesson.review)lesson.copy(pending=true,progressed=true)else lesson
+            if(lesson.pending||lesson.review||lesson.progressed)
+                return if(!lesson.pending&&lesson.review)lesson.copy(pending=true,progressed=true)else lesson
+            // A currently inadmissible complete role page must not block
+            // ordinary exact language acquisition on the same account.
         }
         val review=NexusNativePreparation.review(c,scope)
         val observed=review.observation?:return NexusWritingTraining.Status("Waiting for the retained Library catalogue…",true)

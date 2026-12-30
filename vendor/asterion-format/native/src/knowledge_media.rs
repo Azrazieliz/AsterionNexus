@@ -123,6 +123,7 @@ pub(crate) fn retain_adaptive_prefix(law:&mut Motion,previous:&Value,report:&mut
 }
 pub(crate) const MOTION_RASTER_TRANSPORT:&str=motion_raster::TRANSPORT;
 pub(crate) const MOTION_RASTER_WORKSPACE:u64=motion_raster::WORKSPACE;
+pub(crate) fn original_motion_stage(creator:&std::path::Path,stage:&Value)->Result<std::path::PathBuf>{motion_raster::scope(creator,stage)}
 pub(crate) use motion_raster::VideoProjection;
 pub(crate) fn observe_projected_original_rasters(input:&[Value],rasters:&[Value],creator:&std::path::Path,stage:&Value,
     fps:u32,regions:u16,projection:&mut VideoProjection,regional_cycle:bool,adaptive_coordination:bool,b:&mut Budget<'_>)->Result<(Motion,Value)>{

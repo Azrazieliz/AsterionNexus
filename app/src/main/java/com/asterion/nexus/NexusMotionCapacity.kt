@@ -21,14 +21,14 @@ internal object NexusMotionCapacity {
         return (runtime.maxMemory()-(runtime.totalMemory()-runtime.freeMemory())).coerceAtLeast(0)
     }
 
-    internal fun capacity(heap:Long,native:Long,work:Long,reads:Long,output:Long,storage:Long):Long{
+    internal fun capacity(heap:Long,native:Long,work:Long,reads:Long,output:Long,storage:Long,paged:Boolean=false):Long{
         // Reversible matches need one forward test per grid cell and at
         // least two inverse tests. Retained hex views, transport copies,
         // timeline arrays and native fields stay live through the handoff.
         val room=(native.coerceAtLeast(0)-(12L shl 20)).coerceAtLeast(0)
         val payload=FRAME*2
         return minOf(heap/JAVA_FRAME,room/NATIVE_FRAME,work/INTERVAL+1,
-            reads/payload,output/payload,storage/payload,WIRE/(FRAME*8)).coerceAtLeast(0)
+            reads/payload,output/payload,storage/payload,if(paged)Long.MAX_VALUE else WIRE/(FRAME*8)).coerceAtLeast(0)
     }
 
     fun available(c:Context,admission:NexusNativeTaskOptions.Admission,signal:CancellationSignal,
@@ -37,7 +37,7 @@ internal object NexusMotionCapacity {
         val r=admission.resources
         return capacity(freeHeap(),minOf(NexusResidentBudget.unclaimed(c),r.getLong("memory_bytes")),
             if(originalRaster)Long.MAX_VALUE else r.getLong("work"),r.getLong("read_bytes"),r.getLong("output_bytes"),
-            NexusPhoneBudget.spendable(c.noBackupFilesDir)-(4L shl 20))
+            NexusPhoneBudget.spendable(c.noBackupFilesDir)-(4L shl 20),paged=originalRaster)
     }
     fun check(c:Context,admission:NexusNativeTaskOptions.Admission,frames:Long,signal:CancellationSignal,
               originalRaster:Boolean=false){

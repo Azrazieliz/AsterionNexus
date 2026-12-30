@@ -2411,6 +2411,16 @@ internal object NexusContentThumbnail {
             if(item.mime.startsWith("video/"))"registry-location-video-quality-v2" else "registry-location-v1",
             item.accountKey,item.locationId.toString(),item.sha256,item.mime))
 
+    private fun signalIdentity(item:NexusRegistry.Item,retainedPin:Boolean=false)=
+        com.openlocal.office.core.FgDerivedPreviewCache.identity(
+            if(retainedPin)"registry-retained-audio-signal-v1" else "registry-content-audio-signal-v1",
+            item.accountKey,item.sha256,item.mime,if(retainedPin)item.locationId.toString() else "")
+    internal fun localReady(c:android.content.Context,item:NexusRegistry.Item):Boolean=
+        com.openlocal.office.core.FgDerivedPreviewCache.hasVerifiedDurable(c,identity(item))||
+            item.mime.startsWith("audio/")&&com.openlocal.office.core.FgDerivedPreviewCache.hasVerifiedDurable(c,signalIdentity(item))
+    private fun cachedSignal(c:android.content.Context,item:NexusRegistry.Item,retainedPin:Boolean=false):Bitmap?=
+        if(item.mime.startsWith("audio/"))com.openlocal.office.core.FgDerivedPreviewCache.loadCached(c,signalIdentity(item,retainedPin)) else null
+
     fun load(context:android.content.Context,item:NexusRegistry.Item):Bitmap?=
         runCatching{loadChecked(context,item)}.getOrNull()
 
@@ -2438,7 +2448,7 @@ internal object NexusContentThumbnail {
         val source=sharedCloud(c,item)
         if(source.hasDurable(c))return true
         if(source.linkedModel||source.textPage)return false
-        return com.openlocal.office.core.FgDerivedPreviewCache.hasVerifiedDurable(c,identity(item))
+        return localReady(c,item)
     }
 
     internal fun adoptRegisteredCloudPreview(c:android.content.Context,source:NexusCloudPreviewSource):Boolean{
@@ -2465,15 +2475,18 @@ internal object NexusContentThumbnail {
                 com.openlocal.office.core.FgTeraboxClient.retainedScopeActive(c,source.scope)
         }
         if(!current())return false
-        val old=identity(item)
+        val primary=identity(item)
+        val cover=com.openlocal.office.core.FgDerivedPreviewCache.hasVerifiedDurable(c,primary)
+        val old=if(cover)primary else if(source.kind=="audio-cover")signalIdentity(item) else return false
+        val target=if(cover)source.key else source.audioSignalKey?:return false
         if(!com.openlocal.office.core.FgDerivedPreviewCache.hasVerifiedDurable(c,old))return false
         val bitmap=com.openlocal.office.core.FgDerivedPreviewCache.loadCached(c,old)?:return false
         if(!source.valid(bitmap)||!current())return false
         // The alias machinery moves only the verified derived WebP. It
         // does not fetch, re-encode, or retain any source original.
-        val alias=com.openlocal.office.core.FgDerivedPreviewCache.withLegacyAlias(source.key,old)
+        val alias=com.openlocal.office.core.FgDerivedPreviewCache.withLegacyAlias(target,old)
         val adopted=com.openlocal.office.core.FgDerivedPreviewCache.loadCached(c,alias)
-        if(adopted==null||!source.valid(adopted)||!com.openlocal.office.core.FgDerivedPreviewCache.hasVerifiedDurable(c,source.key)||!current())
+        if(adopted==null||!source.valid(adopted)||!com.openlocal.office.core.FgDerivedPreviewCache.hasVerifiedDurable(c,target)||!current())
             throw java.io.IOException("Existing original-quality preview could not be rebound")
         return true
     }
@@ -2490,6 +2503,7 @@ internal object NexusContentThumbnail {
                     source.durable(c)?.let{return it}
                 if(com.openlocal.office.core.FgDerivedPreviewCache.hasVerifiedDurable(c,identity(item)))
                     com.openlocal.office.core.FgDerivedPreviewCache.loadCached(c,identity(item))?.takeIf(source::valid)?.let{return it}
+                cachedSignal(c,item)?.let{return it}
             }
             if(cachedOnly){
                 if(source.modified>0)return NexusMediaPreviews.cachedCloudDisk(c,source.uri(),source.book)
@@ -2534,6 +2548,7 @@ internal object NexusContentThumbnail {
             if(cachedOnly){
                 if(item.sourceKind=="cloud-verified"&&!com.openlocal.office.core.FgTeraboxClient.scopeActive(context,item.accountKey))return null
                 return com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,identity(item))
+                    ?:cachedSignal(context,item)
             }
             // Authorization must precede even a decoded memory hit.
             val uri=NexusLibraryProvider.uriForCollection(context,item.sha256,item.locationId,retainedPin)
@@ -2599,8 +2614,23 @@ internal object NexusContentThumbnail {
             val key=if(retainedPin)com.openlocal.office.core.FgDerivedPreviewCache.identity(
                 "registry-retained-pin-v1",item.accountKey,item.locationId.toString(),item.sha256,item.mime)
                 else identity(item)
-            val preview=if(regenerate)com.openlocal.office.core.FgDerivedPreviewCache.regenerate(context,key,generator)
-                else com.openlocal.office.core.FgDerivedPreviewCache.load(context,key,generator)
+            val preview=try{
+                if(regenerate)com.openlocal.office.core.FgDerivedPreviewCache.regenerate(context,key,generator)
+                else {
+                    com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,key)
+                        ?: (if(item.mime.startsWith("audio/"))cachedSignal(context,item,retainedPin)else null)
+                        ?:com.openlocal.office.core.FgDerivedPreviewCache.load(context,key,generator)
+                }
+            }catch(absent:AbsentArtwork){
+                if(!item.mime.startsWith("audio/"))throw absent
+                val signalKey=signalIdentity(item,retainedPin)
+                val signalGenerator=com.openlocal.office.core.FgDerivedPreviewCache.Generator{
+                    val image=com.openlocal.office.core.FgAudioSignalPreview.local(context,uri,item.length)?:throw absent
+                    com.openlocal.office.core.FgDerivedPreviewCache.Produced(image,true)
+                }
+                if(regenerate)com.openlocal.office.core.FgDerivedPreviewCache.regenerate(context,signalKey,signalGenerator)
+                else com.openlocal.office.core.FgDerivedPreviewCache.load(context,signalKey,signalGenerator)
+            }
             if(retainedPin)NexusLibraryProvider.selectedOriginal(context,uri)
             val after=NexusRegistry(context).findLocation(item.locationId,item.sha256)
                 ?:throw java.io.IOException("Selected catalogue location no longer exists")

@@ -1177,8 +1177,16 @@ internal object NexusDownloadV11Web : Adapter {
             require(samePublisher(source.url,address)&&safe(address)&&pagination.admitsCurrent(address)){
                 "Catalogue continuation no longer belongs to the registered selection"
             }
-            val proseDirect=if(source.module=="Books"&&meta(source).optString("bookFormat")=="written")
-                NexusDownloadV11WrittenProse.fromName(pathLeaf(address))?.takeIf{it in setOf(NexusDownloadV11WrittenProse.DOCX,NexusDownloadV11WrittenProse.ODT)} else null
+            val sourceFormat=meta(source).optString("bookFormat")
+            val proseDirect=if(source.module=="Books"&&sourceFormat!="illustrated")
+                NexusDownloadV11WrittenProse.fromName(pathLeaf(address))?.takeIf{mime->
+                    // A literal .fb2 locator is a distinct written package
+                    // candidate; exact positive FictionBook root preflight
+                    // still gates actual retrieval. Ordinary XML/HTML pages
+                    // never become downloadable reading editions by suffix.
+                    mime=="application/x-fictionbook+xml"||
+                        sourceFormat=="written"&&mime in setOf(NexusDownloadV11WrittenProse.DOCX,NexusDownloadV11WrittenProse.ODT)
+                } else null
             val direct=proseDirect?:mime(address)
             if(direct!=null&&address==root){
                 val title=pathLeaf(address).substringBeforeLast('.').ifBlank{source.title}

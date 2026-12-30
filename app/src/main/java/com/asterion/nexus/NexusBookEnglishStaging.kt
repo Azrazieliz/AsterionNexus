@@ -2349,7 +2349,7 @@ internal object NexusBookEnglishStaging {
         val source=original.canonicalFile;val root=stage.canonicalFile
         require(source==original.absoluteFile&&source.isFile&&source.length()>0&&root==stage.absoluteFile&&(root.isDirectory||root.mkdirs()||root.isDirectory))
         require(source!=root&&(mime in setOf(epub,"text/plain",zipMime,"application/vnd.comicbook+zip","application/x-cbz","application/x-zip-compressed")||mime=="application/pdf"&&pdfAdmission in setOf("illustrated","written")||
-            pdfAdmission=="standalone"&&mime in setOf("text/html","application/xhtml+xml",NexusStandaloneProse.DOCX,NexusStandaloneProse.ODT)))
+            pdfAdmission=="standalone"&&mime in setOf("text/html","application/xhtml+xml",NexusStandaloneProse.DOCX,NexusStandaloneProse.ODT,NexusStandaloneProse.FB2)))
         val sourceLength=source.length();val sourceSha=hash(source,stop)
         val declared=language(declaredLanguage)
         val terms=NexusLoreStore(c).snapshot(sourceSha)
@@ -2387,7 +2387,7 @@ internal object NexusBookEnglishStaging {
             val edition=when(mime){epub->written(c,source,work,sourceSha,declared,terms,stop)
                 "text/plain"->plainText(c,source,work,sourceSha,declared,terms,stop)
                 "application/pdf"->if(pdfAdmission=="written")writtenPdf(c,source,work,sourceSha,declared,terms,stop) else illustratedPdf(c,source,work,sourceSha,declared,terms,stop)
-                "text/html","application/xhtml+xml",NexusStandaloneProse.DOCX,NexusStandaloneProse.ODT->standaloneProse(c,source,work,sourceSha,declared,mime,terms,stop)
+                "text/html","application/xhtml+xml",NexusStandaloneProse.DOCX,NexusStandaloneProse.ODT,NexusStandaloneProse.FB2->standaloneProse(c,source,work,sourceSha,declared,mime,terms,stop)
                 else->comic(c,source,work,sourceSha,declared,terms,stop)}
             active(stop)
             if(source.length()!=sourceLength||hash(source,stop)!=sourceSha||NexusLoreStore(c).snapshot(sourceSha).policy!=terms.policy)
@@ -2399,7 +2399,7 @@ internal object NexusBookEnglishStaging {
             val outputLength=edition.file.length()
             val row=JSONObject().put("schema",SCHEMA).put("policy",POLICY).put("sourceSha256",sourceSha).put("sourceBytes",sourceLength)
                 .put("terms",terms.policy).put("outputSha256",outputHash).put("outputBytes",outputLength).put("mime",certifiedMime)
-                .put("readerUnits",edition.units).put("sourceMappingKind",when(mime){"text/plain"->"decoded-text-sections";"application/pdf"->if(pdfAdmission=="written")"rendered-written-pdf-pages" else "rendered-pdf-pages";"text/html","application/xhtml+xml",NexusStandaloneProse.DOCX,NexusStandaloneProse.ODT->"standalone-prose-projection";else->"exact-archive-members"}).put("language","en").put("changed",edition.changed)
+                .put("readerUnits",edition.units).put("sourceMappingKind",when(mime){"text/plain"->"decoded-text-sections";"application/pdf"->if(pdfAdmission=="written")"rendered-written-pdf-pages" else "rendered-pdf-pages";"text/html","application/xhtml+xml",NexusStandaloneProse.DOCX,NexusStandaloneProse.ODT,NexusStandaloneProse.FB2->"standalone-prose-projection";else->"exact-archive-members"}).put("language","en").put("changed",edition.changed)
                 .put("actualSourceLanguages",JSONArray((edition.languages+listOfNotNull(declared?.takeUnless{it=="mul"})).sorted()))
                 .put("sourceLanguageAuthorityConflict",declared=="mul")
                 .put("models",JSONArray(edition.models.sorted())).put("contextualComparisons",edition.comparisons).put("translatedPassages",edition.translated)

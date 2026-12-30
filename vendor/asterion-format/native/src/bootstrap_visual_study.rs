@@ -142,6 +142,46 @@ fn written_output(em:&mut Emitter<'_>,sources:&[WrittenSource],role:&str,evidenc
     Ok(json!(rows))
 }
 
+// The host has already streamed every exact original raster to the current
+// scoped lease. The compact ordered roster is a separate checked file,
+// rather than an arbitrarily sized Android JSON request.
+fn motion_roster(q:&Value,dir:&std::path::Path,b:&mut Budget<'_>)->Result<Value>{
+    use std::io::{BufRead,BufReader};
+    if q.get("originals").is_some()||q.get("motionOriginalRasters").is_some(){return Err("E_SCOPE: one exact Motion input roster".into())}
+    let pin=&q["motionRoster"];
+    if !pin.as_object().is_some_and(|o|o.len()==4&&o.contains_key("packMaximum")){return Err("E_TYPE: paged Motion roster".into())}
+    let expected=pin["frames"].as_u64().filter(|n|*n>=4).ok_or("E_TYPE: complete Motion clock")?;
+    let extent=pin["bytes"].as_u64().filter(|n|*n>0).ok_or("E_TYPE: Motion roster extent")?;
+    let path=dir.join("motion-roster.ndjson");
+    if path.canonicalize()?!=path||!std::fs::symlink_metadata(&path)?.file_type().is_file(){return Err("E_PATH: actual held Motion roster".into())}
+    let raw=std::fs::File::open(path)?;let before=raw.metadata()?;
+    if before.len()!=extent{return Err("E_INTEGRITY: Motion roster size".into())}
+    let mut reader=BufReader::with_capacity(32768,raw);let mut line=Vec::new();
+    let mut hash=Sha256::new();let mut seen=0u64;let mut held=0u64;
+    let mut previews=Vec::new();let mut rasters=Vec::new();
+    loop{
+        b.check()?;let input=reader.fill_buf()?;if input.is_empty(){break}
+        let end=input.iter().position(|ch|*ch==b'\n').map_or(input.len(),|i|i+1);let newline=input[end-1]==b'\n';
+        if (line.len()as u64).checked_add(end as u64).is_none_or(|n|n>b.limits.memory_bytes/64){return Err("E_RESOURCE_EXHAUSTED: Motion roster row".into())}
+        seen=seen.checked_add(end as u64).filter(|n|*n<=extent).ok_or("E_INTEGRITY: Motion roster coverage")?;
+        b.charge(end as u64*8,end as u64)?;hash.update(&input[..end]);line.extend_from_slice(&input[..end]);reader.consume(end);
+        if !newline{continue}
+        let mut row:Value=serde_json::from_slice(&line)?;
+        if !row.as_object().is_some_and(|o|o.len()==2)||row["raster"]["ordinal"].as_u64()!=Some(previews.len()as u64)||
+            row["preview"]["sha256"]!=row["raster"]["sha256"]||previews.len()as u64>=expected{
+            return Err("E_INTEGRITY: exact ordered Motion preview/raster roster".into())
+        }
+        held=held.checked_add(crate::native_program::value_bytes(&row,b.limits.memory_bytes,0)?).filter(|n|*n<=b.limits.memory_bytes/4)
+            .ok_or("E_RESOURCE_EXHAUSTED: complete native Motion roster workspace")?;
+        previews.push(row["preview"].take());rasters.push(row["raster"].take());line.clear();
+    }
+    let after=reader.get_ref().metadata()?;
+    if !line.is_empty()||seen!=extent||previews.len()as u64!=expected||after.len()!=extent||after.modified()?!=before.modified()?||
+        format!("{:x}",hash.finalize())!=nonempty(pin,"sha256")?{
+        return Err("E_INTEGRITY: complete ordered Motion roster digest".into())
+    }
+    let mut out=q.clone();out["originals"]=Value::Array(previews);out["motionOriginalRasters"]=Value::Array(rasters);Ok(out)
+}
 struct Study {
     raw:Vec<u8>, pixels:Vec<Rgb>, root:String,
     feature:Vec<f64>, alignment:f64,
@@ -529,9 +569,11 @@ fn image_content(em:&mut Emitter<'_>,profile:&str,brief:&str,rows:&[Study],repor
         b.charge((span*N*256) as u64,0)?;
         let frames=rows[..span].iter().map(|row|row.raw.as_slice());
         let bytes=crate::owned_codec::animation_borrowed(frames,SIDE,SIDE,&durations,if closed{0}else{1},||b.check())?;
-        let chunk=em.chunk(&bytes,b)?;
-        roots.insert(nonempty(&chunk,"chunk")?.to_owned());
-        let res=em.object("sequence","native:resource",json!({"chunks":[chunk],"size":bytes.len(),"mime":"image/apng","sha256":hash(&bytes)}),b)?;
+        let mut sequence_pages=Vec::new();
+        for page in bytes.chunks(1<<20){
+            let chunk=em.chunk(page,b)?;roots.insert(nonempty(&chunk,"chunk")?.to_owned());sequence_pages.push(chunk);
+        }
+        let res=em.object("sequence","native:resource",json!({"chunks":sequence_pages,"size":bytes.len(),"mime":"image/apng","sha256":hash(&bytes)}),b)?;
         let loop_title=if report["motion"]["correspondence"]["schema"]==crate::knowledge_media::MOTION_RASTER_TRANSPORT{
             "Small motion preview (not tracking evidence)"
         }else{"Observed motion"};
@@ -851,6 +893,18 @@ impl NativeSession{
             }
             return self.rig_cycle_study(q,target,brief,b,cancel);
         }
+        let motion_stage=if q.get("motionRoster").is_some(){
+            if profile!="K06"||q["motionTransport"]!=crate::knowledge_media::MOTION_RASTER_TRANSPORT||
+                self.source.reader.authority()!=AuthorityState::Authorized||self.source.reader.preserved_sha256().is_none()||self.edit{
+                return Err("E_PERMISSION: exact preserved original Motion roster scope".into())
+            }
+            let source=self.source.reader.restart_path().ok_or("E_PERMISSION: physical original Motion receiver")?;
+            Some(crate::knowledge_media::original_motion_stage(source,&q["motionOriginalStage"])?)
+        }else{None};
+        let held_motion=motion_stage.as_ref().map(|dir|motion_roster(q,dir,b)).transpose()?;
+        let _motion_roster_memory=held_motion.as_ref().map(|q|crate::native_program::value_bytes(q,b.limits.memory_bytes,0)
+            .and_then(|n|self.reserve_external(n))).transpose()?;
+        let q=held_motion.as_ref().unwrap_or(q);
         let profile_id=manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: signed profile")?.object.to_string();
         let root=self.source.record("objects",&profile_id,b)?.ok_or("E_INCOMPLETE: signed receiver profile")?;
         let mut previous_study=Value::Null;
@@ -1691,9 +1745,18 @@ impl NativeSession{
             b.output(&packet)?;return Ok(packet);
         }
         let mut bytes=Vec::new();
-        let mut sink=|block:&[u8]|->Result<()>{bytes.extend_from_slice(block);Ok(())};
+        let mut pack_file=motion_stage.as_ref().map(|dir|std::fs::OpenOptions::new().create_new(true).write(true).open(dir.join("motion-issued.pack"))).transpose()?;
+        let mut pack_extent=0u64;
+        let mut sink=|block:&[u8]|->Result<()>{
+            use std::io::Write;
+            if let Some(file)=pack_file.as_mut(){
+                file.write_all(block)?;pack_extent=pack_extent.checked_add(block.len()as u64).ok_or("E_LIMIT: Motion generated pack extent")?;
+            }else{bytes.extend_from_slice(block);}
+            Ok(())
+        };
         let registry=Value::Null;
-        let pack=if profile=="K06"{(workspace/4).min(b.limits.output_bytes.saturating_sub(b.output_bytes))}else{1<<20};
+        let pack=if motion_stage.is_some(){q["motionRoster"]["packMaximum"].as_u64().filter(|n|*n>0).ok_or("E_RESOURCE_EXHAUSTED: held Motion pack storage grant")?.min(b.limits.output_bytes.saturating_sub(b.output_bytes))}
+            else if profile=="K06"{(workspace/4).min(b.limits.output_bytes.saturating_sub(b.output_bytes))}else{1<<20};
         let mut em=new_emitter(target,&registry,pack,&mut sink,b)?;
         let mut chain=parents.iter().map(|r|json!({"op":"const","value":r})).collect::<Vec<_>>();
         chain.push(rule.clone());
@@ -1762,7 +1825,19 @@ impl NativeSession{
         let mut chunks=em.chunks;
         let mut result=json!({"derivative":profile,"namespace":target.to_string(),"records":em.records,"exports":em.exports,
             "ownedRoots":em.roots,"evidenceRoots":evidence,"dependencies":dependencies,"comparison":report});
+        if let Some(file)=pack_file.as_ref(){
+            file.sync_all()?;
+            if file.metadata()?.len()!=pack_extent||pack_extent==0{return Err("E_INTEGRITY: generated Motion pack extent".into())}
+            b.output_bytes=b.output_bytes.checked_add(pack_extent).filter(|n|*n<=b.limits.output_bytes).ok_or("E_RESOURCE_EXHAUSTED: complete original Motion generated pack")?;
+            result["motionPack"]=json!({"rosterSha256":q["motionRoster"]["sha256"],"bytes":pack_extent});
+        }
         for chunk in &mut chunks{
+            if motion_stage.is_some(){
+                let offset=chunk["offset"].as_u64().ok_or("E_INTEGRITY: Motion generated pack offset")?;
+                let length=chunk["length"].as_u64().filter(|n|*n>0&&offset.checked_add(*n).is_some_and(|end|end<=pack_extent)).ok_or("E_INTEGRITY: generated Motion pack range")?;
+                *chunk=json!({"kind":6,"motionPackOffset":offset,"length":length,"expectedDigest":chunk["expectedDigest"],"expectedSha256":chunk["expectedSha256"]});
+                continue
+            }
             let i=chunk["offset"].as_u64().ok_or("E_INTEGRITY: pack offset")? as usize;
             let n=chunk["length"].as_u64().ok_or("E_INTEGRITY: pack length")? as usize;
             b.charge(n as u64*4,0)?;

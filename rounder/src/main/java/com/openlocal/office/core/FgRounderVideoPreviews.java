@@ -164,12 +164,24 @@ public final class FgRounderVideoPreviews {
         try(RangedVideo source=new RangedVideo(provider,path,size,selected)){
             retriever.setDataSource(source);
             byte[] art=retriever.getEmbeddedPicture();
+            source.requireHealthy();
             if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Audio cover cancelled");
             if(art==null){provider.requireScope(scope);return null;}
             Bitmap result=FgRounderOriginalPreviews.decodePreviewSource(android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(art)));
             try{provider.requireScope(scope);return result;}
             catch(Exception changed){result.recycle();throw changed;}
         }finally{retriever.release();}
+    }
+    /** Structural absence and actual coarse signal on one pinned range
+     * source. Decoder-suppressed read errors never become successful pixels. */
+    static Bitmap cloudAudioSignal(FgTeraboxClient provider,FgCloudRevision.Selection selected)throws Exception{
+        if(selected==null||selected.size<=0||selected.md5==null)throw new IOException("Exact audio content revision required");
+        String scope=provider.metadataScope();provider.requireScope(scope);
+        try(RangedVideo source=new RangedVideo(provider,selected.path,selected.size,selected)){
+            Bitmap image=FgAudioSignalPreview.render(source);
+            try{source.requireHealthy();provider.requireScope(scope);return image;}
+            catch(Exception e){if(image!=null)image.recycle();throw e;}
+        }
     }
     public static InputStream cloud(Context context,FgTeraboxClient provider,String path)throws Exception{
         if(!isVideo(path)||path==null||!path.startsWith("/"))throw new IOException("Invalid remote video preview path");
@@ -202,6 +214,8 @@ public final class FgRounderVideoPreviews {
         private final java.util.LinkedHashMap<Long,byte[]> windows=
             new java.util.LinkedHashMap<Long,byte[]>(16,.75f,true);
         private boolean closed=false;
+        private IOException readFailure;
+        synchronized void requireHealthy()throws IOException{if(readFailure!=null)throw readFailure;}
         private final FgCloudRevision.Selection selected;
         private final java.util.function.BooleanSupplier stopped;
         RangedVideo(FgTeraboxClient client,String path,long size,FgCloudRevision.Selection selected){
@@ -213,6 +227,14 @@ public final class FgRounderVideoPreviews {
         }
         @Override public synchronized int readAt(long position,byte[] destination,
                 int offset,int count)throws IOException{
+            try{return readSelected(position,destination,offset,count);}
+            catch(IOException failure){if(readFailure==null)readFailure=failure;throw failure;}
+            catch(RuntimeException failure){
+                IOException wrapped=new IOException("Selected media range failed",failure);
+                if(readFailure==null)readFailure=wrapped;throw wrapped;
+            }
+        }
+        private int readSelected(long position,byte[] destination,int offset,int count)throws IOException{
             if(closed||owner.isInterrupted()||Thread.currentThread().isInterrupted()||stopped.getAsBoolean())
                 throw new java.io.InterruptedIOException("Video frame source closed or cancelled");
             client.requireScope(scope);
@@ -226,7 +248,7 @@ public final class FgRounderVideoPreviews {
                 int request=(int)Math.min(WINDOW,length-start);
                 try{window=client.readRange(path,start,request,length,selected);}
                 catch(java.io.InterruptedIOException cancelled){throw cancelled;}
-                catch(Exception failure){throw new IOException("Video range not available",failure);}
+                catch(Exception failure){if(failure instanceof IOException)throw (IOException)failure;throw new IOException("Video range not available",failure);}
                 client.requireScope(scope);
                 if(window.length!=request)throw new IOException("Incomplete video preview byte range");
                 windows.put(start,window);

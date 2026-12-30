@@ -3887,6 +3887,34 @@ public final class NexusRegistry {
             db.execSQL("UPDATE playback_progress SET position_ms=?,duration_ms=?,updated_at=?,selected_location=?,local_pin=0,local_receipt=0 WHERE sha256=? AND updated_at<?",new Object[]{mapped,total,latest,selection,output.sha256,latest});
         }
     }
+    /** Exact confirmed policy departure removes only active content custody,
+     * never the immutable original, owner ratings, history, local pins or
+     * other aliases. A newer independent proof or changed binding wins.
+     * Zero the location's availability marker instead of erasing provenance. */
+    boolean retireRatingPolicyRemoteProof(String account,long id,String path,long bytes,String md5,String sha,long absentAt){
+        remoteIdentity(account,id,path,bytes,md5);
+        if(absentAt<=0||!md5.matches("[0-9a-f]{32}"))return false;
+        if(sha!=null)requireRatingIdentity(sha);
+        Database helper=new Database(app);SQLiteDatabase db=helper.getWritableDatabase();db.beginTransaction();
+        try{
+            String[] key={account,Long.toString(id)};
+            try(Cursor c=db.rawQuery("SELECT path,bytes,remote_md5,sha256,pinned,verified_at FROM remote_locations WHERE account=? AND fs_id=?",key)){
+                if(!c.moveToFirst()){
+                    if(exists(db,"SELECT 1 FROM remote_content_proofs WHERE account=? AND fs_id=?",key))return false;
+                    db.setTransactionSuccessful();return true;
+                }
+                if(!path.equals(c.getString(0))||c.getLong(1)!=bytes||!md5.equals(c.getString(2))||
+                    sha==null||!sha.equals(c.getString(3))||c.getInt(4)!=0||c.getLong(5)>absentAt)return false;
+            }
+            String[] exact={account,Long.toString(id),sha,Long.toString(bytes),md5};
+            if(exists(db,"SELECT 1 FROM remote_content_proofs WHERE account=? AND fs_id=? AND NOT (sha256=? AND bytes=? AND md5=?)",exact)||
+                exists(db,"SELECT 1 FROM remote_content_proofs WHERE account=? AND fs_id=? AND verified_at>?",account,Long.toString(id),Long.toString(absentAt)))return false;
+            db.delete("remote_content_proofs","account=? AND fs_id=? AND sha256=? AND bytes=? AND md5=?",exact);
+            db.execSQL("UPDATE remote_locations SET verified_at=0 WHERE account=? AND fs_id=? AND sha256=? AND bytes=? AND remote_md5=? AND path=? AND pinned=0",
+                new Object[]{account,id,sha,bytes,md5,path});
+            db.setTransactionSuccessful();return true;
+        }finally{db.endTransaction();helper.close();}
+    }
     /** Local-only after exact location absence, preserving historical source
      * ratings/progress and all other independent cloud aliases. */
     boolean retireEpisodeSourceLocation(String account,long id,String sha,long bytes,String md5,String output,String certificate,String path,long absentAt){

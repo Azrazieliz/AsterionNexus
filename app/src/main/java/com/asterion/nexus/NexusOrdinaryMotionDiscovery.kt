@@ -33,12 +33,11 @@ import kotlin.math.roundToInt
 internal object NexusOrdinaryMotionDiscovery {
     private val p=NexusCorpusProtocol
     const val SCHEMA="nexus.ordinary-library-motion-study/1"
-    private const val WINDOW_US=1_000_000L
     private const val BACKOFF=30L*60*1000
     private data class Task(val sha:String,val location:Long,val start:Long,val bytes:Long,val attempt:String)
     private data class Frame(val uri:Uri,val sha:String,val time:Long)
     private data class Observation(val frames:List<Frame>,val fps:Int,val next:Long,val duration:Long,
-                                   val track:Int,val cadenceError:Long,val decode:JSONObject)
+                                   val track:Int,val cadenceError:Long,val decode:JSONObject,val termination:String,val windows:Int=1)
     internal class Inconclusive(message:String):IllegalStateException(message)
     private class Exhausted(message:String):IllegalStateException(message)
     private class Equivalent(val namespace:String,val signature:String):IllegalStateException("Measured native Motion already retained")
@@ -140,7 +139,7 @@ internal object NexusOrdinaryMotionDiscovery {
         fun retained(task:Task,namespace:String,proof:JSONObject,signature:JSONObject){
             val db=writableDatabase
             val timestamps=proof.getJSONArray("timestampsUs")
-            val next=maxOf(task.start+1L,timestamps.getLong(timestamps.length()-1))
+            val next=maxOf(task.start+1L,proof.optLong("nextCaptureUs",timestamps.getLong(timestamps.length()-1)))
             val duration=proof.getLong("sourceDurationUs")
             db.beginTransactionNonExclusive()
             try{
@@ -153,6 +152,133 @@ internal object NexusOrdinaryMotionDiscovery {
                 result(task,if(next>=duration)"exhausted"else "candidate",next,System.currentTimeMillis())
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
+        }
+    }
+    /** A capture can span any number of ordinary decode work slices.
+     * Frames are private temporary derived study observations, not local
+     * Library originals. Keep only the current exact source trajectory,
+     * bound to its candidate cursor, until it is signed or resolved. */
+    private class Pending(c:Context,private val task:Task,private val s:CancellationSignal){
+        private val root=File(c.cacheDir.canonicalFile,"nexus-ordinary-motion-pending")
+        private val dir=File(root,task.sha)
+        private val journal:android.util.AtomicFile
+        private val frames=ArrayList<Frame>()
+        private var fps=0;private var track=-1;private var duration=0L
+        private var decode=JSONObject();private var error=0L;private var next=task.start;private var termination="work-slice"
+        private var windows=0;private var storage=0L
+        init{
+            require(p.sha.matches(task.sha)&&root.canonicalFile==root&&(root.isDirectory||root.mkdir())&&dir.canonicalFile==dir&&(dir.isDirectory||dir.mkdir()))
+            journal=android.util.AtomicFile(File(dir,"capture.json"))
+            val old=try{journal.openRead().use{input->
+                val bytes=input.channel.size();require(NexusJournalWire.admitLocal(bytes))
+                JSONObject(input.readBytes().toString(Charsets.UTF_8))
+            }}catch(_:java.io.FileNotFoundException){null}
+            if(old!=null&&old.optString("sha")==task.sha&&old.optLong("location")==task.location&&old.optLong("sourceBytes")==task.bytes&&old.optLong("start")==task.start){
+                try{
+                    fps=old.getInt("fps");track=old.getInt("track");duration=old.getLong("duration")
+                    decode=old.getJSONObject("decode");error=old.getLong("error");next=old.getLong("next");termination=old.getString("termination")
+                    windows=old.getInt("windows");val rows=old.getJSONArray("frames")
+                    for(i in 0 until rows.length()){
+                        s.throwIfCanceled();val row=rows.getJSONObject(i);val file=file(i)
+                        require(file.isFile&&file.length()==row.getLong("bytes")&&digest(file,s)==row.getString("sha"))
+                        storage=Math.addExact(storage,file.length());frames.add(Frame(Uri.fromFile(file),row.getString("sha"),row.getLong("time")))
+                    }
+                    require(frames.isNotEmpty()&&frames.zipWithNext().all{(a,b)->a.time<b.time})
+                }catch(cancel:OperationCanceledException){throw cancel}
+                catch(_:Exception){clear()}
+            }else clear()
+            // A crash before atomic metadata commit must not make an
+            // unbound raster eligible. Delete only our own ordinal files.
+            dir.listFiles()?.forEach{file->
+                val ordinal=Regex("frame-([0-9]+)\\.png").matchEntire(file.name)?.groupValues?.get(1)?.toIntOrNull()
+                if(ordinal!=null&&ordinal>=frames.size&&file.canonicalFile==file)file.delete()
+            }
+        }
+        private fun file(i:Int)=File(dir,"frame-$i.png").also{require(it.canonicalFile==it)}
+        fun clear(){
+            journal.delete()
+            dir.listFiles()?.forEach{file->if(Regex("frame-[0-9]+\\.png").matches(file.name)&&file.canonicalFile==file)file.delete()}
+            frames.clear();fps=0;track=-1;duration=0;decode=JSONObject();error=0;next=task.start;termination="work-slice";windows=0;storage=0
+        }
+        fun count()=frames.size
+        fun anchor()=frames.lastOrNull()?.time?:task.start
+        fun clock()=fps
+        fun bytes()=storage
+        fun pending()=termination=="work-slice"
+        fun resumeResource(){termination="work-slice";next=anchor();if(frames.isNotEmpty())save()}
+        fun observation()=Observation(frames.toList(),fps,next,duration,track,error,decode,termination,windows)
+        private fun save(){
+            val row=JSONObject().put("schema","nexus.pending-ordinary-motion/1").put("sha",task.sha).put("location",task.location)
+                .put("sourceBytes",task.bytes).put("start",task.start).put("fps",fps).put("track",track).put("duration",duration)
+                .put("decode",decode).put("error",error).put("next",next).put("termination",termination).put("windows",windows)
+                .put("frames",JSONArray(frames.mapIndexed{i,frame->JSONObject().put("sha",frame.sha).put("time",frame.time).put("bytes",file(i).length())}))
+            val bytes=p.utf8(row.toString());require(NexusJournalWire.admitLocal(bytes.size.toLong())&&bytes.size.toLong()<=NexusPhoneBudget.spendable(dir))
+            val out=journal.startWrite();try{out.write(bytes);journal.finishWrite(out)}catch(failure:Throwable){journal.failWrite(out);throw failure}
+        }
+        fun seal(reason:String){
+            require(frames.size>=4&&fps>0)
+            termination=reason;next=frames.last().time;save()
+        }
+        fun append(window:Observation,maximum:Long){
+            if(window.frames.isEmpty()){
+                // A slow decoder slice may retry without discarding an
+                // existing complete prefix or falsely reporting completion.
+                if(window.termination!="end-of-source")throw IllegalStateException("No new Motion decode evidence in work slice")
+                if(frames.isEmpty()){track=window.track;duration=window.duration;decode=window.decode}
+                termination="end-of-source";next=duration
+                if(frames.isNotEmpty())save()
+                return
+            }
+            var first=0
+            if(frames.isNotEmpty()){
+                val overlap=window.frames.first();val old=frames.last()
+                if(overlap.time!=old.time||overlap.sha!=old.sha||window.track!=track||window.duration!=duration||
+                    !p.same(window.decode,decode)||(window.fps>0&&fps>0&&window.fps!=fps)){
+                    if(frames.size>=4&&fps>0){termination="clock-or-raster-boundary";next=maxOf(old.time+1,overlap.time);save();return}
+                    throw Inconclusive("No exact shared Motion boundary")
+                }
+                first=1
+            }else{track=window.track;duration=window.duration;decode=window.decode}
+            if(fps<=0)fps=window.fps
+            var added=0
+            for(i in first until window.frames.size){
+                s.throwIfCanceled();val frame=window.frames[i]
+                val expected=if(frames.isNotEmpty()&&fps>0)frames.first().time+(frames.size*1_000_000L+fps/2)/fps else frame.time
+                val drift=abs(frame.time-expected)
+                if(fps>0&&drift>maxOf(1000L,50_000L/fps)){
+                    termination="clock-drift-boundary";next=frame.time
+                    if(frames.isNotEmpty())save()
+                    return
+                }
+                val source=File(checkNotNull(frame.uri.path));val target=file(frames.size)
+                require(source.canonicalFile==source&&source.isFile&&source.length()>0)
+                // Pending PNG observations and the full-resolution RGBA
+                // originals used by native tracking coexist at production.
+                val rasterBytes=Math.multiplyExact(Math.multiplyExact(decode.getLong("width"),decode.getLong("height")),4L)
+                val combined=Math.addExact(Math.addExact(storage,source.length()),Math.multiplyExact(frames.size.toLong()+1,rasterBytes))
+                if(combined>maximum){
+                    require(frames.size>=4&&fps>0){"Complete four-frame original Motion does not fit the storage grant"}
+                    termination="resource-window";next=frame.time;save();return
+                }
+                val length=source.length()
+                require(!target.exists())
+                // Both are scoped cache directories on the same device.
+                // Moving avoids a second file-sized temporary allocation.
+                require(source.renameTo(target)){"Could not durably retain the measured frame"}
+                try{require(target.length()==length&&digest(target,s)==frame.sha&&target.setReadOnly())}
+                catch(failure:Throwable){target.delete();throw failure}
+                storage=Math.addExact(storage,length);error=maxOf(error,drift);frames.add(Frame(Uri.fromFile(target),frame.sha,frame.time));added++
+            }
+            if(fps>0){
+                // The first slice may have held one frame before clock
+                // resolution. Recompute the exact global quantization now.
+                error=frames.indices.maxOf{i->abs(frames[i].time-(frames.first().time+(i*1_000_000L+fps/2)/fps))}
+                require(error<=maxOf(1000L,50_000L/fps))
+            }
+            if(added>0)windows=Math.incrementExact(windows)
+            else if(window.termination=="work-slice")throw IllegalStateException("No additional exact Motion frame in work slice")
+            termination=window.termination;next=window.next
+            if(frames.isNotEmpty())save()
         }
     }
     private fun selected(c:Context,task:Task):NexusRegistry.Item{
@@ -257,7 +383,7 @@ internal object NexusOrdinaryMotionDiscovery {
         return p.hex(sha.digest())
     }
     private fun observe(c:Context,item:NexusRegistry.Item,task:Task,stage:File,
-                        admission:NexusNativeTaskOptions.Admission,store:Store,s:CancellationSignal):Observation{
+                        admission:NexusNativeTaskOptions.Admission,store:Store,s:CancellationSignal,maximumFrames:Int,knownClock:Int,alreadyStored:Long):Observation{
         source(c,item,task,store,s).use{fd->
             val localStat=if(item.sourceKind=="cloud-verified")null else android.system.Os.fstat(fd.fileDescriptor)
             val ex=MediaExtractor()
@@ -278,13 +404,16 @@ internal object NexusOrdinaryMotionDiscovery {
                 decoder.configure(format,null,null,0);decoder.start();started=true
                 val info=MediaCodec.BufferInfo()
                 var endIn=false;var endOut=false
-                var fps=0;var maxError=0L;var decode:JSONObject?=null;var desiredFrames=4
+                var fps=knownClock;var maxError=0L;var decode:JSONObject?=null;val desiredFrames=maximumFrames
+                var termination="end-of-source"
                 val frames=ArrayList<Frame>()
                 var nextUs=task.start
+                var stagedBytes=0L
+                val stageMaximum=minOf(admission.maximumScratchStorageBytes,admission.maximumScratchWriteBytes)
                 val begin=SystemClock.elapsedRealtime()
                 while(!endOut){
                     s.throwIfCanceled()
-                    if(SystemClock.elapsedRealtime()-begin>45_000L)error("Motion decode work slice interrupted")
+                    if(SystemClock.elapsedRealtime()-begin>45_000L){termination="work-slice";if(frames.isNotEmpty())nextUs=frames.last().time;break}
                     if(!endIn){
                         val i=decoder.dequeueInputBuffer(5000L)
                         if(i>=0){
@@ -307,18 +436,17 @@ internal object NexusOrdinaryMotionDiscovery {
                         val pts=info.presentationTimeUs
                         if(info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM!=0)endOut=true
                         if(info.size<=0||pts<task.start)continue
+                        if(pts>=duration){termination="end-of-source";nextUs=duration;break}
                         if(frames.isNotEmpty()&&pts<=frames.last().time)throw Inconclusive("Non-monotonic presentation clock")
-                        if(frames.size==1){
+                        if(frames.size==1&&fps<=0){
                             fps=(1_000_000.0/(pts-frames.first().time)).roundToInt()
-                            if(fps !in 1..240)throw Inconclusive("No representable integer Motion clock")
-                            desiredFrames=minOf(maxOf(4,fps+1).toLong(),NexusMotionCapacity.available(c,admission,s,true)).toInt()
-                            require(desiredFrames>=4){"Motion working allowance does not fit four frames"}
+                            if(fps !in 1..240){termination="clock-unrepresentable";nextUs=pts;fps=0;break}
                         }
-                        if(fps>0){
+                        if(fps>0&&knownClock<=0){
                             val expected=frames.first().time+(frames.size*1_000_000L+fps/2)/fps
                             val drift=abs(pts-expected)
                             if(drift>maxOf(1000L,50_000L/fps)){
-                                if(frames.size>=4){nextUs=pts;break}
+                                if(frames.isNotEmpty()){termination="clock-drift-boundary";nextUs=pts;break}
                                 throw Inconclusive("Variable cadence is not a continuous finite native interval")
                             }
                             maxError=maxOf(maxError,drift)
@@ -328,9 +456,16 @@ internal object NexusOrdinaryMotionDiscovery {
                         val observed=image.use{frame(it,decoder.outputFormat,output,s)}
                         require(decode==null||p.same(decode!!,observed)){"Source raster configuration changed"}
                         decode=observed
+                        val newExtent=Math.addExact(stagedBytes,output.length())
+                        if(Math.addExact(alreadyStored,newExtent)>stageMaximum){
+                            output.delete();require(frames.isNotEmpty()){"No additional Motion source frame fits the temporary storage grant"}
+                            termination="resource-window";nextUs=pts;break
+                        }
+                        stagedBytes=newExtent
                         frames.add(Frame(Uri.fromFile(output),digest(output,s),pts))
                         nextUs=pts+1L
-                        if(fps>0&&frames.size>=4&&(pts-frames.first().time>=WINDOW_US||frames.size>=desiredFrames)){
+                        if(frames.size>=desiredFrames){
+                            termination="resource-window"
                             // Preserve one real boundary observation for
                             // the next finite interval; never lose a clock
                             // edge by rounding to an invented frame time.
@@ -342,7 +477,8 @@ internal object NexusOrdinaryMotionDiscovery {
                     val after=android.system.Os.fstat(fd.fileDescriptor)
                     require(sameStat(localStat,after)){"Local Motion original changed during decoding"}
                 }
-                return Observation(frames,fps,nextUs.coerceAtMost(duration),duration,track,maxError,decode?:JSONObject())
+                if(endOut){termination="end-of-source";nextUs=duration}
+                return Observation(frames,fps,nextUs.coerceAtMost(duration),duration,track,maxError,decode?:JSONObject(),termination)
             }finally{
                 if(started)runCatching{codec?.stop()}
                 codec?.release();ex.release()
@@ -462,7 +598,7 @@ internal object NexusOrdinaryMotionDiscovery {
                     existing.optJSONObject("autonomousStudy")?.optJSONObject("libraryMotion")?.let{require(p.same(it,proof))}
                     require(proof.getString("sourceSha256")==task.sha&&proof.getLong("sourceLocation")==task.location&&
                         proof.getLong("sourceBytes")==task.bytes)
-                    store.retained(task,task.attempt,proof,trajectorySignature(observed,proof));return@use true
+                    store.retained(task,task.attempt,proof,trajectorySignature(observed,proof));Pending(c,task,s).clear();return@use true
                 }
                 // Failed/interrupted signing has no authority. The exact
                 // same interval may be resumed without suppressing a work.
@@ -483,12 +619,35 @@ internal object NexusOrdinaryMotionDiscovery {
             NexusIntegratedExecutables.learningLease(c,"E09"){
                 NexusPhoneBudget.exclusive(c,s){
                     NexusPortableStage.open(c.cacheDir.canonicalFile,s::throwIfCanceled).use{stage->
-                        val obs=observe(c,item,task,stage.directory,admission,store,s)
-                        fun advance(outcome:String,related:String="",signature:String="",capture:String=""){
-                            val next=maxOf(obs.next,task.start+(if(obs.frames.isEmpty())WINDOW_US else 1L))
-                            store.progress(task,next,if(next>=obs.duration)"exhausted"else "candidate",outcome,related,signature,capture)
+                        val pending=Pending(c,task,s)
+                        val capacity=NexusMotionCapacity.available(c,admission,s,true).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                        require(capacity>=4&&pending.count()<=capacity){"Complete pending Motion exceeds current native resource grant"}
+                        val scratch=minOf(admission.maximumScratchStorageBytes,admission.maximumScratchWriteBytes)
+                        if(pending.pending()){
+                            if(pending.count()==capacity)pending.seal("resource-window")
+                            else{
+                                val nextTask=task.copy(start=pending.anchor())
+                                val limit=capacity-pending.count()+(if(pending.count()>0)1 else 0)
+                                val window=observe(c,item,nextTask,stage.directory,admission,store,s,limit,pending.clock(),pending.bytes())
+                                pending.append(window,scratch)
+                                if(pending.pending()){
+                                    // Do not issue partial one-slice motions.
+                                    // Resume at the exact last measured frame with
+                                    // the durable complete prior clock prefix.
+                                    if(pending.count()==capacity)pending.seal("resource-window")else return@use true
+                                }
+                            }
                         }
-                        if(obs.frames.size<4||obs.fps<=0){advance("insufficient-clock-coverage");return@use true}
+                        val obs=pending.observation()
+                        fun advance(outcome:String,related:String="",signature:String="",capture:String=""){
+                            val next=maxOf(obs.next,task.start+1L)
+                            store.progress(task,next,if(next>=obs.duration)"exhausted"else "candidate",outcome,related,signature,capture)
+                            pending.clear()
+                        }
+                        if(obs.frames.size<4||obs.fps<=0){
+                            if(obs.termination=="resource-window"){pending.resumeResource();throw IllegalStateException("Current resources do not admit a complete four-frame original Motion")}
+                            advance("insufficient-clock-coverage");return@use true
+                        }
                         val roots=obs.frames.map{it.sha}
                         if(roots.distinct().size<3){advance("stationary-or-repeated-raster");return@use true}
                         val proof=JSONObject().put("schema",SCHEMA).put("sourceSha256",task.sha)
@@ -496,6 +655,7 @@ internal object NexusOrdinaryMotionDiscovery {
                             .put("timestampsUs",JSONArray(obs.frames.map{it.time})).put("clockHz",obs.fps)
                             .put("maxClockQuantizationUs",obs.cadenceError).put("decodedFrameSha256",JSONArray(roots))
                             .put("decode",obs.decode).put("sourceDurationUs",obs.duration)
+                            .put("captureTermination",obs.termination).put("nextCaptureUs",obs.next).put("decodedClockWindows",obs.windows)
                             .put("wholeSource",false).put("loopEstablished",false).put("rigIdentityEstablished",false)
                             .put("independentlyAccepted",false)
                         val capture=captureKey(proof)
@@ -508,7 +668,7 @@ internal object NexusOrdinaryMotionDiscovery {
                             val observed=NexusVisualKnowledge.evaluation(c,existing,s).getJSONObject("motion")
                             require(p.same(observed.getJSONObject("ordinaryLibraryCapture"),proof))
                             existing.optJSONObject("autonomousStudy")?.optJSONObject("libraryMotion")?.let{require(p.same(it,proof))}
-                            store.retained(task,namespace,proof,trajectorySignature(observed,proof));return@use true
+                            store.retained(task,namespace,proof,trajectorySignature(observed,proof));pending.clear();return@use true
                         }
                         val proposed=JSONObject().put("schema","nexus.observed-knowledge-study/1").put("profile","K06")
                             .put("namespace",namespace).put("group",p.digest(proof)).put("qualityAccepted",false)
@@ -529,7 +689,7 @@ internal object NexusOrdinaryMotionDiscovery {
                                     signature=measured
                                 }){}
                             require(result.optString("namespace")==namespace&&result.optBoolean("visual"))
-                            store.retained(task,namespace,proof,checkNotNull(signature))
+                            store.retained(task,namespace,proof,checkNotNull(signature));pending.clear()
                         }catch(inconclusive:Inconclusive){advance("native-inconclusive")}
                         catch(equivalent:Equivalent){advance("trajectory-equivalent",equivalent.namespace,equivalent.signature,capture)}
                         catch(failure:Exception){
@@ -547,9 +707,9 @@ internal object NexusOrdinaryMotionDiscovery {
         }catch(cancel:OperationCanceledException){throw cancel}
         catch(failure:Exception){
             s.throwIfCanceled()
-            if(failure is Exhausted)store.result(task,"exhausted")
-            else if(failure is Unsupported)store.result(task,"source-unrepresented")
-            else if(failure is Inconclusive)store.progress(task,task.start+WINDOW_US,"candidate","clock-unrepresentable")
+            if(failure is Exhausted){store.result(task,"exhausted");Pending(c,task,s).clear()}
+            else if(failure is Unsupported){store.result(task,"source-unrepresented");Pending(c,task,s).clear()}
+            else if(failure is Inconclusive){store.defer(task)}
             else store.defer(task)
             seeded
         }

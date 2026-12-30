@@ -382,6 +382,8 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
         if(source==null)source=FgDerivedPreviewCache.openCached(getContext(),prepared);
         if(source==null&&md5==null&&!FgTextPagePreview.supported(cloud)&&!legacy.equals(prepared))source=FgDerivedPreviewCache.openCached(getContext(),legacy);
         if(source==null&&FgTextPagePreview.supported(cloud))source=FgDerivedPreviewCache.openCached(getContext(),FgDerivedPreviewCache.cloudPreparedIdentity(scope,cloud,id,size,modified,FgTextPagePreview.KIND,md5));
+        if(source==null&&kind.equals("audio-cover")&&md5!=null)source=FgDerivedPreviewCache.openCached(getContext(),
+            FgDerivedPreviewCache.cloudPreparedIdentity(scope,cloud,id,size,modified,FgAudioSignalPreview.KIND,md5));
         if(source==null)throw new IOException("Persistent preview not prepared yet");
         try(InputStream retained=source){
             if(!(retained instanceof FileInputStream))throw new IOException("Preview is not file backed");

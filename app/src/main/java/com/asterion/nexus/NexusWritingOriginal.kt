@@ -120,7 +120,7 @@ internal object NexusWritingOriginal {
      * SHA while its passive text is projected; XML/HTML text may exceed any
      * DOM or JSON envelope and never becomes one chapter-sized String. */
     private fun projectMember(zip:ZipFile,entry:java.util.zip.ZipEntry,signal:CancellationSignal,
-                              sink:NexusHtmlTextStream.TextSink):String{
+                              sink:NexusHtmlTextStream.TextSink,proseOnly:Boolean):String{
         val sha=MessageDigest.getInstance("SHA-256");val crc=CRC32();var count=0L;var eof=false
         zip.getInputStream(entry).use{member->
             val stream=object:FilterInputStream(member){
@@ -140,7 +140,7 @@ internal object NexusWritingOriginal {
                 override fun close(){} // asserted complete before underlying member closes
             }
             val reader=NexusHtmlTextStream.reader(stream)
-            NexusHtmlTextStream.project(reader,sink)
+            if(proseOnly)NexusHtmlTextStream.projectProse(reader,sink)else NexusHtmlTextStream.project(reader,sink)
             if(!eof&&stream.read()!=-1)throw IOException("EPUB text projection stopped before member EOF")
             require(count==entry.size&&crc.value==entry.crc){"EPUB source member extent or CRC changed"}
         }
@@ -167,7 +167,7 @@ internal object NexusWritingOriginal {
                     }
                     for(i in journal.next until book.chapterCount()){
                         signal.throwIfCanceled();val (name,entry)=member(i)
-                        journal.append(i,entry,name,language){sink->projectMember(zip,entry,signal,sink)}
+                        journal.append(i,entry,name,language){sink->projectMember(zip,entry,signal,sink,journal.proseOnly)}
                     }
                     val completed=journal.complete()
                     val projection=completed.getString("sha256")

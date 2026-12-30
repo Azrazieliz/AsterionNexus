@@ -897,9 +897,7 @@ internal object NexusVisualKnowledge {
         require(regions in 1..65535)
         NexusMotionCapacity.check(c,admission,uris.size.toLong(),signal,originalRaster=true)
         val namespace=prior?.getString("namespace")?:autonomousStudy?.getString("namespace")?:UUID.randomUUID().toString()
-        val originals=JSONArray()
-        val rasterPins=JSONArray()
-        val raw=NexusOriginalMotionRasters.open(c,creator,admission,signal).use{held->
+        return NexusOriginalMotionRasters.open(c,creator,admission,signal).use{held->
             for((i,uri) in uris.withIndex()){
                 if(i%8==0)NexusPhoneBudget.ready(c,signal)
                 progress("Reading original frame ${i+1} of ${uris.size}")
@@ -922,14 +920,13 @@ internal object NexusVisualKnowledge {
                             "The earlier original raster changed."
                         }
                     }
-                    originals.put(frame);rasterPins.put(raster)
                 }
             }
             val request=JSONObject().put("method","nativeVisualStudy").put("expected",creator.revision)
                 .put("derivative","K06").put("target",namespace).put("instruction",brief.trim()).put("fps",fps)
-                .put("originals",originals).put("parents",JSONArray()).put("motionRegions",regions)
+                .put("parents",JSONArray()).put("motionRegions",regions)
                 .put("motionTransport",NexusOriginalMotionRasters.TRANSPORT)
-                .put("motionOriginalStage",held.witness()).put("motionOriginalRasters",rasterPins)
+                .put("motionOriginalStage",held.witness()).put("motionRoster",held.roster())
             if(creator.kind=="integrated"&&prior==null&&signedCreator==null)
                 request.put("motionAcquiredInterpretationPolicy","original-raster-windows/1").put("motionCycleEvidencePolicy","exact-local-seam/1")
                     .put("motionAdaptiveCoordinationPolicy","measured-relative-flow/1")
@@ -946,9 +943,8 @@ internal object NexusVisualKnowledge {
                 intakeBatch?.let{request.put("intakeBatch",it)}
             }else require(NexusIntegratedExecutables.creatorStudyPin(c,launch)==launch){"The selected File Creator changed."}
             progress("Tracking movement at original resolution")
-            readStudy(c,creator,signal){it.request(request.toString())}
-        }
-        if(measurementOnly)return applyMeasuredReport(c,checkNotNull(prior),raw,signal,intakeBatch,beforeCommit)
+            val raw=readStudy(c,creator,signal){it.request(request.toString())}
+        if(measurementOnly)return@use applyMeasuredReport(c,checkNotNull(prior),raw,signal,intakeBatch,beforeCommit)
         NexusMotionCapacity.beforeParse(raw,signal)
         val candidate=Json.parseToJsonElement(raw).jsonObject.toMutableMap()
         require(candidate.getValue("namespace").jsonPrimitive.content==namespace&&
@@ -968,9 +964,10 @@ internal object NexusVisualKnowledge {
         }
         if(prior!=null)candidate["expectedRevision"]=JsonPrimitive(prior.getString("revision"))
         progress("Signing and reopening the native Motion study")
-        return files.materialize(c,creator,JsonObject(candidate),raw,signal,JSONArray(),
+        files.materialize(c,creator,JsonObject(candidate),raw,signal,JSONArray(),
             NexusIntegratedResults.Delivery(creator,project),studyBase=studyBase,signedCreator=signedCreator,
-            autonomousStudy=autonomousStudy,beforeCommit=beforeCommit)
+            autonomousStudy=autonomousStudy,beforeCommit=beforeCommit,motionSources=held)
+        }
     }
 
     /** Construct only from the actual original finished native GLB. The

@@ -29,9 +29,14 @@ internal object NexusWritingIntake {
         require(records>0)
         return Math.multiplyExact(STEPS,Math.addExact(records,3)/4)
     }
-    private fun fieldExtent(records:List<List<List<String>>>):Int{
-        val bytes=records.asSequence().flatten().flatten().maxOf{p.utf8(it).size}
-        return maxOf(EXTENT,Math.multiplyExact(Math.addExact(bytes,129)/128,128))
+    internal fun extentForByteCount(bytes:Int):Int{
+        require(bytes>0);return maxOf(EXTENT,Math.multiplyExact(Math.addExact(bytes,129)/128,128))
+    }
+    private fun fieldExtent(records:List<List<List<String>>>)=extentForByteCount(records.asSequence().flatten().flatten().maxOf{p.utf8(it).size})
+    internal fun courseFits(records:Int,extent:Int,working:Long,request:Long):Boolean{
+        if(records<=0||extent<EXTENT||extent%128!=0)return false
+        val sampleElements=runCatching{Math.multiplyExact(Math.multiplyExact(records.toLong(),extent.toLong()),32L)}.getOrNull()?:return false
+        return sampleElements<=working/48L&&sampleElements<=request/3L
     }
     private val studies = listOf("language", "narrative", "continuity", "revision")
     private val labels = listOf("entailed", "contradicted", "unknown")
@@ -197,9 +202,8 @@ internal object NexusWritingIntake {
         val extent=fieldExtent(records)
         // Admission accounts for the entire actual sample roster, not a
         // fixed number of examples. The optimizer later commits each slice.
-        val sampleElements=Math.multiplyExact(Math.multiplyExact(records[0].size.toLong(),extent.toLong()),32L)
         val rt=Runtime.getRuntime();val working=(rt.maxMemory()-(rt.totalMemory()-rt.freeMemory()))
-        valid(sampleElements<=working/48L&&sampleElements<=NexusJournalWire.request.toLong()/3L,
+        valid(courseFits(records[0].size,extent,working,NexusJournalWire.request.toLong()),
             "This complete course exceeds the present request workspace. Use a larger available device; no records were omitted.")
         return Bank(pin(refs, hashes, boundaries, records[0].size,maximum,graph,extent), texts,
             pages(records, hashes,validateOnly=validateOnly,narrative=narrative,extent=extent))

@@ -25,14 +25,20 @@ final class NexusHtmlTextStream {
         0x2dc,0x2122,0x161,0x203a,0x153,0x9d,0x17e,0x178};
     private final PushbackReader input;
     private final TextSink output;
+    private final boolean proseOnly;
     private final StringBuilder pending=new StringBuilder(8192);
     private boolean hasText,space,head;
-    private int breaks,pre,templates;
+    private int breaks,pre,templates,svg;
     private long reads;
-    private NexusHtmlTextStream(Reader input,TextSink output){
-        this.input=new PushbackReader(new BufferedReader(input,64*1024),4);this.output=output;
+    private boolean selfClosed;
+    private NexusHtmlTextStream(Reader input,TextSink output,boolean proseOnly){
+        this.input=new PushbackReader(new BufferedReader(input,64*1024),4);this.output=output;this.proseOnly=proseOnly;
     }
-    static void project(Reader input,TextSink output)throws IOException{new NexusHtmlTextStream(input,output).parse();}
+    static void project(Reader input,TextSink output)throws IOException{new NexusHtmlTextStream(input,output,false).parse();}
+    /** Training prose must not mistake viewer placeholders or text inside
+     * a graphic for the author's textual continuation. The ordinary reader
+     * keeps its existing image placeholder semantics. */
+    static void projectProse(Reader input,TextSink output)throws IOException{new NexusHtmlTextStream(input,output,true).parse();}
     /** HTML permits an encoding declaration within its first 1024 bytes.
      * Inspect only that bounded prefix; the remaining source is never parsed
      * into a DOM or replayed through the original stream. BOM takes priority.
@@ -81,7 +87,7 @@ final class NexusHtmlTextStream {
     private static char lower(int c){return (char)(c>='A'&&c<='Z'?c+32:c);}
     private static boolean ws(int c){return c==' '||c=='\t'||c=='\r'||c=='\n'||c=='\f';}
     private static boolean delimiter(int c){return c==-1||c=='/'||c=='>'||ws(c);}
-    private boolean visible(){return !head&&templates==0;}
+    private boolean visible(){return !head&&templates==0&&svg==0;}
     private void flush()throws IOException{if(pending.length()>0){output.write(pending.toString());pending.setLength(0);}}
     private void append(char c)throws IOException{pending.append(c);if(pending.length()>=8192)flush();}
     private void separation(int count){if(visible()&&hasText){breaks=Math.max(breaks,count);space=false;}}
@@ -148,10 +154,12 @@ final class NexusHtmlTextStream {
      * names/values. Thus a literal apostrophe can't hide the remaining file. */
     private boolean tagEnd()throws IOException{
         final int BEFORE=0,NAME=1,AFTER_NAME=2,BEFORE_VALUE=3,VALUE=4,QUOTED=5;
-        int state=BEFORE,quote=0,c;
+        int state=BEFORE,quote=0,c;selfClosed=false;
+        boolean slash=false;
         while((c=get())!=-1){
             if(state==QUOTED){if(c==quote)state=BEFORE;continue;}
-            if(c=='>')return true;
+            if(c=='>'){selfClosed=slash;return true;}
+            if(!ws(c))slash=c=='/'&&state!=VALUE&&state!=QUOTED&&state!=BEFORE_VALUE;
             if(state==BEFORE){if(!ws(c)&&c!='/')state=NAME;}
             else if(state==NAME){
                 if(c=='=')state=BEFORE_VALUE;else if(ws(c))state=AFTER_NAME;else if(c=='/')state=BEFORE;
@@ -199,6 +207,10 @@ final class NexusHtmlTextStream {
     }
     private void tag(boolean end,String name)throws IOException{
         if(name.isEmpty())return;
+        if(proseOnly){
+            if(name.equals("svg")){if(end){if(svg>0)svg--;}else if(!selfClosed)svg=Math.incrementExact(svg);return;}
+            if(svg>0){if(!end&&(INACTIVE_RAW.contains(name)||name.equals("title")||name.equals("textarea")))raw(name,false,false);return;}
+        }
         if(end){
             if(name.equals("template")){if(templates>0)templates--;return;}
             if(templates>0)return;
@@ -231,7 +243,7 @@ final class NexusHtmlTextStream {
         }
         if(!visible())return;
         if(name.equals("br")){explicitBreak();return;}
-        if(name.equals("img")){text(0xfffc,false);return;} // original reader's passive image placeholder
+        if(name.equals("img")){if(!proseOnly)text(0xfffc,false);return;} // original reader's passive image placeholder
         if(BLOCK.contains(name))separation(1);
         if(name.equals("pre"))pre=Math.addExact(pre,1);
     }

@@ -112,6 +112,8 @@ internal object NexusMediaPreviews {
             val image=com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,prepared)
                 ?: (if(known!=null||NexusTextPagePreview.supports(path))null else com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,identity))
                 ?: (if(NexusTextPagePreview.supports(path))com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,com.openlocal.office.core.FgDerivedPreviewCache.cloudPreparedIdentity(scope,path,objectId,size,modified,com.openlocal.office.core.FgTextPagePreview.KIND,known))else null)
+                ?: (if(cacheKind(path,book)=="audio-cover"&&known!=null)com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,
+                    com.openlocal.office.core.FgDerivedPreviewCache.cloudPreparedIdentity(scope,path,objectId,size,modified,com.openlocal.office.core.FgAudioSignalPreview.KIND,known))else null)
                 ?: if(known!=null||cacheKind(path,book)!="visible")null else com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,
                     com.openlocal.office.core.FgDerivedPreviewCache.cloudIdentity(scope,path,objectId,size,modified,"server-only"))
             if(!FgTeraboxClient.scopeActive(context,scope))return null
@@ -150,6 +152,8 @@ internal object NexusMediaPreviews {
                 ?: com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,identity)
                 ?: (if(textPage||checksum!=null)null else com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,cache))
                 ?: (if(NexusTextPagePreview.supports(file.path))com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,com.openlocal.office.core.FgDerivedPreviewCache.cloudPreparedIdentity(file.scope,file.path,selected.objectId,selected.size,selected.modified,com.openlocal.office.core.FgTextPagePreview.KIND,checksum))else null)
+                ?: (if(cacheKind(file.path,book)=="audio-cover"&&checksum!=null)com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,
+                    com.openlocal.office.core.FgDerivedPreviewCache.cloudPreparedIdentity(file.scope,file.path,selected.objectId,selected.size,selected.modified,com.openlocal.office.core.FgAudioSignalPreview.KIND,checksum))else null)
                 ?: if(checksum!=null||cacheKind(file.path,book)!="visible")null else com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,
                     com.openlocal.office.core.FgDerivedPreviewCache.cloudIdentity(file.scope,file.path,
                         selected.objectId,selected.size,selected.modified,"server-only"))

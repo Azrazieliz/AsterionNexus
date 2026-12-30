@@ -23,6 +23,8 @@ internal data class NexusCloudPreviewSource(
 ){
     val kind:String get()=NexusMediaPreviews.cacheKind(path,book)
     val key:String get()=FgDerivedPreviewCache.cloudPreparedIdentity(scope,path,objectId,size,modified,kind,checksum)
+    val audioSignalKey:String? get()=if(kind=="audio-cover"&&checksum!=null)FgDerivedPreviewCache.cloudPreparedIdentity(
+        scope,path,objectId,size,modified,com.openlocal.office.core.FgAudioSignalPreview.KIND,checksum)else null
     val oldKey:String get()=FgDerivedPreviewCache.cloudIdentity(scope,path,objectId,size,modified,kind)
     val textKey:String? get()=if(NexusTextPagePreview.supports(path))FgDerivedPreviewCache.cloudPreparedIdentity(
         scope,path,objectId,size,modified,FgTextPagePreview.KIND,checksum) else null
@@ -46,6 +48,7 @@ internal data class NexusCloudPreviewSource(
         // because the provider reused its identity/clock/extent.
         if(!textPage&&modified>0&&checksum==null)add(oldKey)
         textKey?.let{add(it)}
+        audioSignalKey?.let{add(it)}
     }.distinct()
     fun hasDurable(c:Context,includeLinked:Boolean=true):Boolean{
         if(!FgTeraboxClient.retainedScopeActive(c,scope)||
@@ -76,6 +79,7 @@ internal data class NexusCloudPreviewSource(
                 ?:if(textPage)NexusTextPagePreview.prepareCloud(c,client,path,name,size,modified,objectId,checksum) else null
             textPage->NexusTextPagePreview.prepareCloud(c,client,path,name,size,modified,objectId,checksum)
             kind=="audio-cover"->previews.prepareAudioArtwork(path,size,modified,objectId,checksum)
+                ?:previews.prepareAudioSignal(path,size,modified,objectId,checksum)
             book->NexusBookCovers.load(c,uri(),name,size,modified,objectId,regenerate)
             kind=="original-still"||kind=="visible"->if(regenerate)
                 previews.restoreOriginalPreview(path,size,modified,objectId,checksum)

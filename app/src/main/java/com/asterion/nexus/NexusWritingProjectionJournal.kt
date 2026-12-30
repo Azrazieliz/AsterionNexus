@@ -25,6 +25,7 @@ internal class NexusWritingProjectionJournal(
     private var chain=p.digest("nexus-writing-spine/2:"+source+":"+extent+":"+chapters)
     var next=0;private set
     var bytes=0L;private set
+    var proseOnly=true;private set
     private var proofBytes=0L
     private var validated=false
     private fun active()=signal.throwIfCanceled()
@@ -35,6 +36,9 @@ internal class NexusWritingProjectionJournal(
                 require(old.getString("schema")=="nexus.writing-spine-progress/2"&&old.getString("source")==source&&
                     old.getLong("extent")==extent&&old.getInt("chapters")==chapters)
                 next=old.getInt("next");bytes=old.getLong("bytes");proofBytes=old.getLong("proofBytes")
+                // Historical interrupted projections keep their exact parser
+                // semantics. Never mix two observation policies in one source.
+                proseOnly=old.optBoolean("proseOnly",false)
                 require(next in 0..chapters&&bytes>=0&&proofBytes>=0&&data.length()>=bytes&&ledger.length()>=proofBytes)
                 // A crash after append, before the signed frontier, leaves
                 // an uncommitted tail. It never changes a completed prefix.
@@ -48,7 +52,7 @@ internal class NexusWritingProjectionJournal(
     private fun retain(){
         NexusPhoneReview.save(checkpoint,JSONObject().put("schema","nexus.writing-spine-progress/2")
             .put("source",source).put("extent",extent).put("chapters",chapters)
-            .put("next",next).put("bytes",bytes).put("proofBytes",proofBytes).put("chain",chain))
+            .put("next",next).put("bytes",bytes).put("proofBytes",proofBytes).put("chain",chain).put("proseOnly",proseOnly))
     }
     private fun hash(value:ByteArray)=p.hex(MessageDigest.getInstance("SHA-256").digest(value))
     private fun link(row:ByteArray){chain=p.digest(chain+":"+hash(row))}
@@ -120,7 +124,7 @@ internal class NexusWritingProjectionJournal(
     fun complete():JSONObject{
         check(validated&&next==chapters&&bytes>1&&data.length()==bytes&&ledger.length()==proofBytes)
         return JSONObject().put("schema","nexus.writing-spine/2").put("chapters",chapters)
-            .put("proofBytes",proofBytes).put("orderedProofSha256",chain).put("bytes",bytes).put("sha256",p.hex(digest.digest()))
+            .put("proofBytes",proofBytes).put("orderedProofSha256",chain).put("bytes",bytes).put("sha256",p.hex(digest.digest())).put("proseOnly",proseOnly)
     }
     override fun close(){try{ledger.close()}finally{data.close()}}
 }

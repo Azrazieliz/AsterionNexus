@@ -30,6 +30,7 @@ import java.util.zip.ZipFile
 internal object NexusStandaloneProse {
     const val DOCX="application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     const val ODT="application/vnd.oasis.opendocument.text"
+    const val FB2=NexusFb2ProseProjection.MIME
     private const val EPUB="application/epub+zip"
     private const val W="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
     private const val OF="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
@@ -964,6 +965,7 @@ internal object NexusStandaloneProse {
             "text/html","application/xhtml+xml"->html(c,source,work,declared,stop)
             DOCX->docx(c,source,work,declared,stop)
             ODT->odt(c,source,work,declared,stop)
+            FB2->NexusFb2ProseProjection.project(c,source,work,bodyFile(work),declared,stop)
             else->incomplete("Standalone prose format unsupported")
         }
         val body=bodyFile(work);val title=evidence.getString("title")
@@ -977,7 +979,7 @@ internal object NexusStandaloneProse {
             });dest.write(mimeRaw);dest.closeEntry()
             add("META-INF/container.xml","<?xml version=\"1.0\"?><container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\"><rootfiles><rootfile full-path=\"EPUB/package.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>")
             val inventory=assets.keys.mapIndexed{i,path->
-                val media=when(path.substringAfterLast('.')){"png"->"image/png";"jpg"->"image/jpeg";"webp"->"image/webp";else->incomplete("Unsupported embedded reading image")}
+                val media=when(path.substringAfterLast('.')){"png"->"image/png";"jpg"->"image/jpeg";"webp"->"image/webp";"bmp"->"image/bmp";else->incomplete("Unsupported embedded reading image")}
                 "<item id=\"im"+i+"\" href=\""+esc(path.removePrefix("EPUB/"))+"\" media-type=\""+media+"\"/>"
             }.joinToString("")
             add("EPUB/package.opf","<?xml version=\"1.0\"?><package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"id\"><metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:identifier id=\"id\">urn:sha256:"+sourceSha+"</dc:identifier><dc:title>"+esc(title)+"</dc:title><dc:language>"+esc(lang)+"</dc:language><meta property=\"dcterms:modified\">"+esc(created)+"</meta></metadata><manifest><item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/><item id=\"body\" href=\"reading.xhtml\" media-type=\"application/xhtml+xml\"/>"+inventory+"</manifest><spine><itemref idref=\"body\"/></spine></package>")

@@ -59,4 +59,27 @@ class NexusWritingLibraryTeacherTest {
         val repeated=JSONObject(proof.toString()).put("rows",JSONArray().put(rows[0]).put(rows[0]))
         assertTrue(runCatching{NexusWritingLibraryTeacher.verify(repeated)}.isFailure)
     }
+    @Test fun completeLongSourceSpansAndLargerCourseReachActualTeachingFields(){
+        val p=NexusCorpusProtocol
+        val rows=List(6){i->
+            val left=("ExactObservedLongRun".repeat(20)+" transition $i.").toByteArray()
+            val right=("後続".repeat(30)+" result $i.").toByteArray()
+            val sha=p.digest("exact source $i")
+            checkNotNull(NexusWritingLibraryTeacher.observe(NexusWritingLibrarySamples.Window(0,left.size.toLong(),left,right,true),sha,sha)).also{
+                assertEquals(String(left,Charsets.UTF_8),it.getString("first"))
+                assertEquals(String(right,Charsets.UTF_8),it.getString("second"))
+            }
+        }
+        val proof=JSONObject().put("schema",NexusWritingNarrativeLesson.EXPANDED_SCHEMA)
+            .put("account","11111111-1111-4111-8111-111111111111").put("approval","a".repeat(64))
+            .put("foundation",JSONObject().put("checkpointSha256","b".repeat(64))).put("rows",JSONArray(rows))
+        val forms=NexusWritingLibraryTeacher.verify(proof)
+        assertEquals(rows[0].getString("second"),forms[0].split('\n')[1])
+        assertTrue(forms[1].contains("ExactObservedLongRun".repeat(20)))
+        val boundary=checkNotNull(NexusWritingNarrativeLesson.boundary(NexusWritingNarrativeLesson.EXPANDED_SCHEMA))+" Evidence "+p.digest(proof)
+        val approved=NexusWritingIntake.inspect(listOf("a","b","c","d"),forms.map(p::utf8),boundary)
+        assertEquals(6,approved.records);assertTrue(approved.extent>256);assertEquals(56,NexusWritingIntake.courseSteps(approved.records))
+        assertTrue(runCatching{NexusWritingLibraryTeacher.verify(JSONObject(proof.toString()).put("schema",NexusWritingNarrativeLesson.SCHEMA))}.isFailure)
+    }
+
 }

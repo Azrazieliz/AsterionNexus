@@ -1217,7 +1217,7 @@ internal object NexusKnowledgeFiles {
                     signedCreator:NexusSignedCreatorTask.Authority?=null,
                     writtenSource:NexusDirectWrittenCreator.Source?=null,
                     conceptSource:NexusDirectWrittenCreator.Source?=null,
-                    referenceSources:NexusDirectReferenceCreator.Sources?=null,beforeCommit:()->Unit={},autonomousStudy:JSONObject?=null,writtenStudySources:NexusWrittenStudySources?=null):JSONObject{
+                    referenceSources:NexusDirectReferenceCreator.Sources?=null,beforeCommit:()->Unit={},autonomousStudy:JSONObject?=null,writtenStudySources:NexusWrittenStudySources?=null,motionSources:NexusOriginalMotionRasters?=null):JSONObject{
         require(studyBase==null||parents!=null)
         if(autonomousStudy!=null)require(parents!=null&&producer.profile=="E09"&&
             autonomousStudy.optString("schema")=="nexus.observed-knowledge-study/1")
@@ -1450,6 +1450,9 @@ internal object NexusKnowledgeFiles {
                 // response or a prior edition is ever passed to the writer.
                 val supplied=if(referenceSources!=null){
                     referenceSources.bind(candidate,maximum,signal)
+                }else if(motionSources!=null){
+                    require(profile=="K06"&&parents!=null&&parents.length()==0&&proposal==null&&artist==null&&writtenStudySources==null)
+                    motionSources.bind(candidate,maximum,signal)
                 }else if(writtenStudySources!=null){
                     require(profile in setOf("K02","K03")&&parents!=null&&proposal==null&&artist==null)
                     val study=actual.getJSONObject("payload").getJSONObject("data").getJSONObject("visualStudy")

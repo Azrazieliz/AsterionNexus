@@ -710,6 +710,34 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
         } finally { db.endTransaction() }
     }
 
+    /** Only the provider-acknowledged exact old revision is removed from
+     * Core's current eligibility. Keep its observations, ratings and image
+     * identity as history; do not let a restored or moved source inherit
+     * the old deletion or trigger any preference observation. */
+    internal fun retireRatingPolicyLocation(account:String,id:Long,path:String,bytes:Long,md5:String,
+                                             modified:Long,absentAt:Long) {
+        require(id>0&&bytes>0&&modified>0&&absentAt>0&&md5.matches(Regex("[0-9a-f]{32}")))
+        val db=database.writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            val image=db.rawQuery("""SELECT i.image_id FROM images i JOIN nexus_artwork_catalog_bindings b ON b.image_id=i.image_id
+                WHERE b.account=? AND b.remote_id=? AND b.path=? AND lower(b.checksum)=? AND i.size_bytes=?
+                    AND COALESCE(i.modified_at_ms,i.last_modified_ms)=? AND COALESCE(i.scanned_at_ms,0)<=?""",
+                arrayOf(account,id.toString(),path,md5,bytes.toString(),modified.toString(),absentAt.toString()))
+                .use{r->if(r.moveToFirst())r.getInt(0)else null}
+            if(image!=null){
+                val key=arrayOf(image.toString())
+                db.execSQL("UPDATE nexus_artwork_catalog_bindings SET authorized=0 WHERE image_id=?",key)
+                // Derivative projections and pending work are not evidence.
+                // Their exact retirement does not clear the owner's rating.
+                for(table in listOf("core_preference_candidates","core_preference_candidate_terms","core_preference_recompute","core_auto_rating_pending"))
+                    if(db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",arrayOf(table)).use{it.moveToFirst()})
+                        db.delete(table,"image_id=?",key)
+            }
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
+
     fun hasSourceConflict(imageId: Int): Boolean = database.readableDatabase.rawQuery(
         "SELECT EXISTS(SELECT 1 FROM nexus_artwork_catalog_bindings WHERE image_id=? AND conflicted=1) " +
             "OR EXISTS(SELECT 1 FROM nexus_artwork_catalog_exclusions WHERE image_id=?)",

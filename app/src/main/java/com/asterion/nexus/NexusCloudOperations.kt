@@ -25,7 +25,7 @@ object NexusCloudOperations {
             (md5.isEmpty()||md5==other.md5)
     }
     data class ArtworkBinding(val imageId:Int,val sourceUri:String,val sha:String,val sourceFolder:String,val sourceRelative:String,val destinationRelative:String)
-    data class Move(val id:String,val original:Remote,val target:String,val state:String,val updated:Long,val error:String,val artwork:ArtworkBinding?=null,val kind:String="MOVE",val deleteAccepted:Boolean=false,val automatic:Boolean=false,val ratingProof:String?=null)
+    data class Move(val id:String,val original:Remote,val target:String,val state:String,val updated:Long,val error:String,val artwork:ArtworkBinding?=null,val kind:String="MOVE",val deleteAccepted:Boolean=false,val automatic:Boolean=false,val ratingProof:String?=null,val selectedModified:Long?=null)
     private fun path(input:String):String{
         require(input.length in 2..4096&&input.startsWith("/")&&!input.endsWith("/")&&!input.contains('\\'))
         require(input.drop(1).split('/').all{it.isNotBlank()&&it!="."&&it!=".."&&it.none{c->c.isISOControl()}})
@@ -89,6 +89,7 @@ object NexusCloudOperations {
             .put("updated",move.updated).put("error",move.error.take(100)).put("kind",move.kind).put("deleteAccepted",move.deleteAccepted)
         if(move.automatic)value.put("automatic",true)
         move.ratingProof?.let{value.put("ratingProof",it)}
+        move.selectedModified?.let{value.put("selectedModified",it)}
         move.artwork?.let{a->value.put("artwork",JSONObject().put("image_id",a.imageId).put("uri",a.sourceUri).put("sha",a.sha)
             .put("source_folder",a.sourceFolder).put("source_relative",a.sourceRelative).put("destination_relative",a.destinationRelative))}
         val bytes=value.toString().toByteArray(Charsets.UTF_8)
@@ -114,8 +115,10 @@ object NexusCloudOperations {
             j.getLong("bytes"),j.getString("md5")),path(j.getString("target")),j.getString("state"),
             j.getLong("updated"),j.optString("error"),j.optJSONObject("artwork")?.let{a->
                 ArtworkBinding(a.getInt("image_id"),a.getString("uri"),a.getString("sha"),a.getString("source_folder"),
-                    a.getString("source_relative"),a.getString("destination_relative"))},j.optString("kind","MOVE"),j.optBoolean("deleteAccepted"),j.opt("automatic")==true,j.optString("ratingProof").takeIf{it.matches(Regex("[0-9a-f]{64}"))})
+                    a.getString("source_relative"),a.getString("destination_relative"))},j.optString("kind","MOVE"),j.optBoolean("deleteAccepted"),j.opt("automatic")==true,j.optString("ratingProof").takeIf{it.matches(Regex("[0-9a-f]{64}"))},
+            if(j.has("selectedModified"))j.getLong("selectedModified")else null)
         check(entry.updated>=0&&entry.original.md5.let{it.isEmpty()||it.matches(Regex("[0-9a-f]{32}"))})
+        check(entry.selectedModified==null||entry.kind=="DELETE"&&entry.automatic&&entry.selectedModified>0)
         check(when(entry.kind){
             "DELETE"->entry.target==entry.original.path&&entry.artwork==null&&
                 (if(entry.automatic)entry.ratingProof!=null&&entry.state in setOf("PREPARED","REQUESTED","UNKNOWN","DELETED","ABSENT_UNCONFIRMED","CANCELLED")
@@ -427,7 +430,10 @@ object NexusCloudOperations {
             // evidence. Only an operation proven not dispatched may retry.
             val existing=NexusCloudMoveReceiptIndex.objects(root(context),expected.account,setOf(expected.fsId)){accept->allReceipts(context,accept)}
                 .asSequence().map{load(context,it.id)}.filter{it.kind=="DELETE"&&it.original==expected&&
-                    it.state in setOf("PREPARED","REQUESTED","UNKNOWN","DELETED","ABSENT_UNCONFIRMED")}
+                    it.state in setOf("PREPARED","REQUESTED","UNKNOWN","DELETED","ABSENT_UNCONFIRMED")&&
+                    (it.state in setOf("PREPARED","REQUESTED","UNKNOWN")||
+                     it.selectedModified==selection.modified||
+                     it.selectedModified==null&&(it.automatic||it.state=="ABSENT_UNCONFIRMED"))}
                 .minByOrNull{it.updated}
             if(existing!=null){
                 return@withFolderLocks when(existing.state){
@@ -441,7 +447,7 @@ object NexusCloudOperations {
             val client=FgTeraboxClient.forScope(context,expected.account)
             check(inspect(client,expected.account,expected.path,selection)==expected){"Exact original changed"}
             var entry=persist(context,Move(UUID.randomUUID().toString(),expected,expected.path,"PREPARED",System.currentTimeMillis(),"",
-                kind="DELETE",automatic=true,ratingProof=ratingProof))
+                kind="DELETE",automatic=true,ratingProof=ratingProof,selectedModified=selection.modified))
             if(!allowed())return@withFolderLocks state(context,entry,"CANCELLED","Current rating policy changed before dispatch")
             entry=state(context,entry,"REQUESTED")
             // REQUESTED is durably retained before provider dispatch. A
@@ -478,15 +484,36 @@ object NexusCloudOperations {
             if(!entry.deleteAccepted)return state(context,entry,"ABSENT_UNCONFIRMED","Original absent; provider deletion was not acknowledged")
             // Deliberate, provider-acknowledged removal is acquisition memory,
             // not a missing file to refill from another matching source.
-            val original=NexusRegistry(context).remote(selected.account,selected.fsId)?.takeIf{
-                it.length==selected.bytes&&it.md5.equals(selected.md5,true)&&it.sha256.matches(Regex("[0-9a-f]{64}"))
+            val absentAt=System.currentTimeMillis()
+            val registry=NexusRegistry(context)
+            val original=registry.remote(selected.account,selected.fsId)?.takeIf{
+                it.path==selected.path&&it.length==selected.bytes&&it.md5.equals(selected.md5,true)&&it.sha256.matches(Regex("[0-9a-f]{64}"))
             }
-            NexusDownloadV11Store(context).use{
-                if(entry.automatic)it.markRatingPolicyRemovedRemote(selected.account,selected.fsId,original?.sha256,selected.bytes,selected.md5,checkNotNull(entry.ratingProof))
-                else it.markRemovedRemote(selected.account,selected.fsId,original?.sha256,selected.bytes)
-            }
-            FgTeraboxSearchIndex(context,client,selected.account,null).use{
-                it.noteFileDeparture(selected.account,selected.path,selected.fsId,selected.bytes,selected.md5)
+            if(entry.automatic&&entry.selectedModified!=null){
+                // The old request really succeeded; a newer restored/moved
+                // object, pin or receipt is not that deleted selection. Every
+                // local retirement is fenced independently and idempotent.
+                val exact=FgTeraboxSearchIndex(context,client,selected.account,null).use{
+                    it.noteFileDepartureRevision(selected.account,selected.path,selected.fsId,selected.bytes,selected.md5,entry.selectedModified)
+                }
+                if(exact&&registry.retireRatingPolicyRemoteProof(selected.account,selected.fsId,selected.path,
+                        selected.bytes,selected.md5,original?.sha256,absentAt)){
+                    com.ailm.android.runtime.StandaloneRuntime.retireRatingPolicyArtwork(context,selected.account,selected.fsId,
+                        selected.path,selected.bytes,selected.md5,entry.selectedModified,absentAt)
+                    NexusDownloadV11Store(context).use{
+                        it.markRatingPolicyRemovedRemote(selected.account,selected.fsId,original?.sha256,selected.bytes,selected.md5,checkNotNull(entry.ratingProof))
+                    }
+                }
+            }else if(entry.automatic){
+                // Pre-revision journals retain their positive acknowledged
+                // provider result but cannot identify a current restored
+                // local revision for destructive cleanup. Ordinary index
+                // reconciliation will observe any genuine later absence.
+            }else{
+                NexusDownloadV11Store(context).use{it.markRemovedRemote(selected.account,selected.fsId,original?.sha256,selected.bytes)}
+                FgTeraboxSearchIndex(context,client,selected.account,null).use{
+                    it.noteFileDeparture(selected.account,selected.path,selected.fsId,selected.bytes,selected.md5)
+                }
             }
             return state(context,entry,"DELETED")
         }catch(e:Exception){return state(context,entry,"UNKNOWN","Fresh cloud deletion readback unavailable")}

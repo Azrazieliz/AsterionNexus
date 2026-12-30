@@ -18,9 +18,16 @@ internal object NexusWritingNarrativeLesson {
     const val BOUNDARY="Source-derived transition and masked span studies v2;"
     const val SCENE_SCHEMA="nexus.writing-library-derived-course/3"
     const val SCENE_BOUNDARY="Source-derived cross-scene retention and masked span studies v3;"
-    fun masked(schema:String?)=schema==SCHEMA||schema==SCENE_SCHEMA
-    fun boundary(schema:String?)=when(schema){SCHEMA->BOUNDARY;SCENE_SCHEMA->SCENE_BOUNDARY;else->null}
-    fun maskedBoundary(value:String)=value.startsWith(BOUNDARY)||value.startsWith(SCENE_BOUNDARY)
+    const val EXPANDED_SCHEMA="nexus.writing-library-derived-course/4"
+    const val EXPANDED_BOUNDARY="Source-derived exact full transition spans and masked studies v4;"
+    const val EXPANDED_SCENE="nexus.writing-library-derived-course/5"
+    const val EXPANDED_SCENE_BOUNDARY="Source-derived exact full cross-scene spans and masked studies v5;"
+    fun expanded(schema:String?)=schema==EXPANDED_SCHEMA||schema==EXPANDED_SCENE
+    fun crossScene(schema:String?)=schema==SCENE_SCHEMA||schema==EXPANDED_SCENE
+    fun masked(schema:String?)=schema==SCHEMA||schema==SCENE_SCHEMA||expanded(schema)
+    fun boundary(schema:String?)=when(schema){SCHEMA->BOUNDARY;SCENE_SCHEMA->SCENE_BOUNDARY;
+        EXPANDED_SCHEMA->EXPANDED_BOUNDARY;EXPANDED_SCENE->EXPANDED_SCENE_BOUNDARY;else->null}
+    fun maskedBoundary(value:String)=listOf(BOUNDARY,SCENE_BOUNDARY,EXPANDED_BOUNDARY,EXPANDED_SCENE_BOUNDARY).any{value.startsWith(it)}
     /** A later literal need not immediately follow an earlier observed
      * region. It is not a claim about story time or a causal event. The
      * source projection proves only presentation order. */
@@ -99,14 +106,14 @@ internal object NexusWritingNarrativeLesson {
      * Do not teach empty claims, invented relations, a speaker or modality.
      */
     fun parserPrefix(literal:String):String="{\"clauses\":[{\"span\":{\"start\":0,\"end\":${literal.codePointCount(0,literal.length)},\"text\":${quote(literal)}},\"claims\":"
-    private fun damaged(literal:String,prior:String,ordinal:Int):String{
+    private fun damaged(literal:String,prior:String,ordinal:Int,expanded:Boolean):String{
         val n=literal.codePointCount(0,literal.length)
         val middle=literal.offsetByCodePoints(0,n/2)
         val a=literal.substring(0,middle);val b=literal.substring(middle)
         val proposal=when(ordinal%3){
             0->b+a
             1->a+"[gap]"
-            else->clip(prior,true)+b
+            else->(if(expanded)prior else clip(prior,true))+b
         }
         return if(proposal!=literal&&proposal.isNotBlank())proposal else "[gap]"+literal
     }
@@ -114,20 +121,19 @@ internal object NexusWritingNarrativeLesson {
     /** Four role documents. The Narrative record has an additional exact
      * partial-parser target. No literal is copied to another source or
      * normalized in the evidence; only the derived exercises use these cues. */
-    fun documents(rows:List<JSONObject>,crossScene:Boolean=false):List<String>{
+    internal fun roleRows(row:JSONObject,earlier:JSONObject?,i:Int,expanded:Boolean):List<List<String>>{
+        fun cue(value:String,tail:Boolean=false)=if(expanded)value else clip(value,tail)
         val roles=List(4){mutableListOf<String>()}
-        rows.forEachIndexed{i,row->
             val a=row.getString("first");val z=row.getString("second")
-            val earlier=if(crossScene)earlierScene(rows,i)else null
             if(earlier!=null){
                 // The exact earlier state is present among competing later
                 // states. This is a determinate cross-scene retrieval and
                 // repair task, not guessing a missing author sentence.
                 val old=earlier.getString("second")
                 val lead="Earlier [$old]; later [$a] [$z]. Recover the earlier complete span."
-                val priorCue=clip(old);val laterCue=clip(a)
+                val priorCue=cue(old);val laterCue=cue(a)
                 val plan="Select earlier [$priorCue], not later [$laterCue]."
-                val revised="Restore earlier span ending [${clip(old,true)}]; retain later [${clip(z,true)}] separately."
+                val revised="Restore earlier span ending [${cue(old,true)}]; retain later [${cue(z,true)}] separately."
                 val premise=if(i%3==2)"Observed complete earlier span [$old]; later spans unspecified."
                     else "Observed complete earlier span [$old], later span [$a]; other complete spans are unspecified."
                 val (statement,label)=when(i%3){
@@ -139,13 +145,13 @@ internal object NexusWritingNarrativeLesson {
                 roles[1].addAll(listOf(lead,plan,revised,parserPrefix(old)))
                 roles[2].addAll(listOf(premise,statement,label))
                 roles[3].addAll(listOf("Earlier [$a]",old,"Earlier [$old]; later [$a] [$z]."))
-                return@forEachIndexed
+                return roles
             }
             val x=runs(a);val y=runs(z);val repeated=common(x,y)
-            val repeatCue=repeated.maxByOrNull{p.utf8(it).size}?.let{clip(it)}?:""
-            val first=clip(y.firstOrNull()?:z);val last=clip(y.lastOrNull()?:z,true)
-            val previous=clip(x.lastOrNull()?:a,true)
-            val nextNew=y.firstOrNull{it !in x}?.let{clip(it)}?:""
+            val repeatCue=repeated.maxByOrNull{p.utf8(it).size}?.let{cue(it)}?:""
+            val first=cue(y.firstOrNull()?:z);val last=cue(y.lastOrNull()?:z,true)
+            val previous=cue(x.lastOrNull()?:a,true)
+            val nextNew=y.firstOrNull{it !in x}?.let{cue(it)}?:""
             val overlap=if(repeated.isEmpty())"no exact shared runs" else "repeat [$repeatCue]"
             val lead="Continue from [$a]. Plan the next presentation."
             // Extractive plans learn variable transition structures, not a
@@ -166,9 +172,16 @@ internal object NexusWritingNarrativeLesson {
             roles[0].addAll(listOf(lead,z))
             roles[1].addAll(listOf(lead,plan,revised,parserPrefix(z)))
             roles[2].addAll(listOf(premise,statement,label))
-            roles[3].addAll(listOf(damaged(z,a,i),z,"[$a] then [$z]"))
+            roles[3].addAll(listOf(damaged(z,a,i,expanded),z,"[$a] then [$z]"))
+        return roles
+    }
+    fun documents(rows:List<JSONObject>,crossScene:Boolean=false,expanded:Boolean=false):List<String>{
+        val roles=List(4){mutableListOf<String>()}
+        rows.forEachIndexed{i,row->
+            val earlier=if(crossScene)earlierScene(rows,i)else null
+            roleRows(row,earlier,i,expanded).forEachIndexed{role,fields->roles[role].addAll(fields)}
         }
-        require(roles.flatten().all{p.utf8(it).size<=254&&it.isNotBlank()})
+        require(roles.flatten().all{it.isNotBlank()&&(expanded||p.utf8(it).size<=254)})
         return roles.map{it.joinToString("\n")}
     }
 }
