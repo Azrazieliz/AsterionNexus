@@ -94,6 +94,10 @@ internal object NexusLiteraryContextRepresentation {
             .put("actualEncodedTokens",state.getLong("tokens")).put("projection","signed-acquired-channel-sketch/1")
             .put("content",content).put("transition",normalized("transition")?:JSONObject.NULL)
             .put("wholeLiteralCoverage",true).put("ownerAccepted",false).put("semanticIdentityEstablished",false)
+            .apply{body.optString("sourceProfile").takeIf{it.isNotEmpty()}?.let{
+                put("sourceProfile",it).put("sourceMethod",NexusDocumentTextIndex.METHOD)
+                put("sourceTextScope","complete exact reader-native prose projection; not graphic elements or original pagination")
+            }}
     }
     fun vectors(receipt:JSONObject):List<NexusLiteraryRepresentation.Vector>{
         require(receipt.getString("schema")=="nexus.native-literary-context-profile/1"&&receipt.getString("authority")==AUTHORITY&&

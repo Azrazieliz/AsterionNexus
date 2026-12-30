@@ -231,8 +231,8 @@ internal object NexusLiteraryStudy {
                 body.put("invalidationSubmitted",true);save(app,sha,"pending",body);return true
             }
             if(!body.has("indexStamp")){
-                val observed=db.rawQuery("SELECT count(*) FROM chapters c JOIN book_text t ON t.docid=c.rowid WHERE c.sha=? AND c.chapter>=0 AND c.chapter<? AND c.source_method='native_text' AND c.coverage IN ('native_text','empty')",
-                    arrayOf(sha,count.toString())).use{it.moveToFirst();it.getInt(0)}
+                val observed=db.rawQuery("SELECT count(*) FROM chapters c JOIN book_text t ON t.docid=c.rowid WHERE c.sha=? AND c.chapter>=0 AND c.chapter<? AND c.source_method=? AND c.coverage IN ('native_text','empty')",
+                    arrayOf(sha,count.toString(),pin.sourceMethod)).use{it.moveToFirst();it.getInt(0)}
                 if(observed!=count){
                     save(app,sha,"waiting",body,System.currentTimeMillis()+TimeUnit.HOURS.toMillis(6));return false
                 }
@@ -251,7 +251,8 @@ internal object NexusLiteraryStudy {
                 }
                 val facets=measure.facets(english)
                 val receipt=JSONObject().put("authority",AUTHORITY).put("source",sha).put("sourceLocation",location).put("indexStamp",stamp)
-                    .apply{if(NexusLiteraryIndex.sectioned(pin.mime))put("sourceMime",pin.mime).put("coverageUnit",NexusLiteraryIndex.coverageUnit(pin.mime))}
+                    .apply{if(NexusLiteraryIndex.sectioned(pin.mime))put("sourceMime",pin.mime).put("coverageUnit",NexusLiteraryIndex.coverageUnit(pin.mime))
+                        pin.sourceProfile?.let{put("sourceMethod",pin.sourceMethod).put("sourceProfile",it).put("sourceTextScope","complete exact reader-native prose projection; not graphic elements or original pagination")}}
                     .put("coverage",coverage).put("expected",count).put("declaredEnglish",english).put("measure",measure.json())
                 if(currentIndex(app,sha)!=current){return true}
                 if(facets.isNotEmpty()){
@@ -274,7 +275,7 @@ internal object NexusLiteraryStudy {
                 if(!it.moveToFirst())null else Triple(it.getString(0),it.getString(1),it.getString(2).orEmpty())
             }
             signal.throwIfCanceled()
-            if(chunk==null||chunk.second!="native_text"||chunk.first !in setOf("native_text","empty")){
+            if(chunk==null||chunk.second!=pin.sourceMethod||chunk.first !in setOf("native_text","empty")){
                 body.put("chapter",cursor+1).put("offset",1)
             }else{
                 measure.consume(chunk.third)

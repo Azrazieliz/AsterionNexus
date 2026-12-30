@@ -18,7 +18,7 @@ import java.util.concurrent.TimeUnit
 internal object NexusLiterarySemantics {
     private const val AUTHORITY="nexus-native-literary-observation/1"
     private val p=NexusCorpusProtocol
-    private class Db(c:Context):SQLiteOpenHelper(c,"nexus-literary-semantic-study.db",null,7){
+    private class Db(c:Context):SQLiteOpenHelper(c,"nexus-literary-semantic-study.db",null,8){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE work(sha TEXT PRIMARY KEY,phase TEXT NOT NULL,due INTEGER NOT NULL,updated INTEGER NOT NULL,body TEXT NOT NULL)")
             db.execSQL("CREATE INDEX literary_semantic_due ON work(phase,due,updated)")
@@ -50,6 +50,8 @@ internal object NexusLiterarySemantics {
             db.execSQL("CREATE TABLE IF NOT EXISTS ordinary_admissions(sha TEXT PRIMARY KEY,location INTEGER NOT NULL,stamp INTEGER NOT NULL,mime TEXT NOT NULL)")
             db.execSQL("CREATE TABLE IF NOT EXISTS ordinary_frontier(slot INTEGER PRIMARY KEY CHECK(slot=1),stamp INTEGER NOT NULL,sha TEXT NOT NULL)")
             db.execSQL("INSERT OR IGNORE INTO ordinary_frontier VALUES(1,0,'')")
+            db.execSQL("CREATE TABLE IF NOT EXISTS ordinary_document_frontier(slot INTEGER PRIMARY KEY CHECK(slot=1),stamp INTEGER NOT NULL,sha TEXT NOT NULL)")
+            db.execSQL("INSERT OR IGNORE INTO ordinary_document_frontier VALUES(1,0,'')")
             db.execSQL("CREATE TABLE IF NOT EXISTS ordinary_retry(sha TEXT PRIMARY KEY,due INTEGER NOT NULL)")
             db.execSQL("CREATE INDEX IF NOT EXISTS ordinary_retry_due ON ordinary_retry(due,sha)")
             db.execSQL("CREATE TABLE IF NOT EXISTS ordinary_profiles(sha TEXT PRIMARY KEY,location INTEGER NOT NULL,stamp INTEGER NOT NULL,mime TEXT NOT NULL,space TEXT NOT NULL,receipt TEXT NOT NULL)")
@@ -57,7 +59,7 @@ internal object NexusLiterarySemantics {
             db.execSQL("CREATE INDEX IF NOT EXISTS ordinary_terms_category ON ordinary_terms(space,category,sha)")
         }
         override fun onUpgrade(db:SQLiteDatabase,a:Int,b:Int){
-            require(a in 1..6&&b==7);snapshots(db);relationships(db);publications(db);representationUpgrade(db);contextPublications(db);ordinarySchema(db)
+            require(a in 1..7&&b==8);snapshots(db);relationships(db);publications(db);representationUpgrade(db);contextPublications(db);ordinarySchema(db)
             if(a>=4)return
             // Old completed studies actually submitted complete observations.
             // Retain the latest stamped one without reprocessing its windows.
@@ -118,7 +120,8 @@ internal object NexusLiterarySemantics {
                 arrayOf(sha,source.location.toString(),source.stamp.toString(),source.mime)).use{it.moveToFirst()}
             if(stale){db.delete("ordinary_profiles","sha=?",arrayOf(sha));db.delete("ordinary_terms","sha=?",arrayOf(sha))}
         }
-        request(c,sha)
+        if(source.sourceProfile!=null&&NexusPreferenceEvidence.literaryStudyAllowed(c,sha))NexusLiteraryStudy.request(c,sha)
+        else request(c,sha)
         // Recover already measured compatible profiles without touching the
         // text or creating another E07 task.
         publication(c,sha)?.second?.optJSONObject("receipt")?.takeIf{sameIndex(it,source.location,source.stamp,source.mime)}
@@ -147,12 +150,26 @@ internal object NexusLiterarySemantics {
                 AND lower(mime) IN ('application/epub+zip','text/plain','application/pdf','application/vnd.openxmlformats-officedocument.wordprocessingml.document')
                 AND (updated>? OR (updated=? AND sha>?)) ORDER BY updated,sha LIMIT 24""",
             arrayOf(edge.first.toString(),edge.first.toString(),edge.second)).use{r->buildList{while(r.moveToNext())add(r.getLong(0) to r.getString(1))}}}
-        if(page.isEmpty())return retry!=null
+        // A separate exact native-document projection frontier repairs the
+        // previously excluded formats without replaying existing EPUB/TXT
+        // admission. Both frontiers continue on every ordinary slice.
+        val docEdge=read(c){db->db.rawQuery("SELECT stamp,sha FROM ordinary_document_frontier WHERE slot=1",null).use{it.moveToFirst();it.getLong(0) to it.getString(1)}}
+        val profiles=NexusLiteraryIndex.nativeProseProfiles()
+        val docPage=NexusBookIndex.DB(c.applicationContext).use{h->h.readableDatabase.rawQuery(
+            """SELECT b.updated,b.sha FROM books b JOIN native_document_index d ON d.sha=b.sha AND d.location=b.source_location
+                WHERE b.state='complete' AND b.chapter_count>0 AND b.next_chapter=b.chapter_count AND d.ready=1 AND d.issued=1 AND d.total=b.chapter_count
+                AND d.profile IN (${profiles.joinToString(","){"?"}}) AND (b.updated>? OR (b.updated=? AND b.sha>?))
+                ORDER BY b.updated,b.sha LIMIT 12""",
+            (profiles+listOf(docEdge.first.toString(),docEdge.first.toString(),docEdge.second)).toTypedArray()).use{r->buildList{while(r.moveToNext())add(r.getLong(0) to r.getString(1))}}}
+        for((stamp,sha) in docPage){
+            admit(sha)
+            write(c){it.execSQL("UPDATE ordinary_document_frontier SET stamp=?,sha=? WHERE slot=1",arrayOf<Any>(stamp,sha))}
+        }
         for((stamp,sha) in page){
             admit(sha)
             write(c){it.execSQL("UPDATE ordinary_frontier SET stamp=?,sha=? WHERE slot=1",arrayOf<Any>(stamp,sha))}
         }
-        return true
+        return retry!=null||page.isNotEmpty()||docPage.isNotEmpty()
     }
     /** Reopen exact native descriptive evidence without raw text or
      * subjective preferences. Partial claims remain explicitly scoped. */
@@ -650,6 +667,10 @@ internal object NexusLiterarySemantics {
                 .put("expectedSections",receipt.remove("expectedChapters"))
             if(body.getString("sourceMime")!=NexusLiteraryIndex.TXT)receipt.put("coverageUnit",NexusLiteraryIndex.coverageUnit(body.getString("sourceMime")))
                 .put("sourceTextScope","complete native-text index, not image or graphical content")
+            body.optString("sourceProfile").takeIf{it.isNotEmpty()}?.let{
+                receipt.put("sourceProfile",it).put("sourceMethod",NexusDocumentTextIndex.METHOD)
+                    .put("sourceTextScope","complete exact reader-native prose projection; not graphic elements or original pagination")
+            }
         }
         val relationsComplete=complete&&body.optLong("relationshipWindows")==observed
         val relationshipSummary=if(relationsComplete)read(c){db->
@@ -775,11 +796,14 @@ internal object NexusLiterarySemantics {
         val study=p.digest(JSONObject().put("source",sha).put("indexStamp",book.getLong("stamp")).put("location",book.getLong("location"))
             .put("producer",pin.sha).put("revision",pin.revision).put("observationProtocol",protocol)
             .apply{if(NexusLiteraryIndex.sectioned(source.mime))put("sourceMime",source.mime)
+                source.sourceProfile?.let{put("sourceProfile",it).put("sourceMethod",source.sourceMethod)}
                 if(contextOnly)put("contextOnly",true)})
         val body=if(prior.optString("study")==study)prior else fresh().put("observationProtocol",protocol).put("study",study).put("indexStamp",book.getLong("stamp"))
             .put("location",book.getLong("location")).put("chapterCount",book.getInt("count"))
             .put("producerSha",pin.sha).put("producerRevision",pin.revision).apply{
-                if(NexusLiteraryIndex.sectioned(source.mime))put("sourceMime",source.mime);if(contextOnly)put("contextOnly",true)
+                if(NexusLiteraryIndex.sectioned(source.mime))put("sourceMime",source.mime)
+                source.sourceProfile?.let{put("sourceProfile",it).put("sourceMethod",source.sourceMethod)}
+                if(contextOnly)put("contextOnly",true)
             }
         if(prior.optString("study")!=study){
             if(!NexusLiteraryIndex.hasCompleteNativeText(c,sha,source)){defer(c,sha,prior,"Complete native book index coverage unavailable",60);return false}
@@ -815,7 +839,7 @@ internal object NexusLiterarySemantics {
             arrayOf(start.toString(),maxScalars.toString(),sha,chapter.toString())).use{
             if(!it.moveToFirst())null else Triple(it.getString(0),it.getString(1),it.getString(2).orEmpty())
         }}finally{reader.close()}
-        if(local==null||local.second!="native_text"||local.first !in setOf("native_text","empty")){
+        if(local==null||local.second!=source.sourceMethod||local.first !in setOf("native_text","empty")){
             defer(c,sha,body,"Complete native text observation unavailable for this chapter",60);return false
         }
         val chunk=window(local.third,maxScalars)

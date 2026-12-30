@@ -39,6 +39,45 @@ pub(super) fn originals(profile:Profile,prev:&Value,next:&Value,before:&[Value],
             }
         }
     }
+    if profile==Profile::Knowledge(3){
+        let old=&prev["evaluation"]["survey"];let revised=&next["evaluation"]["survey"];
+        let before=prev["surveys"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let after=next["surveys"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let mut controls=BTreeSet::<String>::new();
+        if let Some(held)=old["themeDetailPartition"]["heldRoots"].as_array(){
+            for root in held{
+                let root=root.as_str().ok_or("E_EVIDENCE: earlier Theme detail control")?;
+                if !controls.insert(root.to_owned())||!before.iter().any(|r|r["sha256"]==root){
+                    return Err("E_EVIDENCE: changed earlier Theme detail control".into())}
+            }
+        }else if let Some(index)=old["selectionIndex"].as_u64(){
+            let row=before.get(usize::try_from(index)?).ok_or("E_EVIDENCE: prior Theme detail control index")?;
+            controls.insert(operative::field(row,"sha256")?.to_owned());
+        }
+        if !controls.is_empty(){
+            let partition=&revised["themeDetailPartition"];
+            if partition["schema"]!="asterion.k03-detail-partition/1"||partition["priorControlsUsedForFitting"]!=false||
+                partition["earlierControlsNonRegressed"]!=true{
+                return Err("E_EVIDENCE: Theme detail revision lacks the retained independent control partition".into())
+            }
+            let held=partition["heldRoots"].as_array().ok_or("E_EVIDENCE: complete Theme regional control roster")?;
+            let mut seen=BTreeSet::new();
+            for root in held{
+                let root=root.as_str().ok_or("E_EVIDENCE: Theme control source")?;
+                if !seen.insert(root)||!after.iter().any(|r|r["sha256"]==root){return Err("E_EVIDENCE: missing or duplicate Theme regional control".into())}
+            }
+            if controls.iter().any(|root|!seen.contains(root.as_str())){return Err("E_EVIDENCE: earlier Theme control disappeared".into())}
+            if partition["newDistinctControl"]==true{
+                let selected=operative::field(partition,"selectedRoot")?;
+                let fit=partition["fitRoots"].as_array().ok_or("E_EVIDENCE: complete Theme detail fit sources")?;
+                let mut distinct=BTreeSet::new();
+                if controls.contains(selected)||!seen.contains(selected)||fit.len()<2||fit.iter().any(|r|
+                    r.as_str().is_none_or(|v|seen.contains(v)||!distinct.insert(v)||!after.iter().any(|row|row["sha256"]==v))){
+                    return Err("E_EVIDENCE: Theme held-out and teaching sources overlap".into())
+                }
+            }
+        }
+    }
     if profile==Profile::Knowledge(6){
         let a=&prev["evaluation"]["motion"];let z=&next["evaluation"]["motion"];
         if a["clockHz"]!=z["clockHz"]||a.get("regionMask").map_or(Some(65535),Value::as_u64)!=

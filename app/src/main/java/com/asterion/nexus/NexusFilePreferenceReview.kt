@@ -36,16 +36,20 @@ internal object NexusFilePreferenceReview {
     data class AutomaticAliasPage(val targets:List<CloudWait>,val afterAccount:String,val afterId:Long,
                                   val complete:Boolean,val awaiting:Boolean)
     private val shaPattern=Regex("[0-9a-f]{64}")
-    private fun nonCore(c:Context,s:Source):Boolean =
-        !s.mime.startsWith("image/") || runCatching{
-            val cloud=s.cloud;val account=s.account
-            if(cloud!=null&&account!=null&&cloud.md5!=null){
-                // A current Core cloud binding has its own Keep and
-                // signed owner decision, even before byte registration.
-                !StandaloneRuntime.hasExactCoreCloudRatingBinding(c,account,cloud.objectId,cloud.path,cloud.size,cloud.modified,checkNotNull(cloud.md5))&&
-                    (s.sha==null||!StandaloneRuntime.hasExactCoreRatingSource(c,s.sha,account,cloud.objectId,cloud.path,cloud.size,cloud.modified,checkNotNull(cloud.md5)))
-            }else s.sha==null||StandaloneRuntime.retainedPreferenceWork(c,s.sha)==null
-        }.getOrDefault(false)
+    private fun nonCore(c:Context,s:Source):Boolean{
+        val cloud=s.cloud;val account=s.account
+        if(cloud!=null&&account!=null&&cloud.md5!=null){
+            // Exact current Core ownership/Keep has precedence regardless
+            // of a filename-derived MIME, including extensionless or
+            // mislabeled originals before independent SHA registration.
+            // If the binding database is temporarily unavailable the
+            // caller retains this exact pending work, not a false non-Core
+            // authorization or a false completed assessment.
+            return !StandaloneRuntime.hasExactCoreCloudRatingBinding(c,account,cloud.objectId,cloud.path,cloud.size,cloud.modified,checkNotNull(cloud.md5))&&
+                (s.sha==null||!StandaloneRuntime.hasExactCoreRatingSource(c,s.sha,account,cloud.objectId,cloud.path,cloud.size,cloud.modified,checkNotNull(cloud.md5)))
+        }
+        return s.sha==null||StandaloneRuntime.retainedPreferenceWork(c,s.sha)==null
+    }
     private fun cloudSource(c:Context,account:String,objectId:Long,bytes:Long,md5:String,expectedModified:Long?=null,
                             sha:String?=null,mime:String?=null,liveFallback:Boolean=false,knownPath:String?=null):Source?{
         val selected=FgTeraboxSearchIndex.currentExactObjectLocation(c,account,objectId,bytes,md5)?:run{

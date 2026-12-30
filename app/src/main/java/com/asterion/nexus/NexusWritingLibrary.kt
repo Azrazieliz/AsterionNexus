@@ -118,7 +118,8 @@ internal object NexusWritingLibrary {
                         else NexusAuthoredEpubAssembly.build(c,source,bookWork(),stage,chapters,title,saved.sha,saved.created,
                             capacity,{signal.isCanceled||Thread.currentThread().isInterrupted},signal::throwIfCanceled)
                         val edition=built.edition
-                        com.openlocal.office.core.BookArchive(c,Uri.fromFile(built.file),true,null,
+                        if(!legacy)NexusAuthoredEpubAssembly.verifyReader(c,bookWork(),built,signal::throwIfCanceled)
+                        else com.openlocal.office.core.BookArchive(c,Uri.fromFile(built.file),true,null,
                             com.openlocal.office.core.BookArchive.DescriptorSource{android.os.ParcelFileDescriptor.open(built.file,android.os.ParcelFileDescriptor.MODE_READ_ONLY)}).use{book->
                             require(book.chapterCount()==edition.parts.size)
                             edition.parts.forEachIndexed{i,part->signal.throwIfCanceled();require(book.chapterMember(i)==part.path);book.chapter(i)}
