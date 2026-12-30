@@ -192,8 +192,8 @@ internal object NexusGalleryProjection {
         val id=row.objectId.toLongOrNull()?.takeIf{it>0&&row.size>0}?:return null
         val remote=NexusCloudOperations.Remote(row.scope,id,row.path,row.size,md5)
         val sha=if(md5.isNotEmpty())NexusCloudIdentity.knownForSelected(c,row.uri(),remote,allowLocalRead=false)else null
-        val decisions=NexusRegistry(c).selectedRatingDecisions(sha,row.scope,id,row.size,com.openlocal.office.core.FgCloudRevision.canonicalMillis(row.modified),md5).map{it.score to it.observedAt}+
-            listOfNotNull(bound?.decision?.let{it.score to it.observedAt})
+        val decisions=NexusRegistry(c).galleryRatingDecisions(sha,row.scope,id,row.size,com.openlocal.office.core.FgCloudRevision.canonicalMillis(row.modified),md5).map{it.score to it.observedAt}+
+            listOfNotNull(bound?.decision?.let{it.score to it.observedAt},sha?.let{NexusGalleryEditionFacts.retained(c,it)?.decision}?.let{it.score to it.observedAt})
         val latest=decisions.maxOfOrNull{it.second}
         val active=decisions.filter{it.second==latest}.map{it.first}.distinct()
         if(active.size>1)return null
@@ -270,7 +270,14 @@ internal object NexusGalleryProjection {
                             val folder=row.kind=="folder"
                             if(series&&(folder||row.kind!="image"||!filenameQuery.matches(row.name)))continue
                             val artwork=if(!folder&&(series||filter.active||order.startsWith("Rating")))bound(c,row)else null
-                            val facts=artwork?.let{StandaloneRuntime.nexusGalleryFacts(c,it.imageId,it.uri,includeTags=filter.active)}
+                            val currentFacts=artwork?.let{StandaloneRuntime.nexusGalleryFacts(c,it.imageId,it.uri,includeTags=filter.active)}
+                            val facts=if(!folder&&row.kind=="image"&&(series||filter.active)&&
+                                (currentFacts==null||!currentFacts.currentlyAnalysed&&currentFacts.memberships.isEmpty()&&currentFacts.tags.isEmpty())){
+                                val md5=row.checksum;val objectId=row.objectId.toLongOrNull()
+                                if(md5!=null&&objectId!=null&&objectId>0&&row.size>0)NexusCloudIdentity.knownForSelected(c,row.uri(),
+                                    NexusCloudOperations.Remote(row.scope,objectId,row.path,row.size,md5),allowLocalRead=false)
+                                    ?.let{NexusGalleryEditionFacts.retained(c,it)?.facts}?:currentFacts else currentFacts
+                            }else currentFacts
                             val contextual=if(!folder&&filter.terms.any{it.id.startsWith("media:")}){
                                 val md5=row.checksum;val remoteId=row.objectId.toLongOrNull()
                                 val work=if(md5!=null&&remoteId!=null&&remoteId>0&&row.size>0)

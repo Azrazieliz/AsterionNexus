@@ -271,6 +271,10 @@ internal object NexusDownloadV11MediaReplacement {
                     j.optString("metadataProof").matches(Regex("[0-9a-f]{64}"))&&next.bytes<old.bytes&&
                     NexusDecodedRasterEditionEvidence.supported(j.optString("priorMime"),j.optString("nextMime"))
                 if(j.optString("method")==NexusDecodedRasterEditionEvidence.METHOD&&!exactDecodedRaster)return@withFolderLocks
+                if(!NexusGalleryEditionFacts.stage(c,old.account,revision,newPin.qualifiedRevision(),old.sha256,next.sha256,key)){
+                    j.put("state","held").put("reason","Exact equivalent metadata or owner rating could not be preserved");save(c,module,key,j)
+                    return@withFolderLocks
+                }
                 val preserved=if(j.optBoolean("raster"))reg.preserveRasterEditionState(old.account,old.remoteId,next.remoteId,old.sha256,next.sha256,revision,newPin.qualifiedRevision(),key,
                     j.optString("method")=="png-webp-exact-opaque-lossless-smaller-storage/1"&&
                         j.optInt("priorWidth")==j.optInt("nextWidth")&&j.optInt("priorHeight")==j.optInt("nextHeight")&&

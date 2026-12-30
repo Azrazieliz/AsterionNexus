@@ -94,7 +94,8 @@ internal object NexusCardMarker {
             val client=FgTeraboxClient.forScope(c,file.scope)
             client.requireScope(file.scope)
             val requested=FgTeraboxDocumentsProvider.revisionForUri(uri)
-            if(automatic&&requested==null)throw IOException("A pinned original is needed")
+            if(automatic&&(requested==null||requested.md5.isNullOrBlank()))
+                throw IOException("A checksum-pinned original is needed")
             val key="cloud:"+NexusOriginalStore.sourceKey(uri.toString())
             if(automatic)markers.get(key)?.let{return it}
             val pin=NexusViewerOriginalPin()
@@ -106,7 +107,7 @@ internal object NexusCardMarker {
                     file.path,bound.revision.size,bound.md5))
                 return bound
             }
-            val selected=if(automatic)requireNotNull(requested) else refresh().revision
+            val selected=if(automatic)requireNotNull(requested) else refresh().qualifiedRevision()
             val inspected=inspectRanges(file.size,KoikatsuCards.OriginalRange{offset,count->
                 checkActive()
                 client.requireScope(file.scope)
@@ -114,9 +115,15 @@ internal object NexusCardMarker {
             },automatic)
             if(!automatic)refresh()
             client.requireScope(file.scope)
-            val uriPin=if(requested!=null)uri else FgTeraboxDocumentsProvider.uriForAccountVersion(
-                file.scope,file.path,file.size,selected.objectId.toString(),selected.modified)
-            return Reading(inspected.evidence,file.size,uriPin,card=inspected.card,decodeError=inspected.failure).also{if(requested!=null)markers.put(key,it)}
+            val uriPin=FgTeraboxDocumentsProvider.uriForAccountSelection(file.scope,selected)
+            return Reading(inspected.evidence,file.size,uriPin,card=inspected.card,decodeError=inspected.failure).also{
+                if(!selected.md5.isNullOrBlank()){
+                    markers.put("cloud:"+NexusOriginalStore.sourceKey(uriPin.toString()),it)
+                    // Never attach an exact result to a weaker original
+                    // address: a reused object clock must not hide a card.
+                    if(!requested?.md5.isNullOrBlank()&&requested?.md5==selected.md5)markers.put(key,it)
+                }
+            }
         }
         if(uri.authority==c.packageName+".library"){
             val item=NexusLibraryProvider.selectedOriginal(c,uri)

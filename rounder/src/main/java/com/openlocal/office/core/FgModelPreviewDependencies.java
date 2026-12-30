@@ -142,7 +142,7 @@ public final class FgModelPreviewDependencies {
         String previous=null;long seen=0;boolean main=false;
         try(Cursor rows=db.rawQuery("SELECT o.path,o.fs_id,o.size,o.modified,o.checksum"+REJOIN+" ORDER BY o.path COLLATE BINARY",rejoinArgs(scope,oldModel,model,token,count,id,size,modified,md5))){
             while(rows.moveToNext()){
-                if(Thread.currentThread().isInterrupted)throw new java.io.InterruptedIOException("Linked preview reconciliation stopped");
+                if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Linked preview reconciliation stopped");
                 String path=rows.getString(0);
                 if(path.equals(previous))return null; // Mapped resource collision.
                 previous=path;main|=path.equals(model);seen++;

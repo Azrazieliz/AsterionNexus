@@ -33,7 +33,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * A move retains provider identities; a copy requires independent byte
  * proof on both sides and does not remove its source. */
 internal object NexusCloudTreeOrganization {
-    data class Pick(val scope:String,val path:String,val id:Long,val folder:Boolean,val bytes:Long,val modified:Long)
+    data class Pick(val scope:String,val path:String,val id:Long,val folder:Boolean,val bytes:Long,val modified:Long,
+                    val checksum:String?=null)
     data class Node(val relative:String,val id:Long,val folder:Boolean,val bytes:Long,val modified:Long,
                     val md5:String,val sha:String){
         fun json()=JSONObject().put("relative",relative).put("id",id).put("folder",folder).put("bytes",bytes)
@@ -59,6 +60,7 @@ internal object NexusCloudTreeOrganization {
         val ids=HashSet<Long>()
         for(item in items){
             require(item.scope==scope && item.id>0 && ids.add(item.id) && paths.add(item.path))
+            require(item.checksum==null||!item.folder&&item.checksum.matches(Regex("[0-9a-f]{32}")))
             require(item.path.startsWith('/') &&
                 NexusCloudOperations.target(parent(item.path),item.path.substringAfterLast('/'))==item.path)
         }
@@ -140,7 +142,7 @@ internal object NexusCloudTreeOrganization {
         val md5=NexusCloudObservation.checksum(before)
         var sha=""
         if(hash){
-            val revision=FgCloudRevision.Selection(child.path,child.id,size,modified)
+            val revision=FgCloudRevision.Selection(child.path,child.id,size,modified,md5.takeIf{it.isNotEmpty()})
             if(size==0L){
                 client.verifyEmptyOriginal(scope,child.path,child.id);sha=NexusCloudArchiveExtraction.EMPTY_SHA
             }else{
@@ -329,6 +331,8 @@ internal object NexusCloudTreeOrganization {
         check(selected.id==pick.id&&selected.folder==pick.folder&&(pick.folder||selected.bytes==pick.bytes)&&
             (pick.folder||pick.modified<=0||selected.modified==pick.modified)){"Selected item changed"}
         val before=snapshot(client,scope,selected,copy,stop)
+        val root=before.single{it.relative.isEmpty()}
+        check(pick.folder||pick.checksum==null||root.md5==pick.checksum){"Selected original checksum changed"}
         val destinationId=client.directoryIdentity(scope,destination)
         return NexusPublicationLock.withFolderLocks(c.filesDir,scope,locks(pick.path,target,before),stop::get){
             active(stop,client,scope)
@@ -727,7 +731,8 @@ internal object NexusCloudTreeOrganization {
                 val uri=checkNotNull(exact[pick.id]){"Refresh the exact selected file"}
                 val revision=checkNotNull(FgTeraboxDocumentsProvider.revisionForUri(uri))
                 val remote=NexusCloudOperations.inspectSelected(c,uri)
-                check(remote.fsId==pick.id&&remote.path==pick.path&&remote.bytes==pick.bytes&&remote.md5.isNotEmpty())
+                check(remote.fsId==pick.id&&remote.path==pick.path&&remote.bytes==pick.bytes&&remote.md5.isNotEmpty()&&
+                    (pick.checksum==null||pick.checksum==remote.md5)){"Selected original changed"}
                 reviewed.add(Deletion(scope,pick.path,pick.id,false,pick.bytes,revision.modified,remote.md5,
                     client.directoryIdentity(scope,parent(pick.path))))
                 continue

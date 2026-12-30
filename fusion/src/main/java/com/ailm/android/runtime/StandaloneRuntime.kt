@@ -526,7 +526,7 @@ object StandaloneRuntime {
     data class GalleryFacts(val characters:Set<String>,val series:Set<String>,val tags:Set<String>,
                             val subjectTags:List<Set<String>>,val subjectCharacters:List<String?> = emptyList(),
                             val memberships:List<GalleryMembership> = emptyList(),
-                            val subjectAttributeTags:Set<String> = subjectTags.flatten().toSet())
+                            val subjectAttributeTags:Set<String> = subjectTags.flatten().toSet(),val currentlyAnalysed:Boolean=false)
     fun nexusGalleryFacts(context:Context,imageId:Int,sourceUri:String,includeTags:Boolean=true):GalleryFacts? {
         val db=libraryDatabase(context).readableDatabase
         val args=arrayOf(imageId.toString(),sourceUri)
@@ -559,10 +559,10 @@ object StandaloneRuntime {
                 GalleryMembership(rows.getString(1),rows.getString(3),rows.getString(0),rows.getString(2)))}}
         val chars=relations.mapNotNull{it.characterId}.toSet()
         val series=relations.mapNotNull{it.seriesId}.toSet()
-        if(!includeTags)return GalleryFacts(chars,series,emptySet(),emptyList(),memberships=relations)
         val current=db.rawQuery("""SELECT 1 FROM fusion_automation_state s JOIN images i ON i.image_id=s.image_id
             WHERE i.image_id=? AND s.source_modified_at_ms=COALESCE(i.modified_at_ms,i.last_modified_ms,0)
             AND s.pipeline_complete=1 AND s.needs_review=0 AND s.state!='failed'""",arrayOf(imageId.toString())).use{it.moveToFirst()}
+        if(!includeTags)return GalleryFacts(chars,series,emptySet(),emptyList(),memberships=relations,currentlyAnalysed=current)
         val tagRows=db.rawQuery("""SELECT DISTINCT tag_id,tag_scope FROM fusion_image_canonical_tags WHERE image_id=?
             AND tag_scope<>'character_reference' AND (source='manual' OR (?='1' AND confidence>=0.65))""",arrayOf(imageId.toString(),if(current)"1" else "0")).use{rows->buildList{while(rows.moveToNext())add(rows.getString(0) to rows.getString(1))}}
         val tags=tagRows.map{it.first}.toSet()
@@ -572,7 +572,7 @@ object StandaloneRuntime {
             val grouped=linkedMapOf<Long,Pair<MutableSet<String>,String?>>()
             while(rows.moveToNext())grouped.getOrPut(rows.getLong(0)){linkedSetOf<String>() to rows.getString(2)}.first.add(rows.getString(1))
             grouped.values.map{it.first.toSet() to it.second}}
-        return GalleryFacts(chars,series,tags,subjects.map{it.first},subjects.map{it.second?.takeIf(chars::contains)},relations,attributeTags)
+        return GalleryFacts(chars,series,tags,subjects.map{it.first},subjects.map{it.second?.takeIf(chars::contains)},relations,attributeTags,current)
     }
     fun nexusGalleryBannerSubjectBounds(context:Context,imageId:Int,sourceUri:String,size:Long,
                                         modified:Long,checksum:String):List<NexusGallerySubjectBounds.Bounds> =

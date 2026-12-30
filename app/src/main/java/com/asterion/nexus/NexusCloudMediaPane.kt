@@ -642,6 +642,11 @@ internal fun NexusCloudMediaPane(
     // Apply positively committed library deltas to an already open folder.
     // This notification only reopens local indexed windows; it never
     // starts a provider enumeration. Coalesce unrelated folder commits.
+    var selectionHold by remember(directory,query,filterDraft){mutableStateOf(false)}
+    var selectAllWhenReady by remember(directory,query,filterDraft){mutableStateOf(false)}
+    var selectionFreezePending by remember(directory,query,filterDraft){mutableStateOf(false)}
+    var selectionFreezeJob by remember(directory,query,filterDraft){mutableStateOf<kotlinx.coroutines.Job?>(null)}
+    DisposableEffect(directory,query,filterDraft){onDispose{selectionFreezeJob?.cancel()}}
     var retainedChange by remember(directory){mutableIntStateOf(0)}
     var consumedRetainedChange by remember(directory){mutableIntStateOf(0)}
     DisposableEffect(directory,previewEnabled){
@@ -662,8 +667,8 @@ internal fun NexusCloudMediaPane(
             }
         }
     }
-    LaunchedEffect(directory,retainedChange,directory.busy,gallerySelection){
-        if(gallerySelection==null&&!directory.busy&&retainedChange!=consumedRetainedChange&&selectedIds.any{directory.hasPage(it,1)}){
+    LaunchedEffect(directory,retainedChange,directory.busy,gallerySelection,selectAllWhenReady,selectionHold){
+        if(gallerySelection==null&&!selectionHold&&!selectAllWhenReady&&!directory.busy&&retainedChange!=consumedRetainedChange&&selectedIds.any{directory.hasPage(it,1)}){
             consumedRetainedChange=retainedChange
             if(directory.errors.isEmpty()&&directory.refreshErrors.isEmpty())loadPages(initial=true)
         }
@@ -714,7 +719,7 @@ internal fun NexusCloudMediaPane(
     fun requestMore(refresh: Boolean = false) {
         // Acquire the directory's busy state synchronously before another
         // viewport or sort callback can schedule the same offset.
-        if(!directory.busy) paging=scope.launch(start=kotlinx.coroutines.CoroutineStart.UNDISPATCHED){
+        if(!directory.busy&&!selectionFreezePending) paging=scope.launch(start=kotlinx.coroutines.CoroutineStart.UNDISPATCHED){
             if(refresh){
                 sampleEpoch++
                 lastAutoPageFrom=emptyMap()
@@ -736,8 +741,8 @@ internal fun NexusCloudMediaPane(
         }
         appliedRenewals=currentRenewals
     }
-    LaunchedEffect(directory,busy,refreshAfterAction,gallerySelection){
-        if(gallerySelection==null&&refreshAfterAction&&!directory.busy){
+    LaunchedEffect(directory,busy,refreshAfterAction,gallerySelection,selectAllWhenReady){
+        if(gallerySelection==null&&!selectAllWhenReady&&refreshAfterAction&&!directory.busy){
             refreshAfterAction=false
             requestMore(refresh=true)
         }
@@ -756,9 +761,9 @@ internal fun NexusCloudMediaPane(
     }
     val selectionState=rememberFolderSelection(org.json.JSONArray(listOf("cloud",directoryKey,accountScope,query,viewFilter)).toString())
     var selectedKeys by selectionState
+    SideEffect{selectionHold=selectionState.active}
     var selectionQuery by rememberSaveable{mutableStateOf(query)}
     var selectionFilter by rememberSaveable{mutableStateOf(viewFilter)}
-    var selectAllWhenReady by remember(directory,query,viewFilter){mutableStateOf(false)}
     // The directory's two mutable SnapshotStateLists keep their identity on
     // every page. Remembering them as keys froze the empty first composition.
     // Use the immutable visible slices, including their active filters.
@@ -769,12 +774,22 @@ internal fun NexusCloudMediaPane(
     val selectedItems=remember(selectedKeys,loadedVersions){selectedKeys.mapNotNull{loadedVersions[it]}}
     val selectedFiles=remember(selectedItems){selectedItems.filterNot{it.folder}}
     val allPagesLoaded=selectedIds.isNotEmpty()&&!busy&&!failed&&selectedIds.all{directory.next[it]==0}
-    LaunchedEffect(selectAllWhenReady,allPagesLoaded,hasMore,busy,failed,directory.next.toMap()){
-        if(selectAllWhenReady){
+    LaunchedEffect(selectAllWhenReady,selectionFreezePending,allPagesLoaded,hasMore,busy,failed,directory.next.toMap()){
+        if(selectAllWhenReady&&!selectionFreezePending){
             when{
-                failed->selectAllWhenReady=false
+                failed->{
+                    selectAllWhenReady=false
+                    android.widget.Toast.makeText(activity,"Complete selection could not be loaded. Earlier manual selection is unchanged.",android.widget.Toast.LENGTH_LONG).show()
+                }
                 allPagesLoaded->{
-                    selectedKeys=(folders+rows).map{it.version}.distinct()
+                    // Folder rows in a descendant/tag projection are
+                    // navigation, not qualifying originals. Selecting
+                    // them recursively would include excluded descendants.
+                    val visibleFolders=if(metadataFilter.active)emptyList()else folders
+                    val visibleFiles=rows
+                    selectedKeys=runInterruptible(Dispatchers.Default){
+                        (visibleFolders.asSequence()+visibleFiles.asSequence()).map{it.version}.distinct().toList()
+                    }
                     selectAllWhenReady=false
                 }
                 hasMore&&!busy->more()
@@ -800,10 +815,49 @@ internal fun NexusCloudMediaPane(
     fun currentSelection(items:List<CloudMedia>)=
         selectionState.matches(items.map{it.version})&&items.all(::sameRow)
     fun toggle(item:CloudMedia){
-        if(selectionState.restoring||!sameRow(item))return
+        if(selectionState.restoring||selectAllWhenReady||!sameRow(item))return
+        if(item.folder&&metadataFilter.active){
+            android.widget.Toast.makeText(activity,"Clear the active filter to act on an entire folder.",android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
         handoff.cancel()
         requestChrome()
         selectedKeys=if(item.version in selectedKeys)selectedKeys-item.version else selectedKeys+item.version
+    }
+    fun cancelFullSelection(){
+        selectAllWhenReady=false;selectionFreezePending=false
+        selectionFreezeJob?.cancel();selectionFreezeJob=null
+    }
+    fun beginFullSelection(){
+        if(busy||selectAllWhenReady||!browse.available||selectedIds.size!=1)return
+        val owner=selectedIds.single()
+        selectAllWhenReady=true
+        // Every continuation must belong to one immutable retained
+        // inventory. Provider offsets alone may shift during a long scan.
+        if(directory.indexed[owner]?.snapshot!=null)return
+        selectionFreezePending=true
+        selectionFreezeJob=scope.launch(start=kotlinx.coroutines.CoroutineStart.UNDISPATCHED){
+            try{
+                val first=runInterruptible(listingDispatcher){
+                    val client=clients.computeIfAbsent(owner){FgTeraboxClient.forScope(context,owner)}
+                    com.openlocal.office.core.FgTeraboxSearchIndex(context,client,owner,null).use{index->
+                        folderId?.let{index.requireCompatibleFolder(path,it)}
+                        val first=NexusGalleryProjection.page(context,index,owner,path,"",0,
+                            FgTeraboxClient.pageSize(),viewOrder,metadataFilter,shuffleSeed)
+                            ?:throw java.io.IOException("Retained inventory is not ready")
+                        check(first.snapshotCursor!=null)
+                        folderId?.let{index.requireCompatibleFolder(path,it)}
+                        first
+                    }
+                }
+                if(selectAllWhenReady)directory.replaceIndexed(owner,listOf(first))
+            }catch(cancelled:CancellationException){throw cancelled}
+            catch(_:Exception){
+                if(selectAllWhenReady)android.widget.Toast.makeText(activity,
+                    "Complete indexed selection unavailable. Wait for Library indexing and retry.",android.widget.Toast.LENGTH_LONG).show()
+                selectAllWhenReady=false
+            }finally{selectionFreezePending=false;selectionFreezeJob=null}
+        }
     }
     var preparingQueue by remember(directoryKey,query){mutableStateOf<Any?>(null)}
     var failedQueue by remember(directoryKey,query,selectedKeys){mutableStateOf<Pair<CloudMedia,Long>?>(null)}
@@ -924,7 +978,7 @@ internal fun NexusCloudMediaPane(
     // Back first cancels this preparation, even at the Library root
     // where it would otherwise only open the Sections popup.
     BackHandler(enabled=preparingQueue!=null||selectionState.active){
-        if(preparingQueue!=null)cancelPlaylist() else {selectAllWhenReady=false;selectedKeys=emptyList()}
+        if(preparingQueue!=null)cancelPlaylist() else {cancelFullSelection();selectedKeys=emptyList()}
     }
 
     // Keep the directory/grid composed beneath the viewer, including scroll
@@ -966,11 +1020,11 @@ internal fun NexusCloudMediaPane(
                 }
             }else if(selectedKeys.isNotEmpty()){
                 val exact=selectedItems.size==selectedKeys.size
-                val organize=NexusSelectionAction("File actions",exact&&browse.available&&
+                val organize=NexusSelectionAction("File actions",!selectAllWhenReady&&exact&&browse.available&&
                     selectedItems.all{it.objectId.toLongOrNull()?.let{v->v>0}==true}){
                     if(!currentSelection(selectedItems))return@NexusSelectionAction
                     val targets=selectedItems.map{
-                        NexusCloudTreeOrganization.Pick(it.scope,it.path,it.objectId.toLong(),it.folder,it.size,it.modified)
+                        NexusCloudTreeOrganization.Pick(it.scope,it.path,it.objectId.toLong(),it.folder,it.size,it.modified,if(it.folder)null else it.checksum)
                     }
                     NexusCloudTreeActions.show(activity,targets,
                         selectedFiles.map{it.uri}){
@@ -981,6 +1035,7 @@ internal fun NexusCloudMediaPane(
                     }
                 }
                 val primary=when{
+                    selectAllWhenReady->NexusSelectionAction("Cancel full selection"){cancelFullSelection()}
                     !browse.available->NexusSelectionAction("Return to Gallery"){
                         selectedKeys=emptyList()
                         if(accountScope.isEmpty())navigate("/","")else onAccount("")
@@ -995,23 +1050,22 @@ internal fun NexusCloudMediaPane(
                     else->organize
                 }
                 NexusSelectionBar(selectionState.menuKey,when{
+                    selectAllWhenReady->"Preparing complete selection…"
                     exact->"${selectedKeys.size} selected"
                     allPagesLoaded->"${selectedKeys.size-selectedItems.size} missing"
                     else->"${selectedItems.size} of ${selectedKeys.size} loaded"
                 },Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),primary,
                     options=buildList{
+                        if(selectAllWhenReady)return@buildList
                         if(exact&&selectedFiles.size==1&&selectedKeys.size==1)add(organize)
                         if(!exact&&allPagesLoaded&&selectedItems.isNotEmpty())add(NexusSelectionAction(
                             "Keep ${selectedItems.size} available"){selectedKeys=selectedItems.map{it.version}})
                         // Never label a loaded prefix as the entire inventory.
-                        add(NexusSelectionAction(if(allPagesLoaded)"Select all" else "Load full selection",
-                            loadedVersions.isNotEmpty()&&browse.available&&!busy){
-                            if(allPagesLoaded)selectedKeys=(folders+rows).map{it.version}.distinct()
-                            else selectAllWhenReady=true
-                        })
+                        add(NexusSelectionAction("Select all",
+                            loadedVersions.isNotEmpty()&&browse.available&&!busy){beginFullSelection()})
                         if(exact&&selectedItems.any{it.objectId.toLongOrNull()?.let{v->v>0}!=true})
                             add(NexusSelectionAction("Refresh to check TeraBox file IDs",!busy&&browse.available){requestMore(refresh=true)})
-                    },onClear={selectAllWhenReady=false;selectedKeys=emptyList()})
+                    },onClear={cancelFullSelection();selectedKeys=emptyList()})
             }
             failedQueue?.let{(item,position)->
                 val same=sameRow(item)

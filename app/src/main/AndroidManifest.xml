@@ -30,6 +30,9 @@
         </intent>
         <package android:name="com.azrael.pixivdumpsync"/>
         <package android:name="com.asterion.control"/>
+        <!-- Metadata-only visibility for the owner's separately installed
+             KK diagnostic bridge. It does not grant access to game assets. -->
+        <package android:name="com.asterion.bridge.kk"/>
         <package android:name="com.asterion.art"/>
         <package android:name="com.ailm.android"/>
         <package android:name="com.gamepilot"/>

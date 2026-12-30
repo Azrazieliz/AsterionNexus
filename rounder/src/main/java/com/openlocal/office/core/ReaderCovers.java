@@ -9,6 +9,9 @@ import android.graphics.pdf.PdfRenderer;
 import java.io.*;
 import java.security.MessageDigest;
 import java.util.*;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+import java.util.zip.CRC32;
 
 /** Bounded, disk-cached cover extraction. Large cloud ZIPs never get
  * downloaded just to populate an attractive bookshelf.

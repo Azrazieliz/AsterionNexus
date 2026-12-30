@@ -64,8 +64,13 @@ internal object NexusPreferenceEvidence {
         // identity, but source-provided creator/genre facts remain separate.
         val inherited=if(core?.identitiesReviewed==true)
             facts.filterNot{it.key=="character"||it.key=="series"} else facts
+        val currentCore=core?.facets.orEmpty().map{facet(it.role,it.key,it.value)}
+        val occupied=(inherited+currentCore).map{it.role to it.key}.toSet()
+        val equivalent=NexusGalleryEditionFacts.retained(c,sha)?.facets.orEmpty().filter{
+            (it.role to it.key) !in occupied && !(core?.identitiesReviewed==true&&it.role=="subject")
+        }
         val work=NexusPersonalUnderstanding.Work(domain,identity,cohort,
-            (inherited+core?.facets.orEmpty().map{facet(it.role,it.key,it.value)}).distinct())
+            (inherited+currentCore+equivalent).distinct())
         val fields=buildSet {
             if(selected!=null)addAll(NexusDownloadV11Preference.descriptorFacetKeys())
             // Provider attribution is not current canonical review for an
@@ -74,6 +79,7 @@ internal object NexusPreferenceEvidence {
             if(domain in setOf("Artworks","Cosplays")&&retained?.identitiesReviewed!=true){
                 remove("subject" to "character");remove("subject" to "series")
             }
+            addAll(equivalent.map{it.role to it.key})
             if(retained!=null){
                 add("observed" to "attribute");add("observed" to "tag")
                 if(retained.identitiesReviewed){add("subject" to "character");add("subject" to "series")}
@@ -93,7 +99,7 @@ internal object NexusPreferenceEvidence {
         // A per-image fallback can still describe a current screen but is
         // not an independently agreed authority for a shared exact work.
         val provedPublisher=if(retained?.identitiesReviewed==true)facts.filterNot{it.key=="character"||it.key=="series"}else facts
-        val proved=work.copy(facets=(provedPublisher+retained?.facets.orEmpty().map{facet(it.role,it.key,it.value)}).distinct())
+        val proved=work.copy(facets=(provedPublisher+retained?.facets.orEmpty().map{facet(it.role,it.key,it.value)}+equivalent).distinct())
         val receipt=authority?.let{sourceName->
             // Exact source shape and scope at observation time; no external
             // URLs, credentials or raw metadata are retained as a preference.

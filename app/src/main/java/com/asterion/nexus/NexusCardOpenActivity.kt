@@ -30,8 +30,12 @@ object NexusCardOpen {
         val read=NexusCardMarker.inspect(c,uri,null,false)
         if(read.evidence==null||read.card==null)return Resolution(read,null,null)
         val card=if(read.uri.authority==FgTeraboxDocumentsProvider.AUTHORITY){
-            NexusCloudIdentity.verifiedSelectedItem(c,read.uri)?:
-                NexusCloudIdentity.verify(c,read.uri,title,"image/png",{Thread.currentThread().isInterrupted}){_,_->}
+            // The exact decoded directory can already explain missing
+            // resources. A full original read is necessary only to acquire
+            // an exact rendering grant when a compatible runtime exists.
+            try{NexusCloudIdentity.verifiedSelectedItem(c,read.uri)}
+            catch(interrupted:java.io.InterruptedIOException){throw interrupted}
+            catch(_:Exception){null}
         }else if(read.uri.authority==c.packageName+".library"){
             NexusLibraryProvider.selectedOriginal(c,read.uri)
         }else null
@@ -167,59 +171,115 @@ class NexusCardOpenActivity:ComponentActivity(){
             .setPositiveButton("Retry"){_,_->resolve()}.setOnCancelListener{finish()}
         // Discovery itself is read-only and uses only already owner-approved
         // signed partners. Sending an original is still explicitly confirmed.
-        if(missing.isEmpty()&&resolved.registered!=null)
-            recovery.setNeutralButton("Resolve resources"){_,_->discover(resolved.registered)}
+        if(missing.isEmpty())
+            recovery.setNeutralButton("Resolve resources"){_,_->discover(resolved)}
         dialog=recovery.show()
     }
 
-    private fun discover(item:NexusRegistry.Item){
+    private data class Discovery(val choices:List<Pair<NexusPartnerBridge.Partner,NexusPartnerBridge.Action>>,
+                                 val requiresApproval:List<String>,val noContract:List<String>,
+                                 val incompatible:List<String>,val unavailable:List<String>,val kkDiagnosticBridge:Boolean)
+
+    private fun discover(resolved:NexusCardOpen.Resolution){
         lifecycleScope.launch{
-            val choices=try{withContext(Dispatchers.IO){
-                NexusPartnerBridge.discover(applicationContext).filter{it.approved}.flatMap{p->
-                    runCatching{NexusPartnerBridge.capabilities(applicationContext,p)}.getOrDefault(emptyList())
-                        .filter{it.intent=="character.render"&&NexusPartnerBridge.supports(it,item)}.map{p to it}
+            val observed=try{withContext(Dispatchers.IO){
+                val c=applicationContext
+                val choices=mutableListOf<Pair<NexusPartnerBridge.Partner,NexusPartnerBridge.Action>>()
+                val approval=mutableListOf<String>()
+                val noContract=mutableListOf<String>()
+                val incompatible=mutableListOf<String>()
+                val unavailable=mutableListOf<String>()
+                // The known separately installed KK diagnostic bridge has
+                // no launcher and cannot be inferred absent from launcher
+                // discovery. Package metadata is not an asset grant. Do not
+                // call its Control-only provider or claim it exposes Unity
+                // game state or installed base/mod asset inventories.
+                val diagnostic=c.packageManager.resolveContentProvider("com.asterion.bridge.kk.asterion.bridge",0)
+                    ?.let{it.packageName=="com.asterion.bridge.kk"&&it.exported}==true
+                for(partner in NexusPartnerBridge.discover(c)){
+                    if(!partner.approved){approval.add(partner.label);continue}
+                    val actions=try{NexusPartnerBridge.capabilities(c,partner)}
+                    catch(cancelled:CancellationException){throw cancelled}
+                    catch(_:Exception){unavailable.add(partner.label);continue}
+                    val render=actions.filter{it.intent=="character.render"&&it.assetContract}
+                    if(render.isEmpty()){noContract.add(partner.label);continue}
+                    val compatible=render.filter{action->
+                        val mime=resolved.registered?.mime?:"image/png"
+                        resolved.reading.bytes>0&&resolved.reading.bytes<=action.maxBytes&&action.media.any{
+                            it==mime||it.endsWith("/*")&&mime.startsWith(it.substringBefore('/')+"/")
+                        }
+                    }
+                    if(compatible.isEmpty())incompatible.add(partner.label)
+                    else compatible.forEach{choices.add(partner to it)}
                 }
+                Discovery(choices,approval,noContract,incompatible,unavailable,diagnostic)
             }}catch(cancelled:CancellationException){throw cancelled}
-            catch(_:Exception){emptyList()}
+            catch(_:Exception){null}
             if(isDestroyed||isFinishing)return@launch
-            if(choices.isEmpty()){
-                failure("No approved installed runtime advertises the character-render contract. Install or restore a compatible game renderer, base assets and required mods, then retry. The card has not been altered.")
+            if(observed==null||observed.choices.isEmpty()){
+                val message=buildString{
+                    append("No verified character-render provider is available for this card.")
+                    if(observed!=null){
+                        if(observed.kkDiagnosticBridge)
+                            append("\n\nThe installed Asterion KK diagnostic bridge was found. Its presence does not provide a character renderer or an inventory of installed Unity base assets/mods to Nexus.")
+                        if(observed.noContract.isNotEmpty())
+                            append("\n\nNo character-render contract: ").append(observed.noContract.joinToString())
+                        if(observed.incompatible.isNotEmpty())
+                            append("\n\nThis card format or extent is not accepted by: ").append(observed.incompatible.joinToString())
+                        if(observed.unavailable.isNotEmpty())
+                            append("\n\nBridge unavailable or denied access: ").append(observed.unavailable.joinToString())
+                        if(observed.requiresApproval.isNotEmpty())
+                            append("\n\nInstalled bridges not yet approved: ").append(observed.requiresApproval.joinToString())
+                    }
+                    append("\n\nA compatible renderer must expose the typed character-render contract and resolve the card's declared game resources. Installed resource packs cannot be inferred from the card or diagnostic bridge.")
+                    append("\n\nNo original was transferred to a partner or replaced.")
+                }
+                failure(message)
+                return@launch
+            }
+            if(resolved.registered==null&&resolved.reading.uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY){
+                failure("A compatible renderer is available, but this selected local original has no verified Library location for a temporary asset grant. Open the independently registered card, then retry. The local original remains unchanged.")
                 return@launch
             }
             dialog=AlertDialog.Builder(this@NexusCardOpenActivity).setTitle("Resolve character")
-                .setItems(choices.map{it.first.label}.toTypedArray()){_,index->
-                    val (partner,action)=choices[index]
-                    confirm(item,partner,action)
+                .setItems(observed.choices.map{it.first.label}.toTypedArray()){_,index->
+                    val (partner,action)=observed.choices[index]
+                    confirm(resolved,partner,action)
                 }.setNegativeButton("Close"){_,_->finish()}.setOnCancelListener{finish()}.show()
         }
     }
 
-    private fun confirm(item:NexusRegistry.Item,partner:NexusPartnerBridge.Partner,action:NexusPartnerBridge.Action){
+    private fun confirm(resolved:NexusCardOpen.Resolution,partner:NexusPartnerBridge.Partner,action:NexusPartnerBridge.Action){
         dialog=AlertDialog.Builder(this).setTitle("Render character")
-            .setMessage("Give "+partner.label+" temporary read-only access to this selected card to resolve its assets and return a self-contained model?")
+            .setMessage("Verify this exact selected card and give "+partner.label+" temporary read-only access to resolve its assets and return a self-contained model?")
             .setNegativeButton("Cancel"){_,_->finish()}
-            .setPositiveButton("Render"){_,_->render(item,partner,action)}.setOnCancelListener{finish()}.show()
+            .setPositiveButton("Render"){_,_->render(resolved,partner,action)}.setOnCancelListener{finish()}.show()
     }
 
-    private fun render(item:NexusRegistry.Item,partner:NexusPartnerBridge.Partner,action:NexusPartnerBridge.Action){
+    private fun render(resolved:NexusCardOpen.Resolution,partner:NexusPartnerBridge.Partner,action:NexusPartnerBridge.Action){
         lifecycleScope.launch{
             val progress=AlertDialog.Builder(this@NexusCardOpenActivity).setTitle(titleText)
                 .setMessage("Resolving the original character and compatible resources…")
                 .setNegativeButton("Close"){_,_->finish()}.create()
             dialog=progress;progress.show()
             val result=try{withContext(Dispatchers.IO){
+                val item=resolved.registered?:runInterruptible{
+                    NexusCloudIdentity.verify(applicationContext,resolved.reading.uri,titleText,"image/png",
+                        {Thread.currentThread().isInterrupted}){_,_->}
+                }
+                check(NexusPartnerBridge.supports(action,item)){"The exact selected card exceeds the renderer's accepted format or extent"}
                 var op=NexusPartnerBridge.send(applicationContext,partner,action,item)
                 while(op.status in setOf("RUNNING","ACCEPTED","SUBMITTED","UNKNOWN","REPORTED")&&
                     System.currentTimeMillis()<op.expires){
                     kotlinx.coroutines.delay(7500)
                     op=NexusPartnerBridge.poll(applicationContext,op.id)
                 }
-                op to NexusPartnerBridge.renderedCard(applicationContext,item)
+                Triple(op,NexusPartnerBridge.renderedCard(applicationContext,item),item)
             }}catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){null}
             if(isDestroyed||isFinishing)return@launch
             progress.dismiss()
             if(result?.second!=null){
-                NexusCardOpen.launchModel(this@NexusCardOpenActivity,requireNotNull(result.second),titleText,NexusLibraryProvider.uriForItem(this@NexusCardOpenActivity,item))
+                NexusCardOpen.launchModel(this@NexusCardOpenActivity,requireNotNull(result.second),titleText,NexusLibraryProvider.uriForItem(this@NexusCardOpenActivity,result.third))
                 finish()
             }else failure("A usable character model was not returned. "+(result?.first?.message?:"Check the runtime and missing assets.")+
                 "\n\nThe original remains intact. Retry after resolving the missing resources.")

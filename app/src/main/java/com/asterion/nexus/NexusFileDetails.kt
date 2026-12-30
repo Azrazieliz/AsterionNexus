@@ -187,8 +187,9 @@ object NexusFileDetails {
     }
     private fun read(activity:Activity,uri:Uri,target:Target):Scores{
         val registry=NexusRegistry(activity);val remote=target.remote
-        val generic=registry.selectedRatingDecisions(target.sha,remote?.account,remote?.fsId?:0L,
-            remote?.bytes?:0L,target.cloudModified,remote?.md5).map{PersonalRating.Decision(it.score,it.observedAt)}
+        val generic=registry.galleryRatingDecisions(target.sha,remote?.account,remote?.fsId?:0L,
+            remote?.bytes?:0L,target.cloudModified,remote?.md5).map{PersonalRating.Decision(it.score,it.observedAt)}+
+            listOfNotNull(target.sha?.let{NexusGalleryEditionFacts.retained(activity,it)?.decision})
         fun settle(decisions:List<PersonalRating.Decision>,historical:Int?=null):Scores{
             val latest=decisions.maxOfOrNull{it.observedAt}
             val atLatest=decisions.filter{it.observedAt==latest}.map{it.score}.distinct()
@@ -364,7 +365,7 @@ object NexusFileDetails {
         val selected=runCatching {
             val file=FgTeraboxDocumentsProvider.scopedFile(uri)
             val revision=checkNotNull(FgTeraboxDocumentsProvider.revisionForUri(uri))
-            NexusCloudTreeOrganization.Pick(file.scope,file.path,revision.objectId,false,file.size,revision.modified)
+            NexusCloudTreeOrganization.Pick(file.scope,file.path,revision.objectId,false,file.size,revision.modified,revision.md5)
         }.getOrElse{
             AlertDialog.Builder(activity).setTitle("File changed").setMessage("Reopen Gallery to select its current revision.")
                 .setPositiveButton("Close",null).show();return

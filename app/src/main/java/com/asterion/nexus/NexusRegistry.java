@@ -4654,13 +4654,21 @@ public final class NexusRegistry {
     /** Read the latest signed explicit decision from the exact selected
      * cloud revision and/or verified byte identity, without altering either. */
     List<RatingDecision> selectedRatingDecisions(String sha,String account,long fsId,long bytes,long modified,String md5){
+        return selectedRatingDecisions(sha,account,fsId,bytes,modified,md5,false);
+    }
+    /** Same-edition inherited display value is not a new owner observation
+     * and cannot independently authorize the ordinary low-rating policy. */
+    List<RatingDecision> galleryRatingDecisions(String sha,String account,long fsId,long bytes,long modified,String md5){
+        return selectedRatingDecisions(sha,account,fsId,bytes,modified,md5,true);
+    }
+    private List<RatingDecision> selectedRatingDecisions(String sha,String account,long fsId,long bytes,long modified,String md5,boolean galleryDisplay){
         if(sha!=null)requireRatingIdentity(sha);
         Database helper=new Database(app);
         try{
             SQLiteDatabase db=helper.getReadableDatabase();if(!signedRatings(db))return Collections.emptyList();
             List<RatingDecision> result=new ArrayList<>();
             if(sha!=null){
-                RatingDecision file=readRating(db,"SELECT f.score,f.updated_at FROM file_ratings f WHERE f.sha256=? AND NOT EXISTS(SELECT 1 FROM preference_nonmedia_ratings n WHERE n.sha256=f.sha256) AND NOT EXISTS(SELECT 1 FROM content_relations r WHERE r.output_sha=f.sha256 AND r.kind IN ('book_append_supersedes','media_edition_supersedes'))",sha);
+                RatingDecision file=readRating(db,"SELECT f.score,f.updated_at FROM file_ratings f WHERE f.sha256=? AND NOT EXISTS(SELECT 1 FROM preference_nonmedia_ratings n WHERE n.sha256=f.sha256) "+(galleryDisplay?"":" AND NOT EXISTS(SELECT 1 FROM content_relations r WHERE r.output_sha=f.sha256 AND r.kind IN ('book_append_supersedes','media_edition_supersedes'))"),sha);
                 RatingDecision clock=readRating(db,"SELECT score,observed_at FROM preference_rating_clock WHERE sha256=?",sha);
                 if(file!=null)result.add(file);if(clock!=null)result.add(clock);
             }
