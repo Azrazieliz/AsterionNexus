@@ -184,7 +184,7 @@ class InternetWideBingSearchTest {
                 """<main id="b_results"><p class="b_no">No results found</p></main>"""
             }
             assertEquals(listOf(
-                ("https://www.bing.com/search?q=impossible+film+video&count=50&first="+first) to false),trace)
+                ("https://www.bing.com/search?q=impossible+film+video&adlt=off&count=50&first="+first) to false),trace)
             assertTrue(page.noMatch)
             assertTrue(page.hits.isEmpty())
             assertFalse(page.paged)

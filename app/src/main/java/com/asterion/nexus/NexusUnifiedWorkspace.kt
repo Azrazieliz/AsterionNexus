@@ -1463,7 +1463,7 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
                         .clickable(enabled=destination!=null,onClickLabel="Open webpage",onClick=::openWeb),
                         color=C_CARD,shape=RoundedCornerShape(14.dp),border=BorderStroke(1.dp,C_BORDER)){
                         Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
-                            Text(publisher?.let{Uri.parse(it).host}.orEmpty().ifBlank{"Brave Web"},
+                            Text(publisher?.let{Uri.parse(it).host}.orEmpty().ifBlank{"Bing Web"},
                                 color=C_MUTED,fontSize=12.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
                             Text(item.title,color=C_TEXT,fontWeight=FontWeight.SemiBold,fontSize=16.sp,
                                 lineHeight=21.sp,maxLines=3,overflow=TextOverflow.Ellipsis)

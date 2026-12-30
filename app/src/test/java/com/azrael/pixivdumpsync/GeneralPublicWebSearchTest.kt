@@ -81,7 +81,7 @@ class GeneralPublicWebSearchTest {
         fun next(first:Long)="<a class='sb_pagN' href='?q=aurora+field+guides&amp;first=$first'>Next</a>"
         fun fetch(action:NexusPublicWebAction,body:String)=KeywordSources.readGeneralWeb(action.query,action.first){address,rss->
             assertFalse(rss)
-            assertEquals("https://www.bing.com/search?q=aurora+field+guides&adlt=strict&count=30&first=${action.first}",address)
+            assertEquals("https://www.bing.com/search?q=aurora+field+guides&adlt=off&count=30&first=${action.first}",address)
             body
         }
         val start=NexusPublicWebAction(query,8)
@@ -244,7 +244,7 @@ class GeneralPublicWebSearchTest {
         val more=checkNotNull(start.after(initial))
         val final=page(more.first,second,false)
         assertEquals(listOf(1L,11L).map{
-            "https://www.bing.com/search?q=%E7%8C%AB&adlt=strict&count=30&first=$it"
+            "https://www.bing.com/search?q=%E7%8C%AB&adlt=off&count=30&first=$it"
         },requested)
         assertEquals(listOf(first,second),more.merge(start.merge(emptyList(),initial),final).map{it.web})
         assertNull(more.after(final))

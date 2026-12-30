@@ -2,6 +2,7 @@ package com.asterion.nexus
 
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /** Shared execution primitives only: no work selection, queue, provider state,
  * publication lock or global dispatcher. Every module owns its discovery and
@@ -214,6 +215,71 @@ internal object NexusDownloadV11Concurrency {
             results+=first.getOrThrow();results+=checkNotNull(secondResult).getOrThrow();index+=2
         }
         return results
+    }
+    /** The three independent paths share only quiescence. A completed
+     * discovery slice and an idle byte lane remain available while another
+     * claim is in progress. Otherwise the OS wake can finish once all paths
+     * are idle. No foreground bytes, catalogue results or publication calls
+     * enter this monitor. */
+    class AgentActivity{
+        private val monitor=java.lang.Object()
+        private val idle=BooleanArray(3)
+        private val finished=BooleanArray(3)
+        private var closed=false
+        private var discoveryRevision=0L
+        private var workRevision=0L
+        fun discoveryRevision():Long=synchronized(monitor){discoveryRevision}
+        fun workRevision():Long=synchronized(monitor){workRevision}
+        private fun reopen(path:Int){if(!finished[path])idle[path]=false}
+        fun signalWork(){synchronized(monitor){
+            if(!closed){workRevision++;reopen(1);reopen(2);monitor.notifyAll()}
+        }}
+        fun signalKick(){synchronized(monitor){
+            if(!closed){discoveryRevision++;workRevision++;for(path in idle.indices)reopen(path);monitor.notifyAll()}
+        }}
+        fun busy(path:Int):Boolean=synchronized(monitor){
+            require(path in idle.indices)
+            if(closed||finished[path])return@synchronized false
+            idle[path]=false;true
+        }
+        // A catalogue commit can race a lane's empty claim. Never let a
+        // stale empty observation erase that wake and close the module.
+        fun idle(path:Int,observedRevision:Long?=null):Boolean=synchronized(monitor){
+            require(path in idle.indices)
+            val revision=if(path==0)discoveryRevision else workRevision
+            if(observedRevision!=null&&observedRevision!=revision)return@synchronized false
+            idle[path]=true
+            if(idle.all{it})closed=true
+            monitor.notifyAll();true
+        }
+        fun finish(path:Int){synchronized(monitor){
+            require(path in idle.indices)
+            finished[path]=true;idle[path]=true
+            if(idle.all{it})closed=true
+            monitor.notifyAll()
+        }}
+        fun settled():Boolean=synchronized(monitor){closed}
+        /** Wait for a retained discovery deadline, or until all paths settle.
+         * Cancellation is checked outside the monitor, at bounded intervals. */
+        fun awaitDelay(delayMs:Long,stop:()->Boolean):Boolean=await(delayMs,stop){false}
+        fun awaitDiscovery(delayMs:Long,revision:Long,stop:()->Boolean):Boolean=
+            await(delayMs,stop){discoveryRevision!=revision}
+        fun awaitWork(delayMs:Long,revision:Long,stop:()->Boolean):Boolean=
+            await(delayMs,stop){workRevision!=revision}
+        private fun await(delayMs:Long,stop:()->Boolean,signalled:()->Boolean):Boolean{
+            val duration=TimeUnit.MILLISECONDS.toNanos(delayMs.coerceAtLeast(0L))
+            val start=System.nanoTime()
+            while(!stop()){
+                synchronized(monitor){
+                    if(closed)return false
+                    if(signalled())return true
+                    val remaining=duration-(System.nanoTime()-start)
+                    if(remaining<=0L)return true
+                    monitor.wait(TimeUnit.NANOSECONDS.toMillis(remaining).coerceIn(1L,500L))
+                }
+            }
+            return false
+        }
     }
     fun runAgent(module:String,discover:()->Unit,lane:(Int)->Unit){
         val pool=Executors.newFixedThreadPool(3){r->Thread(r,"nexus-v11-$module").apply{isDaemon=true}}

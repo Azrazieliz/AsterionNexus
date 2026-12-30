@@ -230,7 +230,7 @@ class NexusDownloadV11SpecialistTest {
         val origin=NexusDownloadV11Contract.Work("origin","s","Books","Original","original-id","edition",
             emptyList(),true,JSONObject().put("workUrl",originUrl).toString())
         val actual=JSONObject().put("workUrl",targetUrl)
-            .put("bookIdentity",JSONObject().put("schema","nexus.selected-book-identity/1").put("workUrl",targetUrl))
+            .put("selectedBookIdentity",JSONObject().put("schema","nexus.selected-book-identity/1").put("workUrl",targetUrl))
             .put("related",org.json.JSONArray().put(JSONObject().put("relation","prequel").put("sourceWorkUrl",targetUrl)
                 .put("url",originUrl).put("types",org.json.JSONArray().put("Book"))))
         val candidate=origin.copy(id="sequel",identity="sequel-id",title="Sequel",metadata=actual.toString())
@@ -255,5 +255,16 @@ class NexusDownloadV11SpecialistTest {
         assertFalse(ordinary.explicit) // selecting the parent must not select a whole album
         assertEquals(false,JSONObject(ordinary.metadata).getBoolean("albumCompletionRequired"))
         assertTrue(NexusDownloadV11Specialist.recordings(source,work.copy(metadata=JSONObject().put("audioKind","AudioBook").toString())).isEmpty())
+    }
+    @Test fun exactIndividualRecordingCanProceedBeforeAlbumCatalogueCompletes(){
+        val source=NexusDownloadV11Contract.Source("s","https://fixture.invalid","Fixture","Audio")
+        val verified=NexusDownloadV11Contract.Member("single","https://fixture.invalid/work.mp3","work.mp3","audio/mpeg",
+            bytes=100L,metadata=JSONObject().put("recordingId","recording-1").put("recordingIdentityEvidence","publisher-declared")
+                .put("audioCreditScope","recording").put("audioKind","music").toString())
+        val unresolved=verified.copy(id="other",url="https://fixture.invalid/unknown.mp3",metadata="{}")
+        val work=NexusDownloadV11Contract.Work("w","s","Audio","Release","identity","edition",listOf(verified,unresolved),false)
+        val results=NexusDownloadV11Specialist.recordings(source,work)
+        assertTrue(results.single{it.identity=="recording-1"}.completeInventory)
+        assertFalse(results.single{it.identity!="recording-1"}.completeInventory)
     }
 }

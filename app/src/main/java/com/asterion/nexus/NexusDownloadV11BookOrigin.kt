@@ -105,8 +105,8 @@ internal object NexusDownloadV11BookOrigin{
         if(publication.isBlank()||edition.isBlank()||publication!=kind(english.optString("bookKind"))||
             edition!=english.optString("bookEdition")||original.optString("bookFormat") !in setOf("written","illustrated")||
             original.optString("bookFormat")!=english.optString("bookFormat"))return null
-        val source=original.optJSONObject("bookIdentity")?:return null
-        val donor=english.optJSONObject("bookIdentity")?:return null
+        val source=original.optJSONObject("selectedBookIdentity")?:return null
+        val donor=english.optJSONObject("selectedBookIdentity")?:return null
         if(source.optString("schema")!="nexus.selected-book-identity/1"||donor.optString("schema")!="nexus.selected-book-identity/1"||
             !AdaptiveProviderUrl.sameSelection(a,source.optString("workUrl"))||!AdaptiveProviderUrl.sameSelection(b,donor.optString("workUrl")))return null
         val sourceNames=names(source,"titles")+names(source,"originalTitles")
@@ -171,19 +171,38 @@ internal object NexusDownloadV11BookOrigin{
                inspect:(String,String)->JSONObject?):JSONObject{
         val data=JSONObject(work.metadata)
         val prefs=c.getSharedPreferences("nexus-book-origin-search",Context.MODE_PRIVATE)
-        val key=key(data)+if(englishTarget)":english"else ":original";val now=System.currentTimeMillis()
-        val creator=data.optString("creator")
+        val key=key(data)+(if(englishTarget)":english"else ":original");val now=System.currentTimeMillis()
+        val creator=data.optString("creator").trim()
         val medium=if(data.optString("bookFormat")=="illustrated")"comic"else "novel"
-        val query=(work.title.trim()+" "+creator.trim()+(if(englishTarget)" English "+medium else " original "+medium+" original language")).trim().take(180).trim()
+        val identity=data.optJSONObject("selectedBookIdentity")
+        val aliases=buildList{
+            // Original-script and independently declared alternative titles
+            // are useful on public catalogues with different transliterations.
+            for(field in listOf("originalTitles","titles"))identity?.optJSONArray(field)?.let{a->
+                for(i in 0 until a.length())add(a.optString(i).trim())
+            }
+            add(work.title.trim())
+        }.filter(String::isNotBlank).distinct()
+        val queries=aliases.map{title->
+            (title+" "+creator+(if(englishTarget)" English "+medium else " original "+medium+" original language")).trim()
+        }.filter(AsterionSearchHub::publicWebQuery).distinct()
+        if(queries.isEmpty())return JSONObject().put("state","public-query-unavailable")
         val previous=prefs.getString(key,null)?.let{runCatching{JSONObject(it)}.getOrNull()}
-            ?.takeIf{it.optString("query")==query}
         if(previous!=null&&now<previous.optLong("retryAt"))return previous
-        if(!AsterionSearchHub.publicWebQuery(query))return JSONObject().put("state","public-query-unavailable")
+        val priorQuery=previous?.optString("query")
+        val priorIndex=priorQuery?.let{queries.indexOf(it)}?:-1
+        val index=when{
+            priorIndex<0->0
+            previous?.optBoolean("publicIndexComplete")==true->(priorIndex+1)%queries.size
+            else->priorIndex
+        }
+        val query=queries[index]
         active(stop)
         val provider="bing"
-        val cursor=previous?.optLong("next",1L)?.takeIf{it>0L}?:1L
+        val cursor=if(query!=priorQuery||previous?.optBoolean("publicIndexComplete")==true)1L
+            else previous?.optLong("next",1L)?.takeIf{it>0L}?:1L
         val page=try{KeywordSources.generalWeb(c,query,cursor,provider)}
-            catch(e:Exception){active(stop);return JSONObject(previous?.toString()?:"{}").put("query",query).put("state","public-index-unavailable").put("retryAt",now+60_000L).also{
+            catch(e:Exception){active(stop);return JSONObject(previous?.toString()?:"{}").put("query",query).put("state","public-index-unavailable").put("publicIndexComplete",false).put("next",cursor).put("retryAt",now+60_000L).also{
                 prefs.edit().putString(key,it.toString()).apply()
             }}
         val retained=linkedMapOf<String,JSONObject>()
@@ -199,9 +218,9 @@ internal object NexusDownloadV11BookOrigin{
         }
         val candidates=JSONArray(retained.values.toList())
         val complete=page.nextFirst==null&&!page.incomplete
-        val result=JSONObject().put("state",if(candidates.length()>0)"actual-reverse-source-leads"else "reciprocal-source-unresolved")
+        val result=JSONObject().put("state",if(candidates.length()>0)"actual-compatible-edition-leads"else "compatible-edition-unresolved")
             .put("query",query).put("provider",page.provider).put("next",page.nextFirst?:if(complete)1L else cursor)
-            .put("retryAt",now+if(complete)30L*60_000L else 60_000L)
+            .put("retryAt",now+if(complete&&index==queries.lastIndex)30L*60_000L else 60_000L)
             .put("publicIndexComplete",complete).put("observedOriginalCandidates",candidates)
         prefs.edit().putString(key,result.toString()).apply()
         return result

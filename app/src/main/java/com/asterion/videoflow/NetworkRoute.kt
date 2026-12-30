@@ -129,7 +129,7 @@ internal object NetworkRoute {
         return java.io.File(directory,digest+".json")
     }
     /** Preserve the publisher's configured route for third-party players,
-     * but honor an independently configured HTTP/SOCKS/VPN route of the
+     * but honor an independently configured HTTP/SOCKS route of the
      * EXACT selected player/CDN. An unconfigured child defaults to direct;
      * that default must NEVER silently bypass the publisher's proxy.
      * No DNS bypass, invented exit or new proxy is ever installed.
@@ -180,7 +180,7 @@ internal object NetworkRoute {
      * The diagnostic must not test an ordinary connection when a selected
      * VPN disconnects, nor use a different site's route for the probe host. */
     private fun probeCountry(binding:AcquisitionBinding,now:Long):VerifiedExit {
-        val conn=binding.open("https://ipwho.is/")
+        val conn=binding.openDiagnostic("https://ipwho.is/")
         conn.instanceFollowRedirects=false
         conn.connectTimeout=8000
         conn.readTimeout=8000
@@ -281,17 +281,15 @@ internal object NetworkRoute {
      * staging receipts remain available for the next authorized attempt. */
     class AcquisitionBinding internal constructor(private val context:Context,
             private val publisher:String,private val selected:String,
-            private val route:Route,private val network:Network?,
+            private val route:Route,private val network:Network,
             private val exactConfiguration:(()->Boolean)?=null){
         fun checkCurrent(){
             if(exactConfiguration?.invoke()==false||requestedAcquisitionRoute(context,publisher,selected)!=route)
                 throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE_CHANGED)
-            if(network!=null){
-                val now=try{androidNetwork(context)}catch(lost:NexusDownloadBlocked){
-                    throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE_CHANGED,lost)
-                }
-                if(now!=network)throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE_CHANGED)
+            val now=try{androidNetwork(context)}catch(lost:NexusDownloadBlocked){
+                throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE_CHANGED,lost)
             }
+            if(now!=network)throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE_CHANGED)
         }
         fun requireSameRoute(address:String){
             checkCurrent()
@@ -301,22 +299,29 @@ internal object NetworkRoute {
         fun systemNetwork():Network{
             requireSystemTransport(route)
             checkCurrent()
-            return checkNotNull(network)
+            return network
         }
         fun open(address:String):HttpURLConnection{
+            requireSameRoute(address)
+            return openOnAcquisitionRoute(context,route,URL(address),network)
+        }
+        // Only the explicit exit diagnostic may observe the already-admitted
+        // network for an unrelated diagnostic hostname. It is not a source
+        // redirect nor an independent acquisition route.
+        internal fun openDiagnostic(address:String):HttpURLConnection{
             checkCurrent()
             return openOnAcquisitionRoute(context,route,URL(address),network)
         }
-        private val anonymous by lazy{PublicVideoConnection.onNetwork(checkNotNull(network))}
+        private val anonymous by lazy{PublicVideoConnection.onNetwork(network)}
         internal fun openAnonymous(address:String):HttpURLConnection{
             checkCurrent()
-            require(network!=null&&PublicVideoConnection.samePublicOrigin(selected,address)){
+            require(route.mode=="direct"&&PublicVideoConnection.samePublicOrigin(selected,address)){
                 "Anonymous video redirect outside the selected HTTPS origin"}
             return PublicVideoConnection(anonymous,URL(address))
         }
         fun extractorProxy():String?{
             checkCurrent()
-            return if(network!=null)null else
+            return if(route.mode=="direct")null else
                 (if(route.mode=="socks5")"socks5h" else "http")+"://"+route.host+":"+route.port
         }
     }
@@ -326,7 +331,11 @@ internal object NetworkRoute {
     }
     private fun bindSelected(app:Context,publisher:String,selected:String,choice:AcquisitionSelection):AcquisitionBinding{
         val route=choice.snapshot.route
-        val network=if(route.mode=="direct")androidNetwork(app)else null
+        // Control's owner-authorized WireGuard VPN is Android's default
+        // network when established. Capture that same platform network even
+        // for explicit provider proxies: they cannot drift to a different
+        // underlying route on a network or VPN transition.
+        val network=androidNetwork(app)
         return AcquisitionBinding(app,publisher,selected,route,network){
             acquisitionSelection(app,publisher,selected)==choice
         }.also{it.checkCurrent()}
@@ -410,7 +419,7 @@ internal object NetworkRoute {
         require(target.protocol in setOf("https","http")){"Unsupported acquisition URL"}
         return when(route.mode){
             "direct"->(network?:androidNetwork(context)).openConnection(target) as HttpURLConnection
-            else->target.openConnection(proxyFor(route)) as HttpURLConnection
+            else->(network?:androidNetwork(context)).openConnection(target,proxyFor(route)) as HttpURLConnection
         }
     }
 

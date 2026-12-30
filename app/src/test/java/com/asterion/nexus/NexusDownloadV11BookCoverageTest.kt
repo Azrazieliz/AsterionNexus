@@ -148,7 +148,7 @@ class NexusDownloadV11BookCoverageTest{
         fun independent(work:Work,original:Boolean):Work{
             val m=JSONObject(work.metadata);val url=m.getString("workUrl")
             m.remove("related")
-            m.put("bookIdentity",JSONObject().put("schema","nexus.selected-book-identity/1").put("workUrl",url)
+            m.put("selectedBookIdentity",JSONObject().put("schema","nexus.selected-book-identity/1").put("workUrl",url)
                 .put("titles",JSONArray().put(if(original)"原題" else "Translated Title"))
                 .put("originalTitles",JSONArray().put("原題")).put("authors",JSONArray().put("Author One")))
             m.put("publisherBookOrigin",JSONObject().put("schema","nexus.publisher-book-origin/1").put("workUrl",url)
@@ -172,7 +172,7 @@ class NexusDownloadV11BookCoverageTest{
             JSONObject(composed.metadata).getJSONObject("originalChapterCoverage").getString("editionIdentityAuthority"))
         assertNull(NexusDownloadV11BookOrigin.independentClaim(a,JSONObject(b.toString()).put("bookKind","web-novel")))
         assertNull(NexusDownloadV11BookOrigin.independentClaim(a,JSONObject(b.toString()).apply{
-            getJSONObject("bookIdentity").put("authors",JSONArray().put("Namesake Author"))
+            getJSONObject("selectedBookIdentity").put("authors",JSONArray().put("Namesake Author"))
         }))
         assertNull(NexusDownloadV11BookOrigin.independentClaim(a,JSONObject(b.toString()).put("related",
             JSONArray().put(claim(false).put("url","https://different.example/title")))))

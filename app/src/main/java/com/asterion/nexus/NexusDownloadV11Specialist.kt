@@ -80,7 +80,7 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             listOf(m.optString("workUrl"),m.optString("catalogueLocator"),m.optString("volumeSourceSelection")).filter(String::isNotBlank)
         }.toSet()
         val failed=processed.filter{(raw,converted)->raw.completeInventory&&
-            !(source.module=="Audio"&&audioBook(metadata(raw.metadata).optString("audioKind",metadata(source.metadata).optString("audioKind"))))&&
+            !(source.module=="Audio"&&excludedAudioWork(source,raw))&&
             (converted.isEmpty()||converted.any{!it.completeInventory})}.map{it.first}
         val resolved=NexusDownloadV11Web.acceptSpecialistCompletion(page.copy(works=works.distinctBy{it.id}),completed)
         return NexusDownloadV11Web.reopenSpecialistFailures(resolved,failed)
@@ -128,7 +128,7 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         val base=metadata(origin.metadata).optString("workUrl")
         val facts=metadata(candidate.metadata);val url=facts.optString("workUrl")
         if(!GalleryListing.retainable(base)||!GalleryListing.retainable(url)||AdaptiveProviderUrl.sameSelection(url,base))return null
-        val identity=facts.optJSONObject("bookIdentity")?:return null
+        val identity=facts.optJSONObject("selectedBookIdentity")?:return null
         if(identity.optString("schema")!="nexus.selected-book-identity/1"||!AdaptiveProviderUrl.sameSelection(url,identity.optString("workUrl")))return null
         val reverse=relatedTargets(candidate).filter{it.module=="Books"&&AdaptiveProviderUrl.sameSelection(base,it.address)}.singleOrNull()?:return null
         val relation=when(reverse.relation){
@@ -433,10 +433,11 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             val declared=translationRows(meta).filter{row->matchingEnglishVariant(meta,row,data)||matchingOriginalReverse(meta,row,data)}
             if(declared.size>1)return null
             val claim=declared.singleOrNull()?:NexusDownloadV11BookOrigin.independentClaim(meta,data)?:return null
-            val reciprocal=matchingEnglishVariant(meta,claim,data)
+            val donorAuthority=matchingEnglishVariant(meta,claim,data)
+            val independent=claim.optString("relation")=="independently-matched-translation"
             val reverse=matchingOriginalReverse(meta,claim,data)
             if(original.completeInventory){
-                val plan=(if(reciprocal)NexusDownloadV11BookCoverage.plan(original,selectedEnglish)else null)
+                val plan=(if(donorAuthority)NexusDownloadV11BookCoverage.plan(original,selectedEnglish)else null)
                     ?:if(reverse)NexusDownloadV11BookCoverage.originalOnlyPlan(original,selectedEnglish)else null
                 if(plan!=null){
                     qualifiedOriginals+=url
@@ -446,8 +447,9 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             }
             return JSONObject().put("publisherUrl",url).put("publisherReverseRelation",claim)
                 .put("observedOriginalInventory",original.completeInventory).put("observedOriginalMemberCount",original.members.size)
-                .put("reciprocalEnglishAuthority",reciprocal)
-                .put("originalPublisherSourceAuthority",reverse||reciprocal)
+                .put("reciprocalEnglishAuthority",donorAuthority&&!independent)
+                .put("independentlyMatchedEnglishAuthority",donorAuthority&&independent)
+                .put("originalPublisherSourceAuthority",reverse||donorAuthority)
         }
         fun inspect(url:String,title:String):JSONObject?{
             if(!GalleryListing.retainable(url)||AdaptiveProviderUrl.sameSelection(data.optString("workUrl"),url)||!observed.add(url))return null
@@ -894,6 +896,12 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
     }
 
     internal fun audioBook(raw:String)=raw.lowercase(Locale.ROOT).replace(Regex("[^a-z]"),"") in setOf("audiobook","audiobooks","spokenbook","spokenbooks")
+    private fun excludedAudioWork(source:Source,work:Work):Boolean{
+        val group=metadata(work.metadata)
+        if(audioBook(group.optString("audioKind",metadata(source.metadata).optString("audioKind"))))return true
+        val audio=work.members.filter(::supportedAudio)
+        return audio.isNotEmpty()&&audio.all{audioBook(metadata(it.metadata).optString("audioKind"))}
+    }
     internal fun recordings(source:Source,work:Work):List<Work>{
         val album=metadata(work.metadata)
         val tracks=work.members.filter(::supportedAudio)
@@ -952,8 +960,15 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             val recordingMember=key(source.id+"\u0000"+recording+"\u0000"+edition+"\u0000recording")
             val recordingName=clean(title)+"-"+recordingMember.take(10)+"."+ext(track.name)
             val exactTrack=track.copy(id=recordingMember,name=recordingName,relativePath=recordingName)
+            // An album's completeness is not an acquisition requirement.
+            // A positively identified individual recording with an explicit
+            // original extent can proceed while the album catalogue grows.
+            val completeRecording=memberRecording!=null&&info.optString("recordingIdentityEvidence")=="publisher-declared"&&
+                info.optString("audioCreditScope")=="recording"&&track.method in setOf("direct","web-refresh")&&
+                (track.bytes?.let{it>0L}==true||track.sha256!=null)&&
+                tracks.count{metadata(it.metadata).optString("recordingId")==memberRecording}==1
             work.copy(id=key(source.id+"\u0000"+recording+"\u0000"+edition),title=title,
-                identity=recording,edition=edition,members=listOf(exactTrack),completeInventory=work.completeInventory,
+                identity=recording,edition=edition,members=listOf(exactTrack),completeInventory=work.completeInventory||completeRecording,
                 kind=m.optString("audioKind",work.kind),metadata=m.toString(),
                 explicit=work.explicit&&(tracks.size==1||album.optString("selectedMemberId")==track.id))
         }

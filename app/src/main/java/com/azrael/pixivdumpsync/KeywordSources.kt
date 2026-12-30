@@ -745,47 +745,13 @@ object KeywordSources {
             response.body()
         }
 
-    private fun braveGeneralWeb(query:String,first:Long):GeneralWebPage {
-        require(AsterionSearchHub.publicWebQuery(query))
-        val response=Jsoup.connect(PublicBraveSearch.address(query,first))
-            .userAgent("Asterion Nexus").header("Accept","text/html, application/xhtml+xml")
-            // The provider's documented anonymous display preference. No
-            // sign-in, age verification or publisher gate is circumvented.
-            .cookie("safesearch","off")
-            .followRedirects(false).ignoreHttpErrors(true).ignoreContentType(true)
-            .maxBodySize(DiscoveryPageBody.INDEX+1).timeout(9000).execute()
-        val status=response.statusCode()
-        if(status!=200)throw PublicWebFailure(when(status){
-            401->PublicWebProblem.SIGN_IN
-            403->PublicWebProblem.ACCESS
-            429->PublicWebProblem.RATE_LIMIT
-            else->PublicWebProblem.HTTP
-        })
-        if(!DiscoveryPageBody.complete(status,response.header("Content-Range"),
-                response.header("Content-Length"),response.header("Content-Encoding"),
-                response.bodyAsBytes().size,DiscoveryPageBody.INDEX))
-            throw PublicWebFailure(PublicWebProblem.INCOMPLETE_RESPONSE)
-        val page=PublicBraveSearch.parse(response.body(),query,first,::generalPublisherUrl)
-        return GeneralWebPage(page.hits.map{RankedHit(it.title,it.url,"Brave Web",it.snippet)},
-            page.next,provider="brave")
-    }
-
-    /** The independent index is admitted only after the first Bing page
-     * is genuinely unreadable. Never switch past an access challenge,
-     * rate limit or a failed continuation, and never replay earlier pages. */
-    internal fun generalWeb(context:Context,query:String,first:Long,provider:String="bing"):GeneralWebPage {
-        require(provider in setOf("bing","brave"))
-        if(provider=="brave")return braveGeneralWeb(query,first)
-        return try{bingGeneralWeb(context,query,first)}
-        catch(failure:PublicWebFailure){
-            if(first!=1L||failure.problem!=PublicWebProblem.UNREADABLE_FIRST||Thread.currentThread().isInterrupted)
-                throw failure
-            braveGeneralWeb(query,first)
-        }
-    }
+    /** Bing is the single public index. Old fallback cursors do not name a
+     * Bing position: restart Bing at its first page, preserving prior results. */
+    internal fun generalWeb(context:Context,query:String,first:Long,provider:String="bing"):GeneralWebPage =
+        bingGeneralWeb(context,query,if(provider=="bing")first else 1L)
 
     internal fun publicWebBrowserDestination(raw:String,source:String):String?=
-        generalPublisherUrl(raw)?:if(source=="Brave Web")PublicBraveSearch.browserClick(raw) else null
+        generalPublisherUrl(raw)
 
     /** Bing organic web index, paged and never mistaken for original media. */
     internal fun webIndexUrl(keyword:String,area:VideoSearchArea,page:Int):String{

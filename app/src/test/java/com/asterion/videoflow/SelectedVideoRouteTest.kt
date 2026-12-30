@@ -15,12 +15,16 @@ class SelectedVideoRouteTest {
             NetworkRoute.selectedRouteSite(article,frame,"invalid"))
     }
     @Test fun explicitHostRouteIsUsedOnlyForSelectedChild(){
-        for(mode in listOf("http","socks5","vpn")){
+        for(mode in listOf("http","socks5")){
             assertEquals(frame,
                 NetworkRoute.selectedRouteSite(article,frame,mode))
         }
         assertEquals(article,NetworkRoute.selectedRouteSite(
             article,article,"socks5"))
+        // The historical VPN preference resolves to Android default network,
+        // not an independently configured child proxy.
+        assertEquals(NetworkRoute.Route("direct"),NetworkRoute.validatedRoute("vpn","",0))
+        assertEquals(article,NetworkRoute.selectedRouteSite(article,frame,"vpn"))
     }
     @Test fun allSiteSpecificPathsInheritSafelyOrSelectApprovedChild(){
         val guru="https://jav.guru/123456/mxgs-1452/"

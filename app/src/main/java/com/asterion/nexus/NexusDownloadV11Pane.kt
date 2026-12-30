@@ -217,7 +217,6 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
     var folderModule by remember{mutableStateOf<String?>(null)}
     var folderBinding by remember{mutableStateOf<NexusDownloadV11Store.Destination?>(null)}
     var torrentHold by remember{mutableStateOf(false)}
-    var torrentReview by remember{mutableStateOf(false)}
     var openingOutputs by remember{mutableStateOf<List<NexusDownloadV11Contract.Receipt>?>(null)}
     var openingBusy by remember{mutableStateOf(false)}
     var naming by remember{mutableStateOf("")}
@@ -253,6 +252,11 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
     var objectiveModule by rememberSaveable{mutableStateOf(fixedModule)}
     var objectives by remember{mutableStateOf<List<NexusDownloadV11Store.Objective>>(emptyList())}
     var referenceSites by remember{mutableStateOf<Map<String,String>>(emptyMap())}
+    var followAddress by rememberSaveable(view){mutableStateOf("")}
+    var followOpen by remember{mutableStateOf(false)}
+    var followDesired by remember{mutableStateOf(true)}
+    var followBusy by remember{mutableStateOf(false)}
+    var followRefresh by remember{mutableIntStateOf(0)}
     var artistMode by rememberSaveable(section){mutableStateOf(false)}
     var selectedArtistId by rememberSaveable(section){mutableStateOf<String?>(null)}
     var selectedArtistName by rememberSaveable(section){mutableStateOf<String?>(null)}
@@ -304,7 +308,7 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
         folderBinding=withContext(Dispatchers.IO){fixedModule?.let{module->NexusDownloadV11Store(app).use{it.destination(module,"default")}}}
         torrentHold=if(fixedModule=="Torrents")withContext(Dispatchers.IO){com.azrael.pixivdumpsync.TorrentSafetyGate.incidentHold(app)}else false
     }
-    LaunchedEffect(artistMode,view,sites,artistRequested,query){
+    LaunchedEffect(artistMode,view,sites,artistRequested,query,followRefresh){
         if(artistMode&&fixedModule=="Artworks"){
             val source=sites.firstOrNull{NexusDownloadRoutes.sourceView(it)==view}
             if(source==null){artists=emptyList();moreArtists=false;return@LaunchedEffect}
@@ -471,15 +475,25 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
         if(!continuing)resetCatalogue()
         scope.launch{
             try{
-                val found=runInterruptible(Dispatchers.IO){
-                    NexusDownloadV11Runtime.search(app,selectedModule,selectedEntry,requestedQuery){Thread.currentThread().isInterrupted}
-                }
-                if(moduleFilter!=selectedModule||entry!=selectedEntry||lastQuery!=requestedQuery)return@launch
-                canContinueSearch=withContext(Dispatchers.IO){NexusDownloadV11Runtime.searchCanContinue(app,selectedModule,selectedEntry,requestedQuery)}
-                // Retained query association is authoritative. Reopen the
-                // paged union; returned objects are not the complete search.
-                resetCatalogue();refreshData()
-                if(found.isEmpty()&&canContinueSearch)error="No new results in this pass. More sources may be available."
+                var idleDelay=250L
+                var previous=emptyList<String>()
+                do {
+                    val found=runInterruptible(Dispatchers.IO){
+                        NexusDownloadV11Runtime.search(app,selectedModule,selectedEntry,requestedQuery){Thread.currentThread().isInterrupted}
+                    }
+                    if(moduleFilter!=selectedModule||entry!=selectedEntry||lastQuery!=requestedQuery||query.trim()!=requestedQuery)return@launch
+                    canContinueSearch=withContext(Dispatchers.IO){NexusDownloadV11Runtime.searchCanContinue(app,selectedModule,selectedEntry,requestedQuery)}
+                    val ids=found.map{it.id}
+                    if(ids!=previous||!canContinueSearch){
+                        resetCatalogue();refreshData()
+                        idleDelay=250L
+                    }else idleDelay=(idleDelay*2L).coerceAtMost(30_000L)
+                    previous=ids
+                    // A long or temporarily inaccessible catalogue remains
+                    // resumable. No busy loop and no fixed page ceiling.
+                    if(canContinueSearch)kotlinx.coroutines.delay(idleDelay)
+                }while(canContinueSearch&&moduleFilter==selectedModule&&entry==selectedEntry&&query.trim()==requestedQuery)
+                if(previous.isEmpty())error="No qualifying downloadable media found in the observed sources."
             }catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
             catch(_:Exception){error="Search was interrupted. Existing catalogue results remain available."}
             finally{searching=false}
@@ -535,24 +549,11 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
         folderBinding=it;folderModule=null;refreshData()
         if(directory)onRoute("Download:"+module)
     }}
-    if(torrentReview)AlertDialog(onDismissRequest={torrentReview=false},title={Text("Review prior torrent incident")},text={
-        Text("A device restart interrupted a native torrent operation. Existing partials and metadata are retained. Retry only after reviewing the incident; battery, thermal and memory conditions will be checked again.")
-    },confirmButton={TextButton(onClick={
-        torrentReview=false;scope.launch{
-            try{
-                val admission=withContext(Dispatchers.IO){com.azrael.pixivdumpsync.TorrentSafetyGate.ownerReviewedRetry(app)}
-                torrentHold=!admission.allowed
-                if(admission.allowed)withContext(Dispatchers.IO){NexusDownloadV11Runtime.kick(app,"Torrents")}
-                else error=admission.reason
-                refreshData()
-            }catch(_:Exception){error="Couldn't release the reviewed torrent hold. Saved work remains intact."}
-        }
-    }){Text("Reviewed, retry")}},dismissButton={TextButton(onClick={torrentReview=false}){Text("Keep paused")}})
     if(custom)AlertDialog(onDismissRequest={custom=false},title={Text(if(editingModule==null)"New module" else "Edit module")},text={
         Column{
             OutlinedTextField(naming,{naming=it},enabled=editingModule==null,label={Text("Name")},singleLine=true)
-            OutlinedTextField(description,{description=it;if(editingModule==null)customPolicy=null},label={Text("What should it acquire?")})
-            val selection=customPolicy?:NexusDownloadModulePolicy.infer(description)
+            OutlinedTextField(description,{description=it},label={Text("Description (optional)")})
+            val selection=customPolicy?:"selection"
             Text("Acquisition preference",style=MaterialTheme.typography.titleSmall)
             Column{NexusDownloadModulePolicy.labels.forEach{(policy,label)->
                 Row(Modifier.fillMaxWidth().clickable{customPolicy=policy},verticalAlignment=Alignment.CenterVertically){
@@ -560,11 +561,11 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
                 }
             }}
         }
-    },confirmButton={TextButton(enabled=naming.isNotBlank()&&description.isNotBlank(),onClick={
+    },confirmButton={TextButton(enabled=naming.isNotBlank(),onClick={
         scope.launch{
             try{
                 val existing=withContext(Dispatchers.IO){NexusDownloadV11Store(app).use{store->
-                    store.putModule(naming.trim(),description.trim(),customPolicy?:NexusDownloadModulePolicy.infer(description))
+                    store.putModule(naming.trim(),description.trim(),customPolicy?:"selection")
                     store.destination(naming.trim(),"default")
                 }.also{NexusDownloadV11Runtime.kickReceiving(app,naming.trim())}}
                 custom=false
@@ -666,6 +667,28 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
             }
         }){Text(if(torrent)"Acquire "+selectedIds.size+" selected" else if(work.module=="Games")"Select game" else "Acquire")}},dismissButton={TextButton(onClick={selectedWork=null}){Text("Close")}})
     }
+    if(followOpen)AlertDialog(onDismissRequest={if(!followBusy)followOpen=false},title={Text(if(followDesired)"Follow artist" else "Unfollow artist")},text={
+        Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+            OutlinedTextField(followAddress,{followAddress=it},enabled=!followBusy,label={Text(if(view=="Pixiv")"Pixiv profile URL or user ID" else "X profile URL or handle")})
+            Text("Applies to your actual connected account.",style=MaterialTheme.typography.bodySmall)
+            if(followBusy)LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+    },confirmButton={TextButton(enabled=followAddress.isNotBlank()&&!followBusy,onClick={
+        val source=sites.firstOrNull{NexusDownloadRoutes.sourceView(it)==view}
+        if(source==null){error="Website not connected";followOpen=false}
+        else {
+            followBusy=true
+            scope.launch{
+                try{
+                    withContext(Dispatchers.IO){NexusDownloadV11Artworks.changeFollowing(app,source,followAddress,followDesired){Thread.currentThread().isInterrupted}}
+                    followOpen=false;followRefresh++;refreshData()
+                }catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
+                catch(problem:Exception){error=problem.message?:"The website relationship could not be verified"}
+                finally{followBusy=false}
+            }
+        }
+    }){Text(if(followDesired)"Follow" else "Unfollow")}},dismissButton={TextButton(enabled=!followBusy,onClick={followOpen=false}){Text("Cancel")}})
+
     if(objectiveOpen)AlertDialog(onDismissRequest={objectiveOpen=false},title={Text(if(objectiveModule=="Games")"Ongoing acquisition" else "Monitor a subject")},text={
         Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
             NexusDownloadModuleSelect(modules,objectiveModule,{objectiveModule=it})
@@ -764,8 +787,7 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
                     if(fixedModule=="Torrents"){
                         TextButton(onClick={torrentImport.launch(arrayOf("application/x-bittorrent","application/octet-stream"))}){Text("Import .torrent")}
                         if(torrentHold){
-                            Text("Torrent processing is paused after a device restart.",color=MaterialTheme.colorScheme.error)
-                            TextButton(onClick={torrentReview=true}){Text("Review and retry")}
+                            Text("Recovering automatically after an interrupted native operation. Saved progress is retained.",color=MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                     customModules.firstOrNull{it.name==fixedModule}?.let{definition->
@@ -908,6 +930,7 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
             }
         }
         if(artistMode){
+            item(key="account-follow"){TextButton(onClick={followDesired=true;followAddress="";followOpen=true}){Text("Follow an artist")}}
             items(artists,key={it.id}){artist->
                 Card(Modifier.fillMaxWidth().clickable{
                     query=artist.handle;localQuery=artist.id;feed="Catalogue";searched=false;lastQuery="";
@@ -915,7 +938,10 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
                     artistMode=false;entry=sites.firstOrNull{NexusDownloadRoutes.sourceView(it)==view}?.id;resetCatalogue()
                 }){
                     Column(Modifier.padding(12.dp)){
-                        Text(artist.handle,style=MaterialTheme.typography.titleMedium)
+                        Row(verticalAlignment=Alignment.CenterVertically){
+                            Text(artist.handle,Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
+                            TextButton(onClick={followDesired=false;followAddress=if(view=="Pixiv")artist.id else artist.handle;followOpen=true}){Text("Unfollow")}
+                        }
                         val previews=artist.metadata.optJSONArray("previews")
                         val images=if(previews!=null)(0 until previews.length()).mapNotNull{previews.optJSONObject(it)?.optString("url")?.takeIf{u->u.startsWith("https://")}}
                             else listOf(artist.metadata.optString("image")).filter{it.startsWith("https://")}

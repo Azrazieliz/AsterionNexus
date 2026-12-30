@@ -44,7 +44,7 @@ internal object NexusDownloadV11SubjectPolicy {
     fun matches(o:NexusDownloadV11Store.Objective,title:String,raw:String):Boolean{
         val names=(listOf(o.subject)+o.aliases).map(::normalized).filter(String::isNotBlank).toSet()
         val facets=NexusDownloadV11Preference.facets(raw)
-        val type=metadata(o.metadata).optString("subjectKind","person")
+        val type=metadata(o.metadata).optString("subjectKind",if(o.module=="Books")"title" else "person")
         val facts=when{
             maintainsSelectedBook(o)||type=="title"->listOf(title)+facets.filter{it.key in setOf("title","series","franchise")}.map{it.value}
             type=="character"->facets.filter{it.key=="character"}.map{it.value}

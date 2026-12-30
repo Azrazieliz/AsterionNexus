@@ -46,6 +46,33 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
     private fun digest(value:String)=p.digest(value)
     /** Entire verified roster, paged for display only. An unavailable
      * account never masquerades as a verified empty Following snapshot. */
+    /** Follow and unfollow are account mutations, not local monitor changes.
+     * This method is called only from the owner's named UI actions. */
+    fun changeFollowing(c:Context,source:NexusDownloadV11Contract.Source,profile:String,desired:Boolean,stop:()->Boolean){
+        require(supports(source));active(stop)
+        if(pixiv(source)){
+            val id=profile.trim().let{value->Regex("[1-9][0-9]*").matchEntire(value)?.value
+                ?:Regex("https://(?:www\\.)?pixiv\\.net/(?:en/)?users/([1-9][0-9]*)(?:[/?#].*)?").matchEntire(value)?.groupValues?.get(1)}
+                ?:throw IOException("Enter an exact Pixiv user ID or profile URL")
+            val account=owner(c);val session=api(c,account)
+            require(session.userProfile(id).userId==id&&id!=account)
+            NexusDownloadV11PixivFollowSession(c,account,session,stop).use{it.change(id,desired)}
+        }else{
+            val handle=profile.trim().removePrefix("@").let{value->value.takeIf{it.matches(Regex("[A-Za-z0-9_]{1,15}"))}
+                ?:Regex("https://(?:www\\.)?(?:x|twitter)\\.com/([A-Za-z0-9_]{1,15})/?").matchEntire(value)?.groupValues?.get(1)}
+                ?:throw IOException("Enter an exact X handle or profile URL")
+            val actual=xMeta(c,"https://api.fxtwitter.com/2/profile/$handle",stop).getJSONObject("user")
+            val id=actual.getString("id")
+            require(actual.getString("screen_name").equals(handle,true)&&id.matches(Regex("[1-9][0-9]*")))
+            NexusDownloadV11XSession(c,stop).use{session->
+                val own=session.followingPage(null)
+                require(own.account!=id)
+                session.setFollowing(handle,id,desired,own.account)
+            }
+        }
+        active(stop)
+        NexusDownloadV11Runtime.refreshFollowing(c,source)
+    }
     fun artists(context:Context,source:NexusDownloadV11Contract.Source,offset:Int,count:Int,query:String?=null):List<NexusDownloadV11ArtCatalogue.Artist>{
         require(offset>=0&&count>0)
         return NexusDownloadV11ArtCatalogue(context).use{store->

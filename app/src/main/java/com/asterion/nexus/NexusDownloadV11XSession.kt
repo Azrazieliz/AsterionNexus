@@ -23,10 +23,11 @@ import org.json.JSONTokener
  * forwarding. The common discovery call owns this disposable session. */
 internal class NexusDownloadV11XSession(private val app:Context,private val stop:()->Boolean):AutoCloseable {
     private val handler=Handler(Looper.getMainLooper())
+    private val route=com.asterion.videoflow.NetworkRoute.bindSystemAcquisition(app,"https://x.com","https://x.com")
     private var view:WebView?=null
     private var deadline=android.os.SystemClock.elapsedRealtime()+120_000L
     private fun active(){if(stop()||Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("X discovery stopped")
-        if(android.os.SystemClock.elapsedRealtime()>deadline)throw IOException("X authenticated metadata response did not arrive")}
+        if(android.os.SystemClock.elapsedRealtime()>deadline)throw IOException("X authenticated metadata response did not arrive");route.checkCurrent()}
     private fun <T> main(block:()->T):T{
         check(Looper.myLooper()!=Looper.getMainLooper())
         val result=AtomicReference<Result<T>>()
@@ -36,7 +37,7 @@ internal class NexusDownloadV11XSession(private val app:Context,private val stop
         active();return result.get().getOrThrow()
     }
     private fun allowed(value:String):Boolean=runCatching{URI(value).let{u->u.scheme=="https"&&u.userInfo==null&&u.port in setOf(-1,443)&&
-        u.host in setOf("x.com","www.x.com","twitter.com","www.twitter.com")}}.getOrDefault(false)
+        u.host in setOf("x.com","www.x.com","twitter.com","www.twitter.com")&&route.requireSameRoute(value).let{true}}}.getOrDefault(false)
     init{
         require(WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)){"Android WebView cannot observe authenticated X catalogue metadata"}
         main{
@@ -128,6 +129,60 @@ internal class NexusDownloadV11XSession(private val app:Context,private val stop
         val numeric=raw?.let{runCatching{java.net.URLDecoder.decode(it,"UTF-8")}.getOrNull()}
             ?.let{Regex("u=([1-9][0-9]*)").matchEntire(it.trim('"'))?.groupValues?.get(1)}
         return numeric?.let{"x:$it"}?:"handle:"+owner.lowercase()
+    }
+    /** Deliberate user action on the actual connected account. Do not copy
+     * mutation endpoints, treat local tracking as a remote follow, or infer
+     * successful state from the click. Require the exact numeric profile. */
+    fun setFollowing(handle:String,id:String,desired:Boolean,expectedAccount:String){
+        require(handle.matches(Regex("[A-Za-z0-9_]{1,15}"))&&id.matches(Regex("[1-9][0-9]*")))
+        require(expectedAccount.matches(Regex("[1-9][0-9]*")))
+        val own=followingPage(null,expectedAccount=expectedAccount)
+        fun checkAccount(){if(account(own.owner)!="x:$expectedAccount")throw AccountChanged()}
+        checkAccount()
+        load("https://x.com/$handle")
+        val profile=JSONObject.quote("/"+handle.lowercase(java.util.Locale.ROOT))
+        val exact=JSONObject.quote(id)
+        val stateScript="""(function(){
+            if(location.pathname.toLowerCase()!==$profile)return '';
+            let col=document.querySelector('[data-testid="primaryColumn"]');
+            if(!col)return '';
+            let a=col.querySelectorAll('[data-testid="'+$exact+'-follow"],[data-testid="'+$exact+'-unfollow"]');
+            if(a.length!==1)return '';
+            return JSON.stringify({state:a[0].getAttribute('data-testid').endsWith('-unfollow')});
+        })()"""
+        val before=waitPacket(stateScript){it.has("state")}.getBoolean("state")
+        checkAccount()
+        if(before==desired)return
+        val oldSuffix=if(desired)"follow" else "unfollow"
+        val clickScript="""(function(){
+            if(location.pathname.toLowerCase()!==$profile)return '';
+            let a=document.querySelectorAll('[data-testid="primaryColumn"] [data-testid="'+$exact+'-$oldSuffix"]');
+            if(a.length!==1||a[0].disabled)return '';
+            a[0].click();return 'clicked';
+        })()"""
+        require(evaluate(clickScript)=="clicked"){"The exact X profile action is no longer available"}
+        var confirmed=false
+        waitPacket("""(function(){
+            let dialog=document.querySelector('[role="dialog"] [data-testid="confirmationSheetConfirm"]');
+            if(dialog)return JSON.stringify({confirm:true});
+            return $stateScript;
+        })()"""){packet->
+            checkAccount()
+            if(!desired&&packet.optBoolean("confirm")&&!confirmed){
+                confirmed=evaluate("""(function(){
+                    if(location.pathname.toLowerCase()!==$profile)return '';
+                    let buttons=document.querySelectorAll('[role="dialog"] [data-testid="confirmationSheetConfirm"]');
+                    if(buttons.length!==1)return '';
+                    buttons[0].click();return 'confirmed';
+                })()""")=="confirmed"
+            }
+            packet.has("state")&&packet.getBoolean("state")==desired
+        }
+        checkAccount()
+        // Reobserve the exact profile independently after the mutation.
+        load("https://x.com/$handle")
+        val after=waitPacket(stateScript){it.has("state")}
+        checkAccount();require(after.getBoolean("state")==desired){"X Following change was not confirmed"}
     }
     fun timeline(search:String?,cursor:String?,following:Boolean=false,expectedAccount:String?=null):JSONObject{
         val kind=if(search!=null)"SearchTimeline" else if(following)"HomeLatestTimeline" else "HomeTimeline"

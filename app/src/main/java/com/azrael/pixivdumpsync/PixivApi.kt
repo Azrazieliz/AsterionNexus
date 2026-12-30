@@ -92,6 +92,14 @@ class PixivApi @JvmOverloads constructor(private val context: Context,expectedAc
         )
     }
 
+    /** Read actual relationship state from the connected Pixiv account. */
+    internal fun isFollowingExact(userId:String):Boolean {
+        require(userId.matches(Regex("[1-9][0-9]*")))
+        val body=getJson("$BASE/ajax/user/$userId?full=1&lang=en").getJSONObject("body")
+        require(body.getString("userId")==userId&&body.has("isFollowed")){"Pixiv relationship state unavailable"}
+        return body.getBoolean("isFollowed")
+    }
+
     fun userArtworkSnapshot(
         userId: String,
         previewLimit: Int = 5,

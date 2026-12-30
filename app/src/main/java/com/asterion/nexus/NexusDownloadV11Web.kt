@@ -653,6 +653,15 @@ internal object NexusDownloadV11Web : Adapter {
         return JSONObject().put("workUrl",doc.location()).put("tags",JSONArray(tags)).apply{
             creator?.takeIf(String::isNotBlank)?.let{put("creator",it)}
             if(creditedNames.isNotEmpty())put("creditedNames",JSONArray(creditedNames))
+            // Only names explicitly attached to the selected work or to
+            // its actual creator/performer objects become alias evidence.
+            val aliases=(strings(first.opt("alternateName"))+
+                listOf("creator","author","byArtist","actor","performer").flatMap{field->
+                    objects(first.opt(field)).flatMap{person->strings(person.opt("alternateName"))}
+                }).filter(String::isNotBlank).distinct()
+            if(aliases.isNotEmpty())put("aliases",JSONArray(aliases))
+
+
             val naming=NexusAcquiredNaming.extract(first,doc.location())
             if(naming.length()>0)put("publisherNaming",naming)
             if(types(first).any{it in setOf("Audiobook","AudioBook")})put("audioKind","audiobook")
@@ -671,7 +680,7 @@ internal object NexusDownloadV11Web : Adapter {
                 put("publisherBookOrigin",authority)
                 authority.optString("originalLanguage").takeIf{it.isNotBlank()&&it!="null"}?.let{put("sourceLanguage",it)}
             }
-            NexusDownloadV11BookOrigin.identityEvidence(doc,selected)?.let{put("bookIdentity",it)}
+            NexusDownloadV11BookOrigin.identityEvidence(doc,selected)?.let{put("selectedBookIdentity",it)}
             opt(first,"originalAudioLanguage")?.let{put("originalAudioLanguage",it)}
             opt(first,"datePublished")?.let{put("publishedAt",it)}
             opt(first,"dateModified")?.let{put("modifiedAt",it)}
@@ -750,9 +759,9 @@ internal object NexusDownloadV11Web : Adapter {
     private fun matchQuery(work:Work,query:String?):Boolean{
         if(query.isNullOrBlank())return true
         val row=JSONObject(work.metadata)
-        val text=(listOf(work.title,opt(row,"creator").orEmpty(),opt(row,"series").orEmpty(),opt(row,"episode").orEmpty(),
-            (strings(row.opt("tags"))+strings(row.opt("creditedNames"))).joinToString(" "))+work.members.map{it.mime}).joinToString(" ").lowercase(Locale.ROOT)
-        return query.lowercase(Locale.ROOT).replace(Regex("\\s+\\+\\s+")," ").split(Regex("\\s+")).filter(String::isNotBlank).all{text.contains(it)}
+        val fields=listOf(opt(row,"creator").orEmpty(),opt(row,"series").orEmpty(),opt(row,"episode").orEmpty())+
+            strings(row.opt("tags"))+strings(row.opt("creditedNames"))+strings(row.opt("aliases"))
+        return NexusDownloadSearchRelevance.work(query,work.title,fields,opt(row,"workUrl").orEmpty())>0
     }
     private fun inspect(context:Context,source:Source,card:Card,r:JSONObject,recipes:NexusDownloadV11RecipeMemory.Session,stop:()->Boolean):Work{
         var firstObserved=page(context,source,card.url,stop){doc->
@@ -1163,7 +1172,7 @@ internal object NexusDownloadV11Web : Adapter {
         require(AdaptiveProviderUrl.parse(source.url)!=null&&safe(source.url)){"Public HTTPS website required"}
         val selectedUrl=query?.let{AdaptiveProviderUrl.parse(it)?.toString()}?.takeIf{samePublisher(source.url,it)&&safe(it)}
         val exactSelection=selectedUrl?.takeIf{scope==Scope.OBJECTIVE||AdaptiveProviderUrl.sameSelection(source.url,it)}
-            ?:if(meta(source).optBoolean("transient"))source.url else null
+            ?:if(meta(source).optBoolean("transient")&&!meta(source).optBoolean("searchProbe"))source.url else null
         if(exactSelection==null)legacyPage(context,source,scope,cursor,query,stop)?.let{return it}
         val r=recipe(source)
         val recipes=NexusDownloadV11RecipeMemory.Session(context,source,registeredEntry(source))
@@ -1229,7 +1238,9 @@ internal object NexusDownloadV11Web : Adapter {
                 val member=workMember(source,id,title,Candidate(address,address,direct,address,null,null,null,"original",null,null),0)
                 val work=Work(id,source.id,source.module,title,source.id+":"+address,edition,listOf(member),true,
                     JSONObject().put("workUrl",address).apply{if(proseDirect!=null)put("bookFormat","written")}.toString(),"original",required=source.module=="Cosplays")
-                return Page(listOf(work).filter{scope!=Scope.SEARCH||exactSelection!=null||matchQuery(it,query)},null,true)
+                return Page(listOf(work).filter{scope!=Scope.SEARCH||exactSelection!=null||matchQuery(it,query)||
+                    meta(source).optBoolean("searchProbe")&&query!=null&&
+                    NexusDownloadSearchRelevance.publisher(query,source.title,null,address)>0},null,true)
             }
             // The streaming fallback is deliberately restricted to ordinary
             // registered generic sections without a learned/custom selector.
