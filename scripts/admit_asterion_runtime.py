@@ -262,11 +262,45 @@ def laboratory_required():
     # Historical external pairs remain valid only for their pinned old ABI.
     return FILES_COMMIT == FILES_TREE
 
+# Current monorepo source has additional explicit shared-text and composite
+# Voice acquisition/recovery entry points. Verified against the compiled
+# Java 8 method table and matching #[no_mangle] Rust JNI definitions in
+# committed Files tree dcbf8f592e133cf4548ec0891bbbd1f60742c463.
+# Do not learn contracts from an incoming JAR or permit unknown natives.
+VOICE_PAIR = b"[B[B[B[BLjava/io/File;J[B[B[B[BLjava/io/File;JLjava/security/PublicKey;"
+VOICE_TARGET = b"Ljava/io/File;J" + b"Ljava/lang/String;" * 4
+EXTENDED_INITIAL_PUBLIC = {
+    b"textFoundationCompatible": b"([B[B)Z",
+    b"advanceTextFoundationStored": b"(" + INITIAL_DIR + b"[B[B[B[BLjava/io/File;)[B",
+    b"observeRawRecognitionApertures": b"(" + INITIAL_DIR + b"[B[B)[B",
+    b"inspectVoiceSuccessorStored": b"(" + VOICE_PAIR + b")[B",
+    b"lowerVoiceSuccessorStored": b"(" + VOICE_PAIR + b"Ljava/lang/String;JJLjava/io/OutputStream;)[B",
+    b"verifyVoiceSuccessorStored": b"(" + VOICE_PAIR + b"Ljava/lang/String;J[B)[B",
+    b"recoverVoiceSuccessorStored": b"(" + VOICE_PAIR + VOICE_TARGET + b")[B",
+    b"recoverVoiceSuccessorPortable": b"(" + VOICE_PAIR + b"Ljava/security/PublicKey;" + VOICE_TARGET + b")[B",
+}
+EXTENDED_INITIAL_NATIVE = {
+    b"textFoundationCompatible0": b"([B[B)Z",
+    b"voiceSuccessor0": b"([B[B[BJ[B[B[BJ[B[BJJLjava/io/OutputStream;[B)[B",
+    b"voiceSuccessorRecovery0": b"([B[B[BJ[B[B[BJ[B[BJ[B[B[B[B[BZ)[B",
+}
+
+
+def extended_initial_required():
+    # The current checked monorepo must supply the complete modern ABI.
+    # Older immutable external pin fixtures keep their original contracts;
+    # neither an artifact claim nor an omitted export selects this path.
+    return FILES_COMMIT == FILES_TREE
+
+
 def initial_contract():
     public, native = INITIAL_PUBLIC.copy(), INITIAL_NATIVE.copy()
     if laboratory_required():
         public.update(LABORATORY_PUBLIC)
         native.update(LABORATORY_NATIVE)
+    if extended_initial_required():
+        public.update(EXTENDED_INITIAL_PUBLIC)
+        native.update(EXTENDED_INITIAL_NATIVE)
     return public, native
 
 
@@ -325,7 +359,7 @@ def verify_initial_class(data, owner_name=INITIAL_CLASS, public=None, native=Non
     methods = {}
     for _ in range(u2()):
         flags, name, descriptor = u2(), strings.get(u2()), strings.get(u2())
-        if (name in expected or name in LABORATORY_PUBLIC or flags & 0x100 or (owner_name == INITIAL_CLASS and name == projection_marker) or
+        if (name in expected or name in LABORATORY_PUBLIC or name in EXTENDED_INITIAL_PUBLIC or flags & 0x100 or (owner_name == INITIAL_CLASS and name == projection_marker) or
                 (owner_name == RESOLVER_CLASS and (name in RESOLVER_LOWER or name in RESOLVER_VERIFY
                                                     or name in RESOLVER_CREATOR))):
             require(name not in methods, "Ambiguous InitialAcquisition method")

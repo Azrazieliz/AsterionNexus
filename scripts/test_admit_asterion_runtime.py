@@ -13,7 +13,7 @@ import admit_asterion_runtime as a
 import verify_nexus_apk_models as apk_guard
 
 
-def initial_class(resolver=False, *, paired=None, verified=None, creator=None, laboratory=None):
+def initial_class(resolver=False, *, paired=None, verified=None, creator=None, laboratory=None, extended=None):
     """Java 8 fixture for method-table admission. No real implementation."""
     if paired is None:
         paired = a.paired_lowering_required()
@@ -59,6 +59,22 @@ def initial_class(resolver=False, *, paired=None, verified=None, creator=None, l
     if not resolver and (a.laboratory_required() if laboratory is None else laboratory):
         methods[b"evaluateLaboratory"] = b"([B[B[B[BLjava/security/PublicKey;Ljava/io/File;J[B[B)[B"
         methods[b"laboratoryEvaluate0"] = b"([B[B[B[BJ[B)[B"
+    if not resolver and (a.extended_initial_required() if extended is None else extended):
+        voice = b"[B[B[B[BLjava/io/File;J[B[B[B[BLjava/io/File;JLjava/security/PublicKey;"
+        recovery = b"Ljava/io/File;JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;"
+        methods.update({
+            b"textFoundationCompatible": b"([B[B)Z",
+            b"advanceTextFoundationStored": b"([B[B[B[BLjava/security/PublicKey;Ljava/io/File;J[B[B[B[BLjava/io/File;)[B",
+            b"observeRawRecognitionApertures": b"([B[B[B[BLjava/security/PublicKey;Ljava/io/File;J[B[B)[B",
+            b"inspectVoiceSuccessorStored": b"(" + voice + b")[B",
+            b"lowerVoiceSuccessorStored": b"(" + voice + b"Ljava/lang/String;JJLjava/io/OutputStream;)[B",
+            b"verifyVoiceSuccessorStored": b"(" + voice + b"Ljava/lang/String;J[B)[B",
+            b"recoverVoiceSuccessorStored": b"(" + voice + recovery + b")[B",
+            b"recoverVoiceSuccessorPortable": b"(" + voice + b"Ljava/security/PublicKey;" + recovery + b")[B",
+            b"textFoundationCompatible0": b"([B[B)Z",
+            b"voiceSuccessor0": b"([B[B[BJ[B[B[BJ[B[BJJLjava/io/OutputStream;[B)[B",
+            b"voiceSuccessorRecovery0": b"([B[B[BJ[B[B[BJ[B[BJ[B[B[B[B[BZ)[B",
+        })
     if not resolver and (creator if creator is not None else a.creator_required()):
         methods[b"initialImageProjectionSchema"] = b"()Ljava/lang/String;"
     if resolver:
@@ -94,7 +110,7 @@ def initial_class(resolver=False, *, paired=None, verified=None, creator=None, l
             flags = 0x08 if paired else 0x0a
         row = struct.pack(">HHHH", flags, utf(name), utf(desc), 0 if native else 1)
         if not native:
-            instr = b"\xb1" if desc.endswith(b"V") else b"\x01\xb0"
+            instr = b"\xb1" if desc.endswith(b"V") else (b"\x03\xac" if desc.endswith(b"Z") else b"\x01\xb0")
             raw = struct.pack(">HHI", 1, 24, len(instr)) + instr + bytes(4)
             row += struct.pack(">HI", code, len(raw)) + raw
         rows.append(row)
@@ -106,7 +122,9 @@ EXPORTS = ("expand0", "advance0", "stored0", "refined0", "recovered0", "sequence
 
 
 def current_exports():
-    return EXPORTS + (("laboratoryEvaluate0",) if a.laboratory_required() else ())
+    return (EXPORTS + (("laboratoryEvaluate0",) if a.laboratory_required() else ()) +
+            (("textFoundationCompatible0", "voiceSuccessor0", "voiceSuccessorRecovery0")
+             if a.extended_initial_required() else ()))
 
 
 def tiny_store(machine=183, *, exports=None, info=0x12, other=0, section=1, load=5,
@@ -220,6 +238,22 @@ class NativeHandoffTests(unittest.TestCase):
                     a.verify_aar(root, self.make(root, initial=bad), "phone")
             with self.assertRaisesRegex(ValueError, "JNI"):
                 a.verify_aar(root, self.make(root, store=tiny_store(exports=EXPORTS)), "phone")
+
+    def test_current_foundation_voice_and_raw_observation_methods_are_exact(self):
+        if not a.extended_initial_required():
+            self.skipTest("historical external source")
+        good=initial_class()
+        a.verify_initial_class(good)
+        with self.assertRaisesRegex(ValueError, "method descriptors"):
+            a.verify_initial_class(initial_class(extended=False))
+        for name in tuple(a.EXTENDED_INITIAL_PUBLIC)+tuple(a.EXTENDED_INITIAL_NATIVE):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "method descriptors"):
+                a.verify_initial_class(good.replace(name, name[:-1]+b"X"))
+        for native in ("textFoundationCompatible0", "voiceSuccessor0", "voiceSuccessorRecovery0"):
+            with self.subTest(native=native), tempfile.TemporaryDirectory() as d:
+                root=Path(d)
+                with self.assertRaisesRegex(ValueError, "JNI"):
+                    a.verify_aar(root,self.make(root,store=tiny_store(exports=tuple(n for n in current_exports() if n!=native))),"phone")
 
     def test_exact_recorded_components(self):
         with tempfile.TemporaryDirectory() as d:
@@ -395,7 +429,7 @@ class NativeHandoffTests(unittest.TestCase):
 
     def test_exact_inspection_only_pin_is_not_a_downgrade_for_other_sources(self):
         old_commit, old_tree = a.INSPECTION_ONLY_PAIR
-        old = dict(initial=initial_class(paired=False, creator=False, laboratory=False), resolver=initial_class(True, paired=False, creator=False),
+        old = dict(initial=initial_class(paired=False, creator=False, laboratory=False, extended=False), resolver=initial_class(True, paired=False, creator=False),
                    store=tiny_store(exports=EXPORTS, resolver_exports=()))
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
