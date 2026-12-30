@@ -156,6 +156,7 @@ internal object NexusBookEnglishStaging {
         var approvedTranslations=0L;private set
         val authority=NexusEnglishAuthority.Ledger(terms.terms.values.map(String::trim).toSet(),NexusLatinLanguageLearning.verifier(c))
         fun preserve(text:String,inline:String?,edition:String?,label:Boolean=false,isolatedAtom:Boolean=false)=authority.observe(text,inline,edition,label,isolatedAtom)
+        fun preserveStream(edition:String?,visit:((Int)->Unit)->Unit)=authority.observeStream(visit,null,edition)
         fun languageReceipt()=authority.receipt(nativeTargets,approvedTranslations)
         val models=linkedSetOf<String>()
         val languages=linkedSetOf<String>()
@@ -827,8 +828,8 @@ internal object NexusBookEnglishStaging {
         return bytes
     }
     private fun pagedXml(session:NexusZipExtraction.PagedSession,entry:NexusZipExtraction.PagedEntry,stop:()->Boolean,
-                         visit:(org.xmlpull.v1.XmlPullParser,Int)->Unit){
-        val sha=session.proveOne(entry){stop()}
+                         expectedSha:String?=null,visit:(org.xmlpull.v1.XmlPullParser,Int)->Unit){
+        val sha=expectedSha?:session.proveOne(entry){stop()}
         exactEpubInput(session,entry,sha,stop).use{input->
             val parser=android.util.Xml.newPullParser()
             parser.setFeature(org.xmlpull.v1.XmlPullParser.FEATURE_PROCESS_NAMESPACES,true)
@@ -842,6 +843,284 @@ internal object NexusBookEnglishStaging {
             }
         }
     }
+    /** Exact Unicode scalar traversal across arbitrary decoded input sizes.
+     * Preserve a possible high-surrogate boundary between reader buffers;
+     * the member's complete decoded SHA and CRC are still verified at EOF. */
+    private fun pagedScalars(session:NexusZipExtraction.PagedSession,entry:NexusZipExtraction.PagedEntry,sha:String,
+                             stop:()->Boolean,consume:(Int)->Unit){
+        exactEpubInput(session,entry,sha,stop).use{input->
+            InputStreamReader(input,Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)).use{reader->
+                val chars=CharArray(8192);var high:Char?=null
+                while(true){
+                    active(stop);val n=reader.read(chars)
+                    if(n<0)break
+                    if(n==0)throw IOException("Verified text resource made no progress")
+                    for(i in 0 until n){
+                        val ch=chars[i]
+                        val first=high
+                        if(first!=null){
+                            if(!Character.isLowSurrogate(ch))throw Incomplete("Unsupported malformed text resource scalar")
+                            consume(Character.toCodePoint(first,ch));high=null
+                        }else if(Character.isHighSurrogate(ch))high=ch
+                        else if(Character.isLowSurrogate(ch))throw Incomplete("Unsupported malformed text resource scalar")
+                        else consume(ch.code)
+                    }
+                }
+                if(high!=null)throw Incomplete("Incomplete final source scalar")
+            }
+        }
+    }
+    private fun checkCjkResource(cp:Int){
+        when(Character.UnicodeScript.of(cp)){
+            Character.UnicodeScript.HAN,Character.UnicodeScript.HIRAGANA,Character.UnicodeScript.KATAKANA,Character.UnicodeScript.HANGUL->
+                throw Incomplete("A text-bearing EPUB resource outside supported reading markup retains unresolved original-language text")
+            else->Unit
+        }
+    }
+    private fun verifyNonmarkupResource(session:NexusZipExtraction.PagedSession,entry:NexusZipExtraction.PagedEntry,sha:String,
+                                        extension:String,edition:String?,passages:Passages,stop:()->Boolean){
+        if(extension in setOf("txt","md")){
+            // Match whole-resource language evidence, not a set of
+            // separately guessed paragraph labels. Every scalar participates.
+            passages.preserveStream(edition){consumer->
+                var last:Character.UnicodeScript?=null;var count=0
+                pagedScalars(session,entry,sha,stop){cp->
+                    checkCjkResource(cp)
+                    if(cp==0||cp==0xfffd)throw Incomplete("Unreadable text in an EPUB reading resource")
+                    val script=Character.UnicodeScript.of(cp)
+                    if(!Character.isLetter(cp)||script==Character.UnicodeScript.LATIN||
+                            script==Character.UnicodeScript.COMMON||script==Character.UnicodeScript.INHERITED){
+                        last=null;count=0
+                    }else{
+                        count=if(last==script)count+1 else 1;last=script
+                        if(count>=2)throw Incomplete("Readable unsupported-language text remains in an EPUB resource")
+                    }
+                    consumer(cp)
+                }
+            }
+            return
+        }
+        if(extension!="svg"){
+            // The current technical XML/JSON contract checks the complete
+            // literal source for unresolved CJK, not the syntax as prose.
+            pagedScalars(session,entry,sha,stop,::checkCjkResource)
+            return
+        }
+        if(entry.length()<=2L*1024*1024){
+            val data=strictUtf8(pagedMarkupBytes(session,entry,sha,stop))
+            if(NexusTranslationQueue.hasCjk(data))throw Incomplete("Original-language wording remains in an EPUB SVG resource")
+            val svg=Jsoup.parse(data,"",Parser.xmlParser())
+            for(node in svg.getAllElements().filter{NexusEpubReadback.local(it) in setOf("text","title","desc")}){
+                active(stop)
+                val value=node.wholeText()
+                val inline=generateSequence(node){it.parent()}.mapNotNull{it.attr("xml:lang").ifBlank{it.attr("lang")}.takeIf(String::isNotBlank)}.firstOrNull()
+                if(unreadable(value)||NexusTranslationQueue.hasCjk(value)||foreignLetterRun(value))
+                    throw Incomplete("Unsupported readable SVG source wording")
+                passages.preserve(value,inline,edition,NexusEpubReadback.local(node)=="title")
+            }
+            return
+        }
+        // All original SVG bytes retain the previous CJK rejection rule.
+        // Independently parse actual visible text/title/description elements
+        // in a second exact stream without retaining geometry in heap.
+        pagedScalars(session,entry,sha,stop,::checkCjkResource)
+        data class Scope(val name:String,val language:String?)
+        data class Capture(val depth:Int,val name:String,val language:String?,val value:StringBuilder=StringBuilder())
+        val stack=ArrayList<Scope>();val captured=ArrayList<Capture>()
+        pagedXml(session,entry,stop,expectedSha=sha){parser,event->
+            when(event){
+                org.xmlpull.v1.XmlPullParser.START_TAG->{
+                    val name=parser.name.lowercase(Locale.ROOT)
+                    val inline=(parser.getAttributeValue("http://www.w3.org/XML/1998/namespace","lang")
+                        ?:parser.getAttributeValue("","lang"))?.takeIf{it.isNotBlank()}?:stack.lastOrNull()?.language
+                    stack.add(Scope(name,inline))
+                    if(name in setOf("text","title","desc"))captured.add(Capture(parser.depth,name,inline))
+                }
+                org.xmlpull.v1.XmlPullParser.TEXT,org.xmlpull.v1.XmlPullParser.CDSECT,org.xmlpull.v1.XmlPullParser.ENTITY_REF->{
+                    val value=parser.text?:throw Incomplete("Unresolved readable SVG entity")
+                    for(node in captured){
+                        val vm=Runtime.getRuntime()
+                        if((node.value.length.toLong()+value.length)*4L>vm.maxMemory()-(vm.totalMemory()-vm.freeMemory()))
+                            throw Pending("Waiting for one complete SVG text occurrence's working memory")
+                        node.value.append(value)
+                    }
+                }
+                org.xmlpull.v1.XmlPullParser.END_TAG->{
+                    if(captured.lastOrNull()?.depth==parser.depth){
+                        val node=captured.removeAt(captured.lastIndex)
+                        val value=node.value.toString()
+                        if(unreadable(value)||NexusTranslationQueue.hasCjk(value)||foreignLetterRun(value))
+                            throw Incomplete("Unsupported readable SVG source wording")
+                        passages.preserve(value,node.language,edition,node.name=="title")
+                    }
+                    if(stack.isEmpty()||stack.removeAt(stack.lastIndex).name!=parser.name.lowercase(Locale.ROOT))
+                        throw Incomplete("Malformed SVG reading structure")
+                }
+            }
+        }
+        if(stack.isNotEmpty()||captured.isNotEmpty())throw Incomplete("Incomplete SVG reading structure")
+    }
+
+    /** A generated multipage reader can attest a language only through the
+     * actual complete, ordered set of individually positive page authorities.
+     * Match their physical section bytes against the selected source EPUB;
+     * a self-described language on the combined shell is not evidence. */
+    private fun pagedReaderLanguage(session:NexusZipExtraction.PagedSession,prefix:String,marker:JSONObject,authority:JSONObject,
+                                    positive:String,sourceUrl:String,stop:()->Boolean):Boolean{
+        val reader=marker.optJSONObject("readerAuthority")?:return false
+        if(reader.optString("schema")!="nexus.chapter-reader-source/1"||reader.optString("mode")!="publisher-declared-paged-chapter"||
+            reader.optString("sourceUrl")!=sourceUrl||!reader.optBoolean("positivePublisherCompleteness")||
+            reader.optBoolean("independentSemanticAcceptance",true)||reader.optString("outputMember")!="OEBPS/chapter.xhtml")return false
+        val pages=reader.optJSONArray("pages")?:return false
+        val pageAuthorities=authority.optJSONArray("pageAuthorities")?:return false
+        val count=pages.length()
+        if(count<2||count!=pageAuthorities.length()||!authority.has("readerRootLanguage")||!authority.isNull("readerRootLanguage"))return false
+        fun long(row:JSONObject,key:String):Long?=when(val value=row.opt(key)){is Long->value;is Int->value.toLong();else->null}
+        fun optional(row:JSONObject,key:String)=if(row.isNull(key))null else row.optString(key).takeIf{it.isNotBlank()&&it!="null"}
+        fun sha(value:String)=value.matches(Regex("[0-9a-f]{64}"))
+        val source=try{java.net.URI(sourceUrl)}catch(_:Exception){return false}
+        fun publisher(value:java.net.URI)=value.host?.lowercase(Locale.ROOT)?.removePrefix("www.")
+        fun port(value:java.net.URI)=if(value.port<0)443 else value.port
+        if(source.scheme!="https"||publisher(source).isNullOrBlank()||source.userInfo!=null||source.fragment!=null)return false
+        fun samePublisher(raw:String):java.net.URI?{
+            val uri=try{java.net.URI(raw)}catch(_:Exception){return null}
+            return uri.takeIf{it.scheme=="https"&&it.userInfo==null&&it.fragment==null&&publisher(it)==publisher(source)&&port(it)==port(source)}
+        }
+        fun sameSelection(a:String,b:String)=com.azrael.galleryflow.AdaptiveProviderUrl.sameSelection(a,b)
+        fun normalized(values:JSONArray?)=values?.let{rows->(0 until rows.length()).mapNotNull{language(rows.optString(it))}.toSet()}
+        val output=session.roster.find(prefix+reader.getString("outputMember"))?:return false
+        val outputSha=reader.optString("outputMemberSha256")
+        if(!sha(outputSha)||long(reader,"outputMemberBytes")!=output.length())return false
+        val seen=HashSet<String>();val revisions=linkedSetOf<String>()
+        var firstId:String?=null;var firstNumber:Double?=null
+        var firstOffset=-1L;var end=-1L
+        for(i in 0 until count){
+            active(stop)
+            val page=pages.optJSONObject(i)?:return false
+            val scoped=pageAuthorities.optJSONObject(i)?:return false
+            val nested=scoped.optJSONObject("authority")?:return false
+            val ordinal=i+1L
+            val url=page.optString("sourceUrl")
+            val uri=samePublisher(url)?:return false
+            val selection=publisher(uri)+":"+port(uri)+uri.normalize().rawPath.orEmpty().trimEnd('/')+
+                (uri.rawQuery?.let{"?"+it}).orEmpty()
+            if(!seen.add(selection)||long(page,"ordinal")!=ordinal||long(scoped,"ordinal")!=ordinal||
+                long(page,"total")!=count.toLong()||long(scoped,"total")!=count.toLong()||scoped.optString("sourceUrl")!=url||
+                nested.optString("sourceUrl")!=url||nested.optString("schema")!="nexus.reader-language/1"||
+                nested.optBoolean("independentlyIdentified",true)||language(nested.optString("language"))!=positive||
+                page.optString("proof") !in setOf("complete-static-http-body","rendered-explicit-complete-page"))return false
+            val bodyBytes=long(page,"bodyBytes")?:return false
+            val bodySha=page.optString("bodySha256")
+            if(bodyBytes<=0||!sha(bodySha)||long(scoped,"bodyBytes")!=bodyBytes||scoped.optString("bodySha256")!=bodySha)return false
+            val root=optional(page,"chapterRoot")
+            val id=optional(page,"chapterId")
+            val number=(page.opt("chapterNumber") as? Number)?.toDouble()?.takeIf{it.isFinite()}
+            optional(page,"chapterRevision")?.let(revisions::add)
+            if(revisions.size>1)return false
+            if(i==0){
+                if(!sameSelection(url,sourceUrl)||root==null||!sameSelection(root,sourceUrl)||number==null)return false
+                firstId=id;firstNumber=number
+            }else if(!(root!=null&&sameSelection(root,sourceUrl))&&
+                !(firstId!=null&&firstNumber!=null&&id==firstId&&number==firstNumber))return false
+            val typed=normalized(nested.optJSONArray("typedChapterLanguages"))?:return false
+            val inline=normalized(nested.optJSONArray("inlineLanguages"))?:return false
+            if((typed+inline).any{it!=positive})return false
+            when(nested.optString("scope")){
+                "selected-reader-root"->if(language(nested.optString("readerRootLanguage"))!=positive)return false
+                "exact-typed-chapter"->if(typed!=setOf(positive))return false
+                else->return false
+            }
+            val offset=long(page,"outputOffset")?:return false
+            val bytes=long(page,"outputBytes")?:return false
+            if(page.optString("outputSectionId")!="nexus-chapter-page-"+ordinal||!sha(page.optString("outputSha256"))||
+                offset<0||bytes<=0||offset>output.length()||bytes>output.length()-offset||
+                i>0&&offset!=end)return false
+            if(i==0)firstOffset=offset
+            end=offset+bytes
+        }
+        if(firstOffset<6L||end>=output.length())return false
+        // Validate the actual member and every exact generated section range.
+        // Input proof includes EOF/CRC/complete expected SHA. Never rely on
+        // a page count or a selected marker alone.
+        exactEpubInput(session,output,outputSha,stop).use{input->
+            val buffer=ByteArray(65536)
+            fun consume(extent:Long,bytes:(ByteArray,Int)->Unit){
+                var left=extent
+                while(left>0L){
+                    active(stop);val n=input.read(buffer,0,minOf(left,buffer.size.toLong()).toInt())
+                    if(n<=0)throw Incomplete("The combined chapter output section is incomplete")
+                    bytes(buffer,n);left-=n
+                }
+            }
+            val bodyOpen="<body>".toByteArray(Charsets.UTF_8)
+            val last=ByteArray(bodyOpen.size);var prefixBytes=0L
+            consume(firstOffset){data,n->
+                for(i in 0 until n){last[(prefixBytes%last.size).toInt()]=data[i];prefixBytes++}
+            }
+            if(bodyOpen.indices.any{last[((prefixBytes+it)%last.size).toInt()]!=bodyOpen[it]})
+                throw Incomplete("The first chapter output section does not begin at the actual reader body")
+            for(i in 0 until count){
+                active(stop)
+                val page=pages.getJSONObject(i);val ordinal=i+1L
+                val opening=("<section id=\"nexus-chapter-page-"+ordinal+"\">").toByteArray(Charsets.UTF_8)
+                val closing="</section>".toByteArray(Charsets.UTF_8)
+                val bytes=checkNotNull(long(page,"outputBytes"))
+                if(bytes<opening.size.toLong()+closing.size)throw Incomplete("The declared chapter output section is not complete")
+                val digest=MessageDigest.getInstance("SHA-256")
+                fun boundary(expected:ByteArray){
+                    var at=0
+                    consume(expected.size.toLong()){data,n->
+                        for(i in 0 until n)if(data[i]!=expected[at+i])throw Incomplete("The declared chapter output section boundary changed")
+                        digest.update(data,0,n);at+=n
+                    }
+                }
+                boundary(opening)
+                consume(bytes-opening.size-closing.size){data,n->digest.update(data,0,n)}
+                boundary(closing)
+                val actual=digest.digest().joinToString(""){"%02x".format(it.toInt()and 255)}
+                if(actual!=page.getString("outputSha256"))throw Incomplete("The declared chapter output section byte proof changed")
+            }
+            // The generated body has no omitted trailing reading content.
+            val close="</body></html>".toByteArray(Charsets.UTF_8)
+            var at=0;consume(close.size.toLong()){data,n->
+                for(i in 0 until n)if(data[i]!=close[at+i])throw Incomplete("The chapter page roster does not cover the complete reader body")
+                at+=n
+            }
+            while(true){
+                active(stop);val value=input.read()
+                if(value<0)break
+                if(value !in intArrayOf(9,10,13,32))throw Incomplete("Unexpected content after the generated chapter body")
+            }
+        }
+        // Check actual XML direct body sections as well as raw boundaries.
+        var body=-1;var seenBody=false;var sections=0
+        pagedXml(session,output,stop,expectedSha=outputSha){parser,event->
+            when(event){
+                org.xmlpull.v1.XmlPullParser.START_TAG->{
+                    if(parser.name=="body"){
+                        if(seenBody)throw Incomplete("Multiple combined chapter reading bodies")
+                        seenBody=true;body=parser.depth
+                    }else if(body>=0){
+                        val id=parser.getAttributeValue("","id")
+                        if(parser.depth==body+1){
+                            sections++
+                            if(parser.name!="section"||id!="nexus-chapter-page-"+sections)
+                                throw Incomplete("Combined chapter reader section order changed")
+                        }else if(id?.startsWith("nexus-chapter-page-")==true)
+                            throw Incomplete("Ambiguous nested generated chapter section")
+                    }
+                }
+                org.xmlpull.v1.XmlPullParser.TEXT,org.xmlpull.v1.XmlPullParser.CDSECT,org.xmlpull.v1.XmlPullParser.ENTITY_REF->
+                    if(body>=0&&parser.depth==body&&!parser.text.orEmpty().isBlank())
+                        throw Incomplete("Readable content lies outside the generated chapter page roster")
+                org.xmlpull.v1.XmlPullParser.END_TAG->if(parser.depth==body)body=-1
+            }
+        }
+        if(!seenBody||body>=0||sections!=count)throw Incomplete("The actual chapter page roster has incomplete coverage")
+        return true
+    }
+
     /** Source-package attestation is scoped exactly, and its container/OPF
      * metadata can be read irrespective of a giant manifest/spine. */
     private fun pagedPackageLanguages(session:NexusZipExtraction.PagedSession,prefix:String,stop:()->Boolean):Set<String>{
@@ -909,6 +1188,7 @@ internal object NexusBookEnglishStaging {
         val valid=when(authority.optString("scope")){
             "selected-reader-root"->language(authority.optString("readerRootLanguage"))==positive
             "exact-typed-chapter"->normalized(typed)==setOf(positive)
+            "paged-reader-roster"->pagedReaderLanguage(session,prefix,markerJson,authority,positive,url,stop)
             else->false
         }
         return if(valid)setOf(positive)else setOf("mul")
@@ -1108,7 +1388,7 @@ internal object NexusBookEnglishStaging {
                         val extension=entry.path().substringAfterLast('.').lowercase(Locale.ROOT)
                         if(extension !in setOf("txt","md","xml","json","svg")||entry.path().startsWith("META-INF/")||
                             entry.path().endsWith("/META-INF/container.xml"))continue
-                        val expected=binding(entry,i,"resource")
+                        val expected=binding(entry,i,"resource-stream-v2")
                         val checkpoint=File(work,"epub-resource-"+i+".json")
                         val saved=retained(checkpoint,expected)
                         val row=if(saved!=null){
@@ -1119,17 +1399,7 @@ internal object NexusBookEnglishStaging {
                             val beforeNative=passages.nativeTargets;val beforeApproved=passages.approvedTranslations
                             val beforeAuthority=passages.authority.counts
                             val sha=archive.proveOne(entry){stop()}
-                            val data=strictUtf8(pagedMarkupBytes(archive,entry,sha,stop))
-                            if(NexusTranslationQueue.hasCjk(data))throw Incomplete("A text-bearing EPUB resource outside supported reading markup retains unresolved original-language text")
-                            if(extension in setOf("txt","md"))passages.preserve(data,null,memberAttestation(name))
-                            else if(extension=="svg"){
-                                val svg=Jsoup.parse(data,"",Parser.xmlParser())
-                                for(node in svg.getAllElements().filter{NexusEpubReadback.local(it) in setOf("text","title","desc")}){
-                                    val value=node.wholeText()
-                                    val inline=generateSequence(node){it.parent()}.mapNotNull{it.attr("xml:lang").ifBlank{it.attr("lang")}.takeIf(String::isNotBlank)}.firstOrNull()
-                                    passages.preserve(value,inline,memberAttestation(name),NexusEpubReadback.local(node)=="title")
-                                }
-                            }
+                            verifyNonmarkupResource(archive,entry,sha,extension,memberAttestation(name),passages,stop)
                             retainUnit(checkpoint,expected,map(name,sha,entry.length(),name,sha,entry.length()),0L,
                                 before,beforeComparison,beforeNative,beforeApproved,beforeAuthority)
                         }

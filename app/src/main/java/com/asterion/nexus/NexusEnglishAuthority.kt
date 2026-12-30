@@ -74,6 +74,56 @@ internal object NexusEnglishAuthority {
                 "Readable Latin-script wording is attested as '$authority', not English; no compatible Latin-language translation verifier is available"
                 else "Readable Latin-script wording has no exact English language attestation or supported native translation")
         }
+        /** Whole ordinary text resource, with the same exact owner target
+         * and complete qualified Latin consensus as observe(). Unlike a
+         * line-by-line heuristic this never accepts an unexamined remainder
+         * or treats a short foreign fragment as an isolated label. */
+        fun observeStream(visit:((Int)->Unit)->Unit,inline:String?,edition:String?){
+            var candidates:List<String>?=null
+            var position=0L;var started=false;var matchedAtLastContent=false;var hasLatin=false
+            var calls=0
+            val stream:((Int)->Unit)->Unit={consumer->
+                val first=calls++==0
+                visit{cp->
+                    if(first){
+                        if(Character.isLetter(cp)&&Character.UnicodeScript.of(cp)==Character.UnicodeScript.LATIN)hasLatin=true
+                        val space=Character.isWhitespace(cp)||Character.isSpaceChar(cp)
+                        if(started||!space){
+                            started=true
+                            val width=Character.charCount(cp)
+                            val after=Math.addExact(position,width.toLong())
+                            // Retain only actual approved candidates still
+                            // matching the exact UTF-16 prefix, never a copy
+                            // of an arbitrarily long source or its whitespace.
+                            val pool=candidates?:approved
+                            if(pool.isNotEmpty()){
+                                candidates=pool.filter{value->
+                                    after<=value.length.toLong()&&value.codePointAt(position.toInt())==cp
+                                }
+                            }else candidates=emptyList()
+                            position=after
+                            if(!space)matchedAtLastContent=candidates?.any{it.length.toLong()==position}==true
+                        }
+                    }
+                    consumer(cp)
+                }
+            }
+            val inferred=verifier?.identifyStreaming(stream)?:run{if(calls==0)stream{};null}
+            if(!hasLatin)return
+            if(matchedAtLastContent){counts+=Counts(ownerTargets=1);return}
+            val authority=NexusBookEnglishStaging.language(inline.orEmpty())?:edition
+            if(inferred!=null&&inferred.observedLanguages.any{it!="en"})
+                throw NexusBookEnglishStaging.Incomplete("Independently held-out qualified native language evidence contradicts English in this readable resource")
+            if(inferred?.language=="en"&&(authority==null||authority=="en")){
+                counts+=Counts(nativeLatin=1,nativeLatinWindows=inferred.qualified.toLong())
+                if(authority=="en")counts+=Counts(attested=1)
+                return
+            }
+            if(authority=="en"){counts+=Counts(attested=1);return}
+            throw NexusBookEnglishStaging.Incomplete(if(authority!=null)
+                "Readable Latin-script wording is attested as '$authority', not English; no compatible Latin-language translation verifier is available"
+                else "Readable Latin-script wording has no exact English language attestation or supported native translation")
+        }
         fun nativeTarget(text:String,retain:Boolean){
             val result=verifier?.identify(text)?:return
             if(result.observedLanguages.any{it!="en"})

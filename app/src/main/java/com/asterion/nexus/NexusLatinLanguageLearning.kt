@@ -346,6 +346,84 @@ internal object NexusLatinLanguageLearning {
             }
             return Decision(observed.singleOrNull()?.takeIf{qualified==starts.size},revision,observed,qualified,starts.size)
         }
+        /** Complete passage-window consensus from a repeatable exact scalar
+         * stream. Same nonoverlapping and final overlapping windows as
+         * identify(String); never classify a prefix. Keep only normalized
+         * tokens spanning the last LETTERS Latin letters. If an unusually
+         * long combining-mark run cannot fit real memory, independently
+         * revisit the exact stream for the final window instead. */
+        fun identifyStreaming(visit:((Int)->Unit)->Unit):Decision?{
+            fun latin(cp:Int)=Character.isLetter(cp)&&Character.UnicodeScript.of(cp)==Character.UnicodeScript.LATIN
+            val observed=linkedSetOf<String>()
+            var qualified=0;var compared=0
+            fun evaluate(grams:Grams){
+                if(Thread.currentThread().isInterrupted)throw InterruptedException()
+                compared=Math.addExact(compared,1)
+                val choice=rank(vector(grams.counts),centres)
+                if(accepted(choice,thresholds)){observed+=checkNotNull(choice).language;qualified=Math.addExact(qualified,1)}
+            }
+            var latinCount=0L;var otherCount=0L;var local=0;var window:Grams?=null
+            var tail:java.util.ArrayDeque<Int>?=java.util.ArrayDeque()
+            var tailLetters=0;var tailTrailing=0;var tailSeparator=true
+            visit{cp->
+                val isLatin=latin(cp)
+                if(isLatin){
+                    latinCount=Math.addExact(latinCount,1L)
+                    if(window==null)window=Grams()
+                    val current=checkNotNull(window)
+                    current.consume(cp);local++
+                    if(local==LETTERS){evaluate(current);window=null;local=0}
+                }else{
+                    if(Character.isLetter(cp))otherCount=Math.addExact(otherCount,1L)
+                    window?.consume(cp)
+                }
+                tail?.let{tokens->
+                    val token=if(isLatin)Character.toLowerCase(cp)
+                        else if(Character.getType(cp)==Character.NON_SPACING_MARK.toInt()&&!tailSeparator)cp else 32
+                    if(token!=32||!tailSeparator){
+                        tokens.addLast(token)
+                        tailSeparator=token==32
+                        if(isLatin){
+                            tailLetters++;tailTrailing=0
+                            while(tailLetters>LETTERS){
+                                if(latin(tokens.removeFirst()))tailLetters--
+                                while(tokens.isNotEmpty()&&!latin(tokens.peekFirst()))tokens.removeFirst()
+                            }
+                        }else tailTrailing++
+                        if(tokens.size%1024==0){
+                            val vm=Runtime.getRuntime();val free=vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())
+                            if(tokens.size.toLong()*24L>free/4L)tail=null
+                        }
+                    }
+                }
+            }
+            if(latinCount<LETTERS||otherCount>latinCount/100L)return null
+            if(latinCount%LETTERS!=0L){
+                val grams=Grams()
+                val tokens=tail
+                if(tokens!=null){
+                    check(tailLetters==LETTERS)
+                    repeat(tailTrailing){tokens.removeLast()}
+                    for(token in tokens)grams.push(token)
+                }else{
+                    // Revisit only when retaining the exact tail would
+                    // exceed actual working memory. Source adapter checks
+                    // the full member's immutable SHA on each pass.
+                    val start=latinCount-LETTERS;var seen=0L;var captured=0;var inside=false
+                    visit{cp->
+                        if(latin(cp)){
+                            if(seen==start)inside=true
+                            if(inside){grams.consume(cp);captured++}
+                            seen=Math.addExact(seen,1L)
+                            if(seen==latinCount)inside=false
+                        }else if(inside)grams.consume(cp)
+                    }
+                    check(seen==latinCount&&captured==LETTERS){"Exact streamed language tail changed"}
+                }
+                evaluate(grams)
+            }
+            return Decision(observed.singleOrNull()?.takeIf{qualified==compared},revision,observed,qualified,compared)
+        }
     }
     fun verifier(c:Context):Verifier?{
         return try{
