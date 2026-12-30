@@ -20,7 +20,7 @@ import com.asterion.nexus.NexusDownloadV11Contract.Receipt
  * short claim transactions shared by all agents. No network or file transfer
  * belongs inside a transaction. Expired tokens never authorize a commit. */
 internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
-    context.applicationContext,"nexus-download-revision11.db",null,18) {
+    context.applicationContext,"nexus-download-revision11.db",null,19) {
 
     data class Position(val cursor:String?,val complete:Boolean,val updated:Long=0,val generation:Long=0)
     data class Status(val state:String,val total:Int,val verified:Int,val error:String?=null,
@@ -122,6 +122,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         upgradeUserTransfers(db)
         upgradeCustomPolicyGeneration(db)
         upgradeRatingRemoval(db)
+        upgradeRatingMemberProvenance(db)
     }
     private fun upgradeV2(db:SQLiteDatabase){
         db.execSQL("ALTER TABLE positions ADD COLUMN generation INTEGER NOT NULL DEFAULT 0")
@@ -236,7 +237,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         db.execSQL("""CREATE TABLE preference_indexed(work_id TEXT PRIMARY KEY,FOREIGN KEY(work_id) REFERENCES works(id) ON DELETE CASCADE)""")
     }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-        require(oldVersion in 1..17&&newVersion==18){"Unsupported download store schema migration $oldVersion to $newVersion"}
+        require(oldVersion in 1..18&&newVersion==19){"Unsupported download store schema migration $oldVersion to $newVersion"}
         if(oldVersion==1)upgradeV2(db)
         if(oldVersion<=2)upgradeV3(db)
         if(oldVersion<=3)upgradeV4(db)
@@ -253,7 +254,13 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         if(oldVersion<=14)upgradeCatalogueLedger(db)
         if(oldVersion<=15)upgradeUserTransfers(db)
         if(oldVersion<=16)upgradeCustomPolicyGeneration(db)
-        upgradeRatingRemoval(db)
+        if(oldVersion<=17)upgradeRatingRemoval(db)
+        upgradeRatingMemberProvenance(db)
+    }
+    private fun upgradeRatingMemberProvenance(db:SQLiteDatabase){
+        db.execSQL("""CREATE TABLE rating_policy_members(work_id TEXT NOT NULL,member_id TEXT NOT NULL,version TEXT NOT NULL,
+            original_sha TEXT NOT NULL,original_bytes INTEGER NOT NULL,rating_proof TEXT NOT NULL,PRIMARY KEY(work_id,member_id,version))""")
+        db.execSQL("CREATE INDEX rating_member_original ON rating_policy_members(original_sha,original_bytes)")
     }
     private fun upgradeRatingRemoval(db:SQLiteDatabase){
         db.execSQL("ALTER TABLE removed_originals ADD COLUMN removal_kind TEXT NOT NULL DEFAULT 'owner'")
@@ -1884,6 +1891,77 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             offset=Math.addExact(offset,candidates.size)
         }
     }
+    /** A local-only Books preparation candidate has every current original
+     * durably staged. It is never a new retrieval request or a remote
+     * publication reservation. User-transfer and current-reference
+     * obligations cannot be converted to this ordinary local operation. */
+    private fun exactStagedBook(db:SQLiteDatabase,id:String):Boolean=query(db,"""SELECT w.id FROM works w
+        WHERE w.id=? AND w.module='Books' AND w.inventory=1 AND w.removed=0
+        AND EXISTS(SELECT 1 FROM members m WHERE m.work_id=w.id AND m.active=1 AND m.removed=0)
+        AND NOT EXISTS(SELECT 1 FROM members m WHERE m.work_id=w.id AND m.active=1 AND
+            (m.removed=1 OR NOT EXISTS(SELECT 1 FROM stages s WHERE s.work_id=m.work_id AND s.member_id=m.id AND s.version=m.version
+                AND s.bytes>0 AND NOT EXISTS(SELECT 1 FROM removed_originals r WHERE r.sha=s.sha AND r.bytes=s.bytes))))
+        AND EXISTS(SELECT 1 FROM members m WHERE m.work_id=w.id AND m.active=1 AND m.removed=0 AND
+            NOT EXISTS(SELECT 1 FROM bindings b JOIN objects o ON o.id=b.object_id WHERE b.work_id=m.work_id
+                AND b.member_id=m.id AND b.version=m.version AND o.valid=1))""",listOf(id)){it.s("id")}.isNotEmpty()
+    private fun stagedBookCandidates(offset:Int,includeDeferred:Boolean):List<String>{
+        val now=System.currentTimeMillis()
+        val sql="""SELECT w.id FROM works w WHERE w.module='Books' AND w.inventory=1 AND w.removed=0
+            AND NOT EXISTS(SELECT 1 FROM user_transfer_requests u WHERE u.work_id=w.id)
+            AND (w.explicit=1 OR w.auto_allowed=1 OR EXISTS(SELECT 1 FROM members m WHERE m.work_id=w.id AND m.active=1 AND m.explicit=1)
+                OR EXISTS(SELECT 1 FROM objective_works a JOIN objectives o ON o.id=a.objective_id
+                    AND o.revision=a.objective_revision WHERE a.work_id=w.id AND o.enabled=1 AND o.action='maintain'))
+            AND EXISTS(SELECT 1 FROM members m WHERE m.work_id=w.id AND m.active=1 AND m.removed=0)
+            AND NOT EXISTS(SELECT 1 FROM members m WHERE m.work_id=w.id AND m.active=1 AND
+                (m.removed=1 OR NOT EXISTS(SELECT 1 FROM stages s WHERE s.work_id=m.work_id AND s.member_id=m.id
+                    AND s.version=m.version AND s.bytes>0 AND NOT EXISTS(SELECT 1 FROM removed_originals r WHERE r.sha=s.sha AND r.bytes=s.bytes))))
+            AND EXISTS(SELECT 1 FROM members m WHERE m.work_id=w.id AND m.active=1 AND m.removed=0 AND
+                NOT EXISTS(SELECT 1 FROM bindings b JOIN objects o ON o.id=b.object_id WHERE b.work_id=m.work_id
+                    AND b.member_id=m.id AND b.version=m.version AND o.valid=1))
+            AND ((?=1 AND (w.retry_at>? OR EXISTS(SELECT 1 FROM claims c WHERE c.work_id=w.id AND c.expires>?)))
+                OR (?=0 AND w.retry_at<=? AND NOT EXISTS(SELECT 1 FROM claims c WHERE c.work_id=w.id AND c.expires>?)))
+            ORDER BY w.retry_at,w.changed,w.id LIMIT 32 OFFSET ?"""
+        val db=readableDatabase
+        val flag=if(includeDeferred)"1"else "0"
+        return query(db,sql,listOf(flag,now.toString(),now.toString(),flag,now.toString(),now.toString(),offset.toString())){it.s("id")}
+    }
+    fun stagedBookSources(workId:String):Map<String,Stage> = query(readableDatabase,
+        """SELECT s.member_id,s.path,s.bytes,s.sha FROM stages s JOIN members m ON m.work_id=s.work_id
+            AND m.id=s.member_id AND m.version=s.version JOIN works w ON w.id=m.work_id
+            WHERE w.id=? AND w.module='Books' AND w.inventory=1 AND w.removed=0 AND m.active=1 AND m.removed=0""",
+        listOf(workId)){it.s("member_id") to Stage(it.s("path"),it.n("bytes"),it.s("sha"))}.toMap()
+    fun hasStagedBookPreparation(skip:(Work)->Boolean,includeReady:Boolean=false):Boolean{
+        for(deferred in if(includeReady)listOf(true,false)else listOf(true)){
+            var offset=0
+            while(true){
+                val rows=stagedBookCandidates(offset,deferred)
+                if(rows.any{id->work(id)?.let{!skip(it)}==true})return true
+                if(rows.size<32)break
+                offset=Math.addExact(offset,rows.size)
+            }
+        }
+        return false
+    }
+    fun claimStagedBookPreparation(worker:String,leaseMs:Long,skip:(Work)->Boolean):Claim?{
+        require(worker.isNotBlank()&&leaseMs>0)
+        tx{db->expire(db,System.currentTimeMillis())}
+        var offset=0
+        while(true){
+            val rows=stagedBookCandidates(offset,false)
+            var changed=false
+            for(id in rows){
+                val work=work(id)?:continue
+                if(skip(work))continue
+                val projected=runCatching{updatePreference(work.id)}
+                if(projected.getOrDefault(false))changed=true
+                val claim=tryClaim("Books",worker,leaseMs,work.id,projected.isSuccess,false,stagedBookOnly=true)
+                if(claim!=null)return claim
+            }
+            if(changed){offset=0;continue}
+            if(rows.size<32)return null
+            offset=Math.addExact(offset,rows.size)
+        }
+    }
     private fun forecastUse(claim:Claim,referenceAllowed:Boolean){
         val db=readableDatabase;val w=claim.work;val state=states(db,w.id)
         val objective=hasActiveObjective(db,w.id,referenceAllowed)
@@ -1899,7 +1977,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             NexusDownloadV11Preference.recordUsed(app,w)
     }
     private fun tryClaim(module:String,worker:String,leaseMs:Long,id:String,preferenceCurrent:Boolean,referenceAllowed:Boolean,
-                         user:UserTransfer?=null):Claim?=tx{db->
+                         user:UserTransfer?=null,stagedBookOnly:Boolean=false):Claim?=tx{db->
             if(user==null&&userTransfer(db,id)!=null||user!=null&&userTransferState(db,user)!=UserTransferState.READY)return@tx null
             val now=System.currentTimeMillis()
             expire(db,now)
@@ -1939,6 +2017,8 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                     !(auto&&(eligible(db,w,m,false,preferenceCurrent)||storageAllowed&&(m.destinationModule?:w.module)==w.module))&&
                     !(ordinaryObjective&&(m.destinationModule?:w.module)!="Games")
             }
+            val controlOnly=user==null&&control&&!w.explicit&&claimable.any{!current.getValue(it.id).explicit}
+            if(stagedBookOnly&&(user!=null||referenceOnly||controlOnly||claimable.size!=w.members.size||!exactStagedBook(db,w.id)))return@tx null
             val token=UUID.randomUUID().toString();val expiry=Math.addExact(now,leaseMs)
             db.insertOrThrow("claims",null,values("work_id" to w.id,"token" to token,"worker" to worker,
                 "module" to module,"revision" to revision,"expires" to expiry,"identity" to w.identity,"edition" to w.edition))
@@ -1946,7 +2026,6 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                 db.insertOrThrow("claim_members",null,values("token" to token,"member_id" to m.id,
                     "version" to current.getValue(m.id).version,"sha" to sha(m.sha256),"bytes" to m.bytes))
             }
-            val controlOnly=user==null&&control&&!w.explicit&&claimable.any{!current.getValue(it.id).explicit}
             Claim(w.copy(members=claimable,completeInventory=w.completeInventory&&claimable.size==w.members.size),src,token,expiry,referenceOnly,controlOnly,user?.nonce)
     }
     private fun isCurrent(db:SQLiteDatabase,c:Claim):Boolean=
@@ -2887,6 +2966,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             FROM members m LEFT JOIN observed_originals a ON a.work_id=m.work_id AND a.member_id=m.id AND a.version=m.version
             WHERE m.$filter""".replace(" AND id="," AND m.id="),args){it.optional("sha") to it.number("bytes")}
         db.update("members",values("removed" to true),filter,args.toTypedArray())
+        db.delete("rating_policy_members",filter.replace(" AND id="," AND member_id="),args.toTypedArray())
         for((hash,bytes) in members)if(hash!=null&&bytes!=null){
             db.insertWithOnConflict("removed_originals",null,values("sha" to hash,"bytes" to bytes,"created" to System.currentTimeMillis()),SQLiteDatabase.CONFLICT_IGNORE)
             db.update("removed_originals",values("removal_kind" to "owner","rating_proof" to null),"sha=? AND bytes=?",arrayOf(hash,bytes.toString()))
@@ -2902,6 +2982,11 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             WHERE m.$filter""".replace(" AND id="," AND m.id="),args){it.optional("sha") to it.number("bytes")}
         for((hash,bytes) in removed)if(hash!=null&&bytes!=null)
             db.delete("removed_originals","sha=? AND bytes=?",arrayOf(hash,bytes.toString()))
+        val policyFilter=filter.replace(" AND id="," AND member_id=")
+        val policyObjects=query(db,"SELECT DISTINCT original_sha,original_bytes FROM rating_policy_members WHERE $policyFilter",args){
+            it.s("original_sha") to it.n("original_bytes")}
+        for((hash,bytes)in policyObjects)db.delete("removed_originals","sha=? AND bytes=? AND removal_kind='rating-policy'",arrayOf(hash,bytes.toString()))
+        db.delete("rating_policy_members",policyFilter,args.toTypedArray())
         db.update("members",values("removed" to false,"explicit" to true),filter,args.toTypedArray())
         db.update("works",values("removed" to false,"retry_at" to 0L),"id=?",arrayOf(workId))
         Unit
@@ -2941,22 +3026,49 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         val ids=query(db,"SELECT id,sha,bytes FROM objects WHERE $filter",args){Triple(it.n("id"),it.s("sha"),it.n("bytes"))}
         for((objectId,objectSha,objectBytes) in ids){
             if(policy!=null)remember(objectSha,objectBytes)
-            val affected=query(db,"""SELECT DISTINCT m.work_id,m.id,COALESCE(m.sha,a.sha) AS sha,COALESCE(m.bytes,a.bytes) AS bytes FROM bindings b JOIN members m
+            val affected=query(db,"""SELECT DISTINCT m.work_id,m.id,m.version,m.removed,COALESCE(m.sha,a.sha) AS sha,COALESCE(m.bytes,a.bytes) AS bytes FROM bindings b JOIN members m
                 ON m.work_id=b.work_id AND m.id=b.member_id AND m.version=b.version
                 LEFT JOIN observed_originals a ON a.work_id=m.work_id AND a.member_id=m.id AND a.version=m.version
                 WHERE b.object_id=? AND m.active=1""",listOf(objectId.toString())){
-                listOf(it.s("work_id"),it.s("id"),it.optional("sha"),it.number("bytes")?.toString())
+                listOf(it.s("work_id"),it.s("id"),it.optional("sha"),it.number("bytes")?.toString(),it.s("version"),it.b("removed").toString())
             }
             db.update("objects",values("valid" to false),"id=?",arrayOf(objectId.toString()))
             for(row in affected){
                 val workId=checkNotNull(row[0]);val id=checkNotNull(row[1])
-                db.update("members",values("removed" to true),"work_id=? AND id=?",arrayOf(workId,id))
+                val version=checkNotNull(row[4]);val previouslyRemoved=row[5]=="true"
+                if(policy==null)db.delete("rating_policy_members","work_id=? AND member_id=?",arrayOf(workId,id))
+                else if(!previouslyRemoved){
+                    db.insertWithOnConflict("rating_policy_members",null,values("work_id" to workId,"member_id" to id,"version" to version,
+                        "original_sha" to objectSha,"original_bytes" to objectBytes,"rating_proof" to policy),SQLiteDatabase.CONFLICT_IGNORE)
+                }
+                db.update("members",values("removed" to true),"work_id=? AND id=? AND version=?",arrayOf(workId,id,version))
                 val hash=row[2];val size=row[3]?.toLongOrNull()
                 // Policy applies to the actual deleted object, not unrelated
                 // original chapters/segments that happened to compose it.
                 if(policy==null&&hash!=null&&size!=null)remember(hash,size)
                 db.delete("claims","work_id=?",arrayOf(workId))
             }
+        }
+    }
+    /** A later actual explicit owner judgement may change its mind. Do not
+     * permanently turn an earlier inferred policy deletion into an owner
+     * removal. Release only the exact policy tombstone and member versions
+     * still carrying its own cause; manual removals remain authoritative. */
+    fun releaseRatingPolicyForOriginal(sha256:String,observedAt:Long)=tx{db->
+        val hash=sha(sha256)?:return@tx
+        if(observedAt<=0L)return@tx
+        val entries=query(db,"SELECT bytes,rating_proof FROM removed_originals WHERE sha=? AND removal_kind='rating-policy' AND created<?",
+            listOf(hash,observedAt.toString())){it.n("bytes") to it.s("rating_proof")}
+        for((bytes,proof)in entries){
+            val members=query(db,"SELECT work_id,member_id,version FROM rating_policy_members WHERE original_sha=? AND original_bytes=? AND rating_proof=?",
+                listOf(hash,bytes.toString(),proof)){Triple(it.s("work_id"),it.s("member_id"),it.s("version"))}
+            for((work,member,version)in members){
+                db.execSQL("""UPDATE members SET removed=0 WHERE work_id=? AND id=? AND version=? AND removed=1
+                    AND EXISTS(SELECT 1 FROM works w WHERE w.id=members.work_id AND w.removed=0)""",arrayOf(work,member,version))
+                db.update("works",values("retry_at" to 0L),"id=? AND removed=0",arrayOf(work))
+                db.delete("rating_policy_members","work_id=? AND member_id=? AND version=? AND rating_proof=?",arrayOf(work,member,version,proof))
+            }
+            db.delete("removed_originals","sha=? AND bytes=? AND removal_kind='rating-policy' AND rating_proof=?",arrayOf(hash,bytes.toString(),proof))
         }
     }
     fun ratingDeletionAllowed(account:String,remoteId:Long,bytes:Long,md5:String,suggested:Boolean):Boolean{

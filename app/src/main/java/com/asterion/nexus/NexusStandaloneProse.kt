@@ -138,8 +138,9 @@ internal object NexusStandaloneProse {
             active(stop)
             for(attr in node.attributes()){
                 if(attr.key.startsWith("on",true))incomplete("Active HTML event content cannot be projected")
-                if(attr.key.lowercase(Locale.ROOT) in setOf("alt","title","aria-label","placeholder","summary")&&NexusTranslationQueue.hasCjk(attr.value))
-                    incomplete("An original-language accessible reading attribute requires verified translation")
+                // Literal reading attributes remain exact in the source
+                // projection. The native English edition stage translates
+                // them before independent English readback.
                 if(attr.key.equals("style",true)&&Regex("(?i)url\\s*\\(|@import").containsMatchIn(attr.value))
                     incomplete("HTML style references a resource not present in the selected original")
             }
@@ -199,7 +200,6 @@ internal object NexusStandaloneProse {
         val xml="http://www.w3.org/XML/1998/namespace"
         val deps=setOf("script","iframe","frame","frameset","object","embed","canvas","math","video","audio","source","picture","svg","base","form")
         val deferred=setOf("srcset","poster","background","data-src","data-original","data-lazy-src")
-        val accessible=setOf("alt","title","aria-label","placeholder","summary")
         val cssReference=Regex("(?i)url\\s*\\(|@import|expression\\s*\\(|behavior\\s*:")
         data class Asset(val file:File,val mime:String)
         data class Proof(val shape:String,val body:String,val title:String,val language:String?,val images:Int)
@@ -344,8 +344,9 @@ internal object NexusStandaloneProse {
                             val normalized=attrs.map{(n,k,v)->
                                 if(n.isNotBlank()&&n!=xml||k!=k.lowercase(Locale.ROOT)||k.startsWith("on",true)||k in deferred)
                                     incomplete("Unsupported active, namespaced or deferred XHTML attribute")
-                                if(k in accessible&&NexusTranslationQueue.hasCjk(v))
-                                    incomplete("Original-language XHTML accessibility wording needs verified translation")
+                                // Preserve readable foreign wording in the
+                                // canonical source; native English staging
+                                // owns its exact translated occurrence.
                                 if(k=="style")style(v)
                                 if(k=="href"){
                                     if(name!="a"&&name!="link")incomplete("Unexpected XHTML link dependency")

@@ -20,6 +20,12 @@ internal object NexusProseReview {
              AND word_extent BETWEEN 1 AND 75000 AND word_block>=0 AND word_block<word_extent))""")
         db.execSQL("CREATE INDEX prose_word_page ON prose_segments(run,word_extent,word_block) WHERE word_block IS NOT NULL")
     }
+    fun installEpubAttributes(db:SQLiteDatabase){
+        db.execSQL("""CREATE TABLE IF NOT EXISTS prose_epub_attributes(run TEXT NOT NULL,part INTEGER NOT NULL,
+            member TEXT NOT NULL,source_digest TEXT NOT NULL,target_digest TEXT NOT NULL,
+            changed INTEGER NOT NULL CHECK(changed IN (0,1)),PRIMARY KEY(run,part))""")
+        db.execSQL("CREATE INDEX IF NOT EXISTS prose_epub_attributes_member ON prose_epub_attributes(run,member)")
+    }
     fun install(db:SQLiteDatabase) {
         db.execSQL("""CREATE TABLE prose_segments(run TEXT NOT NULL,part INTEGER NOT NULL,
             sequence INTEGER NOT NULL,member TEXT NOT NULL,address TEXT NOT NULL,original TEXT NOT NULL,
@@ -214,6 +220,29 @@ internal object NexusProseReview {
             return english
         }
 
+        /** Exact readable attribute wording is separate from narrative
+         * passages. A changed label cannot satisfy a body-text readback. */
+        fun recordAttributes(receipt:NexusEpubReadableAttributes.Receipt)=write{
+            check(part>=0)
+            db.execSQL("INSERT OR IGNORE INTO prose_epub_attributes VALUES(?,?,?,?,?,?)",
+                arrayOf(run,part,member,receipt.source,receipt.target,if(receipt.changed)1 else 0))
+            check(epubAttributes(member,part)==receipt){"EPUB attribute wording changed while resuming"}
+        }
+        fun epubAttributes(name:String,onlyPart:Int?=null):NexusEpubReadableAttributes.Receipt?{
+            current()
+            return db.rawQuery("SELECT source_digest,target_digest,changed FROM prose_epub_attributes WHERE run=? AND member=?"+
+                (if(onlyPart==null)"" else " AND part=?"),
+                if(onlyPart==null)arrayOf(run,name)else arrayOf(run,name,onlyPart.toString())).use{row->
+                if(!row.moveToFirst())null else NexusEpubReadableAttributes.Receipt(row.getString(0),row.getString(1),row.getInt(2)==1).also{
+                    check(!row.moveToNext()){"Ambiguous exact EPUB attribute receipt"}
+                }
+            }
+        }
+        fun hasChangedEpubAttributes():Boolean{
+            current()
+            return db.rawQuery("""SELECT 1 FROM prose_epub_attributes a JOIN prose_parts p ON p.run=a.run AND p.part=a.part
+                WHERE a.run=? AND a.changed=1 AND a.source_digest<>a.target_digest LIMIT 1""",arrayOf(run)).use{it.moveToFirst()}
+        }
         fun seal()=sealPart(null)
         fun sealText(span:NexusTextBlocks.Span)=sealPart(span)
         private fun sealPart(span:NexusTextBlocks.Span?)=write {
@@ -317,7 +346,10 @@ internal object NexusProseReview {
             check(row.moveToFirst() && row.getInt(0)==job.third && row.getInt(1)==0 && row.getInt(2)==job.third-1)
             row.getLong(3)
         }
-        check(count>0 && source!=draft) { "No translated passages were recorded. Original retained." }
+        val changedAttributes=job.second=="application/epub+zip"&&db.rawQuery("""SELECT 1 FROM prose_epub_attributes a
+            JOIN prose_parts p ON p.run=a.run AND p.part=a.part
+            WHERE a.run=? AND a.changed=1 AND a.source_digest<>a.target_digest LIMIT 1""",arrayOf(key)).use{it.moveToFirst()}
+        check((count>0||changedAttributes) && source!=draft) { "No translated passages or readable attributes were recorded. Original retained." }
         check(db.rawQuery("""SELECT 1 FROM prose_parts p WHERE p.run=? AND (
             p.count<0 OR p.count<>(SELECT COUNT(*) FROM prose_segments s WHERE s.run=p.run AND s.part=p.part
               AND s.sequence>=0 AND s.sequence<p.count)) LIMIT 1""",arrayOf(key)).use{!it.moveToFirst()} &&

@@ -17,8 +17,12 @@ pub(crate) fn discover(rows:&Value,brief:&str,b:&mut Budget<'_>)->Result<Value>{
     if rows.is_null(){return Ok(Value::Null)}
     let originals=rows.as_array().ok_or("E_TYPE: written originals")?;
     if originals.is_empty(){return Ok(Value::Null)}
-    let (hashes,vocabulary,document_terms)=observations::index(originals,brief,b)?;
-    let n=originals.len()as u64;
+    discover_loaded(originals.len(),brief,b,&mut |i,_|Ok(std::borrow::Cow::Borrowed(&originals[i])))
+}
+pub(crate) fn discover_loaded<'a>(document_count:usize,brief:&str,b:&mut Budget<'_>,load:&mut impl FnMut(usize,&mut Budget<'_>)->Result<std::borrow::Cow<'a,Value>>)->Result<Value>{
+    if document_count==0{return Ok(Value::Null)}
+    let (hashes,vocabulary,document_terms)=observations::index(document_count,brief,b,load)?;
+    let n=document_count as u64;
     let rate=|premise:u64,outcome:u64|(outcome as f64+1.)/(premise as f64+2.);
     let sizes=vocabulary.iter().map(|(_,ids)|ids.len()as u64).collect::<Vec<_>>();
     // Sparse exact counts from reciprocal postings. Unobserved combinations
@@ -62,14 +66,14 @@ pub(crate) fn discover(rows:&Value,brief:&str,b:&mut Budget<'_>)->Result<Value>{
     // A response which cannot fit the actual memory grant is an explicit
     // resource failure, never an apparently complete 32-rule graph.
     let rule_count=candidates.len() as u64;
-    let wire_workspace=rule_count.checked_mul(observations::blocks(originals.len()).checked_mul(96)
+    let wire_workspace=rule_count.checked_mul(observations::blocks(document_count).checked_mul(96)
         .and_then(|n|n.checked_add(2048)).ok_or("E_LIMIT: relation wire size")?)
         .ok_or("E_LIMIT: relation graph size")?;
     if wire_workspace>b.limits.memory_bytes/4{return Err("E_RESOURCE_EXHAUSTED: full observed relation graph".into());}
     b.charge(wire_workspace,0)?;
     for (lift,_,i,j,k) in candidates{
         let joint=intersect(&vocabulary[i].1,&vocabulary[j].1,b)?;
-        let mut support=Mask::new(originals.len());let mut exceptions=Mask::new(originals.len());
+        let mut support=Mask::new(document_count);let mut exceptions=Mask::new(document_count);
         b.charge((joint.len()as u64).checked_mul(map_cost).ok_or("E_LIMIT: evidence wire work")?,0)?;
         for source in joint{
             if vocabulary[k].1.binary_search(&source).is_ok(){support.set(source);}else{exceptions.set(source);}
@@ -81,9 +85,9 @@ pub(crate) fn discover(rows:&Value,brief:&str,b:&mut Budget<'_>)->Result<Value>{
     }
     let examined=vocabulary.len();
     drop(vocabulary);drop(document_terms);
-    let geometry=spatial(originals,b)?;
-    let semantic=crate::native_program::semantic_memory::from_written_originals(originals,b)?;
-    Ok(json!({"geometry":geometry,"schema":observations::schema(originals.len()),"originals":hashes,"rules":rules,
+    let geometry=spatial_loaded(document_count,b,load)?;
+    let semantic=crate::native_program::semantic_memory::from_written_loaded(document_count,b,load)?;
+    Ok(json!({"geometry":geometry,"schema":observations::schema(document_count),"originals":hashes,"rules":rules,
         "semanticMemory":semantic["memory"],"semanticReasoning":semantic,
         "searched":count,"searchedTerms":examined,"omittedTerms":0,"canonical":false,"causality":"unknown"}))
 }
@@ -333,23 +337,27 @@ impl Guidance{
 // scene. Infer conditional constraints only where all endpoints co-occur.
 // Missing endpoints are unknown, not negative observations.
 fn spatial(originals:&[Value],b:&mut Budget<'_>)->Result<Value>{
+    spatial_loaded(originals.len(),b,&mut |i,_|Ok(std::borrow::Cow::Borrowed(&originals[i])))
+}
+fn spatial_loaded<'a>(count:usize,b:&mut Budget<'_>,load:&mut impl FnMut(usize,&mut Budget<'_>)->Result<std::borrow::Cow<'a,Value>>)->Result<Value>{
     type Edge=scene_language::Relation;
     let mut present=BTreeMap::<String,Mask>::new();
     let mut observations=BTreeMap::<Edge,Mask>::new();
     let mut dissent=BTreeMap::<Edge,Mask>::new();
-    let extent=observations::blocks(originals.len());
+    let extent=observations::blocks(count);
     let mut remember=|i:usize,edge:Edge,negative:bool,b:&mut Budget<'_>|->Result<()>{
         b.charge(16384,0)?;
         let cost=(observations.len()as u64+dissent.len()as u64+1).checked_mul(4096+extent*512)
             .ok_or("E_LIMIT: spatial observation graph")?;
         if cost>b.limits.memory_bytes/32{return Err("E_RESOURCE_EXHAUSTED: spatial support masks and records".into())}
-        present.entry(edge.0.clone()).or_insert_with(||Mask::new(originals.len())).set(i);
-        present.entry(edge.2.clone()).or_insert_with(||Mask::new(originals.len())).set(i);
+        present.entry(edge.0.clone()).or_insert_with(||Mask::new(count)).set(i);
+        present.entry(edge.2.clone()).or_insert_with(||Mask::new(count)).set(i);
         let table=if negative{&mut dissent}else{&mut observations};
-        table.entry(edge).or_insert_with(||Mask::new(originals.len())).set(i);
+        table.entry(edge).or_insert_with(||Mask::new(count)).set(i);
         Ok(())
     };
-    for (i,row) in originals.iter().enumerate(){
+    for i in 0..count{
+        let row=load(i,b)?;
         let text=row["text"].as_str().ok_or("E_TYPE: written observation")?;
         for line in text.lines().map(str::trim) {
             if let Some(line)=line.strip_prefix("@scene "){
@@ -373,7 +381,7 @@ fn spatial(originals:&[Value],b:&mut Budget<'_>)->Result<Value>{
             }
         }
     }
-    let mut constraints=Vec::new();let mut unresolved=Vec::new();let absent=Mask::new(originals.len());
+    let mut constraints=Vec::new();let mut unresolved=Vec::new();let absent=Mask::new(count);
     for ((a,op,z),mask) in &observations{
         b.charge(extent*256,0)?;
         let joint=present[a].intersection(&present[z]);

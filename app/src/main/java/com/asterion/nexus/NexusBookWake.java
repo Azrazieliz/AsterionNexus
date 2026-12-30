@@ -70,7 +70,7 @@ final class NexusBookWake {
     synchronized void stop(JobParameters params){state.stop(params);}
     private boolean pending(JobScheduler scheduler){
         JobInfo job=scheduler.getPendingJob(id);
-        return job!=null&&state.current(generation(job.getExtras()));
+        return job!=null&&job.getNetworkType()==JobInfo.NETWORK_TYPE_NONE&&state.current(generation(job.getExtras()));
     }
     synchronized boolean scheduled(Context context){
         if(state.running())return true;

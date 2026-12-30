@@ -18,12 +18,13 @@ class NexusTranslationQueue(context:Context){
     private val app=context.applicationContext
     private val registry=NexusRegistry(app)
     private val lore=NexusLoreStore(app)
-    internal class DB(c:Context):SQLiteOpenHelper(c,"nexus_translation_v1.db",null,21){
+    internal class DB(c:Context):SQLiteOpenHelper(c,"nexus_translation_v1.db",null,22){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE jobs(sha TEXT PRIMARY KEY,mime TEXT NOT NULL,language TEXT NOT NULL,state TEXT NOT NULL,error TEXT,next INTEGER NOT NULL DEFAULT 0,total INTEGER NOT NULL DEFAULT 0,model TEXT,output TEXT,updated INTEGER NOT NULL,run_token TEXT,language_authority TEXT NOT NULL DEFAULT 'detected',declared_languages TEXT NOT NULL DEFAULT '[]')")
             db.execSQL("CREATE INDEX translation_pending ON jobs(state,updated)")
             addReview(db)
             NexusProseReview.install(db)
+            NexusProseReview.installEpubAttributes(db)
             NexusEpubSourceSlices.install(db)
             NexusTextBlocks.install(db)
             NexusPdfReflow.install(db)
@@ -67,7 +68,7 @@ class NexusTranslationQueue(context:Context){
             db.execSQL("CREATE TABLE comic_wording(source_sha TEXT NOT NULL,page INTEGER NOT NULL,region_key TEXT NOT NULL,source_text TEXT NOT NULL,english TEXT NOT NULL,event_id INTEGER NOT NULL REFERENCES comic_review_events(id),PRIMARY KEY(source_sha,page,region_key))")
         }
         override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){
-            require(new in 16..21 && old in 1 until new){"Unsupported translation schema migration"}
+            require(new in 16..22 && old in 1 until new){"Unsupported translation schema migration"}
             if(old<2)db.execSQL("ALTER TABLE jobs ADD COLUMN run_token TEXT")
             if(old<3){
                 db.execSQL("ALTER TABLE jobs ADD COLUMN language_authority TEXT NOT NULL DEFAULT 'detected'")
@@ -91,6 +92,7 @@ class NexusTranslationQueue(context:Context){
             if(old<19&&new>=19)NexusProseContext.installEdition(db)
             if(old<20&&new>=20)NexusProseTermEvidence.install(db)
             if(old<21&&new>=21)NexusProseContext.installHistory(db)
+            if(old<22&&new>=22)NexusProseReview.installEpubAttributes(db)
         }
     }
     internal data class Locations(val source:Long,val draft:Long)
@@ -730,7 +732,7 @@ class NexusTranslationQueue(context:Context){
     private fun checkStop(stop:()->Boolean){if(stop()||Thread.currentThread().isInterrupted)throw InterruptedException()}
     private fun txt(item:NexusRegistry.Item,work:File,p:Work,engine:NexusMarianEngine,
             memory:NexusLoreStore.Snapshot,stop:()->Boolean,review:NexusProseReview.Recorder):File? {
-        val selected=NexusLibraryProvider.uriForItem(app,item)
+        val selected=NexusTranslationInput.selectedUri(app,NexusRegistry(app),item)
         fun open()=app.contentResolver.openInputStream(selected)?:throw IOException("Text original unavailable")
         val run=NexusProseReview.run(p.sha,checkNotNull(p.model))
         DB(app).use { helper->
@@ -806,6 +808,18 @@ class NexusTranslationQueue(context:Context){
         }
     }
 
+    private fun translatedAttribute(value:String,declared:String?,p:Work,engine:NexusMarianEngine,
+                                    memory:NexusLoreStore.Snapshot,stop:()->Boolean):String{
+        if(!hasCjk(value))return value
+        require(declared==null||!NexusEpubLanguage.mixedDeclaration(declared)){"Mixed readable attribute source language"}
+        if(declared!=null&&!NexusEpubLanguage.unspecified(declared)&&!NexusEpubLanguage.matches(declared,p.language))return value
+        val detected=scriptEvidence(value)
+        require(!detected.mixed&&(detected.language==null||detected.language==p.language)){"Conflicting readable attribute source language"}
+        val output=NexusProseSpans.translate(value,memory.terms,engine::fitsContext,stop){part->
+            lore.translate(memory,engine.identity+":attribute-v1",part){engine.translate(part,stop)}
+        }
+        return NexusBookEnglishStaging.visibleTarget(value,output,memory.terms)
+    }
     private fun translatedMarkup(path:String,sourceMarkup:String,i:Int,p:Work,engine:NexusMarianEngine,
                                  memory:NexusLoreStore.Snapshot,stop:()->Boolean,review:NexusProseReview.Recorder):String{
         require(!sourceMarkup.contains("<!ENTITY",true)){"External/entity declarations unsupported"}
@@ -826,8 +840,23 @@ class NexusTranslationQueue(context:Context){
             }
         }
         review.begin(i,path)
-        var changedReadable=false
+        val sourceAttributes=NexusEpubReadableAttributes.dom(doc,NexusEpubReadback::excluded,stop)
+        var changedReadable=false;var changedAttribute=false
         val languageOwners=java.util.Collections.newSetFromMap(java.util.IdentityHashMap<org.jsoup.nodes.Node,Boolean>())
+        for(owner in doc.getAllElements()){
+            checkStop(stop)
+            val parents=generateSequence(owner as org.jsoup.nodes.Node){it.parent()}.toList()
+            if(parents.any(NexusEpubReadback::excluded))continue
+            val declared=parents.mapNotNull{it.attr("xml:lang").ifBlank{it.attr("lang")}.takeIf(String::isNotBlank)}.firstOrNull()
+            for(attr in owner.attributes().asList()){
+                if(!NexusEpubReadableAttributes.readable(owner,attr.key))continue
+                val value=translatedAttribute(attr.value,declared,p,engine,memory,stop)
+                if(value!=attr.value){
+                    owner.attr(attr.key,value);changedReadable=true;changedAttribute=true
+                    parents.filterTo(languageOwners){it.hasAttr("lang")||it.hasAttr("xml:lang")}
+                }
+            }
+        }
         for((nodeIndex,node) in nodes.withIndex()){
             checkStop(stop)
             val value=node.getWholeText()
@@ -874,8 +903,13 @@ class NexusTranslationQueue(context:Context){
                 if(root.hasAttr("xml:lang")&&NexusEpubLanguage.matches(root.attr("xml:lang"),p.language))root.attr("xml:lang","en")
             }
         }
+        val plannedAttributes=NexusEpubReadableAttributes.dom(doc,NexusEpubReadback::excluded,stop)
+        val output=doc.outerHtml()
+        val reopened=NexusEpubReadback.inspect(output,stop=stop,readingAttributes=true)
+        require(reopened.attributeDigest==plannedAttributes){"The actual reopened EPUB attribute wording changed"}
+        review.recordAttributes(NexusEpubReadableAttributes.Receipt(sourceAttributes,plannedAttributes,changedAttribute))
         review.seal()
-        return doc.outerHtml()
+        return output
     }
 
     /** A restart may reuse only a scoped digest derived from the exact full
@@ -935,7 +969,7 @@ class NexusTranslationQueue(context:Context){
                                    review:NexusProseReview.Recorder,open:()->InputStream){
         review.begin(index,name)
         NexusTranslationCheckpoint.writeBlock(work,part){out->
-            NexusBookEnglishStaging.ordinaryStreamTranslate(work,open,{
+            val attributes=NexusBookEnglishStaging.ordinaryStreamTranslate(work,open,{
                 object:java.io.FilterOutputStream(out){
                     var remaining=NexusPhoneBudget.spendable(work)
                     override fun write(bytes:ByteArray,offset:Int,count:Int){
@@ -944,7 +978,9 @@ class NexusTranslationQueue(context:Context){
                     }
                     override fun write(value:Int){write(byteArrayOf(value.toByte()),0,1)}
                 }
-            },name,p.language,{value,next->translated(value,engine,memory,stop,review,next)},stop)
+            },name,p.language,{value,next->translated(value,engine,memory,stop,review,next)},stop,
+                {value,declared->translatedAttribute(value,declared,p,engine,memory,stop)})
+            review.recordAttributes(attributes)
             review.seal()
         }
     }
@@ -1061,6 +1097,23 @@ class NexusTranslationQueue(context:Context){
                                     val translated=plan.partForArchive(original.ordinal())
                                     if(translated!=null){
                                         NexusTranslationCheckpoint.verifyDecodedProof(work,partIdentity(p,translated,original.path()),emitted.length(),sha)
+                                        review.epubAttributes(original.path(),translated)?.let{attributes->
+                                            // Full exact emitted bytes are already proven; independently
+                                            // reopen every member with changed readable attribute wording,
+                                            // including metadata/navigation outside the body spine.
+                                            if(attributes.source!=attributes.target){
+                                                val actual=output.openProven(emitted,sha){stop()}.use{input->
+                                                    if(original.length()>NexusEpubSourceSlices.DOM_MARKUP)
+                                                        NexusBookEnglishStaging.ordinaryStreamInspect(input,original.path(),null,stop,true).attributeDigest
+                                                    else{
+                                                        val vm=Runtime.getRuntime();val room=vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())
+                                                        require(emitted.length()<=room/12&&emitted.length()<=Int.MAX_VALUE){"Waiting for exact attribute readback memory"}
+                                                        NexusEpubReadback.inspect(utf8(input.readBytes()),stop=stop,readingAttributes=true).attributeDigest
+                                                    }
+                                                }
+                                                require(actual==attributes.target){"The actual reopened readable attribute digest changed"}
+                                            }
+                                        }
                                     }else{
                                         check(original.length()==emitted.length()&&original.crc()==emitted.crc()&&
                                             original.packed()==emitted.packed()&&original.method()==emitted.method()&&proofs.sha(original)==sha){
@@ -1233,7 +1286,7 @@ class NexusTranslationQueue(context:Context){
             checkStop(shouldStop)
             val memory=lore.snapshot(job.sha)
             val comic=if(NexusComicEdition.supports(job.mime))comicCorrections(job.sha) else null
-            val baseRevision=engine.identity+":lore-v1:"+memory.policy+(if(comic!=null)":comic-page-dialogue-v8:review:"+comic.fingerprint else if(job.mime=="application/epub+zip")":epub-reading-order-v6" else if(job.mime=="text/plain")":utf8-ranges-v5" else if(job.mime=="application/pdf")":pdf-reflow-v5" else ":prose-paragraph-v4")
+            val baseRevision=engine.identity+":lore-v1:"+memory.policy+(if(comic!=null)":comic-page-dialogue-v8:review:"+comic.fingerprint else if(job.mime=="application/epub+zip")":epub-reading-order-v7-readable-attributes" else if(job.mime=="text/plain")":utf8-ranges-v5" else if(job.mime=="application/pdf")":pdf-reflow-v5" else ":prose-paragraph-v4")
             fun dialogueEpoch()=DB(app).use{h->
                 NexusComicDialogueHistory.epoch(h.readableDatabase,job.sha,job.language)
             }

@@ -174,7 +174,7 @@ internal class FusionPreferenceReview(
                         if(suggestion!=null){
                             // Current personal or selected native suggestion has
                             // precedence over superseded legacy residuals. Every
-                            // candidate still requires explicit Review approval.
+                            // candidate here is advisory; the background policy independently verifies exact source and current confidence.
                             score=suggestion.score
                             if(score>=threshold)continue
                             source="automatic"
@@ -217,7 +217,7 @@ internal class FusionPreferenceReview(
             "scanned" to result.scanned,"next_cursor" to result.cursor,"has_more" to result.more,
             "suggestions" to result.rows,
             "message" to if(kept)"Keeps linked to current originals. Undo only removes the dismissal."
-                else "Reviewing explicit ratings and current suggested ratings. No original is deleted automatically.")
+                else "Reviewing explicit and current suggested ratings. The separate background Automation policy can delete eligible verified originals; Keep preserves an exception.")
     }
 
     private fun verify(db:SQLiteDatabase,item:Map<String,Any>):Choice {

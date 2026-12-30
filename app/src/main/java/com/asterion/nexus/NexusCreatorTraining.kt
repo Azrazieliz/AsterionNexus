@@ -238,16 +238,25 @@ internal object NexusCreatorTraining {
         private val prefix = KEY + "." + id + "."
         val spans = File(dir, "spans")
         private val fullRoute=full
+        private val isFullWriting=fullWriting
         private val defaultCadence=full?.slice ?: if (fullWriting) NexusGenesisWriting.SLICE else SLICE
         private val defaultTerminal=full?.steps ?: if (fullWriting) NexusGenesisWriting.STEPS else STEPS
         private var authenticatedTerminal:Int?=null
         private val terminal:Int get(){
-            val route=fullRoute?.takeIf{it.profile=="E06"}?:return defaultTerminal
+            val route=fullRoute?.takeIf{it.profile=="E06"}
+            if(route==null&&!isFullWriting)return defaultTerminal
             authenticatedTerminal?.let{return it}
             val file=AtomicFile(File(dir,"0.signed"))
             if(!file.baseFile.exists()&&!File(file.baseFile.path+".bak").exists())return defaultTerminal
-            val row=readSigned(file,0).json();NexusFullAcquisition.admit(row,route,id,true)
-            return NexusFullAcquisition.terminal(row,route).also{authenticatedTerminal=it}
+            val row=readSigned(file,0).json()
+            return (if(isFullWriting&&route==null){
+                // E07 component-only helper journals still use their own
+                // signed bounded recipe; full authored courses validate
+                // the complete seven-role source before selecting terminal.
+                if(row.optJSONObject("proposal")?.optJSONObject("architecture")?.optJSONObject("source")?.optJSONObject("ownedAssets")?.has("initialWriting")==true){
+                    NexusGenesisWriting.admit(row,true);NexusGenesisWriting.terminal(row)
+                }else defaultTerminal
+            }else{val full=checkNotNull(route);NexusFullAcquisition.admit(row,full,id,true);NexusFullAcquisition.terminal(row,full)}).also{authenticatedTerminal=it}
         }
         private var authenticatedCadence:Int?=null
         private val cadence:Int get(){
@@ -937,7 +946,7 @@ internal object NexusCreatorTraining {
         // The app-native Writing enrollment is stronger than the generic
         // terminal pair. Reopen every signed slice and witness on every
         // later handoff, not just when displaying acquisition status.
-        if (profile == "E07" && step == NexusGenesisWriting.STEPS) {
+        if (profile == "E07" && request.optJSONObject("proposal")?.optJSONObject("architecture")?.optJSONObject("source")?.optJSONObject("ownedAssets")?.has("initialWriting")==true) {
             val writing = Journal(c, id, fullWriting = true,signal=signal)
             if (writing.head() != step) return null
             val state = writingHead(writing, id, null, signal)
@@ -1127,7 +1136,7 @@ internal object NexusCreatorTraining {
     }
 
     private fun writingInput(journal: Journal, head: WritingHead): NexusGenesisInput {
-        require(head.step == NexusGenesisWriting.STEPS)
+        require(head.step == NexusGenesisWriting.terminal(head.request))
         val terminal = checkNotNull(head.previous)
         return NexusGenesisInput(head.approved.raw, head.approved.proof, terminal.raw, terminal.proof,
             journal.publicKey(), journal.spans).also {
@@ -1140,13 +1149,14 @@ internal object NexusCreatorTraining {
         val request = sha(head.approved.raw)
         val checkpoint = sha(checkNotNull(head.previous).raw)
         val id = head.request.getString("job")
-        val complete = head.step == NexusGenesisWriting.STEPS
+        val terminal=NexusGenesisWriting.terminal(head.request)
+        val complete = head.step == terminal
         val production = complete && NexusGenesisJobs.writingBound(writingInput(journal, head), signal)
         return JSONObject().put("job", id).put("profile", "E07")
             .put("maximumStorageBytes",NexusCreatorSpans.maximum(head.request))
             .put("requestSha256", request).put("checkpointSha256", checkpoint)
             .put("approvalBinding", NexusGenesisWriting.approval(head.request))
-            .put("step", head.step).put("steps", NexusGenesisWriting.STEPS)
+            .put("step", head.step).put("steps", terminal)
             .put("complete", complete).put("productionSourceBound", production)
             .put("packageCreated", false).put("accepted", false)
     }
@@ -1280,17 +1290,18 @@ internal object NexusCreatorTraining {
         val requestSha = sha(head.approved.raw)
         val signer = sha(key.encoded)
         val deadline = android.os.SystemClock.elapsedRealtime() + 180000L
+        val terminal=NexusGenesisWriting.terminal(head.request)
         val window=if(campaign==null)null else NexusImprovementCampaign.authorize(c,head.request,requestSha,
             parent?.checkpointSha,journal.frozenComparison(),signal)
-        if(backgroundRequest!=null)require(window!=null&&requestSha==backgroundRequest&&step<NexusGenesisWriting.STEPS)
+        if(backgroundRequest!=null)require(window!=null&&requestSha==backgroundRequest&&step<terminal)
         else if(window!=null){approve();retainAuthorization(requestSha)}
-        val until=if(backgroundRequest==null)NexusGenesisWriting.STEPS else minOf(NexusGenesisWriting.STEPS,step+NexusGenesisWriting.SLICE)
+        val until=if(backgroundRequest==null)terminal else minOf(terminal,step+NexusGenesisWriting.SLICE)
         while (step < until && (if(window==null)android.os.SystemClock.elapsedRealtime()<deadline else System.currentTimeMillis() in window)) {
             approve()
             val next = step + NexusGenesisWriting.SLICE
             val pending = journal.staged(next)
-            progress(if(pending!=null)"Confirming saved Writing checkpoint · step $next of ${NexusGenesisWriting.STEPS}"
-                else "Learning on this phone · steps ${step + 1}–$next of ${NexusGenesisWriting.STEPS}")
+            progress(if(pending!=null)"Confirming saved Writing checkpoint · step $next of ${terminal}"
+                else "Learning on this phone · steps ${step + 1}–$next of ${terminal}")
             val deviceStart=if(pending==null)NexusTrainingTelemetry.sample(c)else null
             val bytes = storedSlice(pending?.raw,
                 {NexusCreatorSpans.verifyRetained(base,id,maximum,signal);approve()},
@@ -1350,7 +1361,7 @@ internal object NexusCreatorTraining {
     internal fun campaignWritingReceipt(c:Context,id:String,parent:String,signal:CancellationSignal):JSONObject?=
         NexusCreatorDrafts(c,id).exclusive{
             val journal=Journal(c,id,fullWriting=true,signal=signal)
-            if(journal.head()!=NexusGenesisWriting.STEPS)return@exclusive null
+            if(journal.head()!=NexusGenesisWriting.terminal(journal.read(0).json()))return@exclusive null
             NexusNativeHost.initialize(c)
             val state=writingHead(journal,id,null,signal)
             journal.requireBinding("E07",parent,journal.frozenComparison(),independent=true)

@@ -384,11 +384,12 @@ pub(crate) fn compose(sources:&Value,request:&Value,b:&mut Budget<'_>)->Result<V
 /// Source-authored typed observations in retained original text can seed
 /// operational Knowledge. Their exact original bytes remain the evidence;
 /// the annotation is attributed source content, never independent truth.
-pub(crate) fn from_written_originals(originals:&[Value],b:&mut Budget<'_>)->Result<Value>{
+pub(crate) fn from_written_loaded<'a>(count:usize,b:&mut Budget<'_>,load:&mut impl FnMut(usize,&mut Budget<'_>)->Result<std::borrow::Cow<'a,Value>>)->Result<Value>{
     let mut signatures=Map::new();let mut facts=Vec::new();let mut rules=Vec::new();let mut held=0;
-    for original in originals{
+    for i in 0..count{
+        let original=load(i,b)?;
         let literal=original["text"].as_str().filter(|s|!s.is_empty()).ok_or("E_TYPE: exact written semantic original")?;
-        let root=text(original,"sha256")?;let mut offset=0usize;
+        let root=text(&original,"sha256")?;let mut offset=0usize;
         if format!("{:x}",Sha256::digest(literal.as_bytes()))!=root{return Err("E_INTEGRITY: written semantic source bytes changed".into());}
         for line in literal.split_inclusive('\n'){
             b.charge(line.len()as u64+1,0)?;

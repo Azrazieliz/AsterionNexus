@@ -1921,6 +1921,50 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         if(previewFrontier().generation!=gen)throw new java.io.IOException("Catalogue generation changed");
         return result;
     }
+    /** Recover every already traversed preview observation, not only
+     * formerly weak checksum aliases. The worker checks durable pixels
+     * first and queues only missing previews, preserving its live frontier. */
+    public java.util.List<PreviewItem> previewCoverageGapPage(String folder,int gen,long afterRevision,String afterPath,
+            long throughRevision,String throughPath,int limit)throws java.io.IOException{
+        String scope=connectedScope();cloud.requireScope(scope);
+        if(previewFrontier().generation!=gen)throw new java.io.IOException("Catalogue generation changed");
+        String prefix=folder.equals("/")?"/":folder+"/",upper=folder.equals("/")?"0":folder+"0";
+        java.util.ArrayList<PreviewItem> result=new java.util.ArrayList<>();
+        try(Cursor rows=getReadableDatabase().rawQuery(PREVIEW_ROWS+
+            " AND (intake_revision>? OR (intake_revision=? AND path>?))"+
+            " AND (intake_revision<? OR (intake_revision=? AND path<=?))"+
+            " AND path>=? AND path<? ORDER BY intake_revision,path COLLATE BINARY LIMIT ?",
+            new String[]{scope,Integer.toString(gen),Long.toString(afterRevision),Long.toString(afterRevision),afterPath,
+                Long.toString(throughRevision),Long.toString(throughRevision),throughPath,prefix,upper,
+                Integer.toString(Math.max(1,Math.min(128,limit)))})){
+            while(rows.moveToNext())result.add(new PreviewItem(scope,rows));
+        }
+        cloud.requireScope(scope);
+        if(previewFrontier().generation!=gen)throw new java.io.IOException("Catalogue generation changed");
+        return result;
+    }
+    /** The scanner's confirmed removal delta is not inferred from a missing
+     * preview or a temporary listing miss. No checksum requirement: weaker
+     * historical preview identities may also retire on an actual departure. */
+    public java.util.List<PreviewItem> previewRemovalPage(String folder,int generation,long afterRevision,String afterPath,int limit)throws java.io.IOException{
+        String scope=connectedScope();cloud.requireScope(scope);
+        if(previewFrontier().generation!=generation)throw new java.io.IOException("Catalogue generation changed");
+        String prefix=folder.equals("/")?"/":folder+"/",upper=folder.equals("/")?"0":folder+"0";
+        java.util.ArrayList<PreviewItem> result=new java.util.ArrayList<>();
+        try(Cursor row=getReadableDatabase().rawQuery(
+            "SELECT path,name,kind,size,modified,fs_id,parent,1 AS listing_page,removal_revision AS intake_revision,checksum "+
+            "FROM removed_objects WHERE scope=? AND generation=? AND kind<>'folder' AND size>0 "+
+            "AND (removal_revision>? OR (removal_revision=? AND path>?)) AND path>=? AND path<? "+
+            "ORDER BY removal_revision,path COLLATE BINARY LIMIT ?",
+            new String[]{scope,Integer.toString(generation),Long.toString(afterRevision),Long.toString(afterRevision),afterPath,
+                prefix,upper,Integer.toString(Math.max(1,Math.min(128,limit)))})){
+            while(row.moveToNext())result.add(new PreviewItem(scope,row));
+        }
+        cloud.requireScope(scope);
+        if(previewFrontier().generation!=generation)throw new java.io.IOException("Catalogue generation changed");
+        return result;
+    }
+
     /** All-modality metadata deltas for registered custody relocation. The
      * consumer holds a separate cursor, never opens an original and joins
      * only previously certified account/object identities. Suspect rows

@@ -106,11 +106,13 @@ internal object NexusFilePreferenceReview {
         val work=NexusPreferenceEvidence.verifiedLibraryDescriptor(c,hash,requireCurrent=true)?:return null
         val dependency=NexusPersonalUnderstanding.dependencyRevision(c,work)
         val estimate=NexusLibraryPreferenceProjection.estimate(c,work)?:return null
-        if(estimate.family==NexusPersonalUnderstanding.PROVISIONAL_FAMILY||estimate.rating>=threshold)return null
+        if(estimate.family.isNullOrBlank()||estimate.family==NexusPersonalUnderstanding.PROVISIONAL_FAMILY||
+            !PersonalRating.isScore(estimate.rating)||estimate.rating>=threshold||estimate.support<=0||
+            !estimate.confidence.isFinite()||estimate.confidence !in 0.5..1.0)return null
         val revision=NexusPreferencePredictionJournal.revision(c,work.domain)
         val calibration=NexusPreferencePredictionJournal.attenuation(c,work.domain,estimate,revision,work)
         val confidence=estimate.confidence*(calibration?.factor?:1.0)
-        if(confidence<0.5||NexusPersonalUnderstanding.dependencyRevision(c,work)!=dependency||
+        if(!confidence.isFinite()||confidence !in 0.5..1.0||NexusPersonalUnderstanding.dependencyRevision(c,work)!=dependency||
             NexusPreferencePredictionJournal.revision(c,work.domain)!=revision)return null
         val witness=NexusCorpusProtocol.digest(JSONObject().put("key",key).put("score",estimate.rating).put("dependency",dependency)
             .put("model",NexusPersonalUnderstanding.PREDICTION_GENERATION).put("family",estimate.family)

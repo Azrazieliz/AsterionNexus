@@ -198,11 +198,11 @@ internal fun NexusWritingComposer(
                         val count = NexusCorpusProtocol.utf8(line).size
                         OutlinedTextField(line, { update(index, it) }, modifier = Modifier.fillMaxWidth(),
                             singleLine = true, label = { Text((index + 1).toString() + "  " + label) },
-                            supportingText = { Text(count.toString() + " / 254 UTF-8 bytes") },
-                            isError = count > 254)
+                            supportingText = { Text(count.toString() + " UTF-8 bytes") },
+                            isError = false)
                     }
                 }
-                if (examples.size < 4) TextButton(onClick = {
+                TextButton(onClick = {
                     examples = examples + listOf(blankExample())
                     page = examples.lastIndex
                 }) { Text("Add another aligned example") }

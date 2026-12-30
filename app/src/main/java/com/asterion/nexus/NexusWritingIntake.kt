@@ -18,13 +18,27 @@ internal object NexusWritingIntake {
     private const val STEPS = 28
     private const val SLICE = 4
     private const val EXTENT = 256
-    const val MAX_ORIGINAL = 4 * 3 * EXTENT
+    // Actual retained request and working-set admission, not an example-
+    // count or document-size cap. A complete source is never truncated.
+    fun sourceAllowance():Int{
+        val rt=Runtime.getRuntime()
+        return minOf((rt.maxMemory()-(rt.totalMemory()-rt.freeMemory()))/24L,
+            NexusJournalWire.request.toLong()/8L,Int.MAX_VALUE.toLong()-1L).coerceAtLeast(0).toInt()
+    }
+    fun courseSteps(records:Int):Int{
+        require(records>0)
+        return Math.multiplyExact(STEPS,Math.addExact(records,3)/4)
+    }
+    private fun fieldExtent(records:List<List<List<String>>>):Int{
+        val bytes=records.asSequence().flatten().flatten().maxOf{p.utf8(it).size}
+        return maxOf(EXTENT,Math.multiplyExact(Math.addExact(bytes,129)/128,128))
+    }
     private val studies = listOf("language", "narrative", "continuity", "revision")
     private val labels = listOf("entailed", "contradicted", "unknown")
 
     data class Pin(val job: String, val hashes: List<String>, val records: Int, val binding: String,
                    val maximumStorageBytes: Long = NexusCreatorSpans.LEGACY_BYTES,
-                   val graph:NexusWritingGraphProfiles=NexusWritingGraphProfiles.LEGACY)
+                   val graph:NexusWritingGraphProfiles=NexusWritingGraphProfiles.LEGACY,val extent:Int=EXTENT)
 
     private fun valid(condition: Boolean, reason: String) {
         if (!condition) throw NexusCreatorWriting.Invalid(reason)
@@ -43,7 +57,7 @@ internal object NexusWritingIntake {
     }
 
     private fun decode(role: String, raw: ByteArray): String {
-        valid(raw.size in 1..MAX_ORIGINAL, "Check the $role study size and record count.")
+        valid(raw.isNotEmpty()&&raw.size<=sourceAllowance(), "The complete $role source exceeds the present request workspace or is empty. No text was truncated.")
         val text = raw.toString(Charsets.UTF_8)
         valid(p.utf8(text).contentEquals(raw), "The $role original must be exact UTF-8.")
         return text
@@ -54,26 +68,26 @@ internal object NexusWritingIntake {
         // exact original including CRLF, accents and any final newline.
         val fields = text.replace("\r\n", "\n").removeSuffix("\n").split('\n')
         val width = when { role=="language"->2; narrative&&role=="narrative"->4; else->3 }
-        valid(fields.size in width..4 * width && fields.size % width == 0,
-            "Use 1 to 4 records in $role, each with $width lines.")
+        valid(fields.size>=width && fields.size % width == 0,
+            "Use complete aligned records in $role, each with $width lines.")
         fields.forEachIndexed { index, value ->
-            valid(textAllowed(value) && p.utf8(value).size <= EXTENT - 2,
-                "Check $role line ${index + 1}: no blanks, BOM or control characters; 254 UTF-8 bytes maximum.")
+            valid(textAllowed(value),
+                "Check $role line ${index + 1}: no blanks, BOM or control characters.")
         }
         return fields.chunked(width)
     }
 
-    private fun field(values: List<Int>, target: Boolean = false) =
-        JSONObject().put("shape", JSONArray(listOf(1, EXTENT)))
+    private fun field(values: List<Int>, extent:Int,target: Boolean = false) =
+        JSONObject().put("shape", JSONArray(listOf(1, extent)))
             .put("dtype", if (target) "f32le" else "int32")
-            .put("values", JSONArray(List(EXTENT) { i -> values.getOrNull(i) ?: if (target) -100 else 0 }))
+            .put("values", JSONArray(List(extent) { i -> values.getOrNull(i) ?: if (target) -100 else 0 }))
 
     private fun bytes(value: String) = p.utf8(value).map { (it.toInt() and 255) + 8 }
 
     /** Complete teacher forcing, not next-byte component study. Every
      * supervised target is an observed field; truth is never guessed. */
     private fun pages(records: List<List<List<String>>>, hashes: List<String>, validateOnly: Boolean = false,
-                      narrative: Boolean = false): JSONArray {
+                      narrative: Boolean = false,extent:Int=EXTENT): JSONArray {
         val samples = JSONArray()
         fun emit(i: Int, role: Int, roots: List<Int>, answer: String, vararg context: Pair<String, String>, partialTarget:Boolean=false) {
             valid(context.none { it.second == answer },
@@ -82,18 +96,18 @@ internal object NexusWritingIntake {
                 "Continuity record ${i + 1} needs exactly entailed, contradicted or unknown.")
             if (validateOnly) return
             val fields = JSONObject()
-            for ((name, value) in context) fields.put(name, field(listOf(1) + bytes(value) + 2))
+            for ((name, value) in context) fields.put(name, field(listOf(1) + bytes(value) + 2,extent))
             if (role == 6) {
                 val truth = labels.indexOf(answer)
                 fields.put("truth", JSONObject().put("shape", JSONArray(listOf(1)))
                     .put("dtype", "f32le").put("values", JSONArray(listOf(truth))))
             } else {
                 val output = bytes(answer)
-                fields.put("tokens", field(listOf(1) + output))
+                fields.put("tokens", field(listOf(1) + output,extent))
                     // A source-derived partial parser has no observed
                     // claim roster, modality or speaker. Mask them rather
                     // than training a fake empty list, invented fact or EOS.
-                    .put("targets", field(if(partialTarget)output else output + 2, target = true))
+                    .put("targets", field(if(partialTarget)output else output + 2,extent,target = true))
             }
             samples.put(JSONObject().put("stage", "stage-$role")
                 .put("evidence", JSONArray(roots.map { hashes[it] }.sorted())).put("fields", fields))
@@ -124,14 +138,14 @@ internal object NexusWritingIntake {
      * roles. No generated answer, authority, job, sample tensor or grant.
      * The saved bytes still go through inspect() and normal authorization. */
     fun authored(examples: List<List<String>>): List<String> {
-        valid(examples.size in 1..4, "Write one to four aligned examples.")
+        valid(examples.isNotEmpty(), "Write aligned examples.")
         val widths = studies.map { if (it == "language") 2 else 3 }
         examples.forEachIndexed { index, fields ->
             valid(fields.size == widths.sum(), "Complete every field in example ${index + 1}.")
             fields.forEachIndexed { field, value ->
-                valid(value.length <= EXTENT - 2 && textAllowed(value) && p.utf8(value).size <= EXTENT - 2 &&
+                valid(textAllowed(value) &&
                     p.utf8(value).toString(Charsets.UTF_8) == value,
-                    "Example ${index + 1}, field ${field + 1}: enter one nonblank line of at most 254 UTF-8 bytes.")
+                    "Example ${index + 1}, field ${field + 1}: enter one nonblank line.")
             }
         }
         val texts = studies.indices.map { role ->
@@ -147,7 +161,7 @@ internal object NexusWritingIntake {
 
     /** No private text or URI goes into the public job identity. A fresh
      * approval of the same role assignment reopens only that journal. */
-    private fun pin(refs: List<String>, hashes: List<String>, boundaries: String, count: Int, maximum:Long,graph:NexusWritingGraphProfiles): Pin {
+    private fun pin(refs: List<String>, hashes: List<String>, boundaries: String, count: Int, maximum:Long,graph:NexusWritingGraphProfiles,extent:Int): Pin {
         NexusCreatorSpans.range(maximum)
         val selected = JSONArray()
         for (i in studies.indices) selected.put(JSONObject().put("role", studies[i])
@@ -155,18 +169,19 @@ internal object NexusWritingIntake {
         val binding = p.digest(JSONObject().put("protocol", "nexus.writing.local-evidence/1")
             .put("profile", "E07").put("selections", selected).put("template", graph.fullSha)
             .put("boundaries", boundaries).put("records", count)
-            .put("steps", STEPS).put("checkpoint", SLICE).put("maximumStorageBytes", maximum)
+            .put("steps", courseSteps(count)).put("checkpoint", SLICE).put("maximumStorageBytes", maximum)
+            .apply{if(extent!=EXTENT)put("fieldExtent",extent)}
             .put("scope", "unsealed-private-construction-and-study-retention"))
         val id = ByteArray(16) { i -> binding.substring(2 * i, 2 * i + 2).toInt(16).toByte() }
         id[6] = ((id[6].toInt() and 15) or 64).toByte()
         id[8] = ((id[8].toInt() and 63) or 128).toByte()
         val uuid = ByteBuffer.wrap(id).run { UUID(long, long) }
-        return Pin(uuid.toString(), hashes, count, binding,maximum,graph)
+        return Pin(uuid.toString(), hashes, count, binding,maximum,graph,extent)
     }
 
     private data class Bank(val pin: Pin, val texts: List<String>, val samples: JSONArray)
 
-    private fun open(refs: List<String>, raw: List<ByteArray>, boundaries: String, maximum:Long,graph:NexusWritingGraphProfiles): Bank {
+    private fun open(refs: List<String>, raw: List<ByteArray>, boundaries: String, maximum:Long,graph:NexusWritingGraphProfiles,validateOnly:Boolean=false): Bank {
         boundary(boundaries)
         valid(refs.size == 4 && raw.size == 4 && refs.distinct().size == 4, "Choose four different originals.")
         val texts = studies.mapIndexed { i, role -> decode(role, raw[i]) }
@@ -179,12 +194,20 @@ internal object NexusWritingIntake {
         val records = studies.mapIndexed { i, role -> lines(role, texts[i],narrative) }
         valid(records.map { it.size }.distinct().size == 1, "The four originals need the same number of records.")
         if(narrative)for(i in records[0].indices)require(records[1][i][3]==NexusWritingNarrativeLesson.parserPrefix(records[0][i][1]))
-        return Bank(pin(refs, hashes, boundaries, records[0].size,maximum,graph), texts, pages(records, hashes,narrative=narrative))
+        val extent=fieldExtent(records)
+        // Admission accounts for the entire actual sample roster, not a
+        // fixed number of examples. The optimizer later commits each slice.
+        val sampleElements=Math.multiplyExact(Math.multiplyExact(records[0].size.toLong(),extent.toLong()),32L)
+        val rt=Runtime.getRuntime();val working=(rt.maxMemory()-(rt.totalMemory()-rt.freeMemory()))
+        valid(sampleElements<=working/48L&&sampleElements<=NexusJournalWire.request.toLong()/3L,
+            "This complete course exceeds the present request workspace. Use a larger available device; no records were omitted.")
+        return Bank(pin(refs, hashes, boundaries, records[0].size,maximum,graph,extent), texts,
+            pages(records, hashes,validateOnly=validateOnly,narrative=narrative,extent=extent))
     }
 
     fun inspect(refs: List<String>, raw: List<ByteArray>, boundaries: String,
                 maximumStorageBytes:Long=NexusCreatorSpans.LEGACY_BYTES,graph:NexusWritingGraphProfiles=NexusWritingGraphProfiles.LEGACY): Pin =
-        open(refs, raw, boundaries,maximumStorageBytes,graph).pin
+        open(refs, raw, boundaries,maximumStorageBytes,graph,validateOnly=true).pin
 
     fun requireSame(pin: Pin, raw: List<ByteArray>) {
         valid(raw.size == 4 && raw.mapIndexed { i, bytes -> p.digest(decode(studies[i], bytes)) } == pin.hashes,
@@ -197,14 +220,15 @@ internal object NexusWritingIntake {
         require(p.hex(MessageDigest.getInstance("SHA-256").digest(asset)) == approved.graph.fullSha&&asset.size==approved.graph.fullBytes)
         val template = JSONObject(asset.toString(Charsets.UTF_8))
         val architecture = template.getJSONObject("architecture")
+        NexusWritingCourseShape.adapt(architecture,approved.extent)
         val content = JSONObject().apply { studies.forEachIndexed { i, role -> put(role, bank.texts[i]) } }
         val initial = JSONObject().put("studies", content).put("declaredBoundaries", JSONArray(listOf(boundaries)))
         architecture.getJSONObject("source").put("approvalBinding", approved.binding)
             .put("ownedAssets", JSONObject().put("tokenizer", JSONObject().put("merges", JSONArray()))
                 .put("initialWriting", initial))
-        val plan = JSONObject().put("steps", STEPS).put("checkpoint_every", SLICE)
+        val plan = JSONObject().put("steps", courseSteps(approved.records)).put("checkpoint_every", SLICE)
             .put("seed", approved.binding.take(12).toLong(16)).put("learning_rate", 0.001)
-            .put("weight_decay", 0.01).put("gradient_clip", 1).put("maximum_sample_bytes", 1 shl 20)
+            .put("weight_decay", 0.01).put("gradient_clip", 1).put("maximum_sample_bytes",maxOf(1L shl 20,Math.multiplyExact(approved.extent.toLong(),64L)))
             .put("device", "cpu").put("stages", template.getJSONArray("stages"))
         val authority = JSONObject().put("partition", "construction").put("learningAllowed", true)
             .put("sealedTruth", false).put("originals", JSONArray(approved.hashes))

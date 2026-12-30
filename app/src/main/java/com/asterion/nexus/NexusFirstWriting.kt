@@ -27,7 +27,7 @@ internal object NexusFirstWriting {
         init {
             require(p.uuid.matches(job) && UUID.fromString(job).run { version() == 4 && variant() == 2 })
             require(hashes.size == Role.entries.size && hashes.distinct() == hashes && hashes.all(::sha) &&
-                records in 1..4 && sha(binding))
+                records>0 && sha(binding))
         }
     }
 
@@ -45,7 +45,7 @@ internal object NexusFirstWriting {
             row.get("accepted") == false)
         val steps = NexusNativeTaskOptions.positiveInteger(row,"steps")
         val step = NexusNativeTaskOptions.positiveInteger(row,"step")
-        require(steps == STEPS.toLong() && step <= steps && step % SLICE == 0L)
+        require(steps == NexusWritingIntake.courseSteps(source.records).toLong() && step <= steps && step % SLICE == 0L)
         val complete = row.get("complete") as Boolean
         val bound = row.get("productionSourceBound") as Boolean
         val request = row.get("requestSha256") as String

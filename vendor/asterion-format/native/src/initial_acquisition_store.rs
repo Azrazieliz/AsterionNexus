@@ -276,16 +276,29 @@ pub(super) fn check_catalog(receipt: &Value, request: &Value) -> Result<()> {
                         return Err("E_INTEGRITY: acoustic window parent changed".into())
                     }
                 },
-                Some("asterion.writing-window-growth/1"|"asterion.writing-window-growth/2") if request["profile"]=="E07"=>{
+                Some("asterion.writing-window-growth/1"|"asterion.writing-window-growth/2"|"asterion.writing-window-growth/3") if request["profile"]=="E07"=>{
                     let expanded=growth["schema"]=="asterion.writing-window-growth/2";
-                    if expanded{exact(growth,&["schema","previous","next","newLearnedParameters","qualityEvaluated","resourceDerived"])?;}
+                    let teaching=growth["schema"]=="asterion.writing-window-growth/3";
+                    if teaching{exact(growth,&["schema","previous","next","newLearnedParameters","qualityEvaluated","resourceDerived","previousTeaching","nextTeaching"])?;}
+                    else if expanded{exact(growth,&["schema","previous","next","newLearnedParameters","qualityEvaluated","resourceDerived"])?;}
                     else{exact(growth,&["schema","previous","next","newLearnedParameters","qualityEvaluated"])?;}
                     let from:[u64;2]=serde_json::from_value(growth["previous"].clone())?;
                     let to:[u64;2]=serde_json::from_value(growth["next"].clone())?;
                     let programs=&request["proposal"]["architecture"]["programs"];
-                    if from==to||from[0]<2944||from[1]<256||expanded!=(to[0]>8192||to[1]>2048)||expanded&&growth["resourceDerived"]!=true||growth["qualityEvaluated"]!=false||
+                    if (!teaching&&from==to)||from[0]<2944||from[1]<256||(!teaching&&expanded!=(to[0]>8192||to[1]>2048))||(expanded||teaching)&&growth["resourceDerived"]!=true||growth["qualityEvaluated"]!=false||
                         (0..2).any(|i|from[i]>to[i]||to[i]%128!=0||programs[["request-encoder","request-decoder"][i]]["inputs"]["tokens"]["shape"][1]!=to[i]){
                         return Err("E_INTEGRITY: Writing migration".into())
+                    }
+                    if teaching{
+                        let old=growth["previousTeaching"].as_u64().filter(|n|*n>=256&&*n%128==0).ok_or("E_SHAPE: old Writing teaching positions")?;
+                        let new=growth["nextTeaching"].as_u64().filter(|n|*n>=256&&*n%128==0).ok_or("E_SHAPE: next Writing teaching positions")?;
+                        if old==new||growth["newLearnedParameters"]!=0{return Err("E_INTEGRITY: Writing teaching migration".into())}
+                        for role in ["discourse-plan","discourse-revision","language-realization","document-revision","semantic-repair","duplex-semantic-parser","semantic-entailment"]{
+                            let ports=programs[role]["inputs"].as_object().ok_or("E_MODEL: Writing teaching ports")?;
+                            if ports.is_empty()||ports.values().any(|port|port["shape"]!=json!([1,new])){
+                                return Err("E_INTEGRITY: Writing teaching migration port".into())
+                            }
+                        }
                     }
                 },
                 Some("asterion.visual-grid-growth/1"|"asterion.causal-window-growth/1") if matches!(request["profile"].as_str(),Some("E01"|"E02"))=>{

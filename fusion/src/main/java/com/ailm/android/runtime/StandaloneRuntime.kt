@@ -8544,8 +8544,8 @@ object StandaloneRuntime {
     }
 
     /**
-     * A non-destructive, paged review of low-scoring, already analyzed images.
-     * Runs only on explicit request: never moves, quarantines or deletes a file.
+     * A non-destructive, paged view of low-scoring, already analyzed images.
+     * This view never deletes; the separate exact Core policy handles background deletion.
      * Require actual manual examples and repeated matching Fusion features,
      * rather than mistaking a technically dark illustration for unwanted art.
      */
@@ -8633,56 +8633,105 @@ object StandaloneRuntime {
         return AutomaticArtworkDiscard(source,threshold,local,owner,work,prediction,generation,calibration,effective)
     }
 
-    /** Ordinary Core catalogue maintenance. This bounded keyset is not a
-     * population limit: each pass persists progress and later passes pick up
-     * changed/recomputed candidates. Remote IO is outside Fusion's locks. */
+    /** Ordinary Core catalogue maintenance. Initial/changed policy coverage
+     * is a bounded three-way keyset; projected evidence changes and Keep
+     * changes enter a separate durable fair queue rather than rescanning
+     * the whole Library whenever one observation changes. */
     fun runAutomaticArtworkRatingDeletion(context:Context,accounts:Set<String>,keepGoing:()->Boolean,
-        delete:(NexusRatingSource,String,()->Boolean)->Unit):LibraryDuplicateSlice {
+        delete:(NexusRatingSource,String,()->Boolean)->Boolean):LibraryDuplicateSlice {
         ensureInitialized()
         if(accounts.isEmpty()||!keepGoing())return LibraryDuplicateSlice(false)
-        val db=database.readableDatabase
+        val db=database.writableDatabase
+        db.execSQL("""CREATE TABLE IF NOT EXISTS core_auto_rating_pending(
+            sequence INTEGER PRIMARY KEY AUTOINCREMENT,image_id INTEGER NOT NULL UNIQUE,retry_after INTEGER NOT NULL DEFAULT 0)""")
+        db.execSQL("CREATE INDEX IF NOT EXISTS core_auto_rating_due ON core_auto_rating_pending(retry_after,sequence)")
         val threshold=PersonalRatingReviewThreshold.read(context)
-        val state=context.applicationContext.getSharedPreferences("core_auto_rating_deletion_cursor_v1",Context.MODE_PRIVATE)
-        val scopeKey=accounts.sorted().joinToString(",")
-        val same=state.getInt("threshold",Int.MIN_VALUE)==threshold&&state.getString("accounts","")==scopeKey
-        var after=if(same)state.getInt("after",0)else 0
-        if(same&&after==0&&state.getLong("retry_after",0)>System.currentTimeMillis())return LibraryDuplicateSlice(false)
-        val rows=db.rawQuery("""SELECT q.image_id FROM (
-            SELECT image_id FROM core_preference_candidates WHERE score>=-100 AND score<? AND image_id>?
-            UNION SELECT image_id FROM core_preference_candidates WHERE owner_score>=-100 AND owner_score<? AND image_id>?
-            UNION SELECT image_id FROM fusion_image_profiles WHERE rating>=-100 AND rating<? AND image_id>?
-            ) q JOIN images i ON i.image_id=q.image_id AND i.active=1
-            JOIN nexus_artwork_catalog_bindings b ON b.image_id=i.image_id
-            WHERE ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
-            ORDER BY q.image_id LIMIT 25""",
-            arrayOf(threshold.toString(),after.toString(),threshold.toString(),after.toString(),threshold.toString(),after.toString()))
-            .use{r->buildList{while(r.moveToNext())add(r.getInt(0))}}
-        val deadline=SystemClock.elapsedRealtime()+30_000L
-        fun save(cursor:Int,retry:Long=0L){check(state.edit().putInt("threshold",threshold).putString("accounts",scopeKey)
-            .putInt("after",cursor).putLong("retry_after",retry).commit())}
-        for(image in rows.take(24)){
-            if(!keepGoing()||PersonalRatingReviewThreshold.read(context)!=threshold||SystemClock.elapsedRealtime()>=deadline)
-                return LibraryDuplicateSlice(keepGoing())
-            try{
-                val candidate=synchronized(ratingEditLock){currentAutomaticArtworkDiscard(context,image,threshold)}
-                if(candidate!=null&&candidate.source.account?.let(accounts::contains)==true&&keepGoing()){
-                    delete(candidate.source,candidate.proof()){
-                        keepGoing()&&synchronized(ratingEditLock){currentAutomaticArtworkDiscard(context,image,threshold)==candidate}
-                    }
-                }
-            }catch(failure:Exception){
-                if(!keepGoing()||Thread.currentThread().isInterrupted||failure is java.io.InterruptedIOException||
-                    failure is java.util.concurrent.CancellationException)throw failure
-                Log.w("CoreAutomaticRating","Exact rating deletion deferred; remote journal retained",failure)
+        db.execSQL("CREATE TABLE IF NOT EXISTS core_auto_rating_policy(singleton INTEGER PRIMARY KEY CHECK(singleton=1),threshold INTEGER NOT NULL)")
+        db.execSQL("INSERT OR REPLACE INTO core_auto_rating_policy VALUES(1,?)",arrayOf(threshold))
+        for(table in listOf("core_preference_candidates","fusion_image_profiles","fusion_low_rating_kept","nexus_artwork_catalog_bindings")){
+            for(op in listOf("INSERT","UPDATE","DELETE")){
+                val row=if(op=="DELETE")"OLD" else "NEW"
+                // Replace the sequence to fence a racing newer correction.
+                // A profile update unrelated to rating must not wake a work.
+                val changed=if(op=="UPDATE"&&table=="fusion_image_profiles")
+                    "(OLD.rating IS NOT NEW.rating OR OLD.metadata_json IS NOT NEW.metadata_json) AND "
+                    else ""
+                val low="(SELECT threshold FROM core_auto_rating_policy WHERE singleton=1)"
+                val relevant="""EXISTS(SELECT 1 FROM core_auto_rating_pending WHERE image_id=$row.image_id)
+                    OR EXISTS(SELECT 1 FROM core_preference_candidates WHERE image_id=$row.image_id
+                        AND (score BETWEEN -100 AND $low-1 OR owner_score BETWEEN -100 AND $low-1))
+                    OR EXISTS(SELECT 1 FROM fusion_image_profiles WHERE image_id=$row.image_id AND rating BETWEEN -100 AND $low-1)"""
+                db.execSQL("""CREATE TRIGGER IF NOT EXISTS core_auto_rating_${table}_${op.lowercase()}
+                    AFTER $op ON $table WHEN $changed ($relevant) BEGIN
+                    DELETE FROM core_auto_rating_pending WHERE image_id=$row.image_id;
+                    INSERT INTO core_auto_rating_pending(image_id,retry_after) VALUES($row.image_id,0);
+                    END""")
             }
-            after=image
-            save(after)
         }
-        if(rows.size>=25)return LibraryDuplicateSlice(true)
-        // Review, rating and model churn may make a prior key eligible.
-        // Watchdog resumes the complete ordinary population after a cooldown.
-        save(0,System.currentTimeMillis()+15*60_000L)
-        return LibraryDuplicateSlice(false)
+        val state=context.applicationContext.getSharedPreferences("core_auto_rating_deletion_cursor_v2",Context.MODE_PRIVATE)
+        val scopeKey=accounts.sorted().joinToString(",")
+        val port=CorePreferenceEvidence.port?:return LibraryDuplicateSlice(false)
+        val policy="$threshold:$scopeKey:"
+        val currentBasis=policy+"${port.predictionGeneration()}:${port.calibrationRevision("artworks")}:${port.calibrationRevision("cosplays")}"
+        val savedBasis=state.getString("basis","").orEmpty()
+        val savedAfter=state.getInt("after",0)
+        // Model/calibration changes cannot rewind an unfinished sweep.
+        // Every row uses current evidence, then the latest basis gets its
+        // own full sweep if necessary; threshold or account changes reset.
+        val basis=if(savedBasis.startsWith(policy)&&savedAfter>=0)savedBasis else currentBasis
+        var after=if(savedBasis==basis)savedAfter else 0
+        val deadline=SystemClock.elapsedRealtime()+30_000L
+        fun live()=keepGoing()&&PersonalRatingReviewThreshold.read(context)==threshold&&SystemClock.elapsedRealtime()<deadline
+        fun save(cursor:Int){check(state.edit().putString("basis",basis).putInt("after",cursor).commit())}
+        fun candidate(image:Int):Boolean {
+            val candidate=synchronized(ratingEditLock){currentAutomaticArtworkDiscard(context,image,threshold)}?:return true
+            if(candidate.source.account?.let(accounts::contains)!=true||!live())return false
+            return delete(candidate.source,candidate.proof()){
+                keepGoing()&&synchronized(ratingEditLock){currentAutomaticArtworkDiscard(context,image,threshold)==candidate}
+            }
+        }
+        fun attempt(image:Int):Boolean=try{candidate(image)}catch(failure:Exception){
+            if(!keepGoing()||Thread.currentThread().isInterrupted||failure is java.io.InterruptedIOException||
+                failure is java.util.concurrent.CancellationException)throw failure
+            Log.w("CoreAutomaticRating","Exact rating deletion deferred; remote journal retained",failure)
+            false
+        }
+        data class Pending(val sequence:Long,val image:Int)
+        val pending=db.rawQuery("SELECT sequence,image_id FROM core_auto_rating_pending WHERE retry_after<=? ORDER BY retry_after,sequence LIMIT 8",
+            arrayOf(System.currentTimeMillis().toString())).use{r->buildList{while(r.moveToNext())add(Pending(r.getLong(0),r.getInt(1)))}}
+        for(work in pending){
+            if(!live())return LibraryDuplicateSlice(keepGoing())
+            if(attempt(work.image))db.delete("core_auto_rating_pending","sequence=?",arrayOf(work.sequence.toString()))
+            else db.execSQL("UPDATE core_auto_rating_pending SET retry_after=? WHERE sequence=?",
+                arrayOf(System.currentTimeMillis()+30L*60_000L,work.sequence))
+        }
+        if(after>=0&&live()){
+            // The outer predicates must NOT filter away the limited branch
+            // rows before advancing their keyset. Each listed key is either
+            // acted on after exact verification or deliberately skipped.
+            val rows=db.rawQuery("""SELECT image_id FROM (
+                SELECT image_id FROM (SELECT image_id FROM core_preference_candidates WHERE score>=-100 AND score<? AND image_id>? ORDER BY image_id LIMIT 25)
+                UNION SELECT image_id FROM (SELECT image_id FROM core_preference_candidates WHERE owner_score>=-100 AND owner_score<? AND image_id>? ORDER BY image_id LIMIT 25)
+                UNION SELECT image_id FROM (SELECT image_id FROM fusion_image_profiles WHERE rating>=-100 AND rating<? AND image_id>? ORDER BY image_id LIMIT 25)
+                ) ORDER BY image_id LIMIT 25""",
+                arrayOf(threshold.toString(),after.toString(),threshold.toString(),after.toString(),threshold.toString(),after.toString()))
+                .use{r->buildList{while(r.moveToNext())add(r.getInt(0))}}
+            for(image in rows.take(24)){
+                if(!live())return LibraryDuplicateSlice(keepGoing())
+                val queued=db.rawQuery("SELECT sequence FROM core_auto_rating_pending WHERE image_id=?",arrayOf(image.toString()))
+                    .use{r->if(r.moveToFirst())r.getLong(0)else null}
+                if(queued==null&&!attempt(image))db.execSQL("""INSERT INTO core_auto_rating_pending(image_id,retry_after) VALUES(?,?)
+                    ON CONFLICT(image_id) DO NOTHING""",arrayOf(image,System.currentTimeMillis()+30L*60_000L))
+                after=image
+                save(after)
+            }
+            if(rows.size<25){after=-1;save(after)}
+            else return LibraryDuplicateSlice(true)
+        }
+        val due=db.rawQuery("SELECT MIN(retry_after) FROM core_auto_rating_pending",null).use{r->
+            if(r.moveToFirst()&&!r.isNull(0))r.getLong(0)else null}
+        val now=System.currentTimeMillis()
+        return LibraryDuplicateSlice(after>=0&&!live()||basis!=currentBasis||due!=null&&due<=now,due?.takeIf{it>now}?:0)
     }
 
     /** Reuse the same verified cloud deletion as Junk Review without marking

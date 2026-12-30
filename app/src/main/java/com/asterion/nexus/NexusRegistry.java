@@ -4244,6 +4244,13 @@ public final class NexusRegistry {
     public BookSeedPage previewCandidatesAfter(long after,int limit){
         return previewCandidates(after,Long.MAX_VALUE,limit,false);
     }
+    /** Bounded replay of historically traversed registered preview sources.
+     * The repair worker checks existing metadata-keyed pixels without
+     * reopening originals and queues only the unresolved location. */
+    public BookSeedPage previewCandidatesThrough(long after,long ceiling,int limit){
+        BookSeedPage page=previewCandidates(after,ceiling,limit,false);
+        return page.more?page:new BookSeedPage(page.items,ceiling,false);
+    }
     public BookSeedPage previewAdditionalCandidatesAfter(long after,long ceiling,int limit){
         return previewCandidates(after,ceiling,limit,true);
     }

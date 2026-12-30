@@ -329,6 +329,14 @@ fn nonempty<'a>(row: &'a Value, k: &str) -> Result<&'a str> {
         .filter(|x| !x.trim().is_empty() && x.len() <= 65536)
         .ok_or_else(|| format!("E_INCOMPLETE: actual writing content {k}").into())
 }
+fn study_text<'a>(row:&'a Value,key:&str,b:&mut Budget<'_>)->Result<&'a str>{
+    let text=row[key].as_str().filter(|t|!t.trim().is_empty()).ok_or("E_INCOMPLETE: actual writing source")?;
+    let bytes=text.len() as u64;
+    // The selected original, signed representation and exact native chunk
+    // coexist here. Admission follows actual receiver resources, not 64 KiB.
+    if bytes.checked_mul(8).is_none_or(|need|need>b.limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: Writing source evidence workspace".into())}
+    b.charge(bytes,0)?;Ok(text)
+}
 fn object<'a>(row: &'a Value, k: &str) -> Result<&'a serde_json::Map<String, Value>> {
     row[k]
         .as_object()
@@ -358,7 +366,7 @@ fn studies(request: &Value,b:&mut Budget<'_>) -> Result<Value> {
     let mut ids = BTreeSet::new();
     let mut out = json!({});
     for (role, component) in STUDIES {
-        let text = nonempty(inputs, role)?;
+        let text = study_text(inputs,role,b)?;
         let digest = hash(text.as_bytes());
         if !ids.insert(digest.clone()) {
             return Err("E_EVIDENCE: different writing studies cannot alias one original".into());
@@ -1170,7 +1178,7 @@ pub(super) fn compile(
     let mut evidence_roots = BTreeSet::new();
     let mut evidence = vec![];
     for (name, component) in STUDIES {
-        let text = nonempty(&observed[name], "text")?;
+        let text = study_text(&observed[name],"text",b)?;
         let source = emitter.chunk(text.as_bytes(), b)?;
         evidence_roots.insert(nonempty(&source, "chunk")?.to_owned());
         let mut study = observed[name].clone();

@@ -110,7 +110,7 @@ internal object NexusGenesisJobs {
 
     /** Already under the exact draft lease. No issuance or operator enrollment. */
     internal fun writingBound(input:NexusGenesisInput,s:CancellationSignal):Boolean {
-        require(input.profile=="E07"&&input.step==NexusGenesisWriting.STEPS)
+        require(input.profile=="E07"&&input.step>=NexusGenesisWriting.STEPS&&input.step%NexusGenesisWriting.SLICE==0)
         return registry(input,s)!=null
     }
 

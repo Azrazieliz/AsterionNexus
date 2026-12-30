@@ -321,8 +321,8 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                             style = type.bodySmall)
                     }
                     item {
-                        Text("When importing, use four different local UTF-8 text files, not a component study. Put 1 to 4 examples in each file, in the same order.", style = type.bodyMedium)
-                        Text("Each bullet separates lines. Use 1–254 UTF-8 bytes per line. No headings, blank lines, byte-order mark or extra fields. Keep answers distinct from inputs.",
+                        Text("When importing, use four different local UTF-8 text files, not a component study. Put complete aligned examples in each file, in the same order.", style = type.bodyMedium)
+                        Text("Each bullet separates lines. Use complete UTF-8 fields, one per line. No headings, blank lines, byte-order mark or extra fields. Keep answers distinct from inputs.",
                             Modifier.padding(top = 6.dp), style = type.bodySmall)
                     }
                     items(Role.entries, key = { it.name }) { role ->
@@ -371,7 +371,7 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                     }
                 } else {
                     item {
-                        Text(if (progress == null) "No enrolled training step yet." else "Saved step " + progress.step + " of 28",
+                        Text(if (progress == null) "No enrolled training step yet." else "Saved step " + progress.step + " of " + NexusWritingIntake.courseSteps(checkNotNull(viewed).source.records),
                             style = type.titleMedium)
                         Text(when {
                             progress?.complete != true -> "Seven stages: plan, revise a plan, write, edit, repair, recover a plan from text and check continuity. This does not issue a file."
@@ -427,7 +427,7 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                         Text("Only choose local examples you may use and retain. Exclude sealed tests, evaluation material and secrets.")
                         Text("Nexus will retain read access to these four documents, check their complete text and look for this exact run. This does not start learning.")
                     } else {
-                        Text("Authorize up to " + (NexusFirstWriting.STEPS - (progress?.step ?: 0)) +
+                        Text("Authorize up to " + (NexusWritingIntake.courseSteps(checkNotNull(viewed).source.records) - (progress?.step ?: 0)) +
                             " remaining steps in groups of four. Stop at a checkpoint on request. The usual three-minute pause applies unless you separately authorized a continuous improvement campaign.")
                         Text("Nexus retains the original texts, stated limits and signed learning records privately. A later authorized first edition includes these originals. Private learning storage limit: "+
                             NexusCreatorSpans.label(checkNotNull(viewed).selection.maximumStorageBytes)+".")

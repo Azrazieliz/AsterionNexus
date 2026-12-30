@@ -15,9 +15,9 @@ pub(super) fn same_moment_dynamics(previous:&Value,next:&Value)->bool{
         previous[*name].as_f64().unwrap_or(*default)==next[*name].as_f64().unwrap_or(*default))
 }
 
-// Only the two serving graphs may expand. Rebuild the exact allowed
+// Serving and supervised token windows may change. Rebuild the exact allowed
 // successor from the admitted parent, including the cross-attention mask.
-// Training boundaries, parameter references and position origins stay fixed.
+// Parameter references, operators, role boundaries and position origins remain exact.
 fn writing_windows(old:&mut owned_graph::Checked,new:&owned_graph::Checked,b:&mut Budget<'_>)->Result<Value>{
     let windows=|g:&owned_graph::Checked|->Result<[u64;2]>{
         let mut dims=[0;2];
@@ -28,11 +28,19 @@ fn writing_windows(old:&mut owned_graph::Checked,new:&owned_graph::Checked,b:&mu
         Ok(dims)
     };
     let from=windows(old)?;let to=windows(new)?;
-    if from[0]<2944||from[1]<256||to[0]<from[0]||to[1]<from[1]||to==from||
+    const ROLES:[&str;7]=["discourse-plan","discourse-revision","language-realization","document-revision","semantic-repair","duplex-semantic-parser","semantic-entailment"];
+    let teaching=|g:&owned_graph::Checked|->Result<u64>{
+        g.graphs.get("discourse-plan").ok_or("E_INCOMPLETE: Writing teaching graph")?
+            ["inputs"]["brief_tokens"]["shape"][1].as_u64().filter(|n|*n>=256&&*n%128==0)
+            .ok_or_else(||"E_SHAPE: Writing teaching positions".into())
+    };
+    let before_teaching=teaching(old)?;let after_teaching=teaching(new)?;
+    if from[0]<2944||from[1]<256||to[0]<from[0]||to[1]<from[1]||(to==from&&before_teaching==after_teaching)||
         to[0]%128!=0||to[1]%128!=0{
         return Err("E_CAPACITY: incompatible Writing request extent".into())
     }
     for (i,key) in ["request-encoder","request-decoder"].into_iter().enumerate(){
+        if from==to{break;}
         let g=old.graphs.get_mut(key).ok_or("E_MODEL: Writing request head")?;
         g["inputs"]["tokens"]["shape"][1]=json!(to[i]);
         if i==1{
@@ -70,15 +78,52 @@ fn writing_windows(old:&mut owned_graph::Checked,new:&owned_graph::Checked,b:&mu
         }
         if positions!=1||(i==1&&attention==0){return Err("E_INCOMPATIBLE: missing position or causal path".into())}
     }
+    if before_teaching!=after_teaching{
+        let scale=|dim:u64|->Result<u64>{
+            if dim%before_teaching!=0||!(1..=3).contains(&(dim/before_teaching)){
+                return Err("E_SHAPE: unexpected Writing teaching extent".into())
+            }
+            (dim/before_teaching).checked_mul(after_teaching).ok_or_else(||"E_LIMIT: Writing teaching extent".into())
+        };
+        for role in ROLES{
+            let graph=old.graphs.get_mut(role).ok_or("E_MODEL: Writing teaching role")?;
+            for value in graph["inputs"].as_object_mut().ok_or("E_MODEL: Writing teaching ports")?.values_mut(){
+                if value["shape"]!=json!([1,before_teaching]){return Err("E_SHAPE: unexpected Writing teaching port".into())}
+                value["shape"][1]=json!(after_teaching);
+            }
+            for node in graph["nodes"].as_array_mut().ok_or("E_MODEL: Writing teaching nodes")?{
+                b.branch()?;
+                let shape=node["shape"].as_array().ok_or("E_SHAPE: Writing teaching node")?;
+                let op=operative::field(node,"op")?;
+                let axis=match shape.len(){
+                    4=>Some(3),
+                    3 if shape[1].as_u64().is_some_and(|n|n%before_teaching==0&&(1..=3).contains(&(n/before_teaching)))=>Some(1),
+                    3 if role=="semantic-entailment"&&op=="reshape"&&shape[1]==1&&shape[2]==before_teaching=>Some(2),
+                    2 if matches!(op,"not_equal"|"concat")=>Some(1),_=>None,
+                };
+                if let Some(axis)=axis{
+                    let next=scale(shape[axis].as_u64().ok_or("E_SHAPE: Writing axis")?)?;
+                    if node["attrs"].get("shape").is_some(){
+                        if node["attrs"]["shape"]!=node["shape"]{return Err("E_SHAPE: Writing teaching reshape".into())}
+                        node["attrs"]["shape"][axis]=json!(next);
+                    }
+                    if node["op"]=="position_grid"{node["attrs"]["spatial"][0]=json!(next);}
+                    node["shape"][axis]=json!(next);
+                }
+            }
+        }
+    }
     if old.graphs!=new.graphs{return Err("E_INCOMPATIBLE: non-window Writing change".into())}
     // Historical records remain exact. Larger resource-admitted windows
     // use a new version; all operator/shape/parameter correspondence has
     // already been rebuilt, and the independently admitted graph owns the
     // actual tensor/workspace extent rather than these historical presets.
     let expanded=to[0]>8192||to[1]>2048;
-    let mut record=json!({"schema":if expanded{"asterion.writing-window-growth/2"}else{"asterion.writing-window-growth/1"},
+    let teaching_changed=before_teaching!=after_teaching;
+    let mut record=json!({"schema":if teaching_changed{"asterion.writing-window-growth/3"}else if expanded{"asterion.writing-window-growth/2"}else{"asterion.writing-window-growth/1"},
         "previous":from,"next":to,"newLearnedParameters":0,"qualityEvaluated":false});
-    if expanded{record["resourceDerived"]=json!(true);}
+    if expanded||teaching_changed{record["resourceDerived"]=json!(true);}
+    if teaching_changed{record["previousTeaching"]=json!(before_teaching);record["nextTeaching"]=json!(after_teaching);}
     Ok(record)
 }
 

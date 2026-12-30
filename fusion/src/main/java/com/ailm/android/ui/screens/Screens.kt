@@ -3392,7 +3392,7 @@ private fun ArtworkPreferenceSuggestions(
     Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(16.dp),
         verticalArrangement=Arrangement.spacedBy(12.dp)) {
         Text("Preference suggestions",style=MaterialTheme.typography.titleLarge)
-        Text("Your rating takes precedence. Unrated artwork uses its current suggested rating. Originals are deleted only after you confirm.",
+        Text("Your rating takes precedence. While Automation runs, verified originals below the saved threshold can be deleted using your rating or a current qualified suggestion. Keep preserves an exception.",
             style=MaterialTheme.typography.bodyMedium)
         Text("Show ratings below ${threshold.toInt()}/100")
         Slider(value=threshold,onValueChange={threshold=it},valueRange=PersonalRating.MIN.toFloat()..PersonalRating.MAX.toFloat(),steps=199,

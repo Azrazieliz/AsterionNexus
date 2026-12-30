@@ -38,20 +38,22 @@ internal object NexusEpubReadback {
         "script","style","code","pre","rt","rp"->true
         else->false
     }
-    data class Evidence(val shape:String,val matchedInBody:Int)
+    data class Evidence(val shape:String,val matchedInBody:Int,val attributeDigest:String?=null)
 
     /** Bind the ordered element tree, local anchors, asset references, link
      * targets, page styles and all other non-language attributes. Walk the
      * draft's real text nodes in sequence; an earlier matching word cannot
      * discharge a second occurrence. Neither a title nor an attribute counts
      * as body wording. */
-    fun inspect(html:String,expected:(()->String?)?=null,stop:()->Boolean={false},exclude:(Node)->Boolean=::excluded):Evidence {
+    fun inspect(html:String,expected:(()->String?)?=null,stop:()->Boolean={false},exclude:(Node)->Boolean=::excluded,
+                readingAttributes:Boolean=false):Evidence {
         val digest=MessageDigest.getInstance("SHA-256")
         fun field(value:String){
             val bytes=value.toByteArray(Charsets.UTF_8)
             digest.update((bytes.size.toString()+":").toByteArray(Charsets.US_ASCII))
             digest.update(bytes)
         }
+        val document=Jsoup.parse(html,"",Parser.xmlParser())
         var phrase=expected?.invoke()
         var body=0;var skip=0;var matched=0;var nodes=0
         NodeTraversor.traverse(object:NodeVisitor{
@@ -63,7 +65,9 @@ internal object NexusEpubReadback {
                     if(exclude(node))skip++
                     for(attr in node.attributes().asList().sortedBy{it.key}){
                         if(attr.key=="lang"||attr.key=="xml:lang")continue
-                        field("attribute");field(attr.key);field(attr.value)
+                        field("attribute");field(attr.key)
+                        if(readingAttributes&&skip==0&&NexusEpubReadableAttributes.readable(node,attr.key))field("literal-reading-slot")
+                        else field(attr.value)
                     }
                 }else if(node is TextNode){
                     val text=node.getWholeText()
@@ -87,9 +91,10 @@ internal object NexusEpubReadback {
                     field("close")
                 }
             }
-        },Jsoup.parse(html,"",Parser.xmlParser()))
+        },document)
         check(phrase==null){"Some translated wording was not found in the reopened chapter. The original was retained."}
-        return Evidence(digest.digest().joinToString(""){"%02x".format(it.toInt() and 255)},matched)
+        return Evidence(digest.digest().joinToString(""){"%02x".format(it.toInt() and 255)},matched,
+            if(readingAttributes)NexusEpubReadableAttributes.dom(document,exclude,stop)else null)
     }
 
     fun verify(context:Context,source:File,output:File,review:NexusProseReview.Recorder,stop:()->Boolean) {
@@ -105,27 +110,34 @@ internal object NexusEpubReadback {
                     val name=checkNotNull(original.chapterMember(i))
                     check(name==draft.chapterMember(i)){"Translated chapter order changed."}
                     val streamed=original.chapterBytes(i)>NexusEpubSourceSlices.DOM_MARKUP
-                    val shape=if(streamed)original.chapterStream(i).use{
-                        NexusBookEnglishStaging.ordinaryStreamInspect(it,name,null,stop).shape
+                    val attributes=review.epubAttributes(member(name))
+                    val sourceEvidence=if(streamed)original.chapterStream(i).use{
+                        NexusBookEnglishStaging.ordinaryStreamInspect(it,name,null,stop,attributes!=null)
                     }else original.chapterStream(i).use{stream->
-                        val bytes=stream.readBytes();inspect(bytes.toString(Charsets.UTF_8),stop=stop).shape
+                        val bytes=stream.readBytes();inspect(bytes.toString(Charsets.UTF_8),stop=stop,readingAttributes=attributes!=null)
                     }
                     active()
                     check(original.chapterFixedLayout(i)==draft.chapterFixedLayout(i)){
                         "Translated chapter layout mode changed."
                     }
                     val readback=review.readWording(member(name)){next->
-                        if(streamed)draft.chapterStream(i).use{NexusBookEnglishStaging.ordinaryStreamInspect(it,name,next,stop)}
+                        if(streamed)draft.chapterStream(i).use{NexusBookEnglishStaging.ordinaryStreamInspect(it,name,next,stop,attributes!=null)}
                         else draft.chapterStream(i).use{stream->
                             val vm=Runtime.getRuntime();val free=vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())
                             require(draft.chapterBytes(i)<=free/12){"Waiting for chapter readback working memory"}
-                            inspect(stream.readBytes().toString(Charsets.UTF_8),next,stop)
+                            inspect(stream.readBytes().toString(Charsets.UTF_8),next,stop,readingAttributes=attributes!=null)
                         }
                     }
-                    check(shape==readback.shape){"Chapter structure or references changed during translation."}
+                    check(sourceEvidence.shape==readback.shape){"Chapter structure or references changed during translation."}
+                    if(attributes!=null){
+                        check(sourceEvidence.attributeDigest==attributes.source&&readback.attributeDigest==attributes.target){
+                            "Exact source or translated readable attribute occurrence changed."
+                        }
+                        if(attributes.changed)anyBody=true
+                    }
                     if(readback.matchedInBody>0)anyBody=true
                 }
-                check(anyBody){"No translated body text was confirmed in the reading sequence. The original was retained."}
+                check(anyBody||review.hasChangedEpubAttributes()){"No translated body text or verified readable attribute was confirmed in the edition. The original was retained."}
             }
         }
         active()

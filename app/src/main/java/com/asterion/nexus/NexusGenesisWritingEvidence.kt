@@ -43,7 +43,7 @@ internal object NexusGenesisWritingEvidence {
             val raw = p.utf8(text)
             val sha = p.digest(text)
             val chunk = nativeChunk(raw)
-            require(raw.size in 1..65536 && text == raw.toString(Charsets.UTF_8) &&
+            require(raw.isNotEmpty() && text == raw.toString(Charsets.UTF_8) &&
                 sha in allowed && chunks.put(chunk, sha to raw.size.toLong()) == null)
             require(study.get("status") == "construction-evidence" &&
                 study.getJSONArray("evidence").texts() == listOf(sha) &&

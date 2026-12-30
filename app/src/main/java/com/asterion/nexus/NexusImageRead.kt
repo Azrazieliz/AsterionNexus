@@ -18,12 +18,14 @@ internal object NexusImageRead {
         sha256: String?,
         active: () -> Unit,
         confirm: () -> Unit,
+        verifiedSha: ((String) -> Unit)? = null,
         mismatch: (IOException) -> IOException = { it }
     ): InputStream {
         require(extent > 0 && (md5.isEmpty() || md5.matches(Regex("[0-9a-f]{32}"))))
         require(sha256 == null || sha256.matches(Regex("[0-9a-f]{64}")))
+        require(verifiedSha == null || md5.isNotEmpty()) // no unproven provider receipt
         val provider = md5.takeIf { it.isNotEmpty() }?.let { MessageDigest.getInstance("MD5") }
-        val retained = sha256?.let { MessageDigest.getInstance("SHA-256") }
+        val retained = if(sha256!=null||verifiedSha!=null)MessageDigest.getInstance("SHA-256") else null
         return object : FilterInputStream(input) {
             private var received = 0L
             private var verified = false
@@ -54,10 +56,15 @@ internal object NexusImageRead {
                     count == 0 -> throw IOException("Original image read stalled")
                     count < 0 -> {
                         if (received != extent) throw NexusCloudReadback.Incomplete(received, extent)
+                        val measuredSha=retained?.digest()?.let(::hex)
                         if ((provider != null && hex(provider.digest()) != md5) ||
-                            (retained != null && hex(retained.digest()) != sha256))
+                            (sha256 != null && measuredSha != sha256))
                             throw mismatch(NexusCloudReadback.ChecksumMismatch("The original did not match its checksum."))
                         confirm()
+                        active()
+                        // An independent full-content receipt may be retained
+                        // only after real EOF, provider MD5 and live revision.
+                        verifiedSha?.invoke(checkNotNull(measuredSha))
                         active()
                         verified = true
                     }

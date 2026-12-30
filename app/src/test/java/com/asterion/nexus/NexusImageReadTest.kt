@@ -86,4 +86,25 @@ class NexusImageReadTest {
             hash("MD5"), null, {}, { fail("Unexpected receipt") })
         assertThrows(IOException::class.java) { oversized.readBytes() }
     }
+    @Test fun completeProviderReadCanRetainMeasuredShaWithoutReopening() {
+        var receipt:String?=null
+        val checked=NexusImageRead.checked(ByteArrayInputStream(source),source.size.toLong(),hash("MD5"),
+            null,{}, {},verifiedSha={receipt=it})
+        checked.use{
+            assertTrue(it.read()>=0)
+            assertNull(receipt)
+            it.readBytes()
+            assertEquals(hash("SHA-256"),receipt)
+            assertEquals(-1,it.read())
+        }
+    }
+    @Test fun incompleteOrChangedProviderNeverRetainsNewSha() {
+        for(bytes in listOf(source.copyOf(3),source.copyOf().also{it[0]=42})){
+            val checked=NexusImageRead.checked(ByteArrayInputStream(bytes),source.size.toLong(),hash("MD5"),null,{}, {},
+                verifiedSha={fail("Unverified receipt")})
+            checked.use{assertThrows(IOException::class.java){it.readBytes()}}
+        }
+        NexusImageRead.checked(ByteArrayInputStream(source),source.size.toLong(),hash("MD5"),null,{}, {throw IOException("Changed")},
+            verifiedSha={fail("Changed original receipt")}).use{assertThrows(IOException::class.java){it.readBytes()}}
+    }
 }

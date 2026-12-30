@@ -125,6 +125,7 @@ internal object NexusDownloadV11Runtime {
     fun kick(context:Context)=kickModules(context,null)
     fun kick(context:Context,module:String)=kickModules(context,listOf(module))
     @Synchronized private fun kickModules(context:Context,modules:List<String>?){
+        if(modules==null||"Books" in modules)NexusDownloadV11LocalBookPreparation.schedule(context,0L)
         if(wakeRunning.get()){
             // A live Android wake can admit the actual module now. Only
             // a nudge racing its admission closure needs the next OS wake.
@@ -1279,7 +1280,154 @@ internal object NexusDownloadV11Runtime {
                 runClaimLeased(c,claim,agentStop,permits,first,store,lost,::currentAuthority);Unit
             }
         }catch(e:Exception){runCatching{store.release(claim,System.currentTimeMillis()+30_000L,safeReason(e.message))}}
-        finally{pulse.cancel(true);renewal.shutdownNow();store.close()}
+        finally{
+            pulse.cancel(true);renewal.shutdownNow();store.close()
+            if(claim.work.module=="Books")NexusDownloadV11LocalBookPreparation.schedule(c,1_000L)
+        }
+    }
+    /** A preparation marker is only a scheduler hint. Ordinary publication
+     * still performs all existing exact source/English certificate/remote
+     * verification, using the same deterministic private assembly and
+     * certified English staging. No marker grants publication authority. */
+    private fun stagedBookGroup(c:Context,w:Work):File{
+        val dir=File(safeRoot(c),digest(w.id+"\u0000"+w.edition)).canonicalFile
+        return File(dir,digest(w.members.joinToString("\u0000"){it.id})).canonicalFile
+    }
+    private fun stagedBookBinding(w:Work,store:NexusDownloadV11Store):String?{
+        val data=json(w.metadata)
+        val digest=MessageDigest.getInstance("SHA-256")
+        fun add(raw:String){val bytes=raw.toByteArray(Charsets.UTF_8)
+            digest.update(java.nio.ByteBuffer.allocate(8).putLong(bytes.size.toLong()).array());digest.update(bytes)}
+        add(w.id);add(w.edition);add(w.identity);add(w.title)
+        for(field in listOf("bookFormat","language","sourceLanguage","sourceEditionLanguageEvidence","englishSourceVariant","originalChapterCoverage"))
+            add(data.opt(field)?.toString().orEmpty())
+        val stages=store.stagedBookSources(w.id)
+        for(m in w.members){
+            val stage=stages[m.id]?:return null
+            add(m.id);add(m.url);add(m.method);add(m.mime);add(m.name);add(m.relativePath);add(m.metadata)
+            add(stage.sha256);add(stage.bytes.toString())
+        }
+        return digest.digest().joinToString(""){"%02x".format(it)}
+    }
+    private fun preparedHint(c:Context,w:Work,store:NexusDownloadV11Store):Boolean{
+        val group=stagedBookGroup(c,w)
+        val marker=File(group,".local-english-prepared.json")
+        if(!marker.isFile&&!File(marker.path+".bak").isFile)return false
+        return runCatching{
+            val row=JSONObject(android.util.AtomicFile(marker).readFully().toString(Charsets.UTF_8))
+            val output=File(row.getString("output")).canonicalFile
+            val binding=stagedBookBinding(w,store)
+            binding!=null&&row.optString("binding")==binding&&row.optString("schema")=="nexus.local-english-preparation/1"&&
+                under(output,checkNotNull(group.parentFile))&&output.isFile&&row.optLong("bytes")==output.length()&&
+                row.optString("sha256").matches(Regex("[0-9a-f]{64}"))
+        }.getOrDefault(false)
+    }
+    /** Exact staged-source preparation, without provider, TeraBox, remote
+     * placement, account recovery or publication calls. The existing
+     * per-module physical permits and work lease prevent concurrent
+     * assembly over a live online claim's private source files. */
+    internal fun runLocalBookPreparation(c:Context,cancelled:AtomicBoolean):Boolean{
+        val ticket=AppPower.ticket(c)
+        val nextPower=AtomicLong(0);val powered=AtomicBoolean(true)
+        val agentStop={
+            val now=SystemClock.elapsedRealtime();val last=nextPower.get()
+            if(now>=last&&nextPower.compareAndSet(last,now+500L))powered.set(AppPower.current(c,ticket))
+            cancelled.get()||!powered.get()||paused(c,"Books")||Thread.currentThread().isInterrupted
+        }
+        val permit=permits("Books")
+        NexusDownloadV11Store(c).use{store->
+            val skip:(Work)->Boolean={w->preparedHint(c,w,store)}
+            while(!agentStop()){
+                if(!permit.tryAcquire(500L,TimeUnit.MILLISECONDS)){
+                    if(!store.hasStagedBookPreparation(skip,includeReady=true))return false
+                    continue
+                }
+                try{
+                    val claim=store.claimStagedBookPreparation("Books:local-preparation:"+UUID.randomUUID(),LEASE_MS,skip)
+                        ?:return store.hasStagedBookPreparation(skip)
+                    val lost=AtomicBoolean(false)
+                    val renewal=Executors.newSingleThreadScheduledExecutor()
+                    val pulse=renewal.scheduleAtFixedRate({try{
+                        if(!store.refreshClaimAuthority(claim)||!store.renew(claim,LEASE_MS))lost.set(true)
+                    }catch(_:Exception){lost.set(true)}},30,30,TimeUnit.SECONDS)
+                    val nextClaimCheck=AtomicLong(0L)
+                    val stop={
+                        val now=SystemClock.elapsedRealtime();val last=nextClaimCheck.get()
+                        if(now>=last&&nextClaimCheck.compareAndSet(last,now+500L)&&
+                            !runCatching{store.isCurrent(claim)}.getOrDefault(false))lost.set(true)
+                        agentStop()||lost.get()
+                    }
+                    try{
+                        NexusPublicationLock.withObjectLock(c.filesDir,"v11-work",digest(claim.work.id),stop){
+                            check(store.isCurrent(claim)&&store.refreshClaimAuthority(claim))
+                            prepareStagedBook(c,claim,store,stop);Unit
+                        }
+                        store.release(claim,0L,null)
+                        changed(c)
+                        // Request the ordinary network wake; it still
+                        // requires actual connectivity and TeraBox authority.
+                        kick(c,"Books")
+                    }catch(e:Exception){
+                        val delay=if(agentStop())0L else 60_000L
+                        runCatching{store.release(claim,System.currentTimeMillis()+delay,safeReason(e.message))}
+                        changed(c)
+                    }finally{pulse.cancel(true);renewal.shutdownNow()}
+                }finally{permit.release()}
+            }
+            return store.hasStagedBookPreparation(skip)
+        }
+    }
+    private fun prepareStagedBook(c:Context,claim:NexusDownloadV11Store.Claim,store:NexusDownloadV11Store,stop:()->Boolean){
+        val w=claim.work
+        require(w.module=="Books"&&w.completeInventory&&!claim.referenceOnly&&!claim.controlOnly&&claim.userTransfer==null)
+        NexusDownloadV11BookCoverage.requireCompleteComparison(w)
+        val dir=workspace(c,w)
+        val group=stagedBookGroup(c,w)
+        require(under(group,dir)&&(group.isDirectory||group.mkdirs()||group.isDirectory))
+        val files=linkedMapOf<String,File>();val hashes=linkedMapOf<File,String>()
+        val stages=store.stagedBookSources(w.id)
+        for(m in w.members){
+            checkActive(stop)
+            val stage=stages[m.id]?:throw IOException("An exact local book source is no longer retained")
+            val file=File(stage.path).canonicalFile
+            val known=store.knownOriginal(claim,m.id)
+            if(!under(file,dir)||!file.isFile||file.length()!=stage.bytes||hash(file,stop)!=stage.sha256||
+                known?.let{it.first!=stage.sha256||it.second!=stage.bytes}==true||
+                m.sha256?.equals(stage.sha256,true)==false||m.bytes?.let{it!=stage.bytes}==true){
+                store.clearStage(claim,m.id)
+                throw IOException("Retained book original changed; ordinary acquisition must recover it")
+            }
+            check(!store.isRemovedOriginal(stage.sha256,stage.bytes))
+            files[m.id]=file;hashes[file]=stage.sha256
+        }
+        val binding=stagedBookBinding(w,store)?:throw IOException("Exact staged book roster changed")
+        val assemblyIdentity=digest(w.id+"\n"+w.edition+"\n"+w.members.joinToString("\n"){m->
+            val file=files.getValue(m.id);m.id+":"+hashes.getValue(file)+":"+file.length()
+        })
+        val source=NexusDownloadV11Specialist.assembleBook(w,files,group,stop,assemblyIdentity=assemblyIdentity).single()
+        val canonical=source.copy(file=source.file.canonicalFile)
+        require(canonical.module=="Books"&&under(canonical.file,dir)&&canonical.file.isFile&&canonical.memberIds.toSet()==files.keys)
+        val sourceSha=hashes[canonical.file]?:hash(canonical.file,stop)
+        val provenance=json(canonical.metadata)
+        provenance.optJSONObject("archiveMembers")?.let{members->
+            for((id,file) in files)members.optJSONObject(id)?.put("sha256",hashes.getValue(file))?.put("bytes",file.length())
+        }
+        val original=canonical.copy(metadata=provenance.toString())
+        val language=NexusDownloadV11BookLanguage.assess(w,original,emptySet())
+        provenance.put("sourceLanguageAssessment",language.provenance.put("sourcePackageSha256",sourceSha)
+            .put("sourcePackageBytes",canonical.file.length()))
+        val (prepared,sha)=NexusDownloadV11EnglishAdmission.prepare(c,original.copy(metadata=provenance.toString()),
+            sourceSha,language.sourceHint,group,stop)
+        checkActive(stop);check(store.isCurrent(claim)&&stagedBookBinding(w,store)==binding)
+        require(under(prepared.file,dir)&&prepared.file.isFile&&prepared.file.length()>0)
+        val marker=android.util.AtomicFile(File(group,".local-english-prepared.json"))
+        val out=marker.startWrite()
+        try{
+            out.write(JSONObject().put("schema","nexus.local-english-preparation/1").put("binding",binding)
+                .put("output",prepared.file.canonicalPath).put("bytes",prepared.file.length()).put("sha256",sha)
+                .put("sourcePackageSha256",sourceSha).toString().toByteArray(Charsets.UTF_8))
+            marker.finishWrite(out)
+        }catch(t:Throwable){marker.failWrite(out);throw t}
     }
     private data class MemberIntake(val member:Member,val file:File?,val sha:String?,val reuse:NexusDownloadV11Store.Published?,
                                     val retained:NexusDownloadV11Specialist.RetainedBookPage?=null,

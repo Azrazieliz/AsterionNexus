@@ -105,7 +105,7 @@ internal object NexusPdfTextEdition {
              stop:()->Boolean,translate:(String)->String,checkpoint:(Int,Int)->Unit,
              review:NexusProseReview.Recorder):File?{
         active(stop)
-        val uri=NexusLibraryProvider.uriForItem(context,item)
+        val uri=NexusTranslationInput.selectedUri(context,NexusRegistry(context),item)
         val fd=context.contentResolver.openFileDescriptor(uri,"r")?:error("PDF source unavailable")
         val renderer=try{PdfRenderer(fd)}catch(e:Exception){fd.close();throw e}
         renderer.use{pdf->

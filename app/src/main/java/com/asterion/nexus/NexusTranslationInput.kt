@@ -25,13 +25,22 @@ internal object NexusTranslationInput {
     internal fun mayHold(item:NexusRegistry.Item,local:Boolean,staged:Boolean)=
         item.locationId>0 && item.length>0 && item.sourceKind!="cloud-verified" && local && !staged
 
+    private fun exactPin(registry:NexusRegistry,item:NexusRegistry.Item):NexusRegistry.RemoteLocation? =
+        if(registry.localPresent(item) && !registry.isPublicationStaging(item.sha256))
+            registry.exactOfflinePin(item)?.takeIf{it.pinned && it.sha256==item.sha256 &&
+                it.length==item.length && it.account==item.accountKey} else null
+
+    fun selectedUri(app:Context,registry:NexusRegistry,item:NexusRegistry.Item)=
+        NexusLibraryProvider.uriForCollection(app,item.sha256,item.locationId,exactPin(registry,item)!=null)
+
     /** At most one private file descriptor in the current bounded worker
      * slice. A saved path, mtime or SHA by itself is not reusable evidence.
      * This is not used for final admission, review, acceptance or publication. */
     internal class Session:Closeable{
         private class Held(val item:NexusRegistry.Item,val file:File,val input:FileInputStream,
-                           val stamp:NexusPrivateFileStamp)
+                           val stamp:NexusPrivateFileStamp,val pin:NexusRegistry.RemoteLocation?)
         private var held:Held?=null
+        private var fallback:Pair<NexusRegistry.Item,NexusRegistry.RemoteLocation>?=null
 
         /** Cheap in-flight fence alongside the existing cancellation and
          * token check. Never continue reading a replaced path. */
@@ -43,6 +52,14 @@ internal object NexusTranslationInput {
         }
 
         fun recheck(registry:NexusRegistry,item:NexusRegistry.Item){
+            val backup=fallback
+            if(backup!=null){
+                live(registry,item)
+                check(same(item,backup.first) && NexusOfflinePins.same(backup.second,exactPin(registry,item))){
+                    "The selected retained original changed."
+                }
+                return
+            }
             val source=held?:return
             check(same(source.item,item) && source.file==registry.original(item) &&
                 !registry.isPublicationStaging(item.sha256) &&
@@ -50,13 +67,17 @@ internal object NexusTranslationInput {
                 "The private copy is no longer available for this translation."
             }
             live(registry,item)
+            if(source.pin!=null)check(NexusOfflinePins.same(source.pin,exactPin(registry,item))){
+                "The selected retained original changed."
+            }
             guard()
         }
 
         fun prepare(app:Context,registry:NexusRegistry,item:NexusRegistry.Item,stop:()->Boolean){
             if(stop())throw InterruptedException()
-            if(held!=null){recheck(registry,item);return}
-            if(!mayHold(item,registry.localPresent(item),registry.isPublicationStaging(item.sha256))){
+            if(held!=null || fallback!=null){recheck(registry,item);return}
+            val pin=exactPin(registry,item)
+            if(pin==null && !mayHold(item,registry.localPresent(item),registry.isPublicationStaging(item.sha256))){
                 NexusCloudRetention.requireProcessingSource(app,item)
                 return
             }
@@ -69,7 +90,7 @@ internal object NexusTranslationInput {
                     check(OsConstants.S_ISREG(before.mode) && before.bytes==item.length && before.current(input,file))
                     NexusEditionReadback.requireBytes(input,item,stop)
                     check(before.current(input,file)){"The private original changed during verification."}
-                    held=Held(item,file,input,before)
+                    held=Held(item,file,input,before,pin)
                     recheck(registry,item)
                     retained=true
                 }
@@ -78,7 +99,13 @@ internal object NexusTranslationInput {
             }
             // Coarse, recent or unreliable stat: use the ordinary full
             // verification path on this part and retain no shortcut.
-            if(!retained)NexusCloudRetention.requireProcessingSource(app,item)
+            if(!retained){
+                if(pin!=null){
+                    fallback=item to pin
+                    recheck(registry,item)
+                    verifyFinal(app,registry,item,stop)
+                }else NexusCloudRetention.requireProcessingSource(app,item)
+            }
         }
 
         /** File adapters can use the already checked private copy only
@@ -86,6 +113,13 @@ internal object NexusTranslationInput {
         fun <T> file(app:Context,registry:NexusRegistry,item:NexusRegistry.Item,stop:()->Boolean,
                      body:(File)->T):T{
             if(stop())throw InterruptedException()
+            if(fallback!=null){
+                recheck(registry,item)
+                verifyFinal(app,registry,item,stop)
+                return body(registry.original(item)).also{
+                    recheck(registry,item);verifyFinal(app,registry,item,stop)
+                }
+            }
             val source=held?:return NexusCloudRetention.processingFile(app,item,stop).use{body(it.file)}
             recheck(registry,item)
             return body(source.file).also{recheck(registry,item)}
@@ -94,6 +128,7 @@ internal object NexusTranslationInput {
         override fun close(){
             val prior=held
             held=null
+            fallback=null
             prior?.input?.close()
         }
     }
@@ -104,7 +139,8 @@ internal object NexusTranslationInput {
     fun verifyFinal(app:Context,registry:NexusRegistry,item:NexusRegistry.Item,stop:()->Boolean){
         if(stop())throw InterruptedException()
         live(registry,item)
-        if(item.sourceKind=="cloud-verified" || !registry.localPresent(item)){
+        val pin=exactPin(registry,item)
+        if(pin==null && (item.sourceKind=="cloud-verified" || !registry.localPresent(item))){
             val expected=NexusCloudRetention.archiveLocation(registry,item)
                 ?:throw NexusCloudRetention.SourceUnavailable()
             try {
@@ -131,5 +167,8 @@ internal object NexusTranslationInput {
         }
         if(stop())throw InterruptedException()
         live(registry,item)
+        if(pin!=null)check(NexusOfflinePins.same(pin,exactPin(registry,item))){
+            "The selected retained original changed during verification."
+        }
     }
 }

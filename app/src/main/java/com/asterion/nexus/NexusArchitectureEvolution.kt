@@ -246,7 +246,7 @@ internal object NexusArchitectureEvolution {
             else if(rows.all{!it.has("representation")})authority.put("adapterFocus","new-components-only/1")
         }
         when(profile){
-            "E07"->NexusTextSpecialistSchedule.apply(reviewed,NexusTextSpecialistSchedule.writingRoles,NexusGenesisWriting.STEPS,signed)
+            "E07"->if(NexusGenesisWriting.terminal(reviewed)==NexusGenesisWriting.STEPS)NexusTextSpecialistSchedule.apply(reviewed,NexusTextSpecialistSchedule.writingRoles,NexusGenesisWriting.STEPS,signed)
             "E09"->NexusTextSpecialistSchedule.apply(reviewed,NexusTextSpecialistSchedule.creatorRoles,
                 checkNotNull(NexusFullAcquisition.route("E09")).steps,signed)
         }

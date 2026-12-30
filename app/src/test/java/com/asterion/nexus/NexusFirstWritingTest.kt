@@ -67,7 +67,8 @@ class NexusFirstWritingTest {
         assertNotEquals(pin.job, NexusWritingIntake.inspect(references, texts, "New scope").job)
         rejects { source.copy(job = "unbound") }
         rejects { source.copy(records = 0) }
-        rejects { source.copy(records = 5) }
+        assertEquals(5,source.copy(records=5).records)
+        rejects { ui.read(source.copy(records=5),row(28)) }
         rejects { source.copy(hashes = source.hashes + source.hashes.first()) }
         rejects { source.copy(hashes = List(4) { source.hashes.first() }) }
         rejects { source.copy(binding = "0".repeat(64)) }

@@ -74,12 +74,13 @@ fn metered_terms(text:&str,prose_only:bool,held:u64,b:&mut Budget<'_>)->Result<B
 /// with the same normalized prose cannot create another independent vote by
 /// changing punctuation or adding a machine declaration. A directive-only
 /// document contributes to its own typed mechanism but never suggests prose.
-pub(super) fn index(originals:&[Value],brief:&str,b:&mut Budget<'_>)->Result<(Vec<String>,Vec<(String,Vec<usize>)>,Vec<Vec<usize>>)>{
+pub(super) fn index<'a>(count:usize,brief:&str,b:&mut Budget<'_>,load:&mut impl FnMut(usize,&mut Budget<'_>)->Result<std::borrow::Cow<'a,Value>>)->Result<(Vec<String>,Vec<(String,Vec<usize>)>,Vec<Vec<usize>>)>{
     let mut roots=BTreeSet::new();let mut documents=BTreeSet::new();
     let mut postings=BTreeMap::<String,Vec<usize>>::new();
     let mut hashes=Vec::new();
-    let mut held=(originals.len() as u64).checked_mul(768).ok_or("E_LIMIT: observation root count")?;
-    for (i,row) in originals.iter().enumerate(){
+    let mut held=(count as u64).checked_mul(768).ok_or("E_LIMIT: observation root count")?;
+    for i in 0..count{
+        let row=load(i,b)?;
         let text=row["text"].as_str().filter(|s|!s.trim().is_empty()).ok_or("E_TYPE: written original")?;
         let length=text.len()as u64;
         b.charge(length.checked_mul(128).ok_or("E_LIMIT: lexical scan work")?,0)?;
@@ -110,7 +111,7 @@ pub(super) fn index(originals:&[Value],brief:&str,b:&mut Budget<'_>)->Result<(Ve
     let focus=metered_terms(brief,false,held,b)?;
     let focus_bytes=focus.iter().try_fold(0u64,|n,term|n.checked_add(384+term.len()as u64).ok_or("E_LIMIT: priority lexical scratch"))?;
     held=held.checked_add(focus_bytes).ok_or("E_LIMIT: priority lexical memory")?;
-    let mut vocabulary=postings.into_iter().filter(|(_,ids)|ids.len()>=2&&ids.len()<originals.len()).collect::<Vec<_>>();
+    let mut vocabulary=postings.into_iter().filter(|(_,ids)|ids.len()>=2&&ids.len()<count).collect::<Vec<_>>();
     let total=vocabulary.len();
     b.charge((total as u64).checked_mul(u64::from(usize::BITS-total.max(1).leading_zeros())*128)
         .ok_or("E_LIMIT: lexical priority work")?,0)?;
@@ -120,13 +121,13 @@ pub(super) fn index(originals:&[Value],brief:&str,b:&mut Budget<'_>)->Result<(Ve
     // dictated by a cubic dense search estimate. A reciprocal sparse index
     // lets the solver visit only pairs/triples that actually co-occurred.
     let indexed=vocabulary.iter().try_fold(0u64,|n,(_,ids)|n.checked_add(ids.len()as u64).ok_or("E_LIMIT: sparse observation postings"))?;
-    let reciprocal=indexed.checked_mul(24).and_then(|n|n.checked_add((originals.len()as u64).checked_mul(96)?))
+    let reciprocal=indexed.checked_mul(24).and_then(|n|n.checked_add((count as u64).checked_mul(96)?))
         .and_then(|n|n.checked_add((total as u64).checked_mul(1024)?)).ok_or("E_LIMIT: sparse observation workspace")?;
     if held.checked_add(reciprocal).is_none_or(|n|n>b.limits.memory_bytes/4){
         return Err("E_RESOURCE_EXHAUSTED: complete sparse observation workspace".into());
     }
     b.charge(indexed.checked_mul(64).ok_or("E_LIMIT: reciprocal observation work")?,0)?;
-    let mut document_terms=vec![Vec::<usize>::new();originals.len()];
+    let mut document_terms=vec![Vec::<usize>::new();count];
     for (term,(_,ids)) in vocabulary.iter().enumerate(){
         for &id in ids{document_terms[id].push(term);}
     }

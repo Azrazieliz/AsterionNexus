@@ -33,9 +33,13 @@ internal object NexusRasterEdition{
     }
     internal interface Pages:Closeable{val count:Int;fun page(i:Int):Bitmap}
     internal fun open(context:Context,item:NexusRegistry.Item,native:Boolean=false):Pages{
-        val uri=NexusLibraryProvider.uriForItem(context,item)
+        val registry=NexusRegistry(context)
+        val uri=if(native)NexusTranslationInput.selectedUri(context,registry,item)else NexusLibraryProvider.uriForItem(context,item)
+        fun descriptor()=if(native&&NexusLibraryProvider.retainedPin(context,uri))
+            context.contentResolver.openFileDescriptor(uri,"r")?:error("The selected retained original became unavailable")
+            else NexusCloudRetention.openProcessingDescriptor(context,item)
         if(item.mime=="application/pdf"){
-            val fd=NexusCloudRetention.openProcessingDescriptor(context,item)
+            val fd=descriptor()
             val pdf=try{PdfRenderer(fd)}catch(e:Exception){fd.close();throw e}
             return object:Pages{
                 override val count=pdf.pageCount
@@ -63,7 +67,7 @@ internal object NexusRasterEdition{
         // the UI ContentProvider loses the typed reconnect/cooldown cause
         // and can turn a recoverable cloud ZIP into a failed translation.
         val comic=BookArchive(context,uri,false,null){
-            NexusCloudRetention.openProcessingDescriptor(context,item)
+            descriptor()
         }
         if(comic.imageCount()<=0){comic.close();error("This archive contains no readable comic pages.")}
         return object:Pages{

@@ -26,12 +26,13 @@ internal object NexusCreatorEvidence {
     private const val SAMPLE = 4 * 1024 * 1024
     data class Source(val evidence: JSONObject, val sample: ByteArray?)
 
-    fun read(c: Context, uri: Uri, signal: CancellationSignal, motion: Boolean, remaining: Long, acquire: Boolean = false, motionArchive:File?=null): Source {
+    fun read(c: Context, uri: Uri, signal: CancellationSignal, motion: Boolean, remaining: Long, acquire: Boolean = false, motionArchive:File?=null,completeSample:Boolean=false): Source {
         signal.throwIfCanceled()
         if (!NexusRetainedRead.has(c, uri)) throw SecurityException()
         val limit = when {
             motionArchive!=null -> minOf(remaining,NexusPhoneBudget.spendable(c.cacheDir))
             motion -> minOf(remaining,Runtime.getRuntime().let{(it.maxMemory()-(it.totalMemory()-it.freeMemory())).coerceAtLeast(0)/4})
+            completeSample -> minOf(remaining,Runtime.getRuntime().let{(it.maxMemory()-(it.totalMemory()-it.freeMemory())).coerceAtLeast(0)/4})
             acquire -> minOf(remaining, SAMPLE.toLong())
             else -> remaining
         }
@@ -48,7 +49,7 @@ internal object NexusCreatorEvidence {
                 if (n < 0) break
                 require(n > 0 && n <= limit - count) { "Original exceeds the available Creator input budget" }
                 digest.update(buffer, 0, n)
-                val kept = if (motion) n else minOf(n, SAMPLE - batch.size())
+                val kept = if (motion||completeSample) n else minOf(n, SAMPLE - batch.size())
                 if(staged!=null)staged.write(buffer,0,n) else if (kept > 0) batch.write(buffer, 0, kept)
                 count += n
             }}finally{staged?.close()}

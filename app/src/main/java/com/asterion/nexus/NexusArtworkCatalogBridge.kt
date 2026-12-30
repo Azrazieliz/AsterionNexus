@@ -50,12 +50,53 @@ object NexusArtworkCatalogBridge {
                 val path=checkNotNull(pin.path)
                 val bytes=checkNotNull(pin.bytes)
                 val fsId=checkNotNull(pin.remoteId)
-                val checksum=checkNotNull(pin.checksum)
+                val checksum=checkNotNull(pin.checksum).lowercase(java.util.Locale.ROOT)
+                val sha=checkNotNull(pin.sha256)
+                val assessment=org.json.JSONObject(proof)
+                val suggested=assessment.getString("source")=="prediction"
+                check(assessment.getString("sha256")==sha)
                 val uri=FgTeraboxDocumentsProvider.uriForAccountVersion(account,path,bytes,fsId.toString(),
                     checkNotNull(pin.modified),checksum)
-                NexusCloudOperations.deleteAutomaticallyRated(app,uri,
-                    NexusCloudOperations.Remote(account,fsId,path,bytes,checksum.lowercase(java.util.Locale.ROOT)),
-                    proof,{!keepGoing()},current)
+                val expected=NexusCloudOperations.Remote(account,fsId,path,bytes,checksum)
+                val registry=NexusRegistry(app)
+                fun protected():Boolean{
+                    if(!keepGoing()||!FgTeraboxClient.scopeActive(app,account)||NexusAsterionPackage.supports(path,null))return true
+                    val original=registry.remote(account,fsId)
+                    if(original!=null&&(original.pinned||original.length!=bytes||original.md5.isNotBlank()&&original.md5!=checksum||original.sha256!=sha))return true
+                    if(registry.retainedResultIndex().use{h->
+                        h.readableDatabase.rawQuery("SELECT 1 FROM publication_staging WHERE sha256=?",arrayOf(sha)).use{it.moveToFirst()}
+                    })return true
+                    return !NexusDownloadV11Store(app).use{it.ratingDeletionAllowed(account,fsId,bytes,checksum,suggested)}
+                }
+                // Older Core fingerprints did not preserve an independent
+                // provider MD5/readback receipt. Do not invent one from the
+                // fingerprint. Verify only such a still-low exact original,
+                // once, with the ordinary no-retention cloud readback route.
+                if(!protected()&&current()){
+                    var existing=registry.remote(account,fsId)
+                    if(existing!=null&&existing.path!=path&&registry.hasVerifiedCloudLocation(existing)){
+                        check(NexusCloudOperations.inspectSelected(app,uri)==expected){"Current verified original changed"}
+                        existing=NexusCloudRegisteredRelocation.recovered(app,registry,existing,path)
+                    }
+                    if(existing==null||!registry.hasVerifiedCloudLocation(existing)){
+                        val verified=NexusCloudIdentity.verifySelected(app,uri,path.substringAfterLast('/'),
+                            android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(path.substringAfterLast('.',"").lowercase(java.util.Locale.ROOT))?:"application/octet-stream",
+                            expected,{!keepGoing()},{_,_->})
+                        check(verified.sha256==sha){"Verified original differs from retained Core fingerprint"}
+                    }
+                }
+                fun allowed():Boolean{
+                    if(protected())return false
+                    val original=registry.remote(account,fsId)?:return false
+                    return original.path==path&&registry.hasVerifiedCloudLocation(original)
+                }
+                if(!allowed())false else{
+                    val digest=NexusCorpusProtocol.digest(assessment.put("account",account).put("object",fsId)
+                        .put("modified",pin.modified).put("bytes",bytes).put("md5",checksum))
+                    NexusCloudOperations.deleteAutomaticallyRated(app,uri,
+                        expected,
+                        digest,{!keepGoing()}){allowed()&&current()}.state=="DELETED"
+                }
             }
             // Separately admitted signed E08 frame observations; old image
             // editions make this branch immediately unavailable.

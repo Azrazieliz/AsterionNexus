@@ -99,8 +99,28 @@ object NexusCloudIdentity{
             check(whole&&store.matchesVerifiedBoundOriginal(imageId,actualUri.toString(),scope,path,remote.fsId,
                 remote.bytes,remote.md5)){"Exact bounded recovery is unavailable for this selection"}
         }
+        val registry=NexusRegistry(context)
+        val prior=registry.remote(scope,remote.fsId)
+        val needsReceipt=whole&&(prior==null||prior.path!=path||prior.length!=remote.bytes||prior.md5!=remote.md5||
+            !registry.hasVerifiedCloudLocation(prior))
+        val retainSha:((String)->Unit)?=if(needsReceipt) { sha->
+            try{
+                // NexusVerifiedImageSource already checked the provider MD5,
+                // complete extent, actual stream SHA and same live selection.
+                // The bytes are not staged in Registry and no new download is
+                // needed. Retain the exact positive cloud-only content proof.
+                client.requireScope(scope)
+                checkBinding()
+                registry.registerVerifiedRemote(sha,scope,remote.fsId,path,remote.bytes,remote.md5,
+                    android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(path.substringAfterLast('.',"").lowercase(java.util.Locale.ROOT))?:"application/octet-stream",path.substringAfterLast('/'))
+                registry.resolveCloudObjectRating(scope,remote.fsId,remote.bytes,revision.modified,remote.md5,sha)
+            }catch(e:Exception){
+                if(Thread.currentThread().isInterrupted||e is InterruptedIOException||e is java.util.concurrent.CancellationException)throw e
+                android.util.Log.w("NexusCloudIdentity","Exact original read verified; Registry receipt deferred",e)
+            }
+        }else null
         val stream = analysisRead {
-            NexusVerifiedImageSource(context,client,bound).open(whole&&!parts,byParts=parts,analysis=true){
+            NexusVerifiedImageSource(context,client,bound).open(whole&&!parts,byParts=parts,analysis=true,verifiedRemoteSha=retainSha){
                 current()
                 checkBinding()
             }

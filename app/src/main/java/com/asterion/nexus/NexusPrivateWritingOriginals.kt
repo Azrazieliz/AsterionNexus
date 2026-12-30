@@ -22,7 +22,7 @@ internal object NexusPrivateWritingOriginals {
     private val P = NexusCorpusProtocol
     private const val SCHEMA = "nexus.private-writing-selection/1"
     private const val MAX_POINTER = 4096
-    private const val MAX_ORIGINAL = NexusWritingIntake.MAX_ORIGINAL
+    private fun maximum()=NexusWritingIntake.sourceAllowance()
     private val pointerIO = Any()
 
     internal data class Pin(val role: Role, val sha: String) {
@@ -46,7 +46,7 @@ internal object NexusPrivateWritingOriginals {
     private fun leaf(root: File, pin: Pin) = exact(File(folder(root, pin), pin.sha + ".txt"))
 
     internal fun bytesFor(pin: Pin, raw: ByteArray): ByteArray = raw.also {
-        require(raw.size in 1..MAX_ORIGINAL && P.hex(java.security.MessageDigest.getInstance("SHA-256").digest(raw)) == pin.sha) {
+        require(raw.size in 1..maximum() && P.hex(java.security.MessageDigest.getInstance("SHA-256").digest(raw)) == pin.sha) {
             "The exact saved Writing original is unavailable or changed."
         }
     }
@@ -55,8 +55,9 @@ internal object NexusPrivateWritingOriginals {
         check()
         val file = leaf(root, pin)
         val before = Files.readAttributes(file.toPath(), java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
-        require(before.isRegularFile && before.size() in 1L..MAX_ORIGINAL.toLong())
-        val raw = file.inputStream().use { it.readNBytes(MAX_ORIGINAL + 1) }
+        val allowance=maximum()
+        require(before.isRegularFile && before.size() in 1L..allowance.toLong())
+        val raw = file.inputStream().use { it.readNBytes(Math.addExact(before.size().toInt(),1)) }
         check()
         val after = Files.readAttributes(leaf(root, pin).toPath(), java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
         require(after.isRegularFile && after.size() == before.size() && raw.size.toLong() == before.size() &&
@@ -122,7 +123,7 @@ internal object NexusPrivateWritingOriginals {
         val root = root(c)
         val inputs = Role.entries.map { role ->
             val original = P.utf8(text[role.ordinal])
-            require(original.size in 1..MAX_ORIGINAL && String(original, Charsets.UTF_8) == text[role.ordinal])
+            require(original.size in 1..maximum() && String(original, Charsets.UTF_8) == text[role.ordinal])
             Pin(role, P.digest(text[role.ordinal])) to original
         }
         val pins = inputs.map { it.first }
@@ -152,7 +153,7 @@ internal object NexusPrivateWritingOriginals {
         val root=root(c)
         return Role.entries.map{role->
             val original=P.utf8(text[role.ordinal]);val pin=Pin(role,P.digest(text[role.ordinal]))
-            require(original.size in 1..MAX_ORIGINAL&&String(original,Charsets.UTF_8)==text[role.ordinal])
+            require(original.size in 1..maximum()&&String(original,Charsets.UTF_8)==text[role.ordinal])
             save(root,pin,original,signal)
             NexusWrittenOriginal(locator(c,pin),pin.sha)
         }

@@ -77,7 +77,7 @@ internal object NexusCreatorWriting {
             if (NexusPrivateWritingOriginals.owns(c, uri))
                 NexusCreatorEvidence.readPrivateWriting(c, uri, roles[index], signal)
             else NexusCreatorEvidence.read(c, uri, signal, motion = false,
-                remaining = NexusWritingIntake.MAX_ORIGINAL.toLong(), acquire = true)
+                remaining = NexusWritingIntake.sourceAllowance().toLong(), acquire = true,completeSample=true)
         }
     }
 

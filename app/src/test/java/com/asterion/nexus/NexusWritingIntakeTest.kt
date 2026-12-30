@@ -89,12 +89,33 @@ class NexusWritingIntakeTest {
             assertThrows(NexusCreatorWriting.Invalid::class.java) { intake.authored(rows) }
         }
         reject(emptyList())
-        reject(List(5) { row })
         reject(listOf(row.dropLast(1)))
         for ((i, value) in listOf(0 to "a\nb", 3 to row[2], 1 to row[4], 5 to "",
-            7 to "Unknown", 8 to "é".repeat(128), 9 to row[8], 10 to row[5])) {
+            7 to "Unknown", 9 to row[8], 10 to row[5])) {
             reject(listOf(row.toMutableList().apply { set(i, value) }))
         }
+    }
+    @Test fun extendedAlignedCourseRetainsEveryRoleAndWholeUnicodeField(){
+        val example=text.flatMap{it.trimEnd('\r','\n').lines()}
+        val long= "独立した観測 " + "文".repeat(130)
+        val rows=List(9){i->example.toMutableList().apply{
+            set(0,"Prompt $i");set(1,"$long $i");set(3,"Draft $i");set(4,"Revision $i")
+        }}
+        val documents=intake.authored(rows).map{it.toByteArray(Charsets.UTF_8)}
+        val exact=intake.inspect(refs,documents,limits)
+        assertEquals(9,exact.records);assertTrue(exact.extent>256)
+        val q=intake.request(asset(),refs,documents,limits,exact)
+        assertEquals(84,NexusGenesisWriting.terminal(q))
+        assertEquals(63,q.getJSONArray("samples").length())
+        val arch=q.getJSONObject("proposal").getJSONObject("architecture")
+        assertEquals(exact.extent,arch.getJSONObject("programs").getJSONObject("language-realization")
+            .getJSONObject("inputs").getJSONObject("tokens").getJSONArray("shape").getInt(1))
+        val span=q.getJSONArray("samples").getJSONObject(2*9+8).getJSONObject("fields")
+            .getJSONObject("targets").getJSONArray("values")
+        val expected=(long+" 8").toByteArray(Charsets.UTF_8).map{(it.toInt() and 255)+8}
+        assertEquals(expected,(0 until expected.size).map(span::getInt))
+        assertEquals(2,span.getInt(expected.size))
+        assertEquals(exact.job,NexusGenesisWriting.admit(q,false))
     }
     private fun strings(a: JSONArray) = (0 until a.length()).map { a.getString(it) }
     private fun values(page: JSONObject, field: String): List<Int> {
@@ -167,7 +188,6 @@ class NexusWritingIntakeTest {
         reject(0, text[0].repeat(2).toByteArray())
         reject(1, byteArrayOf(0xc3.toByte(), 10, 65, 10, 66))
         reject(1, raw[3])
-        reject(0, ("é".repeat(128) + "\nA").toByteArray())
         reject(0, "\ufeffFirst\nSecond".toByteArray())
         reject(0, "One\nOne".toByteArray())
         reject(0, "One\nTwo\n\n".toByteArray())

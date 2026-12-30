@@ -10,7 +10,7 @@ const SIDE:usize=32;
 const N:usize=SIDE*SIDE;
 const WRITTEN_TRANSPORT:&str="asterion.written-study-originals/1";
 const WRITTEN_PAGE:usize=1<<20;
-struct WrittenSource{role:&'static str,descriptor:Value,pages:Vec<Value>}
+struct WrittenSource{role:&'static str,descriptor:Value,pages:Vec<Value>,path:std::path::PathBuf}
 fn written_scope(creator:&std::path::Path,witness:&Value)->Result<std::path::PathBuf>{
     let field=|key:&str,prefix:&str|->Result<&str>{
         witness[key].as_str().filter(|name|name.strip_prefix(prefix).is_some_and(|tail|
@@ -46,19 +46,19 @@ fn written_input(q:&Value,creator:&std::path::Path,b:&mut Budget<'_>)->Result<(V
             if !sha.bytes().all(|v|v.is_ascii_digit()||matches!(v,b'a'..=b'f'))||sha.len()!=64||!seen.insert(sha.to_owned()){
                 return Err("E_EVIDENCE: distinct exact held written sources".into())
             }
-            held=held.checked_add(bytes).and_then(|v|v.checked_add(bytes.div_ceil(WRITTEN_PAGE as u64).checked_mul(2048)?)).ok_or("E_LIMIT: complete source memory")?;
+            held=held.checked_add(if role=="meshes"{bytes}else{0}).and_then(|v|v.checked_add(bytes.div_ceil(WRITTEN_PAGE as u64).checked_mul(2048)?)).ok_or("E_LIMIT: complete source memory")?;
             if held.checked_mul(3).is_none_or(|v|v>b.limits.memory_bytes/2){return Err("E_RESOURCE_EXHAUSTED: complete native source study workspace".into())}
             let path=dir.join(format!("{sha}.source"));
             if path.canonicalize()?!=path||!std::fs::symlink_metadata(&path)?.file_type().is_file(){return Err("E_PATH: held written source file".into())}
-            let mut file=std::fs::File::open(path)?;let before=file.metadata()?;
+            let mut file=std::fs::File::open(&path)?;let before=file.metadata()?;
             if before.len()!=bytes{return Err("E_INTEGRITY: held written extent".into())}
-            let mut raw=Vec::new();raw.try_reserve_exact(usize::try_from(bytes)?)?;
+            let mut raw=Vec::new();if role=="meshes"{raw.try_reserve_exact(usize::try_from(bytes)?)?;}
             let mut full=Sha256::new();let mut pages=Vec::new();let mut at=0u64;
             let mut block=vec![0;WRITTEN_PAGE.min(usize::try_from(bytes)?)];
             while at<bytes{
                 b.check()?;let n=usize::try_from((bytes-at).min(WRITTEN_PAGE as u64))?;
                 b.charge(n as u64*8,n as u64)?;file.read_exact(&mut block[..n])?;
-                full.update(&block[..n]);raw.extend_from_slice(&block[..n]);
+                full.update(&block[..n]);if role=="meshes"{raw.extend_from_slice(&block[..n]);}
                 pages.push(json!({"kind":6,"writtenStudyOriginal":sha,"sourceOffset":at,"length":n,
                     "expectedDigest":Digest::chunk(ChunkKind::NATIVE,&block[..n]).to_string(),"expectedSha256":hash(&block[..n])}));
                 at+=n as u64;
@@ -67,15 +67,44 @@ fn written_input(q:&Value,creator:&std::path::Path,b:&mut Budget<'_>)->Result<(V
             if file.read(&mut extra)?!=0||after.len()!=bytes||before.modified()?!=after.modified()?||format!("{:x}",full.finalize())!=sha{
                 return Err("E_INTEGRITY: held written source changed".into())
             }
-            let text=String::from_utf8(raw)?;
-            if text.trim().is_empty(){return Err("E_TYPE: nonempty exact UTF-8 study original".into())}
-            actual.push(json!({"sha256":sha,"text":text}));
-            sources.push(WrittenSource{role,descriptor:row.clone(),pages});
+            if role=="meshes"{
+                let text=String::from_utf8(raw)?;
+                if text.trim().is_empty(){return Err("E_TYPE: nonempty exact UTF-8 study original".into())}
+                actual.push(json!({"sha256":sha,"text":text}));
+            }else{actual.push(row.clone());}
+            sources.push(WrittenSource{role,descriptor:row.clone(),pages,path});
         }
         hydrated[role]=Value::Array(actual);
     }
     if sources.is_empty(){return Err("E_TYPE: empty held written source study".into())}
     Ok((hydrated,sources))
+}
+// Load exactly one checked original for a complete local analytic pass.
+// The native signature and page roots refer to the same immutable source;
+// every reread independently verifies that exact whole-original digest.
+fn read_written_document(source:&WrittenSource,b:&mut Budget<'_>)->Result<Value>{
+    use std::io::Read;
+    let bytes=source.descriptor["bytes"].as_u64().filter(|v|*v>0&&*v<=b.limits.memory_bytes/4)
+        .ok_or("E_RESOURCE_EXHAUSTED: one exact written source workspace")?;
+    if !std::fs::symlink_metadata(&source.path)?.file_type().is_file()||source.path.canonicalize()?!=source.path{
+        return Err("E_PATH: held written original changed".into())
+    }
+    let mut file=std::fs::File::open(&source.path)?;
+    if file.metadata()?.len()!=bytes{return Err("E_INTEGRITY: held written source extent".into())}
+    let mut raw=Vec::new();raw.try_reserve_exact(usize::try_from(bytes)?)?;let mut hash=Sha256::new();
+    let mut block=vec![0;WRITTEN_PAGE.min(bytes as usize)];let mut at=0u64;
+    while at<bytes{
+        b.check()?;let n=usize::try_from((bytes-at).min(WRITTEN_PAGE as u64))?;
+        b.charge(n as u64*8,n as u64)?;file.read_exact(&mut block[..n])?;
+        hash.update(&block[..n]);raw.extend_from_slice(&block[..n]);at+=n as u64;
+    }
+    let mut extra=[0];if file.read(&mut extra)?!=0||file.metadata()?.len()!=bytes||
+        format!("{:x}",hash.finalize())!=nonempty(&source.descriptor,"sha256")?{
+        return Err("E_INTEGRITY: held written source changed during analysis".into())
+    }
+    let text=String::from_utf8(raw)?;
+    if text.trim().is_empty(){return Err("E_TYPE: nonempty exact UTF-8 study original".into())}
+    Ok(json!({"sha256":source.descriptor["sha256"],"text":text}))
 }
 fn written_output(em:&mut Emitter<'_>,sources:&[WrittenSource],role:&str,evidence:&mut BTreeSet<String>,b:&mut Budget<'_>)->Result<Value>{
     let mut rows=Vec::new();
@@ -1500,7 +1529,10 @@ impl NativeSession{
                 "priorSemanticObservationsRetainedInParent":true,"independentlyAccepted":false,
                 "selectedByMeasuredComparison":no_regression,"intakeBatch":q["intakeBatch"]});
         }
-        let mut relations=crate::knowledge_relations::discover(&q["written"],brief,b)?;
+        let paged_writing=held_sources.as_ref().map(|(_,sources)|sources.iter().filter(|s|s.role=="written").collect::<Vec<_>>()).unwrap_or_default();
+        let mut relations=if paged_writing.is_empty(){crate::knowledge_relations::discover(&q["written"],brief,b)?}
+            else{crate::knowledge_relations::discover_loaded(paged_writing.len(),brief,b,&mut |i,b|
+                read_written_document(paged_writing[i],b).map(std::borrow::Cow::Owned))?};
         if !relations.is_null()&&!matches!(profile,"K01"|"K02"|"K03"){
             return Err("E_TYPE: unsupported written study role".into())
         }
@@ -1522,8 +1554,10 @@ impl NativeSession{
             // Directly compare observed writing against the same E09 space
             // as these projections. Exclude authored directives and record
             // the runner-up. A positive margin conveys no identity authority.
-            for document in q["written"].as_array().into_iter().flatten().filter(|_|!independent){
-                let link=survey.compare(document,&rows[..train],limit,b,|part,b|{
+            for (i,document) in q["written"].as_array().into_iter().flatten().enumerate().filter(|_|!independent){
+                let held=if paged_writing.is_empty(){std::borrow::Cow::Borrowed(document)}
+                    else{std::borrow::Cow::Owned(read_written_document(paged_writing[i],b)?)};
+                let link=survey.compare(&held,&rows[..train],limit,b,|part,b|{
                     let goal=self.invoke_metered(&json!({"operation":context,"inputs":{"text":part}}),b,cancel.clone())?;
                     let tokens=goal["result"]["tokenCount"].as_u64().ok_or("E_INTEGRITY: written observation tokens")?;
                     mean_feature(&goal["result"]["context"],Some(usize::try_from(tokens)?),b)
@@ -1729,6 +1763,7 @@ impl NativeSession{
             *chunk=descriptor;
         }
         chunks.extend(tracks.into_iter().flatten());
+        drop(paged_writing);
         if let Some((_,sources))=held_sources{for source in sources{chunks.extend(source.pages);}}
         result["chunks"]=Value::Array(chunks);
         b.output(&result)?;Ok(result)

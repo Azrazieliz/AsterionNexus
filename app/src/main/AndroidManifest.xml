@@ -143,6 +143,8 @@
         </receiver>
         <service android:name="com.asterion.nexus.NexusDownloadV11WakeJob"
             android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE"/>
+        <service android:name="com.asterion.nexus.NexusDownloadV11LocalBookPreparationJob"
+            android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE"/>
         <service android:name="com.asterion.nexus.NexusDownloadV11UserTransferJob"
             android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE"/>
         <receiver android:name="com.asterion.nexus.NexusDownloadV11UserTransferCancel" android:exported="false"/>

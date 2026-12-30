@@ -22,6 +22,14 @@ internal object NexusGenesisWriting {
     private fun source(q:JSONObject)=q.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
     fun approval(q:JSONObject)=NexusGenesisInput.hash(source(q).getString("approvalBinding"))
 
+    fun terminal(request:JSONObject):Int{
+        val samples=request.getJSONArray("samples")
+        require(samples.length()>0&&samples.length()%roles.size==0)
+        val records=samples.length()/roles.size
+        val expected=NexusWritingIntake.courseSteps(records)
+        require(p.integer(request.getJSONObject("proposal").getJSONObject("acquisition"),"steps",1,10_000_000).toInt()==expected)
+        return expected
+    }
     fun admit(request:JSONObject,stored:Boolean):String {
         val id=request.getString("job")
         val uuid=UUID.fromString(id)
@@ -77,12 +85,12 @@ internal object NexusGenesisWriting {
         val originals=auth.getJSONArray("originals").texts()
         require(originals.toSet().size==4&&originals==studies.map{p.digest(content.get(it) as String)})
         val recipe=proposal.getJSONObject("acquisition")
-        p.integer(recipe,"steps",STEPS.toLong(),STEPS.toLong())
+        val terminal=terminal(request)
         p.integer(recipe,"checkpoint_every",SLICE.toLong(),SLICE.toLong())
         val schedule=recipe.getJSONArray("stages")
         val components=source.getJSONArray("acquisitionComponents")
         require(schedule.length()==roles.size&&components.length()==roles.size)
-        val sparse=NexusTextSpecialistSchedule.derive(request,roles,STEPS)
+        val sparse=NexusTextSpecialistSchedule.derive(request,roles,terminal)
         val exactWeights=NexusTextSpecialistSchedule.weights(request)
         require(exactWeights==List(roles.size){1}||sparse!=null&&exactWeights==sparse.weights)
         for((i,role)in roles.withIndex()){
@@ -92,7 +100,8 @@ internal object NexusGenesisWriting {
         }
         val rows=request.getJSONArray("samples")
         val records=rows.length()/roles.size
-        require(records in 1..4&&rows.length()==records*roles.size)
+        require(records>0&&rows.length()==records*roles.size)
+        if(records>4)require(exactWeights==List(roles.size){1}){"Every extended course must visit all records of every role."}
         for(i in 0 until rows.length()){
             val sample=rows.getJSONObject(i)
             val stage=sample.getString("stage")
@@ -108,7 +117,7 @@ internal object NexusGenesisWriting {
                     val literal=content.getString("language").split('\n')[(i%records)*2+1]
                     val expected=p.utf8(NexusWritingNarrativeLesson.parserPrefix(literal)).map{(it.toInt() and 255)+8}
                     val values=fields.getJSONObject("targets").getJSONArray("values")
-                    require(values.length()==256&&(0 until values.length()).all{j->values.getInt(j)==(expected.getOrNull(j)?:-100)})
+                    require(values.length()>=256&&(0 until values.length()).all{j->values.getInt(j)==(expected.getOrNull(j)?:-100)})
                 }
             }
         }
@@ -138,21 +147,22 @@ internal object NexusGenesisWriting {
 
     /** Equal weights, seven distinct ordered programs. Bind the latest
      * reported observation to its stage-local cursor, not the global step. */
-    internal fun cursors(step:Int):List<Int>{
-        require(step in SLICE..STEPS&&step%SLICE==0)
+    internal fun cursors(step:Int,terminal:Int=STEPS):List<Int>{
+        require(step in SLICE..terminal&&step%SLICE==0)
         return roles.indices.map{(step+roles.lastIndex-it)/roles.size}
     }
     fun checkpoint(q:JSONObject,row:JSONObject,step:Int,requestSha:String,signer:String,prior:String?,
                    matrices:NexusMatrixDeviceCheck.Ledger=NexusMatrixDeviceCheck.Ledger()){
-        require(step in SLICE..STEPS&&step%SLICE==0)
+        val terminal=terminal(q)
+        require(step in SLICE..terminal&&step%SLICE==0)
         val schedule=q.getJSONObject("proposal").optJSONObject("acquisition")?.let{
             NexusTextSpecialistSchedule.cursor(NexusTextSpecialistSchedule.weights(q),step)
         }
-        val counts=schedule?.counts?:cursors(step)
+        val counts=schedule?.counts?:cursors(step,terminal)
         require(row.get("schema")=="asterion.initial-native-progress/2"&&row.get("storage")=="native-spans"&&
             row.get("phase")=="private-component-acquisition"&&row.get("profile")=="E07"&&row.get("job")==q.get("job")&&
             row.getLong("maximumStorageBytes")==NexusCreatorSpans.maximum(q)&&row.get("acquisitionPerformed")==true&&
-            row.get("complete")== (step==STEPS)&&row.get("signerSha256")==signer&&row.get("requestSha256")==requestSha&&
+            row.get("complete")== (step==terminal)&&row.get("signerSha256")==signer&&row.get("requestSha256")==requestSha&&
             row.get("sourceRevision")==requestSha&&row.get("previousSha256")== (prior?:JSONObject.NULL))
         for(field in listOf("qualityVerified","packageCreated","accepted","canonicalWrite","sealedTruthConsumed"))
             require(row.get(field)==false)
@@ -179,8 +189,8 @@ internal object NexusGenesisWriting {
         require(names.isNotEmpty()&&keys(checkpoint.getJSONObject("parameters"))==names&&keys(tensor)==names&&
             names.all{p.sha.matches(tensor.getString(it))}&&moved.all{it in names}&&
             row.getJSONArray("changedParameters").texts().all{it in names}&&row.get("gradientMovement")==moved.isNotEmpty())
-        NexusTextSpecialistSchedule.derive(q,roles,STEPS)?.let{
-            NexusTextSpecialistSchedule.verifyReadback(it,row,index,step==STEPS)
+        NexusTextSpecialistSchedule.derive(q,roles,terminal)?.let{
+            NexusTextSpecialistSchedule.verifyReadback(it,row,index,step==terminal)
         }
     }
 }
