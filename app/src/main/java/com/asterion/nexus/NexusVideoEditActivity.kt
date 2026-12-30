@@ -36,10 +36,55 @@ class NexusVideoEditActivity:ComponentActivity(){
         internal fun openSelection(context:Context,ids:List<String>,title:String,locations:List<Long>,
                                    automatic:Boolean=false,autoExport:Boolean=false){
             require(locations.isEmpty() || locations.size==ids.size && locations.all{it>0})
-            (context as? android.app.Activity)?.let{pendingCloudOrders.remove(it)}
+            val activity=generateSequence(context){current->
+                (current as? android.content.ContextWrapper)?.baseContext?.takeUnless{next->next===current}
+            }.filterIsInstance<android.app.Activity>().firstOrNull()
+            activity?.let{pendingCloudOrders.remove(it)}
+            if(ids.size>1&&activity!=null&&(autoExport||NexusEpisodeOrder.validTitle(title.trim()))){
+                val selection=ids.toList();val exact=locations.toList()
+                retainOrder(activity,"registered_order",automatic,autoExport){
+                    NexusAssemblyRequest(title.trim().ifBlank{if(automatic)"Assembled episodes" else "Edited video"},selection,locations=exact)
+                }
+                return
+            }
+            if(ids.size>100){
+                Toast.makeText(context,"Open this order through Episode assembly and choose a valid output title.",Toast.LENGTH_LONG).show();return
+            }
             context.startActivity(Intent(context,NexusVideoEditActivity::class.java)
                 .putExtra("source_locations",locations.toLongArray())
                 .putStringArrayListExtra("sources",ArrayList(ids)).putExtra("title",title).putExtra("automatic",automatic).putExtra("auto_export",autoExport))
+        }
+        private fun retainOrder(context:android.app.Activity,key:String,automatic:Boolean,autoExport:Boolean,
+                                stillSelected:()->Boolean={true},request:()->NexusAssemblyRequest){
+            val lifecycle=(context as? androidx.lifecycle.LifecycleOwner)?.lifecycle
+            if(lifecycle==null){
+                Toast.makeText(context,"Reopen the selected episodes in Library.",Toast.LENGTH_LONG).show();return
+            }
+            fun canDispatch()=!context.isFinishing&&!context.isDestroyed&&
+                lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)&&stillSelected()
+            if(!canDispatch())return
+            val ticket=Any();pendingCloudOrders[context]=ticket
+            val observer=androidx.lifecycle.LifecycleEventObserver{_,event->
+                if(event==androidx.lifecycle.Lifecycle.Event.ON_PAUSE&&pendingCloudOrders[context]===ticket)
+                    pendingCloudOrders.remove(context)
+            }
+            lifecycle.addObserver(observer)
+            val app=context.applicationContext
+            Thread{
+                val result=runCatching{NexusAssemblyRequests.save(app,request())}
+                context.runOnUiThread{
+                    lifecycle.removeObserver(observer)
+                    if(pendingCloudOrders[context]!==ticket)return@runOnUiThread
+                    pendingCloudOrders.remove(context)
+                    if(!canDispatch())return@runOnUiThread
+                    result.onSuccess{pin->
+                        context.startActivity(Intent(context,NexusVideoEditActivity::class.java)
+                            .putExtra(key,pin).putExtra("automatic",automatic).putExtra("auto_export",autoExport))
+                    }.onFailure{
+                        Toast.makeText(context,it.message?:"This episode order could not be saved.",Toast.LENGTH_LONG).show()
+                    }
+                }
+            }.start()
         }
         internal fun openCloud(context:android.app.Activity,files:List<NexusFileOpen.PlaybackItem>,title:String,
                                automatic:Boolean,autoExport:Boolean,stillSelected:()->Boolean={true}){
@@ -50,47 +95,13 @@ class NexusVideoEditActivity:ComponentActivity(){
                 return
             }
             if(files.size>1){
-                val lifecycle=(context as? androidx.lifecycle.LifecycleOwner)?.lifecycle
-                if(lifecycle==null){
-                    Toast.makeText(context,"Reopen the selected episodes in Library.",Toast.LENGTH_LONG).show()
-                    return
-                }
-                fun canDispatchEpisodeOrder()=!context.isFinishing&&!context.isDestroyed&&
-                    lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)&&stillSelected()
-                if(!canDispatchEpisodeOrder())return
-                val ticket=Any()
-                pendingCloudOrders[context]=ticket
-                val observer=androidx.lifecycle.LifecycleEventObserver{_,event->
-                    if(event==androidx.lifecycle.Lifecycle.Event.ON_PAUSE&&pendingCloudOrders[context]===ticket)
-                        pendingCloudOrders.remove(context)
-                }
-                lifecycle.addObserver(observer)
-                // Large queues must not cross Binder as hundreds of cloud
-                // URIs and revision strings. The Activity restores only a
-                // rehashed app-private order, including on process recreation.
+                // Complete cloud selections are also app-private orders.
                 val selected=files.toList()
-                val app=context.applicationContext
-                Thread{
-                    val result=runCatching{
-                        val request=NexusAssemblyRequest(title,emptyList(),selected.map{
-                            NexusAssemblyRequest.Remote(it.uri().toString(),it.name(),it.mime(),it.identity())
-                        })
-                        NexusAssemblyRequests.save(app,request)
-                    }
-                    context.runOnUiThread{
-                        lifecycle.removeObserver(observer)
-                        if(pendingCloudOrders[context]!==ticket)return@runOnUiThread
-                        pendingCloudOrders.remove(context)
-                        if(!canDispatchEpisodeOrder())return@runOnUiThread
-                        result.onSuccess{pin->
-                            context.startActivity(Intent(context,NexusVideoEditActivity::class.java)
-                                .putExtra("cloud_order",pin).putExtra("automatic",automatic)
-                                .putExtra("auto_export",autoExport))
-                        }.onFailure{
-                            Toast.makeText(context,it.message?:"This episode order could not be saved.",Toast.LENGTH_LONG).show()
-                        }
-                    }
-                }.start()
+                retainOrder(context,"cloud_order",automatic,autoExport,stillSelected){
+                    NexusAssemblyRequest(title,emptyList(),selected.map{
+                        NexusAssemblyRequest.Remote(it.uri().toString(),it.name(),it.mime(),it.identity())
+                    })
+                }
                 return
             }
             context.startActivity(Intent(context,NexusVideoEditActivity::class.java)
@@ -238,25 +249,28 @@ class NexusVideoEditActivity:ComponentActivity(){
             }
             return
         }
-        val pin=intent.getStringExtra("cloud_order")
+        val cloudOrder=intent.getStringExtra("cloud_order")
+        val registeredOrder=intent.getStringExtra("registered_order")
+        if(cloudOrder!=null&&registeredOrder!=null){finish();return}
+        val pin=cloudOrder?:registeredOrder
         if(pin==null){openEditor(state,null);return}
         setContentView(TextView(this).apply{text="Checking episode order…";gravity=android.view.Gravity.CENTER})
         initialTask=worker.submit{
             val restored=runCatching{
-                NexusAssemblyRequests.read(applicationContext,pin).also{require(it.cloud.isNotEmpty())}
+                NexusAssemblyRequests.read(applicationContext,pin).also{require((cloudOrder!=null)==it.cloud.isNotEmpty())}
             }
             runOnUiThread{
                 if(isFinishing || isDestroyed || cancel.get())return@runOnUiThread
                 restored.onSuccess{order->openEditor(state,order)}.onFailure{
-                    Toast.makeText(this,"Reopen the original cloud episode selection.",Toast.LENGTH_LONG).show()
+                    Toast.makeText(this,"Reopen the exact original episode selection.",Toast.LENGTH_LONG).show()
                     finish()
                 }
             }
         }
     }
     private fun openEditor(state:Bundle?,pinned:NexusAssemblyRequest?,retained:NexusTimelineHistory.Reopen?=null){
-        val registeredIds=retained?.selection?.originals?.map{it.sha}?:intent.getStringArrayListExtra("sources").orEmpty()
-        val registeredLocations=retained?.selection?.originals?.map{it.location}?:intent.getLongArrayExtra("source_locations")?.toList().orEmpty()
+        val registeredIds=retained?.selection?.originals?.map{it.sha}?:pinned?.ids?:intent.getStringArrayListExtra("sources").orEmpty()
+        val registeredLocations=retained?.selection?.originals?.map{it.location}?:pinned?.locations?:intent.getLongArrayExtra("source_locations")?.toList().orEmpty()
         if(registeredLocations.isNotEmpty() && (registeredLocations.size!=registeredIds.size ||
             registeredLocations.any{it<=0})){finish();return}
         val cloudUris=pinned?.cloud?.map{it.uri}?:intent.getStringArrayListExtra("cloud_uris").orEmpty()
@@ -266,11 +280,11 @@ class NexusVideoEditActivity:ComponentActivity(){
         val cloud=cloudUris.isNotEmpty()
         if(retained!=null && cloud){finish();return}
         if(cloud){
-            if(cloudUris.size>100||cloudNames.size!=cloudUris.size||
+            if(cloudNames.size!=cloudUris.size||
                 cloudTypes.size!=cloudUris.size||cloudIdentities.size!=cloudUris.size||
                 cloudUris.any{android.net.Uri.parse(it).authority!=com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY}||
                 cloudTypes.any{!it.startsWith("video/")}){finish();return}
-        }else if(registeredIds.isEmpty()||registeredIds.size>100){finish();return}
+        }else if(registeredIds.isEmpty()){finish();return}
         if(retained==null&&intent.getBooleanExtra("automatic",false)&&intent.getBooleanExtra("auto_export",false)){
             // Only the observer belongs to this Activity. Leaving it must
             // not cancel staging, the verified assembly or its publication.
@@ -285,6 +299,10 @@ class NexusVideoEditActivity:ComponentActivity(){
             }
             setContent{NexusSkin{NexusEpisodeRun(order,state!=null){finish()}}}
             return
+        }
+        if((if(cloud)cloudUris.size else registeredIds.size)>100){
+            Toast.makeText(this,"Manual timeline review currently supports up to 100 originals. Complete automatic assembly is available for larger selections.",Toast.LENGTH_LONG).show()
+            finish();return
         }
         NexusVideoInputs.begin(applicationContext);lease=true
         val layout=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(16,16,16,16);setBackgroundColor(NexusViewRoles.CANVAS)}

@@ -59,6 +59,7 @@ internal object NexusEpisodeMembership {
                 members+=Member(episode.season,episode.number,source.sha256,source.locationId,source.displayName,spans)
             }
         }
+        NexusEpisodeResources.rows(members.size,1024L,"Complete episode membership")
         val plan=NexusEpisodeOrder.plan(members.map{it.name})
         val series=plan.outputTitle?:return
         if(!plan.recognized)return
@@ -86,7 +87,9 @@ internal object NexusEpisodeMembership {
         if(output.sourceKind!="nexus-assembly")return null
         return runCatching{
             val journal=NexusEpisodeOutput.journal(NexusRegistry(context),output,null)
-            val proof=JSONObject(String(AtomicFile(File(context.filesDir,"nexus-assemblies/"+journal+".json")).readFully(),Charsets.UTF_8))
+            val proof=AtomicFile(File(context.filesDir,"nexus-assemblies/"+journal+".json")).openRead().use{
+                JSONObject(String(NexusEpisodeResources.readReceipt(it,"Retained episode renderer journal"),Charsets.UTF_8))
+            }
             check(proof.getString("state")=="INDEXED"&&proof.getString("output_sha256")==output.sha256)
             val rows=proof.getJSONArray("sources")
             val pins=proof.getJSONArray("source_locations")
@@ -108,7 +111,7 @@ internal object NexusEpisodeMembership {
     fun read(context:Context,output:NexusRegistry.Item):Assembly? {
         val target=file(context,output)
         if(!target.baseFile.isFile)return recoverExact(context,output)
-        val data=JSONObject(String(target.readFully(),Charsets.UTF_8))
+        val data=target.openRead().use{JSONObject(String(NexusEpisodeResources.readReceipt(it,"Episode membership"),Charsets.UTF_8))}
         check(data.getString("schema")=="nexus-episode-membership/1"&&data.getString("output")==output.sha256&&
             data.getLong("location")==output.locationId)
         val rows=data.getJSONArray("episodes")

@@ -43,7 +43,7 @@ internal object NexusEpisodeFallback {
     private fun identity(title:String,ids:List<String>)="assembly-v2:"+title.trim()+":"+ids.joinToString(",")
     private fun receipt(context:Context,title:String,ids:List<String>):AtomicFile{
         require(title.trim().length in 1..150&&title.none{it=='/'||it=='\\'||it.isISOControl()}&&
-            ids.size in 2..100&&ids.distinct().size==ids.size&&ids.all{it.matches(Regex("[a-f0-9]{64}"))})
+            ids.size>=2&&ids.distinct().size==ids.size&&ids.all{it.matches(Regex("[a-f0-9]{64}"))})
         val dir=File(context.filesDir,"nexus-assemblies").canonicalFile
         check(dir.isDirectory||dir.mkdirs()||dir.isDirectory)
         return AtomicFile(File(dir,NexusOriginalStore.sourceKey(identity(title,ids))+".transcode.json"))
@@ -124,16 +124,7 @@ internal object NexusEpisodeFallback {
     fun load(context:Context,title:String,ids:List<String>):Plan?{
         val file=receipt(context,title,ids)
         val bytes=try{file.openRead().use{input->
-            val limit=NexusEpisodeProofReceipt.MAX_PLAN_BYTES
-            val out=java.io.ByteArrayOutputStream()
-            val block=ByteArray(8192)
-            while(true){
-                val n=input.read(block)
-                if(n<0)break
-                require(n<=limit-out.size()){"Assembly plan exceeds its retained extent"}
-                out.write(block,0,n)
-            }
-            out.toByteArray()
+            NexusEpisodeResources.readReceipt(input,"Retained automatic assembly plan")
         }}catch(_:FileNotFoundException){return null}
         return decode(JSONObject(bytes.toString(Charsets.UTF_8)),title,ids)
     }
@@ -191,9 +182,11 @@ internal object NexusEpisodeFallback {
         if(exact.length()>0)value.put("exact_cuts",exact)
         if(decoded!=null)value.put("decoded_cuts",decoded)
         val plan=decode(value,title,ids)
-        require(plan.evidence.length<=NexusEpisodeProofReceipt.MAX_REVIEW_CHARS)
-        val bytes=value.toString().toByteArray(Charsets.UTF_8)
-        require(bytes.size<=NexusEpisodeProofReceipt.MAX_PLAN_BYTES)
+        NexusEpisodeResources.requireHeap(Math.multiplyExact(plan.evidence.length.toLong(),12L),"Automatic assembly evidence")
+        val encoded=value.toString()
+        NexusEpisodeResources.requireHeap(Math.multiplyExact(encoded.length.toLong(),6L),"Automatic assembly manifest")
+        val bytes=encoded.toByteArray(Charsets.UTF_8)
+        require(bytes.size.toLong()<=NexusPhoneBudget.spendable(context.filesDir)){"Not enough private space to retain the complete assembly plan"}
         if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Assembly cancelled")
         val file=receipt(context,title,ids);val stream=file.startWrite()
         try{stream.write(bytes);file.finishWrite(stream)}

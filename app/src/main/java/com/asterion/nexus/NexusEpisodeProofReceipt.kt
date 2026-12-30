@@ -12,7 +12,8 @@ internal object NexusEpisodeProofReceipt {
     const val MAX_REVIEW_CHARS=512*1024
     const val MAX_PLAN_BYTES=1024*1024
     fun exact(rows:JSONArray,durations:Map<String,Long>):NexusCombinedEpisodeTimeline.Exact{
-        require(rows.length()<=400&&rows.toString().length<=MAX_REVIEW_CHARS)
+        NexusEpisodeResources.rows(rows.length(),2048L,"Exact episode proof roster")
+        NexusEpisodeResources.requireHeap(Math.multiplyExact(rows.toString().length.toLong(),8L),"Exact episode proof text")
         val proofs=ArrayList<NexusCombinedEpisodeTimeline.Proof>()
         for(i in 0 until rows.length()){
             val row=rows.getJSONObject(i)
@@ -37,7 +38,8 @@ internal object NexusEpisodeProofReceipt {
 
     fun requireValid(clips:List<NexusVideoExport.Clip>,durations:Map<String,Long>,rows:JSONArray,muted:Boolean,
                      ownerEdit:Boolean=false){
-        require(rows.length()<=600&&rows.toString().length<=MAX_REVIEW_CHARS)
+        NexusEpisodeResources.rows(rows.length(),2048L,"Episode review proof roster")
+        NexusEpisodeResources.requireHeap(Math.multiplyExact(rows.toString().length.toLong(),8L),"Episode review proof text")
         val exactRows=JSONArray();val decoded=JSONArray();val reviewed=JSONArray()
         for(i in 0 until rows.length()){
             val row=rows.getJSONObject(i)

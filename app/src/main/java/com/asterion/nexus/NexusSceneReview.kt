@@ -208,7 +208,15 @@ internal object NexusSceneReview {
     }
     fun scan(context:Context,sources:List<NexusVideoExport.Source>,stop:()->Boolean={false},
              includeShotEvidence:Boolean=true,progress:(Int,Int)->Unit={_,_->}):List<Group>{
-        require(sources.size in 2..100&&sources.map{it.item.sha256}.distinct().size==sources.size)
+        require(sources.size>=2&&sources.map{it.item.sha256}.distinct().size==sources.size)
+        // The optional coarse visual comparison is limited by its actual
+        // decoded observation population, not by an episode count. When
+        // workspace is unavailable automatic assembly keeps full footage.
+        val frames=sources.fold(0L){count,source->
+            Math.addExact(count,Math.multiplyExact(2L,Math.floorDiv(Math.addExact(min(WINDOW,source.duration/4),STEP-1),STEP)))
+        }
+        NexusEpisodeResources.requireHeap(Math.addExact(Math.multiplyExact(frames,WIDTH.toLong()*HEIGHT*4L+192L),
+            Math.multiplyExact(sources.size.toLong(),4096L)),"Optional complete scene observations")
         val early=mutableListOf<List<Frame>>()
         val late=mutableListOf<List<Frame>>()
         for((index,source) in sources.withIndex()){

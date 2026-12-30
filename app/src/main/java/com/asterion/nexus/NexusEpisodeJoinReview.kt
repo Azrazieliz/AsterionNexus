@@ -68,7 +68,7 @@ internal object NexusEpisodeJoinReview {
             }else{
                 require(row.optString("join_validation")==NexusEpisodeJoinReadback.METHOD)
                 row.getJSONArray("reopened_intervals").also{
-                    require(clips.length() in 2..300 && it.length()==clips.length())
+                    require(clips.length()>=2 && it.length()==clips.length())
                 }
             }
             duration=Math.multiplyExact(row.getLong("duration_ms"),1000L)
@@ -94,7 +94,7 @@ internal object NexusEpisodeJoinReview {
             require(row.optString("join_validation")=="exact-av-boundary-pts/1")
             duration=row.getLong("duration_us")
             val sources=row.getJSONArray("sources")
-            require(sources.length() in 2..100)
+            require(sources.length()>=2)
             for(i in 0 until sources.length()){
                 val source=sources.getJSONObject(i)
                 val kept=source.getJSONArray("source_keep_ranges_us")
@@ -153,23 +153,37 @@ internal object NexusEpisodeJoinReview {
         require(NexusAssemblyRequest.HEX.matches(id) && NexusAssemblyRequest.HEX.matches(output))
         val parent=File(app.filesDir,if(encoded)"nexus-video-projects" else "nexus-assemblies")
         val row=AtomicFile(File(parent,id+".json")).openRead().use {
-            require(it.channel.size() in 1L..NexusEpisodeProofReceipt.MAX_REVIEW_CHARS*8L)
-            JSONObject(it.bufferedReader().readText())
+            JSONObject(String(NexusEpisodeResources.readReceipt(it,"Episode join journal"),Charsets.UTF_8))
         }
         require(row.getString("state")=="INDEXED" && row.getString("title")==order.title)
         val spans=intervals(row,encoded)
         val ids=spans.map{it.sha}.distinct()
         require(ids.size==order.count && (order.ids.isEmpty() || order.ids==ids))
+        // New jobs carry no roster in WorkData. Recover the exact location
+        // sequence from the same verified renderer journal and validate it
+        // against the hash-bound ordered source/output commitment. Legacy
+        // jobs with explicit arrays still have to match those exact pins.
+        val resolved=if(binding!=null&&locations.isEmpty()){
+            val rows=row.getJSONArray("source_locations")
+            require(rows.length()==ids.size)
+            val bySha=linkedMapOf<String,Long>()
+            for(i in 0 until rows.length()){
+                val pin=rows.getJSONObject(i)
+                require(bySha.put(pin.getString("sha256"),pin.getLong("location"))==null)
+            }
+            require(bySha.keys==ids.toSet())
+            ids.map{bySha.getValue(it)}
+        }else locations
         if(binding!=null) {
-            require(order.locations.isEmpty() || order.locations==locations)
-            require(binding==NexusAssemblyAdmission.joinBinding(NexusAssemblyRequest.digest(order.bytes()),
-                ids,locations,output,id,encoded))
+            require(order.locations.isEmpty() || order.locations==resolved)
+            require(binding==NexusAssemblyAdmission.joinBinding(order.pin(),
+                ids,resolved,output,id,encoded))
         } else {
             // Pre-location SHA manifests still identify their exact bytes.
             // Cloud names and counts alone never establish the resolved SHA.
-            require(order.ids==ids && order.locations.isEmpty() && locations.isEmpty())
+            require(order.ids==ids && order.locations.isEmpty() && resolved.isEmpty())
         }
-        requireLocations(row,ids,locations,encoded)
+        requireLocations(row,ids,resolved,encoded)
         val identity=if(encoded)"video-edl-v2:"+id else {
             val value=NexusEpisodeAssembly.identity(order.title,ids,row.optJSONArray("source_locations"))
             require(row.getString("project_id")==id && NexusOriginalStore.sourceKey(value)==id)
@@ -182,7 +196,7 @@ internal object NexusEpisodeJoinReview {
         require(item.locationId==issued.locationId && item.sha256==output && proof.sha256()==output &&
             proof.bytes()==item.length && item.length==issued.length)
         val pins=linkedMapOf<String,Pair<Long,String>>()
-        if(locations.isNotEmpty()){
+        if(resolved.isNotEmpty()){
             val all=row.getJSONArray("source_locations")
             for(i in ids.indices){
                 val source=all.getJSONObject(i)

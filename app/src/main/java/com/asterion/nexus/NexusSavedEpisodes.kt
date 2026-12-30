@@ -103,7 +103,7 @@ internal object NexusSavedEpisodes {
         val spans=if(saved.encoded)NexusEpisodeJoinReview.savedEdit(row,id,saved.origin)
             else NexusEpisodeJoinReview.intervals(row,false)
         val ids=spans.map{it.sha}.distinct()
-        require(ids.size in 1..100 && (saved.encoded || ids.size>=2) && output.sha256 !in ids)
+        require(ids.isNotEmpty() && (saved.encoded || ids.size>=2) && output.sha256 !in ids)
         val locations=row.getJSONArray("source_locations")
         require(locations.length()==ids.size)
         val pins=LinkedHashMap<String,Pair<Long,String>>()
@@ -145,11 +145,14 @@ internal object NexusSavedEpisodes {
         val kind=if(saved.encoded)"timeline-export" else "exact-packet-assembly"
         // The exporter links by distinct source, not by clip count.
         val relation=if(saved.encoded && ids.size==1)"derived_from" else "assembled_from"
-        val args=listOf(item.sha256,NexusOriginalStore.sourceKey(kind),relation)+ids
-        val count=db.rawQuery("""SELECT count(DISTINCT source_sha) FROM content_relations
-            WHERE output_sha=? AND operation=? AND kind=?
-            AND source_sha IN (${ids.joinToString(","){"?"}})""",args.toTypedArray()).use{
-            check(it.moveToFirst());it.getInt(0)
+        var count=0
+        for(page in ids.chunked(100)){
+            val args=listOf(item.sha256,NexusOriginalStore.sourceKey(kind),relation)+page
+            count=Math.addExact(count,db.rawQuery("""SELECT count(DISTINCT source_sha) FROM content_relations
+                WHERE output_sha=? AND operation=? AND kind=?
+                AND source_sha IN (${page.joinToString(","){"?"}})""",args.toTypedArray()).use{
+                check(it.moveToFirst());it.getInt(0)
+            })
         }
         check(count==ids.size)
     }
@@ -158,12 +161,7 @@ internal object NexusSavedEpisodes {
         require(file.canonicalFile==file && Files.isRegularFile(file.toPath(),LinkOption.NOFOLLOW_LINKS))
         // Do not let AtomicFile.openRead remove a concurrent writer's .new.
         return file.inputStream().use{input->
-            val size=input.channel.size()
-            require(size in 1L..NexusEpisodeProofReceipt.MAX_REVIEW_CHARS*8L)
-            val data=ByteArray(size.toInt())
-            java.io.DataInputStream(input).readFully(data)
-            check(input.read()==-1)
-            data
+            NexusEpisodeResources.readReceipt(input,"Saved episode receipt")
         }
     }
 

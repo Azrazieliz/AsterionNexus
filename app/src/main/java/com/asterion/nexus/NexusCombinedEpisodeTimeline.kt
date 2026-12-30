@@ -45,14 +45,17 @@ internal object NexusCombinedEpisodeTimeline {
     }
     fun coverage(timeline:List<NexusSceneCutPolicy.Range>,durations:Map<String,Long>):Boolean{
         if(timeline.any{it.sha !in durations||it.end>durations.getValue(it.sha)})return false
+        val bySource=timeline.groupBy{it.sha}
         return durations.all{(id,duration)->
-            val rows=timeline.filter{it.sha==id}
+            val rows=bySource[id].orEmpty()
             rows.size in 1..3&&rows.zipWithNext().all{(a,b)->a.end<=b.start}&&
                 rows.sumOf{it.end-it.start}>=duration/2
         }
     }
     fun exact(durations:Map<String,Long>,proofs:List<Proof>):Exact{
-        require(durations.size in 2..100&&durations.values.all{it>0}&&proofs.size<=400)
+        require(durations.size>=2&&durations.values.all{it>0})
+        NexusEpisodeResources.rows(durations.size,1024L,"Complete episode timeline")
+        NexusEpisodeResources.rows(proofs.size,768L,"Exact repeat proofs")
         val bindings=proofs.map{bind(it,durations)}
         var timeline=durations.map{(id,d)->NexusSceneCutPolicy.Range(id,0,d)}
         for(b in bindings)timeline=subtract(timeline,b.removed)
@@ -72,6 +75,8 @@ internal object NexusCombinedEpisodeTimeline {
         require(exact.bindings.all{NexusSceneCutPolicy.contains(timeline,it.witness)})
         return timeline
     }
-    fun bounds(timeline:List<NexusSceneCutPolicy.Range>,ids:List<String>):List<List<LongArray>> =
-        ids.map{id->timeline.filter{it.sha==id}.map{longArrayOf(it.start,it.end)}}
+    fun bounds(timeline:List<NexusSceneCutPolicy.Range>,ids:List<String>):List<List<LongArray>> {
+        val bySource=timeline.groupBy{it.sha}
+        return ids.map{id->bySource[id].orEmpty().map{longArrayOf(it.start,it.end)}}
+    }
 }

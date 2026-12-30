@@ -32,7 +32,7 @@ internal object NexusEpisodeRetirement {
     private fun allTerminal(j:JSONObject)=rows(j).all{recovery.terminal(it.getString("state"))}
     private fun journal(c:Context,id:String,encoded:Boolean):ByteArray{
         require(NexusAssemblyRequest.HEX.matches(id));val f=File(File(c.filesDir,if(encoded)"nexus-video-projects" else "nexus-assemblies"),"$id.json")
-        return AtomicFile(f).openRead().use{it.readBytes()}
+        return AtomicFile(f).openRead().use{NexusEpisodeResources.readReceipt(it,"Episode retirement journal")}
     }
     private fun fullTrackSource(source:NexusVideoExport.Source,encoded:Boolean):Boolean{
         if(source.otherTracks!=0||source.audioTracks.size>1)return false

@@ -7,6 +7,10 @@ import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
+import java.security.DigestInputStream
+import java.security.DigestOutputStream
 import java.security.MessageDigest
 import java.util.UUID
 
@@ -16,12 +20,13 @@ internal data class NexusAssemblyRequest(val title:String,val ids:List<String>,
                                          val cloud:List<Remote> = emptyList(),val respectDraft:Boolean=true,
                                          val locations:List<Long> = emptyList()) {
     data class Remote(val uri:String,val name:String,val mime:String,val identity:String)
-    val count get()=ids.size+cloud.size
+    val count get()=Math.addExact(ids.size,cloud.size)
     init {
         require(title==title.trim() && title.length in 1..150 && title.none{it=='/'||it=='\\'||it.isISOControl()}) {
             "Choose a valid output title"
         }
-        require(count in 2..100 && (ids.isEmpty() != cloud.isEmpty())){"Choose 2–100 episodes from one selection"}
+        require(count>=2 && (ids.isEmpty() != cloud.isEmpty())){"Choose at least two episodes from one selection"}
+        NexusEpisodeResources.rows(count,512L,"Episode order metadata")
         require(ids.distinct().size==ids.size && ids.all{HEX.matches(it)}){"Choose distinct verified episodes"}
         require(locations.isEmpty() || (ids.size==locations.size && locations.all{it>0} &&
             locations.distinct().size==locations.size)){"Choose one location for each registered original"}
@@ -31,42 +36,78 @@ internal data class NexusAssemblyRequest(val title:String,val ids:List<String>,
         }){"Missing or ambiguous cloud episode"}
     }
 
-    fun bytes():ByteArray {
-        val buffer=ByteArrayOutputStream()
-        DataOutputStream(buffer).use{out->
-            out.writeUTF(if(locations.isEmpty())"nexus-episode-order/1" else "nexus-episode-order/2")
-            out.writeUTF(title);out.writeBoolean(respectDraft);out.writeBoolean(cloud.isNotEmpty());out.writeInt(count)
-            ids.forEach(out::writeUTF)
-            locations.forEach(out::writeLong)
-            cloud.forEach{clip->
-                out.writeUTF(clip.uri);out.writeUTF(clip.name);out.writeUTF(clip.mime);out.writeUTF(clip.identity)
-                require(buffer.size()<=LIMIT){"Episode selection exceeds the private manifest limit"}
-            }
+    /** Keep the original v1/v2 binary identity byte-for-byte for retained
+     * orders, while ordinary persistence and digesting stream to disk. */
+    private fun encode(out:DataOutputStream){
+        out.writeUTF(if(locations.isEmpty())"nexus-episode-order/1" else "nexus-episode-order/2")
+        out.writeUTF(title);out.writeBoolean(respectDraft);out.writeBoolean(cloud.isNotEmpty());out.writeInt(count)
+        ids.forEach{active();out.writeUTF(it)}
+        locations.forEach{active();out.writeLong(it)}
+        cloud.forEach{clip->
+            active();out.writeUTF(clip.uri);out.writeUTF(clip.name);out.writeUTF(clip.mime);out.writeUTF(clip.identity)
         }
-        return buffer.toByteArray()
+    }
+    fun writeTo(destination:OutputStream){
+        val out=DataOutputStream(destination);encode(out);out.flush()
+    }
+    fun pin():String{
+        val digest=MessageDigest.getInstance("SHA-256")
+        val discard=object:OutputStream(){override fun write(b:Int){};override fun write(b:ByteArray,off:Int,len:Int){}}
+        writeTo(DigestOutputStream(discard,digest));return hex(digest.digest())
+    }
+    /** Compatibility for callers/tests explicitly requesting one byte
+     * array. Production uses writeTo/pin, so this is not a file limit. */
+    fun bytes():ByteArray {
+        var estimate=Math.addExact(1024L,Math.multiplyExact(ids.size.toLong(),80L))
+        for(c in cloud)estimate=Math.addExact(estimate,
+            Math.addExact(8L,Math.multiplyExact(3L,c.uri.length.toLong()+c.name.length+c.mime.length+c.identity.length)))
+        require(estimate<=Int.MAX_VALUE)
+        NexusEpisodeResources.requireHeap(Math.multiplyExact(estimate,4L),"In-memory episode manifest")
+        return ByteArrayOutputStream().also{writeTo(it)}.toByteArray()
     }
 
     companion object {
-        const val LIMIT=2*1024*1024
+        // Historical name retained solely for source compatibility. It is
+        // not an ordinary order-file limit.
+        @Deprecated("Orders are admitted by actual working memory and streamed") const val LIMIT=2*1024*1024
         val HEX=Regex("[a-f0-9]{64}")
-        fun digest(raw:ByteArray)=MessageDigest.getInstance("SHA-256").digest(raw)
-            .joinToString(""){(it.toInt() and 255).toString(16).padStart(2,'0')}
-        fun decode(raw:ByteArray,pin:String):NexusAssemblyRequest {
-            require(raw.size in 1..LIMIT && HEX.matches(pin) && digest(raw)==pin){"Episode selection changed"}
-            return DataInputStream(ByteArrayInputStream(raw)).use{input->
+        private fun active(){if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Episode order read cancelled")}
+        private fun hex(raw:ByteArray)=raw.joinToString(""){(it.toInt() and 255).toString(16).padStart(2,'0')}
+        fun digest(raw:ByteArray)=hex(MessageDigest.getInstance("SHA-256").digest(raw))
+        fun decode(raw:ByteArray,pin:String):NexusAssemblyRequest =
+            decode(ByteArrayInputStream(raw),raw.size.toLong(),pin)
+        fun decode(source:InputStream,length:Long,pin:String):NexusAssemblyRequest{
+            require(length>0L&&HEX.matches(pin)){"Episode selection changed"}
+            val digest=MessageDigest.getInstance("SHA-256")
+            val counted=object:java.io.FilterInputStream(source){
+                var received=0L
+                private fun account(n:Int){
+                    if(n>0){received=Math.addExact(received,n.toLong());require(received<=length){"Episode order extent changed"}}
+                }
+                override fun read():Int{active();val b=`in`.read();if(b>=0)account(1);return b}
+                override fun read(b:ByteArray,off:Int,len:Int):Int{
+                    active();val n=`in`.read(b,off,len);account(n);return n
+                }
+            }
+            return DataInputStream(DigestInputStream(counted,digest)).use{input->
                 val version=input.readUTF()
                 require(version=="nexus-episode-order/1"||version=="nexus-episode-order/2")
                 val title=input.readUTF();val draft=input.readBoolean();val remote=input.readBoolean()
-                val count=input.readInt();require(count in 2..100)
-                val ids=if(remote)emptyList() else List(count){input.readUTF()}
-                val locations=if(version=="nexus-episode-order/1")emptyList() else {
-                    require(!remote)
-                    List(count){input.readLong()}
-                }
+                val count=input.readInt()
+                // A malicious tiny file cannot allocate a declared giant
+                // roster before reading it. Each registered SHA has 66
+                // UTF bytes; each remote record at least four UTF headers.
+                val minimum=if(remote)8L else if(version=="nexus-episode-order/2")74L else 66L
+                require(count>=2&&count.toLong()<=length/minimum)
+                require(!remote||version=="nexus-episode-order/1")
+                NexusEpisodeResources.requireHeap(Math.addExact(Math.multiplyExact(count.toLong(),512L),
+                    Math.multiplyExact(length,3L)),"Complete episode order metadata")
+                val ids=if(remote)emptyList() else List(count){active();input.readUTF()}
+                val locations=if(version=="nexus-episode-order/1")emptyList() else List(count){active();input.readLong()}
                 val cloud=if(!remote)emptyList() else List(count){
-                    Remote(input.readUTF(),input.readUTF(),input.readUTF(),input.readUTF())
+                    active();Remote(input.readUTF(),input.readUTF(),input.readUTF(),input.readUTF())
                 }
-                require(input.read()==-1){"Unexpected data after the last episode"}
+                require(input.read()==-1&&counted.received==length&&hex(digest.digest())==pin){"Episode selection changed or has trailing bytes"}
                 NexusAssemblyRequest(title,ids,cloud,draft,locations)
             }
         }
@@ -119,10 +160,15 @@ internal object NexusAssemblyAdmission {
      * exact renderer journal back to that pin for subsequent join review. */
     fun joinBinding(pin:String,ids:List<String>,locations:List<Long>,output:String,journal:String,encoded:Boolean):String{
         require(listOf(pin,output,journal).all{NexusAssemblyRequest.HEX.matches(it)})
-        require(ids.size in 2..100 && ids.distinct().size==ids.size && ids.all{NexusAssemblyRequest.HEX.matches(it)})
+        require(ids.size>=2 && ids.distinct().size==ids.size && ids.all{NexusAssemblyRequest.HEX.matches(it)})
+        NexusEpisodeResources.rows(ids.size,256L,"Episode join binding")
         require(locations.size==ids.size && locations.all{it>0} && locations.distinct().size==locations.size)
-        val sequence=ids.indices.joinToString(","){ids[it]+":"+locations[it]}
-        return NexusOriginalStore.sourceKey("nexus-episode-joins/1:$pin:$sequence:$output:$journal:$encoded")
+        val digest=MessageDigest.getInstance("SHA-256")
+        fun add(part:String){digest.update(part.toByteArray(Charsets.UTF_8))}
+        add("nexus-episode-joins/1:$pin:")
+        ids.indices.forEach{i->if(i>0)add(",");add(ids[i]);add(":");add(locations[i].toString())}
+        add(":$output:$journal:$encoded")
+        return digest.digest().joinToString(""){(it.toInt() and 255).toString(16).padStart(2,'0')}
     }
 
     data class Seen(val id:UUID,val pin:String?,val finished:Boolean)
@@ -150,11 +196,10 @@ internal object NexusAssemblyRequests {
         return AtomicFile(File(directory,"$pin.order"))
     }
     @Synchronized fun save(context:Context,request:NexusAssemblyRequest):String {
-        val bytes=request.bytes()
-        val pin=NexusAssemblyRequest.digest(bytes)
+        val pin=request.pin()
         val target=file(context,pin)
         val out=target.startWrite()
-        try{out.write(bytes);target.finishWrite(out)}
+        try{request.writeTo(out);target.finishWrite(out)}
         catch(e:Exception){target.failWrite(out);throw e}
         check(read(context,pin)==request){"Episode order could not be retained"}
         return pin
@@ -162,10 +207,6 @@ internal object NexusAssemblyRequests {
     @Synchronized fun read(context:Context,pin:String):NexusAssemblyRequest =
         file(context,pin).openRead().use{source->
             val length=source.channel.size()
-            require(length in 1L..NexusAssemblyRequest.LIMIT.toLong())
-            val raw=ByteArray(length.toInt())
-            DataInputStream(source).readFully(raw)
-            check(source.read()==-1)
-            NexusAssemblyRequest.decode(raw,pin)
+            NexusAssemblyRequest.decode(source,length,pin)
         }
 }

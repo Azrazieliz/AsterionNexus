@@ -5,200 +5,493 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.os.SystemClock
+import com.openlocal.office.core.FgCloudRevision
 import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import com.openlocal.office.core.FgTeraboxSearchIndex
 import java.io.InterruptedIOException
+import java.util.UUID
 import org.json.JSONObject
 
 /**
- * Independent exact-copy discovery for all nonvisual originals, including a
- * nonvisual file whose bytes match an image. Catalogue checksums are candidate
- * evidence only. Full original hash verification is paid only for a matching
- * candidate without an already qualified proof, and never retains its bytes.
- * One stable work row per exact pair prevents repeated verification, including
- * after catalogue regeneration. Stops and outages preserve pending work.
+ * A provider checksum and extent admit only a candidate cohort. Enumerate
+ * its eligible physical members by durable exact keyset, independently
+ * measure their real SHA-256, and then partition by that actual content.
+ * Neither a blocked first peer nor a mismatched checksum collision can
+ * suppress a different verified duplicate inside the same candidate group.
+ * The entire route is Review only, without deletion or taste authority.
  */
 internal object NexusLibraryDuplicateDiscovery {
     data class Slice(val more:Boolean,val retryAt:Long=0)
     private data class Edge(val generation:Int,val revision:Long,val path:String,val policy:String)
-    private data class Member(val path:String,val id:Long,val bytes:Long,val modified:Long,val md5:String) {
-        fun json()=JSONObject().put("path",path).put("id",id).put("bytes",bytes)
-            .put("modified",modified).put("md5",md5)
+    private data class GroupKey(val bytes:Long,val md5:String){
+        init{require(bytes>0&&md5.matches(Regex("[0-9a-f]{32}")))}
+    }
+    private data class Group(val key:GroupKey,val generation:Int,val policy:String,val wanted:Long,val captured:Long,
+                             val token:String,val phase:String,val afterId:Long,val afterPath:String)
+    private data class Member(val path:String,val id:Long,val bytes:Long,val modified:Long,val md5:String,val kind:String){
+        val group get()=GroupKey(bytes,md5)
+        // Preserve the old exact-pair identity format. Existing dismissed
+        // or reviewed pairs must not acquire a second legacy work key.
+        fun json()=JSONObject().put("path",path).put("id",id).put("bytes",bytes).put("modified",modified).put("md5",md5)
         fun uri(account:String)=FgTeraboxDocumentsProvider.uriForAccountVersion(account,path,bytes,id.toString(),modified,md5)
         fun matches(remote:NexusCloudOperations.Remote)=remote.path==path&&remote.fsId==id&&remote.bytes==bytes&&remote.md5==md5
-        companion object {
-            fun from(row:FgTeraboxSearchIndex.HomeMedia)=Member(row.path,row.objectId.toLong(),row.size,row.modified,row.checksum)
-            fun from(row:JSONObject)=Member(row.getString("path"),row.getLong("id"),row.getLong("bytes"),
-                row.getLong("modified"),row.getString("md5"))
+        companion object{
+            fun from(row:FgTeraboxSearchIndex.HomeMedia)=Member(row.path,row.objectId.toLong(),row.size,row.modified,row.checksum,row.kind)
         }
     }
+    private data class MemberWork(val member:Member,val sha:String?,val verifiedAt:Long)
     private data class PairWork(val key:String,val donor:Member,val keeper:Member)
-    private class Store(c:Context):SQLiteOpenHelper(c,"nexus_library_duplicate_discovery.sqlite",null,1) {
-        override fun onCreate(db:SQLiteDatabase) {
+
+    private class Store(c:Context):SQLiteOpenHelper(c,"nexus_library_duplicate_discovery.sqlite",null,2){
+        override fun onCreate(db:SQLiteDatabase){
+            // The old pair journal is retained for exact prior dispositions.
             db.execSQL("CREATE TABLE frontier(account TEXT PRIMARY KEY,generation INTEGER NOT NULL,revision INTEGER NOT NULL,path TEXT NOT NULL,policy TEXT NOT NULL)")
             db.execSQL("CREATE TABLE work(account TEXT NOT NULL,work_key TEXT NOT NULL,donor TEXT NOT NULL,keeper TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',retry INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(account,work_key))")
             db.execSQL("CREATE INDEX work_ready ON work(account,state,retry,work_key)")
+            cohorts(db)
         }
-        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("Unknown duplicate discovery schema")
-        fun edge(account:String,generation:Int,policy:String):Edge=readableDatabase.rawQuery(
-            "SELECT generation,revision,path,policy FROM frontier WHERE account=?",arrayOf(account)).use{
+        private fun cohorts(db:SQLiteDatabase){
+            // Fresh metadata-only frontiers discover previously missed
+            // cohorts once. Old pair work and owner Review state stay intact.
+            db.execSQL("""CREATE TABLE cohort_frontier(account TEXT NOT NULL,lane TEXT NOT NULL,generation INTEGER NOT NULL,
+                revision INTEGER NOT NULL,path TEXT NOT NULL,policy TEXT NOT NULL,PRIMARY KEY(account,lane)) WITHOUT ROWID""")
+            db.execSQL("""CREATE TABLE cohort(account TEXT NOT NULL,bytes INTEGER NOT NULL,md5 TEXT NOT NULL,
+                generation INTEGER NOT NULL,policy TEXT NOT NULL,wanted INTEGER NOT NULL,captured INTEGER NOT NULL DEFAULT 0,
+                token TEXT NOT NULL DEFAULT '',phase TEXT NOT NULL DEFAULT 'scan',after_id INTEGER NOT NULL DEFAULT 0,
+                after_path TEXT NOT NULL DEFAULT '',due INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(account,bytes,md5)) WITHOUT ROWID""")
+            db.execSQL("CREATE INDEX cohort_due ON cohort(account,generation,policy,due,bytes,md5)")
+            db.execSQL("""CREATE TABLE cohort_member(account TEXT NOT NULL,bytes INTEGER NOT NULL,md5 TEXT NOT NULL,token TEXT NOT NULL,
+                fs_id INTEGER NOT NULL,path TEXT NOT NULL,modified INTEGER NOT NULL,kind TEXT NOT NULL,keeper_rank INTEGER NOT NULL,
+                state TEXT NOT NULL DEFAULT 'pending',verify_due INTEGER NOT NULL DEFAULT 0,
+                sha TEXT,verified_at INTEGER NOT NULL DEFAULT 0,review_state TEXT NOT NULL DEFAULT 'pending',
+                review_due INTEGER NOT NULL DEFAULT 0,keeper_due INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(account,bytes,md5,token,fs_id,path))""")
+            db.execSQL("CREATE INDEX cohort_member_verify ON cohort_member(account,bytes,md5,token,state,verify_due,fs_id,path)")
+            db.execSQL("CREATE INDEX cohort_member_review ON cohort_member(account,bytes,md5,token,state,review_state,review_due,fs_id,path)")
+            db.execSQL("CREATE INDEX cohort_member_sha ON cohort_member(account,bytes,md5,token,sha,state,keeper_rank,fs_id,path)")
+        }
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
+            require(oldVersion==1&&newVersion==2)
+            cohorts(db)
+        }
+        fun edge(account:String,lane:String,generation:Int,policy:String):Edge=readableDatabase.rawQuery(
+            "SELECT generation,revision,path,policy FROM cohort_frontier WHERE account=? AND lane=?",arrayOf(account,lane)).use{
             if(it.moveToFirst()&&it.getInt(0)==generation&&it.getString(3)==policy)
-                Edge(generation,it.getLong(1),it.getString(2),policy) else Edge(generation,0,"",policy)
+                Edge(generation,it.getLong(1),it.getString(2),policy)else Edge(generation,0,"",policy)
         }
-        fun advance(account:String,edge:Edge,pairs:List<PairWork>,current:()->Boolean) {
+        fun advance(account:String,lane:String,edge:Edge,groups:Map<GroupKey,Long>,current:()->Boolean){
             val db=writableDatabase
             db.beginTransaction()
-            try {
-                for(pair in pairs){
-                    val v=ContentValues().apply{
-                        put("account",account);put("work_key",pair.key);put("donor",pair.donor.json().toString());put("keeper",pair.keeper.json().toString())
-                    }
-                    db.insertWithOnConflict("work",null,v,SQLiteDatabase.CONFLICT_IGNORE)
-                    // A previously absent/suspect catalogue member may now
-                    // reappear with precisely the same original revision.
-                    db.execSQL("UPDATE work SET state='pending',retry=0 WHERE account=? AND work_key=? AND state='retired'",
-                        arrayOf(account,pair.key))
+            try{
+                for((key,revision) in groups){
+                    val args=arrayOf(account,key.bytes.toString(),key.md5)
+                    val old=db.rawQuery("SELECT generation,policy FROM cohort WHERE account=? AND bytes=? AND md5=?",args)
+                        .use{if(it.moveToFirst())it.getInt(0) to it.getString(1)else null}
+                    // Only a positive candidate activates a new cohort;
+                    // removed-catalogue rows revisit known groups only.
+                    if(old==null||old.first!=edge.generation||old.second!=edge.policy){
+                        if(lane=="removed")continue
+                        db.execSQL("""INSERT OR REPLACE INTO cohort(account,bytes,md5,generation,policy,wanted)
+                            VALUES(?,?,?,?,?,?)""",arrayOf(account,key.bytes,key.md5,edge.generation,edge.policy,revision))
+                    }else db.execSQL("""UPDATE cohort SET wanted=MAX(wanted,?),due=CASE WHEN ?>captured THEN 0 ELSE due END
+                        WHERE account=? AND bytes=? AND md5=? AND generation=? AND policy=?""",
+                        arrayOf(revision,revision,account,key.bytes,key.md5,edge.generation,edge.policy))
                 }
                 check(current())
-                val v=ContentValues().apply{put("account",account);put("generation",edge.generation);put("revision",edge.revision);put("path",edge.path);put("policy",edge.policy)}
-                db.insertWithOnConflict("frontier",null,v,SQLiteDatabase.CONFLICT_REPLACE)
+                db.execSQL("INSERT OR REPLACE INTO cohort_frontier VALUES(?,?,?,?,?,?)",
+                    arrayOf(account,lane,edge.generation,edge.revision,edge.path,edge.policy))
                 db.setTransactionSuccessful()
-            } finally {db.endTransaction()}
+            }finally{db.endTransaction()}
         }
-        fun next(account:String,now:Long):PairWork?=readableDatabase.rawQuery(
-            "SELECT work_key,donor,keeper FROM work WHERE account=? AND state='pending' AND retry<=? ORDER BY retry,work_key LIMIT 1",
-            arrayOf(account,now.toString())).use{
-            if(!it.moveToFirst())null else PairWork(it.getString(0),Member.from(JSONObject(it.getString(1))),Member.from(JSONObject(it.getString(2))))
+        private fun group(row:android.database.Cursor):Group=Group(GroupKey(row.getLong(0),row.getString(1)),row.getInt(2),
+            row.getString(3),row.getLong(4),row.getLong(5),row.getString(6),row.getString(7),row.getLong(8),row.getString(9))
+        private fun groupArgs(account:String,g:Group)=arrayOf(account,g.key.bytes.toString(),g.key.md5,g.token)
+        fun next(account:String,generation:Int,policy:String,now:Long):Group?=readableDatabase.rawQuery(
+            """SELECT bytes,md5,generation,policy,wanted,captured,token,phase,after_id,after_path FROM cohort
+                WHERE account=? AND generation=? AND policy=? AND due<=? AND (phase<>'done' OR wanted>captured)
+                ORDER BY due,bytes,md5 LIMIT 1""",arrayOf(account,generation.toString(),policy,now.toString())).use{
+            if(it.moveToFirst())group(it)else null
         }
-        fun finish(account:String,job:PairWork,state:String,retry:Long=0) {
-            writableDatabase.update("work",ContentValues().apply{put("state",state);put("retry",retry)},
-                "account=? AND work_key=?",arrayOf(account,job.key))
+        fun earliest(account:String,generation:Int,policy:String):Long?=readableDatabase.rawQuery(
+            """SELECT MIN(due) FROM cohort WHERE account=? AND generation=? AND policy=? AND
+                (phase<>'done' OR wanted>captured)""",arrayOf(account,generation.toString(),policy)).use{
+            if(it.moveToFirst()&&!it.isNull(0))it.getLong(0)else null
         }
-        fun earliest(account:String):Long?=readableDatabase.rawQuery(
-            "SELECT MIN(retry) FROM work WHERE account=? AND state='pending'",arrayOf(account)).use{
-            if(it.moveToFirst()&&!it.isNull(0))it.getLong(0) else null
+        fun start(account:String,g:Group,revision:Long):Group{
+            check(revision>=g.wanted)
+            val started=g.copy(captured=revision,token=UUID.randomUUID().toString(),phase="scan",afterId=0,afterPath="")
+            val values=ContentValues().apply{put("captured",revision);put("token",started.token);put("phase","scan")
+                put("after_id",0L);put("after_path","");put("due",System.currentTimeMillis())}
+            check(writableDatabase.update("cohort",values,
+                "account=? AND bytes=? AND md5=? AND generation=? AND policy=? AND token=?",
+                arrayOf(account,g.key.bytes.toString(),g.key.md5,g.generation.toString(),g.policy,g.token))==1)
+            return started
+        }
+        private fun due(account:String,g:Group,value:Long,phase:String?=null){
+            val values=ContentValues().apply{put("due",value);phase?.let{put("phase",it)}}
+            writableDatabase.update("cohort",values,"account=? AND bytes=? AND md5=? AND token=?",groupArgs(account,g))
+        }
+        fun rescheduleNow(account:String,g:Group)=due(account,g,System.currentTimeMillis())
+        fun defer(account:String,g:Group,until:Long)=due(account,g,until)
+        fun deferCurrent(account:String,g:Group,until:Long){
+            writableDatabase.update("cohort",ContentValues().apply{put("due",until)},
+                "account=? AND bytes=? AND md5=? AND generation=? AND policy=?",
+                arrayOf(account,g.key.bytes.toString(),g.key.md5,g.generation.toString(),g.policy))
+        }
+        fun scan(account:String,g:Group,page:List<Member>,accepted:List<Member>,exhausted:Boolean,current:()->Boolean){
+            val db=writableDatabase
+            db.beginTransaction()
+            try{
+                check(db.rawQuery("SELECT 1 FROM cohort WHERE account=? AND bytes=? AND md5=? AND token=? AND phase='scan'",groupArgs(account,g)).use{it.moveToFirst()})
+                for(member in accepted){
+                    check(member.group==g.key)
+                    db.execSQL("""INSERT OR IGNORE INTO cohort_member(account,bytes,md5,token,fs_id,path,modified,kind,keeper_rank)
+                        VALUES(?,?,?,?,?,?,?,?,?)""",arrayOf(account,g.key.bytes,g.key.md5,g.token,member.id,member.path,member.modified,member.kind,
+                            if(member.kind=="image")0 else 1))
+                }
+                check(current())
+                val tail=page.lastOrNull()
+                db.execSQL("""UPDATE cohort SET after_id=?,after_path=?,phase=?,due=?
+                    WHERE account=? AND bytes=? AND md5=? AND token=?""",
+                    arrayOf(tail?.id?:g.afterId,tail?.path?:g.afterPath,if(exhausted)"execute" else "scan",
+                        System.currentTimeMillis(),account,g.key.bytes,g.key.md5,g.token))
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
+        private fun member(row:android.database.Cursor,g:Group)=MemberWork(
+            Member(row.getString(1),row.getLong(0),g.key.bytes,row.getLong(2),g.key.md5,row.getString(3)),
+            if(row.isNull(4))null else row.getString(4),row.getLong(5))
+        private val sameGroup="account=? AND bytes=? AND md5=? AND token=?"
+        private val projection="fs_id,path,modified,kind,sha,verified_at"
+        fun multipleEligible(account:String,g:Group):Boolean{
+            val args=groupArgs(account,g)
+            if(!readableDatabase.rawQuery("SELECT 1 FROM cohort_member WHERE $sameGroup AND state<>'retired' AND kind<>'image' LIMIT 1",args).use{it.moveToFirst()})return false
+            return readableDatabase.rawQuery("""SELECT fs_id FROM cohort_member WHERE $sameGroup AND state<>'retired'
+                GROUP BY fs_id ORDER BY fs_id LIMIT 2""",args).use{it.moveToFirst()&&it.moveToNext()}
+        }
+        fun nextVerify(account:String,g:Group,now:Long):MemberWork?=readableDatabase.rawQuery(
+            """SELECT $projection FROM cohort_member WHERE $sameGroup AND state='pending' AND verify_due<=?
+                ORDER BY verify_due,fs_id,path LIMIT 1""",groupArgs(account,g)+now.toString()).use{if(it.moveToFirst())member(it,g)else null}
+        fun ambiguousId(account:String,g:Group,m:Member):Boolean=readableDatabase.rawQuery(
+            "SELECT path FROM cohort_member WHERE $sameGroup AND fs_id=? AND state<>'retired' LIMIT 2",
+            groupArgs(account,g)+m.id.toString()).use{it.moveToFirst()&&it.moveToNext()}
+        private fun memberArgs(account:String,g:Group,m:Member)=groupArgs(account,g)+arrayOf(m.id.toString(),m.path)
+        fun verified(account:String,g:Group,m:Member,sha:String,at:Long){
+            check(sha.matches(Regex("[0-9a-f]{64}"))&&at>=FgCloudRevision.canonicalMillis(m.modified))
+            val db=writableDatabase
+            db.beginTransaction()
+            try{
+                db.execSQL("""UPDATE cohort_member SET state='verified',sha=?,verified_at=?,verify_due=0,review_state='pending',review_due=0
+                    WHERE $sameGroup AND fs_id=? AND path=? AND modified=?""",
+                    arrayOf(sha,at,account,g.key.bytes,g.key.md5,g.token,m.id,m.path,m.modified))
+                // An earlier singleton/survivor can now have a separate
+                // actual SHA-equivalent peer. This is not a deletion event.
+                db.execSQL("""UPDATE cohort_member SET review_state='pending',review_due=0
+                    WHERE $sameGroup AND sha=? AND state='verified' AND review_state='survivor'""",
+                    arrayOf(account,g.key.bytes,g.key.md5,g.token,sha))
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
+        fun verifyLater(account:String,g:Group,m:Member,until:Long){
+            writableDatabase.update("cohort_member",ContentValues().apply{put("verify_due",until)},
+                "$sameGroup AND fs_id=? AND path=?",memberArgs(account,g,m))
+        }
+        fun retire(account:String,g:Group,w:MemberWork){
+            val db=writableDatabase
+            db.beginTransaction()
+            try{
+                db.update("cohort_member",ContentValues().apply{put("state","retired")},
+                    "$sameGroup AND fs_id=? AND path=?",memberArgs(account,g,w.member))
+                w.sha?.let{sha->db.execSQL("""UPDATE cohort_member SET review_state='pending',review_due=0
+                    WHERE $sameGroup AND sha=? AND state='verified' AND review_state='survivor'""",
+                    arrayOf(account,g.key.bytes,g.key.md5,g.token,sha))}
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
+        fun reverify(account:String,g:Group,w:MemberWork,until:Long){
+            val db=writableDatabase
+            db.beginTransaction()
+            try{
+                db.update("cohort_member",ContentValues().apply{
+                    put("state","pending");put("verify_due",until);putNull("sha");put("verified_at",0L)
+                    put("review_state","pending");put("review_due",0L);put("keeper_due",0L)
+                },"$sameGroup AND fs_id=? AND path=?",memberArgs(account,g,w.member))
+                w.sha?.let{sha->db.execSQL("""UPDATE cohort_member SET review_state='pending',review_due=0
+                    WHERE $sameGroup AND sha=? AND state='verified' AND review_state='survivor'""",
+                    arrayOf(account,g.key.bytes,g.key.md5,g.token,sha))}
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
+        fun retireAmbiguous(account:String,g:Group,m:Member){
+            writableDatabase.update("cohort_member",ContentValues().apply{put("state","retired")},
+                "$sameGroup AND fs_id=?",groupArgs(account,g)+m.id.toString())
+        }
+        fun nextReview(account:String,g:Group,now:Long):MemberWork?=readableDatabase.rawQuery(
+            """SELECT $projection FROM cohort_member WHERE $sameGroup AND state='verified' AND kind<>'image'
+                AND review_state='pending' AND review_due<=? ORDER BY review_due,fs_id,path LIMIT 1""",
+            groupArgs(account,g)+now.toString()).use{if(it.moveToFirst())member(it,g)else null}
+        fun keeper(account:String,g:Group,sha:String,now:Long):MemberWork?=readableDatabase.rawQuery(
+            """SELECT $projection FROM cohort_member WHERE $sameGroup AND sha=? AND state='verified' AND keeper_due<=?
+                ORDER BY keeper_rank,fs_id,path COLLATE BINARY LIMIT 1""",
+            groupArgs(account,g)+arrayOf(sha,now.toString())).use{if(it.moveToFirst())member(it,g)else null}
+        fun deferredPeer(account:String,g:Group,sha:String,id:Long,now:Long):Long?=readableDatabase.rawQuery(
+            """SELECT MIN(keeper_due) FROM cohort_member WHERE $sameGroup AND sha=? AND state='verified'
+                AND fs_id<>? AND (keeper_rank=0 OR fs_id<?) AND keeper_due>?""",groupArgs(account,g)+arrayOf(sha,id.toString(),id.toString(),now.toString())).use{
+            if(it.moveToFirst()&&!it.isNull(0))it.getLong(0)else null
+        }
+        fun keeperLater(account:String,g:Group,m:Member,until:Long){
+            writableDatabase.update("cohort_member",ContentValues().apply{put("keeper_due",until)},
+                "$sameGroup AND fs_id=? AND path=?",memberArgs(account,g,m))
+        }
+        fun reviewState(account:String,g:Group,m:Member,state:String,until:Long=0){
+            writableDatabase.update("cohort_member",ContentValues().apply{put("review_state",state);put("review_due",until)},
+                "$sameGroup AND fs_id=? AND path=?",memberArgs(account,g,m))
+        }
+        fun pairReceipt(account:String,pair:PairWork){
+            writableDatabase.execSQL("""INSERT OR IGNORE INTO work(account,work_key,donor,keeper,state,retry)
+                VALUES(?,?,?,?, 'reviewed',0)""",arrayOf(account,pair.key,pair.donor.json().toString(),pair.keeper.json().toString()))
+            writableDatabase.execSQL("UPDATE work SET state='reviewed',retry=0 WHERE account=? AND work_key=?",
+                arrayOf(account,pair.key))
+        }
+        fun waiting(account:String,g:Group):Long?{
+            val args=groupArgs(account,g)
+            return readableDatabase.rawQuery("""SELECT MIN(at) FROM(
+                SELECT verify_due AS at FROM cohort_member WHERE $sameGroup AND state='pending'
+                UNION ALL SELECT review_due AS at FROM cohort_member WHERE $sameGroup AND state='verified' AND kind<>'image' AND review_state='pending'
+                )""",args+args).use{if(it.moveToFirst()&&!it.isNull(0))it.getLong(0)else null}
+        }
+        fun beginCleanup(account:String,g:Group)=due(account,g,System.currentTimeMillis(),"cleanup")
+        fun cleanup(account:String,g:Group){
+            // Rows are only discovery workspace; exact SHA receipts remain
+            // in the original registry and published review pair journal.
+            // Bounded deletion removes neither an original nor an owner
+            // decision, and never discards another group's active roster.
+            val db=writableDatabase
+            db.beginTransaction()
+            try{
+                check(db.rawQuery("SELECT 1 FROM cohort WHERE account=? AND bytes=? AND md5=? AND token=? AND phase='cleanup'",
+                    groupArgs(account,g)).use{it.moveToFirst()})
+                db.execSQL("""DELETE FROM cohort_member WHERE rowid IN(SELECT rowid FROM cohort_member
+                    WHERE account=? AND bytes=? AND md5=? ORDER BY token,fs_id,path LIMIT 256)""",
+                    arrayOf(account,g.key.bytes,g.key.md5))
+                val more=db.rawQuery("SELECT 1 FROM cohort_member WHERE account=? AND bytes=? AND md5=? LIMIT 1",
+                    arrayOf(account,g.key.bytes.toString(),g.key.md5)).use{it.moveToFirst()}
+                db.execSQL("UPDATE cohort SET phase=?,due=? WHERE account=? AND bytes=? AND md5=? AND token=?",
+                    arrayOf(if(more)"cleanup" else "done",System.currentTimeMillis(),account,g.key.bytes,g.key.md5,g.token))
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
         }
     }
 
-    private fun pair(a:Member,b:Member):PairWork {
-        require(a.id>0&&b.id>0&&a.id!=b.id&&a.path!=b.path&&a.bytes==b.bytes&&a.md5==b.md5)
-        val donor=if(a.id>b.id)a else b
-        val keeper=if(a.id>b.id)b else a
-        // Exact version, not a heuristic age judgment; direction remains stable.
+    private fun pair(donor:Member,keeper:Member):PairWork{
+        require(donor.id>0&&keeper.id>0&&donor.id!=keeper.id&&donor.path!=keeper.path&&donor.group==keeper.group)
         val key=java.security.MessageDigest.getInstance("SHA-256")
             .digest(JSONObject().put("donor",donor.json()).put("keeper",keeper.json()).toString().toByteArray(Charsets.UTF_8))
             .joinToString(""){"%02x".format(it.toInt() and 255)}
         return PairWork(key,donor,keeper)
     }
+    private fun allowed(member:Member,roots:List<String>)=roots.none{root->
+        root=="/"||member.path==root||member.path.startsWith(root.trimEnd('/')+"/")
+    }&&!member.path.startsWith("/Asterion Learning/")&&member.path.split('/').none{it=="Nexus publishing"}
 
-    /** Caller holds the live Core automation generation and checked accounts.
-     * Each account gets bounded local metadata work and one ready pair per
-     * slice. A failed pair backs off without blocking other originals. */
-    @Synchronized fun run(c:Context,accounts:List<String>,keepGoing:()->Boolean,excluded:(String)->List<String>):Slice {
+    /** Only a still-current provider selection can reuse a full readback;
+     * a fresh metadata-only timestamp does not certify its bytes. */
+    private fun proof(registry:NexusRegistry,account:String,member:Member,sha:String):Long=
+        registry.verifiedCloudReadbackAt(account,member.id,member.path,member.bytes,member.md5,sha)
+            .takeIf{it>=FgCloudRevision.canonicalMillis(member.modified)&&it>0}?:0L
+
+    private fun process(c:Context,store:Store,registry:NexusRegistry,index:FgTeraboxSearchIndex,
+                        account:String,frontier:FgTeraboxSearchIndex.PreviewFrontier,selected:Group,
+                        roots:List<String>,active:()->Boolean,scopeCurrent:()->Boolean){
+        val g=if(selected.token.isEmpty()||selected.phase=="done")store.start(account,selected,frontier.revision)else selected
+        fun current(member:Member)=index.duplicateMemberCurrent(g.generation,member.path,member.id,
+            member.bytes,member.modified,member.md5)
+        fun live(member:Member):NexusCloudOperations.Remote{
+            if(!scopeCurrent())throw InterruptedIOException("Duplicate study paused")
+            return NexusCloudIdentity.selected(c,member.uri(account)).also{check(it.account==account&&member.matches(it))}
+        }
+        val now=System.currentTimeMillis()
+        fun backoff(failure:Exception)=maxOf(System.currentTimeMillis()+15*60_000L,
+            (failure as? com.openlocal.office.core.FgProviderRateGate.RateLimitedException)?.retryAtMs?:0L)
+        check(scopeCurrent())
+        when(g.phase){
+            "scan"->{
+                val page=index.duplicateCohortPage(g.generation,g.captured,g.key.bytes,g.key.md5,g.afterId,g.afterPath,256)
+                    .map{Member.from(it.media)}
+                store.scan(account,g,page,page.filter{allowed(it,roots)},page.size<256,scopeCurrent)
+            }
+            "cleanup"->store.cleanup(account,g)
+            "execute"->{
+                if(!store.multipleEligible(account,g)){
+                    store.beginCleanup(account,g);return
+                }
+                val selectedMember=store.nextVerify(account,g,now)
+                if(selectedMember!=null){
+                    val member=selectedMember.member
+                    try{
+                        when{
+                            store.ambiguousId(account,g,member)->store.retireAmbiguous(account,g,member)
+                            !allowed(member,roots)->store.retire(account,g,selectedMember)
+                            !current(member)->if(frontier.complete)store.retire(account,g,selectedMember)
+                                else store.verifyLater(account,g,member,now+15*60_000L)
+                            else->{
+                                val remote=live(member)
+                                val retained=registry.remote(account,member.id)?.sha256?.takeIf{proof(registry,account,member,it)>0}
+                                val sha=retained?:NexusCloudIdentity.verifySelected(c,member.uri(account),member.path.substringAfterLast('/'),
+                                    FgTeraboxClient.mime(member.path),remote,{!active()}){_,_->}.sha256
+                                if(!scopeCurrent())throw InterruptedIOException("Duplicate study paused")
+                                val observedAt=proof(registry,account,member,sha)
+                                check(observedAt>0&&current(member))
+                                store.verified(account,g,member,sha,observedAt)
+                            }
+                        }
+                    }catch(failure:Exception){
+                        if(!active()||failure is InterruptedException)throw failure
+                        store.verifyLater(account,g,member,backoff(failure))
+                    }
+                    store.rescheduleNow(account,g);return
+                }
+                // A failed or temporarily inaccessible candidate cannot
+                // stall the other verified SHA partitions of this group.
+                val donorWork=store.nextReview(account,g,now)
+                if(donorWork!=null){
+                    val donor=donorWork.member;val sha=checkNotNull(donorWork.sha)
+                    val keeperWork=store.keeper(account,g,sha,now)
+                    if(keeperWork==null||keeperWork.member.id==donor.id||
+                        (keeperWork.member.kind!="image"&&keeperWork.member.id>donor.id)){
+                        val postponed=store.deferredPeer(account,g,sha,donor.id,now)
+                        store.reviewState(account,g,donor,if(postponed==null)"survivor" else "pending",postponed?:0)
+                    }else{
+                        val keeper=keeperWork.member
+                        // Core continues to own image-only duplicate review.
+                        // Prefer one actual image survivor when a nonvisual
+                        // path aliases it; never queue two-way deletion advice.
+                        try{
+                            if(!allowed(donor,roots)||!current(donor)){
+                                if(frontier.complete||!allowed(donor,roots))store.retire(account,g,donorWork)
+                                else store.reviewState(account,g,donor,"pending",now+15*60_000L)
+                            }else if(!allowed(keeper,roots)||!current(keeper)){
+                                if(frontier.complete||!allowed(keeper,roots))store.retire(account,g,keeperWork)
+                                else store.keeperLater(account,g,keeper,now+15*60_000L)
+                            }else{
+                                // Revalidate the exact two independently
+                                // measured originals; no recovered MD5-only
+                                // candidate may produce a review.
+                                live(donor)
+                                try{live(keeper)}catch(failure:Exception){
+                                    if(!active()||failure is InterruptedException)throw failure
+                                    store.keeperLater(account,g,keeper,backoff(failure));store.rescheduleNow(account,g);return
+                                }
+                                val donorAt=proof(registry,account,donor,sha);val keeperAt=proof(registry,account,keeper,sha)
+                                if(donorAt<=0||keeperAt<=0){
+                                    // A current member whose registry proof
+                                    // was withdrawn needs a fresh exact
+                                    // readback, not a false absence finding.
+                                    if(donorAt<=0)store.reverify(account,g,donorWork,now)
+                                    if(keeperAt<=0)store.reverify(account,g,keeperWork,now)
+                                }else{
+                                    check(scopeCurrent()&&current(donor)&&current(keeper))
+                                    val found=pair(donor,keeper)
+                                    val reason="Verified exact duplicate: ${keeper.path} · SHA-256 $sha · pair ${found.key} · both originals preserved"
+                                    if(registry.noteVerifiedDuplicateReview(account,donor.path,donor.id,donor.bytes,donor.md5,sha,
+                                            keeper.path,keeper.id,keeper.md5,reason,{scopeCurrent()})){
+                                        store.pairReceipt(account,found);store.reviewState(account,g,donor,"reviewed")
+                                    }else store.reviewState(account,g,donor,"pending",now+24*60*60_000L)
+                                }
+                            }
+                        }catch(failure:Exception){
+                            if(!active()||failure is InterruptedException)throw failure
+                            store.reviewState(account,g,donor,"pending",backoff(failure))
+                        }
+                    }
+                    store.rescheduleNow(account,g);return
+                }
+                val next=store.waiting(account,g)
+                if(next!=null)store.defer(account,g,next)else store.beginCleanup(account,g)
+            }
+            else->error("Unknown duplicate cohort phase")
+        }
+    }
+
+    /** Caller owns the live Core automation generation and checked accounts.
+     * Discovery and work pages are independent and keep exact progress across
+     * interruption; one failed member does not determine another's contents. */
+    @Synchronized fun run(c:Context,accounts:List<String>,keepGoing:()->Boolean,excluded:(String)->List<String>):Slice{
         val registry=NexusRegistry(c)
         val ticket=com.azrael.pixivdumpsync.AppPower.ticket(c)
         fun active()=keepGoing()&&!Thread.currentThread().isInterrupted&&com.azrael.pixivdumpsync.AppPower.current(c,ticket)
-        var more=false
-        var retryAt=0L
+        var more=false;var retryAt=0L
         fun retry(value:Long){if(value>0)retryAt=if(retryAt==0L)value else minOf(retryAt,value)}
         Store(c).use{store->
             for(account in accounts){
                 if(!active())break
-                try {
-                    val client=FgTeraboxClient.forScope(c,account)
-                    client.requireScope(account)
-                    val blocked=excluded(account)
-                    val policy=org.json.JSONArray(blocked).toString()
-                    fun allowed(member:Member,roots:List<String>)=roots.none{root->
-                        root=="/"||member.path==root||member.path.startsWith(root.trimEnd('/')+"/")
-                    }&&!member.path.startsWith("/Asterion Learning/")&&
-                        member.path.split('/').none{it=="Nexus publishing"}
+                try{
+                    val client=FgTeraboxClient.forScope(c,account);client.requireScope(account)
+                    val roots=excluded(account).distinct().sorted()
                     FgTeraboxSearchIndex(c,client,account,null).use{index->
                         val frontier=index.artworkIntakeFrontier()
                         if(frontier.generation<=0)return@use
-                        var edge=store.edge(account,frontier.generation,policy)
+                        val identity=index.corpusCatalogueIdentity()
+                        val policy=JSONObject().put("catalogue",identity).put("excluded",org.json.JSONArray(roots)).toString()
+                        fun currentPolicy()=active()&&excluded(account).distinct().sorted()==roots
+                        var lastPolicyCheck=0L;var policyOkay=true
+                        fun currentDuringRead():Boolean{
+                            if(!active())return false
+                            val elapsed=SystemClock.elapsedRealtime()
+                            if(elapsed-lastPolicyCheck>=1000L){
+                                policyOkay=currentPolicy();lastPolicyCheck=elapsed
+                            }
+                            return policyOkay
+                        }
                         val deadline=SystemClock.elapsedRealtime()+5000L
-                        var exhausted=false
-                        do {
-                            val page=index.duplicateMetadataPage(frontier.generation,edge.revision,edge.path,1024)
-                            val pairs=ArrayList<PairWork>()
-                            for(entry in page){
-                                if(!active())throw InterruptedIOException("Duplicate discovery paused")
-                                val source=Member.from(entry.source.media)
-                                val peerPath=entry.peerPath?:continue
-                                val peer=Member(peerPath,entry.peerId,source.bytes,entry.peerModified,source.md5)
-                                if(allowed(source,blocked)&&allowed(peer,blocked))pairs.add(pair(source,peer))
-                            }
-                            if(page.isNotEmpty()){
-                                val tail=page.last().source
-                                edge=Edge(frontier.generation,tail.revision,tail.media.path,policy)
-                                store.advance(account,edge,pairs,::active)
-                            }
-                            exhausted=page.size<1024
-                        }while(!exhausted&&active()&&SystemClock.elapsedRealtime()<deadline)
-                        more=more||!exhausted
-                        val work=store.next(account,System.currentTimeMillis())
-                        if(work!=null&&active()){
-                            fun current(member:Member)=index.duplicateMemberCurrent(frontier.generation,member.path,member.id,
-                                member.bytes,member.modified,member.md5)
-                            try {
-                                val livePolicy=excluded(account)
-                                if(!allowed(work.donor,livePolicy)||!allowed(work.keeper,livePolicy)){
-                                    store.finish(account,work,"retired")
-                                }else if(!current(work.donor)||!current(work.keeper)){
-                                    // Ineligible indexed candidate only, never
-                                    // an original deletion or taste judgement.
-                                    if(frontier.complete)store.finish(account,work,"retired")
-                                    else store.finish(account,work,"pending",System.currentTimeMillis()+15*60_000L)
+                        for(lane in listOf("removed","positive")){
+                            var edge=store.edge(account,lane,frontier.generation,policy)
+                            var exhausted=false
+                            do{
+                                val groups=linkedMapOf<GroupKey,Long>()
+                                val tail=if(lane=="positive"){
+                                    val page=index.duplicateMetadataPage(frontier.generation,edge.revision,edge.path,1024)
+                                    for(entry in page){
+                                        if(!active())throw InterruptedIOException("Duplicate scope changed")
+                                        val source=Member.from(entry.source.media)
+                                        // The first peer proves a candidate
+                                        // group exists, not which peer wins.
+                                        if(entry.peerPath!=null&&allowed(source,roots)){
+                                            val key=source.group;groups[key]=maxOf(groups[key]?:0L,entry.source.revision)
+                                        }
+                                    }
+                                    exhausted=page.size<1024;page.lastOrNull()?.source
                                 }else{
-                                    fun verify(member:Member):String {
-                                        if(!active())throw InterruptedIOException("Duplicate verification paused")
-                                        val uri=member.uri(account)
-                                        val selected=NexusCloudIdentity.selected(c,uri)
-                                        check(member.matches(selected)&&selected.account==account)
-                                        val retained=registry.remote(account,member.id)?.takeIf{
-                                            it.path==member.path&&it.length==member.bytes&&it.md5==member.md5&&registry.hasVerifiedCloudLocation(it)
-                                        }?.sha256
-                                        return retained?:NexusCloudIdentity.verifySelected(c,uri,member.path.substringAfterLast('/'),
-                                            FgTeraboxClient.mime(member.path),selected,{!active()}){_,_->}.sha256
+                                    val page=index.duplicateCohortRemovalPage(frontier.generation,edge.revision,edge.path,1024)
+                                    for(entry in page){
+                                        if(!active())throw InterruptedIOException("Duplicate scope changed")
+                                        val key=GroupKey(entry.media.size,entry.media.checksum);groups[key]=maxOf(groups[key]?:0L,entry.revision)
                                     }
-                                    val keeperSha=verify(work.keeper)
-                                    val donorSha=verify(work.donor)
-                                    if(!active())throw InterruptedIOException("Duplicate verification paused")
-                                    if(keeperSha!=donorSha){
-                                        // Independent hashes disagree; MD5 and
-                                        // byte length never imply equivalence.
-                                        store.finish(account,work,"different")
-                                    }else{
-                                        val keeperNow=NexusCloudIdentity.selected(c,work.keeper.uri(account))
-                                        val donorNow=NexusCloudIdentity.selected(c,work.donor.uri(account))
-                                        val finalPolicy=excluded(account)
-                                        check(work.keeper.matches(keeperNow)&&work.donor.matches(donorNow)&&active()&&
-                                            allowed(work.keeper,finalPolicy)&&allowed(work.donor,finalPolicy))
-                                        check(registry.hasVerifiedCloudLocation(account,work.keeper.id,work.keeper.path,
-                                            work.keeper.bytes,work.keeper.md5,keeperSha)&&
-                                            registry.hasVerifiedCloudLocation(account,work.donor.id,work.donor.path,
-                                                work.donor.bytes,work.donor.md5,donorSha))
-                                        // Stable exact pair; existing alternate
-                                        // review/dismissal cannot be overwritten.
-                                        val reason="Verified exact duplicate: ${work.keeper.path} · SHA-256 $keeperSha · pair ${work.key} · both originals preserved"
-                                        if(registry.noteVerifiedDuplicateReview(account,work.donor.path,work.donor.id,work.donor.bytes,
-                                            work.donor.md5,donorSha,work.keeper.path,work.keeper.id,work.keeper.md5,reason){active()})
-                                            store.finish(account,work,"reviewed")
-                                        else store.finish(account,work,"pending",System.currentTimeMillis()+24*60*60_000L)
-                                    }
+                                    exhausted=page.size<1024;page.lastOrNull()
                                 }
-                            }catch(failure:Exception){
-                                if(!active()||failure is InterruptedException)throw failure
-                                val until=(failure as? com.openlocal.office.core.FgProviderRateGate.RateLimitedException)?.retryAtMs
-                                store.finish(account,work,"pending",maxOf(System.currentTimeMillis()+15*60_000L,until?:0L))
-                            }
+                                if(tail!=null){
+                                    edge=Edge(frontier.generation,tail.revision,tail.media.path,policy)
+                                    store.advance(account,lane,edge,groups,::currentPolicy)
+                                }
+                            }while(!exhausted&&currentPolicy()&&SystemClock.elapsedRealtime()<deadline)
+                            more=more||!exhausted
                         }
-                        val next=store.earliest(account)
-                        if(next!=null){
-                            if(next<=System.currentTimeMillis())more=true else retry(next)
+                        val latest=index.artworkIntakeFrontier()
+                        if(latest.generation!=frontier.generation||!currentPolicy())throw InterruptedIOException("Duplicate catalogue changed")
+                        val job=store.next(account,latest.generation,policy,System.currentTimeMillis())
+                        if(job!=null&&currentPolicy())try{
+                            process(c,store,registry,index,account,latest,job,roots,::currentDuringRead,::currentPolicy)
+                        }catch(failure:Exception){
+                            if(!currentPolicy()||failure is InterruptedException)throw failure
+                            val until=(failure as? com.openlocal.office.core.FgProviderRateGate.RateLimitedException)?.retryAtMs
+                            // Reopen the current token in case an interrupted
+                            // start persisted a fresh roster before failing.
+                            store.deferCurrent(account,job,maxOf(System.currentTimeMillis()+15*60_000L,until?:0L))
+                            retry(System.currentTimeMillis()+15*60_000L)
                         }
+                        val next=store.earliest(account,frontier.generation,policy)
+                        if(next!=null){if(next<=System.currentTimeMillis())more=true else retry(next)}
                     }
                 }catch(failure:Exception){
                     if(!active()||failure is InterruptedException)break

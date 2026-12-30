@@ -20,8 +20,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 
-/** A registry cursor per page, never the entire collection. Only the chosen
- * originals count against the editor's 100-source envelope. */
+/** A registry cursor per page, never the entire collection. The selected
+ * exact roster is instead admitted against actual metadata workspace. */
 internal class NexusEpisodeSubset {
     private val selected=linkedMapOf<String,Pair<Long,Long>>()
     fun contains(sha:String)=sha in selected
@@ -29,12 +29,13 @@ internal class NexusEpisodeSubset {
     fun toggle(sha:String,location:Long,ordinal:Long){
         require(location>0L&&ordinal>=0L&&NexusAssemblyRequest.HEX.matches(sha))
         if(selected.remove(sha)==null){
-            require(selected.size<100&&selected.values.none{it.second==ordinal})
+            NexusEpisodeResources.rows(Math.addExact(selected.size,1),512L,"Episode selection")
+            require(selected.values.none{it.second==ordinal})
             selected[sha]=location to ordinal
         }
     }
     fun ordered():List<Pair<String,Long>>{
-        require(size in 2..100)
+        require(size>=2)
         return selected.entries.sortedBy{it.value.second}.map{it.key to it.value.first}
     }
 }
@@ -88,7 +89,7 @@ internal fun NexusCollectionEpisodePicker(title:String,rule:Pair<String,String>,
     }
     fun launchEditor(export:Boolean){
         val exactTitle=outputTitle.trim()
-        if(loading||admitting||count !in 2..100||error.isNotBlank()||(export&&!NexusEpisodeOrder.validTitle(exactTitle)))return
+        if(loading||admitting||count<2||error.isNotBlank()||(export&&!NexusEpisodeOrder.validTitle(exactTitle)))return
         admitting=true
         val order=selectedOrder()
         scope.launch{
@@ -126,7 +127,7 @@ internal fun NexusCollectionEpisodePicker(title:String,rule:Pair<String,String>,
                 isError=!NexusEpisodeOrder.validTitle(outputTitle.trim()),
                 supportingText={Text("Choose a filename without slashes. The collection name stays unchanged.")},
                 modifier=Modifier.fillMaxWidth())
-            Text("$count of 100 selected · "+if(numbered)"Episode number order" else view.order,style=MaterialTheme.typography.titleSmall)
+            Text("$count selected · "+if(numbered)"Episode number order" else view.order,style=MaterialTheme.typography.titleSmall)
             Text("Select registered videos across pages. Your current filters and sort order apply.",
                 style=MaterialTheme.typography.bodySmall)
             if(loading||admitting)LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -147,12 +148,14 @@ internal fun NexusCollectionEpisodePicker(title:String,rule:Pair<String,String>,
                     }
                     itemsIndexed(page.take(pageSize),key={_,item->item.sha256}){i,item->
                         val checked=remember(count,picked,item.sha256){picked.contains(item.sha256)}
-                        val enabled=ready&&(checked||count<100)
+                        val enabled=ready
                         fun toggle(){
-                            picked.toggle(item.sha256,item.locationId,anchors.lastIndex.toLong()*pageSize+i)
-                            names=if(picked.contains(item.sha256))names+(item.sha256 to item.displayName)
-                                else names-item.sha256
-                            count=picked.size
+                            try{
+                                picked.toggle(item.sha256,item.locationId,anchors.lastIndex.toLong()*pageSize+i)
+                                names=if(picked.contains(item.sha256))names+(item.sha256 to item.displayName)
+                                    else names-item.sha256
+                                count=picked.size
+                            }catch(e:IllegalArgumentException){android.widget.Toast.makeText(ctx,e.message?:"Could not admit this episode.",android.widget.Toast.LENGTH_LONG).show()}
                         }
                         Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clickable(enabled=enabled){toggle()},
                             verticalAlignment=Alignment.CenterVertically){

@@ -55,9 +55,9 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
     var title by rememberSaveable { mutableStateOf("") }
     var query by rememberSaveable { mutableStateOf("") }
     var anchor by rememberSaveable { mutableLongStateOf(0L) }
-    var chosen by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
-    var beforeNumbers by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
-    var locations by rememberSaveable { mutableStateOf(android.os.Bundle()) }
+    var chosen by rememberSaveable(stateSaver=NexusEpisodePickerDraft.order(app)) { mutableStateOf(arrayListOf<String>()) }
+    var beforeNumbers by rememberSaveable(stateSaver=NexusEpisodePickerDraft.order(app)) { mutableStateOf(arrayListOf<String>()) }
+    var locations by rememberSaveable(stateSaver=NexusEpisodePickerDraft.locations(app)) { mutableStateOf(android.os.Bundle()) }
     var starting by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
     var libraryProblem by remember { mutableStateOf("") }
@@ -282,8 +282,7 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
             item {
                 OutlinedTextField(query, { if(it.length<=256 && '\u0000' !in it){query = it; anchor = 0L} }, label = { Text("Find episodes") },
                     singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = !busy)
-                Text(if(chosen.size>=100)"100 episodes selected. Remove one to add another."
-                    else "Choose one copy per episode. Connect TeraBox to include cloud originals.",
+                Text("Choose one copy per episode. Connect TeraBox to include cloud originals.",
                     style=MaterialTheme.typography.bodySmall)
             }
             if (loadingVideos) item {
@@ -299,13 +298,17 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
             }
             if (!loadingVideos && libraryProblem.isBlank()) {
                 items(availableVideos, key = { "video:${it.locationId}" }) { entry ->
-                    TextButton(enabled = !busy && chosen.size < 100,
+                    TextButton(enabled = !busy,
                         onClick = {
                             if (entry.sha256 !in chosen) {
-                                beforeNumbers=arrayListOf()
-                                locations=android.os.Bundle(locations).apply{putLong(entry.sha256,entry.locationId)}
-                                selected = selected + (entry.sha256 to entry)
-                                chosen = ArrayList(chosen).apply { add(entry.sha256) }
+                                try{
+                                    NexusEpisodeResources.rows(Math.addExact(chosen.size,1),768L,"Selected episode metadata")
+                                    beforeNumbers=arrayListOf()
+                                    locations=android.os.Bundle(locations).apply{putLong(entry.sha256,entry.locationId)}
+                                    selected = selected + (entry.sha256 to entry)
+                                    chosen = ArrayList(chosen).apply { add(entry.sha256) }
+                                    operationProblem=""
+                                }catch(e:IllegalArgumentException){operationProblem=e.message?:"Could not admit this episode."}
                             }
                         }, modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.fillMaxWidth()){

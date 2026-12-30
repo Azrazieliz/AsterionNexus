@@ -34,7 +34,7 @@ internal object NexusDeviceEpisodes {
         val fits get()=needed<=available
     }
     internal fun cost(lengths:List<Long>,local:Set<Int>,available:Long):Cost {
-        require(lengths.size in 2..100 && lengths.all{it>0L} && local.all{it in lengths.indices})
+        require(lengths.size>=2 && lengths.all{it>0L} && local.all{it in lengths.indices})
         var total=0L;var needed=0L
         lengths.forEachIndexed{i,n->
             total=Math.addExact(total,n)
@@ -86,7 +86,8 @@ internal object NexusDeviceEpisodes {
                     registry.localPresent(it)&&!registry.isPublicationStaging(it.sha256)
             }
         fun inspect():Cost{
-            require(rows.size in 2..100 && rows.distinctBy{it.uri}.size==rows.size)
+            require(rows.size>=2 && rows.distinctBy{it.uri}.size==rows.size)
+            NexusEpisodeResources.rows(rows.size,1024L,"Selected device episode admission")
             val retained=mutableSetOf<Int>()
             rows.forEachIndexed{i,row->verify(row);if(existing(row)!=null)retained+=i}
             grant()

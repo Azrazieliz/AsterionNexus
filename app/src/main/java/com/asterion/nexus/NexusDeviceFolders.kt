@@ -695,7 +695,7 @@ internal fun NexusDeviceFolders(
                             recoverChoice(expected,chosen.map{it.version})
                         }else if(action==DeviceSelectionRead.ASSEMBLE){
                             if(chosen.map{it.version}!=expected || !chosen.all(NexusDeviceEpisodes::eligible)){
-                                issue=DeviceActionIssue("Choose 2–100 different videos with a known size and modification time.")
+                                issue=DeviceActionIssue("Choose at least two different videos with a known size and modification time.")
                             }else episodes=chosen
                         }else if(action==DeviceSelectionRead.DETAILS){
                             val item=chosen.single()
@@ -815,7 +815,7 @@ internal fun NexusDeviceFolders(
                         selectedAction(file)
                     },options=buildList{
                         if(file)add(NexusSelectionAction("Organize selected file",!opening){selectedAction(false)})
-                        if(selected.size in 2..100 && NexusDeviceEpisodes.local(tree) &&
+                        if(selected.size>=2 && NexusDeviceEpisodes.local(tree) &&
                             selected.none{version->loadedVersions[version]?.let{it.folder||!it.resolved.startsWith("video/")}==true}){
                             add(NexusSelectionAction("Assemble videos",!opening){reading=DeviceSelectionRead.ASSEMBLE})
                         }

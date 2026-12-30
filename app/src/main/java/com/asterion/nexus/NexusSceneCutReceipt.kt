@@ -10,7 +10,8 @@ internal object NexusSceneCutReceipt {
     const val OWNER_METHOD="visual-edge-review-v3"
     const val DECODED_METHOD="decoded-av-repeat-v1"
     fun decode(log:JSONArray):List<NexusSceneCutPolicy.Cut>{
-        require(log.length()<=600&&log.toString().length<=NexusEpisodeProofReceipt.MAX_REVIEW_CHARS){"Review log too large"}
+        NexusEpisodeResources.rows(log.length(),2048L,"Scene proof roster")
+        NexusEpisodeResources.requireHeap(Math.multiplyExact(log.toString().length.toLong(),8L),"Scene proof text")
         val result=ArrayList<NexusSceneCutPolicy.Cut>()
         for(i in 0 until log.length()){
             val row=log.getJSONObject(i)
@@ -30,7 +31,7 @@ internal object NexusSceneCutReceipt {
                     val witnessTrack=row.getInt("retained_audio_track")
                     require(sourceTrack>=-1 && witnessTrack>=-1 &&
                         (!muted || (sourceTrack==-1 && witnessTrack==-1)))
-                    require(row.getInt("source_ordinal") in 0 until 100 && row.getInt("retained_ordinal") in 0 until 100 &&
+                    require(row.getInt("source_ordinal")>=0 && row.getInt("retained_ordinal")>=0 &&
                         row.getInt("source_ordinal")!=row.getInt("retained_ordinal"))
                 }
                 val samples=row.getInt("matched_samples")

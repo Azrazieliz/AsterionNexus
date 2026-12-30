@@ -175,7 +175,10 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
             val issued=NexusEpisodeOutput.binding(id,pin,binding,result.sha256,result.locationId,journal,encodedJournal!=null)
             return Result.success(workDataOf("original" to result.sha256,"order" to pin,
                 "output_location" to result.locationId,"output_binding" to issued,
-                "source_locations" to locations.toLongArray(),"join_binding" to binding,
+                // The exact ordered source pins are already retained in
+                // the verified renderer journal and join binding. Do not
+                // put an unbounded LongArray into WorkManager Data.
+                "join_binding" to binding,
                 "assembly_journal" to journal,"transcoded" to (encodedJournal!=null),
                 "retirement_requested" to true,"retirement_admitted" to retirementAdmitted,
                 "publication" to publication.take(500)))
@@ -258,7 +261,7 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
                    allowEnqueue:Boolean):UUID {
             NexusAssemblyAdmission.requireSourceSelection(selection)
             val manager=WorkManager.getInstance(context)
-            val pin=NexusAssemblyRequest.digest(selection.bytes())
+            val pin=selection.pin()
             val existing=manager.getWorkInfoById(proposed).get(10,TimeUnit.SECONDS)
             if(existing!=null)return NexusAssemblyAdmission.accepted(proposed,pin,listOf(observed(existing)))
             if(allowEnqueue){

@@ -58,7 +58,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         this(context,cloud,null,listener);
     }
     public FgTeraboxSearchIndex(Context context,FgTeraboxClient cloud,String scope,Listener listener) {
-        super(context.getApplicationContext(),"rounder-terabox-search-v1.db",null,19);
+        super(context.getApplicationContext(),"rounder-terabox-search-v1.db",null,20);
         this.cloud=cloud;
         this.context=context.getApplicationContext();
         this.boundScope=scope;
@@ -76,7 +76,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         db.execSQL("CREATE INDEX objects_type ON objects(scope,generation,kind)");
         db.execSQL("CREATE INDEX objects_home_recency ON objects(scope,generation,kind,modified DESC,path)");
         db.execSQL("CREATE INDEX objects_provider_identity ON objects(scope,generation,fs_id,path)");
-        db.execSQL("CREATE INDEX objects_exact ON objects(scope,generation,checksum,size)");
+        db.execSQL("CREATE INDEX objects_exact ON objects(scope,generation,checksum,size,fs_id,path)");
         db.execSQL("CREATE INDEX objects_candidates ON objects(scope,generation,needle,size)");
         db.execSQL("CREATE TABLE pending (scope TEXT NOT NULL, generation INTEGER NOT NULL, path TEXT NOT NULL, page INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0, error TEXT, epoch INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(scope,generation,path))");
         db.execSQL("CREATE INDEX pending_due ON pending(scope,generation,retry_at,path)");
@@ -222,6 +222,12 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         if(oldVersion<16)createIncomingCatalogue(db);
         if(oldVersion<17)FgModelPreviewDependencies.create(db);
         if(oldVersion<19)FgModelPreviewDependencies.upgrade(db);
+        if(oldVersion<20){
+            // Preserve the entire catalogue and existing exact lookup prefix.
+            // The extended tail permits true checksum-cohort keyset pages.
+            db.execSQL("DROP INDEX IF EXISTS objects_exact");
+            db.execSQL("CREATE INDEX objects_exact ON objects(scope,generation,checksum,size,fs_id,path)");
+        }
     }
     private static final class State {
         int active,building;
@@ -1935,6 +1941,57 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         if(!readableArtworkGeneration(scope,generation,true))throw new java.io.IOException("Duplicate catalogue changed");
         return result;
     }
+    /**
+     * One page of an actual checksum candidate cohort at a captured local
+     * catalogue revision. Every eligible physical member can compete; MD5
+     * and size are discovery evidence only. The scope never reads originals
+     * and no missing row authorizes deletion or any owner judgment.
+     */
+    public java.util.List<PreviewItem> duplicateCohortPage(int generation,long throughRevision,long size,String checksum,
+            long afterId,String afterPath,int limit)throws java.io.IOException{
+        String scope=connectedScope();cloud.requireScope(scope);
+        if(!readableArtworkGeneration(scope,generation,true))throw new java.io.IOException("Duplicate catalogue changed");
+        if(size<=0||checksum==null||!checksum.matches("[0-9a-f]{32}")||afterId<0||throughRevision<0)
+            throw new IllegalArgumentException("Invalid duplicate cohort cursor");
+        java.util.ArrayList<PreviewItem> result=new java.util.ArrayList<>();
+        String id=Long.toString(afterId);
+        try(Cursor row=getReadableDatabase().rawQuery(
+            "SELECT o.path,o.name,o.kind,o.size,o.modified,o.fs_id,o.parent,o.listing_page,o.intake_revision,o.checksum "+
+            "FROM objects o INDEXED BY objects_exact WHERE o.scope=? AND o.generation=? AND o.checksum=? AND o.size=? "+
+            "AND o.folder=0 AND o.fs_id>0 AND o.modified>0 AND o.intake_revision<=? AND o.fs_id>=? "+
+            "AND (o.fs_id>? OR (o.fs_id=? AND o.path>?)) "+
+            "AND NOT EXISTS(SELECT 1 FROM suspect_locations x WHERE x.scope=o.scope AND x.generation=o.generation AND x.path=o.path) "+
+            "ORDER BY o.fs_id,o.path COLLATE BINARY LIMIT ?",
+            new String[]{scope,Integer.toString(generation),checksum,Long.toString(size),Long.toString(throughRevision),
+                id,id,id,afterPath,Integer.toString(Math.max(1,Math.min(256,limit)))})){
+            while(row.moveToNext())result.add(new PreviewItem(scope,row));
+        }
+        cloud.requireScope(scope);
+        if(!readableArtworkGeneration(scope,generation,true))throw new java.io.IOException("Duplicate catalogue changed");
+        return result;
+    }
+
+    /** Confirmed catalogue removal evidence reopens a previously known
+     * checksum cohort, not the owner's taste nor the removed original. */
+    public java.util.List<PreviewItem> duplicateCohortRemovalPage(int generation,long afterRevision,String afterPath,int limit)throws java.io.IOException{
+        String scope=connectedScope();cloud.requireScope(scope);
+        if(!readableArtworkGeneration(scope,generation,true))throw new java.io.IOException("Duplicate catalogue changed");
+        java.util.ArrayList<PreviewItem> result=new java.util.ArrayList<>();
+        String rev=Long.toString(afterRevision);
+        try(Cursor row=getReadableDatabase().rawQuery(
+            "SELECT path,name,kind,size,modified,fs_id,parent,1 AS listing_page,removal_revision AS intake_revision,checksum "+
+            "FROM removed_objects WHERE scope=? AND generation=? AND kind<>'folder' AND size>0 "+
+            "AND length(checksum)=32 AND checksum NOT GLOB '*[^0-9a-f]*' "+
+            "AND (removal_revision>? OR (removal_revision=? AND path>?)) "+
+            "ORDER BY removal_revision,path COLLATE BINARY LIMIT ?",
+            new String[]{scope,Integer.toString(generation),rev,rev,afterPath,Integer.toString(Math.max(1,Math.min(1024,limit)))})){
+            while(row.moveToNext())result.add(new PreviewItem(scope,row));
+        }
+        cloud.requireScope(scope);
+        if(!readableArtworkGeneration(scope,generation,true))throw new java.io.IOException("Duplicate catalogue changed");
+        return result;
+    }
+
     /** Candidate eligibility only: no absence judgement about an original. */
     public boolean duplicateMemberCurrent(int generation,String path,long id,long size,long modified,String checksum)throws java.io.IOException{
         String scope=connectedScope();cloud.requireScope(scope);

@@ -262,9 +262,11 @@ object NexusVideoExport {
         onJournal:(String)->Unit={},reviewedTracks:String?,retained:NexusTimelineHistory.Selection?,
         onProgress:(Int)->Unit):NexusRegistry.Item {
         require(title.isNotBlank()&&title.length<=150&&title.none{it=='/'||it=='\\'||it.isISOControl()}){"Invalid output name"}
-        // One automatically retained episode may contain up to three
-        // intervals. The number of distinct admitted originals stays bounded.
-        require(clips.size in 1..300&&clips.map{it.sha}.distinct().size<=100&&requested.width in 320..3840&&requested.height in 240..2160&&requested.width%2==0&&requested.height%2==0&&requested.bitrate in 500000..50000000)
+        // Admit the real retained timeline and its actual metadata
+        // workspace. The Android playback/sample clock and output storage
+        // checks below still independently govern the full export.
+        require(clips.isNotEmpty()&&requested.width in 320..3840&&requested.height in 240..2160&&requested.width%2==0&&requested.height%2==0&&requested.bitrate in 500000..50000000)
+        NexusEpisodeResources.rows(clips.size,4096L,"Complete video export interval roster")
         val registry=NexusRegistry(context)
         val originals=clips.map{it.sha}.distinct()
         require(locations.isEmpty() || (locations.keys==originals.toSet() && locations.values.all{it>0}))
@@ -316,7 +318,7 @@ object NexusVideoExport {
             .put("hevc",profile.hevc).put("mute",profile.mute).put("omit_other_tracks",profile.omitOtherTracks).put("duration_ms",duration)
         if(profile.requiredAudioChannels>0)spec.put("required_audio_channels",profile.requiredAudioChannels)
         if(profile.requiredAudioRate>0)spec.put("required_audio_rate",profile.requiredAudioRate)
-        require(reviewEvidence.length<=NexusEpisodeProofReceipt.MAX_REVIEW_CHARS){"Review log too large"}
+        NexusEpisodeResources.requireHeap(Math.multiplyExact(reviewEvidence.length.toLong(),12L),"Complete video review evidence")
         val review=JSONArray(reviewEvidence)
         NexusSceneCutReceipt.requireValid(clips,review,profile.mute)
         NexusEpisodeProofReceipt.requireValid(clips,inputs.mapValues{it.value.duration},review,profile.mute,ownerEdit)
@@ -329,7 +331,7 @@ object NexusVideoExport {
         val receipt=File(dir,identity.substringAfter(':')+".json")
         onJournal(identity.substringAfter(':'))
         val prior=try{
-            JSONObject(AtomicFile(receipt).readFully().toString(Charsets.UTF_8))
+            AtomicFile(receipt).openRead().use{JSONObject(String(NexusEpisodeResources.readReceipt(it,"Video export journal"),Charsets.UTF_8))}
         }catch(_:java.io.FileNotFoundException){null}
         if(prior!=null){
             require(spec.keys().asSequence().all{

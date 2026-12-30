@@ -186,7 +186,9 @@ internal object NexusEpisodeProposals {
                     val scope=groups.getString(0);if(scope !in connected)continue
                     val parent=groups.getString(1);val title=groups.getString(2)
                     val knownOutput=(scope to (parent.trimEnd('/')+"/"+title+".mp4")) in existingOutputs
-                    if(groups.getInt(4)<2&&!knownOutput)continue
+                    if(groups.getLong(4)<2L&&!knownOutput)continue
+                    try{NexusEpisodeResources.rows(Math.toIntExact(groups.getLong(4)),1024L,"Episode proposal roster")}
+                    catch(_:ArithmeticException){continue}catch(_:IllegalArgumentException){continue}
                     val rows=db.rawQuery("""SELECT path,name,revision FROM episodes
                         WHERE scope=? AND parent=? AND title=? ORDER BY season,number,path""",
                         arrayOf(scope,parent,title)).use{r->buildList{
@@ -211,20 +213,20 @@ internal object NexusEpisodeProposals {
                         if(ordering.indices.take(members.size)==members.indices.toList()){
                             // The old production is one input, irrespective
                             // of the number of episodes already retained.
-                            val next=ordering.indices.drop(members.size).take(99).map{arrivals[it-members.size]}
+                            val next=ordering.indices.drop(members.size).map{arrivals[it-members.size]}
                             Proposal(scope,parent,title,listOf(previous.selected)+next,generation,members.size+next.size,true,previous.remote)
                         }else{
                             // A missing middle episode needs all old originals
                             // to rebuild in order; never falsely append it.
                             val all=NexusEpisodeOrder.plan(rows.map{it.name})
                             val available=rows.mapNotNull{NexusEpisodeOrder.episode(it.name)?.let{e->e.season to e.number}}.toSet()
-                            if(!all.recognized||!available.containsAll(known)||rows.size>100)continue
+                            if(!all.recognized||!available.containsAll(known))continue
                             Proposal(scope,parent,title,all.indices.map{rows[it]},generation,rows.size,true,previous.remote)
                         }
                     }else{
                         val plan=NexusEpisodeOrder.plan(rows.map{it.name})
                         if(!plan.recognized||plan.outputTitle==null)continue
-                        val first=plan.indices.take(100).map{rows[it]}
+                        val first=plan.indices.map{rows[it]}
                         Proposal(scope,parent,plan.outputTitle!!,first,generation,first.size)
                     }
                     val decided=db.rawQuery("SELECT 1 FROM decisions WHERE fingerprint=?",arrayOf(proposal.fingerprint)).use{it.moveToFirst()}

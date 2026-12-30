@@ -453,7 +453,7 @@ public final class NexusEpisodeAssembly {
      * Unsupported tracks, uncertain fingerprints and questionable cuts retain the complete episode.
      */
     public static List<long[]> transcodePlan(Context context,List<String> ids,List<Long> durations)throws Exception{
-        require(ids.size()==durations.size()&&ids.size()>=2&&ids.size()<=100&&new HashSet<>(ids).size()==ids.size(),"Invalid episode selection");
+        require(ids.size()==durations.size()&&ids.size()>=2&&new HashSet<>(ids).size()==ids.size(),"Invalid episode selection");
         NexusRegistry registry=new NexusRegistry(context);
         ArrayList<NexusRepeatedEdges.Episode> edges=new ArrayList<>();
         ArrayList<File> files=new ArrayList<>();
@@ -579,7 +579,7 @@ public final class NexusEpisodeAssembly {
     }
     static ExactPlan exactPlanForSources(List<NexusVideoExport.Source> sources,
             List<Integer> mainAudio,ProgressListener progress)throws Exception{
-        require(sources.size()>=2&&sources.size()<=100&&sources.size()==mainAudio.size(),"Invalid episode selection");
+        require(sources.size()>=2&&sources.size()==mainAudio.size(),"Invalid episode selection");
         ArrayList<NexusRepeatedEdges.Episode> edges=new ArrayList<>();
         for(int i=0;i<sources.size();i++){
             checkpoint();
@@ -731,7 +731,8 @@ public final class NexusEpisodeAssembly {
             locations.values().stream().allMatch(value->value!=null&&value>0),"Incomplete selected episode locations");
         String name=title.trim();
         require(!name.isEmpty()&&name.length()<=150&&!name.contains("/")&&!name.contains("\\")&&!name.matches(".*[\\p{Cntrl}].*"),"Invalid series title");
-        require(ids.size()>=2&&ids.size()<=100&&new HashSet<>(ids).size()==ids.size(),"Select 2–100 distinct episodes in order");
+        require(ids.size()>=2&&new HashSet<>(ids).size()==ids.size(),"Select at least two distinct episodes in order");
+        NexusEpisodeResources.rows(ids.size(),4096L,"Complete assembly source/receipt roster");
         checkpoint();
         progress.report("preparing",0,ids.size(),0);
         Context app=context.getApplicationContext();NexusRegistry registry=new NexusRegistry(app);
@@ -747,8 +748,9 @@ public final class NexusEpisodeAssembly {
         File manifest=new File(projects,projectId+".json");
         File preparedFile=new File(projects,projectId+".complete.mp4");
         JSONObject previous=null;
-        try{previous=new JSONObject(new String(new AtomicFile(manifest).readFully(),java.nio.charset.StandardCharsets.UTF_8));}
-        catch(FileNotFoundException missing){/* new assembly */}
+        try(FileInputStream retained=new AtomicFile(manifest).openRead()){
+            previous=new JSONObject(new String(NexusEpisodeResources.readReceipt(retained,"Assembly journal"),java.nio.charset.StandardCharsets.UTF_8));
+        }catch(FileNotFoundException missing){/* new assembly */}
         if(previous!=null){
             String state=previous.optString("state");
             requireProject(previous,projectId,name,ids,"INDEXED".equals(state)||"VERIFIED".equals(state));
@@ -820,7 +822,11 @@ public final class NexusEpisodeAssembly {
             for(int i=0;i<inputs.size();i++){
                 checkpoint();
                 progress.report("edge_scan",i+1,ids.size(),0);
-                try{episodeEdges.add(scanEdges(inputs.get(i),sourceLayouts.get(i)));}
+                try{
+                    NexusRepeatedEdges.Episode observed=scanEdges(inputs.get(i),sourceLayouts.get(i));
+                    NexusEpisodeResources.rows(observed.spans.size(),256L,"Optional repeated-edge observations");
+                    episodeEdges.add(observed);
+                }
                 catch(Exception uncertain){
                     preserveOrCancel(uncertain);
                     episodeEdges.add(new NexusRepeatedEdges.Episode(1,Collections.emptyList()));

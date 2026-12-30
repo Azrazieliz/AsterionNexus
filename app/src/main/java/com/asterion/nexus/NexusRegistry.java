@@ -1132,14 +1132,26 @@ public final class NexusRegistry {
     }
 
     Map<String,Item> episodeSelections(Map<String,Long> selected){
-        if(selected.size()>100)throw new IllegalArgumentException("Too many selected episodes");
-        ArrayList<String> args=new ArrayList<>();
-        for(Long location:selected.values())if(location!=null&&location>0)args.add(location.toString());
+        NexusEpisodeResources.rows(selected.size(),768L,"Selected episode location lookup");
         Map<String,Item> found=new HashMap<>();
-        if(args.isEmpty())return found;
-        String where=" AND l.id IN ("+String.join(",",Collections.nCopies(args.size(),"?"))+")";
-        for(Item item:episodeRows(where,args,false,args.size()))
-            if(Long.valueOf(item.locationId).equals(selected.get(item.sha256)))found.put(item.sha256,item);
+        ArrayList<String> args=new ArrayList<>();
+        // SQLite host-parameter limits bound each query window, not the
+        // complete selection. Keep exact SHA/location checks in every page.
+        for(Long location:selected.values()){
+            if(location==null||location<=0)continue;
+            args.add(location.toString());
+            if(args.size()==100){
+                String where=" AND l.id IN ("+String.join(",",Collections.nCopies(args.size(),"?"))+")";
+                for(Item item:episodeRows(where,args,false,args.size()))
+                    if(Long.valueOf(item.locationId).equals(selected.get(item.sha256)))found.put(item.sha256,item);
+                args=new ArrayList<>();
+            }
+        }
+        if(!args.isEmpty()){
+            String where=" AND l.id IN ("+String.join(",",Collections.nCopies(args.size(),"?"))+")";
+            for(Item item:episodeRows(where,args,false,args.size()))
+                if(Long.valueOf(item.locationId).equals(selected.get(item.sha256)))found.put(item.sha256,item);
+        }
         return found;
     }
 
@@ -1970,6 +1982,21 @@ public final class NexusRegistry {
         Database helper=new Database(app);
         try{return verifiedLocation(helper.getReadableDatabase(),account,fsId,path,bytes,md5,sha,false);}
         finally{helper.close();}
+    }
+    /** Timestamp of the complete exact-content readback, not the mutable
+     * metadata binding's refreshed clock. A duplicate study must not reuse
+     * a proof older than its observed current provider modification. */
+    long verifiedCloudReadbackAt(String account,long fsId,String path,long bytes,String md5,String sha){
+        if(md5==null||!md5.matches("[0-9a-f]{32}"))return 0L;
+        requireRatingIdentity(sha);remoteIdentity(account,fsId,path,bytes,md5);
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT p.verified_at FROM remote_locations r JOIN remote_content_proofs p ON p.account=r.account AND p.fs_id=r.fs_id "+
+            "AND p.sha256=r.sha256 AND p.bytes=r.bytes AND p.md5=r.remote_md5 "+
+            "WHERE r.account=? AND r.fs_id=? AND r.path=? AND r.bytes=? AND r.remote_md5=? AND r.sha256=?",
+            new String[]{account,Long.toString(fsId),path,Long.toString(bytes),md5,sha})){
+            return c.moveToFirst()?c.getLong(0):0L;
+        }finally{helper.close();}
     }
     private static boolean verifiedLocation(SQLiteDatabase db,String account,long fsId,String path,
             long bytes,String md5,String sha,boolean staging){

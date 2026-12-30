@@ -44,8 +44,8 @@ object NexusVideoCloudEdit{
         }
     }
 
-    /** Library and TeraBox use the same order/track confirmation. A folder
-     * may contain many more than 100 videos, but an export is one subset. */
+    /** Library and TeraBox use the same exact order/track confirmation.
+     * Ordinary assembly admits the complete selected roster. */
     internal fun openRegisteredAssembly(a:Activity,files:List<NexusRegistry.Item>){
         val selection=files.toList()
         if(selection.any{it.locationId<=0 || !it.mime.startsWith("video/")} ||
@@ -78,10 +78,13 @@ object NexusVideoCloudEdit{
     }
 
     private fun chooseOrder(a:Activity,names:List<String>,locations:List<String> = emptyList(),commit:(List<Int>,String,Boolean)->Unit){
-        if(names.size !in 2..100){
-            AlertDialog.Builder(a).setMessage("Choose 2–100 originals for one assembly.")
+        if(names.size<2){
+            AlertDialog.Builder(a).setMessage("Choose at least two originals for one assembly.")
                 .setPositiveButton("Close",null).show()
             return
+        }
+        try{NexusEpisodeResources.rows(names.size,1024L,"Cloud episode order") }catch(e:IllegalArgumentException){
+            AlertDialog.Builder(a).setMessage(e.message).setPositiveButton("Close",null).show();return
         }
         val selection=names.indices.toList()
         val plan=NexusEpisodeOrder.plan(names)
@@ -103,10 +106,24 @@ object NexusVideoCloudEdit{
         label(NexusEpisodeOrder.mp4Policy)
         val toggle=Button(a).apply{text="Restore selected order";isAllCaps=false}
         if(plan.changesOrder)content.addView(toggle)
-        val lines=label("")
+        val lines=android.widget.ListView(a).apply{
+            isNestedScrollingEnabled=true
+            layoutParams=LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                (280*a.resources.displayMetrics.density).toInt())
+        }
+        content.addView(lines)
         fun refresh(){
-            lines.text=ordered.mapIndexed{index,item->(index+1).toString()+". "+names[item]+
-                (locations.getOrNull(item)?.let{"\n"+it}?:"")}.joinToString("\n\n")
+            lines.adapter=object:android.widget.BaseAdapter(){
+                override fun getCount()=ordered.size
+                override fun getItem(position:Int):Int=ordered[position]
+                override fun getItemId(position:Int)=position.toLong()
+                override fun getView(position:Int,convertView:android.view.View?,parent:android.view.ViewGroup):android.view.View{
+                    val row=(convertView as? TextView)?:TextView(a).apply{setPadding(0,inset/3,0,inset/3);textSize=14f}
+                    val item=getItem(position)
+                    row.text=(position+1).toString()+". "+names[item]+(locations.getOrNull(item)?.let{"\n"+it}?:"")
+                    return row
+                }
+            }
         }
         toggle.setOnClickListener{
             val numeric=ordered===selection
