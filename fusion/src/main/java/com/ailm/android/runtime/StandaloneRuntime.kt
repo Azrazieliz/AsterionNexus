@@ -8182,26 +8182,33 @@ object StandaloneRuntime {
         return result
     }
 
-    /** Defer only the exact current Core binding, not every byte-equal
-     * cloud alias which happens to share its analyzed fingerprint. */
+    /** Defer the exact provider identity/revision belonging to Core, not
+     * every byte-equal cloud alias. This is a protective routing check,
+     * never evidence that the binding's old path is still the current path. */
     fun hasExactCoreRatingSource(context:Context,sha:String,account:String,objectId:Long,path:String,bytes:Long,modified:Long,md5:String):Boolean{
+        if(!sha.matches(Regex("[0-9a-f]{64}"))||!path.startsWith('/')||objectId<=0||bytes<=0||modified<=0||
+            !md5.matches(Regex("[0-9a-f]{32}")))return false
         val db=libraryDatabase(context).readableDatabase
         return db.rawQuery("""SELECT 1 FROM images i JOIN fusion_image_fingerprints f ON f.image_id=i.image_id
             JOIN nexus_artwork_catalog_bindings b ON b.image_id=i.image_id
             WHERE i.active=1 AND f.sha256=? AND ${FusionArtworkOrder.currentFingerprint} AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
-            AND b.account=? AND b.remote_id=? AND b.path=? AND i.size_bytes=? AND COALESCE(i.modified_at_ms,i.last_modified_ms)=?
-            AND LOWER(b.checksum)=? LIMIT 1""",arrayOf(sha,account,objectId.toString(),path,bytes.toString(),modified.toString(),md5)).use{it.moveToFirst()}
+            AND b.account=? AND b.remote_id=? AND i.size_bytes=? AND COALESCE(i.modified_at_ms,i.last_modified_ms)=?
+            AND LOWER(b.checksum)=? LIMIT 1""",arrayOf(sha,account,objectId.toString(),bytes.toString(),modified.toString(),md5)).use{it.moveToFirst()}
     }
-    /** Even before an original is fingerprinted, an exact provider-bound
-     * Core row must not be deleted by the generic route around its Keep,
-     * conflict and explicit owner authority. Unrelated SHA aliases are not
-     * considered Core by this lookup. */
+    /** Even before fingerprinting, a current exact provider object must
+     * not bypass Core Keep/conflict/owner authority just because its path
+     * changed and catalogue intake has not yet processed the move. Require
+     * the same positive identity, extent, modification clock and checksum.
+     * The ordinary Core delta rebinds the same ID; actual Core dispatch
+     * still requires the updated authorized path and live provider proof.
+     * A reused path, changed revision or unrelated alias is not a match. */
     fun hasExactCoreCloudRatingBinding(context:Context,account:String,objectId:Long,path:String,bytes:Long,modified:Long,md5:String):Boolean{
+        if(!path.startsWith('/')||objectId<=0||bytes<=0||modified<=0||!md5.matches(Regex("[0-9a-f]{32}")))return false
         val db=libraryDatabase(context).readableDatabase
         return db.rawQuery("""SELECT 1 FROM images i JOIN nexus_artwork_catalog_bindings b ON b.image_id=i.image_id
-            WHERE i.active=1 AND b.account=? AND b.remote_id=? AND b.path=? AND i.size_bytes=?
+            WHERE i.active=1 AND b.account=? AND b.remote_id=? AND i.size_bytes=?
             AND COALESCE(i.modified_at_ms,i.last_modified_ms)=? AND lower(b.checksum)=? LIMIT 1""",
-            arrayOf(account,objectId.toString(),path,bytes.toString(),modified.toString(),md5)).use{it.moveToFirst()}
+            arrayOf(account,objectId.toString(),bytes.toString(),modified.toString(),md5)).use{it.moveToFirst()}
     }
     /** Transfer one exact Registry dirty event before its acknowledgement.
      * Queue only the current Core source identity and its derived projection.

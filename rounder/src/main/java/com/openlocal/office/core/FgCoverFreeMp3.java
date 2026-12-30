@@ -1,6 +1,7 @@
 package com.openlocal.office.core;
 
 import android.media.MediaDataSource;
+import android.os.SystemClock;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.nio.ByteBuffer;
@@ -171,23 +172,55 @@ final class FgCoverFreeMp3 {
         require(length>=minimum&&length<=end-at);
         return new Header(version,rate,channels,length);
     }
+    interface Progress{
+        long load(Roster roster,long size)throws IOException;
+        void save(Roster roster,long size,long next)throws IOException;
+        void forget()throws IOException;
+    }
     static final class Roster{
         final long first,end;final int rate,channels,version;
         Roster(long first,long end,Header h){this.first=first;this.end=end;rate=h.rate;channels=h.channels;version=h.version;}
+        static final int ANCHOR_BYTES=28;
+        byte[] anchor(){return ByteBuffer.allocate(ANCHOR_BYTES).putLong(first).putLong(end)
+            .putInt(rate).putInt(channels).putInt(version).array();}
+        boolean validPosition(long size,long next){return first>=0&&first<end&&end<=size&&next>=first&&next<=end;}
         /** MPEG payload is not fetched to infer a picture. Each frame header
          * identifies its actual packet extent; the range source can reuse
          * already decoded opening windows. Interior/extra tags, gaps and
          * inconsistent clocks make the complete absence proof unavailable. */
-        boolean complete(MediaDataSource source)throws IOException{
+        boolean complete(MediaDataSource source)throws IOException{return complete(source,null);}
+        boolean complete(MediaDataSource source,Progress proof)throws IOException{
+            long size=source.getSize(),at=first;
+            if(proof!=null){
+                long saved=proof.load(this,size);
+                if(validPosition(size,saved))at=saved;
+            }
+            long lastOffset=at,lastTime=SystemClock.elapsedRealtime();
             try{
-                long at=first;
                 while(at<end){
                     Header h=header(source,at,end);
                     require(h.rate==rate&&h.channels==channels&&h.version==version);
+                    // Advance only after the entire header and the bounded
+                    // frame extent were positively admitted for this clock.
                     at+=h.bytes;
+                    long now=SystemClock.elapsedRealtime();
+                    if(proof!=null&&(at-lastOffset>=8L*1024*1024||now-lastTime>=10000L)){
+                        proof.save(this,size,at);lastOffset=at;lastTime=now;
+                    }
                 }
-                return at==end;
-            }catch(Unknown unsupported){return false;}
+                require(at==end);
+                if(proof!=null)proof.save(this,size,at);
+                return true;
+            }catch(Unknown unsupported){
+                if(proof!=null)proof.forget();
+                return false;
+            }catch(IOException failure){
+                // A cancelled/failed range may not advance the checkpoint.
+                // Save the last complete frame boundary, not its partial read.
+                if(proof!=null&&at>lastOffset)
+                    try{proof.save(this,size,at);}catch(IOException e){failure.addSuppressed(e);}
+                throw failure;
+            }
         }
     }
     static Roster inspect(MediaDataSource source)throws IOException{

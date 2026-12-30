@@ -1427,7 +1427,8 @@ internal object NexusBookEnglishStaging {
         return output
     }
 
-    private data class Edition(val file:File,val units:Int,val maps:JSONArray,val models:Set<String>,val languages:Set<String>,val comparisons:Long,val translated:Long,val changed:Boolean,val standalone:JSONObject?=null,val languageAuthority:JSONObject,val mapIndex:JSONObject?=null)
+    private data class Edition(val file:File,val units:Int,val maps:JSONArray,val models:Set<String>,val languages:Set<String>,val comparisons:Long,val translated:Long,val changed:Boolean,val standalone:JSONObject?=null,val languageAuthority:JSONObject,val mapIndex:JSONObject?=null,
+                               val verifiedOutput:NexusPrivateResumableHash.Measurement?=null)
     private fun written(c:Context,source:File,work:File,sourceSha:String,declared:String?,terms:NexusLoreStore.Snapshot,
                         stop:()->Boolean,archiveSha:String=sourceSha):Edition{
         NexusZipExtraction.openPaged(c,source){stop()}.use{archive->
@@ -1826,7 +1827,8 @@ internal object NexusBookEnglishStaging {
                 throw Incomplete("The actual rendered English lettering could not be verified in its own region")
         }
     }
-    private fun comic(c:Context,source:File,work:File,sourceSha:String,declared:String?,terms:NexusLoreStore.Snapshot,stop:()->Boolean):Edition{
+    private fun comic(c:Context,source:File,work:File,sourceSha:String,declared:String?,terms:NexusLoreStore.Snapshot,stop:()->Boolean,
+                      actualArchiveSha:String?=null):Edition{
         val files=NexusZipExtraction.open(source){stop()}.use{it.plan.files};val indexed=files.associateBy{it.originalPath}
         val pages=BookArchive(c,Uri.fromFile(source),false).use{reader->List(reader.imageCount()){reader.imageName(it)}}
         if(pages.isEmpty()||pages.distinct().size!=pages.size||pages.any{it !in indexed})throw Incomplete("Illustrated book has no verified complete page order")
@@ -1972,9 +1974,11 @@ internal object NexusBookEnglishStaging {
                     for(i in pages.indices){active(stop);if(reader.imageName(i)!=names[i])return@use false}
                     true
                 }
-                val inputArchiveSha=hash(source,stop)
-                fun verify(result:File,revision:String,writer:NexusEpubZipWriter?){
-                    verifyGeneratedReading(c,work,sourceSha,inputArchiveSha,terms.policy,revision,result,pages.size,pages.size,::member,writer,stop){stage,deadline->
+                val inputArchiveSha=actualArchiveSha?:NexusPrivateResumableHash.measure(source,File(work,"comic-input-sha.json"),
+                    "reading-comic-input:"+sourceSha,stop).sha
+                fun verify(result:File,revision:String,writer:NexusEpubZipWriter?,ordered:Boolean=writer!=null):NexusPrivateResumableHash.Measurement=
+                    verifyGeneratedReading(c,work,sourceSha,inputArchiveSha,terms.policy,revision,result,pages.size,pages.size,::member,writer,stop,
+                        requirePhysicalOrder=ordered){stage,deadline->
                         BookArchive(c,Uri.fromFile(result),false).use{reader->
                             if(reader.imageCount()!=pages.size)throw Incomplete("The English ZIP page count changed")
                             for(i in pages.indices){
@@ -1987,13 +1991,25 @@ internal object NexusBookEnglishStaging {
                             }
                         }
                     }
-                }
                 val result:File
+                var verifiedOutput:NexusPrivateResumableHash.Measurement?=null
                 if(needPackage){
                     while(true){
                         active(stop)
                         val revision=POLICY+":comic-generated-zip64/1:"+terms.policy+":"+generatedPlan(pages.size,::member,stop)
                         var retryOrder=false
+                        // A prior wake may have promoted an already verified
+                        // output before the reading certificate was sealed.
+                        // Reopen that exact candidate, never reconstruct it
+                        // merely because the writer journal was removed.
+                        if(out.isFile){
+                            val recovered=try{
+                                if(readerOrder(out))verify(out,revision,null,ordered=true)else null
+                            }catch(e:InterruptedIOException){throw e}
+                            catch(e:InterruptedException){throw e}
+                            catch(_:Exception){active(stop);null}
+                            if(recovered!=null){verifiedOutput=recovered;break}
+                        }
                         assembleGenerated(work,sourceSha,revision,pages.size,::member,stop).use{writer->
                             try{
                                 if(!readerOrder(writer.file)){
@@ -2002,8 +2018,11 @@ internal object NexusBookEnglishStaging {
                                         .put("plan",planBeforeFallback).put("ordinal",true).put("reason","actual Native Reader reordered original page names"))
                                     writer.discard();names=ordinalNames();ordinal=true;retryOrder=true
                                 }else{
-                                    verify(writer.file,revision,writer)
+                                    val measured=verify(writer.file,revision,writer)
+                                    measured.requireCurrent()
                                     writer.promote(out)
+                                    verifiedOutput=NexusPrivateResumableHash.rebindPromotion(measured,out,
+                                        File(work,"certified-output-sha.json"),"reading-certified:"+sourceSha+":"+terms.policy,stop)
                                 }
                             }catch(e:InterruptedIOException){throw e}
                             catch(e:InterruptedException){throw e}
@@ -2014,7 +2033,7 @@ internal object NexusBookEnglishStaging {
                     result=out
                 }else{
                     if(!readerOrder(source))throw Incomplete("The original English ZIP page sequence changed")
-                    verify(source,POLICY+":comic-original-readback/1:"+terms.policy+":"+generatedPlan(pages.size,::member,stop),null)
+                    verifiedOutput=verify(source,POLICY+":comic-original-readback/1:"+terms.policy+":"+generatedPlan(pages.size,::member,stop),null)
                     result=source
                 }
                 // A legacy-compatible complete inline source map is still
@@ -2027,7 +2046,7 @@ internal object NexusBookEnglishStaging {
                         row.getString("outputSha256"),row.getLong("outputBytes")).put("width",row.getInt("width"))
                         .put("height",row.getInt("height")).put("letteringRegions",row.getInt("letteringRegions")).put("outsideArtworkChanges",0))
                 }
-                return Edition(result,pages.size,maps,passages.models+ocrModels,passages.languages,passages.comparisons,passages.translations,needPackage,languageAuthority=passages.languageReceipt())
+                return Edition(result,pages.size,maps,passages.models+ocrModels,passages.languages,passages.comparisons,passages.translations,needPackage,languageAuthority=passages.languageReceipt(),verifiedOutput=checkNotNull(verifiedOutput))
             }
         }
     }
@@ -2117,9 +2136,14 @@ internal object NexusBookEnglishStaging {
     private fun verifyGeneratedReading(c:Context,work:File,sourceSha:String,archiveSha:String,terms:String,
                                        revision:String,result:File,total:Int,readerCount:Int,
                                        member:(Int)->GeneratedMember,writer:NexusEpubZipWriter?,stop:()->Boolean,
+                                       requirePhysicalOrder:Boolean=writer!=null,
                                        inspect:(NexusZipExtraction.PagedSession,NexusZipExtraction.PagedEntry,String)->Unit={_,_,_->},
-                                       reader:(NexusEnglishMemberProofs.Stage,Long)->Unit):String{
-        val outputSha=hash(result,stop)
+                                       reader:(NexusEnglishMemberProofs.Stage,Long)->Unit):NexusPrivateResumableHash.Measurement{
+        val promoted=result.parentFile==work&&result.name in setOf("english.epub","english.zip")
+        val measurement=NexusPrivateResumableHash.measure(result,
+            File(work,if(promoted)"certified-output-sha.json"else "generated-output-sha.json"),
+            if(promoted)"reading-certified:"+sourceSha+":"+terms else "reading-generated:"+revision,stop)
+        val outputSha=measurement.sha
         NexusEnglishMemberProofs.Stage(c,work,sourceSha,archiveSha,outputSha,result.length(),terms,
             revision,total,readerCount,stop).use{stage->
             val deadline=SystemClock.elapsedRealtime()+180_000L
@@ -2129,11 +2153,11 @@ internal object NexusBookEnglishStaging {
                     for(i in 0 until total){
                         active(stop);val expected=member(i)
                         proofs?.member(i,expected.name,expected.bytes,expected.sha)
-                        val entry=(if(writer!=null)archive.roster.file(i) else archive.roster.find(expected.name))
+                        val entry=(if(requirePhysicalOrder)archive.roster.file(i) else archive.roster.find(expected.name))
                             ?:throw Incomplete("Original reading member missing")
                         if(entry.originalPath()!=expected.name||entry.length()!=expected.bytes)
                             throw Incomplete("Generated reading archive member order or bytes changed")
-                        if(expected.name=="mimetype"&&(i!=0||entry.method()!=ZipEntry.STORED))
+                        if(expected.name=="mimetype"&&(i!=0||entry.ordinal()!=0||entry.method()!=ZipEntry.STORED))
                             throw Incomplete("Generated EPUB mimetype is not the first stored member")
                         val row=map(expected.name,expected.sha,expected.bytes,expected.name,expected.sha,expected.bytes)
                         if(stage.member(i)?.let{p.canonical(it)==p.canonical(row)}==true)continue
@@ -2150,8 +2174,8 @@ internal object NexusBookEnglishStaging {
             reader(stage,deadline)
             stage.completeDigest()
         }
-        if(hash(result,stop)!=outputSha)throw Incomplete("Generated reading archive changed during independent verification")
-        return outputSha
+        measurement.requireCurrent()
+        return measurement
     }
     private fun plainText(c:Context,source:File,work:File,sourceSha:String,declared:String?,
                           terms:NexusLoreStore.Snapshot,stop:()->Boolean):Edition{
@@ -2288,14 +2312,13 @@ internal object NexusBookEnglishStaging {
                 }
             }
             val revision=POLICY+":plain-generated-zip64/1:"+terms.policy+":"+generatedPlan(total,::member,stop)
-            assembleGenerated(work,sourceSha,revision,total,::member,stop).use{writer->
-                try{
-                    verifyGeneratedReading(c,work,sourceSha,sourceSha,terms.policy,revision,writer.file,total,sections,::member,writer,stop,
-                        inspect={archive,entry,sha->
+            fun verifyPlain(file:File,writer:NexusEpubZipWriter?):NexusPrivateResumableHash.Measurement=
+                verifyGeneratedReading(c,work,sourceSha,sourceSha,terms.policy,revision,file,total,sections,::member,writer,stop,
+                        requirePhysicalOrder=true,inspect={archive,entry,sha->
                             if(entry.originalPath().substringAfterLast('.') in setOf("opf","xhtml"))
                                 exactEpubInput(archive,entry,sha,stop).use{streamedEnglish(it,entry.originalPath(),stop)}
                         }){stage,deadline->
-                        BookArchive(c,Uri.fromFile(writer.file),true).use{reader->
+                        BookArchive(c,Uri.fromFile(file),true).use{reader->
                             if(reader.chapterCount()!=sections)throw Incomplete("Generated text reading spine coverage changed")
                             for(i in 0 until sections){
                                 active(stop);val expected=member(i+header.size);val title=reader.chapterTitle(i)
@@ -2311,12 +2334,23 @@ internal object NexusBookEnglishStaging {
                             }
                         }
                     }
+            var verifiedOutput=if(out.isFile)try{verifyPlain(out,null)}
+                catch(e:InterruptedIOException){throw e}
+                catch(e:InterruptedException){throw e}
+                catch(_:Exception){active(stop);null}else null
+            if(verifiedOutput==null)assembleGenerated(work,sourceSha,revision,total,::member,stop).use{writer->
+                try{
+                    val measured=verifyPlain(writer.file,writer)
+                    measured.requireCurrent()
                     writer.promote(out)
+                    verifiedOutput=NexusPrivateResumableHash.rebindPromotion(measured,out,
+                        File(work,"certified-output-sha.json"),"reading-certified:"+sourceSha+":"+terms.policy,stop)
                 }catch(e:InterruptedIOException){throw e}
                 catch(e:InterruptedException){throw e}
                 catch(e:Exception){writer.discard();throw e}
             }
-            return Edition(out,sections,maps,passages.models,passages.languages,passages.comparisons,passages.translations,true,languageAuthority=passages.languageReceipt())
+            return Edition(out,sections,maps,passages.models,passages.languages,passages.comparisons,passages.translations,true,
+                languageAuthority=passages.languageReceipt(),verifiedOutput=checkNotNull(verifiedOutput))
         }
     }
     /** A PDF classified as an illustrated book retains every complete page:
@@ -2684,7 +2718,10 @@ internal object NexusBookEnglishStaging {
         require(source==original.absoluteFile&&source.isFile&&source.length()>0&&root==stage.absoluteFile&&(root.isDirectory||root.mkdirs()||root.isDirectory))
         require(source!=root&&(mime in setOf(epub,"text/plain",zipMime,"application/vnd.comicbook+zip","application/x-cbz","application/x-zip-compressed")||mime=="application/pdf"&&pdfAdmission in setOf("illustrated","written")||
             pdfAdmission=="standalone"&&mime in setOf("text/html","application/xhtml+xml",NexusStandaloneProse.DOCX,NexusStandaloneProse.ODT,NexusStandaloneProse.FB2,NexusStandaloneProse.MOBI)))
-        val sourceLength=source.length();val sourceSha=hash(source,stop)
+        val sourceHashJournal=File(root,"source-sha.json")
+        val sourceHashScope="reading-source:"+mime+":"+pdfAdmission.orEmpty()
+        val originalProof=NexusPrivateResumableHash.measure(source,sourceHashJournal,sourceHashScope,stop)
+        val sourceLength=originalProof.bytes;val sourceSha=originalProof.sha
         val declared=language(declaredLanguage)
         val terms=NexusLoreStore(c).snapshot(sourceSha)
         val key=p.digest(JSONObject().put("policy",POLICY).put("source",sourceSha).put("mime",mime)
@@ -2692,6 +2729,14 @@ internal object NexusBookEnglishStaging {
         val work=File(root,"english-$key").canonicalFile
         require(work.parentFile==root&&source!=work&&(work.isDirectory||work.mkdirs()||work.isDirectory))
         val receipt=File(work,"certified.json")
+        val outputHashJournal=File(work,"certified-output-sha.json")
+        val outputHashScope="reading-certified:"+sourceSha+":"+terms.policy
+        var currentOutput:NexusPrivateResumableHash.Measurement?=null
+        fun outputProof(result:File):NexusPrivateResumableHash.Measurement{
+            if(result==source&&originalProof.current())return originalProof
+            return currentOutput?.takeIf{it.file==result&&it.current()}
+                ?:NexusPrivateResumableHash.measure(result,outputHashJournal,outputHashScope,stop).also{currentOutput=it}
+        }
         val expectedLatinModel=NexusLatinLanguageLearning.verifier(c)?.revision.orEmpty()
         fun retained():Certified?{
             val row=load(receipt)?:return null
@@ -2706,7 +2751,7 @@ internal object NexusBookEnglishStaging {
             if(proofModel!=expectedLatinModel)return null
             val changed=row.getBoolean("changed")
             val result=if(changed)File(work,if(certifiedMime==epub)"english.epub"else "english.zip")else source
-            if(!result.isFile||result.length()!=row.getLong("outputBytes")||hash(result,stop)!=row.getString("outputSha256"))return null
+            if(!result.isFile||result.length()!=row.getLong("outputBytes")||outputProof(result).sha!=row.getString("outputSha256"))return null
             if(row.has("memberMapIndex")){
                 try{NexusEnglishMemberProofs.open(c,row,stop).close()}
                 catch(e:InterruptedIOException){throw e}
@@ -2722,15 +2767,19 @@ internal object NexusBookEnglishStaging {
                 "text/plain"->plainText(c,source,work,sourceSha,declared,terms,stop)
                 "application/pdf"->if(pdfAdmission=="written")writtenPdf(c,source,work,sourceSha,declared,terms,stop) else illustratedPdf(c,source,work,sourceSha,declared,terms,stop)
                 "text/html","application/xhtml+xml",NexusStandaloneProse.DOCX,NexusStandaloneProse.ODT,NexusStandaloneProse.FB2,NexusStandaloneProse.MOBI->standaloneProse(c,source,work,sourceSha,declared,mime,terms,stop)
-                else->comic(c,source,work,sourceSha,declared,terms,stop)}
+                else->comic(c,source,work,sourceSha,declared,terms,stop,actualArchiveSha=sourceSha)}
             active(stop)
-            if(source.length()!=sourceLength||hash(source,stop)!=sourceSha||NexusLoreStore(c).snapshot(sourceSha).policy!=terms.policy)
+            if(source.length()!=sourceLength||(!originalProof.current()&&
+                NexusPrivateResumableHash.measure(source,sourceHashJournal,sourceHashScope,stop).sha!=sourceSha)||
+                NexusLoreStore(c).snapshot(sourceSha).policy!=terms.policy)
                 throw Incomplete("The exact source or approved terminology changed during English edition construction")
             if(!edition.languageAuthority.optBoolean("qualifiedSourceOrTargetAuthority"))
                 throw Incomplete("This source has no positive English attestation, native English-target production, or exact approved English wording")
             val certifiedMime=if(mime==epub||mime=="text/plain"||pdfAdmission in setOf("written","standalone"))epub else zipMime
-            val outputHash=hash(edition.file,stop)
-            val outputLength=edition.file.length()
+            edition.verifiedOutput?.takeIf{it.file==edition.file&&it.current()}?.let{currentOutput=it}
+            val measuredOutput=outputProof(edition.file)
+            val outputHash=measuredOutput.requireCurrent()
+            val outputLength=measuredOutput.bytes
             val row=JSONObject().put("schema",SCHEMA).put("policy",POLICY).put("sourceSha256",sourceSha).put("sourceBytes",sourceLength)
                 .put("terms",terms.policy).put("outputSha256",outputHash).put("outputBytes",outputLength).put("mime",certifiedMime)
                 .put("readerUnits",edition.units).put("sourceMappingKind",when(mime){"text/plain"->"decoded-text-sections";"application/pdf"->if(pdfAdmission=="written")"rendered-written-pdf-pages" else "rendered-pdf-pages";"text/html","application/xhtml+xml",NexusStandaloneProse.DOCX,NexusStandaloneProse.ODT,NexusStandaloneProse.FB2,NexusStandaloneProse.MOBI->"standalone-prose-projection";else->"exact-archive-members"}).put("language","en").put("changed",edition.changed)

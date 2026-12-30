@@ -53,12 +53,12 @@ internal object NexusVideoFrameAutomation {
             fun from(row:JSONObject)=Member(row.getString("path"),row.getLong("id"),row.getLong("bytes"),row.getLong("modified"),row.getString("md5"))
         }
     }
-    private class Store(c:Context):SQLiteOpenHelper(c,"nexus_e08_video_frame_automation.sqlite",null,8){
+    private class Store(c:Context):SQLiteOpenHelper(c,"nexus_e08_video_frame_automation.sqlite",null,9){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE frontier(account TEXT PRIMARY KEY,generation INTEGER NOT NULL,revision INTEGER NOT NULL,path TEXT NOT NULL,policy TEXT NOT NULL,producer TEXT NOT NULL)")
             db.execSQL("CREATE TABLE work(account TEXT NOT NULL,fs_id INTEGER NOT NULL,member TEXT NOT NULL,source_key TEXT NOT NULL,producer TEXT NOT NULL,state TEXT NOT NULL,retry INTEGER NOT NULL DEFAULT 0,evidence TEXT,PRIMARY KEY(account,fs_id))")
             db.execSQL("CREATE INDEX work_ready ON work(account,producer,state,retry,fs_id)")
-            studySchema(db);calibrationSchema(db);physicalSchema(db);junkStudySchema(db);junkSuggestionSchema(db);junkProfileSchema(db);appearanceSchema(db)
+            studySchema(db);calibrationSchema(db);physicalSchema(db);junkStudySchema(db);junkSuggestionSchema(db);junkProfileSchema(db);appearanceSchema(db);preferenceSchema(db)
         }
         private fun studySchema(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE sample(study TEXT NOT NULL,ordinal INTEGER NOT NULL,pts REAL NOT NULL,evidence TEXT NOT NULL,PRIMARY KEY(study,ordinal))")
@@ -298,7 +298,7 @@ internal object NexusVideoFrameAutomation {
             db.execSQL("DELETE FROM video_junk_suggestion")
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            require(oldVersion in 1..7&&newVersion==8)
+            require(oldVersion in 1..8&&newVersion==9)
             if(oldVersion==1){
                 studySchema(db)
                 // V1 completed sets are anchors for deeper study, not discarded.
@@ -309,8 +309,56 @@ internal object NexusVideoFrameAutomation {
             if(oldVersion<5)junkStudySchema(db)
             if(oldVersion<6)junkSuggestionSchema(db)
             if(oldVersion<7)junkProfileSchema(db)
-            appearanceSchema(db)
+            if(oldVersion<8)appearanceSchema(db)
+            preferenceSchema(db)
         }
+        private fun preferenceSchema(db:SQLiteDatabase){
+            db.execSQL("""CREATE TABLE IF NOT EXISTS video_preference_frontier(account TEXT NOT NULL,producer TEXT NOT NULL,after_id INTEGER NOT NULL,PRIMARY KEY(account,producer))""")
+            db.execSQL("""CREATE TABLE IF NOT EXISTS video_preference_transfer(account TEXT NOT NULL,fs_id INTEGER NOT NULL,producer TEXT NOT NULL,
+                source_key TEXT NOT NULL,basis TEXT NOT NULL,stamp INTEGER NOT NULL,due INTEGER NOT NULL DEFAULT 0,done INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(account,fs_id,producer,source_key))""")
+            db.execSQL("CREATE INDEX IF NOT EXISTS video_preference_due ON video_preference_transfer(account,producer,done,due,fs_id)")
+        }
+        data class PreferenceTransfer(val member:Member,val sourceKey:String,val summary:JSONObject,val stamp:Long,val basis:String)
+        private fun queuePreference(db:SQLiteDatabase,account:String,member:Member,producer:String,evidence:JSONObject){
+            val key=p.digest(member.json());val basis=p.digest(evidence)
+            val args=arrayOf(account,member.id.toString(),producer,key)
+            val old=db.rawQuery("SELECT basis FROM video_preference_transfer WHERE account=? AND fs_id=? AND producer=? AND source_key=?",args)
+                .use{if(it.moveToFirst())it.getString(0)else null}
+            if(old==basis)return
+            db.execSQL("INSERT OR REPLACE INTO video_preference_transfer(account,fs_id,producer,source_key,basis,stamp) VALUES(?,?,?,?,?,?)",
+                arrayOf(account,member.id,producer,key,basis,System.currentTimeMillis()))
+        }
+        fun seedPreference(account:String,producer:String):Boolean{
+            val db=writableDatabase;db.beginTransactionNonExclusive()
+            try{
+                val after=db.rawQuery("SELECT after_id FROM video_preference_frontier WHERE account=? AND producer=?",arrayOf(account,producer)).use{
+                    if(it.moveToFirst())it.getLong(0)else 0L}
+                val members=db.rawQuery("SELECT member,evidence FROM work WHERE account=? AND producer=? AND state='observed' AND evidence IS NOT NULL AND fs_id>? ORDER BY fs_id LIMIT 24",
+                    arrayOf(account,producer,after.toString())).use{r->buildList{while(r.moveToNext())add(Member.from(JSONObject(r.getString(0))) to JSONObject(r.getString(1)))}}
+                for((member,evidence) in members)queuePreference(db,account,member,producer,evidence)
+                if(members.isNotEmpty())db.execSQL("INSERT OR REPLACE INTO video_preference_frontier VALUES(?,?,?)",
+                    arrayOf(account,producer,members.last().first.id))
+                db.setTransactionSuccessful();return members.isNotEmpty()
+            }finally{db.endTransaction()}
+        }
+        fun nextPreference(account:String,producer:String):PreferenceTransfer?=readableDatabase.rawQuery(
+            """SELECT w.member,w.source_key,w.evidence,t.stamp,t.basis FROM video_preference_transfer t JOIN work w
+                ON w.account=t.account AND w.fs_id=t.fs_id AND w.source_key=t.source_key AND w.producer=t.producer
+                WHERE t.account=? AND t.producer=? AND t.done=0 AND t.due<=? AND w.state='observed' AND w.evidence IS NOT NULL
+                ORDER BY t.due,t.fs_id LIMIT 1""",arrayOf(account,producer,System.currentTimeMillis().toString())).use{
+            if(it.moveToFirst())PreferenceTransfer(Member.from(JSONObject(it.getString(0))),it.getString(1),JSONObject(it.getString(2)),it.getLong(3),it.getString(4))else null
+        }
+        fun preferenceResult(account:String,producer:String,row:PreferenceTransfer,done:Boolean){
+            writableDatabase.execSQL("UPDATE video_preference_transfer SET done=?,due=? WHERE account=? AND fs_id=? AND producer=? AND source_key=? AND stamp=? AND basis=?",
+                arrayOf(if(done)1 else 0,if(done)0L else System.currentTimeMillis()+30*60_000L,account,row.member.id,producer,row.sourceKey,row.stamp,row.basis))
+        }
+        fun preferenceRetry(account:String,producer:String):Long?=readableDatabase.rawQuery(
+            """SELECT MIN(t.due) FROM video_preference_transfer t JOIN work w ON w.account=t.account AND w.fs_id=t.fs_id
+                AND w.source_key=t.source_key AND w.producer=t.producer WHERE t.account=? AND t.producer=? AND t.done=0 AND w.state='observed'""",
+            arrayOf(account,producer)).use{if(it.moveToFirst()&&!it.isNull(0))it.getLong(0)else null}
+        fun preferenceMotion(account:String,producer:String,row:PreferenceTransfer,signal:CancellationSignal):JSONObject?=
+            observedMotion(studyKey(account,row.member,producer),row.summary,signal)
         private fun appearanceSchema(db:SQLiteDatabase){
             db.execSQL("""CREATE TABLE video_appearance(study TEXT PRIMARY KEY,account TEXT NOT NULL,fs_id INTEGER NOT NULL,
                 producer TEXT NOT NULL,member TEXT NOT NULL,original_sha TEXT NOT NULL,body TEXT NOT NULL,
@@ -692,6 +740,8 @@ internal object NexusVideoFrameAutomation {
         }
         private fun deleteStudy(db:SQLiteDatabase,account:String,member:Member,producer:String){
             val key=studyKey(account,member,producer)
+            db.delete("video_preference_transfer","account=? AND fs_id=? AND producer=? AND source_key=?",
+                arrayOf(account,member.id.toString(),producer,p.digest(member.json())))
             db.delete("sample","study=?",arrayOf(key));db.delete("gap","study=?",arrayOf(key));db.delete("temporal_moments","study=?",arrayOf(key));db.delete("temporal_lesson","study=?",arrayOf(key))
             db.delete("physical_frame_aggregate","study=?",arrayOf(key));db.delete("physical_frame_raster","study=?",arrayOf(key))
             db.delete("video_appearance","study=?",arrayOf(key));db.delete("video_appearance_seen","study=?",arrayOf(key))
@@ -743,6 +793,7 @@ internal object NexusVideoFrameAutomation {
                 check(db.update("work",row,"account=? AND fs_id=? AND source_key=? AND producer=?",
                     arrayOf(account,member.id.toString(),p.digest(member.json()),producer))==1)
                 if(state=="observed"&&evidence!=null){
+                    queuePreference(db,account,member,producer,evidence)
                     invalidateJunkStudyIfLabelled(db,account,member.id,profileForEvidence(evidence))
                     val scope=evidence.optJSONObject("identity")?.optJSONObject("trackScope")
                     val profile=when(scope?.optInt("audioTracks",-1)){
@@ -1429,6 +1480,82 @@ internal object NexusVideoFrameAutomation {
         val target=prepareOwnerJunkJudgement(c,row.account,row.path,row.fsId,row.bytes,signal)?:return null
         return target.takeIf{it.remote.md5==row.md5&&it.sha==row.sha}
     }
+    /** Reuse only compact factual observations already produced by an
+     * ordinary exact E08 video study. No media is reopened and no Junk
+     * judgement, ownership, suggested score, identity or semantic label
+     * becomes owner appreciation. The common predictor independently
+     * requires genuine rated cohorts and qualification. */
+    private fun transferPreference(c:Context,account:String,observer:Observer,store:Store,row:Store.PreferenceTransfer,
+                                   signal:CancellationSignal,valid:()->Boolean):Boolean{
+        signal.throwIfCanceled()
+        if(!valid())return false
+        val summary=row.summary;val member=row.member
+        if(p.digest(summary)!=row.basis)return false
+        val identity=summary.getJSONObject("identity")
+        val sha=identity.getString("originalSha256")
+        if(!p.sha.matches(sha)||identity.optString("account")!=account||identity.optString("producer")!=observer.key||
+            identity.optLong("originalBytes")!=member.bytes||!p.same(identity.getJSONObject("source"),member.json())||
+            !p.sha.matches(identity.optString("frameClockDigest"))||identity.optString("samplingPolicy")!=POLICY||
+            !summary.optBoolean("completeSamplePolicy"))return true
+        val item=NexusCloudIdentity.verifiedRegistration(c,NexusCloudOperations.Remote(account,member.id,member.path,member.bytes,member.md5))
+            ?:return false
+        if(item.sha256!=sha||item.length!=member.bytes||!item.mime.startsWith("video/"))return true
+        val work=NexusPreferenceEvidence.verifiedLibraryDescriptor(c,sha,requireCurrent=true)?:return false
+        if(work.identity!="sha:$sha")return true
+        val scope=identity.optJSONObject("trackScope")?:return true
+        if(scope.optString("schema")!="nexus.exact-video-track-census/1"||scope.optString("originalSha256")!=sha||
+            scope.optInt("videoTracks",-1)!=1||scope.optInt("otherTracks",-1)!=0||
+            scope.optInt("selectedTrack",-1)!=identity.optInt("track",-2))return true
+        val n=summary.optLong("observedFrameCount",-1)
+        val count=identity.optLong("frameCount",-1)
+        val physical=summary.optJSONObject("physicalObservations")?:return true
+        val maxGap=summary.optDouble("largestObservedEndpointGapSeconds",Double.NaN)
+        if(count<2||n<minOf(count,3L)||n>count||physical.optLong("physicallyMeasuredFrameCount",-1)!=n||
+            !maxGap.isFinite()||maxGap<0.0||maxGap>EXPLORATION_SECONDS)return true
+        val motion=store.preferenceMotion(account,observer.key,row,signal)?:return true
+        if(motion.optString("originalSha256")!=sha||motion.optString("frameClockDigest")!=identity.getString("frameClockDigest")||
+            motion.optInt("track",-1)!=identity.optInt("track",-2)||!motion.optBoolean("allSampleIntervalsRepresented")||
+            motion.optBoolean("unobservedInteriorInferred")||motion.optLong("observedFrameCount")!=n)return true
+        fun ratio(key:String)=physical.getLong(key).also{require(it in 0..n)}.toDouble()/n
+        val visual=listOf(ratio("uniformObservedFrameCount"),ratio("nearBlackObservedFrameCount"),ratio("distinctObservedRasterCount"),
+            motion.getDouble("weightedMeanChange"),motion.getDouble("weightedRmsChange"),motion.getDouble("maximumChange"),
+            motion.getDouble("boundedObservedChangeRate"))
+        val visualRevision=p.digest(listOf(observer.key,POLICY,"sampled-physical-endpoint-vector/1").joinToString("\u0000"))
+        fun retain(space:String,revision:String,values:List<Double>,observation:JSONObject):Boolean{
+            if(values.any{!it.isFinite()||it !in 0.0..1.0})return true
+            if(!valid())return false
+            val current=NexusPreferenceEvidence.verifiedLibraryDescriptor(c,sha,requireCurrent=true)?:return false
+            if(current.domain!=work.domain||current.cohort!=work.cohort||current.identity!=work.identity)return false
+            val receipt=p.digest(observation.put("source",sha).put("bytes",member.bytes).put("scope","factual exact source observations, not appreciation")
+                .put("sourceIdentity",p.digest(identity)).put("transferredAt",row.stamp)
+                .put("vector",p.digest(JSONArray(values).toString())).put("revision",revision))
+            NexusPersonalUnderstanding.recordRepresentation(c,current,NexusPersonalUnderstanding.Representation(space,revision,sha,values,receipt),
+                "ordinary-video-preference-observation:$receipt:${row.stamp}",row.stamp)
+            return true
+        }
+        if(!retain("nexus.private-e08-video-change",visualRevision,visual,JSONObject().put("summary",p.digest(summary))
+                .put("motion",p.digest(motion)).put("sampled",n).put("frameCount",count).put("largestObservedGap",maxGap)
+                .put("wholeMotionObserved",false)))return false
+        // The independently complete decoded audio aggregate may be reused
+        // in a separate comparable bank. No ordered pitch, waveform, event
+        // sequence, music structure or protected performance is retained.
+        val audio=identity.optJSONObject("audioStudy")
+        if(scope.optInt("audioTracks",-1)==1&&audio!=null&&audio.optString("schema")==NexusVideoAudioStudy.SCHEMA&&
+            audio.optString("originalSha256")==sha&&audio.optLong("originalBytes")==member.bytes&&
+            audio.optInt("track",-1)==scope.optInt("selectedAudioTrack",-2)&&audio.optBoolean("continuousDecodedClock")&&
+            audio.optBoolean("inputAndOutputEos")&&audio.optBoolean("declaredDurationAgreement")&&audio.optBoolean("coversObservedVideoClock")){
+            val texture=audio.optJSONArray("texture")
+            if(texture!=null&&texture.length()==15){
+                val values=listOf(audio.getDouble("rms"),audio.getDouble("peak"),audio.getDouble("zeroCrossingFraction"))+
+                    List(15){texture.getDouble(it)}
+                if(!retain("nexus.private-video-acoustic-texture",p.digest(NexusVideoAudioStudy.SCHEMA+":coarse-texture-vector/1"),
+                        values,JSONObject().put("audio",p.digest(audio)).put("completeAcousticAggregate",true)))return false
+            }
+        }
+        NexusPreferenceEvidence.markLibraryChanged(c,sha)
+        return true
+    }
+
     @Synchronized fun run(c:Context,accounts:List<String>,keepGoing:()->Boolean,excluded:(String)->List<String>):Slice{
         val owner=Thread.currentThread()
         val finished=AtomicBoolean(false)
@@ -1462,6 +1589,18 @@ internal object NexusVideoFrameAutomation {
                         FgTeraboxSearchIndex(c,provider,account,null).use{index->
                             val frontier=index.artworkIntakeFrontier()
                             if(frontier.generation<=0)return@use
+                            if(store.seedPreference(account,observer.key))more=true
+                            store.nextPreference(account,observer.key)?.let{row->
+                                fun valid()=active()&&allowed(row.member,excluded(account))&&
+                                    index.duplicateMemberCurrent(frontier.generation,row.member.path,row.member.id,row.member.bytes,row.member.modified,row.member.md5)
+                                try{
+                                    store.preferenceResult(account,observer.key,row,transferPreference(c,account,observer,store,row,signal,::valid))
+                                }catch(failure:Exception){
+                                    if(!active()||failure is OperationCanceledException||failure is InterruptedException)throw failure
+                                    store.preferenceResult(account,observer.key,row,false)
+                                }
+                            }
+                            store.preferenceRetry(account,observer.key)?.let{next->if(next<=System.currentTimeMillis())more=true else retry(next)}
                             store.nextAppearance(account,observer.key)?.let{(member,summary)->
                                 try{
                                     if(active()&&allowed(member,excluded(account))&&index.duplicateMemberCurrent(frontier.generation,

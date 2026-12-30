@@ -500,6 +500,9 @@ public final class FgRounderOriginalPreviews {
                 try{new FgOggPreviewCheckpoint(context.getNoBackupFilesDir(),scope,path,Long.parseLong(objectId),
                     size,FgCloudRevision.canonicalMillis(modified),md5).forget();}
                 catch(IOException|NumberFormatException ignored){}
+                try{new FgMp3PreviewCheckpoint(context.getNoBackupFilesDir(),scope,path,Long.parseLong(objectId),
+                    size,FgCloudRevision.canonicalMillis(modified),md5).forget();}
+                catch(IOException|NumberFormatException ignored){}
             }
             return result;
         }catch(NoEmbeddedArtwork unresolved){return null;}

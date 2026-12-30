@@ -254,8 +254,8 @@ public final class FgAudioSignalPreview {
             return signal;
         }finally{try{if(decoder!=null)decoder.release();}finally{extractor.release();}}
     }
-    public static Bitmap render(MediaDataSource source)throws Exception{return render(source,null);}
-    static Bitmap render(MediaDataSource source,FgCoverFreeOgg.Progress progress)throws Exception{
+    public static Bitmap render(MediaDataSource source)throws Exception{return render(source,null,null);}
+    static Bitmap render(MediaDataSource source,FgCoverFreeOgg.Progress progress,FgCoverFreeMp3.Progress mp3Progress)throws Exception{
         active();if(source.getSize()<12)return null;
         byte[] magic=read(source,0,4);
         Signal signal;
@@ -272,7 +272,7 @@ public final class FgAudioSignalPreview {
             FgCoverFreeMp3.Roster roster=FgCoverFreeMp3.inspect(source);
             if(roster==null)return null;
             signal=decodeAudio(source,java.util.Set.of("audio/mpeg"));
-            if(signal.rate!=roster.rate||signal.channels!=roster.channels||!roster.complete(source))return null;
+            if(signal.rate!=roster.rate||signal.channels!=roster.channels||!roster.complete(source,mp3Progress))return null;
         }else if(ascii(read(source,0,8),4,4).equals("ftyp")){
             if(!FgCoverFreeIsoAudio.absent(source))return null;
             signal=decodeAudio(source,java.util.Set.of("audio/mp4a-latm","audio/alac","audio/opus","audio/flac","audio/ac3","audio/eac3","audio/raw"));

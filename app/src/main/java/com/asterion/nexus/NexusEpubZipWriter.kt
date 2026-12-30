@@ -50,9 +50,15 @@ internal class NexusEpubZipWriter(private val work:File,private val source:Strin
                     row.getLong("proofBytes")<=checkNotNull(proof).length()
             }
             val m=checkNotNull(main);val d=checkNotNull(directory);val p=checkNotNull(proof)
-            m.setLength(state?.getLong("archiveBytes")?:0);m.seek(m.length())
-            d.setLength(state?.getLong("directoryBytes")?:0);d.seek(d.length())
-            p.setLength(state?.getLong("proofBytes")?:0);p.seek(p.length())
+            // Opening an already sealed checkpoint must not mutate its
+            // inode timestamps by issuing a redundant same-length truncate.
+            fun restoreExtent(target:RandomAccessFile,extent:Long){
+                if(target.length()!=extent)target.setLength(extent)
+                target.seek(extent)
+            }
+            restoreExtent(m,state?.getLong("archiveBytes")?:0)
+            restoreExtent(d,state?.getLong("directoryBytes")?:0)
+            restoreExtent(p,state?.getLong("proofBytes")?:0)
             if(state!=null){
                 cursor=state.getInt("cursor");entries=state.getLong("entries");chain=state.getString("chain");completed=state.getBoolean("complete")
                 centralOffset=state.optLong("centralOffset",-1L);directoryCopied=state.optLong("directoryCopied",0L)

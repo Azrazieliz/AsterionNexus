@@ -180,7 +180,9 @@ public final class FgRounderVideoPreviews {
         try(RangedVideo source=new RangedVideo(provider,selected.path,selected.size,selected)){
             FgOggPreviewCheckpoint progress=new FgOggPreviewCheckpoint(context.getNoBackupFilesDir(),scope,
                 selected.path,selected.objectId,selected.size,selected.modified,selected.md5);
-            Bitmap image=FgAudioSignalPreview.render(source,progress);
+            FgMp3PreviewCheckpoint mp3Progress=new FgMp3PreviewCheckpoint(context.getNoBackupFilesDir(),scope,
+                selected.path,selected.objectId,selected.size,selected.modified,selected.md5);
+            Bitmap image=FgAudioSignalPreview.render(source,progress,mp3Progress);
             try{source.requireHealthy();provider.requireScope(scope);return image;}
             catch(Exception e){if(image!=null)image.recycle();throw e;}
         }
