@@ -33,7 +33,9 @@ import java.util.concurrent.atomic.AtomicReference
 internal object NexusDownloadV11Rendered {
     private const val CHUNK_CHARS=32*1024
     private val observed=java.util.WeakHashMap<Document,Boolean>()
+    private val observedWritten=java.util.WeakHashMap<Document,Boolean>()
     internal fun liveEvidence(doc:Document)=synchronized(observed){observed.containsKey(doc)}
+    internal fun liveWrittenEvidence(doc:Document)=synchronized(observedWritten){observedWritten.containsKey(doc)}
     private const val TIMEOUT=40_000L
     data class Viewport(val top:Long,val extent:Long,val height:Long,val root:String="document",
                         val more:Boolean=false,val explicitMore:Boolean=false,val end:Boolean=false)
@@ -139,11 +141,13 @@ internal object NexusDownloadV11Rendered {
     /** Retain structural wrappers for source selectors, actual links and
      * media element parentage, but no scripts (except the existing inert
      * JSON-LD projection), event handlers, forms, or arbitrary DOM values. */
-    internal fun projection(maximum:Long=AdaptiveCatalogueResources.projectionCharacters()):String="""
+    internal fun projection(maximum:Long=AdaptiveCatalogueResources.projectionCharacters(),written:Boolean=false):String="""
         (function(){
             const esc=v=>String(v||'').replace(/&/g,'&amp;').replace(/</g,'&lt;')
                 .replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-            const catalogue=${RenderedCatalogueEvidence.projection(maximum)};
+            const written=$written;
+            const readerSelector=${JSONObject.quote(NexusDownloadV11WrittenChapter.READER_SELECTOR)};
+            const catalogue=${RenderedCatalogueEvidence.projection(maximum,written)};
             if(!catalogue||catalogue.invalid)return '${RenderedCatalogueEvidence.UNREADABLE}';
             const allowed=new Set(['MAIN','ARTICLE','SECTION','DIV','NAV','HEADER','FOOTER','ASIDE','UL','OL','LI','A','LINK','H1','H2','H3','H4','H5',
                 'SPAN','P','FIGURE','FIGCAPTION','IMG','VIDEO','AUDIO','SOURCE','TRACK','BUTTON','META','TIME',
@@ -158,8 +162,23 @@ internal object NexusDownloadV11Rendered {
                 'data-torrent-id','data-torrent-url','data-total-torrents','data-chapter-number','data-chapter-list',
                 'data-chapter-count','data-total-chapters','data-complete-inventory','data-all-chapters',
                 'data-book-format','data-revision','data-updated','data-last-modified'];
+            if(written){
+                for(const name of ['H6','BR','HR','EM','STRONG','B','I','U','S','SUP','SUB','RUBY','RT','RP','PRE','CODE','BLOCKQUOTE','PICTURE'])allowed.add(name);
+                keys.push('xml:lang','dir','colspan','rowspan','start','value','data-src',
+                    'data-complete-chapter','data-chapter-complete','data-all-pages','data-page-count',
+                    'data-chapter-page-count','data-loaded-page-count','data-image-count','data-illustration-count','aria-busy',
+                    'data-loading','data-hydration-pending','data-reader-state');
+            }
             const rejected='script,style,noscript,form,input,textarea,select,iframe,object,embed,[contenteditable]';
-            const voids=new Set(['IMG','SOURCE','TRACK','LINK','META']);
+            const unsupported=new Set(['AUDIO','VIDEO','OBJECT','EMBED','CANVAS','SVG','IFRAME','MATH']);
+            const voids=new Set(['IMG','SOURCE','TRACK','LINK','META','BR','HR']);
+            const hidden=e=>{
+                if(e.closest('[hidden],[aria-hidden=true],[inert]'))return true;
+                const style=getComputedStyle(e);
+                return style.display==='none'||style.visibility==='hidden'||style.visibility==='collapse';
+            };
+            const visibleReader=e=>e.matches(readerSelector)&&!hidden(e)&&e.getClientRects().length>0&&
+                e.getBoundingClientRect().width>0&&e.getBoundingClientRect().height>0;
             const parts=[];
             let length=0,invalid=false;
             const append=s=>{if(!s)return;length+=s.length;if(length>$maximum){invalid=true;return;}parts.push(s);};
@@ -172,21 +191,35 @@ internal object NexusDownloadV11Rendered {
                 let descend=false,closing='';
                 if(node.nodeType===3){
                     const parent=node.parentElement;
-                    if(parent&&parent.closest('a,button,h1,h2,h3,h4,h5,figcaption,[itemprop=name]'))append(esc(node.nodeValue||''));
-                }else if(node.nodeType===1&&!node.matches(rejected)&&node.tagName!=='OPTION'){
-                    const name=node.tagName,keep=allowed.has(name);
-                    if(keep){
-                        const attributes=keys.filter(k=>node.hasAttribute(k)).map(k=>{
-                            const raw=node.getAttribute(k)||'';
-                            const value=k==='data-next-cursor'?(raw.trim()?'present':''):raw;
-                            return ' '+k+'="'+esc(value)+'"';
-                        }).join('');
-                        append('<'+name.toLowerCase()+attributes+(node.hasAttribute('disabled')?' disabled':'')+
-                            (node.hasAttribute('hidden')?' hidden':'')+'>');
-                    }
-                    if(!voids.has(name)){
-                        if(keep)closing='</'+name.toLowerCase()+'>';
-                        descend=node.firstChild!=null;
+                    if(parent&&(parent.closest('a,button,h1,h2,h3,h4,h5,figcaption,[itemprop=name]')||
+                        written&&parent.closest(readerSelector)))append(esc(node.nodeValue||''));
+                }else if(node.nodeType===1){
+                    const name=node.tagName.toUpperCase(),inReader=written&&node.closest(readerSelector);
+                    if(inReader&&unsupported.has(name)){
+                        // Keep only an inert witness that this source has
+                        // unsupported embedded content. Never acquire it
+                        // here or silently flatten it into text.
+                        append('<'+name.toLowerCase()+' data-nexus-reader-unsupported="1"></'+name.toLowerCase()+'>');
+                    }else if(!node.matches(rejected)&&name!=='OPTION'){
+                        const concealed=inReader&&hidden(node);
+                        const readerRoot=written&&node.matches(readerSelector);
+                        const keep=allowed.has(name)||concealed||readerRoot;
+                        const outputName=allowed.has(name)?name.toLowerCase():readerRoot?'div':'span';
+                        if(keep){
+                            const attributes=keys.filter(k=>node.hasAttribute(k)).map(k=>{
+                                const raw=node.getAttribute(k)||'';
+                                const value=k==='data-next-cursor'?(raw.trim()?'present':''):raw;
+                                return ' '+k+'="'+esc(value)+'"';
+                            }).join('');
+                            const observed=written&&visibleReader(node)?' data-nexus-reader-visible="1"':'';
+                            const hiddenProof=concealed?' data-nexus-reader-hidden="1"':'';
+                            append('<'+outputName+attributes+observed+hiddenProof+(node.hasAttribute('disabled')?' disabled':'')+
+                                (node.hasAttribute('hidden')?' hidden':'')+'>');
+                        }
+                        if(!voids.has(name)){
+                            if(keep)closing='</'+outputName+'>';
+                            descend=node.firstChild!=null;
+                        }
                     }
                 }
                 if(descend){stack.push({next:node===document.body?null:node.nextSibling,closing});node=node.firstChild;continue;}
@@ -206,6 +239,12 @@ internal object NexusDownloadV11Rendered {
     fun scrollPage(context:Context,publisher:String,address:String,stop:()->Boolean,ready:(Document)->Boolean,
                    observeViewport:(Document,Viewport?)->Boolean):Document?=
         observePage(context,publisher,address,stop,ready,observeViewport)
+    /** Acquire actual inert reader prose only through the already bound
+     * browser's exact selected page. The caller must establish positive
+     * completeness from the scoped publisher declarations; stable DOM
+     * observation alone is not such a claim. */
+    internal fun writtenChapter(context:Context,publisher:String,address:String,stop:()->Boolean,ready:(Document)->Boolean):Document?=
+        observePage(context,publisher,address,stop,ready,null,written=true)
     /** Only the explicit Blob receiver consumes this exact live browser.
      * Its bounded evaluator is not exposed as a general automation tool. */
     internal fun explicitBlob(context:Context,publisher:String,spec:NexusDownloadV11BrowserBlob.Spec,part:File,stop:()->Boolean){
@@ -216,6 +255,7 @@ internal object NexusDownloadV11Rendered {
     }
     private fun observePage(context:Context,publisher:String,address:String,stop:()->Boolean,ready:(Document)->Boolean,
                             observeViewport:((Document,Viewport?)->Boolean)?,
+                            written:Boolean=false,
                             consumeBlob:((Document,(String)->Any?,()->Unit)->Unit)?=null):Document?{
         active(stop)
         val app=context.applicationContext
@@ -263,7 +303,7 @@ internal object NexusDownloadV11Rendered {
                 browser.settings.allowContentAccess=false
                 browser.settings.loadsImagesAutomatically=false
                 browser.settings.setSupportMultipleWindows(false)
-                if(observeViewport!=null){
+                if(observeViewport!=null||written){
                     // A detached read-only WebView still needs an actual
                     // measured viewport. Use the handset's current display
                     // geometry, never a fabricated infinite-height page.
@@ -362,7 +402,7 @@ internal object NexusDownloadV11Rendered {
                 // small bounded IPC chunks cross WebView's Binder bridge.
                 // The worker writes those exact UTF-16 ranges to a private
                 // streamed UTF-8 file and independently parses complete EOF.
-                val captured=evaluate("""(function(){const value=${projection(maximum)};
+                val captured=evaluate("""(function(){const value=${projection(maximum,written)};
                     if(value==='${RenderedCatalogueEvidence.TOO_LARGE}'||value==='${RenderedCatalogueEvidence.UNREADABLE}')return value;
                     if(typeof value!=='string')return '${RenderedCatalogueEvidence.UNREADABLE}';
                     Object.defineProperty(window,$slot,{value:value,writable:false,enumerable:false,configurable:true});return value.length;})()""")
@@ -433,6 +473,7 @@ internal object NexusDownloadV11Rendered {
                     if(com.asterion.videoflow.WebDiscovery.accessChallenge(doc))
                         throw IOException("Publisher browser requires verification; reconnect only through its authorized interface")
                     synchronized(observed){observed[doc]=true}
+                    if(written)synchronized(observedWritten){observedWritten[doc]=true}
                     if(ready(doc)){previousDigest=seal;previous=doc}else{previousDigest=null;previous=null}
                     if((hadPrevious||previous==null)&&android.os.SystemClock.elapsedRealtime()>=stableDeadline)
                         throw IOException("Publisher rendered catalogue did not expose a stable selected page")

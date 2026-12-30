@@ -6,7 +6,7 @@ package com.azrael.pixivdumpsync
 internal object RenderedCatalogueEvidence {
     const val TOO_LARGE="ASTERION_EXACT_DOM_EXCEEDS_BUDGET"
     const val UNREADABLE="ASTERION_EXACT_DOM_INVALID_METADATA"
-    fun projection(maximumCharacters:Long?=null):String="""
+    fun projection(maximumCharacters:Long?=null,writtenChapter:Boolean=false):String="""
         (function(){
             // Legacy browser callers retain their existing envelope. The
             // ordinary V11 catalogue supplies an actual resource grant.
@@ -110,12 +110,42 @@ internal object RenderedCatalogueEvidence {
             // Keep just the inert fields used by the on-phone JSON-LD
             // reader. No script execution, network expansion or form
             // fields. Never project an original list by clipping its tail.
+            const written=$writtenChapter;
             const keys=['@id','@type','@graph','@list','url','mainEntity',
                 'mainEntityOfPage','image','associatedMedia','contentUrl',
                 'name','width','height','numberOfItems','itemListElement','item','identifier','version',
                 'hasPart','isPartOf','encodingFormat','contentSize','sha256','additionalType','inLanguage',
                 'duration','thumbnailUrl','creator','author','byArtist','keywords','genre','position',
                 'volumeNumber','bookEdition','workTranslation','translationOfWork','bookFormat','gamePlatform','photoCount','videoCount','path','nextPage'];
+            if(written)keys.push('articleBody','headline','chapterNumber');
+            // Only the exact selected typed Chapter can contribute its
+            // publisher-supplied prose witness. Other metadata entities
+            // retain the normal compact whitelist.
+            function exactWrittenBodies(parsed){
+                const pending=[parsed];
+                const current=new URL(document.location.href);
+                while(pending.length){
+                    const row=pending.pop();
+                    if(!row||typeof row!=='object')continue;
+                    if(!Array.isArray(row)&&Object.prototype.hasOwnProperty.call(row,'articleBody')){
+                        const type=Array.isArray(row['@type'])?row['@type']:[row['@type']];
+                        const chapter=type.some(t=>typeof t==='string'&&t.split('/').pop().split('#').pop()==='Chapter');
+                        let exact=false;
+                        try{
+                            const address=row.url||row['@id'];
+                            if(typeof address==='string'&&address.trim()){
+                                const target=new URL(address,current.href);
+                                const path=u=>u.pathname.endsWith('/')?u.pathname.slice(0,-1):u.pathname;
+                                exact=target.origin===current.origin&&path(target)===path(current)&&
+                                    target.search===current.search&&target.hash===current.hash;
+                            }
+                        }catch(_){}
+                        if(!chapter||!exact||typeof row.articleBody!=='string')delete row.articleBody;
+                    }
+                    for(const value of Object.values(row))if(value&&typeof value==='object')pending.push(value);
+                }
+                return parsed;
+            }
             // JSON.parse keeps just the last occurrence of a repeated
             // key. Inspect names before the projection can lose that
             // conflict. Values never leave the normal field whitelist.
@@ -158,7 +188,8 @@ internal object RenderedCatalogueEvidence {
                 if(allowance<0||!scaled&&raw.length>200000)return null;
                 try{
                     if(!uniqueFields(raw))return {invalid:true};
-                    const data=JSON.stringify(JSON.parse(raw),keys).replace(/</g,'\\u003c');
+                    const parsed=JSON.parse(raw);
+                    const data=JSON.stringify(written?exactWrittenBodies(parsed):parsed,keys).replace(/</g,'\\u003c');
                     extra+='<script type="application/ld+json">'+data+'</script>';
                 }catch(_){return {invalid:true};}
                 if(extra.length>maximum)return null;

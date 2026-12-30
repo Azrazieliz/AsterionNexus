@@ -259,13 +259,25 @@ internal object NexusDownloadV11Web : Adapter {
     internal fun fullWrittenChapter(c:Context,source:Source,address:String,stop:()->Boolean):Document{
         active(stop)
         require(samePublisher(source.url,address)&&safe(address)&&!SiteSession.explicitlyDisconnected(c,source.url))
-        // The connected-browser catalogue projection intentionally drops
-        // actual prose. It cannot certify chapter payload completeness.
-        // Require the full actual authorized HTML response, not an inert
-        // projection (or a fabricated reconstruction of missing text).
-        val doc=transport(c,source,stop).page(address)
-        require(AdaptiveProviderUrl.sameSelection(address,doc.location())){"Publisher returned another chapter"}
-        active(stop);return doc
+        // Prefer the complete ordinary publisher HTML. A catalogue
+        // projection is never enough for a chapter. If the selected
+        // reader is a script shell or positively reports unfinished
+        // loading, the already-connected read-only browser may provide
+        // the actual ordered reader body with scoped completeness proof.
+        var staticFailure:Exception?=null
+        val static=try{transport(c,source,stop).page(address)}catch(e:Exception){
+            active(stop);if(e is HttpStatusException&&e.code==429)throw e
+            staticFailure=e;null
+        }
+        if(static!=null){
+            require(AdaptiveProviderUrl.sameSelection(address,static.location())){"Publisher returned another chapter"}
+            if(!NexusDownloadV11WrittenChapter.staticNeedsRendered(static,stop)){active(stop);return static}
+        }
+        val rendered=NexusDownloadV11Rendered.writtenChapter(c,source.url,address,stop){doc->
+            AdaptiveProviderUrl.sameSelection(address,doc.location())&&NexusDownloadV11WrittenChapter.renderedReady(doc,stop)
+        }?:throw (staticFailure?:IOException("Selected chapter requires positively complete connected reader evidence"))
+        require(NexusDownloadV11Rendered.liveWrittenEvidence(rendered)&&AdaptiveProviderUrl.sameSelection(address,rendered.location()))
+        active(stop);return rendered
     }
     internal fun publisherCataloguePage(c:Context,source:Source,address:String,stop:()->Boolean,
                                         ready:(Document)->Boolean)=page(c,source,address,stop,ready)

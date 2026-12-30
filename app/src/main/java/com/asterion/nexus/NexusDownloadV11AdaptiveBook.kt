@@ -211,7 +211,7 @@ internal object NexusDownloadV11AdaptiveBook {
             member.id==NexusCorpusProtocol.digest(work.id+"\n"+key(member.url))&&AdaptiveProviderUrl.samePublisher(title,member.url)&&
             AdaptiveProviderUrl.samePublisher(source.url,title)&&GalleryListing.retainable(member.url))
         val doc=NexusDownloadV11Web.fullWrittenChapter(c,source,member.url,stop)
-        NexusDownloadV11WrittenChapter.body(doc)
+        NexusDownloadV11WrittenChapter.body(doc,stop)
         require(AdaptiveProviderUrl.sameSelection(member.url,doc.location())){"Publisher returned another chapter"}
         val listed=com.azrael.pixivdumpsync.NovelChapter(meta.getDouble("number"),meta.getString("chapterTitle"),member.url)
         val selectedChapter=runCatching{NovelEpubParser.readerChapter(doc,member.url,listed)}.getOrNull()
