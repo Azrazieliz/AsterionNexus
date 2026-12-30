@@ -287,8 +287,8 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
                 if(selected.members.all{ext(it.name) in setOf("epub","txt")||NexusDownloadV11WrittenProse.matches(it.name,it.mime)})"written" else if(selected.members.all{ext(it.name) in setOf("zip","cbz")})"illustrated" else ""
             }
             if(targetFormat !in setOf("written","illustrated")||originFormat.isNotBlank()&&originFormat!=targetFormat)continue
-            val plan=NexusDownloadV11BookCoverage.plan(origin,selected)?.takeIf{it.englishUnits>0||it.coverage.optBoolean("archiveComparisonRequired")}?:continue
-            if(best==null||plan.englishUnits>checkNotNull(best).second.second.englishUnits)
+            val plan=NexusDownloadV11BookCoverage.plan(origin,selected)?.takeIf{it.donorIds.isNotEmpty()||it.coverage.optBoolean("archiveComparisonRequired")}?:continue
+            if(best==null||plan.donorIds.size>checkNotNull(best).second.second.donorIds.size)
                 best=(selected to variantSource) to (declared to plan)
             if(plan.originalUnits>0&&plan.englishUnits==plan.originalUnits)break
         }
@@ -331,7 +331,7 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
                 matchingEnglishVariant(originMeta,claim,data)
             }?:continue
             val plan=NexusDownloadV11BookCoverage.plan(original,englishWork)?:continue
-            if(best==null||plan.englishUnits>checkNotNull(best).third.second.englishUnits)
+            if(best==null||plan.donorIds.size>checkNotNull(best).third.second.donorIds.size)
                 best=Triple(original,originalSource,reciprocal to plan)
             if(plan.originalUnits>0&&plan.englishUnits==plan.originalUnits)break
         }

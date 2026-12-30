@@ -20,7 +20,7 @@ import com.asterion.nexus.NexusDownloadV11Contract.Receipt
  * short claim transactions shared by all agents. No network or file transfer
  * belongs inside a transaction. Expired tokens never authorize a commit. */
 internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
-    context.applicationContext,"nexus-download-revision11.db",null,20) {
+    context.applicationContext,"nexus-download-revision11.db",null,21) {
 
     data class Position(val cursor:String?,val complete:Boolean,val updated:Long=0,val generation:Long=0)
     data class Status(val state:String,val total:Int,val verified:Int,val error:String?=null,
@@ -124,6 +124,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         upgradeRatingRemoval(db)
         upgradeRatingMemberProvenance(db)
         upgradeRatingPolicyCauses(db)
+        upgradeRatingPolicyRestores(db)
     }
     private fun upgradeV2(db:SQLiteDatabase){
         db.execSQL("ALTER TABLE positions ADD COLUMN generation INTEGER NOT NULL DEFAULT 0")
@@ -238,7 +239,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         db.execSQL("""CREATE TABLE preference_indexed(work_id TEXT PRIMARY KEY,FOREIGN KEY(work_id) REFERENCES works(id) ON DELETE CASCADE)""")
     }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-        require(oldVersion in 1..19&&newVersion==20){"Unsupported download store schema migration $oldVersion to $newVersion"}
+        require(oldVersion in 1..20&&newVersion==21){"Unsupported download store schema migration $oldVersion to $newVersion"}
         if(oldVersion==1)upgradeV2(db)
         if(oldVersion<=2)upgradeV3(db)
         if(oldVersion<=3)upgradeV4(db)
@@ -257,7 +258,8 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         if(oldVersion<=16)upgradeCustomPolicyGeneration(db)
         if(oldVersion<=17)upgradeRatingRemoval(db)
         if(oldVersion<=18)upgradeRatingMemberProvenance(db)
-        upgradeRatingPolicyCauses(db)
+        if(oldVersion<=19)upgradeRatingPolicyCauses(db)
+        upgradeRatingPolicyRestores(db)
     }
     private fun upgradeRatingMemberProvenance(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE rating_policy_members(work_id TEXT NOT NULL,member_id TEXT NOT NULL,version TEXT NOT NULL,
@@ -282,6 +284,15 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             FROM rating_policy_members_v19 m""")
         db.execSQL("DROP TABLE rating_policy_members_v19")
         db.execSQL("CREATE INDEX rating_member_original ON rating_policy_members(original_sha,original_bytes,decision_at)")
+    }
+    /** Explicit Restore is a scoped owner Keep exception, not positive
+     * preference evidence and not a global content pin. Record actual
+     * restored logical membership and exact original bytes separately. */
+    private fun upgradeRatingPolicyRestores(db:SQLiteDatabase){
+        db.execSQL("""CREATE TABLE rating_policy_restores(work_id TEXT NOT NULL,member_id TEXT NOT NULL,version TEXT NOT NULL,
+            original_sha TEXT NOT NULL,original_bytes INTEGER NOT NULL,restored_at INTEGER NOT NULL,
+            PRIMARY KEY(work_id,member_id,version,original_sha,original_bytes))""")
+        db.execSQL("CREATE INDEX rating_restore_original ON rating_policy_restores(original_sha,restored_at)")
     }
     private fun upgradeRatingRemoval(db:SQLiteDatabase){
         db.execSQL("ALTER TABLE removed_originals ADD COLUMN removal_kind TEXT NOT NULL DEFAULT 'owner'")
@@ -3006,6 +3017,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             WHERE m.$filter""".replace(" AND id="," AND m.id="),args){it.optional("sha") to it.number("bytes")}
         db.update("members",values("removed" to true),filter,args.toTypedArray())
         db.delete("rating_policy_members",filter.replace(" AND id="," AND member_id="),args.toTypedArray())
+        db.delete("rating_policy_restores",filter.replace(" AND id="," AND member_id="),args.toTypedArray())
         for((hash,bytes) in members)if(hash!=null&&bytes!=null){
             db.insertWithOnConflict("removed_originals",null,values("sha" to hash,"bytes" to bytes,"created" to System.currentTimeMillis()),SQLiteDatabase.CONFLICT_IGNORE)
             db.update("removed_originals",values("removal_kind" to "owner","rating_proof" to null),"sha=? AND bytes=?",arrayOf(hash,bytes.toString()))
@@ -3016,6 +3028,28 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     fun restoreRemoved(workId:String,memberId:String?=null)=tx{db->
         val filter="work_id=?"+if(memberId==null)""else " AND id=?"
         val args=listOfNotNull(workId,memberId)
+        val now=System.currentTimeMillis()
+        // Scope to the requested work/member and actual current member
+        // version. Policy outputs may not equal their constituent member
+        // hashes, so retain exact old removed output bindings as well.
+        val restored=query(db,"""SELECT m.work_id,m.id,m.version,COALESCE(m.sha,a.sha) AS hash,COALESCE(m.bytes,a.bytes) AS extent
+            FROM members m LEFT JOIN observed_originals a ON a.work_id=m.work_id AND a.member_id=m.id AND a.version=m.version
+            WHERE m.$filter AND m.active=1 AND (m.removed=1 OR EXISTS(SELECT 1 FROM removed_originals r
+                WHERE r.sha=COALESCE(m.sha,a.sha) AND r.bytes=COALESCE(m.bytes,a.bytes)))
+            UNION SELECT m.work_id,m.id,m.version,p.original_sha,p.original_bytes FROM rating_policy_members p
+                JOIN members m ON m.work_id=p.work_id AND m.id=p.member_id AND m.version=p.version
+                WHERE m.$filter AND m.active=1
+            UNION SELECT m.work_id,m.id,m.version,o.sha,o.bytes FROM bindings b
+                JOIN members m ON m.work_id=b.work_id AND m.id=b.member_id AND m.version=b.version
+                JOIN objects o ON o.id=b.object_id WHERE m.$filter AND m.active=1 AND o.valid=0
+                AND EXISTS(SELECT 1 FROM removed_originals r WHERE r.sha=o.sha AND r.bytes=o.bytes)""".replace(" AND id="," AND m.id="),args+args+args){
+            listOf(it.s("work_id"),it.s("id"),it.s("version"),it.optional("hash"),it.number("extent")?.toString())}
+        for(row in restored){
+            val hash=row[3]?.takeIf{sha(it)==it}?:continue
+            val extent=row[4]?.toLongOrNull()?.takeIf{it>0L}?:continue
+            db.insertWithOnConflict("rating_policy_restores",null,values("work_id" to row[0],"member_id" to row[1],
+                "version" to row[2],"original_sha" to hash,"original_bytes" to extent,"restored_at" to now),SQLiteDatabase.CONFLICT_REPLACE)
+        }
         val removed=query(db,"""SELECT COALESCE(m.sha,a.sha) AS sha,COALESCE(m.bytes,a.bytes) AS bytes
             FROM members m LEFT JOIN observed_originals a ON a.work_id=m.work_id AND a.member_id=m.id AND a.version=m.version
             WHERE m.$filter""".replace(" AND id="," AND m.id="),args){it.optional("sha") to it.number("bytes")}
@@ -3098,8 +3132,10 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             for(row in affected){
                 val workId=checkNotNull(row[0]);val id=checkNotNull(row[1])
                 val version=checkNotNull(row[4]);val previouslyRemoved=row[5]=="true"
-                if(policy==null)db.delete("rating_policy_members","work_id=? AND member_id=?",arrayOf(workId,id))
-                else if(!previouslyRemoved||query(db,"SELECT 1 FROM rating_policy_members WHERE work_id=? AND member_id=? AND version=? LIMIT 1",
+                if(policy==null){
+                    db.delete("rating_policy_members","work_id=? AND member_id=?",arrayOf(workId,id))
+                    db.delete("rating_policy_restores","work_id=? AND member_id=?",arrayOf(workId,id))
+                }else if(!previouslyRemoved||query(db,"SELECT 1 FROM rating_policy_members WHERE work_id=? AND member_id=? AND version=? LIMIT 1",
                         listOf(workId,id,version)){it.getInt(0)}.isNotEmpty()){
                     db.insertWithOnConflict("rating_policy_members",null,values("work_id" to workId,"member_id" to id,"version" to version,
                         "original_sha" to objectSha,"original_bytes" to objectBytes,"rating_proof" to policy,"decision_at" to policyAt),SQLiteDatabase.CONFLICT_IGNORE)
@@ -3144,9 +3180,32 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             AND NOT EXISTS(SELECT 1 FROM rating_policy_removals r WHERE r.sha=removed_originals.sha AND r.bytes=removed_originals.bytes
                 AND COALESCE(NULLIF(r.authorized_at,0),r.created)>=?)""",arrayOf(hash,observedAt,observedAt,observedAt))
     }
+    /** A later genuine whole-work rating or clear replaces the old
+     * Restore exception on those exact bytes. No inferred prediction or
+     * mere existence of the restored work is an owner judgment. */
+    fun releaseRatingRestorationForOriginal(sha256:String,observedAt:Long):Boolean=tx{db->
+        val hash=sha(sha256)?:return@tx false
+        if(observedAt<=0L)return@tx false
+        db.delete("rating_policy_restores","original_sha=? AND restored_at<?",arrayOf(hash,observedAt.toString()))>0
+    }
+    /** Terminal exception for the exact currently bound restored object.
+     * Unlike a temporary use/claim hold, unchanged work need not be retried
+     * until a genuine new rating or deliberate removal releases it. */
+    private fun ratingRestoreException(db:SQLiteDatabase,account:String,remoteId:Long,bytes:Long,md5:String):Boolean=
+        query(db,"""SELECT 1 FROM objects o JOIN bindings b ON b.object_id=o.id
+            JOIN members m ON m.work_id=b.work_id AND m.id=b.member_id AND m.version=b.version
+            JOIN rating_policy_restores k ON k.work_id=m.work_id AND k.member_id=m.id
+                AND k.original_sha=o.sha AND k.original_bytes=o.bytes
+            WHERE o.account=? AND o.remote_id=? AND o.bytes=? AND lower(o.checksum)=? AND o.valid=1 AND m.active=1 LIMIT 1""",
+            listOf(account,remoteId.toString(),bytes.toString(),md5)){it.getInt(0)}.isNotEmpty()
+    fun ratingRestoreException(account:String,remoteId:Long,bytes:Long,md5:String):Boolean{
+        require(remoteId>0&&bytes>0&&md5.matches(Regex("[0-9a-f]{32}")))
+        return ratingRestoreException(readableDatabase,account,remoteId,bytes,md5)
+    }
     fun ratingDeletionAllowed(account:String,remoteId:Long,bytes:Long,md5:String,suggested:Boolean):Boolean{
         require(remoteId>0&&bytes>0&&md5.matches(Regex("[0-9a-f]{32}")))
         val db=readableDatabase
+        if(ratingRestoreException(db,account,remoteId,bytes,md5))return false
         val objects=query(db,"SELECT id,bytes,checksum FROM objects WHERE account=? AND remote_id=? AND valid=1",
             listOf(account,remoteId.toString())){Triple(it.n("id"),it.n("bytes"),it.s("checksum"))}
         if(objects.any{it.second!=bytes||!it.third.equals(md5,true)}||

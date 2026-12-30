@@ -37,18 +37,96 @@ internal object NexusDownloadV11AdaptiveIllustrated {
         try{out.write(row.toString().toByteArray(Charsets.UTF_8));file.finishWrite(out)}
         catch(t:Throwable){file.failWrite(out);throw t}
     }
-    data class Original(val ordinal:Long,val url:String,val mime:String,val bytes:Long?,val sha:String?,val revision:String?){
+    data class TranslationOf(val chapterUrl:String,val pageUrl:String,val ordinal:Long,val sha:String?,val bytes:Long?){
+        fun wire()=JSONObject().put("chapterUrl",chapterUrl).put("pageUrl",pageUrl).put("ordinal",ordinal)
+            .put("sha256",sha?:JSONObject.NULL).put("bytes",bytes?:JSONObject.NULL)
+    }
+    private fun translationRead(row:JSONObject):TranslationOf{
+        val origin=TranslationOf(row.getString("chapterUrl"),row.getString("pageUrl"),row.getLong("ordinal"),
+            jsonField(row,"sha256"),row.optLong("bytes",-1L).takeIf{it>0})
+        require(GalleryListing.retainable(origin.chapterUrl)&&GalleryListing.retainable(origin.pageUrl)&&origin.ordinal>0&&
+            (origin.sha==null||origin.sha.matches(Regex("[0-9a-f]{64}"))))
+        return origin
+    }
+    data class Original(val ordinal:Long,val url:String,val mime:String,val bytes:Long?,val sha:String?,val revision:String?,
+                        val translationOf:TranslationOf?=null,val unresolvedTranslation:Boolean=false){
         fun wire()=JSONObject().put("ordinal",ordinal).put("url",url).put("mime",mime)
             .put("bytes",bytes?:JSONObject.NULL).put("sha256",sha?:JSONObject.NULL).put("revision",revision?:JSONObject.NULL)
+            .put("translationOf",translationOf?.wire()?:JSONObject.NULL).put("unresolvedTranslation",unresolvedTranslation)
     }
     private fun unpack(o:JSONObject)=Original(o.getLong("ordinal"),o.getString("url"),o.getString("mime"),
-        o.optLong("bytes",-1).takeIf{it>0},jsonField(o,"sha256"),jsonField(o,"revision"))
+        o.optLong("bytes",-1).takeIf{it>0},jsonField(o,"sha256"),jsonField(o,"revision"),
+        o.optJSONObject("translationOf")?.let(::translationRead),o.optBoolean("unresolvedTranslation"))
     data class Proof(val url:String,val chapterRevision:String?,val pages:List<Original>)
     private fun types(row:JSONObject):Set<String> = when(val t=row.opt("@type")){
         is String->listOf(t)
         is JSONArray->List(t.length()){t.optString(it)}
         else->emptyList()
     }.map{it.substringAfterLast('/').substringAfterLast('#')}.toSet()
+
+    private fun rows(raw:Any?):List<JSONObject> = when(raw){
+        is JSONObject->listOf(raw)
+        is JSONArray->List(raw.length()){raw.optJSONObject(it)}.filterNotNull()
+        else->emptyList()
+    }
+    /** A partial English page can only replace its actual original when
+     * a publisher explicitly attests the foreign chapter, original page
+     * URL and original ordinal. The normal original-image URL attribute
+     * alone is not cross-edition evidence. Conflicts remain descriptive
+     * unresolved claims, not authority to omit original pages. */
+    private fun correspondence(doc:Document,nodes:List<Element>,typedChapters:List<JSONObject>,pageUrl:String,position:Long):
+        Pair<TranslationOf?,Boolean>{
+        val candidates=mutableListOf<TranslationOf>();var mentioned=false;var unresolved=false
+        fun admit(chapter:String?,page:String?,ordinal:String?,sha:String?,bytes:String?){
+            mentioned=true
+            val ch=chapter?.let{absolute(doc.location(),it)};val p=page?.let{absolute(doc.location(),it)}
+            val n=ordinal?.toLongOrNull()?.takeIf{it>0}
+            val hash=sha?.lowercase()?.takeIf{it.matches(Regex("[0-9a-f]{64}"))}
+            val extent=bytes?.toLongOrNull()?.takeIf{it>0}
+            if(ch==null||p==null||n==null||sha!=null&&hash==null||bytes!=null&&extent==null||
+                AdaptiveProviderUrl.sameSelection(p,pageUrl)){
+                unresolved=true;return
+            }
+            candidates+=TranslationOf(ch,p,n,hash,extent)
+        }
+        // Attributes can be on the scoped page wrapper or original image,
+        // but only explicit translation-of fields qualify.
+        val names=listOf("data-translation-of-chapter-url","data-translation-of-page-url","data-translation-of-page-ordinal",
+            "data-translation-of-page-sha256","data-translation-of-page-bytes")
+        val values=names.map{key->nodes.mapNotNull{field(it,key)}.distinct()}
+        if(values.any{it.isNotEmpty()}){
+            if(values.any{it.size>1}){mentioned=true;unresolved=true}
+            else admit(values[0].singleOrNull(),values[1].singleOrNull(),values[2].singleOrNull(),values[3].singleOrNull(),values[4].singleOrNull())
+        }
+        for(chapter in typedChapters)for(image in listOf("hasPart","associatedMedia","encoding").flatMap{rows(chapter.opt(it))}){
+            if("ImageObject" !in types(image))continue
+            val locator=jsonField(image,"contentUrl")?.let{absolute(doc.location(),it)}?:continue
+            if(!AdaptiveProviderUrl.sameSelection(locator,pageUrl))continue
+            val donorPosition=(jsonField(image,"pageNumber")?:jsonField(image,"position"))?.toLongOrNull()
+            if(donorPosition!=position){
+                if(image.has("translationOfWork")){mentioned=true;unresolved=true}
+                continue
+            }
+            if(!image.has("translationOfWork"))continue
+            val relations=rows(image.opt("translationOfWork"))
+            if(relations.size!=1||"ImageObject" !in types(relations.single())){mentioned=true;unresolved=true;continue}
+            val origin=relations.single()
+            val parent=rows(origin.opt("isPartOf")).singleOrNull()?.takeIf{"Chapter" in types(it)}
+            admit(parent?.let{jsonField(it,"url")?:jsonField(it,"@id")},jsonField(origin,"contentUrl"),
+                jsonField(origin,"pageNumber")?:jsonField(origin,"position"),
+                jsonField(origin,"sha256"),jsonField(origin,"bytes"))
+        }
+        if(!mentioned)return null to false
+        val unique=candidates.distinct()
+        if(unresolved||unique.isEmpty())return null to true
+        // Some structured sources enrich the same explicit relation with
+        // an actual checksum/extent. Reconcile only noncontradictory facts.
+        val first=unique.first()
+        if(unique.any{it.ordinal!=first.ordinal||!AdaptiveProviderUrl.sameSelection(it.chapterUrl,first.chapterUrl)||
+            !AdaptiveProviderUrl.sameSelection(it.pageUrl,first.pageUrl)}||
+            unique.mapNotNull{it.sha}.distinct().size>1||unique.mapNotNull{it.bytes}.distinct().size>1)return null to true
+        return first.copy(sha=unique.mapNotNull{it.sha}.firstOrNull(),bytes=unique.mapNotNull{it.bytes}.firstOrNull()) to false
+    }
 
     /** Explicit page ordinals can be on the image or its page wrapper.
      * Identical originals at distinct positions remain distinct leaves. */
@@ -109,9 +187,22 @@ internal object NexusDownloadV11AdaptiveIllustrated {
             require(hashes.size<=1&&hashes.all{it.matches(Regex("[0-9a-f]{64}"))})
             val pageRevisions=nodes.mapNotNull{field(it,"data-page-revision")}.distinct()
             require(pageRevisions.size<=1)
-            val row=Original(position,original,mime,sizes.singleOrNull(),hashes.singleOrNull(),pageRevisions.singleOrNull())
-            val old=found.putIfAbsent(position,row)
-            require(old==null||old==row){"Conflicting original page declarations"}
+            val relation=correspondence(doc,nodes,typed,original,position)
+            val row=Original(position,original,mime,sizes.singleOrNull(),hashes.singleOrNull(),pageRevisions.singleOrNull(),
+                relation.first,relation.second)
+            val old=found[position]
+            if(old==null)found[position]=row else{
+                require(old.copy(translationOf=null,unresolvedTranslation=false)==row.copy(translationOf=null,unresolvedTranslation=false)){
+                    "Conflicting original page declarations"
+                }
+                val a=old.translationOf;val b=row.translationOf
+                val contradictory=a!=null&&b!=null&&(a.ordinal!=b.ordinal||
+                    !AdaptiveProviderUrl.sameSelection(a.chapterUrl,b.chapterUrl)||!AdaptiveProviderUrl.sameSelection(a.pageUrl,b.pageUrl)||
+                    a.sha!=null&&b.sha!=null&&a.sha!=b.sha||a.bytes!=null&&b.bytes!=null&&a.bytes!=b.bytes)
+                val unresolved=old.unresolvedTranslation||row.unresolvedTranslation||contradictory
+                val merged=if(unresolved)null else (a?:b)?.let{it.copy(sha=a?.sha?:b?.sha,bytes=a?.bytes?:b?.bytes)}
+                found[position]=old.copy(translationOf=merged,unresolvedTranslation=unresolved)
+            }
         }
         require(root.select("img").filter{it.closest(excluded)==null}.all{image->image.closest(ordinals)?.let{it in candidates}==true}){
             "Illustrated reader has an unnumbered image"
@@ -144,7 +235,7 @@ internal object NexusDownloadV11AdaptiveIllustrated {
             val revision=jsonField(data,"sourceRevision")
             val binding=NexusCorpusProtocol.digest(chapter.id+"\n"+chapter.url+"\n"+data.getDouble("number")+"\n"+revision)
             val receipt=AtomicFile(File(root,chapter.id+".json"))
-            val cached=read(receipt)?.takeIf{r->revision!=null&&r.optString("binding")==binding&&
+            val cached=read(receipt)?.takeIf{r->revision!=null&&r.optString("schema")=="nexus.illustrated-reader-census/2"&&r.optString("binding")==binding&&
                 r.optString("chapterRevision")==revision&&AdaptiveProviderUrl.sameSelection(chapter.url,r.optString("url"))}
             val proof=cached?.let{r->runCatching{
                 val roster=r.getJSONArray("pages")
@@ -171,7 +262,7 @@ internal object NexusDownloadV11AdaptiveIllustrated {
                 require(!continuation.blocked&&continuation.address==null){"Illustrated reader has unobserved additional pages"}
                 if(revision!=null&&revision==observed.chapterRevision){
                     val roster=JSONArray(observed.pages.map(Original::wire))
-                    write(receipt,JSONObject().put("binding",binding).put("url",observed.url)
+                    write(receipt,JSONObject().put("schema","nexus.illustrated-reader-census/2").put("binding",binding).put("url",observed.url)
                         .put("chapterRevision",revision).put("total",observed.pages.size)
                         .put("rosterSha256",NexusCorpusProtocol.digest(roster.toString())).put("pages",roster))
                 }else receipt.delete()
@@ -191,6 +282,10 @@ internal object NexusDownloadV11AdaptiveIllustrated {
                     .put("publisherPageRoster",JSONObject().put("schema","nexus.illustrated-original-roster/1")
                         .put("chapterUrl",proof.url).put("pageOrdinal",page.ordinal).put("pageTotal",proof.pages.size)
                         .put("explicitOriginal",true))
+                page.translationOf?.let{relation->meta.put("pageTranslationEvidence",relation.wire()
+                    .put("schema","nexus.illustrated-page-translation/1").put("donorPageUrl",page.url)
+                    .put("donorChapterUrl",proof.url).put("donorPageOrdinal",page.ordinal))}
+                if(page.unresolvedTranslation)meta.put("pageTranslationEvidenceUnresolved",true)
                 (page.revision?:proof.chapterRevision)?.let{meta.put("sourceRevision",it)}
                 out+=NexusDownloadV11Contract.Member(id,page.url,"page-"+id.take(24)+"."+suffix,page.mime,
                     page.bytes,page.sha,method="direct",metadata=meta.toString())

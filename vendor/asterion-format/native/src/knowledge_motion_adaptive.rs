@@ -44,24 +44,7 @@ impl RasterAnchors{
         if self.schema!="asterion.k06-adaptive-original-anchors/1"||count<3||self.intervals.len()!=count||self.extent.iter().any(|&v|v<=0){
             return Err("E_TYPE: exact adaptive original Motion intervals".into());
         }
-        let mut previous=None;
-        for interval in &self.intervals{
-            if !hash(&interval.source_raster_sha256)||!hash(&interval.destination_raster_sha256)||
-                previous.is_some_and(|sha:&String|sha!=&interval.source_raster_sha256)||
-                !interval.grid_squared_error.is_finite()||!interval.adaptive_squared_error.is_finite()||
-                interval.grid_squared_error<0.||interval.adaptive_squared_error<0.||
-                interval.heldout_count>interval.anchors.len()||
-                (interval.interpolation_accepted&&(interval.heldout_count<3||interval.adaptive_squared_error>=interval.grid_squared_error)){
-                return Err("E_INTEGRITY: adaptive original Motion evidence".into());
-            }
-            let mut ids=std::collections::BTreeSet::new();
-            for a in &interval.anchors{
-                if !ids.insert(a.origin_pixels)||(0..2).any(|axis|a.origin_pixels[axis]<0||a.origin_pixels[axis]>=self.extent[axis]||
-                    !a.displacement[axis].is_finite()||a.displacement[axis].abs()>0.25)||
-                    !a.reciprocal_margin.is_finite()||a.reciprocal_margin<=0.{return Err("E_EVIDENCE: exact reciprocal original anchor".into());}
-            }
-            previous=Some(&interval.destination_raster_sha256);
-        }
+        self.validate_finite_window()?;
         let mut origins=std::collections::BTreeSet::new();
         for path in &self.periodic_paths{
             if !origins.insert(path.origin_pixels)||!hash(&path.opening_patch_sha256)||
@@ -96,6 +79,30 @@ impl RasterAnchors{
                 (v.accepted&&(v.heldout_paths<3||v.adaptive_squared_error>=v.baseline_squared_error)){
                 return Err("E_EVIDENCE: adaptive cyclic heldout path validation".into());
             }
+        }
+        Ok(())
+    }
+    pub(crate) fn validate_finite_window(&self)->Result<()>{
+        if self.schema!="asterion.k06-adaptive-original-anchors/1"||self.intervals.is_empty()||self.extent.iter().any(|&v|v<=0){
+            return Err("E_TYPE: finite adaptive original Motion interval window".into())
+        }
+        let mut previous=None;
+        for interval in &self.intervals{
+            if !hash(&interval.source_raster_sha256)||!hash(&interval.destination_raster_sha256)||
+                previous.is_some_and(|sha:&String|sha!=&interval.source_raster_sha256)||
+                !interval.grid_squared_error.is_finite()||!interval.adaptive_squared_error.is_finite()||
+                interval.grid_squared_error<0.||interval.adaptive_squared_error<0.||
+                interval.heldout_count>interval.anchors.len()||
+                (interval.interpolation_accepted&&(interval.heldout_count<3||interval.adaptive_squared_error>=interval.grid_squared_error)){
+                return Err("E_INTEGRITY: adaptive original Motion evidence".into());
+            }
+            let mut ids=std::collections::BTreeSet::new();
+            for a in &interval.anchors{
+                if !ids.insert(a.origin_pixels)||(0..2).any(|axis|a.origin_pixels[axis]<0||a.origin_pixels[axis]>=self.extent[axis]||
+                    !a.displacement[axis].is_finite()||a.displacement[axis].abs()>0.25)||
+                    !a.reciprocal_margin.is_finite()||a.reciprocal_margin<=0.{return Err("E_EVIDENCE: exact reciprocal original anchor".into());}
+            }
+            previous=Some(&interval.destination_raster_sha256);
         }
         Ok(())
     }

@@ -70,6 +70,26 @@ internal object NexusTextPagePreview{
                     return FgTextPagePreview.render(it.page(0),it.firstSourceText())
                 }
             }
+            kind in setOf("html","htm","xhtml","rtf")->{
+                // A selected cloud stream is enclosed by independent exact
+                // revision checks in prepareCloud. Local immutable Library
+                // entries use their whole SHA before any durable preview.
+                NexusOfficeTextStream.previewRaw({input()},length,item?.sha256,expectedMd5,
+                    expectedMd5!=null&&stream!=null,kind)
+            }
+            kind=="doc"->{
+                // The ordinary file-backed POI reader handles genuine legacy
+                // OLE documents according to actual stream and heap admission.
+                // Avoid the old whole-document byte-array preview ceiling.
+                val digest=java.security.MessageDigest.getInstance("MD5")
+                val selected=java.security.DigestInputStream(input(),digest)
+                try{
+                    NexusOfficeTextStream.legacy(c,{selected},length,item?.sha256,kind).use{
+                        verifyDigest(digest.digest())
+                        it.page(0)
+                    }
+                }finally{selected.close()}
+            }
             kind=="csv"->{
                 val digest=java.security.MessageDigest.getInstance("MD5")
                 val selected=java.security.DigestInputStream(input(),digest)

@@ -25,7 +25,7 @@ object NexusCloudOperations {
             (md5.isEmpty()||md5==other.md5)
     }
     data class ArtworkBinding(val imageId:Int,val sourceUri:String,val sha:String,val sourceFolder:String,val sourceRelative:String,val destinationRelative:String)
-    data class Move(val id:String,val original:Remote,val target:String,val state:String,val updated:Long,val error:String,val artwork:ArtworkBinding?=null,val kind:String="MOVE",val deleteAccepted:Boolean=false,val automatic:Boolean=false,val ratingProof:String?=null,val selectedModified:Long?=null,val ratingAuthorizedAt:Long?=null)
+    data class Move(val id:String,val original:Remote,val target:String,val state:String,val updated:Long,val error:String,val artwork:ArtworkBinding?=null,val kind:String="MOVE",val deleteAccepted:Boolean=false,val automatic:Boolean=false,val ratingProof:String?=null,val selectedModified:Long?=null,val ratingAuthorizedAt:Long?=null,val confirmedDepartureAt:Long?=null)
     private fun path(input:String):String{
         require(input.length in 2..4096&&input.startsWith("/")&&!input.endsWith("/")&&!input.contains('\\'))
         require(input.drop(1).split('/').all{it.isNotBlank()&&it!="."&&it!=".."&&it.none{c->c.isISOControl()}})
@@ -91,6 +91,7 @@ object NexusCloudOperations {
         move.ratingProof?.let{value.put("ratingProof",it)}
         move.selectedModified?.let{value.put("selectedModified",it)}
         move.ratingAuthorizedAt?.let{value.put("ratingAuthorizedAt",it)}
+        move.confirmedDepartureAt?.let{value.put("confirmedDepartureAt",it)}
         move.artwork?.let{a->value.put("artwork",JSONObject().put("image_id",a.imageId).put("uri",a.sourceUri).put("sha",a.sha)
             .put("source_folder",a.sourceFolder).put("source_relative",a.sourceRelative).put("destination_relative",a.destinationRelative))}
         val bytes=value.toString().toByteArray(Charsets.UTF_8)
@@ -118,13 +119,16 @@ object NexusCloudOperations {
                 ArtworkBinding(a.getInt("image_id"),a.getString("uri"),a.getString("sha"),a.getString("source_folder"),
                     a.getString("source_relative"),a.getString("destination_relative"))},j.optString("kind","MOVE"),j.optBoolean("deleteAccepted"),j.opt("automatic")==true,j.optString("ratingProof").takeIf{it.matches(Regex("[0-9a-f]{64}"))},
             if(j.has("selectedModified"))j.getLong("selectedModified")else null,
-            if(j.has("ratingAuthorizedAt"))j.getLong("ratingAuthorizedAt")else null)
+            if(j.has("ratingAuthorizedAt"))j.getLong("ratingAuthorizedAt")else null,
+            if(j.has("confirmedDepartureAt"))j.getLong("confirmedDepartureAt")else null)
         check(entry.updated>=0&&entry.original.md5.let{it.isEmpty()||it.matches(Regex("[0-9a-f]{32}"))})
         check(entry.selectedModified==null||entry.kind=="DELETE"&&entry.automatic&&entry.selectedModified>0)
+        check(entry.confirmedDepartureAt==null||entry.kind=="DELETE"&&entry.deleteAccepted&&entry.confirmedDepartureAt>0)
+        check(entry.state!="RESTORED"||entry.kind=="DELETE"&&entry.automatic&&entry.deleteAccepted)
         check(entry.ratingAuthorizedAt==null||entry.kind=="DELETE"&&entry.automatic&&entry.ratingAuthorizedAt>0)
         check(when(entry.kind){
             "DELETE"->entry.target==entry.original.path&&entry.artwork==null&&
-                (if(entry.automatic)entry.ratingProof!=null&&entry.state in setOf("PREPARED","REQUESTED","UNKNOWN","DELETED","ABSENT_UNCONFIRMED","CANCELLED")
+                (if(entry.automatic)entry.ratingProof!=null&&entry.state in setOf("PREPARED","REQUESTED","UNKNOWN","DELETED","ABSENT_UNCONFIRMED","CANCELLED","RESTORED")
                  else entry.ratingProof==null&&entry.state in setOf("REQUESTED","UNKNOWN","DELETED","ABSENT_UNCONFIRMED"))
             "MOVE"->entry.ratingProof==null&&entry.target!=entry.original.path&&!entry.deleteAccepted&&
                 (entry.state in pending||entry.state in setOf("MOVED","ROLLED_BACK","CANCELLED"))
@@ -427,23 +431,52 @@ object NexusCloudOperations {
         fun allowed()=!stop()&&!Thread.currentThread().isInterrupted&&
             com.azrael.pixivdumpsync.AppPower.enabled(context)&&current()
         check(allowed()){"Current signed rating policy is no longer applicable"}
-        return NexusPublicationLock.withFolderLocks(context.filesDir,expected.account,listOf(parent(expected.path)),{stop()||Thread.currentThread().isInterrupted}){
+        // An uncertain earlier request can refer to an old path for this
+        // same provider object. Acquire all known pending source folders in
+        // the existing global order; never nest a second folder lease.
+        val folders=(listOf(parent(expected.path))+NexusCloudMoveReceiptIndex.objects(root(context),expected.account,setOf(expected.fsId)){accept->allReceipts(context,accept)}
+            .filter{it.state in setOf("PREPARED","REQUESTED","UNKNOWN")}.map{parent(it.source)}).distinct()
+        return NexusPublicationLock.withFolderLocks(context.filesDir,expected.account,folders,{stop()||Thread.currentThread().isInterrupted}){
             // The exact receipt index prevents a second remote dispatch from
             // a concurrent Core or file agent, even with different model
             // evidence. Only an operation proven not dispatched may retry.
             val existing=NexusCloudMoveReceiptIndex.objects(root(context),expected.account,setOf(expected.fsId)){accept->allReceipts(context,accept)}
-                .asSequence().map{load(context,it.id)}.filter{it.kind=="DELETE"&&it.original==expected&&
-                    it.state in setOf("PREPARED","REQUESTED","UNKNOWN","DELETED","ABSENT_UNCONFIRMED")&&
+                .asSequence().map{load(context,it.id)}.filter{it.kind=="DELETE"&&it.original.same(expected)&&it.original.md5==expected.md5&&
+                    it.state in setOf("PREPARED","REQUESTED","UNKNOWN","DELETED","ABSENT_UNCONFIRMED","RESTORED")&&
+                    (it.state!="RESTORED"||it.ratingProof==ratingProof)&&
                     (it.state in setOf("PREPARED","REQUESTED","UNKNOWN")||
                      it.selectedModified==selection.modified||
                      it.selectedModified==null&&(it.automatic||it.state=="ABSENT_UNCONFIRMED"))}
-                .minByOrNull{it.updated}
+                .minWithOrNull(compareBy<Move>{if(it.state in setOf("PREPARED","REQUESTED","UNKNOWN"))0 else 1}.thenBy{it.updated})
             if(existing!=null){
-                return@withFolderLocks when(existing.state){
+                if(existing.state in setOf("PREPARED","REQUESTED","UNKNOWN"))
+                    check(parent(existing.original.path) in folders){"Another exact operation appeared; reconcile on the next retry"}
+                val result=when(existing.state){
                     "PREPARED"->state(context,existing,"CANCELLED","Interrupted before automatic rating dispatch")
                     "REQUESTED","UNKNOWN"->reconcileDeletion(context,existing)
                     else->existing
                 }
+                if(result.state!="DELETED")return@withFolderLocks result
+                // A provider recycle-bin restoration can preserve fs_id,
+                // mtime and bytes, even at another path. Old DELETED is
+                // history, not completion for a currently live selection.
+                // Uncertain pending dispatches above are never replayed.
+                val provider=FgTeraboxClient.forScope(context,expected.account)
+                val restored=try{
+                    check(inspect(provider,expected.account,expected.path,selection)==expected){"Current original changed"}
+                    true
+                }catch(e:Exception){
+                    if(Thread.currentThread().isInterrupted||stop())throw e
+                    if(provider.confirmedPathAbsent(expected.account,expected.path))false else throw e
+                }
+                if(!restored)return@withFolderLocks result
+                if(!result.automatic)return@withFolderLocks result.copy(state="RESTORED",error="Exact original now exists; prior manual operation is historical")
+                val historical=state(context,result.copy(confirmedDepartureAt=result.confirmedDepartureAt?:result.updated),
+                    "RESTORED","Exact original positively observed after confirmed removal")
+                if(result.ratingProof==ratingProof)return@withFolderLocks historical
+                // Another genuine current policy witness is not a replay of
+                // this receipt. Continue only through all fresh admission,
+                // operation, owner-restore, read-use and provider fences.
             }
             val exclusive=com.openlocal.office.core.FgActiveOriginalUse.tryDelete(context,expected.account,expected.path,expected.fsId)
                 ?:error("Original is actively open or in production; automatic removal deferred")
@@ -471,10 +504,21 @@ object NexusCloudOperations {
      * completed policy revision. Unconfirmed/external absence is never this. */
     internal fun confirmedRatingDeparture(context:Context,account:String,objectId:Long,bytes:Long,md5:String,modified:Long):Boolean{
         require(objectId>0&&bytes>0&&modified>0&&md5.matches(Regex("[0-9a-f]{32}")))
-        return NexusCloudMoveReceiptIndex.objects(root(context),account,setOf(objectId)){accept->allReceipts(context,accept)}
-            .asSequence().map{load(context,it.id)}.any{it.kind=="DELETE"&&it.automatic&&it.deleteAccepted&&
-                it.ratingProof!=null&&it.state=="DELETED"&&it.selectedModified==modified&&
+        val history=NexusCloudMoveReceiptIndex.objects(root(context),account,setOf(objectId)){accept->allReceipts(context,accept)}
+            .asSequence().map{load(context,it.id)}.filter{it.kind=="DELETE"&&it.automatic&&it.deleteAccepted&&
+                it.ratingProof!=null&&it.state in setOf("DELETED","RESTORED")&&it.selectedModified==modified&&
                 it.original.account==account&&it.original.fsId==objectId&&it.original.bytes==bytes&&it.original.md5==md5}
+            .maxByOrNull{it.updated}?:return false
+        if(history.state!="DELETED")return false
+        // A separately verified original after receipt completion, or a
+        // current exact catalogue possibility, needs live revalidation;
+        // neither an old absence nor a stale receipt proves it is gone now.
+        val registry=NexusRegistry(context)
+        val current=registry.remote(account,objectId)
+        if(current!=null&&current.length==bytes&&current.md5==md5&&registry.hasVerifiedCloudLocation(current)&&
+            registry.verifiedCloudReadbackAt(account,objectId,current.path,bytes,md5,current.sha256)>(history.confirmedDepartureAt?:history.updated))return false
+        if(FgTeraboxSearchIndex.currentExactObjectLocation(context,account,objectId,bytes,md5)?.modified==modified)return false
+        return true
     }
     internal fun recoverRatingDeletes(context:Context,account:String,stop:()->Boolean):Boolean{
         val rows=NexusCloudMoveReceiptIndex.pending(root(context),account,setOf("PREPARED","REQUESTED","UNKNOWN")){accept->allReceipts(context,accept)}
@@ -550,7 +594,7 @@ object NexusCloudOperations {
                     it.noteFileDeparture(selected.account,selected.path,selected.fsId,selected.bytes,selected.md5)
                 }
             }
-            return state(context,entry,"DELETED")
+            return state(context,entry.copy(confirmedDepartureAt=absentAt),"DELETED")
         }catch(e:Exception){return state(context,entry,"UNKNOWN","Fresh cloud deletion readback unavailable")}
     }
     /** Recover old acknowledgments, not remote moves. This list is taken

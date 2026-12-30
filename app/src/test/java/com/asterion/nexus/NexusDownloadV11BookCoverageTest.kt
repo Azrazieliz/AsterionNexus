@@ -82,4 +82,35 @@ class NexusDownloadV11BookCoverageTest{
         assertEquals(1,plan.englishUnits)
         assertTrue(plan.coverage.getBoolean("englishChapterInventoryComparable"))
     }
+    @Test fun explicitlyCorrespondingPartialComicPagesFillMissingOriginalSlots(){
+        fun actual(work:Work):Work=work.copy(members=work.members.map{m->
+            val data=JSONObject(m.metadata)
+            m.copy(metadata=data.put("publisherPageRoster",JSONObject().put("schema","nexus.illustrated-original-roster/1")
+                .put("chapterUrl",data.getString("chapterUrl")).put("pageOrdinal",data.getInt("pageOrdinal"))
+                .put("pageTotal",work.members.size).put("explicitOriginal",true)).toString())
+        })
+        val original=actual(illustrated(true,listOf(5)))
+        val available=actual(illustrated(false,listOf(2)))
+        fun bind(m:Member,source:Member):Member{
+            val a=JSONObject(m.metadata);val b=JSONObject(source.metadata)
+            return m.copy(metadata=a.put("pageTranslationEvidence",JSONObject().put("schema","nexus.illustrated-page-translation/1")
+                .put("donorPageUrl",m.url).put("donorChapterUrl",a.getString("chapterUrl"))
+                .put("donorPageOrdinal",a.getInt("pageOrdinal")).put("chapterUrl",b.getString("chapterUrl"))
+                .put("pageUrl",source.url).put("ordinal",b.getInt("pageOrdinal"))).toString())
+        }
+        // Donor's internal ordinal 1 actually translates source page 2;
+        // donor ordinal 2 actually translates source page 4.
+        val english=available.copy(members=listOf(bind(available.members[0],original.members[1]),
+            bind(available.members[1],original.members[3])))
+        val result=checkNotNull(NexusDownloadV11BookCoverage.plan(original,english))
+        assertEquals(listOf("o-1-1","e-1-1","o-1-3","e-1-2","o-1-5"),result.members.map{it.id})
+        assertEquals((1..5).toList(),result.members.map{JSONObject(it.metadata).getInt("pageOrdinal")})
+        assertEquals(0,result.englishUnits)
+        assertEquals(setOf("e-1-1","e-1-2"),result.donorIds)
+        assertEquals("mixed-explicit-pages",result.coverage.getJSONArray("orderedSlots").getJSONObject(0).getString("selection"))
+        val conflict=available.copy(members=listOf(bind(available.members[0],original.members[1]),
+            bind(available.members[1],original.members[1])))
+        assertEquals(original.members,checkNotNull(NexusDownloadV11BookCoverage.plan(original,conflict)).members)
+    }
+
 }

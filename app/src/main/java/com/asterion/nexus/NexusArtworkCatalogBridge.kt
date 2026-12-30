@@ -47,7 +47,13 @@ object NexusArtworkCatalogBridge {
             if(fsId<=0||bytes<=0||modified<=0||!md5.matches(Regex("[0-9a-f]{32}")))return false
             return NexusCloudOperations.confirmedRatingDeparture(app,account,fsId,bytes,md5,modified)
         }
-        StandaloneRuntime.installNexusExactCloudRatingProof(::existingRatingProof,::confirmedRatingDeparture){pin,keepGoing,current->
+        fun restoredRatingException(pin:StandaloneRuntime.NexusRatingSource):Boolean{
+            val account=pin.account?:return false;val fsId=pin.remoteId?:return false;val bytes=pin.bytes?:return false
+            val md5=pin.checksum?.lowercase(java.util.Locale.ROOT)?:return false
+            if(fsId<=0||bytes<=0||!md5.matches(Regex("[0-9a-f]{32}")))return false
+            return NexusDownloadV11Store(app).use{it.ratingRestoreException(account,fsId,bytes,md5)}
+        }
+        StandaloneRuntime.installNexusExactCloudRatingProof(::existingRatingProof,::confirmedRatingDeparture,::restoredRatingException){pin,keepGoing,current->
             if(!keepGoing()||!current())null
             else existingRatingProof(pin)?:run{
                 val account=checkNotNull(pin.account);val path=checkNotNull(pin.path)
@@ -122,6 +128,11 @@ object NexusArtworkCatalogBridge {
                     checkNotNull(pin.modified),checksum)
                 val expected=NexusCloudOperations.Remote(account,fsId,path,bytes,checksum)
                 val registry=NexusRegistry(app)
+                // A deliberate exact Restore is current owner Keep, not a
+                // transient protection or a new rating. Finish this pending
+                // decision without claiming any deletion.
+                if(NexusDownloadV11Store(app).use{it.ratingRestoreException(account,fsId,bytes,checksum)})
+                    return@runAutomaticArtworkRatingDeletion true
                 fun protected():Boolean{
                     if(!keepGoing()||!FgTeraboxClient.scopeActive(app,account)||NexusAsterionPackage.supports(path,null))return true
                     val original=registry.remote(account,fsId)
@@ -158,7 +169,7 @@ object NexusArtworkCatalogBridge {
                         .put("modified",pin.modified).put("bytes",bytes).put("md5",checksum))
                     NexusCloudOperations.deleteAutomaticallyRated(app,uri,
                         expected,
-                        digest,{!keepGoing()}){allowed()&&current()}.state=="DELETED"
+                        digest,{!keepGoing()}){allowed()&&current()}.state in setOf("DELETED","RESTORED")
                 }
             }
             // Separately admitted signed E08 frame observations; old image

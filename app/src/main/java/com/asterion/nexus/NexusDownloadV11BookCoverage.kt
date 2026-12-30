@@ -125,11 +125,48 @@ internal object NexusDownloadV11BookCoverage{
             }
         return Plan(selected,proof,0,0,donorIds)
     }
+    private fun pageClaim(m:Member):Boolean{
+        val data=json(m.metadata)
+        return data.has("pageTranslationEvidence")||data.optBoolean("pageTranslationEvidenceUnresolved")
+    }
+    private fun exactPage(member:Member,unit:Unit):Boolean{
+        val m=json(member.metadata);val proof=m.optJSONObject("publisherPageRoster")?:return false
+        return proof.optString("schema")=="nexus.illustrated-original-roster/1"&&proof.optBoolean("explicitOriginal")&&
+            proof.optLong("pageOrdinal")==m.optLong("pageOrdinal")&&proof.optLong("pageTotal")==unit.pageCount.toLong()&&
+            AdaptiveProviderUrl.sameSelection(m.optString("chapterUrl"),proof.optString("chapterUrl"))
+    }
+    /** Match individual available English pages to the actual original
+     * roster, not to compressed donor positions. Ambiguous, malformed,
+     * duplicate or contradictory claims cannot replace an original. */
+    private fun explicitPages(original:Unit,donor:Unit):Map<String,Member>{
+        val byOrdinal=original.members.associateBy{json(it.metadata).optLong("pageOrdinal")}
+        val candidates=linkedMapOf<String,MutableList<Member>>()
+        for(m in donor.members){
+            val data=json(m.metadata);val evidence=data.optJSONObject("pageTranslationEvidence")?:continue
+            if(data.optBoolean("pageTranslationEvidenceUnresolved")||!exactPage(m,donor)||
+                evidence.optString("schema")!="nexus.illustrated-page-translation/1"||
+                !AdaptiveProviderUrl.sameSelection(m.url,evidence.optString("donorPageUrl"))||
+                !AdaptiveProviderUrl.sameSelection(data.optString("chapterUrl"),evidence.optString("donorChapterUrl"))||
+                evidence.optLong("donorPageOrdinal")!=data.optLong("pageOrdinal"))continue
+            val actual=byOrdinal[evidence.optLong("ordinal")]?:continue
+            val facts=json(actual.metadata)
+            if(!exactPage(actual,original)||!AdaptiveProviderUrl.sameSelection(facts.optString("chapterUrl"),evidence.optString("chapterUrl"))||
+                !AdaptiveProviderUrl.sameSelection(actual.url,evidence.optString("pageUrl")))continue
+            val sha=text(evidence,"sha256");val bytes=evidence.optLong("bytes",-1L).takeIf{it>0}
+            // A further asserted digest or extent must agree with
+            // independently declared original payload facts, never
+            // convert the donor claim itself into original authority.
+            if(sha!=null&&actual.sha256?.equals(sha,true)!=true||bytes!=null&&actual.bytes!=bytes)continue
+            candidates.getOrPut(actual.id){mutableListOf()}.add(m)
+        }
+        return candidates.mapNotNull{(id,rows)->rows.singleOrNull()?.let{id to it}}.toMap()
+    }
     /** Exact same edition and ordered chapter positions are the positive
      * source roster authority. They do not independently establish that
      * two translations have identical semantic content. For illustrated
-     * chapters, unequal actual page rosters are not spliced by position:
-     * acquire that complete original chapter and translate it instead. */
+     * chapters, unequal actual page rosters are never spliced by position:
+     * only explicit, exact original-page correspondence permits partial
+     * reuse, otherwise acquire the original chapter. */
     fun plan(origin:Work,english:Work):Plan?{
         val format=json(origin.metadata).optString("bookFormat")
         if(format !in setOf("written","illustrated"))return null
@@ -148,26 +185,49 @@ internal object NexusDownloadV11BookCoverage{
         val donorIds=linkedSetOf<String>()
         for(slot in original){
             val candidate=byKey[slot.key]
-            val useEnglish=candidate!=null&&(format=="written"||slot.pageCount==candidate.pageCount)
-            val chosen=if(useEnglish){
-                covered++
-                checkNotNull(candidate).members.map{member->
-                    val actual=json(member.metadata)
-                    val relation=JSONObject().put("schema",schema).put("slot",slot.key)
-                        .put("sourceChapterOrdinal",actual.getInt("chapterOrdinal"))
-                        .put("sourceVolumeOrdinal",actual.opt("volumeOrdinal")?:JSONObject.NULL)
-                    actual.put(marker,relation).put("chapterOrdinal",slot.chapterOrdinal)
-                    if(format=="illustrated")actual.put("volumeOrdinal",slot.volumeOrdinal)
-                    donorIds+=member.id
-                    member.copy(metadata=actual.toString())
+            val explicit=format=="illustrated"&&candidate?.members?.any(::pageClaim)==true
+            val mapped=if(explicit)explicitPages(slot,checkNotNull(candidate))else emptyMap()
+            val useWhole=!explicit&&candidate!=null&&(format=="written"||slot.pageCount==candidate.pageCount)
+            fun donorMember(member:Member,originalPage:Member?=null):Member{
+                val actual=json(member.metadata)
+                val relation=JSONObject().put("schema",schema).put("slot",slot.key)
+                    .put("sourceChapterOrdinal",actual.getInt("chapterOrdinal"))
+                    .put("sourceVolumeOrdinal",actual.opt("volumeOrdinal")?:JSONObject.NULL)
+                actual.put(marker,relation).put("chapterOrdinal",slot.chapterOrdinal)
+                if(format=="illustrated")actual.put("volumeOrdinal",slot.volumeOrdinal)
+                if(originalPage!=null){
+                    val originalFacts=json(originalPage.metadata)
+                    relation.put("sourcePageOrdinal",actual.getLong("pageOrdinal")).put("originalPageMemberId",originalPage.id)
+                        .put("originalPageUrl",originalPage.url).put("originalPageOrdinal",originalFacts.getLong("pageOrdinal"))
+                        .put("pageCorrespondence","explicit-publisher-original-page-relation")
+                    actual.put("pageOrdinal",originalFacts.getLong("pageOrdinal"))
                 }
-            }else slot.members
+                donorIds+=member.id
+                return member.copy(metadata=actual.toString())
+            }
+            val chosen=when{
+                useWhole->checkNotNull(candidate).members.map{donorMember(it)}
+                explicit->slot.members.map{sourcePage->mapped[sourcePage.id]?.let{donorMember(it,sourcePage)}?:sourcePage}
+                else->slot.members
+            }
+            val fullEnglish=useWhole||explicit&&mapped.size==slot.members.size
+            if(fullEnglish)covered++
             result+=chosen
-            proof.put(JSONObject().put("slot",slot.key).put("chapterOrdinal",slot.chapterOrdinal).put("volumeOrdinal",slot.volumeOrdinal)
+            val row=JSONObject().put("slot",slot.key).put("chapterOrdinal",slot.chapterOrdinal).put("volumeOrdinal",slot.volumeOrdinal)
                 .put("originalMembers",JSONArray(slot.members.map(Member::id))).put("originalPageCount",slot.pageCount)
                 .put("englishObservedMembers",JSONArray(candidate?.members?.map(Member::id).orEmpty()))
                 .put("englishPageCount",candidate?.pageCount?:JSONObject.NULL)
-                .put("selectedMembers",JSONArray(chosen.map(Member::id))).put("selection",if(useEnglish)"existing-english" else "original-translation"))
+                .put("selectedMembers",JSONArray(chosen.map(Member::id))).put("selection",when{
+                    fullEnglish->"existing-english"
+                    explicit&&mapped.isNotEmpty()->"mixed-explicit-pages"
+                    else->"original-translation"
+                })
+            if(explicit)row.put("pageSelections",JSONArray(slot.members.mapIndexed{i,sourcePage->
+                JSONObject().put("originalMemberId",sourcePage.id).put("originalPageOrdinal",json(sourcePage.metadata).getLong("pageOrdinal"))
+                    .put("selectedMemberId",chosen[i].id).put("authority",if(mapped.containsKey(sourcePage.id))
+                        "explicit-publisher-original-page-relation" else "actual-original-page")
+            }))
+            proof.put(row)
         }
         if(result.map{it.id}.distinct().size!=result.size)return null
         val coverage=JSONObject().put("schema",schema).put("originalPublisherInventoryComplete",true)

@@ -170,10 +170,20 @@ internal object NexusPreferenceEvidence {
             NexusPersonalUnderstanding.recordRating(c,work,score,id,time)
             // This is a subsequent genuine explicit whole-work judgement,
             // never the old predicted rating or the fact of deletion.
-            if(score!=null&&time>0&&score>=com.ailm.android.runtime.PersonalRatingReviewThreshold.read(c)){
+            if(time>0){
                 val current=NexusPersonalUnderstanding.activeRatingEvent(c,work)
-                if(current!=null&&current.score==score&&current.observedAt==time)
-                    NexusDownloadV11Store(c).use{it.releaseRatingPolicyForOriginal(sha,time)}
+                if(current!=null&&current.score==score&&current.observedAt==time){
+                    val released=NexusDownloadV11Store(c).use{
+                        val restoreReleased=it.releaseRatingRestorationForOriginal(sha,time)
+                        if(score!=null&&score>=com.ailm.android.runtime.PersonalRatingReviewThreshold.read(c))
+                            it.releaseRatingPolicyForOriginal(sha,time)
+                        restoreReleased
+                    }
+                    if(released){
+                        NexusAutomaticRatingDeletion.enqueue(c,sha)
+                        StandaloneRuntime.enqueueCoreRatingPolicyOriginal(c,sha)
+                    }
+                }
             }
         }else NexusPersonalUnderstanding.recordFeatureRating(c,work,facet("owner-quality-dimension",dimension,dimension),score,id,time)
     }

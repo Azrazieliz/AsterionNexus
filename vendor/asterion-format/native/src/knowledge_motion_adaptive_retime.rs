@@ -5,7 +5,7 @@
 use super::*;
 type XY=[f64;2];
 
-pub(super) struct Clock<'a>{bank:&'a RasterAnchors,first:u64,num:u64,den:u64,cyclic:bool}
+pub(super) struct Clock<'a>{bank:&'a RasterAnchors,first:u64,num:u64,den:u64,cyclic:bool,interval_start:usize,interval_total:usize}
 impl<'a> Clock<'a>{
     pub(super) fn new(law:&'a Motion,first:u64,num:u64,den:u64)->Result<Option<Self>>{
         let Some(bank)=law.adaptive_anchors.as_ref()else{return Ok(None);};
@@ -13,14 +13,23 @@ impl<'a> Clock<'a>{
         let cyclic=law.cycle==Some(true);
         // Only actual closed material paths can wrap a source clock.
         if cyclic&&bank.periodic_paths.is_empty(){return Ok(None);}
-        Ok(Some(Self{bank,first,num,den,cyclic}))
+        Ok(Some(Self{bank,first,num,den,cyclic,interval_start:0,interval_total:bank.intervals.len()}))
+    }
+    pub(super) fn finite_window(bank:&'a RasterAnchors,first:u64,num:u64,den:u64,start:usize,total:usize)->Result<Self>{
+        if num==0||den==0||start.checked_add(bank.intervals.len()).is_none_or(|n|n>total)||!bank.periodic_paths.is_empty(){
+            return Err("E_CLOCK: exact finite adaptive original window".into())}
+        bank.validate_finite_window()?;
+        Ok(Self{bank,first,num,den,cyclic:false,interval_start:start,interval_total:total})
+    }
+    fn interval(&self,global:usize)->Option<&super::motion_adaptive::RasterInterval>{
+        self.bank.intervals.get(global.checked_sub(self.interval_start)?)
     }
     fn at(&self,index:usize)->Result<u64>{self.first.checked_add(index as u64).and_then(|v|v.checked_mul(self.num))
         .ok_or_else(||"E_LIMIT: exact adaptive Motion original clock".into())}
     fn candidates(&self)->Result<usize>{
         if self.cyclic{return Ok(self.bank.periodic_paths.len());}
         let i=self.at(0)?/self.den;
-        Ok(self.bank.intervals.get(usize::try_from(i)?).map_or(0,|v|v.anchors.len()))
+        Ok(self.interval(usize::try_from(i)?).map_or(0,|v|v.anchors.len()))
     }
     fn desired(&self,index:usize,frames:usize,b:&mut Budget<'_>)->Result<Option<(XY,Vec<XY>)>>{
         if frames<2{return Ok(None);}
@@ -38,9 +47,9 @@ impl<'a> Clock<'a>{
             for i in 1..frames{b.charge(32,0)?;let point=sample(self.at(i)?);rows.push(sub(point,prior));prior=point;}
             return Ok(Some((rest,rows)));
         }
-        let count=self.bank.intervals.len()as u64;
+        let count=self.interval_total as u64;
         let mut cell=start/self.den;if cell>=count{return Ok(None);}
-        let initial=&self.bank.intervals[cell as usize].anchors[index];
+        let initial=self.interval(cell as usize).and_then(|row|row.anchors.get(index)).ok_or("E_INTEGRITY: exact adaptive opening interval")?;
         let mut delta=initial.displacement;
         let mut point=std::array::from_fn(|axis|initial.origin_pixels[axis]as f64/self.bank.extent[axis]as f64+
             delta[axis]*(start%self.den)as f64/self.den as f64);
@@ -50,9 +59,10 @@ impl<'a> Clock<'a>{
             while at<end{
                 let next=at/self.den;if next>=count{return Ok(None);}
                 if next!=cell{
-                    let n=self.bank.intervals[next as usize].anchors.len()as u64;
+                    let row=self.interval(next as usize).ok_or("E_INTEGRITY: exact adaptive source interval")?;
+                    let n=row.anchors.len()as u64;
                     b.charge(n.checked_mul(32).and_then(|v|v.checked_add(256)).ok_or("E_LIMIT: adaptive source field clock")?,0)?;
-                    let Some(v)=self.bank.step(next as usize,point)else{return Ok(None);};delta=v;cell=next;
+                    let Some(v)=self.bank.step((next as usize).checked_sub(self.interval_start).ok_or("E_INTEGRITY: adaptive local interval range")?,point)else{return Ok(None);};delta=v;cell=next;
                 }
                 let boundary=end.min((cell+1).checked_mul(self.den).ok_or("E_LIMIT: adaptive source boundary")?);
                 let overlap=(boundary-at)as f64/self.den as f64;

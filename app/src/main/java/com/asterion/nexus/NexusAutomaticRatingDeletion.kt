@@ -108,9 +108,18 @@ internal object NexusAutomaticRatingDeletion {
             })return false
         return NexusDownloadV11Store(c).use{it.ratingDeletionAllowed(account,cloud.objectId,cloud.size,checkNotNull(cloud.md5),!row.manual)}
     }
-    private fun runCandidate(c:Context,row:NexusFilePreferenceReview.Row,threshold:Int,scopes:Set<String>,signal:CancellationSignal,stop:()->Boolean):Boolean{
-        if(stop()||!allowed(c,row))return false
+    private enum class CandidateOutcome{REMOVED,HELD,RETRY;
+        val terminal get()=this!=RETRY
+    }
+    private fun runCandidate(c:Context,row:NexusFilePreferenceReview.Row,threshold:Int,scopes:Set<String>,signal:CancellationSignal,stop:()->Boolean):CandidateOutcome{
+        if(stop())return CandidateOutcome.RETRY
         val s=row.source;val cloud=checkNotNull(s.cloud);val account=checkNotNull(s.account)
+        val md5=cloud.md5?:return CandidateOutcome.RETRY
+        // A durable exact owner Restore is not another failed operation.
+        // A genuinely newer owner decision requeues it through normal ingress.
+        if(NexusDownloadV11Store(c).use{it.ratingRestoreException(account,cloud.objectId,cloud.size,md5)})
+            return CandidateOutcome.HELD
+        if(!allowed(c,row))return CandidateOutcome.RETRY
         val expected=NexusCloudOperations.Remote(account,cloud.objectId,cloud.path,cloud.size,checkNotNull(cloud.md5))
         val proof=NexusCorpusProtocol.digest(JSONObject().put("assessment",row.witness).put("policy","signed-low-rating/1")
             .put("threshold",threshold).put("score",row.score).put("manual",row.manual).put("account",account).put("object",cloud.objectId)
@@ -121,7 +130,11 @@ internal object NexusAutomaticRatingDeletion {
         }
         // Only provider-acknowledged and independently reconciled removal
         // is completion. An unknown request is recovered by its own journal.
-        return result.state=="DELETED"
+        return when(result.state){
+            "DELETED"->CandidateOutcome.REMOVED
+            "RESTORED"->CandidateOutcome.HELD
+            else->CandidateOutcome.RETRY
+        }
     }
     private data class CalibrationPage(val domain:String,val applied:Long,val target:Long,val after:String)
     /** Reconsider only the affected domain's already low raw predictions
@@ -167,7 +180,7 @@ internal object NexusAutomaticRatingDeletion {
         if(accounts.isEmpty())return false
         val scopes=accounts.mapTo(linkedSetOf()){it.scope}
         val threshold=PersonalRatingReviewThreshold.read(c)
-        val basis="$threshold:"+NexusPersonalUnderstanding.PREDICTION_GENERATION+":exact-cloud-dirty-alias-calibration/4"
+        val basis="$threshold:"+NexusPersonalUnderstanding.PREDICTION_GENERATION+":exact-cloud-dirty-alias-calibration/4:"+scopes.sorted().joinToString(",")
         var changed=false
         for(account in accounts){
             if(stop())return changed
@@ -260,7 +273,7 @@ internal object NexusAutomaticRatingDeletion {
                 try{
                     val assessment=NexusFilePreferenceReview.automaticCloudCandidate(c,p.work,scopes,threshold)
                     val row=assessment.row
-                    if(row!=null&&runCandidate(c,row,threshold,scopes,signal,stop)||row==null&&!assessment.awaiting){
+                    if(row!=null&&runCandidate(c,row,threshold,scopes,signal,stop).terminal||row==null&&!assessment.awaiting){
                         db.delete("pending_cloud","sequence=?",arrayOf(p.sequence.toString()));changed=true
                     }else defer(db,"pending_cloud",p.sequence,p.attempts)
                 }catch(cancel:android.os.OperationCanceledException){throw cancel}
@@ -280,23 +293,15 @@ internal object NexusAutomaticRatingDeletion {
                     com.ailm.android.runtime.StandaloneRuntime.enqueueCoreRatingPolicyCloud(c,work.account,work.id,work.bytes,work.modified,work.md5)
                     retainCloud(db,work,0L)
                 }
+                // The history reader has no mutation authority. Even an
+                // unexpectedly returned current row enters the exact durable
+                // cloud queue; only that queue revalidates and dispatches.
                 for(row in page.rows){
                     signal.throwIfCanceled();if(stop())return changed
-                    if(row.source.cloud==null)continue
-                    val success=try{runCandidate(c,row,threshold,scopes,signal,stop)}
-                        catch(cancel:android.os.OperationCanceledException){throw cancel}
-                        catch(_:Exception){signal.throwIfCanceled();false}
-                    if(row.source.sha!=null){
-                        // A temporarily protected or unsettled candidate
-                        // stays independently due without rescanning the roster.
-                        db.execSQL("INSERT OR IGNORE INTO pending(sha,retry_after) VALUES(?,?)",arrayOf(row.source.sha,
-                            System.currentTimeMillis()+(if(success)2000L else 30L*60*1000)))
-                    }else if(!success){
-                        val cloud=checkNotNull(row.source.cloud)
-                        retainCloud(db,NexusFilePreferenceReview.CloudWait(checkNotNull(row.source.account),cloud.objectId,
-                            cloud.size,cloud.modified,checkNotNull(cloud.md5)),retryAt(0))
-                    }
-                    changed=changed||success
+                    val cloud=row.source.cloud?:continue
+                    val account=row.source.account?:continue
+                    val checksum=cloud.md5?.takeIf{it.matches(Regex("[0-9a-f]{32}"))}?:continue
+                    retainCloud(db,NexusFilePreferenceReview.CloudWait(account,cloud.objectId,cloud.size,cloud.modified,checksum),0L)
                 }
                 if(historical){
                     val finished=page.next==null||page.next.startsWith("c:")

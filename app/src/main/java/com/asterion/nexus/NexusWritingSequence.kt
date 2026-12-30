@@ -67,36 +67,39 @@ internal object NexusWritingSequence {
         return dir
     }
     private const val POINTER="nexus.writing-sequence.latest/1"
+    private fun planLimit()=NexusJournalWire.residentLimit(12)
+    private fun loadPlan(file:AtomicFile)=NexusPhoneReview.load(file,planLimit().toLong()+512,checkCapacity=true)
     private fun planFile(base:File,id:String):AtomicFile{
         require(p.sha.matches(id))
         return AtomicFile(File(base,"plan-"+id).also{require(it.canonicalFile==it)})
     }
     private fun archive(base:File,id:String,owner:JSONObject){
         val file=planFile(base,id)
-        val retained=NexusPhoneReview.load(file)
+        val retained=loadPlan(file)
         if(retained==null){
-            require(NexusPhoneBudget.spendable(base)>=p.utf8(p.canonical(owner)).size+4096L){"Free storage to preserve this plan"}
-            NexusPhoneReview.save(file,owner)
+            val rawBytes=NexusJournalWire.utf8Extent(p.canonical(owner))
+            require(rawBytes<=planLimit()&&NexusPhoneBudget.spendable(base)>=rawBytes+4096L){"Free working memory and storage to preserve this exact plan"}
+            NexusPhoneReview.save(file,owner,maximumBytes=planLimit())
         }else require(p.same(retained,owner))
     }
     private fun remember(base:File,id:String,owner:JSONObject){
         val current=AtomicFile(File(base,"latest"))
         // Carry the last signed legacy row forward before replacing it.
-        val previous=NexusPhoneReview.load(current)
+        val previous=loadPlan(current)
         if(previous?.optString("schema")==SCHEMA)archive(base,p.digest(previous),previous)
         archive(base,id,owner)
         NexusPhoneReview.save(current,JSONObject().put("schema",POINTER).put("plan",id))
     }
     fun latest(c:Context,pin:NexusPrivateReviewSource.Binding,project:String):Plan?{
         val base=location(c,pin,project)
-        val latest=NexusPhoneReview.load(AtomicFile(File(base,"latest")))?:return null
+        val latest=loadPlan(AtomicFile(File(base,"latest")))?:return null
         return if(latest.getString("schema")==POINTER)plan(c,pin,project,latest.getString("plan"))
             else decode(latest,pin,project)
     }
     fun plan(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,id:String):Plan{
         val base=location(c,pin,project)
-        val owner=NexusPhoneReview.load(planFile(base,id))
-            ?:checkNotNull(NexusPhoneReview.load(AtomicFile(File(base,"latest"))))
+        val owner=loadPlan(planFile(base,id))
+            ?:checkNotNull(loadPlan(AtomicFile(File(base,"latest"))))
         require(p.digest(owner)==id){"The exact saved plan is unavailable"}
         return decode(owner,pin,project)
     }
@@ -158,7 +161,7 @@ internal object NexusWritingSequence {
             "This prior Writing document does not belong to the exact approved edition or workspace."
         }
         val path=File(file.parentFile,"receipt.json")
-        require(path.isFile&&path.canonicalFile==path&&path.length() in 1..minOf(8L shl 20,Runtime.getRuntime().maxMemory()/48))
+        require(path.isFile&&path.canonicalFile==path&&NexusJournalWire.admitLocal(path.length(),12))
         val root=JSONObject(path.readText())
         val native=root.getJSONObject("nativeResult")
         require(root.getString("id")==saved.id&&!native.has("measuredProduction"))
@@ -201,7 +204,7 @@ internal object NexusWritingSequence {
     internal fun verifyProtected(before:NexusControlAssets.Selected,after:NexusCreativeMedia.Asset,
                                 target:Int,signal:CancellationSignal){
         val root=File(after.file.parentFile,"receipt.json")
-        require(root.isFile&&root.canonicalFile==root&&root.length() in 1..minOf(8L shl 20,Runtime.getRuntime().maxMemory()/48))
+        require(root.isFile&&root.canonicalFile==root&&NexusJournalWire.admitLocal(root.length(),12))
         val result=JSONObject(root.readText()).getJSONObject("nativeResult")
         require(result.getString("parentResult")==before.saved.sha&&result.getInt("revisedSection")==target&&
             !result.has("propagatedSections")&&!result.has("measuredProduction"))
@@ -319,8 +322,8 @@ internal object NexusWritingSequence {
             NexusNativeTaskOptions.positiveInteger(store.retained(c,pin).admission.resources,"output_bytes"))
         val owner=plan.body(allowSingle=signed!=null).put("schema",SCHEMA).put("project",project).put("executable",pin.sha)
             .put("revision",pin.revision).put("knowledge",closure).apply{if(provenance!=null)put("signedTask",provenance)}
+        require(NexusJournalWire.admitLocal(NexusJournalWire.utf8Extent(owner.toString()),12)){"The exact plan exceeds current working memory"}
         val id=p.digest(owner)
-        require(p.utf8(owner.toString()).size.toLong()<=minOf(max,8L shl 20)){"Split the section plan before saving"}
         fun assemblyFile(digest:String)=AtomicFile(File(base,"$digest.assembly"))
         fun savedMessage(result:JSONObject):String{
             val rows=result.getJSONArray("sections")
@@ -359,6 +362,7 @@ internal object NexusWritingSequence {
         }
         if(visible!=null){
             current()
+            NexusWritingAssemblyJournal.retire(base,NexusWritingRetainedCapture.basis(visible))
             saved(visible)
             return@exclusive savedMessage(visible)
         }
@@ -1133,55 +1137,29 @@ internal object NexusWritingSequence {
             current()
             val verified=p.copy(receipt).put("literalSha256",prior.getString("sha256"))
             if(NexusIntegratedResults.recoverWritingCapture(c,pin,verified,prior.getLong("bytes"),signal)){
+                NexusWritingAssemblyJournal.retire(base,assemblyKey)
                 saved(verified)
                 return@exclusive message
             }
         }
-        val output=File.createTempFile("document-",null,base)
-        try{
-            val digest=MessageDigest.getInstance("SHA-256")
-            var extent=0L
-            FileOutputStream(output).use{out->
-                fun emit(bytes:ByteArray,count:Int){
-                    signal.throwIfCanceled()
-                    extent=Math.addExact(extent,count.toLong())
-                    require(extent<=max&&NexusPhoneBudget.spendable(base)>=count){"Preserve space for the ordered document"}
-                    digest.update(bytes,0,count);out.write(bytes,0,count)
+        val assembled=NexusWritingAssemblyJournal(base,assemblyKey,effective,max,signal,::current,prior).use{journal->
+            journal.assemble{section,from,copy->
+                sectionSpan(section).open{input->
+                    input.seek(Math.addExact(input.filePointer,from));copy(input)
                 }
-                val buffer=ByteArray(65536)
-                val boundary=p.utf8("\n\n")
-                for(i in 0 until original.length()){
-                    val section=effective[i]
-                    if(i!=0)emit(boundary,boundary.size)
-                    val expected=section.getLong("bytes")
-                    val sectionHash=MessageDigest.getInstance("SHA-256")
-                    var copied=0L
-                    sectionSpan(section).open{input->
-                        while(copied<expected){
-                            signal.throwIfCanceled()
-                            val n=input.read(buffer,0,minOf(expected-copied,buffer.size.toLong()).toInt())
-                            require(n>0){"A protected section is incomplete"}
-                            copied+=n
-                            sectionHash.update(buffer,0,n);emit(buffer,n)
-                        }
-                        require(p.hex(sectionHash.digest())==section.getString("literalSha256")){
-                            "A protected section changed while assembling this document"
-                        }
-                    }
-                }
-                out.fd.sync()
             }
-            val outputSha=p.hex(digest.digest())
-            if(prior!=null)require(prior.getString("sha256")==outputSha&&prior.getLong("bytes")==extent){
-                "The exact ordered document differs from its signed capture"
-            }
-            receipt.put("literalSha256",outputSha)
-            current()
-            if(prior==null)NexusPhoneReview.save(assembly,JSONObject().put("schema",NexusWritingRetainedCapture.ASSEMBLY)
-                .put("basis",assemblyKey).put("sha256",outputSha).put("bytes",extent))
-            NexusIntegratedResults.retainWriting(c,pin,output,receipt,signal)
-            saved(receipt)
-            message
-        }finally{output.delete()}
+        }
+        val outputSha=assembled.sha;val extent=assembled.bytes
+        if(prior!=null)require(prior.getString("sha256")==outputSha&&prior.getLong("bytes")==extent){
+            "The exact ordered document differs from its signed capture"
+        }
+        receipt.put("literalSha256",outputSha)
+        current()
+        if(prior==null)NexusPhoneReview.save(assembly,JSONObject().put("schema",NexusWritingRetainedCapture.ASSEMBLY)
+            .put("basis",assemblyKey).put("sha256",outputSha).put("bytes",extent))
+        NexusIntegratedResults.retainWriting(c,pin,assembled.file,receipt,signal)
+        NexusWritingAssemblyJournal.retire(base,assemblyKey)
+        saved(receipt)
+        message
     }
 }

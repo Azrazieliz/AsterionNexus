@@ -1122,10 +1122,12 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         }finally{db.endTransaction();}
     }
 
-    /** Stable keyset page from the same complete retained revision. The
-     * first page proves identities across the complete catalogue once;
-     * subsequent pages require that exact generation and revision before
-     * reading. A moving catalogue is not silently accepted as a snapshot. */
+    /** Stable keyset page from a complete retained generation. The
+     * ordered consumer checks each row and stores unique asset/path
+     * identities across the complete pending snapshot; no eager duplicate
+     * census of millions of yet-unconsumed rows. An advancing revision may
+     * continue only if its retained change/removal journal positively shows
+     * the already committed path prefix was not touched. */
     public boolean copyCorpusCataloguePage(String expectedIdentity,int expectedGeneration,long expectedRevision,
             String after,int limit,CorpusCatalogueConsumer consumer)throws Exception{
         if(after==null||limit<=0)throw new IllegalArgumentException("Catalogue page admission required");
@@ -1139,17 +1141,22 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             State s=state(db,scope);
             if(!expectedIdentity.equals(corpusCatalogueIdentity())||s.active<=0||s.building!=0||
                     s.completedAt<=0||!s.error.isEmpty())return false;
-            if(expectedGeneration>0&&(s.active!=expectedGeneration||s.intakeRevision!=expectedRevision))return false;
-            String[] args={scope,Integer.toString(s.active)};
-            if(expectedGeneration<=0){
-                if(!after.isEmpty())throw new IllegalArgumentException("Unpinned catalogue continuation");
-                try(Cursor invalid=db.rawQuery("SELECT 1 FROM objects WHERE scope=? AND generation=? AND folder=0 AND (fs_id<=0 OR size IS NULL OR size<0) LIMIT 1",args)){
-                    if(invalid.moveToFirst())return false;
+            if(expectedGeneration>0){
+                if(s.active!=expectedGeneration||expectedRevision<0||s.intakeRevision<expectedRevision)return false;
+                if(s.intakeRevision>expectedRevision&&!after.isEmpty()){
+                    String[] prefix={scope,Integer.toString(s.active),Long.toString(expectedRevision),
+                        Long.toString(s.intakeRevision),after};
+                    try(Cursor changed=db.rawQuery("SELECT 1 FROM objects WHERE scope=? AND generation=? AND folder=0 AND intake_revision>? AND intake_revision<=? AND path COLLATE BINARY<=? LIMIT 1",prefix)){
+                        if(changed.moveToFirst())return false;
+                    }
+                    try(Cursor removed=db.rawQuery("SELECT 1 FROM removed_objects WHERE scope=? AND generation=? AND kind<>'folder' AND removal_revision>? AND removal_revision<=? AND path COLLATE BINARY<=? LIMIT 1",prefix)){
+                        if(removed.moveToFirst())return false;
+                    }
+                    // The retained prefix is still exactly a prefix of the
+                    // newer complete generation and all suffix rows will be
+                    // read from that current revision in this transaction.
                 }
-                try(Cursor repeated=db.rawQuery("SELECT fs_id FROM objects WHERE scope=? AND generation=? AND folder=0 GROUP BY fs_id HAVING COUNT(*)>1 LIMIT 1",args)){
-                    if(repeated.moveToFirst())return false;
-                }
-            }
+            }else if(!after.isEmpty())throw new IllegalArgumentException("Unpinned catalogue continuation");
             try(Cursor rows=db.rawQuery("SELECT path,name,size,modified,fs_id,checksum FROM objects WHERE scope=? AND generation=? AND folder=0 AND path COLLATE BINARY>? ORDER BY path COLLATE BINARY LIMIT ?",
                     new String[]{scope,Integer.toString(s.active),after,Integer.toString(limit)})){
                 consumer.copy(s.active,s.intakeRevision,s.completedAt,rows);

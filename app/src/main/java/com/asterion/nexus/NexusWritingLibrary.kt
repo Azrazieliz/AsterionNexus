@@ -52,7 +52,7 @@ internal object NexusWritingLibrary {
     @Synchronized fun publish(c:Context,value:Pending,signal:CancellationSignal):NexusRegistry.Item?{
         val (saved,source)=resolve(c,value.id)
         require(saved.sha==value.sha)
-        val receipt=File(source.parentFile,"receipt.json");require(receipt.isFile&&receipt.canonicalFile==receipt&&receipt.length() in 1..8L*1024*1024)
+        val receipt=File(source.parentFile,"receipt.json");require(receipt.isFile&&receipt.canonicalFile==receipt&&NexusJournalWire.admitLocal(receipt.length(),12))
         val record=JSONObject(receipt.readText());require(pending(record)==value)
         val native=record.getJSONObject("nativeResult")
         val index=NexusAnimationWriting.index(native,saved)

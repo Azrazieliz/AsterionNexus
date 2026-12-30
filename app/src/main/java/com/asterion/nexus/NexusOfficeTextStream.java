@@ -140,6 +140,54 @@ public final class NexusOfficeTextStream implements Closeable {
             result.openProjection(projection,member||images);ok=true;return result;
         }finally{if(!ok)result.close();}
     }
+    /** A native first-page projection has a different contract from a
+     * complete Reader/index. Reuse the actual passive RTF/HTML parser, but
+     * do not retain a document-sized UTF-16 scratch projection or parse
+     * unrelated later pages once the first page is available.
+     *
+     * A provider caller may use an independently revision-pinned prefix
+     * (like an exact video frame); it still owns the surrounding same-object,
+     * extent, clock and MD5 checks. A local Library caller instead consumes
+     * the rest through the digest without parsing it, so a stale local file
+     * cannot certify pixels for the immutable registered SHA. A completed
+     * short document always verifies its whole supplied digest. */
+    static String previewRaw(NexusSpreadsheetStream.StreamSource source,long expected,
+            String expectedSha,String expectedMd5,boolean pinnedCloud,String kind)throws Exception{
+        boolean html=Set.of("html","htm","xhtml").contains(kind);
+        if(!html&&!"rtf".equals(kind))throw new IOException("Unsupported native raw preview");
+        if(expected<=0||pinnedCloud&&(expectedMd5==null||!expectedMd5.matches("[0-9a-f]{32}"))||
+            !pinnedCloud&&(expectedSha==null||!expectedSha.matches("[0-9a-f]{64}")))
+            throw new IOException("Exact document preview selection unavailable");
+        int limit=com.openlocal.office.core.FgTextPagePreview.PAGE_CHARS;
+        StringBuilder prefix=new StringBuilder(limit+1);
+        class FirstPage extends IOException{}
+        NexusHtmlTextStream.TextSink sink=value->{
+            if(value==null||value.isEmpty())return;
+            int take=Math.min(value.length(),limit+1-prefix.length());
+            if(take>0)prefix.append(value,0,take);
+            if(prefix.length()>limit)throw new FirstPage();
+        };
+        try(InputStream raw=source.open()){
+            if(raw==null)throw new IOException("Selected document unavailable");
+            CountedInput verified=new CountedInput(raw,MessageDigest.getInstance(pinnedCloud?"MD5":"SHA-256"),expected);
+            boolean pageFinished=false;
+            try{
+                if(html)NexusHtmlTextStream.projectProse(NexusHtmlTextStream.reader(verified),sink);
+                else NexusRtfTextStream.project(verified,sink::write);
+            }catch(FirstPage finished){pageFinished=true;}
+            if(!pageFinished||!pinnedCloud){
+                // A local preview's prefix is independently bound to the
+                // registered whole original. Read remaining bytes once without
+                // parsing or staging; the parser's buffered read-ahead is
+                // already accounted for by CountedInput.
+                byte[] remainder=new byte[64*1024];
+                while(!verified.eof&&verified.read(remainder)!=-1){}
+                verified.verify(pinnedCloud?expectedMd5:expectedSha);
+            }
+        }
+        if(prefix.length()>limit)prefix.setLength(Character.isHighSurrogate(prefix.charAt(limit-1))?limit-1:limit);
+        return prefix.toString();
+    }
     /** POI requires a local seekable file for its file-backed legacy model.
      * Spool the selected original once into this private reader lease,
      * verify its exact extent and canonical digest, and delete immediately

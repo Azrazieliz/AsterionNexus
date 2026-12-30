@@ -187,7 +187,26 @@ pub(crate) fn retime_window_with_loader(rgba:&mut [u8],w:usize,h:usize,models:&V
         (clock["schema"]=="e04.film-motion/1").then_some(direction.as_slice()),adaptive.as_ref(),b))
 }
 
+// Exact interval roster touched by the unchanged finite adaptive source
+// clock. A boundary exactly at the next frame does not consume that frame's
+// outgoing interval.
+pub(crate) fn finite_adaptive_extent(pin:&Value,clock:&Value,n:usize)->Result<Option<(usize,usize)>>{
+    if n<=2{return Ok(None)}
+    let c=Clock::parse(clock,n)?;
+    let count=pin["intervals"].as_u64().filter(|v|*v>=3).ok_or("E_CLOCK: actual finite source length")?;
+    if pin["cycle"]!=false{return Err("E_SCOPE: finite adaptive interval pages only".into())}
+    let (num,den)=source_ratio_fields(count,pin["fps"].as_u64().filter(|v|(1..=240).contains(v)).ok_or("E_CLOCK: Motion frame rate")? as u32,None,&c)?;
+    let start=c.first.checked_mul(num).ok_or("E_LIMIT: adaptive source clock")?/den;
+    let end=(c.first+n as u64-1).checked_mul(num).ok_or("E_LIMIT: adaptive source clock")?.div_ceil(den);
+    if start>=end||end>count{return Err("E_CLOCK: finite adaptive source extent".into())}
+    Ok(Some((usize::try_from(start)?,usize::try_from(end)?)))
+}
 pub(crate) fn retime_regional_pages(rgba:&mut [u8],w:usize,h:usize,pin:&Value,clock:&Value,b:&mut Budget<'_>,
+    interval:impl FnMut(usize,&mut Budget<'_>)->Result<(f64,[Option<[f64;2]>;16])>)->Result<Value>{
+    retime_regional_adaptive_pages(rgba,w,h,pin,clock,b,None,interval)
+}
+pub(crate) fn retime_regional_adaptive_pages(rgba:&mut [u8],w:usize,h:usize,pin:&Value,clock:&Value,b:&mut Budget<'_>,
+    adaptive:Option<(usize,&RasterAnchors)>,
     interval:impl FnMut(usize,&mut Budget<'_>)->Result<(f64,[Option<[f64;2]>;16])>)->Result<Value>{
     let stride=w.checked_mul(h).filter(|n|*n>0).and_then(|n|n.checked_mul(4)).ok_or("E_LIMIT: Motion stride")?;
     if rgba.len()%stride!=0{return Err("E_SHAPE: incomplete Motion frame".into())}
@@ -207,8 +226,12 @@ pub(crate) fn retime_regional_pages(rgba:&mut [u8],w:usize,h:usize,pin:&Value,cl
         for f in 1..n{b.check()?;let k=f*stride;rgba.copy_within(0..stride,k);}
         return Ok(Value::Null)
     };
+    let clock_window=if let Some((start,bank))=adaptive{
+        let (num,den)=source_ratio_fields(count as u64,fps,cycle,&c)?;
+        Some(adaptive_retime::Clock::finite_window(bank,c.first,num,den,start,count)?)
+    }else{None};
     b.with_memory_cap(available,|b|warp::retime_with_adaptive(warp::Surface::Packed(rgba),w,h,n,&local,1.,
-        (clock["schema"]=="e04.film-motion/1").then_some(direction.as_slice()),None,b))
+        (clock["schema"]=="e04.film-motion/1").then_some(direction.as_slice()),clock_window.as_ref(),b))
 }
 
 #[cfg(test)]

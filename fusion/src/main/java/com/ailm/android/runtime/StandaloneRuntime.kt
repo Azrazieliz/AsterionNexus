@@ -7933,11 +7933,14 @@ object StandaloneRuntime {
     @Volatile private var nexusExactCloudRatingProof:((NexusRatingSource)->NexusExactRatingProof?)?=null
     @Volatile private var nexusVerifyExactCloudRatingProof:((NexusRatingSource,()->Boolean,()->Boolean)->NexusExactRatingProof?)?=null
     @Volatile private var nexusConfirmedCloudRatingDeparture:((NexusRatingSource)->Boolean)?=null
+    @Volatile private var nexusCloudRatingRestoreException:((NexusRatingSource)->Boolean)?=null
     fun installNexusExactCloudRatingProof(read:(NexusRatingSource)->NexusExactRatingProof?,
         confirmedDeparture:(NexusRatingSource)->Boolean,
+        restoreException:(NexusRatingSource)->Boolean,
         verify:(NexusRatingSource,()->Boolean,()->Boolean)->NexusExactRatingProof?){
         nexusExactCloudRatingProof=read
         nexusConfirmedCloudRatingDeparture=confirmedDeparture
+        nexusCloudRatingRestoreException=restoreException
         nexusVerifyExactCloudRatingProof=verify
     }
 
@@ -8223,6 +8226,22 @@ object StandaloneRuntime {
             }
             db.setTransactionSuccessful()
             return image!=null
+        }finally{db.endTransaction()}
+    }
+    /** A genuine later owner rating just released an exact Restore
+     * exception. Wake its own current Core aliases without rescanning
+     * unrelated originals or fabricating a new preference observation. */
+    fun enqueueCoreRatingPolicyOriginal(context:Context,sha:String){
+        if(!sha.matches(Regex("[0-9a-f]{64}")))return
+        val db=libraryDatabase(context).writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            val sources="""SELECT i.image_id FROM images i JOIN fusion_image_fingerprints f ON f.image_id=i.image_id
+                JOIN nexus_artwork_catalog_bindings b ON b.image_id=i.image_id
+                WHERE f.sha256=? AND i.active=1 AND ${FusionArtworkOrder.currentFingerprint}"""
+            db.execSQL("DELETE FROM core_auto_rating_pending WHERE image_id IN ($sources)",arrayOf(sha))
+            db.execSQL("INSERT INTO core_auto_rating_pending(image_id,retry_after) SELECT image_id,0 FROM ($sources)",arrayOf(sha))
+            db.setTransactionSuccessful()
         }finally{db.endTransaction()}
     }
     fun coreRatingPolicyHashes(context:Context,after:String,threshold:Int,limit:Int):List<String>{
@@ -8822,7 +8841,8 @@ object StandaloneRuntime {
                 if(pin.sha256==null&&pin.account!=null){
                     if(pin.account !in accounts||!live())return false
                     if(db.rawQuery("SELECT 1 FROM fusion_low_rating_kept WHERE image_id=?",arrayOf(image.toString())).use{it.moveToFirst()})return true
-                    if(nexusConfirmedCloudRatingDeparture?.invoke(pin)==true)return true
+                    if(nexusConfirmedCloudRatingDeparture?.invoke(pin)==true||
+                        nexusCloudRatingRestoreException?.invoke(pin)==true)return true
                     val authority=coreCurrentOwnerAuthority(db,image,pin,null)?:return false
                     val explicit=authority.decision?.score?.let(PersonalRating::value)
                     if(!authority.conflicted&&explicit!=null&&explicit<threshold){

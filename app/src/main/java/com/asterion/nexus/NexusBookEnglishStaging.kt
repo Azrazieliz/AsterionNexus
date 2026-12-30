@@ -190,9 +190,32 @@ internal object NexusBookEnglishStaging {
             engine=actual;engineLanguage=lang;models+=actual.identity;languages+=lang
             return actual
         }
+        /** A complete exact owner-approved source occurrence is already a
+         * useful translation, even if no compatible model is installed.
+         * Retain one genuine same-language source/target neighbor for the
+         * next native window, never feed an incompatible source language
+         * into a selected monolingual tokenizer or invent narrative context. */
+        fun approvedReading(text:String,lang:()->String?,address:String,contextual:Boolean=true):String?{
+            val actual=approvedAttribute(text)?:return null
+            if(contextual){
+                val resolved=try{lang()}catch(_:Incomplete){null}
+                if(resolved in supported){
+                    val language=checkNotNull(resolved)
+                    val key=p.digest(JSONObject().put("policy",POLICY).put("source",source).put("address",address)
+                        .put("literal",p.digest(text)).put("terms",terms.policy).put("language",language)
+                        .put("authority","exact-owner-approved-whole-reading"))
+                    prior=NexusProseContext.Prior(key,text,actual);priorLanguage=language
+                    // The next actual native model admits this verified
+                    // immediate neighbor using its own tokenizer budget.
+                    earlier=emptyList()
+                }else reset()
+            }
+            return actual
+        }
         fun translate(text:String,lang:String,address:String,nextSource:String?=null,
                       sourceAttestation:String?=null,inlineLanguage:String?=null,label:Boolean=false,
                       legacyStreamContext:Boolean=false):String{
+            approvedReading(text,{lang},address,contextual=!label)?.let{return it}
             val native=engine(lang);var sequence=0;var cursor=0
             val container=p.digest(text)
             fun preservedGap(end:Int){
@@ -424,6 +447,14 @@ internal object NexusBookEnglishStaging {
             val inline=parents.mapNotNull{it.attr("xml:lang").ifBlank{it.attr("lang")}.takeIf(String::isNotBlank)}.firstOrNull()
             val label=local in setOf("title","subject","h1","h2","h3","h4","h5","h6")||
                 parents.any{NexusEpubReadback.local(it) in setOf("nav","navlabel","doctitle","cite","abbr","dfn","var","kbd","samp")}
+            val exact=passages?.approvedReading(value,{sourceLanguage(value,inline,memberLanguage)},
+                "epub:"+path+":"+i,contextual=body&&!label)
+            if(exact!=null){
+                node.text(exact);translated++;changed=true
+                if(body&&latin(exact))bodyLatin++
+                for(parent in parents)if(parent.hasAttr("lang")||parent.hasAttr("xml:lang"))languageOwners+=parent
+                continue
+            }
             if(!NexusTranslationQueue.hasCjk(value)){
                 if(foreignLetterRun(value))throw Incomplete("Readable unsupported-language text remains in the proposed English edition")
                 if(passages!=null)passages.preserve(value,inline,edition,label,block(node)?.let{blockCounts[it]==1}==true)
@@ -775,10 +806,15 @@ internal object NexusBookEnglishStaging {
                     throw Incomplete("Unqualified Latin fragments are part of a larger readable source block")
             }
             val script=NexusTranslationQueue.scriptEvidence(text)
-            if(script.mixed&&!ordinary)throw Incomplete("A readable source passage combines incompatible scripts")
-            script.language?.let(scripts::add)
+            if(!script.mixed)script.language?.let(scripts::add)
+            val readingLabel=stack.lastOrNull()?.local in setOf("title","subject","h1","h2","h3","h4","h5","h6")||
+                stack.any{it.local in setOf("nav","navlabel","doctitle","cite","abbr","dfn","var","kbd","samp")}
+            val exact=if(transform==null)passages?.approvedReading(text,{sourceLanguage(text,declared,edition)},
+                "stream-epub:"+path+":"+occurrence,contextual=stack.any{it.local=="body"}&&!readingLabel)else null
             val translated=if(transform!=null){
                 transform(text,declared,following).also{if(it!=text)changed=true}
+            }else if(exact!=null){
+                occurrence++;changed=true;exact
             }else if(passages!=null&&NexusTranslationQueue.hasCjk(text)){
                 val lang=sourceLanguage(text,stack.lastOrNull()?.language,edition)
                 val label=stack.lastOrNull()?.local in setOf("title","subject","h1","h2","h3","h4","h5","h6")||
@@ -894,10 +930,9 @@ internal object NexusBookEnglishStaging {
                                 "svg"->stack.none{it.local in setOf("metadata","script","style")}
                                 else->true
                             }
-                            val translatedSvgScope=extension=="svg"&&(name.lowercase(Locale.ROOT) in setOf("title","desc")||fixedSvgText)
                             val value=if((scopedLanguage||translatedAttribute)&&(passages!=null||transform!=null)&&k=="lang"&&(n.isBlank()||n=="http://www.w3.org/XML/1998/namespace")&&
                                 (if(ordinary)NexusEpubLanguage.unspecified(v)||NexusEpubLanguage.matches(v,checkNotNull(edition)) else
-                                    language(v) in supported||(translatedAttribute||translatedSvgScope)&&language(v) !in setOf(null,"mul","en"))){
+                                    language(v) !in setOf(null,"mul","en"))){
                                 if(v!="en")changed=true;"en"
                             }else attributeValues[n to k]?:v
                             writer.attribute(n,k,value)
@@ -1800,6 +1835,7 @@ internal object NexusBookEnglishStaging {
         val out=File(work,"english.zip")
         val ocrModels=linkedSetOf<String>()
         Passages(c,work,sourceSha,terms,stop).use{passages->
+            var begunNewPage=false
             ZipFile(source).use{zip->
                 for((i,path) in pages.withIndex()){
                     active(stop)
@@ -1818,6 +1854,7 @@ internal object NexusBookEnglishStaging {
                     val row=if(retrieved!=null){
                         passages.restore(retrieved.getJSONObject("context"),retrieved.getJSONObject("stats"));retrieved
                     }else{
+                        if(!begunNewPage){passages.renewAfterRetainedPrefix();begunNewPage=true}
                         passages.yieldIfNeeded();ready(c,stop)
                         val raw=zip.getEntry(path)?:throw Incomplete("Missing exact comic page")
                         val bitmap=NexusRasterEdition.raster(c,true){zip.getInputStream(raw)}
@@ -2003,39 +2040,87 @@ internal object NexusBookEnglishStaging {
             save(createdFile,JSONObject().put("modified",it))
         }
         var latinSeen=false;var sections=0
-        if(declared!=null&&declared!="en"&&declared!="mul"&&declared !in supported)
-            throw Incomplete("This source language has no approved offline translation route")
         Passages(c,work,sourceSha,terms,stop).use{passages->
+            var begunNew=false
+            val allowedModels=supported.mapNotNull(NexusMarianEngine::expectedIdentity).toSet()
             textSections(source,stop){index,raw->
                 if(unreadable(raw)||raw.any{it<' '&&it!='\n'&&it!='\r'&&it!='\t'})
                     throw Incomplete("The source document contains invalid reading characters")
-                val result=buildString{
-                    // Retain every original separator while translating
-                    // complete textual portions, not a document-wide buffer.
-                    var start=0
-                    fun addPart(end:Int){
-                        val part=raw.substring(start,end)
-                        if(NexusTranslationQueue.hasCjk(part)){
-                            val lang=sourceLanguage(part,null,declared)
-                            append(passages.translate(part,lang,"txt:"+index+":"+start,sourceAttestation=declared))
-                        }else{
-                            if(foreignLetterRun(part))throw Incomplete("Unsupported original-language text remains in the written source")
-                            passages.preserve(part,null,declared,isolatedAtom=true)
-                            append(part)
-                        }
-                    }
-                    for(i in raw.indices)if(raw[i]=='\n'||raw[i]=='\r'){
-                        addPart(i);append(raw[i]);start=i+1
-                    }
-                    addPart(raw.length)
-                }
-                if(latin(result))latinSeen=true
-                if(NexusTranslationQueue.hasCjk(result)||unreadable(result)||foreignLetterRun(result))throw Incomplete("A text section retains unresolved source-language wording")
                 val path="EPUB/section-"+index+".xhtml"
-                val html="<?xml version=\"1.0\" encoding=\"UTF-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"en\"><head><title>Section "+(index+1)+"</title></head><body><pre style=\"white-space:pre-wrap;overflow-wrap:anywhere;\">"+xml(result)+"</pre></body></html>"
-                NexusTranslationCheckpoint.write(work,NexusTranslationCheckpoint.Identity(sourceSha,POLICY+":"+terms.policy,index,path),html)
-                maps.put(map("text-section:"+index,p.digest(raw),p.utf8(raw).size.toLong(),path,p.digest(html),p.utf8(html).size.toLong()))
-                sections++
+                val identity=NexusTranslationCheckpoint.Identity(sourceSha,POLICY+":"+terms.policy,index,path)
+                val rawSha=p.digest(raw);val rawBytes=p.utf8(raw).size.toLong()
+                val checkpoint=File(work,"text-reading-section-"+index+".json")
+                val binding=JSONObject().put("schema","nexus.text-reading-section/1").put("source",sourceSha)
+                    .put("policy",POLICY).put("terms",terms.policy).put("index",index).put("literal",rawSha).put("bytes",rawBytes)
+                    .put("declared",declared?:JSONObject.NULL).put("path",path)
+                    .put("contextBefore",p.digest(p.canonical(passages.contextState())))
+                    .put("authorityBefore",p.digest(p.canonical(passages.languageReceipt())))
+                    .put("latinVerifier",passages.authority.verifier?.revision.orEmpty())
+                fun retained():JSONObject?{
+                    val row=load(checkpoint)?:return null
+                    try{
+                        if(p.canonical(row.getJSONObject("binding"))!=p.canonical(binding))return null
+                        val proof=row.getJSONObject("map");val stats=row.getJSONObject("stats")
+                        val models=stats.getJSONArray("models")
+                        if((0 until models.length()).any{models.getString(it) !in allowedModels}||
+                            stats.getLong("translations")<0||stats.getLong("comparisons")<0||
+                            stats.getLong("nativeTargets")<0||stats.getLong("approvedTranslations")<0)return null
+                        NexusEnglishAuthority.Counts.read(stats.getJSONObject("languageAuthority"))
+                        if(proof.getString("sourcePath")!="text-section:"+index||proof.getString("sourceSha256")!=rawSha||
+                            proof.getLong("sourceBytes")!=rawBytes||proof.getString("outputPath")!=path||
+                            !proof.getString("outputSha256").matches(Regex("[0-9a-f]{64}"))||proof.getLong("outputBytes")<=0)return null
+                        NexusTranslationCheckpoint.verifyDecodedProof(work,identity,proof.getLong("outputBytes"),proof.getString("outputSha256"))
+                        if(!NexusTranslationCheckpoint.retained(work,identity,stop))return null
+                        row.getBoolean("latin");row.getJSONObject("contextAfter")
+                        return row
+                    }catch(e:Exception){active(stop);return null}
+                }
+                val prior=retained()
+                val row=if(prior!=null){
+                    passages.restore(prior.getJSONObject("contextAfter"),prior.getJSONObject("stats"));prior
+                }else{
+                    // Replaying a large sealed prefix is recovery, not a
+                    // new 180-second inference window. New source work must
+                    // receive a full cooperative window after that prefix.
+                    if(!begunNew){passages.renewAfterRetainedPrefix();begunNew=true}
+                    passages.yieldIfNeeded()
+                    val before=passages.translations;val beforeComparison=passages.comparisons
+                    val beforeNative=passages.nativeTargets;val beforeApproved=passages.approvedTranslations
+                    val beforeAuthority=passages.authority.counts
+                    val result=buildString{
+                        // Preserve every exact source separator.
+                        var start=0
+                        fun addPart(end:Int){
+                            val part=raw.substring(start,end)
+                            val address="txt:"+index+":"+start
+                            val exact=passages.approvedReading(part,{sourceLanguage(part,null,declared)},address)
+                            if(exact!=null)append(exact)
+                            else if(NexusTranslationQueue.hasCjk(part)){
+                                val lang=sourceLanguage(part,null,declared)
+                                append(passages.translate(part,lang,address,sourceAttestation=declared))
+                            }else{
+                                if(foreignLetterRun(part))throw Incomplete("Unsupported original-language text remains in the written source")
+                                passages.preserve(part,null,declared,isolatedAtom=true)
+                                if(latin(part))passages.reset()
+                                append(part)
+                            }
+                        }
+                        for(i in raw.indices)if(raw[i]=='\n'||raw[i]=='\r'){
+                            addPart(i);append(raw[i]);start=i+1
+                        }
+                        addPart(raw.length)
+                    }
+                    if(NexusTranslationQueue.hasCjk(result)||unreadable(result)||foreignLetterRun(result))
+                        throw Incomplete("A text section retains unresolved source-language wording")
+                    val html="<?xml version=\"1.0\" encoding=\"UTF-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"en\"><head><title>Section "+(index+1)+"</title></head><body><pre style=\"white-space:pre-wrap;overflow-wrap:anywhere;\">"+xml(result)+"</pre></body></html>"
+                    NexusTranslationCheckpoint.write(work,identity,html)
+                    val proof=map("text-section:"+index,rawSha,rawBytes,path,p.digest(html),p.utf8(html).size.toLong())
+                    JSONObject().put("binding",binding).put("map",proof).put("latin",latin(result))
+                        .put("contextAfter",passages.contextState())
+                        .put("stats",passages.stats(before,beforeComparison,beforeNative,beforeApproved,beforeAuthority))
+                        .also{save(checkpoint,it)}
+                }
+                latinSeen=latinSeen||row.getBoolean("latin");maps.put(row.getJSONObject("map"));sections=Math.incrementExact(sections)
             }
             if(!latinSeen||sections==0)throw Incomplete("No readable English text was independently observed")
             if(!passages.languageReceipt().optBoolean("qualifiedSourceOrTargetAuthority"))

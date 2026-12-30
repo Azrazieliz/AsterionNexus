@@ -60,7 +60,7 @@ impl Motion{
 #[path="knowledge_motion_match.rs"]mod motion_match;
 #[path="knowledge_motion_raster.rs"]mod motion_raster;
 #[path="knowledge_motion_adaptive.rs"]mod motion_adaptive;
-pub(crate) use motion_adaptive::RasterAnchors;
+pub(crate) use motion_adaptive::{RasterAnchors,RasterInterval};
 /// Reuse the same reciprocal measured correspondence as independently
 /// authored Motion Knowledge. Callers must bind their actual source canvas.
 pub(crate) fn animation_correspondence(a:&[u8],z:&[u8],x:i32,y:i32,b:&mut Budget<'_>)->Result<Option<([f64;2],f64)>>{
@@ -619,7 +619,7 @@ pub(crate) fn scene_motion(rows:&[&Value],b:&mut Budget<'_>)->Result<(u32,Vec<[f
 }
 
 #[path="knowledge_motion_window.rs"]mod window;
-pub(crate) use window::{animation_plate,retime_window_with_policy,retime_window_with_loader,retime_regional_pages,motion_window_bounds};
+pub(crate) use window::{animation_plate,retime_window_with_policy,retime_window_with_loader,retime_regional_pages,retime_regional_adaptive_pages,finite_adaptive_extent,motion_window_bounds};
 
 pub(crate) fn animation(mut tensor:Value,models:&Value,b:&mut Budget<'_>)->Result<Value>{
     if models.is_null(){return Ok(tensor)}

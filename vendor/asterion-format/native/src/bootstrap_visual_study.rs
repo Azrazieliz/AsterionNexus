@@ -611,13 +611,49 @@ fn motion_report_resource(em:&mut Emitter<'_>,report:&Value,law:bool,b:&mut Budg
         }else{serde_json::to_writer(out,value)?;}
         Ok(())
     }
+    // Index exact finite adaptive intervals inside the already retained
+    // native law. No duplicated anchor/trajectory JSON is emitted.
+    fn write_law(value:&Value,level:u8,out:&mut Pages<'_>,index:&mut Vec<[u8;56]>,limit:u64)->Result<()>{
+        if level==2{
+            let rows=value.as_array().ok_or("E_TYPE: exact adaptive Motion intervals")?;
+            out.write_all(b"[")?;
+            for (i,row) in rows.iter().enumerate(){
+                if i!=0{out.write_all(b",")?}
+                let start=out.bytes;out.driver_hash=Some(Sha256::new());serde_json::to_writer(&mut *out,row)?;
+                let hash=out.driver_hash.take().ok_or("E_INTEGRITY: adaptive interval digest")?.finalize();
+                let mut entry=[0u8;56];entry[..8].copy_from_slice(&start.to_le_bytes());
+                entry[8..16].copy_from_slice(&(out.bytes-start).to_le_bytes());
+                entry[16..24].copy_from_slice(&crate::native_program::value_bytes(row,limit,0)?.to_le_bytes());
+                entry[24..].copy_from_slice(&hash);index.push(entry);
+            }
+            out.write_all(b"]")?;
+        }else{
+            let map=value.as_object().ok_or("E_TYPE: native Motion model")?;out.write_all(b"{")?;
+            for (i,(key,row)) in map.iter().enumerate(){
+                if i!=0{out.write_all(b",")?}serde_json::to_writer(&mut *out,key)?;out.write_all(b":")?;
+                if (level==0&&key=="adaptiveRasterAnchors")||(level==1&&key=="intervals"){
+                    write_law(row,level+1,out,index,limit)?;
+                }else{serde_json::to_writer(&mut *out,row)?;}
+            }
+            out.write_all(b"}")?;
+        }
+        Ok(())
+    }
+    let finite=law&&report["cycle"]!=true&&report["adaptiveRasterAnchors"].is_object();
+    let mut adaptive_index=Vec::<[u8;56]>::new();
+    if finite{
+        let count=report["adaptiveRasterAnchors"]["intervals"].as_array().ok_or("E_TYPE: adaptive Motion intervals")?.len();
+        let index_bytes=(count as u64).checked_mul(56).ok_or("E_LIMIT: adaptive Motion interval index")?;
+        if index_bytes>b.limits.memory_bytes.saturating_sub(tree){return Err("E_RESOURCE_EXHAUSTED: adaptive Motion index issuance".into())}
+        adaptive_index.try_reserve_exact(count)?;
+    }
     let limit=b.limits.memory_bytes;
     let (bytes,sha)={
         let mut consume=|page:&[u8]|->Result<()>{
             let chunk=em.chunk(page,b)?;roots.insert(nonempty(&chunk,"chunk")?.to_owned());chunks.push(chunk);Ok(())
         };
         let mut output=Pages{consume:&mut consume,buffer:Vec::with_capacity(1<<20),hash:Sha256::new(),bytes:0,driver_hash:None};
-        if law{serde_json::to_writer(&mut output,report)?;}else{write_report(report,"",&mut output,&mut index,limit)?;}output.flush()?;
+        if finite{write_law(report,0,&mut output,&mut adaptive_index,limit)?;}else if law{serde_json::to_writer(&mut output,report)?;}else{write_report(report,"",&mut output,&mut index,limit)?;}output.flush()?;
         (output.bytes,format!("{:x}",output.hash.finalize()))
     };
     let id=em.object(if law{"motion-complete-native-law"}else{"motion-complete-temporal-observation"},"native:resource",json!({"chunks":chunks,"size":bytes,"mime":"application/json","sha256":sha}),b)?;
@@ -626,6 +662,24 @@ fn motion_report_resource(em:&mut Emitter<'_>,report:&Value,law:bool,b:&mut Budg
     if law{
         pin["fps"]=report["fps"].clone();pin["intervals"]=json!(report["tracks"].as_array().ok_or("E_TYPE: native Motion tracks")?.len());
         pin["cycle"]=json!(report["cycle"]==true);pin["adaptive"]=json!(report.get("adaptiveRasterAnchors").is_some());
+        if finite{
+            let count=pin["intervals"].as_u64().ok_or("E_TYPE: Motion interval clock")?;
+            if adaptive_index.len()as u64!=count{return Err("E_INTEGRITY: complete adaptive Motion index".into())}
+            let mut index_chunks=Vec::new();let mut hash=Sha256::new();let mut buffer=Vec::with_capacity(56*1024);
+            for record in adaptive_index{
+                buffer.extend_from_slice(&record);
+                if buffer.len()==56*1024{hash.update(&buffer);let chunk=em.chunk(&buffer,b)?;
+                    roots.insert(nonempty(&chunk,"chunk")?.to_owned());index_chunks.push(chunk);buffer.clear();}
+            }
+            if !buffer.is_empty(){hash.update(&buffer);let chunk=em.chunk(&buffer,b)?;
+                roots.insert(nonempty(&chunk,"chunk")?.to_owned());index_chunks.push(chunk);}
+            let bytes=count.checked_mul(56).ok_or("E_LIMIT: adaptive Motion index extent")?;
+            let sha=format!("{:x}",hash.finalize());
+            let resource=em.object("motion-finite-adaptive-interval-index","native:resource",json!({"chunks":index_chunks,"size":bytes,
+                "mime":"application/octet-stream","sha256":sha}),b)?;
+            pin["finiteAdaptiveIndex"]=json!({"schema":"asterion.motion-finite-adaptive-index/1","resource":resource,"bytes":bytes,"sha256":sha,
+                "stride":56,"intervals":count,"extent":report["adaptiveRasterAnchors"]["extent"]});
+        }
     }else{pin["driverRanges"]=json!(index);}
     Ok((pin,roots))
 }

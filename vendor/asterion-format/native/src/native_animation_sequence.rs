@@ -452,7 +452,82 @@ impl NativeSession{
             "namespace":namespace,"revision":revision,"sha256":row["sha256"],"manifestChunk":row["manifestChunk"],"regional":regional}))?;
         Ok(RegionalLawReader{source,resource:resource.clone(),plan,pin:regional.clone(),key,bytes,page:vec![],start:u64::MAX,held_bytes:retained,_memory:hold})
     }
-    fn animation_regional_pages(&self,rows:&[&Value],rgba:&mut [u8],w:usize,h:usize,clock:&Value,b:&mut Budget<'_>)->Result<Value>{
+    fn animation_finite_adaptive(&self,source:&super::PackageSnapshot,binding:&Value,clock:&Value,n:usize,b:&mut Budget<'_>)
+        ->Result<Option<(usize,crate::knowledge_media::RasterAnchors,Vec<super::memory::Reservation>,u64)>>{
+        let Some((start,end))=crate::knowledge_media::finite_adaptive_extent(binding,clock,n)?else{return Ok(None)};
+        let index=&binding["finiteAdaptiveIndex"];
+        let count=binding["intervals"].as_u64().ok_or("E_TYPE: Motion source interval count")?;
+        let index_bytes=count.checked_mul(56).ok_or("E_LIMIT: adaptive interval index")?;
+        if index["schema"]!="asterion.motion-finite-adaptive-index/1"||index["stride"]!=56||
+            index["intervals"]!=count||index["bytes"]!=index_bytes{return Err("E_INTEGRITY: signed finite adaptive index descriptor".into())}
+        let index_record=source.record("objects",operative::field(index,"resource")?,b)?.ok_or("E_INCOMPLETE: adaptive interval index")?;
+        let model_record=source.record("objects",operative::field(binding,"resource")?,b)?.ok_or("E_INCOMPLETE: adaptive original model")?;
+        let index_resource=&index_record["payload"];let model_resource=&model_record["payload"];
+        let model_bytes=binding["bytes"].as_u64().ok_or("E_TYPE: Motion model extent")?;
+        if index_record["type"]!="native:resource"||model_record["type"]!="native:resource"||
+            index_resource["size"]!=index_bytes||index_resource["sha256"]!=index["sha256"]||index_resource["mime"]!="application/octet-stream"||
+            model_resource["size"]!=model_bytes||model_resource["sha256"]!=binding["sha256"]||model_resource["mime"]!="application/json"{
+            return Err("E_INTEGRITY: signed adaptive interval resources".into())
+        }
+        let extent:[i32;2]=serde::Deserialize::deserialize(&index["extent"])?;
+        if extent.iter().any(|n|*n<=0){return Err("E_RANGE: adaptive original extent".into())}
+        let index_plan=super::ResourceReadPlan::compile(source,index_resource,b)?;
+        let model_plan=super::ResourceReadPlan::compile(source,model_resource,b)?;
+        let mut held=crate::native_program::value_bytes(&index_record,b.limits.memory_bytes,0)?
+            .checked_add(crate::native_program::value_bytes(&model_record,b.limits.memory_bytes,0)?)
+            .and_then(|v|v.checked_add(2<<20)).ok_or("E_LIMIT: adaptive row reader workspace")?;
+        for plan in [index_plan.as_ref(),model_plan.as_ref()].into_iter().flatten(){
+            held=held.checked_add(plan.memory()?).ok_or("E_LIMIT: adaptive row reader workspace")?;
+        }
+        let mut reservations=vec![self.reserve_external(held)?];
+        let mut intervals=Vec::new();intervals.try_reserve_exact(end-start)?;
+        let mut last_index_page=u64::MAX;let mut index_page=vec![];
+        let read=|plan:Option<&super::ResourceReadPlan>,res:&Value,from:u64,to:u64,b:&mut Budget<'_>|match plan{
+            Some(p)=>p.read(from,to,b),None=>super::read_resource(source,res,from,to,b)};
+        let mut previous_end=None;
+        for ordinal in start..end{
+            b.check()?;let at=(ordinal as u64).checked_mul(56).ok_or("E_LIMIT: adaptive index offset")?;
+            const PAGE:u64=56*1024;
+            let first=at/PAGE*PAGE;
+            if first!=last_index_page{index_page=read(index_plan.as_ref(),index_resource,first,first+(index_bytes-first).min(PAGE),b)?;last_index_page=first;}
+            let i=(at-first)as usize;let record=index_page.get(i..i+56).ok_or("E_INTEGRITY: exact adaptive index record")?;
+            let offset=u64::from_le_bytes(record[..8].try_into()?);let bytes=u64::from_le_bytes(record[8..16].try_into()?);
+            let tree=u64::from_le_bytes(record[16..24].try_into()?);let hash:&[u8]=&record[24..];
+            let until=offset.checked_add(bytes).filter(|n|bytes>0&&*n<=model_bytes).ok_or("E_RANGE: adaptive model interval")?;
+            if previous_end.is_some_and(|v:u64|v.checked_add(1)!=Some(offset)){return Err("E_INTEGRITY: consecutive adaptive interval JSON offsets".into())}
+            previous_end=Some(until);
+            if tree==0{return Err("E_TYPE: adaptive interval decoded extent".into())}
+            held=held.checked_add(tree).filter(|n|*n<=b.limits.memory_bytes).ok_or("E_RESOURCE_EXHAUSTED: selected adaptive source intervals")?;
+            reservations.push(self.reserve_external(tree)?);
+            // Decode an exact variable-size row directly from authenticated
+            // model pages, with one raw resident page and the typed result.
+            use std::io::{self,Read};
+            struct IntervalRead<'a,'b,'c>{source:&'a super::PackageSnapshot,resource:&'a Value,plan:Option<&'a super::ResourceReadPlan>,
+                b:&'b mut Budget<'c>,at:u64,end:u64,page:Vec<u8>,pos:usize,hash:Sha256}
+            impl Read for IntervalRead<'_,'_,'_>{
+                fn read(&mut self,out:&mut [u8])->io::Result<usize>{
+                    if out.is_empty(){return Ok(0)}
+                    if self.pos==self.page.len(){
+                        if self.at==self.end{return Ok(0)}
+                        let end=self.at+(self.end-self.at).min(1<<20);
+                        self.page=match self.plan{Some(plan)=>plan.read(self.at,end,self.b),
+                            None=>super::read_resource(self.source,self.resource,self.at,end,self.b)}.map_err(|e|io::Error::other(e.to_string()))?;
+                        if self.page.len()as u64!=end-self.at{return Err(io::Error::other("adaptive source interval range extent"))}
+                        self.hash.update(&self.page);self.at=end;self.pos=0;
+                    }
+                    let n=out.len().min(self.page.len()-self.pos);out[..n].copy_from_slice(&self.page[self.pos..self.pos+n]);self.pos+=n;Ok(n)
+                }
+            }
+            let mut input=IntervalRead{source,resource:model_resource,plan:model_plan.as_ref(),b,at:offset,end:until,page:vec![],pos:0,hash:Sha256::new()};
+            let row=serde_json::from_reader(&mut input)?;
+            if input.at!=until||input.pos!=input.page.len()||input.hash.finalize().as_slice()!=hash{return Err("E_INTEGRITY: exact adaptive source interval digest".into())}
+            intervals.push(row);
+        }
+        let bank=crate::knowledge_media::RasterAnchors{schema:"asterion.k06-adaptive-original-anchors/1".into(),extent,intervals,periodic_paths:vec![],periodic_validation:None};
+        bank.validate_finite_window()?;
+        Ok(Some((start,bank,reservations,held)))
+    }
+    fn animation_regional_pages(&self,rows:&[&Value],rgba:&mut [u8],w:usize,h:usize,clock:&Value,adaptive_policy:bool,b:&mut Budget<'_>)->Result<Value>{
         if rows.is_empty(){return Err("E_INCOMPLETE: Motion sources".into())}
         let mut owners=std::collections::BTreeSet::new();
         let mut readers=Vec::new();readers.try_reserve_exact(rows.len())?;
@@ -512,7 +587,13 @@ impl NativeSession{
         if cache.key!=key||cache.prefix.len()!=pages{return Err("E_INTEGRITY: exact regional Motion phase custody".into())}
         if readers.len()==1{
             let room=reader_room.checked_sub(prefix_bytes).ok_or("E_RESOURCE_EXHAUSTED: regional Motion source page")?;
-            return b.with_memory_cap(room,|b|crate::knowledge_media::retime_regional_pages(rgba,w,h,&pin,clock,b,|i,b|readers[0].interval(i,b)))
+            let adaptive=if adaptive_policy&&rows[0]["motionNativeLaw"]["adaptive"]==true{
+                let stride=w.checked_mul(h).and_then(|n|n.checked_mul(4)).filter(|n|*n>0).ok_or("E_LIMIT: Motion frame extent")?;
+                b.with_memory_cap(room,|b|self.animation_finite_adaptive(&readers[0].source,&rows[0]["motionNativeLaw"],clock,rgba.len()/stride,b))?
+            }else{None};
+            let available=room.checked_sub(adaptive.as_ref().map_or(0,|row|row.3)).ok_or("E_RESOURCE_EXHAUSTED: selected adaptive source window")?;
+            return b.with_memory_cap(available,|b|crate::knowledge_media::retime_regional_adaptive_pages(rgba,w,h,&pin,clock,b,
+                adaptive.as_ref().map(|row|(row.0,&row.1)),|i,b|readers[0].interval(i,b)))
         }
         // Cache only the currently intersecting merged page. A lower film
         // rate may intersect many original intervals; each still contributes
@@ -1341,9 +1422,10 @@ impl NativeSession{
             };
             let motion=q["knowledge"].as_array().ok_or("E_TYPE: actual Motion roster")?.iter()
                 .filter(|r|r["model"]["kind"]=="Motion").collect::<Vec<_>>();
-            let direction=if !motion.is_empty()&&motion.iter().all(|r|r["motionNativeLaw"]["regionalIntervals"].is_object()&&
-                (!adaptive_policy||r["motionNativeLaw"]["adaptive"]==false)){
-                self.animation_regional_pages(&motion,&mut rgba[start*stride..(start+visible)*stride],w,h,clock,b)?
+            let direction=if !motion.is_empty()&&motion.iter().all(|r|r["motionNativeLaw"]["regionalIntervals"].is_object())&&
+                (!adaptive_policy||motion.iter().all(|r|r["motionNativeLaw"]["adaptive"]==false)||
+                    motion.len()==1&&motion[0]["motionNativeLaw"]["cycle"]==false&&motion[0]["motionNativeLaw"]["finiteAdaptiveIndex"].is_object()){
+                self.animation_regional_pages(&motion,&mut rgba[start*stride..(start+visible)*stride],w,h,clock,adaptive_policy,b)?
             }else{crate::knowledge_media::retime_window_with_loader(&mut rgba[start*stride..(start+visible)*stride],
                 w,h,&q["knowledge"],clock,adaptive_policy,b,|row,b|self.animation_motion_law(row,b))?};
             if adaptive_policy{result["motionAdaptiveRetimePolicy"]=json!("reciprocal-anchor-clock/1");}
