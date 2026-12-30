@@ -2710,8 +2710,8 @@ object StandaloneRuntime {
         var attempted=false
         try{
             val initial=readNexusRatingSource(db,work.image)
-            if(initial==null){completed=true;attempted=true}
-            else if(initial.account !in accounts||initial.account==null||initial.bytes==null||initial.bytes<=0L){
+            if(initial==null||initial.account==null){completed=true;attempted=true}
+            else if(initial.account !in accounts||initial.bytes==null||initial.bytes<=0L){
                 // An unavailable account is not an absent original.
                 attempted=true;completed=false
             }else{

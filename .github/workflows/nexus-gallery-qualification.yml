@@ -77,7 +77,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
   native-source-verification:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[gallery-qualify]')
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[native-qualify]')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
