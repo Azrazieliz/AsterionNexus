@@ -450,6 +450,19 @@ internal object NexusPersonalUnderstanding {
     fun genuineRatingRevision(c:Context):Long=read(c){db->
         db.rawQuery("SELECT COALESCE(MAX(revision),0) FROM events WHERE kind='rating'",null).use{q->if(q.moveToFirst())q.getLong(0)else 0L}
     }
+    data class GalleryRatingSupport(val revision:Long,val exactCohorts:Map<String,Long>)
+    /** A descriptor correction can move existing genuine owner judgements
+     * into a different domain without adding another rating event. Exclude
+     * unresolved cloud aliases from cross-original support. */
+    fun galleryRatingSupport(c:Context):GalleryRatingSupport=read(c){db->
+        val revision=db.rawQuery("SELECT COALESCE(MAX(revision),0) FROM events WHERE kind='rating'",null).use{q->if(q.moveToFirst())q.getLong(0)else 0L}
+        val cohorts=db.rawQuery("""SELECT w.domain,COUNT(DISTINCT w.cohort) FROM works w
+            JOIN events e ON e.work=w.id AND e.kind='rating' AND e.active=1
+            WHERE w.id LIKE 'sha:%' AND length(w.id)=68 AND e.score BETWEEN -100 AND 100
+            GROUP BY w.domain ORDER BY w.domain""",null).use{q->buildMap{while(q.moveToNext())put(q.getString(0),q.getLong(1))}}
+        GalleryRatingSupport(revision,cohorts)
+    }
+
 
     private fun last(db:SQLiteDatabase,id:String):Work?=db.rawQuery("SELECT descriptor FROM works WHERE id=?",arrayOf(id)).use{
         if(it.moveToFirst())work(JSONObject(it.getString(0)))else null

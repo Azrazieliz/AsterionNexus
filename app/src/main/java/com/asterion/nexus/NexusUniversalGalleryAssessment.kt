@@ -18,15 +18,22 @@ import java.util.Locale
  * remains pending, while a known SHA is projected without reading bytes again.
  */
 internal object NexusUniversalGalleryAssessment {
-    private class Store(c:Context):SQLiteOpenHelper(c,"nexus_gallery_assessment.sqlite",null,1){
+    private class Store(c:Context):SQLiteOpenHelper(c,"nexus_gallery_assessment.sqlite",null,2){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE frontier(scope TEXT PRIMARY KEY,generation INTEGER NOT NULL,revision INTEGER NOT NULL,path TEXT NOT NULL)")
             db.execSQL("""CREATE TABLE pending(scope TEXT NOT NULL,path TEXT NOT NULL,id INTEGER NOT NULL,bytes INTEGER NOT NULL,modified INTEGER NOT NULL,
                 checksum TEXT NOT NULL,name TEXT NOT NULL,mime TEXT NOT NULL,attempt INTEGER NOT NULL DEFAULT 0,retry_at INTEGER NOT NULL DEFAULT 0,
                 waiting_revision INTEGER NOT NULL DEFAULT -1,note TEXT NOT NULL DEFAULT '',PRIMARY KEY(scope,path))""")
             db.execSQL("CREATE INDEX assessment_pending_due ON pending(scope,retry_at,waiting_revision,path)")
+            supportSchema(db)
         }
-        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("Unknown Gallery assessment schema")
+        private fun supportSchema(db:SQLiteDatabase){db.execSQL("CREATE TABLE IF NOT EXISTS support_frontier(scope TEXT PRIMARY KEY,epoch INTEGER NOT NULL,stamp TEXT NOT NULL)")}
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
+            check(oldVersion==1&&newVersion==2){"Unknown Gallery assessment schema"}
+            supportSchema(db)
+            // Only reschedule assessment work, never reset an owner rating.
+            db.execSQL("UPDATE pending SET waiting_revision=-1 WHERE waiting_revision>=0")
+        }
     }
     private data class Frontier(val generation:Int,val revision:Long,val path:String)
     private data class Task(val scope:String,val path:String,val id:Long,val bytes:Long,val modified:Long,val checksum:String,val name:String,val mime:String,val attempt:Int)
@@ -112,6 +119,20 @@ internal object NexusUniversalGalleryAssessment {
         val delay=(60_000L shl t.attempt.coerceAtMost(10)).coerceAtMost(24*60*60_000L)
         db.execSQL("UPDATE pending SET attempt=attempt+1,retry_at=?,note=? WHERE $EXACT",arrayOf<Any>(System.currentTimeMillis()+delay,note)+where(t))
     }
+    /** Existing genuine labels can become applicable after descriptor or
+     * destination correction, with no new rating event. Wake only on changes
+     * to actual independent support and current route facts, not every
+     * descriptor/prediction computation. The monotonic epoch is durable. */
+    private fun supportEpoch(c:Context,db:SQLiteDatabase,scope:String,support:NexusPersonalUnderstanding.GalleryRatingSupport):Long {
+        val routes=NexusDownloadV11Store(c).use{it.galleryDestinationRevision(scope)}
+        val stamp=org.json.JSONArray(listOf(support.revision,org.json.JSONObject(support.exactCohorts.toSortedMap()),routes)).toString()
+        val old=db.rawQuery("SELECT epoch,stamp FROM support_frontier WHERE scope=?",arrayOf(scope)).use{r->
+            if(r.moveToFirst())r.getLong(0) to r.getString(1)else null}
+        if(old?.second==stamp)return old.first
+        val epoch=Math.addExact(old?.first?:0L,1L)
+        db.execSQL("INSERT OR REPLACE INTO support_frontier(scope,epoch,stamp) VALUES(?,?,?)",arrayOf(scope,epoch,stamp))
+        return epoch
+    }
     /** The heavy byte-proof path runs only during ordinary idle evidence
      * work. One candidate cannot starve the catalogue or unrelated learning.
      * If there is no genuine support yet, defer by evidence revision rather
@@ -119,17 +140,17 @@ internal object NexusUniversalGalleryAssessment {
     fun advance(c:Context,signal:CancellationSignal,stop:()->Boolean):Boolean {
         active(stop);signal.throwIfCanceled()
         val accounts=FgTeraboxClient.accounts(c).filter{FgTeraboxClient.retainedScopeActive(c,it.scope)}.distinctBy{it.scope}
-        val modelRevision=NexusPersonalUnderstanding.genuineRatingRevision(c)
+        val genuine=NexusPersonalUnderstanding.galleryRatingSupport(c)
         var progress=false
         Store(c).use{h->
             val db=h.writableDatabase
             for(account in accounts){
                 active(stop);signal.throwIfCanceled()
+                val assessmentEpoch=supportEpoch(c,db,account.scope,genuine)
                 val rows=db.rawQuery("""SELECT scope,path,id,bytes,modified,checksum,name,mime,attempt FROM pending
                     WHERE scope=? AND retry_at<=? AND waiting_revision<? ORDER BY retry_at,path LIMIT 24""",
-                    arrayOf(account.scope,System.currentTimeMillis().toString(),modelRevision.toString())).use{r->
+                    arrayOf(account.scope,System.currentTimeMillis().toString(),assessmentEpoch.toString())).use{r->
                     buildList{while(r.moveToNext())add(Task(r.getString(0),r.getString(1),r.getLong(2),r.getLong(3),r.getLong(4),r.getString(5),r.getString(6),r.getString(7),r.getInt(8)))}}
-                val support=hashMapOf<String,Int>()
                 for(t in rows){
                     active(stop);signal.throwIfCanceled()
                     try{
@@ -151,9 +172,9 @@ internal object NexusUniversalGalleryAssessment {
                         val explicit=NexusRegistry(c).selectedRatingDecisions(null,t.scope,t.id,t.bytes,t.modified,t.checksum)
                             .maxByOrNull{it.observedAt}?.score?.let(PersonalRating::isScore)==true
                         val d=domain(c,t)
-                        val examples=support.getOrPut(d.lowercase(Locale.ROOT)){NexusPersonalUnderstanding.ratedSupport(c,d)}
-                        if(!explicit&&examples==0){
-                            db.execSQL("UPDATE pending SET waiting_revision=?,note='Awaiting genuine owner evidence' WHERE $EXACT",arrayOf<Any>(modelRevision)+where(t))
+                        val examples=genuine.exactCohorts[d.lowercase(Locale.ROOT)]?:0L
+                        if(!explicit&&examples==0L){
+                            db.execSQL("UPDATE pending SET waiting_revision=?,note='Awaiting genuine owner evidence' WHERE $EXACT",arrayOf<Any>(assessmentEpoch)+where(t))
                             progress=true;continue
                         }
                         // Exact streamed SHA+MD5+extent verification uses the

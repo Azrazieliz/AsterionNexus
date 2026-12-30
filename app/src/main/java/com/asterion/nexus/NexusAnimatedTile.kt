@@ -1,6 +1,7 @@
 package com.asterion.nexus
 
 import android.graphics.drawable.AnimatedImageDrawable
+import android.graphics.drawable.Animatable
 import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.widget.ImageView
@@ -106,7 +107,7 @@ private class OriginalImageView(context:android.content.Context,private val life
         lifecycle.addObserver(this)
     }
     override fun onStateChanged(source:LifecycleOwner,event:Lifecycle.Event){
-        val moving=drawable as? AnimatedImageDrawable?:return
+        val moving=drawable as? Animatable?:return
         when(event){
             Lifecycle.Event.ON_RESUME->if(isAttachedToWindow)moving.start()
             Lifecycle.Event.ON_PAUSE,Lifecycle.Event.ON_STOP,Lifecycle.Event.ON_DESTROY->moving.stop()
@@ -115,7 +116,7 @@ private class OriginalImageView(context:android.content.Context,private val life
     }
     private fun stopPlayback(){
         lifecycle.removeObserver(this)
-        (drawable as? AnimatedImageDrawable)?.stop()
+        (drawable as? Animatable)?.stop()
     }
     override fun onDetachedFromWindow(){
         stopPlayback()

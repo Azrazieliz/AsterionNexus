@@ -1331,7 +1331,7 @@ internal fun NexusCloudMediaPane(
                                     onClick={if(order=="Random"&&shuffleSeed==0L)shuffleSeed=java.security.SecureRandom().nextLong();viewOrder=order;mediaMenu=false})
                             }
                             if(viewOrder=="Random")DropdownMenuItem(text={Text("Refresh shuffle")},onClick={shuffleSeed=java.security.SecureRandom().nextLong();mediaMenu=false})
-                            if(directory.files.any{it.mime.startsWith("image/")}||path.split('/').any{it.equals("Artwork",true)||it.equals("Artworks",true)})
+                            if(NexusFolderPolicy.seriesEligible(path,directory.files.any{it.mime.startsWith("image/")}))
                                 DropdownMenuItem(text={Text("Series")},onClick={mediaMenu=false;onSeries(activeAccount.ifBlank{selectedIds.singleOrNull().orEmpty()},path,filterDraft)})
                             HorizontalDivider()
                             if(cloudQuery.eligible)DropdownMenuItem(text={Text("Search all folders")},onClick={mediaMenu=false;searchAllFolders=true})

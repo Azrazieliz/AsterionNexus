@@ -27,6 +27,31 @@ public final class NexusSevenZipHeader {
         if(Thread.currentThread().isInterrupted()||cancelled.getAsBoolean())
             throw new InterruptedIOException("7z verification cancelled");
     }
+    /** Verify the exact same linked-header CRC over a selected seekable
+     * original; only the 32-byte signature and actual header range need
+     * reading, not the packed content before it. */
+    static void verify(com.github.junrar.io.SeekableReadOnlyByteChannel source,long length,
+            BooleanSupplier cancelled)throws IOException{
+        active(cancelled);source.setPosition(0);
+        require(length>=32,"Incomplete 7z signature header");
+        byte[] header=new byte[32];require(source.readFully(header,header.length)==header.length,"Incomplete 7z signature header");
+        require(marked(header,header.length)&&header[6]==0,"Unsupported 7z signature version");
+        CRC32 crc=new CRC32();crc.update(header,12,20);
+        require(crc.getValue()==little(header,8,4),"7z start header checksum mismatch");
+        long offset=little(header,12,8),remaining=little(header,20,8),available=length-32;
+        require(offset>=0&&remaining>=0&&offset<=available&&remaining<=available-offset,"Incomplete 7z linked header");
+        source.setPosition(32+offset);crc.reset();
+        byte[] buffer=new byte[(int)Math.min(65_536L,Math.max(1L,remaining))];
+        while(remaining>0){
+            active(cancelled);
+            int n=(int)Math.min(remaining,(long)buffer.length);
+            require(source.readFully(buffer,n)==n,"Incomplete 7z linked header");
+            crc.update(buffer,0,n);remaining-=n;
+        }
+        active(cancelled);
+        require(crc.getValue()==little(header,28,4),"7z linked header checksum mismatch");
+        source.setPosition(0);
+    }
     public static void verify(File source,BooleanSupplier cancelled)throws IOException{
         active(cancelled);
         try(RandomAccessFile file=new RandomAccessFile(source,"r")){

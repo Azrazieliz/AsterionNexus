@@ -3,6 +3,7 @@ package com.asterion.nexus
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.graphics.drawable.AnimatedImageDrawable
+import android.graphics.drawable.Animatable
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import androidx.compose.ui.viewinterop.AndroidView
@@ -631,6 +632,23 @@ internal fun NexusViewerMetadata(activity:Activity,item:NexusGalleryItem,modifie
             return
         }
     }
+    if(pane==NexusViewerPane.Actions){
+        // The exact current item owns the operation. Open the existing
+        // verified action dialog directly instead of showing an empty
+        // secondary panel containing only another "File actions" button.
+        val close by rememberUpdatedState(onClose)
+        var unavailable by remember(item.key,item.uri){mutableStateOf(false)}
+        LaunchedEffect(item.key,item.uri){
+            if(NexusFileDetails.showOrdinaryActions(activity,item))close() else unavailable=true
+        }
+        if(unavailable)Surface(modifier,color=NexusVisual.panel){
+            Column(Modifier.padding(12.dp)){
+                Text("File operations require an exact authorized original location.")
+                TextButton(onClick=onClose){Text("Close")}
+            }
+        }
+        return
+    }
     // Replace, rather than cover, the metadata contents. The selected
     // original stays mounted with its current zoom, transform and lease.
     if(pane!=NexusViewerPane.Details){
@@ -829,7 +847,9 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
         var active:NexusOriginalImage.Decoded?=null
         try{
             value=ImageOpen.Ready(runInterruptible(Dispatchers.IO){
-                NexusOriginalImage.decode(context,item.uri,decodeViewport,originalPin,item.deviceImage,recovery){
+                NexusOriginalImage.decode(context,item.uri,decodeViewport,originalPin,item.deviceImage,recovery,
+                    pngCandidate=item.mime.equals("image/png",true)||item.mime.equals("image/apng",true)||item.title.endsWith(".png",true)||item.title.endsWith(".apng",true),
+                    apngExpected=item.mime.equals("image/apng",true)||item.title.endsWith(".apng",true)){
                     handoff?.value=it
                 }.also{active=it}
             })
@@ -857,9 +877,10 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
     }}
     val decoded=(opened as? ImageOpen.Ready)?.decoded
     val drawable=decoded?.drawable
-    val moving=drawable as? AnimatedImageDrawable
+    val moving=drawable?.takeIf{it is Animatable}
     val bitmap=(drawable as? BitmapDrawable)?.bitmap
-    val expectsAnimation=item.mime.equals("image/gif",ignoreCase=true)||item.title.endsWith(".gif",ignoreCase=true)
+    val expectsAnimation=item.mime.equals("image/gif",ignoreCase=true)||item.title.endsWith(".gif",ignoreCase=true)||
+        item.mime.equals("image/apng",true)||item.title.endsWith(".apng",true)
     var localScale by remember(item.key,item.uri,reload){mutableFloatStateOf(1f)}
     var localPan by remember(item.key,item.uri,reload){mutableStateOf(Offset.Zero)}
     // Once list movement starts, the image should move with its slot
@@ -1196,18 +1217,21 @@ internal object NexusOriginalImage {
         @Synchronized override fun close(){
             if(closed)return
             closed=true
-            try{(drawable as? AnimatedImageDrawable)?.stop()}finally{lease?.close()}
+            try{
+                (drawable as? Animatable)?.stop()
+                (drawable as? java.io.Closeable)?.close()
+            }finally{lease?.close()}
         }
     }
     private val openDecoders=java.util.concurrent.Semaphore(2,true)
     fun decode(context:android.content.Context,uri:Uri,viewport:IntSize,
                pin:NexusViewerOriginalPin=NexusViewerOriginalPin(),deviceImage:NexusObservedDeviceImage?=null,
-               recovery:Boolean=false,onCloudOriginal:(Uri)->Unit={}):Decoded{
+               recovery:Boolean=false,pngCandidate:Boolean=false,apngExpected:Boolean=false,onCloudOriginal:(Uri)->Unit={}):Decoded{
         openDecoders.acquire()
-        try{return open(context,uri,viewport,pin,deviceImage,recovery,onCloudOriginal)}finally{openDecoders.release()}
+        try{return open(context,uri,viewport,pin,deviceImage,recovery,pngCandidate,apngExpected,onCloudOriginal)}finally{openDecoders.release()}
     }
     private fun open(context:android.content.Context,requestedUri:Uri,viewport:IntSize,pin:NexusViewerOriginalPin,
-                     deviceImage:NexusObservedDeviceImage?,recovery:Boolean,onCloudOriginal:(Uri)->Unit):Decoded{
+                     deviceImage:NexusObservedDeviceImage?,recovery:Boolean,pngCandidate:Boolean,apngExpected:Boolean,onCloudOriginal:(Uri)->Unit):Decoded{
         val uri=FgTeraboxDocumentsProvider.currentExactReadUri(context,requestedUri)
         if(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY){
             val source=ImageDecoder.createSource(context.contentResolver,uri)
@@ -1217,7 +1241,8 @@ internal object NexusOriginalImage {
                 pin.confirmDevice(uri.toString(),deviceImage,observation?.size(),observation?.modified())
             }
             confirm()
-            val decoded=decode(source,viewport)
+            val decoded=decodeMaybeApng(context,source,viewport,pngCandidate,apngExpected,
+                descriptor={context.contentResolver.openFileDescriptor(uri,"r")},authorized=::confirm)
             confirm()
             return Decoded(decoded.drawable,decoded.width,decoded.height,decoded.source,authorized={confirm()})
         }
@@ -1255,7 +1280,8 @@ internal object NexusOriginalImage {
                 val lease=sourceReader.open(complete,byParts=parts,confirm=::confirm).use{checked->
                     FgRounderOriginalPreviews.stageSelectedOriginal(context,checked,revision.size).also{acquired=it}
                 }
-                val decoded=decode(lease.source(),viewport)
+                val decoded=decodeMaybeApng(context,lease.source(),viewport,pngCandidate,apngExpected,
+                    descriptor={lease.readDescriptor()},authorized={client.requireScope(scope)})
                 client.requireScope(scope)
                 // The retained bounded private source is now independent of
                 // subsequent provider changes, but never of account revocation.
@@ -1271,12 +1297,19 @@ internal object NexusOriginalImage {
         val bounded=revision.size<=FgRounderOriginalPreviews.MAX_ORIGINAL_PREVIEW_BYTES
         // A manual segmented pass never triggers another automatic full read.
         if(recovery && selected.hasChecksum)return stage(parts=true)
+        // An explicitly animated PNG needs its original frame byte stream
+        // throughout playback. Reuse one verified temporary lease rather
+        // than redownloading the same compressed frames every loop.
+        if(apngExpected)return if(selected.hasChecksum)NexusCloudReadback.recoverBoundedOriginal(
+            stop={Thread.currentThread().isInterrupted},confirm=::confirm,attempt=::stage) else stage()
         if(bounded&&selected.hasChecksum)return NexusCloudReadback.recoverBoundedOriginal(
             stop={Thread.currentThread().isInterrupted},confirm=::confirm,attempt=::stage)
         // The proxy reader must not use a length-only URI for the first decode
         // or later zoom requests. Legacy grants were bound by clientForUri.
         val source=ImageDecoder.createSource(context.contentResolver,pinnedUri)
-        val decoded=try{decode(source,viewport)}catch(failure:IOException){
+        val decoded=try{decodeMaybeApng(context,source,viewport,pngCandidate,apngExpected,
+            descriptor={context.contentResolver.openFileDescriptor(pinnedUri,"r")},authorized={client.requireScope(scope)})}
+        catch(failure:IOException){
             if(Thread.currentThread().isInterrupted)throw failure
             confirm()
             if(selected.hasChecksum)return NexusCloudReadback.recoverStagedOriginal(null,
@@ -1290,6 +1323,19 @@ internal object NexusOriginalImage {
         return Decoded(decoded.drawable,decoded.width,decoded.height,decoded.source,authorized={confirm()})
     }
 
+    private fun decodeMaybeApng(context:android.content.Context,source:ImageDecoder.Source,viewport:IntSize,
+                                candidate:Boolean,required:Boolean,descriptor:()->android.os.ParcelFileDescriptor?,
+                                authorized:()->Unit):Decoded{
+        if(candidate||required){
+            val fd=descriptor()
+            if(fd!=null){
+                val animated=NexusApngDrawable.open(fd,context.cacheDir,viewport,authorized)
+                if(animated!=null)return Decoded(animated,animated.intrinsicWidth,animated.intrinsicHeight,source)
+            }
+            if(required)throw IOException("The selected APNG animation could not be decoded")
+        }
+        return decode(source,viewport)
+    }
     private fun decode(input:ImageDecoder.Source,viewport:IntSize):Decoded{
         var originalWidth=0
         var originalHeight=0

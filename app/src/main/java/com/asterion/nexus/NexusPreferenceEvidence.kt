@@ -201,7 +201,10 @@ internal object NexusPreferenceEvidence {
             else if(adjustment==null)"model confidence" else "calibrated confidence · ${adjustment.cohorts} independent prior outcomes"
         return com.ailm.android.runtime.StandaloneRuntime.GalleryRatingSuggestion(estimate.rating,"Suggested personal rating: ${estimate.rating}/100 · ${estimate.support} independent examples · ${(confidence*100).toInt()}% $label")
     }
-    @JvmStatic fun nudge(c:Context){if(c.applicationContext is android.app.Application)runCatching{NexusInitiativeWorker.nudge(c,"evidence")}}
+    @JvmStatic fun nudge(c:Context){if(c.applicationContext is android.app.Application){
+        runCatching{NexusInitiativeWorker.nudge(c,"evidence")}
+        runCatching{NexusInitiativeWorker.nudge(c,"gallery-assessment")}
+    }}
     fun install(context:Context){
         val c=context.applicationContext
         CorePreferenceEvidence.port=object:CorePreferenceEvidence.Port{
@@ -597,8 +600,14 @@ internal object NexusPreferenceEvidence {
         progressed=runCatching{NexusPreferencePredictionJournal.recoverWithdrawals(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Calibration withdrawal recovery deferred",it)}.getOrDefault(false)||progressed
         progressed=runCatching{registrySlice(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Library evidence recovery deferred",it)}.getOrDefault(false)||progressed
         if(!stop())progressed=runCatching{advanceOriginalAvailability(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Exact availability recovery deferred",it)}.getOrDefault(false)||progressed
-        if(!stop())progressed=runCatching{NexusUniversalGalleryAssessment.capture(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Gallery assessment intake deferred",it)}.getOrDefault(false)||progressed
-        if(!stop())progressed=runCatching{idleWork(c,stop){NexusUniversalGalleryAssessment.advance(c,it,stop)}}.onFailure{Log.w("NexusPreferenceEvidence","Gallery exact assessment deferred",it)}.getOrDefault(false)||progressed
+        if(!stop()){
+            val captured=runCatching{NexusUniversalGalleryAssessment.capture(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Gallery assessment intake deferred",it)}.getOrDefault(false)
+            if(captured)runCatching{NexusInitiativeWorker.nudge(c,"gallery-assessment")}
+            progressed=captured||progressed
+        }
+        // Full exact-byte verification has its own persistent, network-aware
+        // idle lane. A large original can never block owner-event ingress,
+        // ordinary suggestion refresh, or unrelated evidence studies.
         if(!stop())progressed=runCatching{NexusLibraryPreferenceProjection.advance(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Library suggestion projection deferred",it)}.getOrDefault(false)||progressed
         if(!stop())progressed=runCatching{AsterionContentSuggestions.advancePreferenceEvidence(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Explicit suggestion feedback deferred",it)}.getOrDefault(false)||progressed
         if(!stop())progressed=runCatching{StandaloneRuntime.runCorePreferenceEvidence(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Core evidence recovery deferred",it)}.getOrDefault(false)||progressed

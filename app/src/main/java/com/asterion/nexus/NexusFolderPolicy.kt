@@ -37,6 +37,19 @@ internal object NexusFolderPolicy {
         }
     }
 
+    /** Series is a presentation for illustrations, not a global index of
+     * portraits, photographs, character cards or arbitrary remote files.
+     * A nested illustration directory inherits the nearest known media
+     * context even before one of its own direct images has been loaded. */
+    fun seriesEligible(path:String,hasImages:Boolean):Boolean{
+        val illustrations=setOf("art","artwork","artworks","illustrations","illustration","pixiv","fan art")
+        val other=bookFolders+videoFolders+setOf("cosplay","cosplays","photography","photos","photographs",
+            "3d assets","3d models","assets","character cards","koikatsu","music","audio","sound","games")
+        val context=path.split('/').filter(String::isNotBlank).map(::normalized).asReversed()
+            .firstOrNull{it in illustrations||it in other}
+        return if(context!=null)context in illustrations else hasImages
+    }
+
     /** A nested title/chapter directory inherits its library context.
      * This never changes the actual cloud name or location. */
     fun bookLocation(path:String):Boolean =

@@ -3436,6 +3436,13 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
      * account and path from an existing remote-location receipt. A sibling
      * prefix cannot match; nested roots outrank parents, equally specific
      * roots remain ambiguous. Nothing here opens or guesses file contents. */
+    /** Exact local route signature for Gallery's pending assessment wake.
+     * A corrected owner destination may change an existing file's domain
+     * without any new numerical rating. No Download operation is initiated. */
+    fun galleryDestinationRevision(account:String):String=JSONArray(query(readableDatabase,
+        "SELECT module,path,remote_id FROM destination_bindings WHERE scope='default' AND account=? AND remote_id>0 ORDER BY module,path,remote_id",
+        listOf(account)){JSONArray(listOf(it.s("module"),it.s("path"),it.n("remote_id")))}).toString()
+
     fun destinationDomains(account:String,path:String):List<String>{
         fun clean(value:String):String?{
             if(!value.startsWith('/')||value.contains("//")||value.contains('\\')||value.split('/').any{it=="."||it==".."})return null

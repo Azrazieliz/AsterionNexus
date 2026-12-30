@@ -103,7 +103,8 @@ internal object NexusDownloadV11BookLanguage {
                 route.optJSONObject("workMetadata")?.let{actual->route.optString("sourceUrl")==actual.optString("workUrl")&&
                     route.optJSONObject("declared")?.let{claim->NexusDownloadV11Specialist.matchingEnglishVariant(route.getJSONObject("origin"),claim,actual)}==true}==true
         }?.optJSONObject("workMetadata")
-        val edition=if(full)exactEdition(variantMeta?:workMeta,work.members)else null
+        val sourceMeta=if(full)NexusDownloadV11BookCoverage.originalOnlyMetadata(work)else null
+        val edition=if(full)exactEdition(sourceMeta?:variantMeta?:workMeta,work.members)else null
         val editionLanguage=edition?.let{language(it.optString("language"))}
         val contradictory=conflict||known.size>1||editionLanguage!=null&&known.any{it!=editionLanguage}
         val attested=if(contradictory)null else if(editionLanguage!=null)editionLanguage else known.singleOrNull()?.takeIf{explicit.all{lang->lang==it}}

@@ -147,9 +147,43 @@ public final class NexusArchiveSession implements Closeable {
             return new NexusArchiveSession(zip,null,new Plan("zip",members,zip.plan.directories,zip.plan.bytes));
         }catch(Exception e){try{zip.close();}catch(Exception close){e.addSuppressed(close);}throw e;}
     }
+    /** Metadata-only inventory for an independently pinned seekable source.
+     * A range channel is never used for file extraction here. The exact
+     * RAR/7z envelope is checked and the native/legacy roster enumerated
+     * completely; the caller revalidates the selected provider revision. */
+    static Plan inspectRanges(com.github.junrar.io.SeekableReadOnlyByteChannel channel,long length,BooleanSupplier stop)throws Exception{
+        try(Closeable release=channel::close){
+            check(stop);channel.setPosition(0);
+            byte[] marker=new byte[8];int n=(int)Math.min(length,marker.length);
+            require(n>=6&&channel.readFully(marker,n)==n,"Incomplete archive signature");
+            channel.setPosition(0);
+            if(NexusSevenZipHeader.marked(marker,n)){
+                NexusSevenZipHeader.verify(channel,length,stop);
+                try(NexusArchiveSession nativeSession=openNative(channel,length,7,stop)){return nativeSession.plan;}
+            }
+            require(rarMarker(marker,n),"Unsupported archive signature");
+            int generation=NexusNativeRar.generation(marker,n);
+            if(generation==4){
+                // Validate physical RAR4 headers before either decoder.
+                // The native route is needed for solid archives; ordinary
+                // RAR4 keeps the already proven Junrar path.
+                boolean requiresNative=NexusRarBook.nativeRar4Eligible(channel,length,true,stop);
+                channel.setPosition(0);
+                if(!requiresNative){
+                    try(Archive archive=NexusRarBook.rangeExtractionArchive(channel,length,stop)){return rarPlan(archive,stop);}
+                }
+            }
+            try(NexusArchiveSession nativeSession=openNative(channel,length,generation,stop)){return nativeSession.plan;}
+        }
+    }
+
     private static NexusArchiveSession openNative(File source,int generation,BooleanSupplier stop)throws Exception{
         var channel=new com.github.junrar.volume.FileVolume(null,source).getChannel();
-        NexusNativeRar decoder=new NexusNativeRar(channel,source.length(),generation,250000,Long.MAX_VALUE,stop);
+        return openNative(channel,source.length(),generation,stop);
+    }
+    private static NexusArchiveSession openNative(com.github.junrar.io.SeekableReadOnlyByteChannel channel,
+            long length,int generation,BooleanSupplier stop)throws Exception{
+        NexusNativeRar decoder=new NexusNativeRar(channel,length,generation,250000,Long.MAX_VALUE,stop);
         try{
             List<Member> entries=new ArrayList<>(decoder.entries.size());
             for(NexusNativeRar.Entry entry:decoder.entries){

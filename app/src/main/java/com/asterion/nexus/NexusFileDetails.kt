@@ -221,7 +221,7 @@ object NexusFileDetails {
      * A remote alias is accepted only with its current authorized binding.
      * This second check is local: no network call or automatic acquisition. */
     private fun suggestion(activity:Activity,uri:Uri,identity:Target):StandaloneRuntime.GalleryRatingSuggestion?{
-        val id=identity.coreId?:return identity.sha?.let{sha->
+        fun exactGeneric():StandaloneRuntime.GalleryRatingSuggestion?=identity.sha?.let{sha->
             NexusPreferenceEvidence.galleryAssessment(activity,sha){
                 val remote=identity.remote
                 when{
@@ -233,8 +233,9 @@ object NexusFileDetails {
                 }
             }
         }
+        val id=identity.coreId?:return exactGeneric()
         val remote=identity.remote
-        val label=StandaloneRuntime.nexusRetainedRatingAssessment(activity,id,identity.coreUri?:uri.toString())
+        val assessment=StandaloneRuntime.nexusRetainedRatingAssessment(activity,id,identity.coreUri?:uri.toString())
         identity.localSource?.let{check(StandaloneRuntime.nexusRatingSource(id)==it)}
         if(remote!=null){
             com.openlocal.office.core.FgTeraboxClient.forScope(activity,remote.account).requireScope(remote.account)
@@ -246,7 +247,11 @@ object NexusFileDetails {
                     identity.sha?:error("Missing verified fingerprint")))
             }
         }
-        return label
+        // A Core catalogue row does not make the common exact-original
+        // learner unavailable. Use the existing verified generic work if
+        // native personal inputs are missing or legitimately abstain. A
+        // source conflict above still fails; it is not an alternate lookup.
+        return assessment?:exactGeneric()
     }
 
     /** Read an existing manual rating only. Revealing metadata must not
@@ -365,6 +370,24 @@ object NexusFileDetails {
                 .setPositiveButton("Close",null).show();return
         }
         NexusCloudTreeActions.show(activity,listOf(selected),listOf(uri),changed)
+    }
+
+    /** Direct ordinary viewer action route. The selected original has
+     * already been admitted by the viewer; no second details/action panel
+     * or specialist toolbox should stand between it and Copy/Move/Delete. */
+    internal fun showOrdinaryActions(activity:Activity,item:NexusGalleryItem):Boolean{
+        val uri=item.uri
+        if(uri.authority==FgTeraboxDocumentsProvider.AUTHORITY){
+            showCloud(activity,uri,item.mime,item.title,item.cloudChanged)
+            return true
+        }
+        val retained=item.deviceDocument?.takeIf{it.matches(uri)}
+        val tree=if(item.deviceDocument==null)NexusDeviceOrganization.treeFor(activity,uri) else retained?.tree
+        if(tree==null)return false
+        if(retained==null)NexusDeviceOrganizationActions.showDocument(activity,tree,uri,item.cloudChanged)
+        else NexusDeviceOrganizationActions.show(activity,retained.tree,retained.parent,listOf(retained.pick),
+            expectedEpoch=retained.epoch,refresh=item.refreshDeviceFolder?:{},changed=item.cloudChanged)
+        return true
     }
 
     /** Internal specialist entry; never called by ordinary Gallery or viewers. */

@@ -17,7 +17,7 @@ import java.util.concurrent.ConcurrentHashMap
 internal class NexusInitiativeContinuation(private val directory:File, private val now:()->Long=System::currentTimeMillis){
     companion object {
         private val inProcess=ConcurrentHashMap.newKeySet<String>()
-        val lanes=setOf("evidence","knowledge","creative","improvement","rating-removal")
+        val lanes=setOf("evidence","knowledge","creative","improvement","rating-removal","gallery-assessment")
     }
     private fun state(lane:String)=File(directory,"$lane.json")
     private fun ensure(lane:String){

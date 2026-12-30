@@ -76,6 +76,7 @@ internal class NexusInitiativeWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 if(heavy)NexusPhoneBudget.ready(c,signal)
                 val changed=journal.run(lane,::stop){when(lane){
                     "evidence"->NexusPreferenceEvidence.runSlice(c,::stop)
+                    "gallery-assessment"->NexusUniversalGalleryAssessment.advance(c,signal,::stop)
                     "rating-removal"->NexusAutomaticRatingDeletion.advance(c,signal,::stop)
                     "knowledge"->{val intent=runCatching{NexusPersistentIntent.advanceKnowledge(c,signal)}.getOrDefault(false)
                         NexusKnowledgeAutonomy.runSlice(c,::stop)||intent}
@@ -111,7 +112,7 @@ internal class NexusInitiativeWorker(c:Context,p:WorkerParameters):Worker(c,p){
         private fun journal(c:Context)=NexusInitiativeContinuation(File(c.noBackupFilesDir.canonicalFile,"nexus-initiative-continuation"))
         fun inspect(c:Context,lane:String)=journal(c).inspect(lane)
         private fun conditions(lane:String)=Constraints.Builder().setRequiresBatteryNotLow(true)
-            .setRequiresStorageNotLow(true).apply{if(lane=="rating-removal")setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)}.build()
+            .setRequiresStorageNotLow(true).apply{if(lane=="rating-removal"||lane=="gallery-assessment")setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)}.build()
         fun ensure(c:Context){
             val manager=WorkManager.getInstance(c.applicationContext)
             val failures=mutableListOf<String>()
@@ -144,12 +145,12 @@ internal class NexusInitiativeWorker(c:Context,p:WorkerParameters):Worker(c,p){
             val channel="nexus-autonomous-operation"
             requireNotNull(c.getSystemService(NotificationManager::class.java)).createNotificationChannel(
                 NotificationChannel(channel,"Autonomous Nexus operation",NotificationManager.IMPORTANCE_LOW))
-            val name=when(lane){"knowledge"->"Knowledge";"creative"->"Creative projects";"improvement"->"Learning and improvement";"rating-removal"->"Low-rating automation";else->"Evidence"}
+            val name=when(lane){"knowledge"->"Knowledge";"creative"->"Creative projects";"improvement"->"Learning and improvement";"rating-removal"->"Low-rating automation";"gallery-assessment"->"Gallery assessment";else->"Evidence"}
             val notification=Notification.Builder(c,channel).setSmallIcon(android.R.drawable.ic_menu_manage)
                 .setContentTitle("Asterion Nexus · $name")
                 .setContentText("Continuing verified work; yields to phone use")
                 .setOngoing(true).setOnlyAlertOnce(true).build()
-            return ForegroundInfo(907510+NexusInitiativeContinuation.lanes.sorted().indexOf(lane),notification,ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            return ForegroundInfo(if(lane=="gallery-assessment")907516 else 907510+NexusInitiativeContinuation.lanes.filterNot{it=="gallery-assessment"}.sorted().indexOf(lane),notification,ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         }
         fun install(app:Application){
             if(!installed.compareAndSet(false,true))return

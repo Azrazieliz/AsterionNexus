@@ -4,6 +4,7 @@ import hashlib
 import io
 from unittest import mock
 import json
+import re
 from pathlib import Path
 import struct
 import tempfile
@@ -328,15 +329,34 @@ class NativeHandoffTests(unittest.TestCase):
         self.assertEqual(len({pin for _, pin in graphs.values()}), len(graphs))
         sources = {name: apk_guard.APP / name.removeprefix("assets/") for name in graphs}
         for name, (title, pin) in graphs.items():
-            location = {
-                "Voice Library 48 kHz": "NexusVoiceIntake.kt",
-                "Recognition legacy": "NexusRecognitionIntake.kt",
-                "Wider 2D recognition": "NexusRecognitionIntake.kt",
-                "Recognition visual encoder": "NexusE08VisualSamples.kt",
-            }.get(title, f"Nexus{title}Intake.kt")
-            intake = (apk_guard.ROOT / "app/src/main/java/com/asterion/nexus" / location).read_text(encoding="utf-8")
-            self.assertIn('"' + pin + '"', intake)
-            self.assertIn('"' + name.removeprefix("assets/") + '"', intake)
+            directory=apk_guard.ROOT / "app/src/main/java/com/asterion/nexus"
+            # Display labels changed as the retained architecture bank grew.
+            # Verify the actual authoritative source binding, not a filename
+            # mechanically manufactured from the human-readable graph title.
+            if title.startswith("Writing"):
+                intake=(directory/"NexusWritingGraphProfiles.kt").read_text(encoding="utf-8")
+                asset=name.removeprefix("assets/asterion/")
+                match=re.fullmatch(r"writing(-library)?-graphs-(v[0-9]+)\.json",asset)
+                self.assertIsNotNone(match)
+                library,version=match.groups()
+                pairs=re.findall(r'"(v[0-9]+)",[0-9,]+,\s*"([a-f0-9]{64})",\d+,\s*"([a-f0-9]{64})"',intake)
+                self.assertEqual([pin],[raw if library else full for v,full,raw in pairs if v==version])
+                self.assertIn('"asterion/writing-graphs-$version.json"',intake)
+                self.assertIn('"asterion/writing-library-graphs-$version.json"',intake)
+            elif title.startswith("Recognition") and title!="Recognition legacy" or title=="Wider 2D recognition":
+                intake=(directory/"NexusE08CapacityTiers.kt").read_text(encoding="utf-8")
+                pairs=re.findall(r'Tier\("[^"]+","([^"]+)","([^"]+)","([a-f0-9]{64})","([a-f0-9]{64})"',intake)
+                asset=name.removeprefix("assets/asterion/")
+                self.assertEqual([pin],[digest for full,raw,full_sha,raw_sha in pairs
+                    for candidate,digest in ((full,full_sha),(raw,raw_sha)) if candidate==asset])
+            else:
+                location = {
+                    "Voice Library 48 kHz": "NexusVoiceIntake.kt",
+                    "Recognition legacy": "NexusRecognitionIntake.kt",
+                }.get(title,"NexusCreatorIntake.kt" if title.startswith("Creator") else f"Nexus{title}Intake.kt")
+                intake=(directory/location).read_text(encoding="utf-8")
+                self.assertIn('"' + pin + '"', intake)
+                self.assertIn('"' + name.removeprefix("assets/") + '"', intake)
             self.assertEqual(a.sha(sources[name]), pin)
         upstream = {a.RECEIPT_ASSET: (1, "0"*64)}
 

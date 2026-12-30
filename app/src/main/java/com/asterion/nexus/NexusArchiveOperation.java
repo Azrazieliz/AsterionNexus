@@ -84,9 +84,8 @@ public final class NexusArchiveOperation {
      * only retains the admitted directory metadata; the exact temporary
      * original is released after scanning, and there is no extraction,
      * installation, publication or member registration action. */
-    static void inspectOnly(Activity activity,Uri uri,String name,String mime){
+    static void inspectOnly(Activity activity,Uri uri,String name,String mime,AtomicBoolean cancelled){
         Context app=activity.getApplicationContext();
-        AtomicBoolean cancelled=new AtomicBoolean();
         AlertDialog loading=new AlertDialog.Builder(activity).setTitle(name)
             .setMessage("Reading archive contents…")
             .setNegativeButton("Cancel",(d,w)->{cancelled.set(true);activity.finish();}).create();
@@ -94,17 +93,24 @@ public final class NexusArchiveOperation {
         WORK.execute(()->{
             Closeable retained=null;
             try{
-                NexusArchiveSession.Plan plan;
-                try(NexusArchiveSource.Lease input=NexusArchiveSource.open(app,uri,name,mime,cancelled);
-                    NexusArchiveSession session=NexusArchiveSession.openPaged(app,input.getFile(),cancelled::get)){
-                    input.verifyCurrent(cancelled);
-                    plan=session.plan;retained=plan.retain();
+                NexusArchiveSession.Plan plan=NexusArchiveInspectionSource.cloudDirectory(app,uri,cancelled);
+                if(plan!=null){
+                    retained=plan.retain();
+                }else{
+                    // Local/non-seekable sources retain compatibility with
+                    // the established exact private temporary source lease.
+                    try(NexusArchiveSource.Lease input=NexusArchiveSource.open(app,uri,name,mime,cancelled);
+                        NexusArchiveSession session=NexusArchiveSession.openPaged(app,input.getFile(),cancelled::get)){
+                        input.verifyCurrent(cancelled);
+                        plan=session.plan;retained=plan.retain();
+                    }
                 }
+                final NexusArchiveSession.Plan directory=plan;
                 Closeable lease=retained;
                 activity.runOnUiThread(()->{
                     if(activity.isFinishing()||activity.isDestroyed()||cancelled.get()){close(lease);return;}
                     loading.dismiss();
-                    try{NexusArchiveInspection.readOnly(activity,name,plan,WORK,
+                    try{NexusArchiveInspection.readOnly(activity,name,directory,WORK,
                         ()->NexusFileDetails.showRating(activity,uri,mime,name),()->{close(lease);activity.finish();});}
                     catch(RuntimeException failure){close(lease);finishArchiveError(activity,name,failure);}
                 });

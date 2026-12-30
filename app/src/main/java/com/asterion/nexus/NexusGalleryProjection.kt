@@ -199,8 +199,14 @@ internal object NexusGalleryProjection {
         if(active.size>1)return null
         active.singleOrNull()?.takeIf(PersonalRating::isScore)?.let{return it}
         // Sorting is not an owner judgement, nor a displayed prediction receipt.
-        return if(bound!=null)StandaloneRuntime.nexusRetainedRatingAssessment(c,bound.imageId,bound.uri)?.score
-        else sha?.let{NexusPreferenceEvidence.verifiedLibraryDescriptor(c,it,requireCurrent=true)}?.let{NexusLibraryPreferenceProjection.estimate(c,it)?.rating}
+        val retained=bound?.let{StandaloneRuntime.nexusRetainedRatingAssessment(c,it.imageId,it.uri)?.score}
+        if(bound!=null){
+            val current=NexusCloudIdentity.boundArtwork(c,row.uri(),remote)
+            check(current==bound){"The selected rating original changed"}
+        }
+        // Same exact-work fallback as the opened-file rating control. An
+        // unready Core fingerprint cannot suppress genuine shared knowledge.
+        return retained?:sha?.let{NexusPreferenceEvidence.verifiedLibraryDescriptor(c,it,requireCurrent=true)}?.let{NexusLibraryPreferenceProjection.estimate(c,it)?.rating}
     }
     private fun bound(c:Context,row:FgTeraboxSearchIndex.HomeMedia):com.ailm.android.runtime.NexusArtworkCatalogStore.StoredSelection? {
         if(row.kind!="image")return null

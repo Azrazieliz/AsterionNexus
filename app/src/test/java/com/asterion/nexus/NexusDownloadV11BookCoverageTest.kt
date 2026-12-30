@@ -113,4 +113,35 @@ class NexusDownloadV11BookCoverageTest{
         assertEquals(original.members,checkNotNull(NexusDownloadV11BookCoverage.plan(original,conflict)).members)
     }
 
+    @Test fun exactReverseOriginalWithoutEnglishBacklinkAcquiresEntireActualOriginalAndNeverDonor(){
+        val selectedSource=Source("selected",englishUrl,"English","Books")
+        val originalSource=Source(NexusCorpusProtocol.digest("book-original-origin\u0000"+originalUrl),originalUrl,"Original","Books")
+        val original=written(true,listOf(1,2,3),originalSource.id)
+        val incomplete=written(false,listOf(1,3),selectedSource.id).let{it.copy(completeInventory=false,
+            metadata=JSONObject(it.metadata).apply{remove("related")}.toString())}
+        val originMeta=JSONObject(original.metadata);val donorMeta=JSONObject(incomplete.metadata)
+        assertFalse(NexusDownloadV11Specialist.matchingEnglishVariant(originMeta,claim(true),donorMeta))
+        assertTrue(NexusDownloadV11Specialist.matchingOriginalReverse(originMeta,claim(true),donorMeta))
+        val plan=checkNotNull(NexusDownloadV11BookCoverage.originalOnlyPlan(original,incomplete))
+        assertEquals(original.members,plan.members)
+        assertTrue(plan.donorIds.isEmpty())
+        assertFalse(plan.coverage.getBoolean("englishPublisherInventoryComplete"))
+        assertNull(NexusDownloadV11BookCoverage.originalOnlyPlan(original.copy(completeInventory=false),incomplete))
+        val composed=NexusDownloadV11BookCoverage.compose(incomplete,selectedSource,original,originalSource,
+            incomplete,selectedSource,claim(true),plan)
+        assertTrue(composed.completeInventory)
+        assertEquals("ja",JSONObject(composed.metadata).getString("language"))
+        NexusDownloadV11BookCoverage.requireCompleteComparison(composed)
+        assertEquals(originalSource.id,NexusDownloadV11BookCoverage.route(selectedSource,composed,composed.members[1])?.source?.id)
+        assertEquals(originalUrl,NexusDownloadV11BookCoverage.originalOnlyMetadata(composed)?.getString("workUrl"))
+    }
+    @Test fun conflictingOrDifferentEditionOriginalReverseCannotAuthorizeOriginalAcquisition(){
+        val origin=JSONObject(meta(true,"written"))
+        val selected=JSONObject(meta(false,"written")).put("related",JSONArray().put(claim(false).put("url","https://different.example/title")))
+        assertFalse(NexusDownloadV11Specialist.matchingOriginalReverse(origin,claim(true),selected))
+        selected.remove("related")
+        selected.put("bookEdition","different")
+        assertFalse(NexusDownloadV11Specialist.matchingOriginalReverse(origin,claim(true),selected))
+    }
+
 }

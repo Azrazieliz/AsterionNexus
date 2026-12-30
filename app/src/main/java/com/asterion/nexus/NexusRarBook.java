@@ -249,6 +249,28 @@ public final class NexusRarBook implements Closeable {
         }
         @Override public void close()throws IOException{input.close();}
     }
+    /** Exact selected range-backed archive directory access. The caller
+     * qualifies the source before opening and again after reading metadata.
+     * No full local original is created simply to inspect member names. */
+    static SeekableReadOnlyByteChannel inspectionChannel(FgTeraboxClient client,
+            FgTeraboxDocumentsProvider.ScopedFile file,
+            com.openlocal.office.core.FgCloudRevision.Selection revision,
+            java.util.function.BooleanSupplier stop){
+        return new CloudChannel(client,file,Long.MAX_VALUE,revision,stop);
+    }
+
+    /** Legacy RAR4 still uses the established Junrar decoder and complete
+     * preflight, now against selected ranges rather than a staged File. */
+    static Archive rangeExtractionArchive(SeekableReadOnlyByteChannel channel,long size,
+            java.util.function.BooleanSupplier stop)throws Exception{
+        preflight(channel,size,true,stop);channel.setPosition(0);
+        return new Archive((archive,previous)->previous!=null?null:new Volume(){
+            @Override public SeekableReadOnlyByteChannel getChannel(){return channel;}
+            @Override public long getLength(){return size;}
+            @Override public Archive getArchive(){return archive;}
+        },archiveOptions());
+    }
+
     private static final class CloudChannel implements SeekableReadOnlyByteChannel {
         private static final int BLOCK=256*1024;
         private final FgTeraboxClient client;
@@ -259,15 +281,20 @@ public final class NexusRarBook implements Closeable {
         private long position,received;
         private final long budget;
         private final com.openlocal.office.core.FgCloudRevision.Selection revision;
+        private final java.util.function.BooleanSupplier stop;
         private boolean closed;
 
         private CloudChannel(FgTeraboxClient client,FgTeraboxDocumentsProvider.ScopedFile file,long budget,
                 com.openlocal.office.core.FgCloudRevision.Selection revision){
+            this(client,file,budget,revision,()->false);
+        }
+        private CloudChannel(FgTeraboxClient client,FgTeraboxDocumentsProvider.ScopedFile file,long budget,
+                com.openlocal.office.core.FgCloudRevision.Selection revision,java.util.function.BooleanSupplier stop){
             this.client=client;
-            this.file=file;this.budget=budget;this.revision=revision;
+            this.file=file;this.budget=budget;this.revision=revision;this.stop=stop;
         }
         private byte[] block(long offset)throws IOException{
-            if(closed||Thread.currentThread().isInterrupted())throw new InterruptedIOException("RAR read cancelled");
+            if(closed||stop.getAsBoolean()||Thread.currentThread().isInterrupted())throw new InterruptedIOException("RAR read cancelled");
             client.requireScope(file.scope);
             byte[] cached=blocks.get(offset);
             if(cached!=null)return cached;
@@ -276,6 +303,7 @@ public final class NexusRarBook implements Closeable {
             try{
                 byte[] bytes=client.readRange(file.path,offset,expected,file.size,revision);
                 received+=bytes.length;
+                if(stop.getAsBoolean()||Thread.currentThread().isInterrupted())throw new InterruptedIOException("Archive read cancelled");
                 client.requireScope(file.scope);
                 if(bytes.length!=expected)throw new EOFException("Incomplete RAR byte range");
                 blocks.put(offset,bytes);
