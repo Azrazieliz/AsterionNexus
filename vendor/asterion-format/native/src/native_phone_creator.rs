@@ -232,7 +232,7 @@ fn study(a:&Authority,row:&Value,b:&mut Budget<'_>)->Result<Value>{
     let mut selected=BTreeSet::new();
     for image in &views{
         let sha=operative::field(image,"sha256")?;
-        if !roots.contains(sha)||!selected.insert(sha){return Err("E_INTEGRITY: unbound composition projection".into())}
+        if !roots.contains(sha)||!selected.insert(sha.to_owned()){return Err("E_INTEGRITY: unbound composition projection".into())}
     }
     // All newly admitted references have one independently distinct
     // projected observation and one full-resolution survey. Legacy sealed

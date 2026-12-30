@@ -1,5 +1,8 @@
 package com.asterion.nexus
 
+import com.ailm.android.runtime.NexusAutomationPolicy
+import com.ailm.android.runtime.NexusAutomationPolicy.Feature
+
 import android.content.Context
 import com.ailm.android.runtime.NexusArtworkCatalogEntry
 import com.ailm.android.runtime.NexusArtworkCatalogStore
@@ -118,8 +121,21 @@ object NexusArtworkCatalogBridge {
             val scopes=StandaloneRuntime.nexusArtworkCatalogStore().retainedReadableAccounts(
                 FgTeraboxClient.independentlyReadableScopes(app)).filter{checked==null||it in checked}
             val excluded: (String) -> List<String> = {account->StandaloneRuntime.nexusArtworkCatalogStore().duplicateExcludedPaths(account)}
-            val copies=NexusLibraryDuplicateDiscovery.run(app,scopes,keepGoing,excluded)
-            val rated=StandaloneRuntime.runAutomaticArtworkRatingDeletion(app,scopes.toSet(),keepGoing){pin,proof,current->
+            fun <T> gated(feature:Feature,idle:T,run:(()->Boolean)->T):T{
+                fun current()=keepGoing()&&NexusAutomationPolicy.enabled(app,feature)
+                if(!current())return idle
+                return try{run(::current)}catch(failure:Exception){
+                    if(keepGoing()&&!NexusAutomationPolicy.enabled(app,feature)&&!Thread.currentThread().isInterrupted)idle
+                    else throw failure
+                }
+            }
+            // Each worker keeps its own durable frontier when switched off.
+            // A feature pause must not cancel unrelated enabled workers.
+            val copies=gated(Feature.DUPLICATES,NexusLibraryDuplicateDiscovery.Slice(false)){
+                NexusLibraryDuplicateDiscovery.run(app,scopes,it,excluded)
+            }
+            val rated=gated(Feature.LOW_RATING,StandaloneRuntime.LibraryDuplicateSlice(false)){ratingActive->
+              StandaloneRuntime.runAutomaticArtworkRatingDeletion(app,scopes.toSet(),ratingActive){pin,proof,current->
                 val account=checkNotNull(pin.account)
                 val path=checkNotNull(pin.path)
                 val bytes=checkNotNull(pin.bytes)
@@ -139,7 +155,7 @@ object NexusArtworkCatalogBridge {
                 if(NexusDownloadV11Store(app).use{it.ratingRestoreException(account,fsId,bytes,checksum)})
                     return@runAutomaticArtworkRatingDeletion true
                 fun protected():Boolean{
-                    if(!keepGoing()||!FgTeraboxClient.scopeActive(app,account)||NexusAsterionPackage.supports(path,null))return true
+                    if(!ratingActive()||!FgTeraboxClient.scopeActive(app,account)||NexusAsterionPackage.supports(path,null))return true
                     val original=registry.remote(account,fsId)
                     if(original!=null&&(original.pinned||original.length!=bytes||original.md5.isNotBlank()&&original.md5!=checksum||original.sha256!=sha))return true
                     if(registry.retainedResultIndex().use{h->
@@ -160,7 +176,7 @@ object NexusArtworkCatalogBridge {
                     if(existing==null||!registry.hasVerifiedCloudLocation(existing)){
                         val verified=NexusCloudIdentity.verifySelected(app,uri,path.substringAfterLast('/'),
                             android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(path.substringAfterLast('.',"").lowercase(java.util.Locale.ROOT))?:"application/octet-stream",
-                            expected,{!keepGoing()},{_,_->})
+                            expected,{!ratingActive()},{_,_->})
                         check(verified.sha256==sha){"Verified original differs from retained Core fingerprint"}
                     }
                 }
@@ -174,14 +190,23 @@ object NexusArtworkCatalogBridge {
                         .put("modified",pin.modified).put("bytes",bytes).put("md5",checksum))
                     NexusCloudOperations.deleteAutomaticallyRated(app,uri,
                         expected,
-                        digest,{!keepGoing()}){allowed()&&current()}.state in setOf("DELETED","RESTORED")
+                        digest,{!ratingActive()}){allowed()&&current()}.state in setOf("DELETED","RESTORED")
                 }
             }
-            val mediaCopies=NexusMediaDuplicateDiscovery.run(app,scopes,keepGoing,excluded)
-            val visual=StandaloneRuntime.runVisualDuplicateCandidates(app,scopes.toSet(),keepGoing){first,second,current->
-                NexusVisualDuplicateDiscovery.compare(app,first,second,current)
             }
-            val junk=StandaloneRuntime.runAutomaticArtworkJunkDeletion(app,scopes.toSet(),keepGoing){pin,proof,current->
+            val mediaCopies=gated(Feature.DUPLICATES,NexusMediaDuplicateDiscovery.Slice(false)){
+                NexusMediaDuplicateDiscovery.run(app,scopes,it,excluded)
+            }
+            val visual=gated(Feature.DUPLICATES,StandaloneRuntime.LibraryDuplicateSlice(false)){duplicateActive->
+                StandaloneRuntime.runVisualDuplicateCandidates(app,scopes.toSet(),duplicateActive){first,second,current->
+                    NexusVisualDuplicateDiscovery.compare(app,first,second,current)
+                }
+            }
+            val junkDiscovery=gated(Feature.JUNK,StandaloneRuntime.LibraryDuplicateSlice(false)){junkActive->
+                StandaloneRuntime.runJunkOnlyArtwork(app,scopes.toSet(),junkActive)
+            }
+            val junk=gated(Feature.JUNK,StandaloneRuntime.LibraryDuplicateSlice(false)){junkActive->
+              StandaloneRuntime.runAutomaticArtworkJunkDeletion(app,scopes.toSet(),junkActive){pin,proof,current->
                 val account=checkNotNull(pin.account);val path=checkNotNull(pin.path);val id=checkNotNull(pin.remoteId)
                 val bytes=checkNotNull(pin.bytes);val modified=checkNotNull(pin.modified);val md5=checkNotNull(pin.checksum).lowercase(java.util.Locale.ROOT)
                 val sha=checkNotNull(pin.sha256)
@@ -189,18 +214,21 @@ object NexusArtworkCatalogBridge {
                 val uri=FgTeraboxDocumentsProvider.uriForAccountVersion(account,path,bytes,id.toString(),modified,md5)
                 if(NexusCloudIdentity.verifiedRegistration(app,expected)?.sha256!=sha){
                     val original=NexusCloudIdentity.verifySelectedResumable(app,uri,path.substringAfterLast('/'),FgTeraboxClient.mime(path),
-                        expected,{!keepGoing()||!current()}){_,_->}
+                        expected,{!junkActive()||!current()}){_,_->}
                     check(original.sha256==sha)
                 }
                 if(!current())false else NexusCloudOperations.deleteAutomaticallyVerified(app,uri,expected,proof,
-                    NexusCloudOperations.Cleanup("junk",sha),{!keepGoing()},current).state=="DELETED"
+                    NexusCloudOperations.Cleanup("junk",sha),{!junkActive()},current).state=="DELETED"
+            }
             }
             // Separately admitted signed E08 frame observations; old image
             // editions make this branch immediately unavailable.
             val frames=NexusVideoFrameAutomation.run(app,scopes,keepGoing,excluded)
-            val audio=NexusOrdinaryAcousticObservation.run(app,scopes,keepGoing,excluded)
-            val retry=listOf(copies.retryAt,frames.retryAt,audio.retryAt,rated.retryAt,junk.retryAt,visual.retryAt,mediaCopies.retryAt).filter{it>0}.minOrNull()?:0L
-            StandaloneRuntime.LibraryDuplicateSlice(copies.more||frames.more||audio.more||rated.more||junk.more||visual.more||mediaCopies.more,retry)
+            val audio=gated(Feature.RECOGNITION,NexusOrdinaryAcousticObservation.Slice(false)){
+                NexusOrdinaryAcousticObservation.run(app,scopes,it,excluded)
+            }
+            val retry=listOf(copies.retryAt,frames.retryAt,audio.retryAt,rated.retryAt,junkDiscovery.retryAt,junk.retryAt,visual.retryAt,mediaCopies.retryAt).filter{it>0}.minOrNull()?:0L
+            StandaloneRuntime.LibraryDuplicateSlice(copies.more||frames.more||audio.more||rated.more||junkDiscovery.more||junk.more||visual.more||mediaCopies.more,retry)
         }
         StandaloneRuntime.installNexusArtworkCatalogPreparation { keepGoing -> prepare(app, keepGoing) }
         StandaloneRuntime.installNexusArtworkCatalogReconciliationProbe { checkFrontier, keepGoing ->

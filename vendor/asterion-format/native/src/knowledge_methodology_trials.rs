@@ -35,7 +35,7 @@ pub(super) fn changes(profile:&str,knowledge:&Value,input:&Value,evidence:&Value
     }else{1.};
     if !candidates.contains(&baseline){return Err("E_SCOPE: selected and baseline setting must be among authored trials".into());}
     let teaching=policy["teachingRoots"].as_array().ok_or("E_EVIDENCE: independent teaching roster")?.iter().map(hash).collect::<Result<BTreeSet<_>>>()?;
-    if teaching.is_empty(){return Err("E_EVIDENCE: independent teaching roster") .into();}
+    if teaching.is_empty(){return Err("E_EVIDENCE: independent teaching roster".into());}
     let cases=policy["cases"].as_array().ok_or("E_TYPE: signed paired originals")?;
     let mut exact=BTreeMap::new();let mut independent=BTreeSet::new();
     for pair in cases{
@@ -48,22 +48,22 @@ pub(super) fn changes(profile:&str,knowledge:&Value,input:&Value,evidence:&Value
     let tolerance=number(&policy["minimumAbsoluteImprovement"])?;
     if !(0. ..=1.).contains(&tolerance)||tolerance==0.{return Err("E_TYPE: signed measurable improvement margin".into());}
     let trial_rows=input["trials"].as_array().ok_or("E_TYPE: actual complete trial matrix")?;
-    if exact.len().checked_mul(candidates.len())!=Some(trial_rows.len()){return Err("E_EVIDENCE: complete matched trial matrix") .into();}
+    if exact.len().checked_mul(candidates.len())!=Some(trial_rows.len()){return Err("E_EVIDENCE: complete matched trial matrix".into());}
     let mut observations=BTreeMap::<(&str,usize),(&Value,f64)>::new();
     for trial in trial_rows{
         b.branch()?;let source=hash(&trial["inputSha256"])?;let target=hash(&trial["targetSha256"])?;
         if exact.get(source)!=Some(&target)||trial["namespace"]!=namespace||trial["revision"]!=revision||
             trial["operation"]!="visual.apply"||trial["coverage"]!="complete-original-pixels"||
-            trial["validatedPure"]!=true||trial["qualityAccepted"]!=false{return Err("E_EVIDENCE: exact independent native invocation") .into();}
+            trial["validatedPure"]!=true||trial["qualityAccepted"]!=false{return Err("E_EVIDENCE: exact independent native invocation".into());}
         let _=hash(&trial["invocationDigest"])?;let _=hash(&trial["resultDigest"])?;
         let x=number(&trial["strength"])?;let i=candidates.iter().position(|v|*v==x).ok_or("E_SCOPE: unapproved strength")?;
         let width=trial["width"].as_u64().filter(|v|*v>0).ok_or("E_SHAPE: trial original width")?;
         let height=trial["height"].as_u64().filter(|v|*v>0).ok_or("E_SHAPE: trial original height")?;
         let pixels=width.checked_mul(height).ok_or("E_LIMIT: trial pixel count")?;
-        if trial["pixels"].as_u64()!=Some(pixels)||!trial["alphaPreserved"].is_boolean(){return Err("E_EVIDENCE: complete trial support and preservation") .into();}
+        if trial["pixels"].as_u64()!=Some(pixels)||!trial["alphaPreserved"].is_boolean(){return Err("E_EVIDENCE: complete trial support and preservation".into());}
         let denominator=pixels.checked_mul(4).and_then(|v|v.checked_mul(255)).ok_or("E_LIMIT: trial code sum")?;
         let loss=trial["absoluteCodeError"].as_u64().filter(|v|*v<=denominator).ok_or("E_NUMERIC: valid paired code differences")? as f64/denominator as f64;
-        if observations.insert((source,i),(trial,loss)).is_some(){return Err("E_EVIDENCE: repeated matched trial") .into();}
+        if observations.insert((source,i),(trial,loss)).is_some(){return Err("E_EVIDENCE: repeated matched trial".into());}
     }
     // Compare every challenger against the *current* setting on all the
     // same independent originals. An average cannot conceal a regression.

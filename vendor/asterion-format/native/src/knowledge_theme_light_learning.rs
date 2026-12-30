@@ -45,13 +45,13 @@ pub(super) fn changes(profile:&str,knowledge:&Value,input:&Value,evidence:&Value
     let receipt=hash(&input["receiptSha256"])?;let output=hash(&input["outputSha256"])?;
     let _=hash(&input["publicationProofSha256"])?;let _=hash(&input["constructionClosure"])?;
     let allowed=evidence.as_array().ok_or("E_EVIDENCE: exact observation roots")?.iter().map(hash).collect::<Result<BTreeSet<_>>>()?;
-    if !allowed.contains(receipt)||!allowed.contains(output){return Err("E_EVIDENCE: exact retained output and receipt") .into();}
+    if !allowed.contains(receipt)||!allowed.contains(output){return Err("E_EVIDENCE: exact retained output and receipt".into());}
     let field=operative::field(input,"field")?;let def=knowledge["editableFields"].get(field).ok_or("E_SCOPE: signed editable light calibration")?;
     let learn=&def["measurementLearning"];let policy=&learn["productionWitness"];
     if def["authority"]!=ns||learn["kind"]!="theme-relation"||learn["units"]!="display-luma-ratio"||policy["schema"]!=SCHEMA||
         policy["controlRole"]!="independent-held-out"||policy["application"]!="authored-image-plane-light-ratio"{return Err("E_SCOPE: owned Theme calibration policy".into());}
     let version=operative::field(policy,"version")?;let id=operative::field(policy,"relationId")?;
-    if input["version"]!=version{return Err("E_SCOPE: exact selected Theme variant") .into();}
+    if input["version"]!=version{return Err("E_SCOPE: exact selected Theme variant".into());}
     let from=operative::field(policy,"from")?;let to=operative::field(policy,"to")?;
     let range=interval(&policy["authoredRange"])?;
     let pointer=format!("/versions/{}/composition/lightCalibration/{}",escape(version),escape(id));
@@ -65,7 +65,7 @@ pub(super) fn changes(profile:&str,knowledge:&Value,input:&Value,evidence:&Value
     let current=knowledge.pointer(&pointer).ok_or("E_REFERENT: actual owned light calibration field")?;
     let history=current["measurements"].as_array().ok_or("E_TYPE: retained light calibration history")?;
     let margin=number(&policy["minimumLogImprovement"])?;let drift=number(&policy["maximumLogTransferDrift"])?;
-    if margin<=0.||drift<0.{return Err("E_NUMERIC: signed independent calibration tolerance") .into();}
+    if margin<=0.||drift<0.{return Err("E_NUMERIC: signed independent calibration tolerance".into());}
     let teaching=policy["teachingRoots"].as_array().ok_or("E_EVIDENCE: teaching original roster")?.iter().map(hash).collect::<Result<BTreeSet<_>>>()?;
     if teaching.is_empty(){return Err("E_EVIDENCE: actual independent teaching roster".into());}
     let mut controls=BTreeMap::new();for row in policy["controls"].as_array().ok_or("E_TYPE: signed independent references")?{
@@ -77,7 +77,7 @@ pub(super) fn changes(profile:&str,knowledge:&Value,input:&Value,evidence:&Value
         source["profile"]!="K03"||source["namespace"]!=ns||source["revision"]!=rev||source["version"]!=version||
         registered["simultaneousDifferenceConstraints"]!=true||registered["actualDisplayRatiosObserved"]!=true||registered["rawSourcePixelsPasted"]!=false||
         registered["physicalRadianceEstablished"]!=false||registered["artisticAcceptance"]!="unreviewed"||registered["changedProjectionPixels"].as_u64().is_none_or(|v|v==0)||
-        input["phaseNoObservedRegression"]!=true{return Err("E_EVIDENCE: actual nonregressing selected downstream light registration") .into();}
+        input["phaseNoObservedRegression"]!=true{return Err("E_EVIDENCE: actual nonregressing selected downstream light registration".into());}
     let rows=registered["relations"].as_array().ok_or("E_EVIDENCE: actual registered relation observations")?;
     for row in rows{if number(&row["afterResidual"])? > number(&row["beforeResidual"])?+1e-12{return Err("E_EVIDENCE: authored light relation regressed".into());}}
     let mut matches=rows.iter().filter(|row|row["id"]==id);let actual=matches.next().ok_or("E_UNOBSERVED: selected authored light relation not actually registered")?;
@@ -95,15 +95,15 @@ pub(super) fn changes(profile:&str,knowledge:&Value,input:&Value,evidence:&Value
     for key in previous_keys{let parent=number(previous_errors.get(key).ok_or("E_EVIDENCE: parent observation")?)?;let next=number(next_errors.get(key).ok_or("E_EVIDENCE: successor observation")?)?;
         let final_value=number(final_errors.get(key).ok_or("E_EVIDENCE: final observation")?)?;if next>parent+1e-12||final_value>next+1e-12{return Ok(json!([]));}}
     let wire=operative::field(input,"projectionWire")?;b.charge(wire.len()as u64,0)?;
-    if format!("{:x}",Sha256::digest(wire.as_bytes()))!=hash(&source["projectionSha256"])?{return Err("E_EVIDENCE: exact produced authored projection") .into();}
+    if format!("{:x}",Sha256::digest(wire.as_bytes()))!=hash(&source["projectionSha256"])?{return Err("E_EVIDENCE: exact produced authored projection".into());}
     let projection:Value=serde_json::from_str(wire)?;
     if projection["schema"]!="asterion.theme-raster-observation/1"{return Err("E_TYPE: exact Theme observation declaration".into());}
     let mut matching=projection["relations"].as_array().ok_or("E_TYPE: actual projected relations")?.iter().filter(|row|row["id"]==id);
     let projected=matching.next().ok_or("E_REFERENT: exact projected illumination relation")?;
     if matching.next().is_some()||projected["kind"]!="light-ratio"||projected["from"]!=from||projected["to"]!=to||interval(&projected["ratio"])?!=range{return Err("E_EVIDENCE: actual solved projection changed authored relation".into());}
     let region=|id:&str|->Result<[f64;4]>{let mut matching=projection["regions"].as_array().ok_or("E_SHAPE: actual projected region roster")?.iter().filter(|row|row["id"]==id);
-        let r=matching.next().ok_or("E_REFERENT: actual region projection")?;if matching.next().is_some()||r["scope"]!="image-plane"{return Err("E_EVIDENCE: independent image-plane region support") .into();}bounds(&r["bounds"])};
-    let actual_source=&input["outputObservation"];if actual_source["sha256"]!=output{return Err("E_EVIDENCE: exact independently opened final output") .into();}
+        let r=matching.next().ok_or("E_REFERENT: actual region projection")?;if matching.next().is_some()||r["scope"]!="image-plane"{return Err("E_EVIDENCE: independent image-plane region support".into());}bounds(&r["bounds"])};
+    let actual_source=&input["outputObservation"];if actual_source["sha256"]!=output{return Err("E_EVIDENCE: exact independently opened final output".into());}
     let candidate=ratio(actual_source,region(from)?,region(to)?)?;
     if candidate<range[0]||candidate>range[1]||err(candidate,after)>drift{return Ok(json!([]));}
     let prior=projected["learnedPreferredRatio"].as_f64().filter(|v|*v>0.&&*v>=range[0]&&*v<=range[1]&&current["estimate"]["preferredRatio"].as_f64()==Some(*v)).unwrap_or(before);

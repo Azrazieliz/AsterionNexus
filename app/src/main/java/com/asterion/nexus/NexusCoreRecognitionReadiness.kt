@@ -24,6 +24,9 @@ internal object NexusCoreRecognitionReadiness {
     fun request(c:Context,changed:Boolean=false){
         val app=c.applicationContext
         if(changed)last=null
+        val controls=com.ailm.android.runtime.NexusAutomationPolicy
+        if(!controls.enabled(app,com.ailm.android.runtime.NexusAutomationPolicy.Feature.RECOGNITION)&&
+            !controls.enabled(app,com.ailm.android.runtime.NexusAutomationPolicy.Feature.JUNK))return
         if(!running.compareAndSet(false,true))return
         kotlin.concurrent.thread(name="nexus-native-recognition-readiness",isDaemon=true){
             // Do not block application startup or catalogue scans on the

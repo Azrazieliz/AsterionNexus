@@ -1,5 +1,8 @@
 package com.asterion.nexus
 
+import com.ailm.android.runtime.NexusAutomationPolicy
+import com.ailm.android.runtime.NexusAutomationPolicy.Feature
+
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
@@ -99,7 +102,7 @@ internal object NexusAutomaticRatingDeletion {
      * never a substitute deletion target. */
     private fun allowed(c:Context,row:NexusFilePreferenceReview.Row):Boolean{
         val source=row.source;val cloud=source.cloud?:return false;val account=source.account?:return false
-        if(!AppPower.enabled(c)||!FgTeraboxClient.scopeActive(c,account)||cloud.md5.isNullOrBlank()||
+        if(!NexusAutomationPolicy.enabled(c,Feature.LOW_RATING)||!AppPower.enabled(c)||!FgTeraboxClient.scopeActive(c,account)||cloud.md5.isNullOrBlank()||
             NexusAsterionPackage.supports(source.name,source.mime))return false
         if(!row.manual&&source.sha==null)return false
         val registry=NexusRegistry(c);val objectRow=registry.remote(account,cloud.objectId)
@@ -189,6 +192,10 @@ internal object NexusAutomaticRatingDeletion {
             if(stop())return changed
             changed=NexusCloudOperations.recoverRatingDeletes(c,account.scope,stop)||changed
         }
+        // A disabled feature still reconciles already-issued requests above;
+        // it must not admit new work, consume dirty rows or advance cursors.
+        fun featureStop()=stop()||!NexusAutomationPolicy.enabled(c,Feature.LOW_RATING)
+        if(featureStop())return changed
         Store(c).use{h->
             val db=h.writableDatabase
             val current=frontier(db)
@@ -213,7 +220,7 @@ internal object NexusAutomaticRatingDeletion {
             // cannot be acknowledged by an older worker.
             val registry=NexusRegistry(c)
             for(event in registry.dueShaRatingPolicyDirty(System.currentTimeMillis(),64)){
-                signal.throwIfCanceled();if(stop())return changed
+                signal.throwIfCanceled();if(featureStop())return changed
                 try{
                     if(hash.matches(event.sha)&&potential(c,event.sha,threshold))
                         db.execSQL("INSERT OR REPLACE INTO pending(sha,retry_after) VALUES(?,0)",arrayOf(event.sha))
@@ -225,7 +232,7 @@ internal object NexusAutomaticRatingDeletion {
                 }
             }
             for(event in registry.dueCloudRatingPolicyDirty(System.currentTimeMillis(),64)){
-                signal.throwIfCanceled();if(stop())return changed
+                signal.throwIfCanceled();if(featureStop())return changed
                 try{
                     if(event.md5.matches(Regex("[0-9a-f]{32}"))){
                         // Independently queue the exact Core binding, if any,
@@ -246,7 +253,7 @@ internal object NexusAutomaticRatingDeletion {
                 catch(cancel:android.os.OperationCanceledException){throw cancel}
                 catch(_:Exception){signal.throwIfCanceled();emptyList()}
             for(event in coreEvents){
-                signal.throwIfCanceled();if(stop())return changed
+                signal.throwIfCanceled();if(featureStop())return changed
                 if(event.potential&&hash.matches(event.sha))db.execSQL("INSERT OR REPLACE INTO pending(sha,retry_after) VALUES(?,0)",arrayOf(event.sha))
                 com.ailm.android.runtime.StandaloneRuntime.ackCoreRatingPolicyAlias(c,event.sequence)
                 changed=true
@@ -255,7 +262,7 @@ internal object NexusAutomaticRatingDeletion {
                 arrayOf(System.currentTimeMillis().toString())).use{q->buildList{while(q.moveToNext())add(Candidate(q.getLong(0),q.getString(1),
                     q.getInt(2),q.getString(3),q.getLong(4),q.getInt(5)!=0))}}
             for(work in pending){
-                signal.throwIfCanceled();if(stop())return changed
+                signal.throwIfCanceled();if(featureStop())return changed
                 try{
                     val page=NexusFilePreferenceReview.automaticAliasPage(c,work.sha,scopes,threshold,work.afterAccount,work.afterId,signal)
                     db.beginTransactionNonExclusive()
@@ -284,11 +291,11 @@ internal object NexusAutomaticRatingDeletion {
                 add(CloudCandidate(q.getLong(0),NexusFilePreferenceReview.CloudWait(q.getString(1),q.getLong(2),q.getLong(3),
                     q.getLong(4),q.getString(5)),q.getInt(6)))}}
             for(p in cloudPending){
-                signal.throwIfCanceled();if(stop())return changed
+                signal.throwIfCanceled();if(featureStop())return changed
                 try{
                     val assessment=NexusFilePreferenceReview.automaticCloudCandidate(c,p.work,scopes,threshold)
                     val row=assessment.row
-                    if(row!=null&&runCandidate(c,row,threshold,scopes,signal,stop).terminal||row==null&&!assessment.awaiting){
+                    if(row!=null&&runCandidate(c,row,threshold,scopes,signal,::featureStop).terminal||row==null&&!assessment.awaiting){
                         db.delete("pending_cloud","sequence=?",arrayOf(p.sequence.toString()));changed=true
                     }else defer(db,"pending_cloud",p.sequence,p.attempts)
                 }catch(cancel:android.os.OperationCanceledException){throw cancel}
@@ -298,7 +305,7 @@ internal object NexusAutomaticRatingDeletion {
             // durable indexed frontiers. New exact evidence enters pending
             // rather than restarting the whole historical population.
             val state=frontier(db)
-            if(stop())return changed
+            if(featureStop())return changed
             if(!state.complete||!state.cloudComplete){
                 val historical=!state.complete
                 val after=if(historical)state.after else state.cloudAfter?:"c:0"
@@ -312,7 +319,7 @@ internal object NexusAutomaticRatingDeletion {
                 // unexpectedly returned current row enters the exact durable
                 // cloud queue; only that queue revalidates and dispatches.
                 for(row in page.rows){
-                    signal.throwIfCanceled();if(stop())return changed
+                    signal.throwIfCanceled();if(featureStop())return changed
                     val cloud=row.source.cloud?:continue
                     val account=row.source.account?:continue
                     val checksum=cloud.md5?.takeIf{it.matches(Regex("[0-9a-f]{32}"))}?:continue

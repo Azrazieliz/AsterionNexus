@@ -1,5 +1,8 @@
 package com.asterion.nexus
 
+import com.ailm.android.runtime.NexusAutomationPolicy
+import com.ailm.android.runtime.NexusAutomationPolicy.Feature
+
 import android.content.Context
 import android.net.Uri
 import android.util.AtomicFile
@@ -505,7 +508,13 @@ object NexusCloudOperations {
         val file=FgTeraboxDocumentsProvider.scopedFile(uri)
         require(file.scope==expected.account&&file.path==expected.path&&file.size==expected.bytes&&
             selection.objectId==expected.fsId&&selection.md5==expected.md5&&expected.md5.matches(Regex("[0-9a-f]{32}")))
+        val feature=when(cleanup?.reason){
+            null->Feature.LOW_RATING
+            "junk"->Feature.JUNK
+            else->Feature.DUPLICATES
+        }
         fun allowed()=!stop()&&!Thread.currentThread().isInterrupted&&
+            NexusAutomationPolicy.enabled(context,feature)&&
             com.azrael.pixivdumpsync.AppPower.enabled(context)&&current()&&
             !NexusSubtitleGroupOrganization.conflicts(context,expected.account,expected.path,expected.fsId)&&
             (cleanup?.survivor?.let{!NexusSubtitleGroupOrganization.conflicts(context,it.account,it.path,it.fsId)}?:true)
@@ -573,6 +582,7 @@ object NexusCloudOperations {
             // changed or paused owner decision must still prevent the call.
             if(!allowed()||cleanup!=null&&!NexusVerifiedCleanup.prepare(context,expected,selection,cleanup,ratingProof))
                 return@withFolderLocks state(context,entry,"CANCELLED","Current cleanup or rating policy no longer applicable before dispatch")
+            if(!allowed())return@withFolderLocks state(context,entry,"CANCELLED","Automation control changed before dispatch")
             try{
                 client.deleteSelectedCloud(expected.account,selection,expected.md5)
                 entry=persist(context,entry.copy(deleteAccepted=true,updated=System.currentTimeMillis()))

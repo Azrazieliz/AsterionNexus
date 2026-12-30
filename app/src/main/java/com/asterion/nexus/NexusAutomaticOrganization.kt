@@ -93,9 +93,12 @@ object NexusAutomaticOrganization {
         NexusOrganizationJob.schedule(c,immediate=true)
     }
     fun anyEnabled(c:Context)=com.openlocal.office.core.FgPermanentStorage.current(c)?.let{!it.expired}==true
-    fun lastStatus(c:Context,account:String):String=if(!com.azrael.pixivdumpsync.AppPower.enabled(c))
-        "Nexus paused · Library progress retained"
-        else prefs(c).getString(account+":status","No automatic cycle recorded").orEmpty()
+    fun lastStatus(c:Context,account:String):String=when{
+        !com.azrael.pixivdumpsync.AppPower.enabled(c)->"Nexus paused · Library progress retained"
+        !com.ailm.android.runtime.NexusAutomationPolicy.enabled(c,com.ailm.android.runtime.NexusAutomationPolicy.Feature.ORGANIZATION)->
+            "Organization disabled · saved progress retained"
+        else->prefs(c).getString(account+":status","No automatic cycle recorded").orEmpty()
+    }
     internal fun standalone(name:String):Boolean{
         return FgRounderSources.classify(name) in sourceKinds
     }

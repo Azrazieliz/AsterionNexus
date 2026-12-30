@@ -60,7 +60,7 @@ pub(super) fn wire(program:&mut Value,surface:&Value,profile:&Value)->Result<()>
     // layout has a geometrically admitted assembly other layouts need not
     // invoke their learned page decoders again.
     let candidate=bind(vec![binding("layoutDecode",layout_decoded)],json!({"op":"fold","value":layouts,
-        "itemName":"layoutBeam","initial":null.clone(),"body":branch(compare("ne",var("acc"),null.clone()),var("acc"),trial)}));
+        "itemName":"layoutBeam","initial":(null.clone()),"body":branch(compare("ne",var("acc"),null.clone()),var("acc"),trial)}));
     // All variable names come from the actual V1+ reference-wire controller.
     // Hierarchy is source-free only; other knowledge/reference paths keep
     // their acquired positioning and correspondence head untouched.
@@ -145,7 +145,7 @@ pub(super) fn wire_articulated(program:&mut Value,surface:&Value,profile:&Value,
     let trial=bind(vec![binding("articulatedLayout",get(var("artLayoutBeam"),"/value"))],
         branch(compare("ge",count(get(var("articulatedLayout"),"/parts")),con(json!(2))),assembly,null.clone()));
     let candidate=branch(eligible,bind(vec![binding("artLayoutDecode",decode("articulated-layout",layout_text))],
-        json!({"op":"fold","value":layouts,"itemName":"artLayoutBeam","initial":null.clone(),
+        json!({"op":"fold","value":layouts,"itemName":"artLayoutBeam","initial":(null.clone()),
             "body":branch(compare("ne",var("acc"),null.clone()),var("acc"),trial)})),null.clone());
     let insertion=prior_static.unwrap_or(at_decode);rows.insert(insertion,binding("articulatedCandidate",candidate));
     if let Some(i)=prior_static{

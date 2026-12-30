@@ -32,6 +32,19 @@ class NexusOrganizationJob:JobService(){
             try{
                 for(account in FgTeraboxClient.accounts(applicationContext)){
                     if(run.stop.get()||Thread.currentThread().isInterrupted||!AppPower.enabled(applicationContext))break
+                    // Gallery subtitle production is independent of the
+                    // organization switch. Its own durable worker owns the
+                    // speech/translation operation and interruption policy.
+                    runCatching{NexusStandaloneOvestWorker.request(applicationContext,account.scope)}
+                    if(!com.ailm.android.runtime.NexusAutomationPolicy.enabled(applicationContext,
+                            com.ailm.android.runtime.NexusAutomationPolicy.Feature.ORGANIZATION)){
+                        // Readback of an already issued move receipt remains
+                        // necessary even with new organization disabled.
+                        runCatching{NexusLibraryOrganizationAgenda.recoverIssued(applicationContext,account.scope){
+                            run.stop.get()||Thread.currentThread().isInterrupted||!AppPower.enabled(applicationContext)
+                        }}
+                        continue
+                    }
                     runCatching{NexusAutomaticOrganization.run(applicationContext,account.scope,params.jobId==CONTINUE_JOB){run.stop.get()||Thread.currentThread().isInterrupted}}
                         .onSuccess{if(it.moreWork)more=true}
                         .onFailure{android.util.Log.w("NexusOrganization","Cycle unavailable: "+it.javaClass.simpleName)}

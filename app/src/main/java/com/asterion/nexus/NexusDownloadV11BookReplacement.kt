@@ -1,5 +1,8 @@
 package com.asterion.nexus
 
+import com.ailm.android.runtime.NexusAutomationPolicy
+import com.ailm.android.runtime.NexusAutomationPolicy.Feature
+
 import android.content.Context
 import android.net.Uri
 import android.util.AtomicFile
@@ -206,6 +209,11 @@ internal object NexusDownloadV11BookReplacement {
         }
         val phase=recovery.step(j.getString("state"))
         val priorRequest=phase==NexusDownloadV11RetirementRecovery.Step.CONFIRM_REQUEST_ABSENCE||phase==NexusDownloadV11RetirementRecovery.Step.LOCAL_ONLY
+        fun retirementEnabled()=NexusAutomationPolicy.enabled(c,Feature.DUPLICATES)
+        // The new independently verified edition is already published.
+        // Leave the old original in place while cleanup is disabled. Prior
+        // accepted/uncertain operations can still reconcile their receipts.
+        if(!priorRequest&&!retirementEnabled())return
         if(NexusReaderActivity.bookReaderActive()||!store.canRetireBookPredecessor(work,old,newer)&&!(priorRequest&&store.pendingBookRetirement(work,old,newer)))return
         val a=reg.remote(old.account,old.remoteId);val b=reg.remote(newer.account,newer.remoteId)?:return
         require(b.sha256==newer.sha256&&b.length==newer.bytes&&b.md5.equals(newer.checksum,true))
@@ -229,6 +237,9 @@ internal object NexusDownloadV11BookReplacement {
                 // A fresh or retryable request must still positively bind
                 // the same selected revision. A move/replacement cannot be
                 // mistaken for permission to repeat a destructive action.
+                // No new predecessor deletion or re-dispatch while paused.
+                // The preceding branch only reconciles an already-issued request.
+                if(!retirementEnabled())return@withFolderLocks
                 val current=reg.remote(old.account,old.remoteId)?:return@withFolderLocks
                 if(current.path!=path||current.sha256!=old.sha256||current.length!=old.bytes||!current.md5.equals(old.checksum,true))return@withFolderLocks
                 val oldPin=NexusViewerOriginalPin().bind(old.account,path,old.bytes,null,cloud.selectedFileMetadata(path));oldPin.requireRetained(old.account,path,old.remoteId,old.bytes,old.checksum)
@@ -249,8 +260,10 @@ internal object NexusDownloadV11BookReplacement {
                     return@withFolderLocks
                 }
                 active(stop);if(NexusReaderActivity.bookReaderActive()||!store.canRetireBookPredecessor(work,old,newer))return@withFolderLocks
+                if(!retirementEnabled())return@withFolderLocks
                 recovery.request(j,old,revision);save(c,key,j)
                 if(!store.markBookRetirementStarted(work,old,newer))return@withFolderLocks
+                if(!retirementEnabled())return@withFolderLocks
                 cloud.deleteSelectedCloud(old.account,revision,old.checksum)
                 j.put("state","delete-accepted");save(c,key,j)
                 if(!cloud.confirmedPathAbsent(old.account,path))return@withFolderLocks

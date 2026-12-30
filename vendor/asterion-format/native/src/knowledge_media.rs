@@ -449,10 +449,11 @@ fn displacement_with_regions(s:&warp::Surface<'_>,plane:usize,w:usize,h:usize,lo
     // never the K06 source displacement applied directly to the target.
     // Nearby cells may add their measured shift to the normal reciprocal
     // registration search, but only a verified tile match can move pixels.
+    let bytes=(adaptive.map_or(0, |anchors|anchors.len())as u64).checked_mul(9*128).ok_or("E_LIMIT: sparse adaptive registration hints")?;
+    let available=b.limits.memory_bytes.checked_sub(bytes).ok_or("E_RESOURCE_EXHAUSTED: sparse adaptive registration hints")?;
+    b.with_memory_cap(available,|b|{
     let mut hints=std::collections::BTreeMap::<usize,(i64,[i32;2])>::new();
     if let Some(anchors)=adaptive{
-        let bytes=(anchors.len()as u64).checked_mul(9*128).ok_or("E_LIMIT: sparse adaptive registration hints")?;
-        b.reserve(bytes)?;
         for anchor in anchors{
             b.charge(256,0)?;
             if anchor.margin<=0.||anchor.pixel[0]<0||anchor.pixel[1]<0||anchor.pixel[0]as usize>=w||anchor.pixel[1]as usize>=h{continue;}
@@ -517,6 +518,7 @@ fn displacement_with_regions(s:&warp::Surface<'_>,plane:usize,w:usize,h:usize,lo
         }
     }
     Ok(field)
+    })
 }
 /// Ordinary learned Animation boundary continuation uses the same
 /// reciprocal local motion evidence as the original K06 retimer. The

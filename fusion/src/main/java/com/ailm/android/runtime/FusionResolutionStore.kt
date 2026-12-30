@@ -81,7 +81,7 @@ internal class FusionResolutionStore(
                 (fp.source_modified_ms IS NULL AND fp.updated_at_ms<i.scanned_at_ms) OR
                 (i.size_bytes>0 AND fp.source_size_bytes<>i.size_bytes) OR
                 s.state IN ('pending', 'retry_required', 'failed') OR
-                (s.state IN ('complete', 'review_pending', 'waiting_for_knowledge') AND
+                (s.state IN ('complete', 'review_pending', 'waiting_for_knowledge', 'organization_pending') AND
                  COALESCE(i.modified_at_ms, i.last_modified_ms, 0) <> COALESCE(s.source_modified_at_ms, 0))
             )
         """.trimIndent()

@@ -1428,7 +1428,8 @@ impl NativeSession{
         }
         let _written_memory=held_sources.as_ref().map(|(input,_)|crate::native_program::value_bytes(input,b.limits.memory_bytes,0)
             .and_then(|bytes|self.reserve_external(bytes))).transpose()?;
-        let q=held_sources.as_ref().map(|(input,_)|input).unwrap_or(q);
+        let (held_input,held_pages)=held_sources.map_or((None,None),|(input,sources)|(Some(input),Some(sources)));
+        let q=held_input.as_ref().unwrap_or(q);
         let measured_domain=match profile{"K01"=>"character","K02"=>"methodology","K03"=>"theme","K04"=>"style","K05"=>"artist","K06"=>"motion",_=>unreachable!()};
         if measurement_only&&!manifest.exports.contains_key("knowledge.evolve.measured-domain"){
             return Err("E_UNAVAILABLE: this edition does not own its specialist measurement update law".into())
@@ -2050,7 +2051,7 @@ impl NativeSession{
                 "priorSemanticObservationsRetainedInParent":true,"independentlyAccepted":false,
                 "selectedByMeasuredComparison":no_regression,"intakeBatch":q["intakeBatch"]});
         }
-        let paged_writing=held_sources.as_ref().map(|(_,sources)|sources.iter().filter(|s|s.role=="written").collect::<Vec<_>>()).unwrap_or_default();
+        let paged_writing=held_pages.as_ref().map(|sources|sources.iter().filter(|s|s.role=="written").collect::<Vec<_>>()).unwrap_or_default();
         let mut relations=if paged_writing.is_empty(){crate::knowledge_relations::discover(&q["written"],brief,b)?}
             else{crate::knowledge_relations::discover_loaded(brief,b,&mut FileWritten{sources:&paged_writing})?};
         if !relations.is_null()&&!matches!(profile,"K01"|"K02"|"K03"){
@@ -2282,7 +2283,7 @@ impl NativeSession{
             }
         }
         if let Some(surveys)=q.get("surveys"){data["visualStudy"]["surveys"]=surveys.clone();}
-        if let Some((_,sources))=held_sources.as_ref(){
+        if let Some(sources)=held_pages.as_ref(){
             data["visualStudy"]["writtenStudyTransport"]=json!(WRITTEN_TRANSPORT);
             for role in ["written","meshes"]{
                 if q.get(role).is_some(){data["visualStudy"][role]=written_output(&mut em,sources,role,&mut evidence,b)?;}
@@ -2334,7 +2335,7 @@ impl NativeSession{
         }
         chunks.extend(tracks.into_iter().flatten());
         drop(paged_writing);
-        if let Some((_,sources))=held_sources{for source in sources{chunks.extend(source.pages);}}
+        if let Some(sources)=held_pages{for source in sources{chunks.extend(source.pages);}}
         result["chunks"]=Value::Array(chunks);
         if motion_stage.is_some()&&q.get("motionHostHeapBytes").is_some(){
             // A paged capture's Java source roster is small, but current

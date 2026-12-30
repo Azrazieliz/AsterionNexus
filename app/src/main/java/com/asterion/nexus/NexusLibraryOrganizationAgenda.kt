@@ -137,6 +137,17 @@ internal object NexusLibraryOrganizationAgenda {
             first.getOrNull(i)?.let{add(it)};second.getOrNull(i)?.let{add(it)}
         }}.take(12)
     }
+    /** Receipt reconciliation only: this can finish bookkeeping for a
+     * request issued before the switch was turned off, never dispatch or
+     * resume a new organization mutation. */
+    fun recoverIssued(c:Context,account:String,stop:()->Boolean):Int{
+        val recovery=c.getSharedPreferences("nexus_library_organization_recovery",Context.MODE_PRIVATE)
+        val now=System.currentTimeMillis()
+        if(now-recovery.getLong(account,0L)<15*60_000L||stop())return 0
+        val count=NexusCloudOperations.recoverAutomatic(c,account,stop){!stop()&&it.original.account==account}
+        check(recovery.edit().putLong(account,now).commit())
+        return count
+    }
     fun run(c:Context,account:String,stop:()->Boolean):NexusAutomaticOrganization.Cycle {
         active(stop)
         var scanned=0;var moved=0;var review=0;var deferred=0
@@ -144,23 +155,16 @@ internal object NexusLibraryOrganizationAgenda {
         val registry=NexusRegistry(c)
         val power=com.azrael.pixivdumpsync.AppPower.ticket(c)
         fun stopped()=stop()||Thread.currentThread().isInterrupted||
-            !com.azrael.pixivdumpsync.AppPower.current(c,power)||paused()
+            !com.azrael.pixivdumpsync.AppPower.current(c,power)||paused()||
+            !com.ailm.android.runtime.NexusAutomationPolicy.enabled(c,com.ailm.android.runtime.NexusAutomationPolicy.Feature.ORGANIZATION)
         if(stopped())return NexusAutomaticOrganization.Cycle(0,0,0,0,"Automation paused · progress retained")
-        // Subtitle inference owns an independent durable worker, so lengthy
-        // speech decoding never serializes ordinary organization.
-        runCatching{NexusStandaloneOvestWorker.request(c,account)}
         // Old acknowledged moves may already have left their original
         // directory. Recovery observes durable issued receipts only; it
         // cannot submit a new move. Throttle history traversal separately
         // from the fast metadata continuations.
         val recovery=c.getSharedPreferences("nexus_library_organization_recovery",Context.MODE_PRIVATE)
-        val now=System.currentTimeMillis()
-        if(now-recovery.getLong(account,0L)>=15*60_000L){
-            try{
-                moved+=NexusCloudOperations.recoverAutomatic(c,account,::stopped){!stopped()&&it.original.account==account}
-                check(recovery.edit().putLong(account,now).commit())
-            }catch(failure:Exception){active(::stopped);deferred++}
-        }
+        try{moved+=recoverIssued(c,account,::stopped)}
+        catch(failure:Exception){active(::stopped);deferred++}
         // A primary video can disappear from its old catalogue path after
         // the final rename. Recover the exact issued subtitle-group journal
         // independently of whether that source row remains visible. Give

@@ -145,7 +145,7 @@ pub(crate) fn request(path:&Path,key:Option<&Path>,public:[u8;32],q:&Value,memor
     let operation=text(q,"operation")?;
     if q["schema"]!=SCHEMA||!matches!(operation,"read"|"issue")||!path.is_absolute(){return Err("E_TYPE: private personal Knowledge operation".into());}
     let selectors=q["rows"].as_array().ok_or("E_TYPE: personal conclusion page")?;
-    if selectors.len()>100{return Err("E_LIMIT: personal conclusion page") .into();}
+    if selectors.len()>100{return Err("E_LIMIT: personal conclusion page".into());}
     for row in selectors{selector(row,revision)?;}
     let cancel=AtomicBool::new(false);let mut limits=Limits::signed_construction();limits.memory_bytes=limits.memory_bytes.min(memory);
     let mut b=Budget::new(limits,&cancel);let read_limits=crate::native_storage::limits(b.limits.memory_bytes)?;

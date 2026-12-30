@@ -773,7 +773,7 @@ fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,
                         let newly_selected=material&&focused.contains(name)&&row["step"]==0&&row["acquisition"]["updates"]==0&&
                             row["acquisition"]["evidence"].as_array().is_some_and(Vec::is_empty)&&
                             row["acquisition"]["objectives"].as_array().is_some_and(Vec::is_empty);
-                        !(acquired||newly_selected)||!["tensor","first","second"].iter().all(|key|row[*key]["nativeSpans"].as_array())
+                        !(acquired||newly_selected)||!["tensor","first","second"].iter().all(|key|row[*key]["nativeSpans"].as_array().is_some())
                     })){
                 return Err("E_PERMISSION: omitted Geometry roles require exact complete previously acquired private bank".into());
             }

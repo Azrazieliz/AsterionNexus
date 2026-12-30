@@ -48,7 +48,7 @@ pub(crate) use canvas::literal_direction::selected_training_page as artwork_lite
 #[path="native_methodology_bound_execution.rs"]mod methodology_bound_execution;
 #[path="native_nexus_signed_task.rs"]mod nexus_signed_task;
 #[path="native_animation_sequence.rs"]mod animation_sequence;
-#[path="native_sound_sequence.rs"]mod sound_sequence;
+#[path="native_sound_sequence.rs"]pub(crate) mod sound_sequence;
 #[path="text_specialist_plan.rs"]pub(crate) mod text_specialists;
 #[path="native_sound_riff.rs"]mod sound_riff;
 #[path="native_voice_phrase.rs"]mod voice_phrase;

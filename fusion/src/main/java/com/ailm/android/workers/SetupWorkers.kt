@@ -37,6 +37,7 @@ import androidx.work.workDataOf
 import com.ailm.android.runtime.AutomationStartPolicy
 import com.ailm.android.runtime.AutomationSourcePolicy
 import com.ailm.android.runtime.StandaloneRuntime
+import com.ailm.android.runtime.NexusAutomationPolicy
 
 /** Operates independently of the Activity, including while the screen is off. */
 class AutomationNotificationReceiver : BroadcastReceiver() {
@@ -356,6 +357,8 @@ class LibraryAutomationWorker(
             // queued behind this gate. A cancelled predecessor must not run.
             if (isStopped) return Result.success()
             StandaloneRuntime.initialize(applicationContext)
+            if(!NexusAutomationPolicy.masterEnabled(applicationContext))return Result.success()
+            fun recognitionEnabled()=NexusAutomationPolicy.enabled(applicationContext,NexusAutomationPolicy.Feature.RECOGNITION)
             val requestData = inputData.keyValueMap
             val legacyWorker = GENERATION_KEY !in requestData
             generation = if (legacyWorker) 0L
@@ -541,6 +544,35 @@ class LibraryAutomationWorker(
                 StandaloneRuntime.LibraryDuplicateSlice(false,System.currentTimeMillis()+15*60_000L)
             }else StandaloneRuntime.LibraryDuplicateSlice(false)
             if (!StandaloneRuntime.automationRunIsCurrent(generation)||isStopped) return Result.success()
+            val retainedOrganization=if(!coolingDown&&catalogueHold.isEmpty())try{
+                runInterruptible(Dispatchers.IO){StandaloneRuntime.processRetainedOrganization(generation,checkedAccounts){
+                    isStopped||!StandaloneRuntime.automationRunIsCurrent(generation)
+                }}
+            }catch(cancelled:CancellationException){throw cancelled}
+            catch(failure:Exception){Log.w("AsterionAutomation","Retained organization deferred",failure);StandaloneRuntime.LibraryDuplicateSlice(false)}
+            else StandaloneRuntime.LibraryDuplicateSlice(false)
+            if (!StandaloneRuntime.automationRunIsCurrent(generation)||isStopped) return Result.success()
+            if(!recognitionEnabled()){
+                // Exact fingerprints are shared by quality/rating and duplicate work;
+                // do not require semantic recognition to prepare those originals.
+                val fingerprintEnabled=listOf(NexusAutomationPolicy.Feature.DUPLICATES,NexusAutomationPolicy.Feature.LOW_RATING)
+                    .any{NexusAutomationPolicy.enabled(applicationContext,it)}
+                if(fingerprintEnabled&&!coolingDown&&catalogueHold.isEmpty()){
+                    val independent=runInterruptible(Dispatchers.IO){StandaloneRuntime.prepareIndependentFingerprints(generation,true,checkedAccounts){
+                        isStopped||!StandaloneRuntime.automationRunIsCurrent(generation)||
+                            listOf(NexusAutomationPolicy.Feature.DUPLICATES,NexusAutomationPolicy.Feature.LOW_RATING)
+                                .none{NexusAutomationPolicy.enabled(applicationContext,it)}
+                    }}
+                    if(!StandaloneRuntime.automationRunIsCurrent(generation)||isStopped)return Result.success()
+                    if(independent.more)return continuePass(generation,forceAll,"Recognition disabled; verified fingerprints continue.",
+                        delayMs=if(independent.retryAt>0L)(independent.retryAt-System.currentTimeMillis()).coerceAtLeast(30_000L)else 0L)
+                }
+                // No semantic original is attempted or counted. Independent
+                // work already received its slice without requiring E08.
+                if(retainedOrganization.more||libraryCopies.more||catalogueContinuation||catalogueRetryAt>0L||moreRatingHistory)
+                    return continuePass(generation,forceAll,"Recognition disabled; enabled independent Library work continues.",delayMs=catalogueDelay())
+                return continuePass(generation,forceAll,"Recognition disabled; exact saved recognition position retained.",delayMs=60_000L)
+            }
             if (!AutomationStartPolicy.allowsImageAnalysis(imageDecision)) {
                 // User-authorized Core can still verify originals and find
                 // exact copies while the native semantic Analysis is absent.
@@ -722,8 +754,8 @@ class LibraryAutomationWorker(
                         "Retained catalogue and image checkpoints saved; continuing incremental discovery.",
                         delayMs=catalogueDelay())
                 }
-                if(libraryCopies.more){
-                    return continuePass(generation,forceAll,"Continuing verified Library copies and scoped video observations.")
+                if(libraryCopies.more||retainedOrganization.more){
+                    return continuePass(generation,forceAll,"Continuing enabled independent Library maintenance and retained organization.")
                 }
                 if (!cataloguePrepared && checkedAccounts != null) {
                     // The verified subset is exhausted, not the Library.
@@ -827,14 +859,14 @@ class LibraryAutomationWorker(
             var imagesThisWorker = 0
             var finished = false
             while (!isStopped && StandaloneRuntime.automationRunIsCurrent(generation) &&
-                !StandaloneRuntime.automationPauseRequested() &&
+                !StandaloneRuntime.automationPauseRequested() && recognitionEnabled() &&
                 imagesThisWorker < MAX_IMAGES_PER_WORKER &&
                 SystemClock.elapsedRealtime() - startedAt < SOFT_TIME_SLICE_MS
             ) {
                 val batch = nextBatch(minOf(BATCH_SIZE, MAX_IMAGES_PER_WORKER - imagesThisWorker))
                 if (batch.isEmpty()) { finished = true; break }
                 for (candidate in batch) {
-                    if (isStopped || !StandaloneRuntime.automationRunIsCurrent(generation)) break
+                    if (isStopped || !StandaloneRuntime.automationRunIsCurrent(generation)||!recognitionEnabled()) break
                     val imageId = candidate.imageId
                     if (nativeResourcePressure()) {
                         return deferForResources(imageId)
@@ -987,6 +1019,7 @@ class LibraryAutomationWorker(
             if (!StandaloneRuntime.automationRunIsCurrent(generation))
                 return Result.success()
             if (StandaloneRuntime.automationPauseRequested()) return Result.success()
+            if(!recognitionEnabled())return continuePass(generation,forceAll,"Recognition disabled; exact saved recognition position retained.",delayMs=60_000L)
             if (isStopped) {
                 Log.w("AsterionAutomation", "Worker interrupted: workId=$id stopReason=$stopReason")
                 // Preserve an explicit user Stop; only resume real OS

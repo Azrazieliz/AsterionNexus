@@ -32,6 +32,18 @@ class AsterionApplication:Application() {
         if(Application.getProcessName()==packageName+":model_preview")return
         CrashDiagnostics.install(this)
         if(Application.getProcessName()==packageName){
+            com.ailm.android.runtime.NexusAutomationPolicy.installWake{context,feature->
+                if(com.azrael.pixivdumpsync.AppPower.enabled(context)){
+                    // Wake only the already existing Automation producers.
+                    // Manual Astra and Download jobs have no dependency on
+                    // these controls.
+                    runCatching{com.ailm.android.workers.LibraryAutomationWorker.requestLibraryDiscovery(context)}
+                    if(feature==null||feature==com.ailm.android.runtime.NexusAutomationPolicy.Feature.ORGANIZATION)
+                        runCatching{com.asterion.nexus.NexusOrganizationJob.requestContinuation(context)}
+                    if(feature==null||feature==com.ailm.android.runtime.NexusAutomationPolicy.Feature.LOW_RATING)
+                        runCatching{com.asterion.nexus.NexusInitiativeWorker.nudge(context,"rating-removal")}
+                }
+            }
             com.asterion.nexus.NexusCloudPublication.restoreAsync(this)
             com.asterion.nexus.NexusBackgroundLearningDemand.install(this)
             com.asterion.nexus.NexusInitiativeWorker.install(this)

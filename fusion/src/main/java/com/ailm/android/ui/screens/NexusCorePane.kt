@@ -14,6 +14,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -25,6 +26,7 @@ import com.ailm.android.startup.AppBootstrap
 import com.ailm.android.runtime.StandaloneRuntime
 import com.ailm.android.runtime.AutomationStartPolicy
 import com.ailm.android.runtime.AutomationSourcePolicy
+import com.ailm.android.runtime.NexusAutomationPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
@@ -162,6 +164,35 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
     val context=LocalContext.current
     val state by vm.uiState.collectAsState()
     val info=state.aiOverview
+    val controlScope=rememberCoroutineScope()
+    var controls by remember(context){mutableStateOf(NexusAutomationPolicy.state(context))}
+    var changingControl by remember{mutableStateOf(false)}
+    var controlError by remember{mutableStateOf("")}
+    fun updateControl(feature:NexusAutomationPolicy.Feature?,enabled:Boolean){
+        if(changingControl)return
+        changingControl=true;controlError=""
+        controlScope.launch{
+            try{
+                controls=withContext(Dispatchers.IO){
+                    if(feature==null)NexusAutomationPolicy.setMaster(context,enabled)
+                    else NexusAutomationPolicy.setFeature(context,feature,enabled)
+                }
+                // Compatibility: a saved explicit hold from an older UI
+                // can resume only through exact displayed-generation
+                // admission. Turning the new master on is that intention.
+                if(feature==null&&enabled){
+                    val oldStatus=info["automation_status"]?.toString()
+                    val oldGeneration=(info["automation_generation"] as? Number)?.toLong()
+                    if(oldGeneration!=null&&oldStatus in setOf("paused","stopped")&&
+                        withContext(Dispatchers.IO){StandaloneRuntime.automationOwnerHeld()})
+                        vm.resumeDisplayedLibraryAutomation(context,oldGeneration,checkNotNull(oldStatus))
+                }
+            }
+            catch(e:CancellationException){throw e}
+            catch(_:Exception){controlError="Automation control could not be saved."}
+            finally{changingControl=false}
+        }
+    }
     val status=info["automation_status"]?.toString()
     val running=status in setOf("queued","running","pausing")
     val paused=AutomationStartPolicy.allowsDisplayedResume(status)
@@ -170,7 +201,8 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
     val observedUpdate=info["automation_updated_at_ms"] as? Long
     var restoreWorker by remember(status,generation){mutableStateOf(false)}
     val latestInfo by rememberUpdatedState(info)
-    LaunchedEffect(vm,status,generation){
+    LaunchedEffect(vm,status,generation,controls.master){
+        if(!controls.master){restoreWorker=false;return@LaunchedEffect}
         if(generation==null || status !in setOf("queued","running"))return@LaunchedEffect
         while(true){
             val observed=latestInfo
@@ -185,12 +217,6 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
         }
     }
     val ready=info["automation_readiness_ready"]==true
-    val waitingForKnowledge=info["automation_readiness_deferred_knowledge_reconciliation"]==true
-    val waitingForModel=info["automation_readiness_deferred_model_installation"]==true
-    val waitingForSetup=!ready&&(waitingForKnowledge||waitingForModel)
-    val recognitionMode=info["automation_readiness_recognition_mode"]
-    val ownerAnalysisHeld=recognitionMode=="owner_core_analysis" &&
-        (info["automation_model_wait"]==true || !ready)
     fun count(key:String)=(info["automation_"+key] as? Number)?.toInt()?.coerceAtLeast(0)?:0
     val total=count("total")
     val processed=count("processed")
@@ -200,7 +226,6 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
     val current=count("current_image_id")
     val reviews=(info["automation_pending_decision_count"] as? Number)?.toInt()?.takeIf{it>=0}
     var menu by remember{mutableStateOf(false)}
-    var stopConfirmGeneration by remember{mutableStateOf<Long?>(null)}
     var resumeConfirm by remember{mutableStateOf<Pair<Long,String>?>(null)}
     val notifications=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     fun start(failedOnly:Boolean=false){
@@ -214,6 +239,7 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
     LaunchedEffect(vm){
         while(true){
             vm.refreshAutomationHeartbeat()
+            if(!changingControl)controls=withContext(Dispatchers.IO){NexusAutomationPolicy.state(context)}
             delay(3500L)
         }
     }
@@ -224,7 +250,28 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
            Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 Column(Modifier.weight(1f)){
-                    Text(if(restoreWorker)"Automation interrupted" else AutomationStartPolicy.terminalTitle(info) ?: when(status){
+                    Text("Automation",style=MaterialTheme.typography.titleLarge)
+                    Text(if(controls.master)"Enabled across Library" else "Off · all saved progress retained",
+                        style=MaterialTheme.typography.bodySmall)
+                }
+                Switch(checked=controls.master,enabled=!changingControl,onCheckedChange={updateControl(null,it)})
+            }
+            val features=listOf(
+                NexusAutomationPolicy.Feature.RECOGNITION to "Recognition and learning",
+                NexusAutomationPolicy.Feature.ORGANIZATION to "Organization",
+                NexusAutomationPolicy.Feature.DUPLICATES to "Duplicate cleanup",
+                NexusAutomationPolicy.Feature.JUNK to "Junk cleanup",
+                NexusAutomationPolicy.Feature.LOW_RATING to "Low-rating deletion"
+            )
+            for((feature,label)in features)Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                Text(label,modifier=Modifier.weight(1f))
+                Switch(checked=controls.selected(feature),enabled=!changingControl,onCheckedChange={updateControl(feature,it)})
+            }
+            if(controlError.isNotBlank())Text(controlError,color=MaterialTheme.colorScheme.error)
+            HorizontalDivider()
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                Column(Modifier.weight(1f)){
+                    Text(if(!controls.master)"Automation off" else if(restoreWorker)"Automation interrupted" else AutomationStartPolicy.terminalTitle(info) ?: when(status){
                         null->"Checking Library automation"
                         "running"->"Organising Library"
                         "queued"->when(waitingSource){
@@ -250,7 +297,7 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                 Box{
                     TextButton(onClick={menu=true}){Text("Options")}
                     DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
-                        if(!running&&!paused&&(failed>0||deferred>0))
+                        if(controls.master&&!running&&!paused&&(failed>0||deferred>0))
                             DropdownMenuItem(text={Text("Retry failed or unavailable files")},onClick={menu=false;start(true)})
                         DropdownMenuItem(text={Text("Processing notices")},onClick={menu=false;onRoute("Core:ReviewQueue")})
                         DropdownMenuItem(text={Text("Processing history")},onClick={menu=false;onRoute("Core:Logs")})
@@ -266,14 +313,14 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                     AutomationMetric("Failed",failed)
                     AutomationMetric("Deferred",deferred)
                 }
-            }else if((running&&!restoreWorker)||status==null)LinearProgressIndicator(Modifier.fillMaxWidth().height(3.dp))
+            }else if(controls.master&&((running&&!restoreWorker)||status==null))LinearProgressIndicator(Modifier.fillMaxWidth().height(3.dp))
             if(restoreWorker)Text("Android no longer has this job. Resume keeps your selection and saved progress.",
                 style=MaterialTheme.typography.bodyMedium)
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically){
-                if(restoreWorker&&generation!=null)Button(onClick={vm.restoreAutomationWorker(context,generation)}){Text("Resume")}
-                else if(status==null || (paused&&generation==null))
+                if(controls.master&&restoreWorker&&generation!=null)Button(onClick={vm.restoreAutomationWorker(context,generation)}){Text("Resume")}
+                else if(controls.master&&(status==null || (paused&&generation==null)))
                     TextButton(onClick={vm.refreshAutomationHeartbeat()}){Text("Refresh status")}
-                else if(!running)Button(onClick={
+                else if(controls.master&&!running)Button(onClick={
                     if(paused&&generation!=null) {
                         if(status=="paused")vm.resumeDisplayedLibraryAutomation(context,generation,status)
                         else resumeConfirm=generation to status
@@ -283,32 +330,20 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                     Text(if(reviews==null||reviews==0)"Review" else "Review · $reviews")
                 }
             }
-            if(generation!=null && (AutomationStartPolicy.allowsDisplayedPause(status) || AutomationStartPolicy.allowsDisplayedStop(status))){
-                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                    if(AutomationStartPolicy.allowsDisplayedPause(status))
-                        OutlinedButton(onClick={vm.pauseLibraryAutomation(context,generation)}){Text("Pause")}
-                    if(AutomationStartPolicy.allowsDisplayedStop(status))
-                        OutlinedButton(onClick={stopConfirmGeneration=generation}){Text("Stop")}
-                }
-            }
-            if(AutomationSourcePolicy.ownerRetryAvailable(info)&&!restoreWorker&&generation!=null&&observedUpdate!=null){
+            if(controls.master&&AutomationSourcePolicy.ownerRetryAvailable(info)&&!restoreWorker&&generation!=null&&observedUpdate!=null){
                 TextButton(onClick={vm.retryAutomationSource(context,generation,observedUpdate)}){
                     Text("Retry source access now")
                 }
             }
-            if(ownerAnalysisHeld)Text("Waiting for the exact approved Analysis edition. Your progress is kept.",
-                style=MaterialTheme.typography.bodySmall)
-            else if(ready) when(recognitionMode){
-                "native_e08"->Text("Asterion Identification · E08",style=MaterialTheme.typography.bodySmall)
-                "owner_core_analysis"->Text("Your approved Asterion Analysis is selected",style=MaterialTheme.typography.bodySmall)
-                "wd_vit_fallback"->Text("Using Core’s WD ViT artwork classifier.",
-                    style=MaterialTheme.typography.bodySmall)
-                else->Unit
+            if(controls.permits(NexusAutomationPolicy.Feature.RECOGNITION)){
+                if(ready)Text("Asterion E08 · signed K07",style=MaterialTheme.typography.bodySmall)
+                else Text("Waiting for native recognition or Knowledge readiness. Saved progress retained.",style=MaterialTheme.typography.bodySmall)
             }
+           }
            }
           }
         }
-        if(current>0&&running&&!restoreWorker&&waitingSource==null)item{
+        if(controls.permits(NexusAutomationPolicy.Feature.RECOGNITION)&&current>0&&running&&!restoreWorker&&waitingSource==null)item{
             val row by produceState<Map<String,Any>?>(null,current){
                 value=withContext(Dispatchers.IO){runCatching{StandaloneRuntime.searchByImageId(current)}.getOrNull()}
             }
@@ -353,14 +388,7 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
             }){Text("Resume")}},
             dismissButton={TextButton(onClick={resumeConfirm=null}){Text("Not now")}})
     }
-    stopConfirmGeneration?.let{expected->
-        AlertDialog(onDismissRequest={stopConfirmGeneration=null},title={Text("Stop organisation?")},
-            text={Text("Completed work and saved checkpoints are retained.")},
-            confirmButton={TextButton(onClick={
-                stopConfirmGeneration=null;vm.stopLibraryAutomation(context,expected)
-            }){Text("Stop")}},
-            dismissButton={TextButton(onClick={stopConfirmGeneration=null}){Text("Continue")}})
-    }
+
 }
 
 @Composable

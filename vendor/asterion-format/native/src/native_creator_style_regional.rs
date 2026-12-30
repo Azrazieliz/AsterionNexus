@@ -64,7 +64,7 @@ pub(super) fn extend(context:&Value,report:&mut Value,b:&mut Budget,c:&AtomicBoo
     if !matches!(report["schema"].as_str(),Some("asterion.creator-style-reference-synthesis/2"|"asterion.creator-style-reference-synthesis/3"))||
         report["fitOriginalGroupsDisjoint"]!=true{return Ok(())}
     let Some(fit)=report["fitSources"].as_array()else{return Ok(())};
-    let Some(held)=report["heldoutRoot"].as_str()else{return Ok(())};
+    let Some(held)=report["heldoutRoot"].as_str().map(str::to_owned)else{return Ok(())};
     let mut lookup=BTreeMap::new();let mut duplicate=BTreeSet::new();
     for row in context["task"]["evidence"].as_array().into_iter().flatten(){b.charge(1,c)?;
         if let Some(root)=row["root"].as_str(){if lookup.insert(root,row).is_some(){duplicate.insert(root);}}}
@@ -79,8 +79,8 @@ pub(super) fn extend(context:&Value,report:&mut Value,b:&mut Budget,c:&AtomicBoo
             match size.and_then(|n|b.reserve(n)){Ok(())=>pair_sources.push(actual.clone()),Err(e)if !c.load(std::sync::atomic::Ordering::Relaxed)&&["E_RESOURCE","E_BUDGET","E_LIMIT"].iter().any(|k|e.to_string().starts_with(k))=>{pairwise=false;},Err(e)=>return Err(e)}}
         for (role,observation) in actual{roles.entry(role).or_default().push(observation);}
     }
-    let held_values=if let Some(row)=lookup.get(held).filter(|_|report["heldoutSource"].is_object()){
-        source(row,held,&report["heldoutSource"]["surveyDigest"],pairwise,b,c)?
+    let held_values=if let Some(row)=lookup.get(held.as_str()).filter(|_|report["heldoutSource"].is_object()){
+        source(row,&held,&report["heldoutSource"]["surveyDigest"],pairwise,b,c)?
     }else{BTreeMap::new()};
     let mut relations=Vec::new();
     for ((role,label),sources) in roles{
@@ -110,7 +110,7 @@ pub(super) fn extend(context:&Value,report:&mut Value,b:&mut Budget,c:&AtomicBoo
         "scope":"acquired role aperture minus disjoint surrounding original-resolution survey cells"});
     report["schema"]=json!("asterion.creator-style-reference-synthesis/4");
     if pairwise{
-        let proposed=b.with_live_scope(|b|paired(&pair_sources,&held_values,held,b,c));
+        let proposed=b.with_live_scope(|b|paired(&pair_sources,&held_values,&held,b,c));
         match proposed{Ok(Some(value))=>{let n=crate::native_program::value_bytes(&value,b.max_bytes,0)?;if b.reserve(n+256).is_ok(){report["pairedRoleAppearance"]=value;}},Ok(None)=>{},
             Err(e) if !c.load(std::sync::atomic::Ordering::Relaxed)&&["E_RESOURCE","E_BUDGET","E_LIMIT"].iter().any(|k|e.to_string().starts_with(k))=>{},Err(e)=>return Err(e)}
     }

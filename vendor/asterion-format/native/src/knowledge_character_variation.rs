@@ -85,10 +85,10 @@ fn compare_case(incumbent:&Value,candidate:&Value,view:Option<&Value>,survey:Opt
 }
 fn verify_control<'a>(control:&'a Value,identity:&str,series:&str)->Result<(&'a str,bool)>{
     let proof=&control["proof"];let sha=hash(&proof["sha"])?;let _=hash(&proof["receiptProof"])?;
-    if proof["ownerConfirmed"]!=true||control["original"]["sha256"]!=sha||control["survey"]["sha256"]!=sha||proof["series"]!=series{return Err("E_EVIDENCE: exact independently reviewed Character source identity") .into();}
+    if proof["ownerConfirmed"]!=true||control["original"]["sha256"]!=sha||control["survey"]["sha256"]!=sha||proof["series"]!=series{return Err("E_EVIDENCE: exact independently reviewed Character source identity".into());}
     let id=crate::operative::field(proof,"character")?;
     match proof["characterStudyRole"].as_str(){Some("heldout-positive") if id==identity=>Ok((sha,true)),Some("heldout-negative") if base_id(id)!=base_id(identity)=>Ok((sha,false)),
-        _=>Err("E_EVIDENCE: exact withheld same or distinct canonical Character") .into()}
+        _=>Err("E_EVIDENCE: exact withheld same or distinct canonical Character".into())}
 }
 pub(super) fn evaluate(incumbent:&Value,candidate:&Value,previous:&Value,input:&Value,authority:&str,revision:&str,source_sha:&str,b:&mut Budget<'_>)->Result<Value>{
     let proof=input["characterStudyEvidence"].as_array().ok_or("E_EVIDENCE: independently confirmed Character study roster")?;
@@ -102,13 +102,13 @@ pub(super) fn evaluate(incumbent:&Value,candidate:&Value,previous:&Value,input:&
     let identity=crate::operative::field(first,"character")?;let series=crate::operative::field(first,"series")?;
     for row in proof{
         b.branch()?;let sha=hash(&row["sha"])?;let _=hash(&row["receiptProof"])?;
-        if row["ownerConfirmed"]!=true||row["series"]!=series||!used.insert(sha)||all_old.contains(sha)||held.contains(sha){return Err("E_EVIDENCE: new independently confirmed distinct Character roster") .into();}
+        if row["ownerConfirmed"]!=true||row["series"]!=series||!used.insert(sha)||all_old.contains(sha)||held.contains(sha){return Err("E_EVIDENCE: new independently confirmed distinct Character roster".into());}
         let id=crate::operative::field(row,"character")?;
         match row["characterStudyRole"].as_str(){
             Some("teaching-positive") if id==identity=>{teaching.insert(sha);},
             Some("heldout-positive") if id==identity=>{let pin=&row["downstreamK01"];if pin["namespace"]!=authority||pin["revision"]!=revision||pin["sha256"]!=source_sha{
                 return Err("E_EVIDENCE: withheld positive requires actual downstream use of exact incumbent K01".into());}positive+=1;},
-            Some("heldout-negative") if base_id(id)!=base_id(identity)=>{if !distinct_negative.insert(base_id(id)){return Err("E_EVIDENCE: distinct independently confirmed alternative Characters") .into();}},
+            Some("heldout-negative") if base_id(id)!=base_id(identity)=>{if !distinct_negative.insert(base_id(id)){return Err("E_EVIDENCE: distinct independently confirmed alternative Characters".into());}},
             _=>return Err("E_EVIDENCE: exact Character study role".into())
         }
     }

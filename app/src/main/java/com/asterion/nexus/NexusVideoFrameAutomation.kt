@@ -1,5 +1,8 @@
 package com.asterion.nexus
 
+import com.ailm.android.runtime.NexusAutomationPolicy
+import com.ailm.android.runtime.NexusAutomationPolicy.Feature
+
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
@@ -1121,7 +1124,9 @@ internal object NexusVideoFrameAutomation {
                         if(model!=null&&!allCohortCurrent(sourceMembers))model=null
                         return model to sourceMembers.toList()
                     }
-                    val initialFit=fitPopulation()
+                    fun recognitionEnabled()=NexusAutomationPolicy.enabled(c,Feature.RECOGNITION)
+                    val initialFit=if(recognitionEnabled())fitPopulation().takeIf{recognitionEnabled()}?: (null to emptyList<Member>())
+                        else null to emptyList<Member>()
                     var model=initialFit.first
                     var sourceMembers=initialFit.second
                     var contextFitAttempted=runCatching{store.appearance(account,member,observer.key)?.count?.let{it>=3}==true}.getOrDefault(true)
@@ -1131,7 +1136,7 @@ internal object NexusVideoFrameAutomation {
                     while(true){
                         // A rights/revision correction invalidates transfer at
                         // the next actual observation, not after a full pass.
-                        if(model!=null&&!allCohortCurrent(sourceMembers)){
+                        if(model!=null&&(!recognitionEnabled()||!allCohortCurrent(sourceMembers))){
                             model=null
                             store.prepareStudy(account,member,observer.key,identity,store.previous(account,member,observer.key),null)
                         }
@@ -1159,7 +1164,7 @@ internal object NexusVideoFrameAutomation {
                         check(member.matches(selected)&&selected.account==account&&active())
                         verifyCurrent()
                         val bracket=store.bracket(account,member,observer.key,ordinal)
-                        val moments=if(bracket==null)null else try{
+                        val moments=if(bracket==null||!recognitionEnabled())null else try{
                             val previous=store.temporalMoments(account,member,observer.key)
                             checkedMoments(residual("temporalResidualObserve",JSONObject().put("left",bracket.first).put("middle",sample)
                                 .put("right",bracket.second).put("prior",previous?:JSONObject.NULL)),sample,previous,observer.key)
@@ -1170,8 +1175,9 @@ internal object NexusVideoFrameAutomation {
                             model=null
                             store.prepareStudy(account,member,observer.key,identity,store.previous(account,member,observer.key),null)
                         }
-                        val updated=store.recordSample(account,member,observer.key,identity,sample,moments,exactModel)
-                        try{store.advanceAppearance(account,member,observer.key,updated,active=active)}
+                        val updated=store.recordSample(account,member,observer.key,identity,sample,moments.takeIf{recognitionEnabled()},exactModel?.takeIf{recognitionEnabled()})
+                        try{if(recognitionEnabled())store.advanceAppearance(account,member,observer.key,updated,active={active()&&recognitionEnabled()})
+                            else store.deferAppearance(account,member,observer.key,updated)}
                         catch(failure:Exception){
                             if(!active()||failure is OperationCanceledException||failure is InterruptedException)throw failure
                             runCatching{store.deferAppearance(account,member,observer.key,updated)}
@@ -1182,11 +1188,11 @@ internal object NexusVideoFrameAutomation {
                         // held-source fit instead of waiting for a future
                         // resume. Never replace an accepted fit merely
                         // because a different donor set is available.
-                        if(active()&&model==null&&!contextFitAttempted&&
+                        if(active()&&recognitionEnabled()&&model==null&&!contextFitAttempted&&
                             runCatching{store.appearance(account,member,observer.key)?.count?.let{it>=3}==true}.getOrDefault(false)){
                             contextFitAttempted=true
                             val repaired=fitPopulation()
-                            if(repaired.first!=null){
+                            if(repaired.first!=null&&recognitionEnabled()){
                                 model=repaired.first;sourceMembers=repaired.second
                                 store.prepareStudy(account,member,observer.key,identity,updated,model)
                             }
@@ -1574,14 +1580,16 @@ internal object NexusVideoFrameAutomation {
      * source independently of whether a native video model is available.
      * Sampled-frame advisory suggestions never enter this mutation path. */
     private fun cleanExplicitJunk(c:Context,accounts:List<String>,signal:CancellationSignal,active:()->Boolean):Slice{
+        fun junkActive()=active()&&NexusAutomationPolicy.enabled(c,Feature.JUNK)
+        if(!junkActive())return Slice(false)
         var more=false;var pending=false
         Store(c).use{store->
             for(account in accounts){
-                if(!active())break
+                if(!junkActive())break
                 val labels=store.dueExplicitCleanup(account,System.currentTimeMillis())
                 more=more||labels.size==4
                 for(label in labels){
-                    if(!active())break
+                    if(!junkActive())break
                     var done=false
                     try{
                         val proof=p.digest("owner-confirmed-junk:"+label.event+":"+label.source)
@@ -1594,9 +1602,9 @@ internal object NexusVideoFrameAutomation {
                         if(junkSourceKey(remote,label.sha)!=label.source)continue
                         val selected=FgTeraboxSearchIndex.currentExactObjectLocation(c,account,remote.fsId,remote.bytes,remote.md5)?:continue
                         val uri=FgTeraboxDocumentsProvider.uriForAccountSelection(account,selected)
-                        fun current()=active()&&store.junkCurrent(account,label.source)==(label.event to "junk")
+                        fun current()=junkActive()&&store.junkCurrent(account,label.source)==(label.event to "junk")
                         if(current())done=NexusCloudOperations.deleteAutomaticallyVerified(c,uri,remote,proof,
-                            NexusCloudOperations.Cleanup("junk",label.sha),{!active()},::current).state=="DELETED"
+                            NexusCloudOperations.Cleanup("junk",label.sha),{!junkActive()},::current).state=="DELETED"
                     }catch(cancel:OperationCanceledException){throw cancel}
                     catch(failure:Exception){if(!active()||failure is InterruptedException)throw failure}
                     finally{store.cleanupResult(label,done);pending=pending||!done}
@@ -1611,7 +1619,10 @@ internal object NexusVideoFrameAutomation {
         val finished=AtomicBoolean(false)
         val signal=CancellationSignal()
         val power=com.azrael.pixivdumpsync.AppPower.ticket(c)
-        fun active()=!signal.isCanceled&&!owner.isInterrupted&&keepGoing()&&com.azrael.pixivdumpsync.AppPower.current(c,power)
+        fun recognitionEnabled()=NexusAutomationPolicy.enabled(c,Feature.RECOGNITION)
+        fun junkEnabled()=NexusAutomationPolicy.enabled(c,Feature.JUNK)
+        fun active()=!signal.isCanceled&&!owner.isInterrupted&&keepGoing()&&com.azrael.pixivdumpsync.AppPower.current(c,power)&&
+            (recognitionEnabled()||junkEnabled())
         val watcher=kotlin.concurrent.thread(name="e08-frame-stop",isDaemon=true){
             while(!finished.get()){
                 if(!runCatching{active()}.getOrDefault(false)){signal.cancel();break}
@@ -1621,6 +1632,7 @@ internal object NexusVideoFrameAutomation {
         try{
             if(!active())return Slice(false)
             val explicit=cleanExplicitJunk(c,accounts,signal,::active)
+            if(!NexusAutomationPolicy.enabled(c,Feature.RECOGNITION)&&!NexusAutomationPolicy.enabled(c,Feature.JUNK))return explicit
             val observer=try{retained(c,signal)}catch(e:OperationCanceledException){return Slice(false)}
                 catch(_:Exception){return Slice(explicit.more,listOf(explicit.retryAt,System.currentTimeMillis()+15*60_000L).filter{it>0}.minOrNull()?:0L)}
             if(observer==null)return explicit
@@ -1640,9 +1652,10 @@ internal object NexusVideoFrameAutomation {
                         FgTeraboxSearchIndex(c,provider,account,null).use{index->
                             val frontier=index.artworkIntakeFrontier()
                             if(frontier.generation<=0)return@use
+                            if(recognitionEnabled()){
                             if(store.seedPreference(account,observer.key))more=true
                             store.nextPreference(account,observer.key)?.let{row->
-                                fun valid()=active()&&allowed(row.member,excluded(account))&&
+                                fun valid()=active()&&recognitionEnabled()&&allowed(row.member,excluded(account))&&
                                     index.duplicateMemberCurrent(frontier.generation,row.member.path,row.member.id,row.member.bytes,row.member.modified,row.member.md5)
                                 try{
                                     store.preferenceResult(account,observer.key,row,transferPreference(c,account,observer,store,row,signal,::valid))
@@ -1654,9 +1667,9 @@ internal object NexusVideoFrameAutomation {
                             store.preferenceRetry(account,observer.key)?.let{next->if(next<=System.currentTimeMillis())more=true else retry(next)}
                             store.nextAppearance(account,observer.key)?.let{(member,summary)->
                                 try{
-                                    if(active()&&allowed(member,excluded(account))&&index.duplicateMemberCurrent(frontier.generation,
+                                    if(active()&&recognitionEnabled()&&allowed(member,excluded(account))&&index.duplicateMemberCurrent(frontier.generation,
                                         member.path,member.id,member.bytes,member.modified,member.md5)){
-                                        store.advanceAppearance(account,member,observer.key,summary,active=::active)
+                                        store.advanceAppearance(account,member,observer.key,summary,active={active()&&recognitionEnabled()})
                                         if(store.nextAppearance(account,observer.key)!=null)more=true
                                     }else store.deferAppearance(account,member,observer.key,summary)
                                 }catch(failure:Exception){
@@ -1666,7 +1679,7 @@ internal object NexusVideoFrameAutomation {
                             }
                             store.appearanceRetry(account,observer.key)?.let{retry(it)}
                             store.dueLesson(account,observer.key,System.currentTimeMillis())?.let{lesson->
-                                fun lessonCurrent()=active()&&allowed(lesson.member,excluded(account))&&
+                                fun lessonCurrent()=active()&&recognitionEnabled()&&allowed(lesson.member,excluded(account))&&
                                     index.duplicateMemberCurrent(frontier.generation,lesson.member.path,lesson.member.id,lesson.member.bytes,lesson.member.modified,lesson.member.md5)
                                 try{
                                     if(!active())throw OperationCanceledException()
@@ -1693,24 +1706,26 @@ internal object NexusVideoFrameAutomation {
                                     store.finishLesson(account,observer.key,lesson,null,System.currentTimeMillis()+15*60_000L)
                                 }
                             }
+                            }
                             // Experimental calibration must not interrupt
                             // unrelated ordinary video observation.
                             for(profile in JUNK_PROFILES){
+                            if(!junkEnabled())break
                             val junkStudyDone=try {
-                                evaluateJunkStudy(c,account,profile,observer,store,index,frontier.generation,policy,signal,::active){allowed(it,excluded(account))}
+                                evaluateJunkStudy(c,account,profile,observer,store,index,frontier.generation,policy,signal,{active()&&junkEnabled()}){allowed(it,excluded(account))}
                             }catch(failure:Exception){
                                 if(!active()||failure is OperationCanceledException||failure is InterruptedException)throw failure
                                 false
                             }
                             if(!junkStudyDone)retry(System.currentTimeMillis()+15*60_000L)
                             else try{
-                                if(suggestJunkSlice(c,account,profile,observer,store,index,frontier.generation,{excluded(account)},signal,::active))more=true
+                                if(suggestJunkSlice(c,account,profile,observer,store,index,frontier.generation,{excluded(account)},signal,{active()&&junkEnabled()}))more=true
                             }catch(failure:Exception){
                                 if(!active()||failure is OperationCanceledException||failure is InterruptedException)throw failure
                                 retry(System.currentTimeMillis()+15*60_000L)
                             }
                             }
-                            store.lessonRetry(account,observer.key)?.let{next->if(next<=System.currentTimeMillis())more=true else retry(next)}
+                            if(recognitionEnabled())store.lessonRetry(account,observer.key)?.let{next->if(next<=System.currentTimeMillis())more=true else retry(next)}
                             var work=store.next(account,observer.key,System.currentTimeMillis())
                             if(work==null){
                                 val edge=store.edge(account,frontier.generation,policy,observer.key)

@@ -779,7 +779,7 @@ impl NativeSession{
     fn attach_automatic_recognition_context(&mut self,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
         // Reopen only policies already signed for this receiver and mounted
         // by the host. Library discovery grants no cross-package authority.
-        for ((namespace,revision),grant) in self.context_grants(None,b)?{
+        for ((namespace,revision),grant) in self.context_grants(None,None,b)?{
             b.check()?;
             let Some(reader)=self.pinned_sources.get(&(namespace.clone(),revision.clone()))else{continue;};
             if !matches!(reader.manifest().manifest.profile,Some(Profile::Knowledge(1|7))){continue;}

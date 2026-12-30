@@ -349,7 +349,7 @@ impl NativeSession{
         if owner==self.source.namespace()||head.authority()!=AuthorityState::Authorized||head.manifest().manifest.profile.is_none(){
             return Err("E_AUTHORITY: independently owned trusted derivative required for a contextual clip".into());
         }
-        let mut grants=self.context_grants(Some(&owner),b)?;
+        let mut grants=self.context_grants(Some(&owner),None,b)?;
         if grants.is_empty(){return Err("E_PERMISSION: no independently signed contextual lease for this file and receiver revision".into());}
         let selected=if let Some(revision)=q["sourceRevision"].as_str(){
             Digest::from_str(revision)?;revision.to_owned()

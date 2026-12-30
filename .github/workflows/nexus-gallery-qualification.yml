@@ -76,3 +76,27 @@ jobs:
             rounder/build/test-results/testDebugUnitTest/
           if-no-files-found: ignore
           retention-days: 7
+  native-source-verification:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[gallery-qualify]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: "1"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Confirm exact committed native source
+        run: |
+          python3 scripts/admit_asterion_runtime.py check-source "$PWD"
+          git ls-tree HEAD vendor/asterion-format
+      - name: Install pinned host Rust toolchain for source qualification
+        run: rustup toolchain install 1.101.0 --profile minimal
+      - name: Typecheck actual native library with its locked dependencies
+        working-directory: vendor/asterion-format/native
+        run: cargo +1.101.0 check --locked --lib -j1
+      - name: Keep source and device qualification distinct
+        if: always()
+        run: echo 'Host native library typechecking does not qualify an Android AAR, QAIRT acceleration, signed knowledge, or physical-device behavior.' >> "$GITHUB_STEP_SUMMARY"

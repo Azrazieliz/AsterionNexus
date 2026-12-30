@@ -723,12 +723,13 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
                         if position_support.get(i)==Some(&true){positioned_cells+=1;}}
                     else{semantic_support.values[i]=0.;}}
                 additions.insert(stochastic_detail::SEMANTIC,features);additions.insert(stochastic_detail::SEMANTIC_SUPPORT,record(&semantic_support.shape,semantic_support.values)?);
+                let global_position=(positioned_cells>0).then(||json!({"schema":stochastic_detail::POSITION_POLICY,
+                    "actualObservedPositionCells":positioned_cells,"sourceScale":original["artworkScale"],"originalSha256":hash,
+                    "sourceWindow":original["window"],"exactOriginalPlane":true,"claimsCanonicalTruth":false}));
                 row["artworkIndependentDetailObservation"]["semanticCondition"]=json!({"schema":stochastic_detail::SEMANTIC_POLICY,
                     "actualSourceCellsWithContext":active,"wholeOriginalContext":whole||!ordinary_controls.is_empty(),"unalignedLocalContextExcluded":!local,"originalTargetUnchanged":true});
-                if positioned_cells>0{
-                    row["artworkIndependentDetailObservation"]["semanticCondition"]["globalDetailPosition"]=json!({"schema":stochastic_detail::POSITION_POLICY,
-                        "actualObservedPositionCells":positioned_cells,"sourceScale":original["artworkScale"],"originalSha256":hash,
-                        "sourceWindow":original["window"],"exactOriginalPlane":true,"claimsCanonicalTruth":false});
+                if let Some(position)=global_position{
+                    row["artworkIndependentDetailObservation"]["semanticCondition"]["globalDetailPosition"]=position;
                 }
                 if !ordinary_controls.is_empty(){
                     row["artworkIndependentDetailObservation"]["ordinaryCompositionControls"]=json!({"schema":composition::POLICY,

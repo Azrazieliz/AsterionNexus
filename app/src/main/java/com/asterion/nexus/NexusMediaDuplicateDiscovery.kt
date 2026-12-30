@@ -211,6 +211,9 @@ internal object NexusMediaDuplicateDiscovery {
                             fun valid(member:Member)=keepGoing()&&allowed(member,excluded(account))&&
                                 index.duplicateMemberCurrent(frontier.generation,member.path,member.id,member.bytes,member.modified,member.md5)
                             if(!valid(m)){
+                                // A paused switch is not proof of departure.
+                                // Preserve the exact pending member and its keyset.
+                                if(!keepGoing())return Slice(false)
                                 if(frontier.complete)db.delete("members","scope=? AND id=? AND path=?",arrayOf(account,m.id.toString(),m.path))
                                 else db.execSQL("UPDATE members SET retry_at=? WHERE scope=? AND id=?",arrayOf(now+15*60_000L,account,m.id))
                             }else{
@@ -218,12 +221,14 @@ internal object NexusMediaDuplicateDiscovery {
                                     arrayOf(account,family(m),m.stem,after.toString(),m.id.toString())).use{q->buildList{while(q.moveToNext())add(q.getLong(0))}}
                                 val sameSource=NexusDownloadV11Store(c).use{it.mediaDuplicatePeers(account,m.id,m.bytes,m.md5,after,64)}
                                 val next=(sameName+sameSource).distinct().sorted().firstOrNull()
+                                if(!keepGoing())return Slice(false)
                                 if(next==null)db.execSQL("UPDATE members SET complete=1 WHERE scope=? AND id=?",arrayOf(account,m.id))
                                 else{
                                     val other=db.rawQuery("SELECT $fields FROM members WHERE scope=? AND id=?",arrayOf(account,next.toString())).use{q->
                                         if(q.moveToFirst())Member.row(q)else null}
                                     val done=try{other==null||!valid(other)||evaluate(c,db,m,other){valid(m)&&valid(other)}}
                                         catch(failure:Exception){if(!keepGoing()||failure is InterruptedException)throw failure;false}
+                                    if(!keepGoing())return Slice(false)
                                     if(done)db.execSQL("UPDATE members SET after_peer=?,retry_at=0 WHERE scope=? AND id=? AND after_peer=?",
                                         arrayOf(next,account,m.id,after))
                                     else db.execSQL("UPDATE members SET retry_at=? WHERE scope=? AND id=?",arrayOf(now+15*60_000L,account,m.id))
