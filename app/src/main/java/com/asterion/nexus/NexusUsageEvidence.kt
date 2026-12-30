@@ -1,0 +1,216 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import android.net.Uri
+import android.os.SystemClock
+import com.openlocal.office.core.FgTeraboxDocumentsProvider
+import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.Executors
+
+/** Actual local owner-interface interactions, not ratings. A direct
+ * selection, progress, replay or repeated visit can mean inspection,
+ * reference gathering, correction or enjoyment. This ledger never calls
+ * rating/statement ingress merely because a viewer was opened. */
+internal object NexusUsageEvidence {
+    private val digest=Regex("[0-9a-f]{64}")
+    private val surfaces=setOf("image","book","video","audio")
+    private val actions=setOf("choose","view-interaction","advance","seek","replay","play","progress","finish")
+    private val writer=Executors.newSingleThreadExecutor{r->Thread(r,"nexus-local-usage").apply{isDaemon=true}}
+    private val stampGuard=Any()
+    private val recent=object:LinkedHashMap<String,Long>(64,.75f,true){
+        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,Long>?)=size>512
+    }
+    private fun hash(value:String)=MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString(""){"%02x".format(it)}
+    @JvmStatic fun session():String=UUID.randomUUID().toString()
+    private data class Ref(val key:String,val sha:String?,val account:String?,val id:Long,val bytes:Long,
+                           val modified:Long,val md5:String?,val path:String?)
+    private class Store(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus_local_usage.sqlite",null,1){
+        override fun onCreate(db:SQLiteDatabase){
+            db.execSQL("""CREATE TABLE source(key TEXT PRIMARY KEY,sha TEXT,account TEXT,id INTEGER NOT NULL,
+                bytes INTEGER NOT NULL,modified INTEGER NOT NULL,md5 TEXT,path TEXT)""")
+            db.execSQL("""CREATE TABLE visit(ref TEXT NOT NULL,session TEXT NOT NULL,surface TEXT NOT NULL,
+                first INTEGER NOT NULL,last INTEGER NOT NULL,actions INTEGER NOT NULL DEFAULT 0,
+                chosen INTEGER NOT NULL DEFAULT 0,replays INTEGER NOT NULL DEFAULT 0,
+                progress INTEGER NOT NULL DEFAULT 0,last_position INTEGER NOT NULL DEFAULT -1,
+                last_elapsed INTEGER NOT NULL DEFAULT -1,playing INTEGER NOT NULL DEFAULT 0,
+                duration INTEGER NOT NULL DEFAULT 0,furthest INTEGER NOT NULL DEFAULT 0,finished INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(ref,session,surface)) WITHOUT ROWID""")
+            db.execSQL("CREATE INDEX usage_recent ON visit(last,ref)")
+            db.execSQL("CREATE INDEX usage_sha ON source(sha)")
+            db.execSQL("""CREATE TABLE disposition(sha TEXT PRIMARY KEY,kind TEXT NOT NULL,stamp INTEGER NOT NULL,
+                event TEXT)""")
+            db.execSQL("CREATE TABLE frontier(slot TEXT PRIMARY KEY,after_key TEXT NOT NULL)")
+        }
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("Unknown local usage schema")
+    }
+    private fun exact(c:Context,uri:Uri):Ref?=runCatching{
+        val local=NexusPlaybackHistory.retainedSha(c,uri)
+        if(local!=null&&digest.matches(local)&&NexusRegistry(c).find(local)!=null)
+            return@runCatching Ref("sha:$local",local,null,0,0,0,null,null)
+        if(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY)return@runCatching null
+        val file=FgTeraboxDocumentsProvider.scopedFile(uri)
+        val p=FgTeraboxDocumentsProvider.revisionForUri(uri)?:return@runCatching null
+        val md5=p.md5?:return@runCatching null
+        require(file.path==p.path&&file.size==p.size&&p.objectId>0&&p.size>0&&p.modified>0)
+        val key="cloud:"+hash(listOf(file.scope,p.objectId,p.size,p.modified,md5).joinToString(":"))
+        Ref(key,null,file.scope,p.objectId,p.size,p.modified,md5,p.path)
+    }.getOrNull()
+    private fun exactRetainedSha(c:Context,sha:String):Ref?=
+        if(digest.matches(sha)&&NexusRegistry(c).find(sha)!=null)Ref("sha:$sha",sha,null,0,0,0,null,null)else null
+    private fun resolved(c:Context,r:Ref):String?{
+        if(r.sha!=null)return r.sha.takeIf{digest.matches(it)&&NexusRegistry(c).find(it)!=null}
+        val account=r.account?:return null
+        if(!com.openlocal.office.core.FgTeraboxClient.retainedScopeActive(c,account))return null
+        val reg=NexusRegistry(c);val row=reg.remote(account,r.id)?:return null
+        // A verified relocation may preserve the content identity; a
+        // filename, identity guess or same-size replacement cannot.
+        if(row.length!=r.bytes||!row.md5.equals(r.md5,true)||!reg.hasVerifiedCloudLocation(row))return null
+        return row.sha256.takeIf(digest::matches)
+    }
+    private fun throttle(ref:String,session:String,action:String,elapsed:Long):Boolean=synchronized(stampGuard){
+        if(action !in setOf("view-interaction","advance"))return@synchronized false
+        val key="$ref:$session:$action"
+        val prior=recent[key]
+        if(prior!=null&&elapsed>=prior&&elapsed-prior<1000L)return@synchronized true
+        recent[key]=elapsed;false
+    }
+    /** A seek, restore, buffering pause or automatic playback never
+     * becomes measured forward engagement. No time-based rating is derived. */
+    internal fun naturalProgress(prior:SamplePoint?,current:SamplePoint):Long{
+        if(prior==null||!prior.playing||!current.playing||prior.position<0||current.position<prior.position)return 0
+        val elapsed=current.elapsed-prior.elapsed;val moved=current.position-prior.position
+        return if(elapsed>0&&elapsed<=60_000L&&moved in 1..(elapsed*2L+500L))minOf(moved,elapsed)else 0L
+    }
+    data class SamplePoint(val position:Long,val elapsed:Long,val playing:Boolean)
+    /** A meaningful interaction is an actual UI-originated selection or
+     * deliberate gesture. Callers must never use this for automation,
+     * restored offsets, recommendations or automatic queue progression. */
+    @JvmStatic fun observe(c:Context,uri:Uri?,exactSha:String?,surface:String,action:String,session:String,
+                           position:Long,duration:Long,playing:Boolean){
+        if(surface !in surfaces||action !in actions||!runCatching{UUID.fromString(session).toString()==session}.getOrDefault(false))return
+        // Do not block render, playback or reading with SQLite/descriptor IO.
+        val app=c.applicationContext;val observed=System.currentTimeMillis();val elapsed=SystemClock.elapsedRealtime()
+        val key=exactSha?:uri?.toString()?:return
+        if(throttle(key,session,action,elapsed))return
+        writer.execute{
+            try{
+                val ref=exactSha?.let{exactRetainedSha(app,it)}?:uri?.let{exact(app,it)}?:return@execute
+                record(app,ref,surface,action,session,position,duration,playing,observed,elapsed)
+                // No preference facts or ratings were created. The ordinary
+                // agenda may ask a useful optional question after repeat use.
+                NexusPreferenceEvidence.nudge(app)
+            }catch(_:Exception){/* one unbound interaction cannot create evidence */}
+        }
+    }
+    private fun record(c:Context,r:Ref,surface:String,action:String,session:String,position:Long,duration:Long,
+                       playing:Boolean,observed:Long,elapsed:Long){
+        Store(c).use{h->
+            val db=h.writableDatabase;db.beginTransactionNonExclusive()
+            try{
+                db.execSQL("INSERT OR IGNORE INTO source VALUES(?,?,?,?,?,?,?,?)",arrayOf<Any?>(r.key,r.sha,r.account,r.id,r.bytes,r.modified,r.md5,r.path))
+                val prior=db.rawQuery("SELECT last_position,last_elapsed,playing FROM visit WHERE ref=? AND session=? AND surface=?",
+                    arrayOf(r.key,session,surface)).use{q->
+                    if(q.moveToFirst())SamplePoint(q.getLong(0),q.getLong(1),q.getInt(2)!=0)else null
+                }
+                val playback=action=="progress"&&surface in setOf("video","audio")&&position>=0&&duration>0&&position<=duration
+                val gain=if(playback)naturalProgress(prior,SamplePoint(position,elapsed,playing))else 0L
+                val deliberate=action in setOf("choose","view-interaction","advance","seek","replay","play")
+                val nextPosition=if(playback)position else -1L
+                val nextElapsed=if(playback)elapsed else -1L
+                db.execSQL("""INSERT INTO visit(ref,session,surface,first,last,actions,chosen,replays,progress,last_position,last_elapsed,playing,duration,furthest,finished)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(ref,session,surface) DO UPDATE SET
+                    last=MAX(last,excluded.last),actions=actions+excluded.actions,chosen=MAX(chosen,excluded.chosen),
+                    replays=replays+excluded.replays,progress=progress+excluded.progress,last_position=excluded.last_position,
+                    last_elapsed=excluded.last_elapsed,playing=excluded.playing,duration=MAX(duration,excluded.duration),
+                    furthest=MAX(furthest,excluded.furthest),finished=MAX(finished,excluded.finished)""",
+                    arrayOf<Any>(r.key,session,surface,observed,observed,if(deliberate)1 else 0,if(action=="choose")1 else 0,
+                        if(action=="replay")1 else 0,gain,nextPosition,nextElapsed,if(playback&&playing)1 else 0,
+                        duration.coerceAtLeast(0L),position.coerceAtLeast(0L),if(action=="finish")1 else 0))
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
+    }
+    data class Candidate(val sourceSha:String,val domain:String,val context:Map<String,String>,val observations:Int,
+                         val distinctSessions:Int,val lastObservedAt:Long,val prompt:String)
+    /** Deliberate repeat engagement can justify asking what it meant,
+     * never inferring appreciation. Unknown identities are reconsidered
+     * after ordinary verified-original intake; no extra media acquisition. */
+    private fun resolvePage(c:Context,db:SQLiteDatabase,stop:()->Boolean){
+        val after=db.rawQuery("SELECT after_key FROM frontier WHERE slot='identity'",null).use{q->
+            if(q.moveToFirst())q.getString(0)else ""}
+        val rows=db.rawQuery("""SELECT key,sha,account,id,bytes,modified,md5,path FROM source
+            WHERE sha IS NULL AND account IS NOT NULL AND key>? ORDER BY key LIMIT 96""",arrayOf(after)).use{q->
+            buildList{while(q.moveToNext())add(Ref(q.getString(0),q.getString(1),q.getString(2),q.getLong(3),
+                q.getLong(4),q.getLong(5),q.getString(6),q.getString(7)))}}
+        var edge=after
+        for(row in rows){
+            if(stop()||Thread.currentThread().isInterrupted)break
+            val sha=resolved(c,row)
+            if(sha!=null)db.execSQL("UPDATE source SET sha=? WHERE key=? AND sha IS NULL",arrayOf(sha,row.key))
+            edge=row.key
+        }
+        if(rows.size<96&&edge==(rows.lastOrNull()?.key?:after))edge=""
+        db.execSQL("INSERT OR REPLACE INTO frontier VALUES('identity',?)",arrayOf(edge))
+    }
+    fun pending(c:Context,limit:Int,stop:()->Boolean,excludedSha:Set<String> = emptySet()):List<Candidate>{
+        require(limit>0)
+        val picked=ArrayList<Candidate>()
+        Store(c).use{h->
+            val db=h.writableDatabase;resolvePage(c,db,stop)
+            var after=Long.MAX_VALUE;var key=""
+            do{
+                if(stop()||Thread.currentThread().isInterrupted)break
+                data class Row(val sha:String,val actions:Int,val sessions:Int,val last:Long)
+                val page=db.rawQuery("""SELECT s.sha,SUM(v.actions),COUNT(DISTINCT v.session),MAX(v.last)
+                    FROM source s JOIN visit v ON v.ref=s.key WHERE s.sha IS NOT NULL AND v.actions>0
+                    AND NOT EXISTS(SELECT 1 FROM disposition d WHERE d.sha=s.sha)
+                    GROUP BY s.sha HAVING COUNT(DISTINCT v.session)>1
+                    AND (SUM(v.actions)>COUNT(DISTINCT v.session) OR SUM(v.progress)>0)
+                    AND (MAX(v.last)<? OR (MAX(v.last)=? AND s.sha>?))
+                    ORDER BY MAX(v.last) DESC,s.sha ASC LIMIT 96""",arrayOf(after.toString(),after.toString(),key)).use{q->
+                    buildList{while(q.moveToNext())add(Row(q.getString(0),q.getInt(1),q.getInt(2),q.getLong(3)))}
+                }
+                if(page.isEmpty())break
+                after=page.last().last;key=page.last().sha
+                for(row in page){
+                    if(stop()||Thread.currentThread().isInterrupted)break
+                    val sha=row.sha
+                    if(sha in excludedSha||NexusPersonalUnderstanding.hasConfirmedConsumption(c,sha))continue
+                    val registry=NexusRegistry(c);val item=registry.find(sha)?:continue
+                    if(!registry.localPresent(item)&&registry.exactVerifiedCloudLocation(item)?.let{
+                        com.openlocal.office.core.FgTeraboxClient.retainedScopeActive(c,it.account)&&registry.hasVerifiedCloudLocation(it)
+                    }!=true)continue
+                    val w=runCatching{NexusPreferenceEvidence.verifiedLibraryDescriptor(c,sha,true)}.getOrNull()?:continue
+                    if(w.domain.equals("library",true)||NexusPersonalUnderstanding.ownerRating(c,w)!=null)continue
+                    picked.add(Candidate(sha,w.domain,emptyMap(),row.actions,row.sessions,row.last,
+                        "You deliberately returned to this work. Was it for personal enjoyment, inspection, translation, a reference, a task, or another reason?"))
+                    if(picked.size>=limit)return picked
+                }
+            }while(page.size==96)
+        }
+        return picked
+    }
+    fun dismiss(c:Context,sourceSha:String){
+        require(digest.matches(sourceSha))
+        Store(c).use{h->h.writableDatabase.execSQL("INSERT OR REPLACE INTO disposition VALUES(?,?,?,NULL)",
+            arrayOf(sourceSha,"dismissed",System.currentTimeMillis()))}
+    }
+    /** The caller is an actual explicit Nexus owner choice, never the
+     * automatic session ledger. Preserve the same immutable owner-event
+     * authority and revisions used by signed Control reports. */
+    fun confirm(c:Context,sha:String,action:String,purpose:String,reason:String?,eventId:String,observedAt:Long){
+        require(digest.matches(sha)&&eventId.startsWith("local-consumption:"))
+        val w=checkNotNull(NexusPreferenceEvidence.verifiedLibraryDescriptor(c,sha,true)){"Exact work descriptor is unavailable"}
+        val authority=NexusPersonalUnderstanding.authorityState(c)
+        NexusPersonalUnderstanding.recordExactConsumption(c,w.domain,emptyMap(),sha,action,purpose,reason,eventId,observedAt,
+            authority.getLong("revision"),authority.getString("knowledgeAuthority")){source->
+            NexusPreferenceEvidence.verifiedLibraryDescriptor(c,source,true)
+        }
+        Store(c).use{h->h.writableDatabase.execSQL("INSERT OR REPLACE INTO disposition VALUES(?,?,?,?)",
+            arrayOf<Any>(sha,"confirmed",observedAt,eventId))}
+        NexusPreferenceEvidence.nudge(c)
+    }
+}

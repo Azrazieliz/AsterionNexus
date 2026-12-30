@@ -48,6 +48,8 @@ public final class NexusRounderPlaybackActivity extends Activity {
     private AlertDialog pageDialog;
     private int pageGeneration;
     private boolean resumed;
+    private String usageSession=NexusUsageEvidence.session();
+    private boolean usageDeliberate;
     private boolean resumeAfterPause;
     private boolean pendingAdvance;
     private int pendingDirection;
@@ -64,6 +66,9 @@ public final class NexusRounderPlaybackActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        if(state!=null){usageSession=state.getString("nexus-owner-usage-session",usageSession);
+            usageDeliberate=state.getBoolean("nexus-owner-usage-deliberate",false);}
+        else usageDeliberate=true;
         ACTIVE_EDITION_PLAYERS.incrementAndGet();
         getWindow().setStatusBarColor(Color.BLACK);
         getWindow().setNavigationBarColor(Color.BLACK);
@@ -223,7 +228,7 @@ public final class NexusRounderPlaybackActivity extends Activity {
                     handler.post(()->{
                         if(request!=openingGeneration||isFinishing()||isDestroyed())return;
                         try{
-                            NexusAudioPlaybackService.open(this,token,selected,item,start,initiallyPlaying,restoredRevision);
+                            NexusAudioPlaybackService.open(this,token,selected,item,start,initiallyPlaying,restoredRevision,usageDeliberate);
                             startActivity(new Intent(this,NexusAudioPlaybackActivity.class));
                             finish();
                         }catch(RuntimeException failure){
@@ -276,6 +281,12 @@ public final class NexusRounderPlaybackActivity extends Activity {
                         },Math.max(0L,offset),
                         hasQueueNavigation()?this::continueAfterEnd:null,resumed&&initiallyPlaying,opened.deviceTracks(),subtitles);
                     player.includeSourceLookup(startedAt);
+                    if(usageDeliberate)observeVideo("choose",opened.playbackUri(),-1L,-1L,false);
+                    player.ownerPlaybackInteraction(action->{
+                        if(request!=openingGeneration||player==null||!resumed)return;
+                        usageDeliberate=true;
+                        observeVideo(action,opened.playbackUri(),player.positionMs(),player.durationMs(),false);
+                    });
                     if(item.mime().startsWith("audio/")){
                         final var binding=opened.binding();
                         player.audioAppearance(NexusViewRoles.CANVAS,NexusViewRoles.PANEL,NexusViewRoles.TEXT,
@@ -411,6 +422,8 @@ public final class NexusRounderPlaybackActivity extends Activity {
         saveProgress();
         if(player!=null)player.close();
         index = destination;
+        usageDeliberate=!completed&&!shuffle;
+        if(usageDeliberate)usageSession=NexusUsageEvidence.session();
         // Automatic continuation starts the next original at its beginning;
         // manual navigation retains the previously confirmed resume position.
         open(completed?0L:-1L);
@@ -489,10 +502,19 @@ public final class NexusRounderPlaybackActivity extends Activity {
         finishPages();
     }
 
+    private void observeVideo(String action,Uri uri,long position,long duration,boolean playing){
+        if(!usageDeliberate||openedBinding==null||openedBinding.sessionOnly()||uri==null)return;
+        NexusUsageEvidence.observe(getApplicationContext(),uri,null,"video",action,usageSession,position,duration,playing);
+    }
     private void saveProgress() {
         if(player==null||queue.isEmpty()||openedBinding==null||openedBinding.sessionOnly()||progressIO.isShutdown())return;
         long duration=player.durationMs(),position=player.checkpointPositionMs();
         if(duration<=0||position<0||position>duration)return;
+        if(resumed&&usageDeliberate){
+            Uri exact=openedBinding.resolvedCloudUri()!=null?openedBinding.resolvedCloudUri():queue.get(index).uri();
+            if(player.completedPlayback())observeVideo("finish",exact,position,duration,false);
+            else observeVideo("progress",exact,position,duration,player.actuallyPlaying());
+        }
         long offset=player.completedPlayback()?0L:position;
         if(offset>=duration||(offset==lastSavedOffset&&duration==lastSavedDuration))return;
         final NexusFileOpen.PlaybackItem item=queue.get(index);
@@ -541,6 +563,8 @@ public final class NexusRounderPlaybackActivity extends Activity {
 
     @Override public void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
+        state.putString("nexus-owner-usage-session",usageSession);
+        state.putBoolean("nexus-owner-usage-deliberate",usageDeliberate);
         if(initialQueueWork!=null){
             if(initialQueueState!=null){
                 Bundle preserved=new Bundle(initialQueueState);

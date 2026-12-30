@@ -53,6 +53,58 @@ internal object NexusPreferencePeer {
             }finally{db.endTransaction()}
         }
     }
+    /** The signed peer receives purpose-clarification proposals. A receipt
+     * only proves presentation/disposition of a particular prepared offer;
+     * genuine owner testimony must use the existing consumption mutation. */
+    private class UsageReceipts(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-preference-usage-receipts.db",null,1){
+        override fun onCreate(db:SQLiteDatabase){
+            db.execSQL("""CREATE TABLE offered(authority TEXT NOT NULL,sha TEXT NOT NULL,revision INTEGER NOT NULL,
+                observed INTEGER NOT NULL,PRIMARY KEY(authority,sha,revision,observed)) WITHOUT ROWID""")
+            db.execSQL("""CREATE TABLE receipt(authority TEXT NOT NULL,sha TEXT NOT NULL,disposition TEXT NOT NULL,
+                observed INTEGER NOT NULL,PRIMARY KEY(authority,sha)) WITHOUT ROWID""")
+        }
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("Unsupported usage receipt migration")
+        fun settled(authority:String):Set<String> = readableDatabase.rawQuery("SELECT sha FROM receipt WHERE authority=?",arrayOf(authority)).use{q->
+            buildSet{while(q.moveToNext())add(q.getString(0))}
+        }
+        fun offer(authority:String,sha:String,revision:Long,observed:Long){
+            writableDatabase.execSQL("INSERT OR IGNORE INTO offered VALUES(?,?,?,?)",arrayOf<Any>(authority,sha,revision,observed))
+        }
+        fun acknowledge(request:NexusPreferencePeerContract.UsageReceipt){
+            val db=writableDatabase;db.beginTransactionNonExclusive()
+            try{
+                require(db.rawQuery("""SELECT 1 FROM offered WHERE authority=? AND sha=? AND revision=? AND observed=?""",
+                    arrayOf(request.authority,request.sha,request.revision.toString(),request.observedAt.toString())).use{it.moveToFirst()})
+                val previous=db.rawQuery("SELECT disposition FROM receipt WHERE authority=? AND sha=?",
+                    arrayOf(request.authority,request.sha)).use{q->if(q.moveToFirst())q.getString(0)else null}
+                if(previous==null||previous=="presented"&&request.disposition!="presented")
+                    db.execSQL("INSERT OR REPLACE INTO receipt VALUES(?,?,?,?)",arrayOf<Any>(
+                        request.authority,request.sha,request.disposition,System.currentTimeMillis()))
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
+    }
+    private fun usageAgenda(c:Context,query:NexusPreferencePeerContract.UsageQuery):JSONObject{
+        val state=model.authorityState(c)
+        val authority=state.getString("knowledgeAuthority");val revision=state.getLong("revision")
+        check(query.authority==null||query.authority==authority){"PREFERENCE_AUTHORITY_CONFLICT"}
+        check(query.revision==null||query.revision==revision){"PREFERENCE_REVISION_CONFLICT"}
+        val out=JSONArray()
+        UsageReceipts(c).use{db->
+            val candidates=NexusUsageEvidence.pending(c,query.limit,{Thread.currentThread().isInterrupted},db.settled(authority))
+            for(candidate in candidates){
+                db.offer(authority,candidate.sourceSha,revision,candidate.lastObservedAt)
+                out.put(JSONObject().put("sha256",candidate.sourceSha).put("domain",candidate.domain).put("context",JSONObject(candidate.context))
+                    .put("observations",candidate.observations).put("distinctSessions",candidate.distinctSessions)
+                    .put("observedAt",candidate.lastObservedAt).put("prompt",candidate.prompt)
+                    .put("optional",true).put("appreciationEstablished",false))
+            }
+        }
+        val latest=model.authorityState(c)
+        check(latest.getString("knowledgeAuthority")==authority){"PREFERENCE_AUTHORITY_CONFLICT"}
+        check(latest.getLong("revision")==revision){"PREFERENCE_REVISION_CONFLICT"}
+        return state.put("schema","nexus.preference.usage-agenda/1").put("proposals",out)
+    }
     private fun scopeKey(scope:NexusPreferencePeerContract.Scope,authority:String?=null):String{
         fun norm(s:String)=s.trim().lowercase(Locale.ROOT)
         val canonical=JSONArray().also{if(authority!=null)it.put(authority)}.put(norm(scope.domain)).put(JSONArray(scope.context.entries
@@ -216,6 +268,14 @@ internal object NexusPreferencePeer {
 
             }
             p.CALIBRATION_AGENDA->agenda(c,p.agenda(request))
+            p.USAGE_AGENDA->usageAgenda(c,p.usageQuery(request))
+            p.USAGE_RECEIPT->{
+                val receipt=p.usageReceipt(request)
+                check(model.authorityState(c).getString("knowledgeAuthority")==receipt.authority){"PREFERENCE_AUTHORITY_CONFLICT"}
+                UsageReceipts(c).use{it.acknowledge(receipt)}
+                model.authorityState(c).also{check(it.getString("knowledgeAuthority")==receipt.authority){"PREFERENCE_AUTHORITY_CONFLICT"}}
+                    .put("sha256",receipt.sha).put("kind","usage-presentation-receipt")
+            }
             p.CALIBRATION_RECEIPT->{
                 val command=p.receipt(request)
                 val authority=model.authorityState(c).getString("knowledgeAuthority")

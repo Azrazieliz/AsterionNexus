@@ -362,10 +362,10 @@ public final class FgMediaPlayer implements AutoCloseable {
                 lastChromeInteraction[0]=android.os.SystemClock.uptimeMillis();
                 if(completed&&player.getPlaybackState()==Player.STATE_ENDED){
                     pendingEndMode=-1;
-                    replayFromStart();
+                    ownerGesture("replay");replayFromStart();
                 }else if(player.getPlayWhenReady()){
                     pendingEndMode=-1;player.pause();
-                }else player.play();
+                }else {ownerGesture("play");player.play();}
                 toggle.invalidate();
             });
             root.addView(transport,new FrameLayout.LayoutParams(-2,-2,Gravity.CENTER));
@@ -473,12 +473,12 @@ public final class FgMediaPlayer implements AutoCloseable {
                     long target=end*value/1000L;
                     elapsed.setText("→ "+clockText(target));
                     b.setContentDescription("Seek to "+clockText(target));
-                    if(!dragging[0])requestSeek(target);
+                    if(!dragging[0]){ownerGesture("seek");requestSeek(target);}
                 }
                 @Override public void onStopTrackingTouch(android.widget.SeekBar b){
                     dragging[0]=false;
                     long end=player.getDuration();
-                    if(end>0)requestSeek(end*b.getProgress()/1000L);
+                    if(end>0){ownerGesture("seek");requestSeek(end*b.getProgress()/1000L);}
                     lastChromeInteraction[0]=android.os.SystemClock.uptimeMillis();
                 }
             });
@@ -560,7 +560,7 @@ public final class FgMediaPlayer implements AutoCloseable {
                         long amount=e.getX()<root.getWidth()/2?-10000:10000;
                         long position=Math.max(0,requestedPositionMs()+amount);
                         if(player.getDuration()>0)position=Math.min(position,player.getDuration());
-                        requestSeek(position);return true;
+                        ownerGesture("seek");requestSeek(position);return true;
                     }
                 });
             tapLayer.setOnTouchListener((v,e)->{
@@ -929,6 +929,10 @@ public final class FgMediaPlayer implements AutoCloseable {
     public long positionMs(){return Math.max(0L,checkpointPositionMs());}
     public boolean completedPlayback(){return !closed&&completed;}
     public long durationMs(){return closed?0L:Math.max(0L,player.getDuration());}
+    private java.util.function.Consumer<String> ownerPlaybackInteraction;
+    public void ownerPlaybackInteraction(java.util.function.Consumer<String> callback){ownerPlaybackInteraction=callback;}
+    private void ownerGesture(String action){if(ownerPlaybackInteraction!=null)ownerPlaybackInteraction.accept(action);}
+    public boolean actuallyPlaying(){return !closed&&player!=null&&player.isPlaying();}
     public boolean playbackRequested(){return !closed&&(pendingEndMode>=0||(!completed&&player.getPlayWhenReady()));}
     public int pendingCompletionMode(){return closed?-1:pendingEndMode;}
     public void pausePlayback(){

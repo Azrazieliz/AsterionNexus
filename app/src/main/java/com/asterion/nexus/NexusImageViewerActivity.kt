@@ -44,10 +44,12 @@ class NexusImageViewerActivity : ComponentActivity() {
         configureNexusViewerWindow(window)
         setContent{
             NexusSkin{
+                val usageSession=rememberSaveable{NexusUsageEvidence.session()}
                 var chrome by rememberSaveable{mutableStateOf(false)}
                 var metadata by rememberSaveable{mutableStateOf(false)}
                 var pane by rememberSaveable{mutableStateOf(NexusViewerPane.Details)}
                 var actionUri by remember(item.uri){mutableStateOf<Uri?>(null)}
+                fun observe(){NexusUsageEvidence.observe(applicationContext,actionUri?:item.uri,null,"image","view-interaction",usageSession,-1L,-1L,false)}
                 fun inspect(section:NexusViewerPane){pane=section;metadata=true;chrome=false}
                 var zoomed by remember{mutableStateOf(false)}
                 androidx.activity.compose.BackHandler(metadata){metadata=false}
@@ -61,7 +63,7 @@ class NexusImageViewerActivity : ComponentActivity() {
                     Box(Modifier.fillMaxSize()
                         .nexusMetadataGesture(true,!zoomed&&!metadata){inspect(NexusViewerPane.Details)}){
                         NexusImageSurface(item,Modifier.fillMaxSize(),preview=thumbnail,feedbackVisible=!metadata,
-                            onTap={if(metadata)metadata=false else chrome=!chrome},onZoom={zoomed=it},
+                            onTap={if(metadata)metadata=false else {observe();chrome=!chrome}},onZoom={zoomed=it},
                             onLongPress={inspect(NexusViewerPane.Rating)},
                             onCloudOriginal=if(cloud)({exact:Uri->
                                 // A restored decoder starts with its original

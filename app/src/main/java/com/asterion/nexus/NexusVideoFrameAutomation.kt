@@ -56,7 +56,7 @@ internal object NexusVideoFrameAutomation {
             fun from(row:JSONObject)=Member(row.getString("path"),row.getLong("id"),row.getLong("bytes"),row.getLong("modified"),row.getString("md5"))
         }
     }
-    private class Store(c:Context):SQLiteOpenHelper(c,"nexus_e08_video_frame_automation.sqlite",null,9){
+    private class Store(c:Context):SQLiteOpenHelper(c,"nexus_e08_video_frame_automation.sqlite",null,10){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE frontier(account TEXT PRIMARY KEY,generation INTEGER NOT NULL,revision INTEGER NOT NULL,path TEXT NOT NULL,policy TEXT NOT NULL,producer TEXT NOT NULL)")
             db.execSQL("CREATE TABLE work(account TEXT NOT NULL,fs_id INTEGER NOT NULL,member TEXT NOT NULL,source_key TEXT NOT NULL,producer TEXT NOT NULL,state TEXT NOT NULL,retry INTEGER NOT NULL DEFAULT 0,evidence TEXT,PRIMARY KEY(account,fs_id))")
@@ -301,7 +301,7 @@ internal object NexusVideoFrameAutomation {
             db.execSQL("DELETE FROM video_junk_suggestion")
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            require(oldVersion in 1..8&&newVersion==9)
+            require(oldVersion in 1..9&&newVersion==10)
             if(oldVersion==1){
                 studySchema(db)
                 // V1 completed sets are anchors for deeper study, not discarded.
@@ -314,6 +314,10 @@ internal object NexusVideoFrameAutomation {
             if(oldVersion<7)junkProfileSchema(db)
             if(oldVersion<8)appearanceSchema(db)
             preferenceSchema(db)
+            // Existing exact completed video audio observations are already
+            // sufficient for the new identical shared texture representation.
+            // Reproject only retained metadata; never reacquire/decode originals.
+            if(oldVersion<10)db.execSQL("UPDATE video_preference_transfer SET done=0,due=0")
         }
         private fun preferenceSchema(db:SQLiteDatabase){
             db.execSQL("""CREATE TABLE IF NOT EXISTS video_preference_frontier(account TEXT NOT NULL,producer TEXT NOT NULL,after_id INTEGER NOT NULL,PRIMARY KEY(account,producer))""")
@@ -1546,6 +1550,7 @@ internal object NexusVideoFrameAutomation {
             if(!valid())return false
             val current=NexusPreferenceEvidence.verifiedLibraryDescriptor(c,sha,requireCurrent=true)?:return false
             if(current.domain!=work.domain||current.cohort!=work.cohort||current.identity!=work.identity)return false
+            if(NexusPersonalUnderstanding.hasRepresentation(c,current,space,revision))return true
             val receipt=p.digest(observation.put("source",sha).put("bytes",member.bytes).put("scope","factual exact source observations, not appreciation")
                 .put("sourceIdentity",p.digest(identity)).put("transferredAt",row.stamp)
                 .put("vector",p.digest(JSONArray(values).toString())).put("revision",revision))
@@ -1570,6 +1575,13 @@ internal object NexusVideoFrameAutomation {
                     List(15){texture.getDouble(it)}
                 if(!retain("nexus.private-video-acoustic-texture",p.digest(NexusVideoAudioStudy.SCHEMA+":coarse-texture-vector/1"),
                         values,JSONObject().put("audio",p.digest(audio)).put("completeAcousticAggregate",true)))return false
+                // The exact same NexusAcousticTexture 15-dimensional
+                // computation as ordinary Audio, only with the independently
+                // complete original selected video-audio clock admitted above.
+                if(!retain(NexusPersonalAcousticPreference.TEXTURE_SPACE,NexusPersonalAcousticPreference.TEXTURE_REVISION,
+                        List(15){texture.getDouble(it)},JSONObject().put("audio",p.digest(audio)).put("completeAcousticTexture",true)
+                            .put("selectedAudioTrack",scope.getInt("selectedAudioTrack"))
+                            .put("sharedMeasurement","NexusAcousticTexture")))return false
             }
         }
         NexusPreferenceEvidence.markLibraryChanged(c,sha)

@@ -41,21 +41,61 @@ internal object NexusProjectStyleDetail {
     fun runSlice(c:Context,signal:CancellationSignal):Boolean{
         val state=prefs(c);val now=System.currentTimeMillis()
         if(state.getLong("next",0)>now)return false
-        val rows=NexusKnowledgeFiles.entries(c,signal).filter{it.optString("profile")=="K04"&&!it.optBoolean("visual")&&NexusArtworkKnowledge.typedConstruction(it)}
-            .sortedBy{it.getString("sha256")}
-        val cursor=state.getString("cursor","").orEmpty()
-        val row=(rows.filter{it.getString("sha256")>cursor}+rows.filter{it.getString("sha256")<=cursor}).firstOrNull{
-            state.getLong("due/"+it.getString("sha256"),0)<=now&&NexusKnowledgeFiles.current(c,NexusSubordinateStyleLaw.namespace(pin(it)))==null
+        // A signed authored Style is the authority for a subordinate
+        // operational detail law; generated outputs alone never nominate
+        // one. Traverse existing K04 receipts through durable keyset pages
+        // rather than rebuilding the entire Knowledge inventory every turn.
+        fun eligible(candidate:JSONObject)=candidate.optString("profile")=="K04"&&!candidate.optBoolean("visual")&&
+            NexusArtworkKnowledge.typedConstruction(candidate)&&
+            NexusKnowledgeFiles.current(c,NexusSubordinateStyleLaw.namespace(pin(candidate)))==null
+        val active=state.getString("activeNamespace",null)?.let{NexusKnowledgeFiles.current(c,it)}?.takeIf{candidate->
+            candidate.optString("sha256")==state.getString("activeSha",null)&&eligible(candidate)
         }
-        if(row==null){state.edit().putLong("next",now+15*60*1000L).apply();return false}
-        val key=row.getString("sha256")
-        state.edit().putString("cursor",key).putLong("due/"+key,now+30*60*1000L).apply()
+        // A process interrupted after selection resumes that exact authored
+        // authority first. A changed or already-issued parent cannot rebind.
+        val chosen:JSONObject
+        val scanProgress:Boolean
+        if(active!=null){
+            chosen=active
+            scanProgress=true
+        }else{
+            val filter=NexusResultIndex.Filter(profile="K04",knowledgeOnly=true)
+            val cursor=state.getString("resultCursor",null)?.let{NexusResultIndex.Cursor.decode(filter.scope(),it)}
+            val page=NexusResultIndex.page(c,filter,cursor,16)
+            var row:JSONObject?=null
+            var position=-1
+            for((i,item) in page.items.withIndex()){
+                signal.throwIfCanceled()
+                val candidate=NexusKnowledgeFiles.current(c,item.ref.id)?:continue
+                if(candidate.optString("sha256")!=item.ref.sha||!eligible(candidate)||
+                    state.getLong("due/"+candidate.getString("sha256"),0)>now)continue
+                row=candidate;position=i;break
+            }
+            val ceiling=page.next?.ceiling?:cursor?.ceiling
+            val after=if(position>=0&&ceiling!=null){
+                val ref=page.items[position].ref
+                NexusResultIndex.Cursor(ceiling,ref.created,ref.key)
+            }else page.next
+            scanProgress=page.next!=null||(position>=0&&position<page.items.lastIndex)
+            val editor=state.edit().remove("activeNamespace").remove("activeSha")
+            if(after==null)editor.remove("resultCursor")else editor.putString("resultCursor",after.encode(filter.scope()))
+            if(row==null){
+                editor.putLong("next",if(page.next!=null)0L else now+15*60*1000L)
+                check(editor.commit())
+                return page.next!=null
+            }
+            chosen=checkNotNull(row)
+            val key=chosen.getString("sha256")
+            check(editor.putLong("next",0L).putLong("due/"+key,now+30*60*1000L)
+                .putString("activeNamespace",chosen.getString("namespace")).putString("activeSha",key).commit())
+        }
+        var interrupted=false
         try{
-            val authority=NexusArtworkKnowledge.styleStudyAuthority(c,row,signal)?:return false
+            val authority=NexusArtworkKnowledge.styleStudyAuthority(c,chosen,signal)?:return scanProgress
             val exact=authority.getJSONObject("authority")
             val fit=authority.getJSONArray("fitOriginals")
-            val held=NexusResultIndex.exactRaster(c,authority.getString("withheldOriginal"))?:return false
-            val heldProof=NexusOriginalInitiative.finishedStyleSource(c,held,signal)?:return false
+            val held=NexusResultIndex.exactRaster(c,authority.getString("withheldOriginal"))?:return scanProgress
+            val heldProof=NexusOriginalInitiative.finishedStyleSource(c,held,signal)?:return scanProgress
             val knownIds=mutableSetOf(heldProof.getString("subjectIdentity"))
             val knownNamespaces=mutableSetOf(heldProof.getString("subjectNamespace"))
             val inputs=ArrayList<Pair<NexusIntegratedResults.Saved,JSONObject>>()
@@ -69,7 +109,7 @@ internal object NexusProjectStyleDetail {
                 if(identity in knownIds||ns in knownNamespaces)continue
                 knownIds.add(identity);knownNamespaces.add(ns);inputs.add(saved to source)
             }
-            if(inputs.size<2)return false
+            if(inputs.size<2)return scanProgress
             inputs.add(held to heldProof)
             val saved=inputs.map{it.first};val sources=inputs.map{it.second};val roots=sources.map{it.getString("originalSha256")}
             val proof=NexusSubordinateStyleLaw.proof(exact,sources.dropLast(1),heldProof)
@@ -80,7 +120,7 @@ internal object NexusProjectStyleDetail {
             val producer=NexusApprovedCreateEdition.open(c,"E09",null,signal)
             fun current(){
                 signal.throwIfCanceled()
-                require(NexusKnowledgeFiles.current(c,row.getString("namespace"))?.let(::pin)?.let{p.same(it,exact)}==true)
+                require(NexusKnowledgeFiles.current(c,chosen.getString("namespace"))?.let(::pin)?.let{p.same(it,exact)}==true)
                 for(i in saved.indices){
                     val item=saved[i]
                     require(NexusIntegratedResults.resolve(c,NexusIntegratedResults.uri(c,item)).first==item)
@@ -93,15 +133,19 @@ internal object NexusProjectStyleDetail {
                 NexusPhoneBudget.exclusive(c,signal){
                     NexusVisualKnowledge.create(c,"K04",instruction(proof),
                         saved.map{NexusIntegratedResults.uri(c,it)},null,emptyList(),signal,0,"",emptyList(),emptyList(),producer,
-                        row.optString("project").takeIf{it.isNotBlank()},beforeCommit=::current,autonomousStudy=provenance,exactOriginals=roots){}
+                        chosen.optString("project").takeIf{it.isNotBlank()},beforeCommit=::current,autonomousStudy=provenance,exactOriginals=roots){}
                 }
             }
             require(retained.getString("namespace")==namespace&&retained.optBoolean("subordinateStyleStudy")&&retained.optBoolean("visual")&&
                 retained.getJSONObject("autonomousStudy").has("subordinateStyleFit")&&
                 signedFit(c,retained,proof,signal)?.let{p.same(it,retained.getJSONObject("autonomousStudy").getJSONObject("subordinateStyleFit"))}==true)
             return true
-        }catch(cancel:OperationCanceledException){throw cancel}
-        catch(_:Exception){signal.throwIfCanceled();return false}
+        }catch(cancel:OperationCanceledException){interrupted=true;throw cancel}
+        catch(_:Exception){signal.throwIfCanceled();return scanProgress}
+        finally{
+            if(!interrupted&&!signal.isCanceled&&!Thread.currentThread().isInterrupted)
+                state.edit().remove("activeNamespace").remove("activeSha").commit()
+        }
     }
     /** Asynchronous ordinary Knowledge observation performs independent
      * full-original native readback, not a producer score or a new training

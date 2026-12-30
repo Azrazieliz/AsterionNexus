@@ -77,7 +77,7 @@ internal object NexusKnowledgeAutonomy {
     /** Exact canonical ID search, never a display-name match. Reopen current
      * signed custody for each namespace; a conflicting or incomplete
      * inventory cannot authorize a duplicate Character construction. */
-    internal fun existing(c:Context,character:String,series:String,seriesName:String,signal:CancellationSignal):JSONObject?{
+    internal fun existing(c:Context,character:String,series:String,seriesName:String,taxonomy:String,signal:CancellationSignal):JSONObject?{
         val filter=NexusResultIndex.Filter(profile="K01",knowledgeOnly=true,query=character)
         var cursor:NexusResultIndex.Cursor?=null
         val verified=linkedMapOf<String,JSONObject>()
@@ -88,10 +88,18 @@ internal object NexusKnowledgeAutonomy {
             for(item in page.items){
                 val row=NexusKnowledgeFiles.current(c,item.ref.id)?:continue
                 if(row.optString("profile")!="K01"||row.optBoolean("provisionalUnresolvedCharacter")||row.optBoolean("authoredOriginalDesign"))continue
-                val exact=(row.optString("canonicalIdentity")==character&&row.optString("seriesCode")==series)||
-                    (row.optString("directReferenceIdentity")==character&&row.optString("directReferenceSeries")==seriesName&&
+                val scope=row.optJSONObject("canonicalAssociation")?.optString("taxonomyNamespace").orEmpty()
+                if(scope.isNotBlank()&&scope!=taxonomy)continue
+                val roster=row.optJSONObject("publicRosterProof")
+                val exactPublic=row.optBoolean("autonomousPublicRosterSource")&&roster!=null&&roster.optString("taxonomyNamespace")==taxonomy&&
+                    roster.optString("series")==series&&roster.optString("character")==character&&row.optString("directReferenceIdentity")==character
+                val exact=exactPublic||(row.optString("canonicalIdentity")==character&&row.optString("seriesCode")==series)||
+                    (seriesName.isNotBlank()&&row.optString("directReferenceIdentity")==character&&row.optString("directReferenceSeries")==seriesName&&
                         row.optString("seriesCode").let{it.isBlank()||it==series})
-                if(exact&&!contradicted(c,row,signal))verified[row.getString("namespace")]=row
+                if(exact&&!contradicted(c,row,signal)){
+                    NexusKnowledgeFiles.file(c,NexusKnowledgeFiles.binding(row))
+                    verified[row.getString("namespace")]=row
+                }
                 require(verified.size<=1){"Multiple retained signed Character definitions require reconciliation, not duplicate construction"}
             }
             cursor=page.next
@@ -386,7 +394,7 @@ internal object NexusKnowledgeAutonomy {
                             return@use scanned
                         }
                         val retained=linked?:saved?:existing(c,need.character,need.series,
-                            series.optString("canonicalName").ifBlank{series.optString("name")},signal)
+                            series.optString("canonicalName").ifBlank{series.optString("name")},exact.getString("taxonomyNamespace"),signal)
                         if(retained==null){
                             if(buildPublic(c,needs,need,exact,history,signal))return@use true
                             needs.finish(need,"waiting-roster-reference",null,history,

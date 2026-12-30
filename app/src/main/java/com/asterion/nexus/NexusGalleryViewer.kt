@@ -168,6 +168,7 @@ internal fun NexusGalleryDialog(
     checkReceipt:(@Composable (NexusGalleryItem,(Uri)->Unit)->Unit)?=null,
     preview:@Composable (NexusGalleryItem)->Bitmap?={null}
 ){
+    val usageSession=rememberSaveable(initialKey){NexusUsageEvidence.session()}
     var selectedKey by rememberSaveable(initialKey){mutableStateOf(initialKey)}
     var chrome by rememberSaveable { mutableStateOf(false) }
     var mode by rememberSaveable { mutableStateOf("Continuous") }
@@ -259,6 +260,20 @@ internal fun NexusGalleryDialog(
         var owner=context
         while(owner is android.content.ContextWrapper&&owner !is Activity)owner=owner.baseContext
         owner as? Activity
+    }
+    fun observe(item:NexusGalleryItem,action:String){
+        val owner=activity?:return
+        // The active exact pin, not the offscreen donor/listing page.
+        val uri=cloudOriginalFor(item)?:item.uri
+        NexusUsageEvidence.observe(owner.applicationContext,uri,null,"image",action,usageSession,-1L,-1L,false)
+    }
+    var initialChoiceRecorded by rememberSaveable(initialKey){mutableStateOf(false)}
+    LaunchedEffect(current?.key,current?.uri,cloudOriginal.value,scrolling,metadataKey){
+        val slot=current?:return@LaunchedEffect
+        if(!initialChoiceRecorded&&slot.key==initialKey&&!scrolling&&metadataKey==null&&
+            (slot.uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY||cloudOriginal.value!=null)){
+            observe(slot,"choose");initialChoiceRecorded=true
+        }
     }
     // A settled card reached by swiping is an explicitly viewed original,
     // not an offscreen tile. Inspect it once per visit and leave the exact
@@ -355,11 +370,12 @@ internal fun NexusGalleryDialog(
                         val source=remember(item.key,item.uri){cloudOriginalFor(item)?:item.uri}
                         NexusFocusedImageSurface(item.copy(uri=source),Modifier.fillMaxSize().activeTarget(item),preview=thumbnail,
                             feedbackVisible=feedbackVisible,onCloudOriginal=cloudHandoff(item),retainedFocus=focusLink(item),
-                            onTap={if(metadataKey!=null)metadataKey=null else chrome=!chrome},
+                            onTap={if(metadataKey!=null)metadataKey=null else {observe(item,"view-interaction");chrome=!chrome}},
                             onPageTap={fraction->
                                 if(metadataKey!=null)metadataKey=null
                                 else{
                                     val delta=NexusReaderPagePolicy.tapDelta(fraction,1f)
+                                    observe(item,if(delta==0)"view-interaction" else "advance")
                                     if(delta==0)chrome=!chrome else {
                                         chrome=false
                                         navigationScope.launch{
@@ -434,6 +450,7 @@ internal fun NexusGalleryDialog(
                             ?:return@select
                         val live=latestItems.getOrNull(row.index)?:return@select
                         if(live.key!=slot.key||live.uri!=slot.uri)return@select
+                        if(original!=null)observe(item,if(selectedKey!=slot.key)"choose" else "view-interaction")
                         chrome=selectedKey!=slot.key||!chrome
                         showLayouts=false
                         tapped=slot.key

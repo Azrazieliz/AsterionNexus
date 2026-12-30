@@ -68,7 +68,14 @@ internal object NexusK07RosterWatch {
             // A shared translated display title does not identify a public
             // work. Only exact stable canonical scope or the same already
             // retained external work can suppress an interrupted enrollment.
-            if(existing!=null)return
+            if(existing!=null){
+                // Finish a previously interrupted explicit public watch
+                // enrollment by the same exact external source; do not
+                // enable a watch the owner deliberately paused.
+                if(existing.optString("canonicalSeries").isBlank()&&existing.optString("sourceItem")==source)
+                    save(c,existing.put("canonicalSeries",canonical))
+                return
+            }
             val id=p.digest("k07-living-canonical:$writer:$canonical")
             JSONObject().put("id",id).put("series",name).put("canonicalSeries",canonical)
                 .put("locale","en").put("writer",writer).put("sourceItem",source.orEmpty())

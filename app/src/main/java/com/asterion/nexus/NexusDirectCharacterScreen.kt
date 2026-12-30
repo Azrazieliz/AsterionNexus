@@ -17,6 +17,7 @@ import kotlinx.coroutines.*
     initialName:String="",initialSeries:String="",canonicalId:String?=null,onBack:()->Unit){
     var name by rememberSaveable{mutableStateOf(initialName)}
     var series by rememberSaveable{mutableStateOf(initialSeries)}
+    var originalConcept by rememberSaveable{mutableStateOf("")}
     var selectedIdentity by rememberSaveable{mutableStateOf(canonicalId)}
     var running by remember{mutableStateOf<CancellationSignal?>(null)}
     var matches by remember{mutableStateOf<List<NexusDirectCharacterLookup.Member>>(emptyList())}
@@ -49,6 +50,25 @@ import kotlinx.coroutines.*
                     finally{if(running===signal)running=null}
                 }
             }){Text("Find Character")}
+            // Original authorship is a separate operation. It never uses a
+            // catalog lookup or an unidentified downloaded image as identity.
+            if(canonicalId==null){
+                OutlinedTextField(originalConcept,{originalConcept=it},label={Text("Original character concept (optional)")},
+                    enabled=running==null,modifier=Modifier.fillMaxWidth())
+                TextButton(enabled=running==null&&name.isNotBlank(),onClick={
+                    val identity=name.trim();val brief=originalConcept;val signal=CancellationSignal()
+                    running=signal;matches=emptyList()
+                    scope.launch{
+                        try{
+                            withContext(Dispatchers.IO){NexusOriginalInitiative.enqueueAuthoredCharacter(activity.applicationContext,identity,brief,project,signal)}
+                            message="Original character design scheduled. Its verified authored result will build the Character Knowledge automatically."
+                        }catch(stop:CancellationException){signal.cancel();throw stop}
+                        catch(_:OperationCanceledException){message="Original character creation stopped."}
+                        catch(e:Exception){message=e.message.orEmpty().ifBlank{"The required native character producer is unavailable."}}
+                        finally{if(running===signal)running=null}
+                    }
+                }){Text("Create original character")}
+            }
             if(running!=null){LinearProgressIndicator(Modifier.fillMaxWidth());TextButton(onClick={running?.cancel()}){Text("Stop")}}
             if(message.isNotBlank())Text(message)
             matches.forEach{item->

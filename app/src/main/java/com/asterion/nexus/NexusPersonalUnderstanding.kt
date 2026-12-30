@@ -21,7 +21,7 @@ internal object NexusPersonalUnderstanding {
     // Not an owner evidence revision. A new qualifying implementation
     // changes derivative estimates even if the owner has not judged another
     // original; ordinary caches must recognize that change independently.
-    const val PREDICTION_GENERATION="preference-model-signed-context-cohort-v2"
+    const val PREDICTION_GENERATION="preference-model-signed-context-cohort-v3"
     const val PROVISIONAL_FAMILY="native-small-cohort-provisional"
     data class Facet(val role:String,val key:String,val value:String)
     data class Representation(val space:String,val revision:String,val sourceSha256:String,
@@ -101,7 +101,9 @@ internal object NexusPersonalUnderstanding {
         f.role=="observed"&&f.key in setOf("style","composition","material","form"))
     private fun contrastTerm(f:Facet)="contrast:"+family(f)
     private fun transferTerm(f:Facet)="transfer:"+family(f)
+    private fun sharedRepresentationTerm(key:String)="shared-native:"+key
     private fun modelTerms(w:Work):Set<String> = buildSet {
+        w.representations.forEach{add(sharedRepresentationTerm(vectorTerm(it)))}
         for(f in contrastFacets(w)) {
             add(contrastTerm(f))
             if(w.domain in visualDomains&&transferable(f))add(transferTerm(f))
@@ -127,7 +129,7 @@ internal object NexusPersonalUnderstanding {
         val path=app.getDatabasePath(DATABASE_NAME).absolutePath
         return databases.computeIfAbsent(path){Db(app)}
     }
-    private class Db(c:Context):SQLiteOpenHelper(c,DATABASE_NAME,null,6) {
+    private class Db(c:Context):SQLiteOpenHelper(c,DATABASE_NAME,null,7) {
         init {setWriteAheadLoggingEnabled(true)}
         override fun onCreate(db:SQLiteDatabase) {
             db.execSQL("CREATE TABLE state(revision INTEGER NOT NULL)")
@@ -136,6 +138,7 @@ internal object NexusPersonalUnderstanding {
             db.execSQL("CREATE TABLE works(id TEXT PRIMARY KEY,domain TEXT NOT NULL,cohort TEXT NOT NULL,descriptor TEXT NOT NULL,base_descriptor TEXT NOT NULL,changed INTEGER NOT NULL,stamp INTEGER NOT NULL)")
             db.execSQL("CREATE TABLE facts(domain TEXT NOT NULL,term TEXT NOT NULL,work TEXT NOT NULL,PRIMARY KEY(domain,term,work))")
             db.execSQL("CREATE INDEX facts_work ON facts(work)")
+            ensureSharedSpaceIndex(db)
             db.execSQL("CREATE TABLE observed_facets(work TEXT NOT NULL,authority TEXT NOT NULL,domain TEXT NOT NULL,facets TEXT NOT NULL,receipt TEXT NOT NULL,PRIMARY KEY(work,authority))")
             db.execSQL("CREATE TABLE events(id TEXT PRIMARY KEY,revision INTEGER NOT NULL,stamp INTEGER NOT NULL,kind TEXT NOT NULL,slot TEXT NOT NULL,domain TEXT NOT NULL,work TEXT NOT NULL,score INTEGER,payload TEXT NOT NULL,active INTEGER NOT NULL)")
             db.execSQL("CREATE INDEX event_slot ON events(slot,active,stamp)")
@@ -162,6 +165,11 @@ internal object NexusPersonalUnderstanding {
         private fun ensureWithdrawalIndex(db:SQLiteDatabase){
             db.execSQL("CREATE INDEX IF NOT EXISTS exact_rating_withdrawals ON events(revision) WHERE kind='rating' AND score IS NULL AND substr(work,1,4)='sha:'")
         }
+        private fun ensureSharedSpaceIndex(db:SQLiteDatabase){
+            // Exact term first; discovering domains with a compatible native
+            // producer space never scans unrelated Library observations.
+            db.execSQL("CREATE INDEX IF NOT EXISTS facts_native_term_domain ON facts(term,domain,work) WHERE term LIKE 'representation:%'")
+        }
         private fun ensureContrastIndex(db:SQLiteDatabase){
             db.execSQL("CREATE INDEX IF NOT EXISTS knowledge_term_family ON knowledge_terms(domain,family,revision DESC,term)")
         }
@@ -180,7 +188,11 @@ internal object NexusPersonalUnderstanding {
             db.execSQL("UPDATE state SET revision=?",arrayOf(rev))
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int) {
-            require(oldVersion in 1..5&&newVersion==6){"Unsupported preference evidence migration"}
+            require(oldVersion in 1..6&&newVersion==7){"Unsupported preference evidence migration"}
+            ensureSharedSpaceIndex(db)
+            // v6 already performed the one authorized signed-scale reset.
+            // New model dependencies must never reset ratings a second time.
+            if(oldVersion==6)return
             ensureWithdrawalIndex(db)
             if(oldVersion>=3){ensureContrastIndex(db);refreshContrastDependencies(db);resetOldRatingEvidence(db);return}
             // Published v1 editions evolved before the schema version
@@ -484,6 +496,14 @@ internal object NexusPersonalUnderstanding {
     private fun changedFacet(db:SQLiteDatabase,domain:String,f:Facet,r:Long)=readTermChanged(db,domain,term(f),r)
     private fun readTermChanged(db:SQLiteDatabase,domain:String,k:String,r:Long) {
         db.execSQL("INSERT OR REPLACE INTO changed(domain,term,revision) VALUES(?,?,?)",arrayOf<Any>(domain,k,r))
+        if(k.startsWith("representation:")){
+            // A genuine owner judgment or corrected representation dirties
+            // only other domains that actually retain this exact space.
+            val peers=db.rawQuery("SELECT DISTINCT domain FROM facts WHERE term=? AND term LIKE 'representation:%' AND domain<>?",
+                arrayOf(k,domain)).use{q->buildList{while(q.moveToNext())add(q.getString(0))}}
+            for(other in peers)db.execSQL("INSERT OR REPLACE INTO changed(domain,term,revision) VALUES(?,?,?)",
+                arrayOf<Any>(other,sharedRepresentationTerm(k),r))
+        }
         if(k.startsWith("[")){
             val observed=parseTerm(k)
             val related=family(observed)
@@ -1025,6 +1045,73 @@ internal object NexusPersonalUnderstanding {
             changedFacet(db,d,f,r)
         }
     }
+    /** Deliberate acquisition selection is an actual decision, not a
+     * whole-work score, automatic intake, mere ownership, or a preference
+     * label for the selected work's every characteristic. Stable outbox
+     * events supersede repeated choices of the same scoped catalogue work. */
+    internal fun recordAcquisitionChoice(c:Context,work:Work,eventId:String,observedAt:Long):Long{
+        require(eventId.matches(Regex("acquisition-choice:[a-f0-9]{64}"))&&observedAt>0)
+        val w=canonical(work.copy(representations=emptyList()))
+        val scope=canonicalContext(w.context+("purpose" to "acquisition"))
+        val original=Facet("selection","catalogue-work",w.identity)
+        val prop=propositionFacet(original)
+        return submit(c,eventId,observedAt,"proposition","acquisition-choice:"+sha(w.domain+term(prop)+JSONObject(scope)),
+            w.domain,"",null,JSONObject().put("facet",facetJson(original)).put("context",JSONObject(scope))
+                .put("affirmed",true).put("provenance","owner-explicit-download-selection")
+                .put("selectedWork",workJson(w))){db,r,effective->
+            if(effective){
+                changedFacet(db,w.domain,prop,r)
+                // Distinct namespace, never admitted to numeric feature,
+                // comparison, or complete-original model training.
+                selectionTerms(w).forEach{key->db.execSQL("INSERT OR IGNORE INTO event_facts(term,event) VALUES(?,?)",arrayOf(key,eventId))}
+            }
+        }
+    }
+    private fun selectionTerms(w:Work):Set<String> = buildSet {
+        add("acquisition-selection:"+sha(w.domain+"|"+w.identity))
+        if(w.cohort.matches(Regex("download-group:[a-f0-9]{64}")))
+            add("acquisition-selection-cohort:"+sha(w.domain+"|"+w.cohort))
+        w.facets.filter{it.role in setOf("identity","subject","narrative","treatment","composition","material","motion","acoustic")||
+            it.role=="observed"&&it.key in setOf("genre","artist","creator","author","performer","series","style","topic")}
+            .mapTo(this){"acquisition-selection:"+term(it)}
+    }
+    /** Optional exact relevance consultation, not a numeric estimate or
+     * authority to acquire another work. Related context-specific deliberate
+     * selections are retained with their actual evidence references; no
+     * nonselection, automatic download, absence or ownership is counted. */
+    internal fun acquisitionChoiceSupport(c:Context,work:Work):JSONObject?=read(c){db->
+        val w=canonical(work.copy(representations=emptyList()))
+        val scope=canonicalContext(w.context+("purpose" to "acquisition"))
+        val admitted=linkedMapOf<String,Pair<String,Long>>()
+        var exact=false;var sameCohort=false
+        for(key in selectionTerms(w)){
+            if(admitted.size>=64)break
+            db.rawQuery("""SELECT e.id,e.stamp,e.payload FROM event_facts f JOIN events e ON e.id=f.event
+                WHERE f.term=? AND e.domain=? AND e.kind='proposition' AND e.active=1 AND e.score IS NULL
+                ORDER BY e.stamp DESC,e.id""",arrayOf(key,w.domain)).use{q->
+                while(q.moveToNext()){
+                    val payload=JSONObject(q.getString(2))
+                    if(payload.optString("provenance")!="owner-explicit-download-selection"||!payload.optBoolean("affirmed"))continue
+                    val context=payload.optJSONObject("context")?:continue
+                    val ctx=context.keys().asSequence().associateWith{context.getString(it)}
+                    if(!contextApplies(ctx,scope))continue
+                    val selected=payload.optJSONObject("selectedWork")?.let{NexusPersonalUnderstanding.work(it)}?:continue
+                    if(selected.domain!=w.domain)continue
+                    if(selected.identity==w.identity)exact=true
+                    if(selected.cohort==w.cohort&&w.cohort.matches(Regex("download-group:[a-f0-9]{64}")))sameCohort=true
+                    val prior=admitted[selected.cohort]
+                    if(prior==null||q.getLong(1)>prior.second)admitted[selected.cohort]=q.getString(0) to q.getLong(1)
+                    // Retain a bounded consultation page only. This neither
+                    // limits genuine retained decisions nor creates votes.
+                    if(admitted.size>=64)break
+                }
+            }
+        }
+        if(admitted.isEmpty())null else JSONObject().put("kind","owner-acquisition-relevance")
+            .put("numericPreference",false).put("explicitExactSelection",exact).put("sameSelectionCohort",sameCohort)
+            .put("sampledIndependentCohorts",admitted.size)
+            .put("evidenceReferences",JSONArray(admitted.values.sortedByDescending{it.second}.map{it.first}))
+    }
     /** Same native qualitative conclusion authority; a separate stable
      * occasion slot preserves independent current confirmations without
      * mistaking retracted/superseded generic assertions for new evidence. */
@@ -1069,7 +1156,10 @@ internal object NexusPersonalUnderstanding {
      * Preserve testimony and separately verified original custody only. */
     fun recordExactConsumption(c:Context,domain:String,context:Map<String,String>,sourceSha:String,action:String,purpose:String,
         reason:String?,eventId:String,observedAt:Long,expectedRevision:Long,authority:String,resolve:(String)->Work?):Long {
-        require(eventId.startsWith("control:")&&rawSha.matches(sourceSha)&&observedAt>0&&action in NexusConsumptionPreference.actions&&purpose in NexusConsumptionPreference.purposes)
+        val local=eventId.startsWith("local-consumption:")&&runCatching{
+            java.util.UUID.fromString(eventId.removePrefix("local-consumption:")).toString()==eventId.removePrefix("local-consumption:")
+        }.getOrDefault(false)
+        require((eventId.startsWith("control:")||local)&&rawSha.matches(sourceSha)&&observedAt>0&&action in NexusConsumptionPreference.actions&&purpose in NexusConsumptionPreference.purposes)
         val d=norm(domain);val scope=canonicalContext(context);val id="sha:$sourceSha"
         require(d!="library"&&d.isNotBlank()&&(reason==null||reason.length<=512&&reason.none{it.code<32}))
         val slot="consumption-purpose:"+id+":"+sha(JSONObject(scope).toString())
@@ -1098,7 +1188,7 @@ internal object NexusPersonalUnderstanding {
             verifyAuthority(db,authority);replay(db)?.let{return@write it}
             check(revision(db)==expectedRevision){"PREFERENCE_REVISION_CONFLICT"}
             val payload=JSONObject().put("work",workJson(w)).put("context",JSONObject(scope)).put("action",action)
-                .put("purpose",purpose).put("reason",reason?:"").put("provenance","owner-confirmed-control")
+                .put("purpose",purpose).put("reason",reason?:"").put("provenance",if(local)"owner-confirmed-nexus" else "owner-confirmed-control")
                 .put("sourceReceipt","verified-library-descriptor:$sourceSha:"+sha(workJson(w).toString())).put("consumptionCorroboration","owner-testimony-only")
                 .put("receivedAt",received)
             if(base!=null)payload.put("forecastReceipt",JSONObject().put("at",received).put("revision",base.revision)
@@ -1110,6 +1200,10 @@ internal object NexusPersonalUnderstanding {
         }
     }
     private fun hasRatingHistory(db:SQLiteDatabase,id:String)=db.rawQuery("SELECT 1 FROM events WHERE work=? AND kind='rating' LIMIT 1",arrayOf(id)).use{it.moveToFirst()}
+    fun hasConfirmedConsumption(c:Context,sourceSha:String):Boolean {
+        require(rawSha.matches(sourceSha))
+        return read(c){db->hasConsumption(db,"sha:$sourceSha")}
+    }
     private fun hasConsumption(db:SQLiteDatabase,id:String)=db.rawQuery("SELECT 1 FROM events WHERE work=? AND kind='consumption-purpose' AND active=1 LIMIT 1",arrayOf(id)).use{it.moveToFirst()}
     fun retract(c:Context,eventId:String,expectedRevision:Long?=null,expectedAuthority:String?=null):Long=write(c){db->
         verifyAuthority(db,expectedAuthority)
@@ -1179,7 +1273,16 @@ internal object NexusPersonalUnderstanding {
                 representative.values.toList()
             }
         }
-        return Transfer.canStudyEarly(samples,space,revision)
+        if(Transfer.canStudyEarly(samples,space,revision))return true
+        // Sparse target study may also become justified by genuine shared
+        // native measurements. Pick an exact retained representative only
+        // for its producer space; its identity is not a forecast target.
+        val sample=samples.firstOrNull{row->row.work.representations.any{r->
+            space==null||r.space==space&&r.revision==revision}}?:return false
+        val probe=sample.work.copy(identity="study-probe",cohort="study-unbound",
+            representations=sample.work.representations.filter{space==null||it.space==space&&it.revision==revision})
+        val foreign=read(c){db->sharedMediaExamples(db,probe)}
+        return Transfer.canStudyShared(probe,samples,foreign)
     }
     /** Bounded current owner-rated complete-book representation population,
      * using retained observation receipts only. No book text, re-parsing,
@@ -2072,10 +2175,74 @@ internal object NexusPersonalUnderstanding {
             }
             return null
         }
+        private data class SharedBank(val representation:Representation,val target:List<Example>,val source:List<Example>,
+            val scope:Map<String,String>,val domain:String,val sourceScope:Map<String,String>){
+            val targetCohorts get()=target.map{it.work.cohort}.distinct().size
+            val sourceCohorts get()=source.map{it.work.cohort}.distinct().size
+        }
+        private fun sharedBank(query:Work,rows:List<Example>,foreign:List<Example>):SharedBank?{
+            if(query.representations.isEmpty()||foreign.isEmpty())return null
+            val own=rows.filter{it.work.domain==query.domain&&contextApplies(it.work.context,query.context)}
+            // Different file or edition aliases in the same cohort cannot
+            // become independent source training and target validation.
+            val targetIdentities=own.map{it.work.identity}.toSet()+query.identity
+            val targetCohorts=own.map{it.work.cohort}.toSet()+query.cohort
+            val available=foreign.filter{it.work.domain!=query.domain&&it.work.identity !in targetIdentities&&
+                it.work.cohort !in targetCohorts&&contextApplies(it.work.context,query.context)}
+            val candidates=mutableListOf<SharedBank>()
+            for(r in query.representations){
+                val key=space(r)
+                for((context,scoped)in own.filter{representation(it.work,key)!=null}.groupBy{it.work.context}){
+                    if(scoped.map{it.work.cohort}.distinct().size<3)continue
+                    for((medium,inDomain)in available.filter{representation(it.work,key)!=null}.groupBy{it.work.domain})
+                        for((sourceContext,matched)in inDomain.groupBy{it.work.context}){
+                            if(!contextApplies(sourceContext,context)||matched.map{it.work.cohort}.distinct().size<4)continue
+                            candidates+=SharedBank(r,scoped,matched,context,medium,sourceContext)
+                        }
+                }
+            }
+            // Coverage and context specificity select the bank before any
+            // scores are inspected; do not shop across coincidental fits.
+            val ordered=candidates.sortedWith(compareByDescending<SharedBank>{it.scope.size}
+                .thenByDescending{it.targetCohorts}.thenByDescending{it.sourceScope.size}
+                .thenByDescending{it.sourceCohorts}.thenBy{it.representation.space}
+                .thenBy{it.representation.revision}.thenBy{it.domain})
+            val chosen=ordered.firstOrNull()?:return null
+            if(ordered.any{it.scope.size==chosen.scope.size&&it.scope!=chosen.scope&&
+                !contextApplies(it.scope,chosen.scope)&&!contextApplies(chosen.scope,it.scope)})return null
+            return chosen
+        }
+        private fun sharedRows(rows:List<Example>,r:Representation)=rows.mapNotNull{row->
+            representation(row.work,space(r))?.let{
+                NexusObservedPreferenceRegressor.Observation(row.work.cohort,row.event,row.score,it.values)
+            }
+        }
+        private fun sharedEstimate(query:Work,rows:List<Example>,foreign:List<Example>,revision:Long):Estimate?{
+            val bank=sharedBank(query,rows,foreign)?:return null
+            val fitted=NexusSharedRepresentationTransfer.estimate(sharedRows(bank.target,bank.representation),
+                sharedRows(bank.source,bank.representation),bank.representation.values)?:return null
+            // The sparse cross-fit may justify actual study, but only
+            // independently sealed target evidence becomes a suggested
+            // rating. Qualified suggestions use the ordinary rating policy.
+            if(!fitted.independentlyQualified)return null
+            return Estimate(fitted.rating.roundToInt().coerceIn(-100,100),
+                fitted.confidence*(if(bank.scope==query.context)1.0 else 0.75),revision,fitted.targetCohorts,
+                "Shared native "+bank.representation.space+" transfer from "+bank.domain+
+                    (": %d independently sealed target cohorts (of %d), mean error %.1f (neutral %.1f; target-only %.1f), %d independent source cohorts. No foreign absolute score." .format(
+                    Locale.ROOT,fitted.sealedCohorts,fitted.targetCohorts,fitted.error,fitted.neutralError,fitted.targetOnlyError,fitted.sourceCohorts)),
+                fitted.references,family="native-shared-space-calibrated")
+        }
+        internal fun canStudyShared(query:Work,rows:List<Example>,foreign:List<Example>):Boolean{
+            val bank=sharedBank(query,rows,foreign)?:return false
+            return NexusSharedRepresentationTransfer.admitsStudy(sharedRows(bank.target,bank.representation),
+                sharedRows(bank.source,bank.representation))
+        }
         fun predict(query:Work,rows:List<Example>,revision:Long,pairs:List<OrdinalExample> = emptyList(),
-            features:List<FeatureConstraint> = emptyList(),crossMedia:List<Example> = emptyList()):Estimate? {
+            features:List<FeatureConstraint> = emptyList(),crossMedia:List<Example> = emptyList(),
+            sharedMedia:List<Example> = emptyList()):Estimate? {
             val eligible=rows.filter{it.work.identity!=query.identity&&it.work.cohort!=query.cohort&&compatible(query,it.work)}.sortedBy{it.event}
-            fun independentlyObserved()=observedEstimate(query,eligible,revision)?:smallEstimate(query,eligible,revision)
+            fun independentlyObserved()=observedEstimate(query,eligible,revision)
+                ?:sharedEstimate(query,eligible,sharedMedia,revision)?:smallEstimate(query,eligible,revision)
             val selected=qualify(eligible)?:return independentlyObserved()
             // A qualified interaction still abstains if this particular
             // work has incomplete/ambiguous cells. Use the independently
@@ -2198,6 +2365,16 @@ internal object NexusPersonalUnderstanding {
             val alternatives=axes.map{ratedFamilyBucket(db,domain,it,w,32)}
             samples(db,w,same,alternatives,32)
         }.distinctBy{it.event}
+    }
+    private fun sharedMediaExamples(db:SQLiteDatabase,w:Work):List<Example>{
+        val keys=w.representations.map(::vectorTerm).distinct()
+        val buckets=mutableListOf<List<NexusPreferenceEvidenceSampling.RatedOriginal>>()
+        for(key in keys){
+            val domains=db.rawQuery("SELECT DISTINCT domain FROM facts WHERE term=? AND term LIKE 'representation:%' AND domain<>? ORDER BY domain",
+                arrayOf(key,w.domain)).use{q->buildList{while(q.moveToNext())add(q.getString(0))}}
+            for(domain in domains)buckets+=ratedBucket(db,domain,key,w,64)
+        }
+        return samples(db,w,buckets,emptyList(),96)
     }
     private data class ComparisonCursor(val term:String,var stamp:Long=Long.MAX_VALUE,var id:String="",var exhausted:Boolean=false)
     private fun comparisonCandidates(db:SQLiteDatabase,domain:String,context:Map<String,String>,terms:List<String>,budget:Int,
@@ -2401,16 +2578,17 @@ internal object NexusPersonalUnderstanding {
             }}}
         return ConsumptionStudy(report,trials)
     }
-    private data class PredictionInput(val work:Work,val rows:List<Example>,val rev:Long,val familiarity:Familiarity,val comparisons:List<OrdinalExample>,val features:FeaturePool,val crossMedia:List<Example>,val consumption:ConsumptionStudy?)
+    private data class PredictionInput(val work:Work,val rows:List<Example>,val rev:Long,val familiarity:Familiarity,val comparisons:List<OrdinalExample>,val features:FeaturePool,val crossMedia:List<Example>,val consumption:ConsumptionStudy?,val sharedMedia:List<Example>)
     private fun predictionInput(db:SQLiteDatabase,query:Work,rev:Long,includeConsumption:Boolean=true):PredictionInput {
         val rows=examples(db,query)
         val useful=rows.map{it.work.cohort}.distinct().size>=8
         return PredictionInput(query,rows,rev,familiarity(db,query),
             if(useful)ordinalExamples(db,query)else emptyList(),if(useful)featureConstraints(db,query)else FeaturePool(emptyList()),
-            if(useful)crossMediaExamples(db,query)else emptyList(),if(includeConsumption&&useful)consumptionStudy(db,query)else null)
+            if(useful)crossMediaExamples(db,query)else emptyList(),if(includeConsumption&&useful)consumptionStudy(db,query)else null,
+            if(rows.map{it.work.cohort}.distinct().size>=3&&query.representations.isNotEmpty())sharedMediaExamples(db,query)else emptyList())
     }
     private fun predict(data:PredictionInput):Estimate? {
-        val base=Transfer.predict(data.work,data.rows,data.rev,data.comparisons,data.features.constraints,data.crossMedia)?.let{estimate->estimate.copy(
+        val base=Transfer.predict(data.work,data.rows,data.rev,data.comparisons,data.features.constraints,data.crossMedia,data.sharedMedia)?.let{estimate->estimate.copy(
             familiarSubject=data.familiarity.subject,familiarCreator=data.familiarity.creator,familiarSeries=data.familiarity.series,
             reason=estimate.reason+if(data.features.resourceLimited)"; scoped feature adjustment deferred by actual available workspace"else "")}?:return null
         val study=data.consumption?:return base
@@ -2827,7 +3005,7 @@ internal object NexusPersonalUnderstanding {
         }.take(12))
     }
     internal data class PropositionEvidence(val id:String,val stamp:Long,val affirmed:Boolean,val scope:Map<String,String>,
-        val active:Boolean,val facet:Facet)
+        val active:Boolean,val facet:Facet,val provenance:String="owner-confirmed-control")
     internal fun resolveProposition(history:List<PropositionEvidence>,ctx:Map<String,String>):JSONObject? {
         val applicable=history.filter{contextApplies(it.scope,ctx)}
         val active=applicable.filter{it.active}
@@ -2841,10 +3019,10 @@ internal object NexusPersonalUnderstanding {
         val conflict=maximal.map{it.affirmed}.distinct().size>1
         val current=maximal.maxWithOrNull(compareBy({it.scope.size},{it.stamp}))!!
         fun row(p:PropositionEvidence)=JSONObject().put("id",p.id).put("observedAt",p.stamp).put("affirmed",p.affirmed)
-            .put("scope",JSONObject(p.scope)).put("active",p.active)
+            .put("scope",JSONObject(p.scope)).put("active",p.active).put("provenance",p.provenance)
         val exceptions=if(conflict)emptyList()else active.filter{it.affirmed!=current.affirmed&&
             it.scope.size<current.scope.size&&contextApplies(it.scope,current.scope)}
-        return facetJson(current.facet).put("kind","owner-proposition").put("provenance","owner-confirmed-control")
+        return facetJson(current.facet).put("kind","owner-proposition").put("provenance",current.provenance)
             .put("affirmed",if(conflict)JSONObject.NULL else current.affirmed)
             .put("state",if(conflict)"contradictory-scopes"else if(current.affirmed)"affirmed"else "denied")
             .put("context",JSONObject(if(conflict)ctx else current.scope)).put("strength",JSONObject.NULL).put("confidence",JSONObject.NULL)
@@ -2860,7 +3038,7 @@ internal object NexusPersonalUnderstanding {
             WHERE ef.term=? AND e.domain=? AND e.kind='proposition' AND e.score IS NULL ORDER BY e.stamp DESC,e.revision DESC""",
             arrayOf(k,d)).use{q->buildList{while(q.moveToNext()){
                 val p=JSONObject(q.getString(2));val scope=p.getJSONObject("context").let{a->a.keys().asSequence().associateWith{a.getString(it)}}
-                add(PropositionEvidence(q.getString(0),q.getLong(1),p.getBoolean("affirmed"),scope,q.getInt(3)!=0,facet(p.getJSONObject("facet"))))
+                add(PropositionEvidence(q.getString(0),q.getLong(1),p.getBoolean("affirmed"),scope,q.getInt(3)!=0,facet(p.getJSONObject("facet")),p.optString("provenance","owner-confirmed-control")))
             }}}
         return resolveProposition(history,ctx)
     }

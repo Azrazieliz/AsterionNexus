@@ -338,6 +338,34 @@ internal object NexusOriginalInitiative {
     private fun validateDesignSource(c:Context,design:JSONObject,signal:CancellationSignal){
         signal.throwIfCanceled()
         val project=design.getString("project")
+        if(design.has("originKind")){
+            val origin=checkNotNull(load(c,design.getString("originWork")))
+            val intent=origin.getJSONObject("authoredCharacter")
+            require(origin.getString("profile") in setOf("E01","E02")&&origin.getString("project")==project&&
+                intent.getString("name")==design.getString("identity")&&intent.getString("scope")==design.getString("scope")&&
+                intent.getString("kind")==design.getString("originKind")&&p.digest(intent)==design.getString("originIntentSha"))
+            when(intent.getString("kind")){
+                "explicit-character-creation"->require(origin.has("explicitBrief")&&
+                    p.digest(origin.getString("explicitBrief"))==intent.getString("briefSha"))
+                "native-character-creation"->{
+                    require(!origin.has("explicitBrief")&&origin.has("selected")&&origin.has("ideation"))
+                    val idea=chosen(origin)
+                    val receipt=origin.getJSONObject("characterIntentReceipt")
+                    val pin=binding(c,origin,"ideation")
+                    require(pin.profile=="E07"&&listOf(idea,receipt).all{row->
+                        row.optString("schema")=="asterion.writing-section/1"&&row.optString("revision")==pin.revision&&row.optString("namespace")==pin.namespace&&
+                            !row.optBoolean("qualityAccepted",true)&&!row.optBoolean("canonicalWrite",true)
+                    })
+                    require(idea.optBoolean("complete")&&p.digest(idea.getString("text"))==idea.getString("literalSha256")&&
+                        intent.getString("briefSha")==idea.getString("literalSha256")&&intent.getString("receiptSha")==p.digest(receipt)&&
+                        authoredName(idea,receipt)==intent.getString("name"))
+                }
+                else->error("Unsupported original character authorship")
+            }
+            require(design.getString("identityKey")==p.digest(JSONObject().put("project",project)
+                .put("identity",design.getString("identity")).put("scope",design.getString("scope"))))
+            return
+        }
         val story=checkNotNull(load(c,design.getString("storyWork")))
         require(story.getString("profile")=="E07"&&story.getString("phase")=="finished"&&story.getString("project")==project)
         val source=story.getJSONObject("result")
@@ -358,7 +386,8 @@ internal object NexusOriginalInitiative {
         val work=load(c,workId)?:return null
         val design=work.optJSONObject("characterDesign")?:return null
         if(work.optString("phase")!="finished"||work.optString("profile") !in setOf("E01","E02"))return null
-        require(work.getString("project")==design.getString("project")&&!work.has("explicitBrief"))
+        require(work.getString("project")==design.getString("project")&&
+            (!work.has("explicitBrief")||design.optString("originKind")=="explicit-character-creation"))
         validateDesignSource(c,design,signal)
         val jobId=work.getString("job")
         val job=checkNotNull(NexusArtworkJobs.read(c,jobId));val request=job.getJSONObject("request")
@@ -473,6 +502,56 @@ internal object NexusOriginalInitiative {
         requiredOriginal?.let{w.put("requiredOriginal",p.copy(it))}
         put(c,w);return id
     }
+    fun enqueueAuthoredCharacter(c:Context,name:String,brief:String,project:String?,signal:CancellationSignal):String{
+        val identity=name.trim();require(identity.isNotBlank())
+        val definition=brief.trim().ifBlank{identity}
+        val space=DurableWorkspace(File(c.filesDir,"art-reconstruction-v1"))
+        var admitted:NexusPrivateReviewSource.Binding?=null
+        val selectedProject=project?.takeIf{it.isNotBlank()}?.let{chosen->
+            require(space.projects().any{it.id==chosen});chosen
+        }?:run{signal.throwIfCanceled();admitted=producer(c,"E01",signal);space.createProject(identity+" · Original").id}
+        val scope="authored-original-character"
+        val key=p.digest(JSONObject().put("project",selectedProject).put("identity",identity).put("scope",scope))
+        val id=UUID.nameUUIDFromBytes(p.utf8("authored-original-character/"+key)).toString()
+        load(c,id)?.let{existing->
+            require(existing.getJSONObject("authoredCharacter").getString("name")==identity&&existing.getString("project")==selectedProject)
+            NexusInitiativeWorker.nudge(c,"creative");return id
+        }
+        signal.throwIfCanceled()
+        val native=admitted?:producer(c,"E01",signal)
+        val intent=JSONObject().put("kind","explicit-character-creation").put("name",identity).put("scope",scope)
+            .put("briefSha",p.digest(definition))
+        val w=JSONObject().put("id",id).put("profile","E01").put("project",selectedProject).put("requestedProject",selectedProject)
+            .put("explicitBrief",definition).put("authoredCharacter",intent).put("title",identity)
+            .put("workspaceName",identity).put("phase","workspace").put("due",0L)
+            .put("producer",NexusPrivateReviewSource.uri(c,native).toString())
+            .put("preference",JSONObject().put("features",JSONArray())).put("ideas",JSONArray()).put("ownerAccepted",false)
+        w.put("characterDesign",authoredDesign(w,selectedProject))
+        put(c,w);NexusInitiativeWorker.nudge(c,"creative");return id
+    }
+
+    private fun authoredDesign(work:JSONObject,project:String):JSONObject{
+        val intent=work.getJSONObject("authoredCharacter")
+        val name=intent.getString("name");val scope=intent.getString("scope")
+        val identity=p.digest(JSONObject().put("project",project).put("identity",name).put("scope",scope))
+        return JSONObject().put("project",project).put("identity",name).put("scope",scope).put("identityKey",identity)
+            .put("originKind",intent.getString("kind")).put("originWork",work.getString("id"))
+            .put("originIntentSha",p.digest(intent)).put("designRole","primary")
+            .put("designInstruction","Create the authored original character "+name+" from this specific intended design. Preserve its distinct identity; this is an authored definition, not recognition of another character.")
+    }
+
+    /** The native ideator must actually have authored the character name in
+     * the admitted concept BEFORE visual production. The compact second
+     * response is an authorship selection, never a face/name inference. */
+    internal fun authoredName(idea:JSONObject,receipt:JSONObject):String?{
+        if(!idea.optBoolean("complete")||!receipt.optBoolean("complete"))return null
+        val concept=idea.optString("text");val literal=receipt.optString("text")
+        if(p.digest(concept)!=idea.optString("literalSha256")||p.digest(literal)!=receipt.optString("literalSha256"))return null
+        val name=literal.trim()
+        if(name.isBlank()||name=="0"||name.any{it=='\n'||it=='\r'}||!concept.contains(name))return null
+        return name
+    }
+
     /** An inferred objective is not an owner brief. The exact evidence and
      * proposed direction remain attached, while native ideation can choose a
      * different coherent original. */
@@ -1126,6 +1205,16 @@ internal object NexusOriginalInitiative {
             val q=quality(ideas.getJSONObject(i))
             JSONObject().put("index",i).put("repeatedLines",q.first).put("nativeClaims",q.second).put("wordVariation",q.third)
         }))
+        if(w.getString("profile") in setOf("E01","E02")&&!w.has("source")&&!w.has("characterDesign")){
+            val idea=chosen(w)
+            val receipt=w.optJSONObject("characterIntentReceipt")?:nativeIdea(c,binding(c,w,"ideation"),
+                "Determine whether the actual authored concept intentionally defines one new named original character, rather than a scene or depiction of an existing character. If so return only its exact name as already written in the concept (in the original script). Otherwise return the internal datum 0. Concept: "+idea.getString("text"),signal)
+                .also{w.put("characterIntentReceipt",it);put(c,w)}
+            authoredName(idea,receipt)?.let{name->
+                w.put("authoredCharacter",JSONObject().put("kind","native-character-creation").put("name",name)
+                    .put("scope","authored-original-character").put("briefSha",idea.getString("literalSha256")).put("receiptSha",p.digest(receipt)))
+            }
+        }
         val title=chosen(w).getString("text").lineSequence().first{it.isNotBlank()}.trim().take(80)
         w.put("title",title).put("workspaceName",title+" · "+w.getString("id").take(8))
         phase(c,w,"workspace","Native proposal selected; not independently quality-rated");return true
@@ -1136,7 +1225,9 @@ internal object NexusOriginalInitiative {
         val name=w.getString("workspaceName")
         val project=if(parent!=null)checkNotNull(space.projects().singleOrNull{it.id==parent})
             else space.projects().singleOrNull{it.name==name}?:space.createProject(name)
-        w.put("project",project.id);phase(c,w,if(w.has("requiredOriginal"))"await-reference"else "dispatch","Original editable Astra project retained");return true
+        w.put("project",project.id)
+        if(w.has("authoredCharacter")&&!w.has("characterDesign"))w.put("characterDesign",authoredDesign(w,project.id))
+        phase(c,w,if(w.has("requiredOriginal"))"await-reference"else "dispatch","Original editable Astra project retained");return true
     }
     private fun exactKnowledge(c:Context,w:JSONObject,signal:CancellationSignal):List<JSONObject>{
         val specialist=w.optJSONObject("specialistProposal")
@@ -1175,7 +1266,7 @@ internal object NexusOriginalInitiative {
         val row=checkNotNull(load(c,workId))
         val variant=row.getJSONObject("characterDesign").optString("designRole")=="source-conditioned-variant"
         val qualified=!variant||characterDesignReceipt(c,workId,signal)!=null
-        if(qualified)NexusOriginalCharacterDesign.offer(c,workId)
+        if(qualified)NexusOriginalCharacterDesign.offer(c,workId,row.has("explicitBrief"))
         val store=Store(c.applicationContext)
         try{store.writableDatabase.execSQL("INSERT OR REPLACE INTO design_offers(work,offered) VALUES(?,?)",
             arrayOf<Any>(workId,if(qualified)System.currentTimeMillis()else -1L))}finally{store.close()}
@@ -1396,8 +1487,11 @@ internal object NexusOriginalInitiative {
         }
         item?.let{w.put("delivery",delivery(it)).put("cloud",NexusCloudPublication.status(c,it))}
         phase(c,w,"finished","Native output retained; artistic judgement and verified cloud delivery are separate")
-        // The durable offer is written with the finished row. A separate
-        // coordinator turn verifies variants and submits the actual offer.
+        // Primary identity was authored before production. Submit its
+        // actual retained design immediately to the existing K01 pipeline.
+        // The finished-row offer also survives interruption before this call.
+        if(w.optJSONObject("characterDesign")?.optString("designRole","primary")=="primary")
+            runCatching{NexusOriginalCharacterDesign.offer(c,w.getString("id"),w.has("explicitBrief"))}
     }
     private fun exactWriting(c:Context,pin:NexusPrivateReviewSource.Binding,native:JSONObject,project:String,signal:CancellationSignal):NexusIntegratedResults.Saved{
         val id=UUID.nameUUIDFromBytes(p.utf8("E07/"+pin.sha+"/"+native.getString("plan"))).toString()
@@ -3380,10 +3474,11 @@ internal object NexusOriginalInitiative {
             for(prior in page){
                 signal.throwIfCanceled()
                 val original=prior.optJSONObject("characterDesign")?:continue
-                if(original.optString("designRole","primary")!="primary"||prior.has("explicitBrief"))continue
+                if(original.optString("designRole","primary")!="primary"||
+                    prior.has("explicitBrief")&&original.optString("originKind")!="explicit-character-creation")continue
                 val project=prior.getString("project");val key=original.getString("identityKey")
-                val busy=read(c){db->db.rawQuery("SELECT 1 FROM work WHERE project=? AND phase NOT IN ('finished','unfinished','withdrawn') LIMIT 1",
-                    arrayOf(project)).use{it.moveToFirst()}}
+                val busy=read(c){db->db.rawQuery("SELECT 1 FROM work WHERE project=? AND profile=? AND phase NOT IN ('finished','unfinished','withdrawn','paused') LIMIT 1",
+                    arrayOf(project,profile)).use{it.moveToFirst()}}
                 if(busy)continue
                 val related=read(c){rows(it,"project=? AND profile=? AND id IN (SELECT work FROM specialist_directions UNION SELECT work FROM design_offers)",arrayOf(project,profile))}
                 try{

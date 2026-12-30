@@ -38,6 +38,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private final android.os.Handler progressHandler=new android.os.Handler(android.os.Looper.getMainLooper());
     private Runnable pendingProgress;
     private boolean progressPaused=true;
+    private String usageSession=NexusUsageEvidence.session();
     // Per-open-original cache: never share page pixels across books, accounts,
     // or reader sessions. The UI may retain a bitmap after LRU eviction.
     private final android.util.LruCache<String,Bitmap> decodedPages=
@@ -217,6 +218,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     }
     @Override public void onCreate(Bundle saved){
         super.onCreate(saved);
+        if(saved!=null)usageSession=saved.getString("nexus-owner-usage-session",usageSession);
         BOOK_READER_ACTIVE.incrementAndGet();
         NexusPhoneUploadActions.attach(this,false);
         restoredSession=saved!=null;
@@ -514,7 +516,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             new android.view.GestureDetector.SimpleOnGestureListener(){
                 @Override public boolean onDown(android.view.MotionEvent e){return true;}
                 @Override public boolean onScroll(android.view.MotionEvent a,android.view.MotionEvent b,float dx,float dy){
-                    if(!renderFailed)setReaderChrome(false);return false;
+                    if(!renderFailed){setReaderChrome(false);observeReading("view-interaction");}return false;
                 }
                 @Override public boolean onSingleTapConfirmed(android.view.MotionEvent event){
                     if(readerClosed||web==null)return false;
@@ -682,7 +684,13 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     showReaderMetadata();return true;
                 }
             }
-        }else if(action==android.view.MotionEvent.ACTION_UP)metadataCandidate=false;
+        }else if(action==android.view.MotionEvent.ACTION_UP){
+            metadataCandidate=false;
+            if(ready&&!renderFailed&&metadataPane==null&&inside(view,event.getRawX(),event.getRawY(),0)&&
+                !inside(readerChrome,event.getRawX(),event.getRawY(),0)&&
+                (Math.abs(event.getRawX()-metadataX)>dp(16)||Math.abs(event.getRawY()-metadataY)>dp(16)))
+                observeReading("view-interaction");
+        }
         return super.dispatchTouchEvent(event);
     }
     /** The reader's original selection, not a new snapshot when Rate is tapped.
@@ -725,13 +733,22 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private void toggleReaderChrome(){
         setReaderChrome(readerChrome.getVisibility()!=View.VISIBLE);
     }
+    private void observeReading(String action){
+        // A search result, correction/research view and ordinary restoration
+        // are never treated as voluntary reading appreciation.
+        if(!ready||readerClosed||progressPaused||metadataPane!=null||source==null||archiveMemberRequested||
+            getIntent().hasExtra("nexus_private_text_query"))return;
+        NexusUsageEvidence.observe(getApplicationContext(),source,readerBookmarkSha(),"book",action,usageSession,
+            Math.max(0,current),Math.max(0,count),false);
+    }
     private void pageBy(int delta){
         if(!ready||current<0||layoutMode!=0)return;
         int target=(requestedPage>=0?requestedPage:current)+delta;
-        if(target>=0&&target<count){setReaderChrome(false);display(target);}
+        if(target>=0&&target<count){observeReading("advance");setReaderChrome(false);display(target);}
     }
     @Override public void onSaveInstanceState(Bundle state){
         super.onSaveInstanceState(state);
+        state.putString("nexus-owner-usage-session",usageSession);
         state.putInt("displayed-page",current);
         state.putInt("reader-layout",layoutMode);
         state.putInt("reader-mode",mode);
@@ -933,7 +950,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private void seekTo(int index){
         if(!ready||readerClosed||index<0||index>=count)return;
         syncReadingSeek();
-        if(index!=requestedPage||renderFailed||rasterContinuous())display(index);
+        if(index!=requestedPage||renderFailed||rasterContinuous()){observeReading("seek");display(index);}
     }
     private void showJump(){
         if(!ready||count<=0)return;

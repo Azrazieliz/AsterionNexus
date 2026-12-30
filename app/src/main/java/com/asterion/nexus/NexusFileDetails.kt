@@ -561,6 +561,10 @@ object NexusFileDetails {
             slider.isEnabled=enabled;decrease.isEnabled=enabled;increase.isEnabled=enabled;neutralScore.isEnabled=enabled
         }
         if(panel==null||ratingOnly)body.addView(ratingContent,design.lp(activity))
+        val purposeButton=if((panel==null||ratingOnly)&&!specialistTools)android.widget.Button(activity).apply{
+            text="Optional: what was this use for?";isAllCaps=false;isEnabled=false
+            ratingContent.addView(this,design.lp(activity))
+        }else null
         var uploadButton:android.widget.Button?=null
         // Gallery's ordinary surface must not mount the historical toolbox.
         // The underlying specialist functions remain available to their own
@@ -1069,7 +1073,33 @@ object NexusFileDetails {
             neutralScore.setOnClickListener{selectScore(0)}
             save.setOnClickListener{selected?.let(::commit)}
             neutral.setOnClickListener{if(open!=null){closeSheet();open.run()}else commit(PersonalRating.UNRATED)}
+            purposeButton?.setOnClickListener{
+                val identity=target?:return@setOnClickListener
+                val sha=identity.sha?:return@setOnClickListener
+                val labels=arrayOf("I genuinely appreciated this work","Inspection or correction","Translation","Reference or research","Work task","Other purpose")
+                val purposes=arrayOf(NexusConsumptionPreference.APPRECIATION,"inspection","translation","reference","work-task","other")
+                AlertDialog.Builder(activity).setTitle("What describes this encounter?")
+                    .setItems(labels){_,choice->
+                        val event="local-consumption:"+java.util.UUID.randomUUID().toString()
+                        val observed=System.currentTimeMillis()
+                        purposeButton.isEnabled=false
+                        worker.execute{
+                            val result=runCatching{
+                                val current=identify(activity,uri,type)
+                                check(current.sha==sha&&current.remote==identity.remote&&current.cloudModified==identity.cloudModified&&
+                                    current.localSource==identity.localSource){"File identity changed; reopen before confirming"}
+                                NexusUsageEvidence.confirm(activity.applicationContext,sha,"choose",purposes[choice],null,event,observed)
+                            }
+                            activity.runOnUiThread{
+                                if(!visible()||activity.isDestroyed||activity.isFinishing)return@runOnUiThread
+                                purposeButton.isEnabled=true
+                                status.text=if(result.isSuccess)"Purpose saved · rating unchanged" else "Purpose not confirmed · reopen to retry"
+                            }
+                        }
+                    }.setNegativeButton("Cancel",null).show()
+            }
             fun loadRating(){
+                purposeButton?.isEnabled=false
                 status.setOnClickListener(null)
                 status.text="Reading personal rating…"
                 reads.launch{
@@ -1081,6 +1111,7 @@ object NexusFileDetails {
                         }
                         if(!visible()||activity.isFinishing||activity.isDestroyed)return@launch
                         target=identity
+                        purposeButton?.isEnabled=identity.sha!=null
                         showSuggestion(identity,scores.conflict||PersonalRating.isScore(scores.manual))
                         val displayed=scores.manual.takeIf(PersonalRating::isScore)
                         slider.progress=(displayed?:0)-PersonalRating.MIN

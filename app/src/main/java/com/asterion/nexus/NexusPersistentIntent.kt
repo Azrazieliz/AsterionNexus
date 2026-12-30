@@ -16,7 +16,7 @@ import java.util.UUID
  * dispatcher. Exact worker IDs and generation fences join native outcomes. */
 internal object NexusPersistentIntent {
     private val contract=NexusIntentContract
-    private class Store(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-persistent-objectives.db",null,3){
+    private class Store(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-persistent-objectives.db",null,4){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE objective(id TEXT PRIMARY KEY,kind TEXT NOT NULL,origin TEXT NOT NULL,mode TEXT NOT NULL,revision INTEGER NOT NULL,generation INTEGER NOT NULL,desired TEXT NOT NULL,phase TEXT NOT NULL,due INTEGER NOT NULL,updated INTEGER NOT NULL,body TEXT NOT NULL)")
             db.execSQL("CREATE INDEX objective_due ON objective(kind,desired,due,origin,updated)")
@@ -25,7 +25,7 @@ internal object NexusPersistentIntent {
             db.execSQL("CREATE TABLE outcome(objective TEXT NOT NULL,generation INTEGER NOT NULL,receipt TEXT NOT NULL,PRIMARY KEY(objective,generation)) WITHOUT ROWID")
             db.execSQL("CREATE TABLE rejected_attempt(objective TEXT NOT NULL,definition TEXT NOT NULL,producer TEXT NOT NULL,ideation TEXT NOT NULL,PRIMARY KEY(objective,definition,producer,ideation)) WITHOUT ROWID")
             db.execSQL("CREATE TABLE interest_scan(profile TEXT PRIMARY KEY,revision INTEGER NOT NULL,offset INTEGER NOT NULL,checked INTEGER NOT NULL,complete INTEGER NOT NULL)")
-            holdReviews(db);authority(db)
+            holdReviews(db);authority(db);interestContexts(db)
         }
         private fun authority(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE objective_authority(id INTEGER PRIMARY KEY CHECK(id=1),identity TEXT NOT NULL,state_revision INTEGER NOT NULL)")
@@ -39,7 +39,21 @@ internal object NexusPersistentIntent {
         private fun holdReviews(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE inference_hold_review(objective TEXT PRIMARY KEY,authority TEXT NOT NULL,revision INTEGER NOT NULL) WITHOUT ROWID")
         }
-        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){require(oldVersion in 1..2&&newVersion==3);if(oldVersion==1)holdReviews(db);authority(db)}
+        private fun interestContexts(db:SQLiteDatabase){
+            db.execSQL("""CREATE TABLE interest_context_source(authority TEXT NOT NULL,profile TEXT NOT NULL,
+                after_revision INTEGER NOT NULL,checked INTEGER NOT NULL,
+                PRIMARY KEY(authority,profile)) WITHOUT ROWID""")
+            db.execSQL("""CREATE TABLE interest_context(authority TEXT NOT NULL,profile TEXT NOT NULL,scope TEXT NOT NULL,
+                dirty INTEGER NOT NULL,scan_revision INTEGER NOT NULL,offset INTEGER NOT NULL,checked INTEGER NOT NULL,
+                complete INTEGER NOT NULL,PRIMARY KEY(authority,profile,scope)) WITHOUT ROWID""")
+            db.execSQL("CREATE INDEX interest_context_due ON interest_context(authority,complete,checked,profile,scope)")
+        }
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
+            require(oldVersion in 1..3&&newVersion==4)
+            if(oldVersion==1)holdReviews(db)
+            if(oldVersion<3)authority(db)
+            interestContexts(db)
+        }
     }
     private inline fun <T> read(c:Context,block:(SQLiteDatabase)->T):T{
         val helper=Store(c);try{return block(helper.readableDatabase)}finally{helper.close()}
@@ -872,27 +886,87 @@ internal object NexusPersistentIntent {
         }
         return created||proposed==null&&!page.isNull("nextOffset")
     }
-    /** A bounded incremental pass over genuine owner-supported conclusions,
-     * not the number of owned or downloaded works. A semantic interest may
-     * propose one exploratory original; it never creates an acquisition
-     * commitment or substitutes for an explicit creative brief. */
+    private data class InterestSource(val profile:String,val domain:String,val after:Long)
+    private data class InterestScope(val profile:String,val context:String,val dirty:Long,val scanRevision:Long,val offset:Int)
+    /** A general observation applies to compatible narrower scopes only,
+     * never the reverse. Preserve any observed purpose verbatim rather
+     * than replacing its condition with "creation". */
+    private fun registerInterestContext(db:SQLiteDatabase,authority:String,profile:String,raw:JSONObject,revision:Long){
+        val context=NexusCorpusProtocol.canonical(JSONObject(raw.toString()).apply{
+            if(!has("purpose"))put("purpose","creation")
+        })
+        db.execSQL("""INSERT OR IGNORE INTO interest_context
+            (authority,profile,scope,dirty,scan_revision,offset,checked,complete)
+            VALUES(?,?,?,?,-1,0,0,0)""",arrayOf<Any>(authority,profile,context,revision))
+        // Invalidate only compatible observed scopes in this domain. An
+        // empty general scope can affect all narrower contexts; conflicting
+        // values remain independent. This evaluates only small retained
+        // context records, not original Library material.
+        db.execSQL("""UPDATE interest_context SET dirty=MAX(dirty,?),
+            complete=0,offset=CASE WHEN complete=1 THEN 0 ELSE offset END,
+            scan_revision=CASE WHEN complete=1 THEN -1 ELSE scan_revision END
+            WHERE authority=? AND profile=? AND dirty<? AND NOT EXISTS (
+                SELECT 1 FROM json_each(?) incoming WHERE NOT EXISTS (
+                    SELECT 1 FROM json_each(interest_context.scope) known
+                    WHERE known.key=incoming.key AND known.value=incoming.value))""",
+            arrayOf<Any>(revision,authority,profile,revision,NexusCorpusProtocol.canonical(raw)))
+    }
+    private fun seedContextSources(c:Context,authority:String,revision:Long){
+        val enrolled=read(c){db->db.rawQuery("SELECT COUNT(*) FROM interest_context_source WHERE authority=?",arrayOf(authority)).use{
+            q->q.moveToFirst();q.getInt(0)==creativeDomains.size}}
+        if(enrolled)return
+        write(c){db->
+            for(profile in creativeDomains.keys){
+                val inserted=db.insertWithOnConflict("interest_context_source",null,ContentValues().apply{
+                    put("authority",authority);put("profile",profile);put("after_revision",0L);put("checked",0L)
+                },SQLiteDatabase.CONFLICT_IGNORE)
+                if(inserted>=0)registerInterestContext(db,authority,profile,JSONObject().put("purpose","creation"),revision)
+            }
+        }
+    }
+    private fun advanceInterestContexts(c:Context,authority:String,revision:Long,signal:CancellationSignal):Boolean{
+        val selected=read(c){db->db.rawQuery("""SELECT profile,after_revision FROM interest_context_source
+            WHERE authority=? AND after_revision<? ORDER BY checked,profile LIMIT 1""",arrayOf(authority,revision.toString())).use{q->
+            if(!q.moveToFirst())null else q.getString(0).let{profile->InterestSource(profile,checkNotNull(creativeDomains[profile]),q.getLong(1))}
+        }}?:return false
+        signal.throwIfCanceled()
+        val page=NexusPersonalUnderstanding.activeEvidenceContexts(c,selected.domain,selected.after,32,authority,revision)
+        if(page.getString("knowledgeAuthority")!=authority||page.getLong("revision")!=revision)return false
+        val next=if(page.isNull("nextAfterRevision"))revision else page.getLong("nextAfterRevision")
+        require(next>selected.after&&next<=revision)
+        val rows=page.getJSONArray("contexts")
+        signal.throwIfCanceled()
+        return write(c){db->
+            val actual=db.rawQuery("SELECT after_revision FROM interest_context_source WHERE authority=? AND profile=?",
+                arrayOf(authority,selected.profile)).use{q->if(q.moveToFirst())q.getLong(0)else -1L}
+            if(actual!=selected.after)return@write false
+            for(i in 0 until rows.length()){
+                signal.throwIfCanceled()
+                registerInterestContext(db,authority,selected.profile,rows.getJSONObject(i),revision)
+            }
+            db.execSQL("UPDATE interest_context_source SET after_revision=?,checked=? WHERE authority=? AND profile=?",
+                arrayOf<Any>(next,System.currentTimeMillis(),authority,selected.profile))
+            true
+        }
+    }
+    /** Incremental actual evidence contexts and their independent conclusion
+     * cursors survive interruption and never broaden a specific exception.
+     * Each proposed original is an opportunity, not an acquisition grant. */
     private fun discoverInferred(c:Context,signal:CancellationSignal):Boolean{
         signal.throwIfCanceled()
         val initial=NexusPersonalUnderstanding.authorityState(c)
         val revision=initial.getLong("revision");val expectedAuthority=initial.getString("knowledgeAuthority")
         if(revision<=0)return false
-        val selected=read(c){db->creativeDomains.entries.map{entry->
-            val state=db.rawQuery("SELECT revision,offset,checked,complete FROM interest_scan WHERE profile=?",arrayOf(expectedAuthority+":"+entry.key)).use{
-                if(it.moveToFirst())longArrayOf(it.getLong(0),it.getLong(1),it.getLong(2),it.getLong(3))else longArrayOf(-1L,0L,0L,0L)
-            }
-            entry to state
-        }.filter{(_,state)->state[0]!=revision||state[3]==0L}
-            .minByOrNull{it.second[2]}}?:return false
-        val (entry,state)=selected;val domain=entry.value;val profile=entry.key
-        val continuing=state[3]==0L&&state[0]>=0
-        val offset=if(continuing)state[1].toInt()else 0
-        val startRevision=if(continuing)state[0]else revision
-        val context=mapOf("purpose" to "creation")
+        seedContextSources(c,expectedAuthority,revision)
+        val contextProgress=advanceInterestContexts(c,expectedAuthority,revision,signal)
+        val selected=read(c){db->db.rawQuery("""SELECT profile,scope,dirty,scan_revision,offset FROM interest_context
+            WHERE authority=? AND complete=0 ORDER BY checked,profile,scope LIMIT 1""",arrayOf(expectedAuthority)).use{q->
+            if(q.moveToFirst())InterestScope(q.getString(0),q.getString(1),q.getLong(2),q.getLong(3),q.getInt(4))else null
+        }}?:return contextProgress
+        val profile=selected.profile;val domain=checkNotNull(creativeDomains[profile])
+        val offset=selected.offset
+        val startRevision=if(selected.scanRevision<0)revision else selected.scanRevision
+        val context=JSONObject(selected.context).let{q->q.keys().asSequence().associateWith{q.getString(it)}}
         val snapshot=NexusPersonalUnderstanding.snapshot(c,domain,context,offset,8)
         val actual=snapshot.getLong("revision");val authority=snapshot.getString("knowledgeAuthority")
         if(actual!=revision||authority!=expectedAuthority)return false
@@ -926,22 +1000,22 @@ internal object NexusPersistentIntent {
         var created=false
         write(c){db->
             proposal?.let{row->if(load(db,row.getString("id"))==null){save(db,row);created=true}}
-            db.insertWithOnConflict("interest_scan",null,ContentValues().apply{
-                // A proposal consumes only one eligible conclusion. The
-                // subsequent turn reopens this page and skips the
-                // deterministic existing objective, rather
-                // than losing the unexamined tail of the page indefinitely.
-                val finished=proposal==null&&snapshot.isNull("nextOffset")
-                put("profile",authority+":"+profile);put("revision",if(finished)actual else startRevision)
-                put("offset",if(proposal!=null)offset else if(finished)0 else snapshot.getInt("nextOffset"))
-                // A changing evidence set gets a later bounded pass; it
-                // never forces the current traversal back to the first page.
-                put("checked",System.currentTimeMillis());put("complete",if(finished&&startRevision==actual)1 else 0)
-            },SQLiteDatabase.CONFLICT_REPLACE)
+            val finished=proposal==null&&snapshot.isNull("nextOffset")
+            val dirty=db.rawQuery("SELECT dirty FROM interest_context WHERE authority=? AND profile=? AND scope=?",
+                arrayOf(authority,profile,selected.context)).use{q->check(q.moveToFirst());q.getLong(0)}
+            val complete=finished&&startRevision>=dirty
+            // A relevant source change receives a later whole scoped pass.
+            // Never restart the current page because an unrelated judgement
+            // was submitted elsewhere, or lose the unexamined page tail.
+            db.execSQL("""UPDATE interest_context SET scan_revision=?,offset=?,checked=?,complete=?
+                WHERE authority=? AND profile=? AND scope=?""",arrayOf<Any>(
+                if(finished&&!complete)-1L else startRevision,
+                if(proposal!=null)offset else if(finished)0 else snapshot.getInt("nextOffset"),
+                System.currentTimeMillis(),if(complete)1 else 0,authority,profile,selected.context))
         }
         // Advancing the actual bounded preference frontier is progress even
         // without a proposal. Drain eligible pages during the idle slice.
-        return created||proposal==null
+        return contextProgress||created||proposal==null
     }
     /** Character requests enroll only exact current local observations in
      * ordinary Knowledge maintenance. Completion requires an actual matching

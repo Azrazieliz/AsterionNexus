@@ -42,13 +42,15 @@ public final class NexusAudioPlaybackService extends Service {
     private int index=-1, generation;
     private long savedPosition=-1,savedDuration=-1;
     private boolean repeat,shuffle,busy,foreground,requested;
+    private boolean usageDeliberate;
+    private String usageSession=NexusUsageEvidence.session();
     private final Runnable checkpoint=new Runnable(){public void run(){save(false);main.postDelayed(this,15000L);}};
     public final class LocalBinder extends Binder { NexusAudioPlaybackService service(){return NexusAudioPlaybackService.this;} }
 
-    static void open(Context c,String token,int index,NexusFileOpen.PlaybackItem item,long position,boolean play,String revision){
+    static void open(Context c,String token,int index,NexusFileOpen.PlaybackItem item,long position,boolean play,String revision,boolean deliberate){
         Intent i=new Intent(c,NexusAudioPlaybackService.class).setAction(OPEN)
             .putExtra("token",token).putExtra("index",index).putExtra("witness",NexusQueueParcel.witness(item))
-            .putExtra("position",position).putExtra("play",play).putExtra("revision",revision);
+            .putExtra("position",position).putExtra("play",play).putExtra("revision",revision).putExtra("usage_deliberate",deliberate);
         androidx.core.content.ContextCompat.startForegroundService(c,i);
     }
     void restore(){
@@ -87,10 +89,14 @@ public final class NexusAudioPlaybackService extends Service {
             startForeground(NOTICE,notice());
             if(!busy&&selected!=null&&java.util.Objects.equals(token,intent.getStringExtra("token"))&&
                 index==intent.getIntExtra("index",-1)&&NexusQueueParcel.witness(selected).equals(intent.getStringExtra("witness"))){
-                if(intent.getBooleanExtra("play",true))play();
+                if(intent.getBooleanExtra("play",true)){
+                    if(intent.getBooleanExtra("usage_deliberate",false))play();
+                    else {requested=true;if(player!=null)player.play();publish();}
+                }
                 return START_NOT_STICKY;
             }
             save(false);disposePlayer();
+            usageDeliberate=intent.getBooleanExtra("usage_deliberate",false);usageSession=NexusUsageEvidence.session();
             selected=null;queue=List.of();cursor=null;index=-1;token=null;title="Opening audio";artist="";artwork=null;error="";busy=true;
             int request=++generation;
             String incoming=intent.getStringExtra("token"),w=intent.getStringExtra("witness");
@@ -117,8 +123,10 @@ public final class NexusAudioPlaybackService extends Service {
         else if("audio.previous".equals(action))navigate(-1,false);
         return START_NOT_STICKY;
     }
-    private void load(int at,long start,boolean auto,String revision){
+    private void load(int at,long start,boolean auto,String revision){load(at,start,auto,revision,usageDeliberate,false);}
+    private void load(int at,long start,boolean auto,String revision,boolean deliberate,boolean newSession){
         save(false);disposePlayer();
+        usageDeliberate=deliberate;if(newSession)usageSession=NexusUsageEvidence.session();
         index=at;selected=queue.get(at);title=selected.name();artist="";artwork=null;error="";busy=true;requested=auto;
         savedPosition=-1;savedDuration=-1;
         final NexusFileOpen.PlaybackItem item=selected;
@@ -140,6 +148,7 @@ public final class NexusAudioPlaybackService extends Service {
                 main.post(()->{
                     if(request!=generation){if(admitted!=null)admitted.close();return;}
                     lease=admitted;binding=opened.binding();openedInfo=opened.info(item);
+                    if(usageDeliberate)observeAudio("choose",-1L,-1L,false);
                     try{
                         player=new ExoPlayer.Builder(this).build();
                         // Retain the existing application-wide audio policy,
@@ -193,7 +202,7 @@ public final class NexusAudioPlaybackService extends Service {
     }
     private void navigate(int direction,boolean complete){
         if(busy||selected==null)return;
-        if(!shuffle&&direction<0&&position()>3000){seek(0);return;}
+        if(!shuffle&&direction<0&&position()>3000){usageDeliberate=true;observeAudio("replay",position(),duration(),false);seek(0);return;}
         int request=generation;busy=true;requested=true;save(complete);publish();
         final String t=token;final int oldIndex=index;final boolean random=shuffle;
         final List<NexusFileOpen.PlaybackItem> initial=queue;
@@ -216,7 +225,12 @@ public final class NexusAudioPlaybackService extends Service {
                 int at=nextIndex(items,oldIndex,direction,random);
                 main.post(()->{if(request==generation){
                     busy=false;queue=items;cursor=after;
-                    if(at>=0)load(at,complete?0L:-1L,requested,null);
+                    if(at>=0){
+                        // Save the previous explicitly selected source before
+                        // changing its purpose; automatic/shuffled next is not
+                        // a deliberate selection of the resulting recording.
+                        load(at,complete?0L:-1L,requested,null,!complete&&!random,true);
+                    }
                     else {if(complete)pause();publish();}
                 }});
             }catch(Exception failure){main.post(()->{if(request==generation){busy=false;error="Queue continuation unavailable. Tap Next to retry.";publish();}});}
@@ -233,11 +247,11 @@ public final class NexusAudioPlaybackService extends Service {
         for(int i=from+direction;i>=0&&i<all.size();i+=direction)if(all.get(i).mime().startsWith("audio/"))return i;
         return -1;
     }
-    void play(){requested=true;if(player!=null){if(!error.isEmpty()){load(index,-1,true,null);return;}player.play();publish();}
+    void play(){usageDeliberate=true;observeAudio("play",position(),duration(),false);requested=true;if(player!=null){if(!error.isEmpty()){load(index,-1,true,null);return;}player.play();publish();}
         else if(selected!=null&&!busy)load(index,-1,true,null);else if(!busy)restore();publish();}
     void pause(){requested=false;if(player!=null){player.pause();save(false);}publish();}
     void next(){navigate(1,false);} void previous(){navigate(-1,false);}
-    void seek(long ms){if(player!=null){player.seekTo(Math.max(0,ms));publish();}}
+    void seek(long ms){if(player!=null){usageDeliberate=true;observeAudio("seek",position(),duration(),false);player.seekTo(Math.max(0,ms));publish();}}
     void toggleRepeat(){repeat=!repeat;publish();} void toggleShuffle(){shuffle=!shuffle;publish();}
     boolean repeating(){return repeat;} boolean shuffling(){return shuffle;}
     boolean playing(){return player!=null?player.getPlayWhenReady():busy&&requested;}
@@ -249,9 +263,18 @@ public final class NexusAudioPlaybackService extends Service {
     void toggleMuted(){FgApplicationAudio.requestMuted(this,!appMuted,ok->{
         if(!ok){error="Could not save audio setting.";publish();}
     });}
+    private void observeAudio(String action,long position,long duration,boolean playing){
+        if(!usageDeliberate||binding==null||binding.sessionOnly()||selected==null)return;
+        Uri uri=binding.resolvedCloudUri()!=null?binding.resolvedCloudUri():selected.uri();
+        NexusUsageEvidence.observe(getApplicationContext(),uri,null,"audio",action,usageSession,position,duration,playing);
+    }
     private void save(boolean ended){
         if(player==null||binding==null||selected==null||binding.sessionOnly()||io.isShutdown())return;
         final long d=duration(),p=ended?0:position();
+        if(d>0&&usageDeliberate){
+            if(ended)observeAudio("finish",d,d,false);
+            else observeAudio("progress",p,d,player.isPlaying());
+        }
         if(d<=0||p>=d||(!ended&&player.getPlaybackState()!=Player.STATE_READY)||
             (p==savedPosition&&d==savedDuration))return;
         savedPosition=p;savedDuration=d;

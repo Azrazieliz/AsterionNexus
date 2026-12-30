@@ -623,6 +623,7 @@ internal object NexusPreferenceEvidence {
         if(!stop())progressed=runCatching{advanceAcoustic(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Acoustic observation deferred",it)}.getOrDefault(false)||progressed
         if(!stop())progressed=runCatching{idleWork(c,stop){NexusLocalMediaPreference.advance(c,it)}}.onFailure{Log.w("NexusPreferenceEvidence","Local media observation deferred",it)}.getOrDefault(false)||progressed
         if(!stop())progressed=runCatching{idleWork(c,stop){NexusLiteraryStudy.advance(c,it)}}.onFailure{Log.w("NexusPreferenceEvidence","Literary study deferred",it)}.getOrDefault(false)||progressed
+        if(!stop())progressed=runCatching{NexusPreferenceCalibrationAgenda.advance(c,stop)}.getOrDefault(false)||progressed
         if(!stop())progressed=runCatching{NexusPersonalUnderstanding.materializePending(c,8)}.onFailure{Log.w("NexusPreferenceEvidence","Preference Knowledge projection deferred",it)}.getOrDefault(false)||progressed
         progressed
     }

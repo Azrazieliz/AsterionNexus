@@ -14,6 +14,8 @@ internal object NexusPreferencePeerContract {
     const val STATEMENT="asterion.control.preference.v1.statement"
     const val RETRACT="asterion.control.preference.v1.retract"
     const val CALIBRATION="asterion.control.preference.v1.calibration"
+    const val USAGE_AGENDA="asterion.control.preference.v1.usage_agenda"
+    const val USAGE_RECEIPT="asterion.control.preference.v1.usage_receipt"
     const val CALIBRATION_AGENDA="asterion.control.preference.v1.calibration_agenda"
     const val CALIBRATION_RECEIPT="asterion.control.preference.v1.calibration_receipt"
     const val OBJECTIVE_QUERY="asterion.control.preference.v1.objective_query"
@@ -29,7 +31,7 @@ internal object NexusPreferencePeerContract {
     const val CONSUMPTION="asterion.control.preference.v1.consumption_purpose"
     const val CREATIVE_AMBITION="asterion.control.preference.v1.creative_ambition"
     const val IMPROVEMENT_RECEIPT="asterion.control.preference.v1.improvement_receipt"
-    val operations=setOf(SNAPSHOT,EVIDENCE,STATEMENT,RETRACT,CALIBRATION,CALIBRATION_AGENDA,CALIBRATION_RECEIPT,OBJECTIVE_QUERY,OBJECTIVE_MUTATE,MAINTENANCE_QUERY,UNKNOWN_SUBJECT_QUERY,IMPROVEMENT_QUERY,COMPARISON,WORK_COMPARISON,WORK_ASSESSMENT,WORK_FEATURE_RATING,PROPOSITION,CONSUMPTION,CREATIVE_AMBITION,IMPROVEMENT_RECEIPT)
+    val operations=setOf(SNAPSHOT,EVIDENCE,STATEMENT,RETRACT,CALIBRATION,CALIBRATION_AGENDA,USAGE_AGENDA,USAGE_RECEIPT,CALIBRATION_RECEIPT,OBJECTIVE_QUERY,OBJECTIVE_MUTATE,MAINTENANCE_QUERY,UNKNOWN_SUBJECT_QUERY,IMPROVEMENT_QUERY,COMPARISON,WORK_COMPARISON,WORK_ASSESSMENT,WORK_FEATURE_RATING,PROPOSITION,CONSUMPTION,CREATIVE_AMBITION,IMPROVEMENT_RECEIPT)
     private const val REQUEST_BYTES=32*1024
     const val RESPONSE_BYTES=96*1024
     private fun keys(row:JSONObject)=row.keys().asSequence().toSet()
@@ -53,6 +55,8 @@ internal object NexusPreferencePeerContract {
     data class CalibrationRequest(val scope:Scope,val voluntary:Boolean)
     data class AgendaKey(val domain:String,val term:String)
     data class AgendaRequest(val authority:String?,val revision:Long?,val after:AgendaKey?,val limit:Int)
+    data class UsageQuery(val authority:String?,val revision:Long?,val limit:Int)
+    data class UsageReceipt(val authority:String,val sha:String,val revision:Long,val observedAt:Long,val disposition:String)
     data class Statement(val eventId:String,val scope:Scope,val role:String,val key:String,val value:String,val score:Int,val observedAt:Long,val expected:Long,val expectedAuthority:String?=null)
     data class Proposition(val eventId:String,val scope:Scope,val role:String,val key:String,val value:String,val affirmed:Boolean,val observedAt:Long,val expected:Long,val expectedAuthority:String)
     data class Consumption(val eventId:String,val scope:Scope,val sha:String,val action:String,val purpose:String,val reason:String?,val observedAt:Long,val expected:Long,val authority:String)
@@ -94,6 +98,18 @@ internal object NexusPreferencePeerContract {
             AgendaKey(text(cursor,"domain",100),text(cursor,"term",4096))
         }else null
         return AgendaRequest(a,r,after,if(row.has("limit"))integer(row,"limit",1,50).toInt()else 10)
+    }
+    fun usageQuery(row:JSONObject):UsageQuery{
+        expect(row,setOf("schema"),setOf("expectedAuthority","expectedRevision","limit"))
+        return UsageQuery(authority(row),if(row.has("expectedRevision"))integer(row,"expectedRevision",0,Long.MAX_VALUE)else null,
+            if(row.has("limit"))integer(row,"limit",1,50).toInt()else 10)
+    }
+    fun usageReceipt(row:JSONObject):UsageReceipt{
+        expect(row,setOf("schema","expectedAuthority","sha256","revision","observedAt","disposition"))
+        val sha=text(row,"sha256",64).also{require(it.matches(Regex("[a-f0-9]{64}")))}
+        val disposition=text(row,"disposition",20).also{require(it in setOf("presented","dismissed","skipped"))}
+        return UsageReceipt(checkNotNull(authority(row)),sha,integer(row,"revision",0,Long.MAX_VALUE),
+            integer(row,"observedAt",1,Long.MAX_VALUE),disposition)
     }
     /** Legacy calibration reads are unsolicited offers. Only a signed peer
      * explicitly confirming a current owner request may reopen questions as

@@ -148,4 +148,16 @@ class NexusPreferencePeerContractTest{
         assertTrue(runCatching{p.agenda(JSONObject(next.toString()).put("limit",51))}.isFailure)
         assertTrue(p.CALIBRATION_AGENDA in p.operations)
     }
+    @Test fun usagePurposeProposalReceiptsCannotSupplyOwnerJudgment(){
+        val authority="123e4567-e89b-12d3-a456-426614174000"
+        val query=JSONObject().put("schema",p.SCHEMA).put("expectedAuthority",authority).put("expectedRevision",7L)
+        assertEquals(authority,p.usageQuery(query).authority)
+        val receipt=JSONObject().put("schema",p.SCHEMA).put("expectedAuthority",authority)
+            .put("sha256","a".repeat(64)).put("revision",7L).put("observedAt",100L).put("disposition","presented")
+        assertEquals("presented",p.usageReceipt(receipt).disposition)
+        assertTrue(runCatching{p.usageReceipt(JSONObject(receipt.toString()).put("score",80))}.isFailure)
+        assertTrue(runCatching{p.usageReceipt(JSONObject(receipt.toString()).put("purpose","appreciation"))}.isFailure)
+        assertTrue(runCatching{p.usageReceipt(JSONObject(receipt.toString()).apply{remove("expectedAuthority")})}.isFailure)
+        assertTrue(p.USAGE_AGENDA in p.operations&&p.USAGE_RECEIPT in p.operations)
+    }
 }

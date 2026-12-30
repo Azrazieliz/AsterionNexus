@@ -100,6 +100,19 @@ impl NativeSession{
         if local!=reference["localIdentity"]{return Err("E_IDENTITY: retained K01 identity changed".into());}
         let name=identity["name"].as_str().filter(|s|!s.trim().is_empty()).unwrap_or(local);
         let recorded=crate::native_session::k07_evolution::declared_series(identity)?;
+        let discovery=projection(&original.manifest().manifest.discovery)?;
+        let authored=&discovery["autonomousOriginalCharacter"];
+        let original_identity=if recorded.as_deref()==Some("Original")&&local.starts_with("original-project:"){
+            let key=authored["identityKey"].as_str().ok_or("E_EVIDENCE: authored Original identity key")?;
+            let _:Digest=key.parse()?;
+            let _:Digest=operative::field(authored,"outputSha")?.parse()?;
+            if authored["schema"]!="nexus.original-character-design/1"||local!=format!("original-project:{key}")||
+                authored["identity"]!=name||authored["project"].as_str().is_none_or(|v|v.is_empty())||
+                authored["ownerAccepted"]!=false||authored["independentIdentityAccepted"]!=false{
+                return Err("E_EVIDENCE: exact signed authored Original definition required".into());
+            }
+            true
+        }else{false};
         let signed_query=|this:&Self,code:&str,mode:&str,key:&str,value:&str,b:&mut Budget<'_>|{
             crate::canonical_catalog::query(&this.source.reader,&json!({"revision":expected,"canonicalNamespace":code,"mode":mode,(key):value,"locale":"*","scope":"*"}),&this.lease(),this.now,b)
         };
@@ -139,6 +152,9 @@ impl NativeSession{
         }
         if series_rows.len()!=1||series_rows[0]["lifecycle"]=="retired"{return Ok(json!({"state":"series-review-required","seriesCandidates":series_rows,"published":false}));}
         let series_row=&series_rows[0];let code=operative::field(series_row,"canonicalId")?;
+        if original_identity&&crate::native_session::k07_evolution::prior_work_binding(series_row)?.is_some(){
+            return Err("E_IDENTITY: an externally identified work cannot stand for the authored Original bucket".into());
+        }
         // A signed explicit series remains controlling. Only an absent
         // declaration can reuse a previously associated exact K01 link.
         if let Some(recorded)=recorded.as_deref(){
@@ -151,7 +167,12 @@ impl NativeSession{
             let result=signed_query(self,"CH","roster-source","sourceKey",&key,b)?;
             result["entries"].as_array().ok_or("E_TYPE: signed provider roster results")?.clone()
         }else{Vec::new()};
-        let spelling=if reverse.is_empty()&&exact.is_empty(){
+        // Original author identities are independent even when another
+        // project has intentionally chosen the same display name.
+        if original_identity&&(!exact.is_empty()||reverse.iter().any(|e|e["character"]["localIdentity"]!=local)){
+            return Err("E_IDENTITY: conflicting exact authored Original association".into());
+        }
+        let spelling=if !original_identity&&reverse.is_empty()&&exact.is_empty(){
             let result=if crate::canonical_catalog::existing_character_spelling(&json!({"canonicalId":local})){signed_query(self,"CH","get","canonicalId",local,b)?}else{signed_query(self,"CH","resolve","name",name,b)?};
             result["entries"].as_array().ok_or("E_TYPE: canonical Character results")?.clone()
         }else{Vec::new()};
@@ -192,7 +213,9 @@ impl NativeSession{
             if let Some(roles)=def["definition"]["relationships"].as_object(){for(role,rule)in roles{
                 if rule["targetKinds"].as_array().is_some_and(|v|v.iter().any(|k|k=="series"))&&rule["minimum"].as_u64().unwrap_or(0)>0&&rule["maximum"].as_u64().unwrap_or(0)>0{links.push(json!({"role":role,"target":{"canonicalNamespace":"SE","canonicalId":code}}));}
             }}
-            action["operation"]=json!("add");action["entry"]=json!({"canonicalName":name,"locale":"und","scope":code,"series_code":code,"character":target,"associationStatus":"associated","attributes":attributes,"relationships":links,"status":"owner-approved-independent-character"});
+            action["operation"]=json!("add");action["entry"]=json!({"canonicalName":name,"locale":"und","scope":code,"series_code":code,"character":target,"associationStatus":"associated","attributes":attributes,"relationships":links,"status":if original_identity{"authored-original-working-character"}else{"owner-approved-independent-character"}});
+            if original_identity{action["allowAmbiguousAliases"]=json!(true);}
+
         }
         let memory=b.limits.memory_bytes;let result=self.maintain_canonical_inner(&expected,&action,b);b.limits.memory_bytes=memory;let result=result?;
         Ok(result)

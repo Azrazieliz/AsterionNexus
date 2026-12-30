@@ -130,7 +130,13 @@ class NexusK07IntakeWorker(context: Context, parameters: WorkerParameters) : Wor
                         if(NexusK07IntakeQueue.current(c)?.toString()!=row.toString()||isStopped)throw android.os.OperationCanceledException()
                         checkCurrent()
                     })
-                    if (NexusK07Transfer.associated(c, source, signal)) registered++ else unresolved++
+                    if (NexusK07Transfer.associated(c, source, signal)){
+                        registered++
+                        // Resume only the already durable exact Character
+                        // task now that its actual K07 association is usable.
+                        runCatching{NexusKnowledgeAutonomy.signerAvailable(c,source.getString("namespace"))}
+                        runCatching{NexusInitiativeWorker.nudge(c,"knowledge")}
+                    }else unresolved++
                 } catch (e: android.os.OperationCanceledException) {
                     throw e
                 } catch (e: Exception) {
