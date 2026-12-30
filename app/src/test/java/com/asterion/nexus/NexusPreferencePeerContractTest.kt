@@ -8,14 +8,16 @@ class NexusPreferencePeerContractTest{
     private val p=NexusPreferencePeerContract
     private fun statement()=JSONObject().put("schema",p.SCHEMA).put("domain","literary").put("eventId","123e4567-e89b-12d3-a456-426614174000")
         .put("ownerConfirmed",true).put("facet",JSONObject().put("role","work").put("key","pacing").put("value","measured"))
-        .put("score",0).put("observedAt",200L).put("expectedRevision",7L)
+        .put("score",0).put("ratingScale",com.ailm.android.runtime.PersonalRating.SCHEMA).put("observedAt",200L).put("expectedRevision",7L)
     @Test fun zeroAndScopedCorrectionRemainExact(){
         val row=statement().put("context",JSONObject().put("project","current novel"))
         val parsed=p.statement(p.parse(row.toString()),300L)
         assertEquals(0,parsed.score);assertEquals(7L,parsed.expected);assertEquals("current novel",parsed.scope.context["project"])
+        assertEquals(-100,p.statement(JSONObject(row.toString()).put("score",-100),300L).score)
     }
     @Test fun rejectsUnknownAndUnauthenticatedMutationFields(){
-        for(row in listOf(statement().put("score",JSONObject.NULL),statement().put("ownerConfirmed",false),statement().put("score","0"),statement().put("rawChat","private"),statement().put("expectedRevision",1.1)))
+        for(row in listOf(statement().put("score",JSONObject.NULL),statement().put("ownerConfirmed",false),statement().put("score","0"),statement().put("rawChat","private"),statement().put("expectedRevision",1.1),
+            statement().apply{remove("ratingScale")},statement().put("ratingScale","legacy-unsigned"),statement().put("score",-101)))
             assertTrue(runCatching{p.statement(row,300L)}.isFailure)
     }
     @Test fun noUnscopedDumpOrArbitraryAction(){
@@ -57,7 +59,9 @@ class NexusPreferencePeerContractTest{
         val zero=p.workFeatureRating(row,300L)
         assertEquals(0,zero.score);assertEquals("evening",zero.scope.context["situation"]);assertEquals("b".repeat(64),zero.sha)
         assertNull(p.workFeatureRating(JSONObject(row.toString()).put("score",JSONObject.NULL),300L).score)
-        for(bad in listOf(JSONObject(row.toString()).apply{remove("score")},JSONObject(row.toString()).put("score","0"),
+        assertEquals(-90,p.workFeatureRating(JSONObject(row.toString()).put("score",-90),300L).score)
+        for(bad in listOf(JSONObject(row.toString()).apply{remove("score")},JSONObject(row.toString()).apply{remove("ratingScale")},
+            JSONObject(row.toString()).put("ratingScale","legacy-unsigned"),JSONObject(row.toString()).put("score",-101),JSONObject(row.toString()).put("score","0"),
             JSONObject(row.toString()).put("ownerConfirmed",false),JSONObject(row.toString()).put("judgement","technical-quality"),
             JSONObject(row.toString()).put("featureSource","automatic"),JSONObject(row.toString()).put("sha256","/private"),
             JSONObject(row.toString()).apply{remove("expectedAuthority")},
@@ -116,7 +120,7 @@ class NexusPreferencePeerContractTest{
         val authority="123e4567-e89b-12d3-a456-426614174000"
         val row=statement().put("domain","working-habits").put("context",JSONObject().put("recipient","interim assistant").put("project","current project"))
             .put("affirmed",false).put("expectedAuthority",authority)
-        row.remove("score")
+        row.remove("score");row.remove("ratingScale")
         val p0=p.proposition(row,300L)
         assertFalse(p0.affirmed);assertEquals("interim assistant",p0.scope.context["recipient"]);assertEquals(authority,p0.expectedAuthority)
         assertTrue(runCatching{p.proposition(JSONObject(row.toString()).put("score",0),300L)}.isFailure)

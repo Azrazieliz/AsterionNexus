@@ -16,7 +16,9 @@ class NexusPreferenceCalibrationTest {
         val observed=NexusPreferenceCalibration.attenuation(errors(30,40.0,20.0),errors(15,40.0,20.0))!!
         assertEquals(0.5,observed.factor,1e-10)
         assertTrue(observed.upperSignProbability<=0.01)
-        val raw=NexusDownloadPreferenceChoice.Value(85,0.8)
+        // Signed positive appreciation, with enough decision margin for
+        // evidence attenuation to change acquisition into exploration.
+        val raw=NexusDownloadPreferenceChoice.Value(35,0.8)
         val effective=raw.copy(confidence=raw.confidence*observed.factor)
         assertEquals(raw.rating,effective.rating)
         assertEquals(NexusDownloadPreferenceChoice.Result.ACQUIRE,

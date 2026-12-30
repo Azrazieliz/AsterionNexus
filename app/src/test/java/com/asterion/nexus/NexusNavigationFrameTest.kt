@@ -94,19 +94,19 @@ class NexusNavigationFrameTest {
 
     @Test fun crossDestinationBackRemembersTheChangedInnerFrameOnly(){
         val folders=NexusNavigationFrame("Library","Books","private title",true,"second account",true)
-        val transfers=folders.copy(section="Transfers",query="",search=false)
+        val module=folders.copy(section="Download:Books",query="",search=false)
         val retained=mutableMapOf<String,NexusNavigationFrame>()
         fun remember(frame:NexusNavigationFrame){retained[NexusNavigationFrame.destination(frame.section)]=frame}
-        assertEquals(transfers,folders.returnTarget(transfers,::remember))
+        assertEquals(module,folders.returnTarget(module,::remember))
         assertEquals(folders,NexusNavigationFrame.resumeDestination(folders.copy(section="Home"),retained["Library"]))
-        assertEquals(folders.copy(query="",search=false),NexusNavigationFrame.explicitRoute(transfers,"Library",retained["Library"]))
+        assertEquals(folders.copy(query="",search=false),NexusNavigationFrame.explicitRoute(module,"Library",retained["Library"]))
         retained.clear()
         val home=folders.copy(section="Library",query="",search=false)
         assertEquals(home,folders.returnTarget(home,::remember))
         assertNull(home.returnTarget(null,::remember))
         assertTrue(retained.isEmpty())
-        assertEquals(home,transfers.returnTarget(null,::remember))
-        assertEquals(transfers,retained["Downloading"])
+        assertEquals(home,module.returnTarget(null,::remember))
+        assertEquals(module,retained["Downloading"])
     }
 
     @Test fun automationDoesNotCarryPrivateSearchAndBackReturnsToTheExactFolder(){
@@ -133,12 +133,17 @@ class NexusNavigationFrameTest {
     }
 
     @Test fun specialistScreensDoNotShowAStaleCheckedDestination(){
+        val website="Download:Books|"+"1".repeat(64)
         for(screen in listOf("Core:AdvancedSearch","Library:DeviceFolders","Collections","Acquire:Pixiv",
-            "Core:PluginManager","Indexed sources:site"))
-            assertNull(NexusNavigationFrame.visibleChoice(screen))
-        for((screen,label) in mapOf("Library" to "Gallery","Review:files" to "Review","Creators" to "Modules",
-            "Activity" to "Activity","Transfers" to "Transfers","Astra:Art" to "Art"))
-            assertEquals(label,NexusNavigationFrame.visibleChoice(screen))
+            "Core:PluginManager","Indexed sources:site","Download:Books",website,"Core:ReviewQueue","Transfers","Creators"))
+            assertNull(screen,NexusNavigationFrame.visibleChoice(screen))
+        for((screen,label) in mapOf("Library" to "Gallery","Review:files" to "Review","Modules" to "Modules",
+            "Activity" to "Activity","Astra:Art" to "Art"))
+            assertEquals(screen,label,NexusNavigationFrame.visibleChoice(screen))
+        for(route in listOf("Transfers","Creators","Indexed sources","Acquire:Sources","Acquire:Creators","Acquire:Artwork","Acquire:Video")){
+            assertEquals("Modules",NexusNavigationFrame.activeSection(route))
+            assertEquals("Modules",NexusNavigationFrame.visibleChoice(NexusNavigationFrame.activeSection(route)))
+        }
     }
 
     @Test fun coldRelaunchRetainsAccountsFiltersAndSearchInOrder() {
@@ -149,29 +154,41 @@ class NexusNavigationFrameTest {
         assertEquals(frames, NexusNavigationFrame.decodeTrail(NexusNavigationFrame.encodeTrail(frames)))
     }
 
-    @Test fun destinationHistoryRestoresOnlyTheSelectedLedgerOrWebsiteNotTheStartCommand(){
+    @Test fun destinationHistoryRetainsCurrentModuleAndWebsiteWhileRetiringTheTransferBoard(){
         val key="1".repeat(64)
         val id="c557679a-fd39-4d1d-9d2d-d8051736aff6"
-        val module=NexusNavigationFrame("Acquire:Books","All","",true,"",false,key)
+        val module=NexusNavigationFrame("Download:Books","All","",true,"",false)
+        val website=module.copy(section="Download:Books|"+key)
+        val directory=module.copy(section="Modules")
+        val frames=listOf(directory,module,website)
+        assertEquals(frames,NexusNavigationFrame.decodeTrail(NexusNavigationFrame.encodeTrail(frames)))
+        assertEquals(website,NexusNavigationFrame.resumeDestination(directory,website))
+        assertEquals(module,NexusNavigationFrame.explicitRoute(website,module.section,website))
+        assertEquals(module,website.returnTarget(module){fail("Not a destination change")})
+        assertNull(website.returnTarget(null){}?.focus)
+
+        // Historical board/receipt IDs remain safe to parse for migration,
+        // never resurrect the retired board, share a selector or start work.
         val board=module.copy(section="Transfers",focus="Board")
         val job=board.copy(focus=NexusNavigationFrame.downloadTarget(id,false,null))
-        val filters=(NexusNoticeSource.entries.map{it.filter}+NexusDownloadBoardPolicy.filters)
-            .map{board.copy(focus=it)}
-        val frames=filters+listOf(module,job)
-        assertEquals(frames,NexusNavigationFrame.decodeTrail(NexusNavigationFrame.encodeTrail(frames)))
+        val legacy=(NexusNoticeSource.entries.map{it.filter}+NexusDownloadBoardPolicy.filters)
+            .map{board.copy(focus=it)}+job
+        assertEquals(List(legacy.size){directory},NexusNavigationFrame.decodeTrail(NexusNavigationFrame.encodeTrail(legacy)))
+        assertEquals(directory,NexusNavigationFrame.resumeDestination(directory,job))
+        assertEquals(directory,NexusNavigationFrame.explicitRoute(website,"Transfers",job))
+        assertEquals(directory,website.returnTarget(job){fail("Not a destination change")})
+        val remembered=mutableListOf<NexusNavigationFrame>()
+        assertEquals(module.copy(section="Library"),job.returnTarget(null){remembered.add(it)})
+        assertEquals(listOf(directory),remembered)
         assertEquals(id,NexusNavigationFrame.selectedJob(job.focus))
-        assertEquals(job,NexusNavigationFrame.resumeDestination(board,job))
-        assertNull(NexusNavigationFrame.explicitRoute(module,"Transfers",job).focus)
-        assertEquals(module,job.returnTarget(module){fail("Not a destination change")})
-        assertNull(module.returnTarget(null){}?.focus)
         assertNull(NexusNavigationFrame.selectedJob(key))
         assertNull(NexusNavigationFrame.checkedFocus("Transfers",key))
-        assertNull(NexusNavigationFrame.checkedFocus("Acquire:Books",job.focus))
+        assertNull(NexusNavigationFrame.checkedFocus(website.section,job.focus))
         assertNull(NexusNavigationFrame.checkedFocus("Home",key))
         for(value in listOf("https://example.test/series?q=private","source:unknown","job:0000","Selected job")){
             assertNull(NexusNavigationFrame.checkedFocus("Transfers",value))
-            assertNull(NexusNavigationFrame.checkedFocus("Acquire:Books",value))
-            assertFalse(module.copy(focus=value).encode().contains(value))
+            assertNull(NexusNavigationFrame.checkedFocus(website.section,value))
+            assertFalse(website.copy(focus=value).encode().contains(value))
         }
     }
 

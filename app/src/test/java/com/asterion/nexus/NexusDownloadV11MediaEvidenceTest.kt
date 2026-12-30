@@ -19,21 +19,21 @@ class NexusDownloadV11MediaEvidenceTest {
         val mdat=box("mdat",media);val start=ftyp.size+8
         val tkhd=ByteArray(84).apply{java.nio.ByteBuffer.wrap(this).putInt(12,1)}
         val hdlr=ByteArray(12).apply{"vide".toByteArray().copyInto(this,8)}
-        val stbl=box("stbl",box("stsd",ints(0,1),box("avc1")),box("stsc",ints(0,1,1,1,1)),
+        val stbl=box("stbl",box("stsd",ints(0,1),box("avc1",byteArrayOf(0,0,0,0,0,0,0,1))),box("stsc",ints(0,1,1,1,1)),
             box("stsz",ints(0,4,sampleCount)),box("stco",ints(0,1,start)))
-        val moov=box("moov",box("mvhd",ByteArray(100)),box("trak",box("tkhd",tkhd),box("mdia",box("mdhd",ByteArray(24)),box("hdlr",hdlr),box("minf",stbl))))
+        val moov=box("moov",box("mvhd",ByteArray(100)),box("trak",box("tkhd",tkhd),box("mdia",box("mdhd",ByteArray(24)),box("hdlr",hdlr),box("minf",box("dinf",box("dref",ints(0,1),box("url ",ints(1)))),stbl))))
         return ftyp+mdat+moov
     }
     @Test fun actualMp4ChunkCoverageRejectsHiddenDataAndIncompleteSampleRoster(){
         val f=java.io.File.createTempFile("native-media-structure-", ".mp4")
-        val parse=NexusDownloadV11MediaEvidence::class.java.getDeclaredMethod("structure",java.io.File::class.java,kotlin.jvm.functions.Function0::class.java).apply{isAccessible=true}
+        val parse=NexusDownloadV11MediaEvidence::class.java.getDeclaredMethod("structure",java.io.File::class.java,kotlin.jvm.functions.Function0::class.java,Boolean::class.javaPrimitiveType,Boolean::class.javaPrimitiveType).apply{isAccessible=true}
         try{
-            f.writeBytes(fakeContainer(false));val accepted=parse.invoke(NexusDownloadV11MediaEvidence,f,{false});assertNotNull(accepted)
+            f.writeBytes(fakeContainer(false));val accepted=parse.invoke(NexusDownloadV11MediaEvidence,f,{false},false,false);assertNotNull(accepted)
             val changed=fakeContainer(false).apply{this[28]=7};f.writeBytes(changed)
-            assertNotEquals(accepted,parse.invoke(NexusDownloadV11MediaEvidence,f,{false}))
+            assertNotEquals(accepted,parse.invoke(NexusDownloadV11MediaEvidence,f,{false},false,false))
             for(bad in listOf(fakeContainer(true),fakeContainer(false,2))){
                 f.writeBytes(bad)
-                try{parse.invoke(NexusDownloadV11MediaEvidence,f,{false});fail("Malformed or unaccounted source media admitted")}
+                try{parse.invoke(NexusDownloadV11MediaEvidence,f,{false},false,false);fail("Malformed or unaccounted source media admitted")}
                 catch(e:java.lang.reflect.InvocationTargetException){assertTrue(e.cause is IllegalArgumentException)}
             }
         }finally{f.delete()}

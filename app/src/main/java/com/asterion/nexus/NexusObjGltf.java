@@ -23,7 +23,7 @@ final class NexusObjGltf {
         if(first==bytes.length||bytes[first]=='{'||bytes[first]=='[')return false;
         // A text source may begin with an arbitrarily long comment roster.
         // Do not mistake glTF JSON or binary formats for OBJ.
-        try(NexusMeshLines lines=new NexusMeshLines(new ByteArrayInputStream(bytes))){
+        try(NexusMeshLines lines=new NexusMeshLines(new ByteArrayInputStream(bytes),true)){
             for(String raw;(raw=lines.readLine())!=null;){
                 String line=clean(raw);if(line.isEmpty())continue;
                 return OBJ_COMMANDS.contains(split(line)[0]);
@@ -122,7 +122,7 @@ final class NexusObjGltf {
         }
         void read(byte[] raw)throws IOException{
             String material="",smooth="";
-            try(NexusMeshLines lines=new NexusMeshLines(new ByteArrayInputStream(raw))){
+            try(NexusMeshLines lines=new NexusMeshLines(new ByteArrayInputStream(raw),true)){
                 for(String next;(next=lines.readLine())!=null;){
                     active();String line=clean(next);if(line.isEmpty())continue;
                     String[] f=split(line);
@@ -173,7 +173,7 @@ final class NexusObjGltf {
         }
         void library(String reference,byte[] raw)throws IOException{
             Material mat=null;
-            try(NexusMeshLines lines=new NexusMeshLines(new ByteArrayInputStream(raw))){
+            try(NexusMeshLines lines=new NexusMeshLines(new ByteArrayInputStream(raw),true)){
                 for(String next;(next=lines.readLine())!=null;){
                     active();String line=clean(next);if(line.isEmpty())continue;String[] f=split(line);
                     if("newmtl".equals(f[0])){

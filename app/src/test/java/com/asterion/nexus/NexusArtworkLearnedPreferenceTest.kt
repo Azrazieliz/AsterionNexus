@@ -25,7 +25,7 @@ class NexusArtworkLearnedPreferenceTest {
     @Test fun learnedVisualPreferenceIsBoundToExactProducerHeadAndRaster(){
         val revision="a".repeat(64);val head="actual-head"
         val shape=JSONArray(listOf(1,1,2,2))
-        val model=JSONObject().put("schema","nexus.e01-learned-visual-preference/1")
+        val model=JSONObject().put("schema","nexus.e01-learned-visual-preference/signed-rating-1")
             .put("state","held-out-owner-preference-prediction").put("revision",revision).put("head",head)
             .put("latentShape",shape).put("heldOutMae",1.0)
             .put("coefficients",JSONArray(List(19){i->if(i==1)50.0 else 0.0}))
@@ -38,6 +38,7 @@ class NexusArtworkLearnedPreferenceTest {
                 .put("features",JSONArray(List(18){i->if(i==0)value else 0.0})))
         }
         assertTrue(NexusArtworkPreference.prefer(model,JSONObject(),sample(.1),JSONObject(),sample(.8)))
+        assertFalse(NexusArtworkPreference.prefer(JSONObject(model.toString()).put("schema","nexus.e01-learned-visual-preference/1"),JSONObject(),sample(.1),JSONObject(),sample(.8)))
         assertFalse(NexusArtworkPreference.prefer(model,JSONObject(),sample(.1),JSONObject(),sample(.8,sourceHead="other-head")))
         assertFalse(NexusArtworkPreference.prefer(model,JSONObject(),sample(.1),JSONObject(),sample(.8,producer="e".repeat(64))))
         assertFalse(NexusArtworkPreference.prefer(model,JSONObject(),sample(.1),JSONObject(),sample(.11)))

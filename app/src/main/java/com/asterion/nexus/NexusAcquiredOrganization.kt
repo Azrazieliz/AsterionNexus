@@ -129,17 +129,25 @@ internal object NexusAcquiredOrganization {
             }
             "Porn"->{
                 if(ext!="mp4")return deferred("Original video container must remain intact")
-                val rosters=binding.map{agreeing(it,NexusAcquiredNaming::actresses)}
-                val roster=rosters.firstOrNull()?:return deferred("Complete source-confirmed actress roster unavailable")
-                val group=NexusAcquiredNaming.combination(roster)
-                if(rosters.any{it==null||NexusAcquiredNaming.combination(it)!=group})
-                    return review("Current acquisition sources disagree about the participant roster")
-                val allocations=NexusDownloadV11Store(c).use{store->
-                    binding.map{store.acquisitionOrdinal(account,it.work,it.member,group)}
+                val rosters=binding.map{entry->
+                    val current=NexusAcquiredNaming.actressRoster(json(entry.metadata))
+                    val retained=NexusAcquiredNaming.actressRoster(json(entry.retained))
+                    if(current==null||retained==null)null
+                    else current.takeIf{NexusAcquiredNaming.rosterCombination(it)==NexusAcquiredNaming.rosterCombination(retained)||
+                        NexusAcquiredNaming.retainedContinuity(it,retained)}
                 }
-                if(allocations.any{it==null})return retry("Acquisition chronology is still being reconciled")
-                ordinal=allocations.distinct().singleOrNull()?:return review("Separate historical acquisition numbers conflict")
-                stem=roster.joinToString(" - ");"videos"
+                val roster=rosters.firstOrNull()?:return deferred("Complete source-confirmed actress roster unavailable")
+                val group=NexusAcquiredNaming.rosterCombination(roster)
+                if(rosters.any{it==null||NexusAcquiredNaming.rosterCombination(it)!=group})
+                    return review("Current acquisition sources disagree about the participant identities")
+                val allocations=NexusDownloadV11Store(c).use{store->
+                    binding.zip(rosters).map{(entry,actual)->store.acquisitionOrdinal(account,entry.work,entry.member,
+                        checkNotNull(actual),entry.sha,pin.size)}
+                }
+                if(allocations.any{it.conflict})return review("A historical acquisition number cannot be reconciled to this exact performer identity without renumbering")
+                if(allocations.any{it.number==null})return retry("Acquisition chronology is still being reconciled")
+                ordinal=allocations.map{it.number}.distinct().singleOrNull()?:return review("Separate historical acquisition numbers conflict")
+                stem=NexusAcquiredNaming.displayNames(roster).joinToString(" - ");"videos"
             }
             "Cosplays"->{
                 val performer=cosplayer(c,account,pin)?:return review("Cosplayer identity is unresolved")

@@ -39,10 +39,18 @@ public final class NexusCloudCardTest {
         });
     }
 
-    @Test public void ordinaryPngNeedsOnlyItsEndChunk() throws Exception {
+    @Test public void ordinaryPngUsesItsFirstStructuralEndWithoutFullPixelTransfer() throws Exception {
         AtomicInteger transferred = new AtomicInteger();
-        assertFalse(inspect(png(new byte[0]), transferred));
-        assertEquals(12, transferred.get());
+        byte[] ordinary = png(new byte[0]);
+        assertFalse(inspect(ordinary, transferred));
+        // A final IEND alone is not proof: a trailer can contain another
+        // complete PNG. Reach the real image boundary structurally instead.
+        assertTrue(transferred.get() <= 32 * 1024 + 12);
+        assertTrue(transferred.get() < ordinary.length);
+        ByteArrayOutputStream suffix = new ByteArrayOutputStream();
+        suffix.write(marker);
+        suffix.write(ordinary);
+        assertTrue(inspect(png(suffix.toByteArray()), new AtomicInteger()));
     }
 
     @Test public void cardTrailerIsReadWithoutTransferringPixels() throws Exception {
@@ -71,9 +79,23 @@ public final class NexusCloudCardTest {
         assertThrows(java.io.IOException.class, () -> inspect(card, new AtomicInteger()));
     }
 
-    @Test public void uninspectedTrailerIsNotANegative() throws Exception {
-        byte[] card = png(new byte[256 * 1024 + 1]);
-        assertThrows(java.io.IOException.class, () -> inspect(card, new AtomicInteger()));
+    @Test public void longCompleteTrailerIsInspectedButAnInterruptedTrailerIsNotANegative() throws Exception {
+        byte[] longTrailer = new byte[256 * 1024 + 1];
+        // The former fixed 256 KiB boundary must neither reject nor
+        // misclassify complete larger originals.
+        assertFalse(inspect(png(longTrailer), new AtomicInteger()));
+        ByteArrayOutputStream suffix = new ByteArrayOutputStream();
+        suffix.write(longTrailer);
+        suffix.write(marker);
+        byte[] card = png(suffix.toByteArray());
+        KoikatsuCards.Evidence full = KoikatsuCards.inspect(card.length,
+            (start,count) -> Arrays.copyOfRange(card,(int)start,(int)start+count));
+        assertNotNull(full);
+        assertEquals(card.length-marker.length,full.markerOffset);
+        long boundary=full.pngBytes+128*1024;
+        assertThrows(EOFException.class, () -> KoikatsuCards.isCharacterCard(card.length,
+            (start,count) -> start>=boundary?new byte[count-1]:
+                Arrays.copyOfRange(card,(int)start,(int)start+count)));
     }
 
     @Test public void partialResponseLeavesTypeUnresolved() {

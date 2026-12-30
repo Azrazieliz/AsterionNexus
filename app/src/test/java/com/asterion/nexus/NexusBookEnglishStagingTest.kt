@@ -11,7 +11,9 @@ class NexusBookEnglishStagingTest {
         assertEquals("ja",NexusBookEnglishStaging.sourceLanguage("雪",null,"ja"))
         assertEquals("ko",NexusBookEnglishStaging.sourceLanguage("눈이 온다",null,"ko"))
         assertTrue(runCatching{NexusBookEnglishStaging.sourceLanguage("雪",null,"en")}.isFailure)
-        assertTrue(runCatching{NexusBookEnglishStaging.sourceLanguage("雪",null,"zh")}.isFailure)
+        assertEquals("zh",NexusBookEnglishStaging.sourceLanguage("雪",null,"zh"))
+        assertEquals("zh",NexusBookEnglishStaging.language("zho-CN"))
+        assertTrue(runCatching{NexusBookEnglishStaging.sourceLanguage("雪が降る",null,"zh")}.isFailure)
         assertTrue(runCatching{NexusBookEnglishStaging.sourceLanguage("雪が降る",null,"ko")}.isFailure)
     }
     @Test fun completedEnglishEvidenceNeverBecomesOwnerJudgmentAndChecksExplicitNumbersAndTerms(){

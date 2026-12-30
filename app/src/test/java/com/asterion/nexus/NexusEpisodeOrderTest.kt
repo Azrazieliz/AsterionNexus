@@ -46,13 +46,18 @@ class NexusEpisodeOrderTest {
         }
         assertTrue(NexusEpisodeOrder.plan(listOf("作品 第10話.mp4","作品 第2話.mp4")).changesOrder)
     }
-    @Test fun multiTrackAutomaticSelectionNeedsOneDeclaredMain(){
+    @Test fun automaticSelectionKeepsOriginalMainWithoutRequiringAnAuxiliaryTrackRoster(){
         val first=NexusVideoExport.AudioTrack(1,"jpn","audio/mp4a-latm")
         val second=NexusVideoExport.AudioTrack(4,"eng","audio/mp4a-latm")
         assertTrue(NexusEpisodeLanguage.uniqueMain(listOf(first),1))
-        assertFalse(NexusEpisodeLanguage.uniqueMain(listOf(first,second),1))
-        assertFalse(NexusEpisodeLanguage.uniqueMain(listOf(first.copy(main=true),second.copy(main=true)),1))
+        assertTrue(NexusEpisodeLanguage.uniqueMain(listOf(first,second),1))
+        assertFalse(NexusEpisodeLanguage.uniqueMain(listOf(first,second),4))
+        assertTrue(NexusEpisodeLanguage.uniqueMain(listOf(first.copy(main=true),second.copy(main=true)),1))
+        assertFalse(NexusEpisodeLanguage.uniqueMain(listOf(first.copy(main=true),second.copy(main=true)),4))
         assertTrue(NexusEpisodeLanguage.uniqueMain(listOf(first,second.copy(main=true)),4))
         assertFalse(NexusEpisodeLanguage.uniqueMain(listOf(first,second.copy(main=true)),1))
+        assertTrue(NexusEpisodeLanguage.uniqueMain(emptyList(),-1))
+        assertFalse(NexusEpisodeLanguage.uniqueMain(emptyList(),1))
+        assertFalse(NexusEpisodeLanguage.uniqueMain(listOf(first),-1))
     }
 }

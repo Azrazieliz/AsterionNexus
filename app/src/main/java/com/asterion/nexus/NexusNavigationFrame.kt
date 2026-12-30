@@ -12,7 +12,7 @@ internal data class NexusNavigationFrame(
      * into a folder, a query, or a different provider. */
     fun withoutRetiredCollection():NexusNavigationFrame=
         if(retiredGalleryRoute(section))copy(section="Library",query="",search=false,focus=null,registered=NexusRegisteredView())
-        else if(NexusDownloadRoutes.active(section)!=section&&section in setOf("Transfers","Creators","Indexed sources","Acquire:Sources","Acquire:Creators","Acquire:Artwork","Acquire:Video"))
+        else if(retiredDownloadRoute(section))
             copy(section=NexusDownloadRoutes.active(section),query="",search=false,focus=null)
         else this
     fun encode():String=JSONObject().put("section",section).put("category",category)
@@ -24,9 +24,11 @@ internal data class NexusNavigationFrame(
     /** Popping within a destination must not leave the popped page selected.
      * Crossing a boundary, however, must remember the exact page being left. */
     fun returnTarget(previous:NexusNavigationFrame?,rememberLeaving:(NexusNavigationFrame)->Unit):NexusNavigationFrame?{
-        val target=previous?:if(section=="Library")return null else copy(section="Library",query="",search=false,focus=null)
-        if(destination(section)!=destination(target.section))rememberLeaving(this)
-        return target.withoutRetiredCollection()
+        val current=withoutRetiredCollection()
+        val target=previous?.withoutRetiredCollection()?:if(current.section=="Library")return null
+            else current.copy(section="Library",query="",search=false,focus=null)
+        if(destination(current.section)!=destination(target.section))rememberLeaving(current)
+        return target
     }
 
     /** One Back entry for Show all, not one per cleared filter. A sort
@@ -101,7 +103,13 @@ internal data class NexusNavigationFrame(
 
         fun retiredCollection(section:String)=section=="Collections"||section=="Core:Collections"
         fun retiredGalleryRoute(section:String)=retiredCollection(section)||section in setOf("Home","Library:Series","Library:RetainedSearch","Library:Search",NEXUS_HOME_SHELVES)
-        fun activeSection(section:String)=if(retiredGalleryRoute(section))"Library" else if(section=="Transfers")"Modules" else section
+        private fun retiredDownloadRoute(section:String)=section in setOf("Transfers","Creators","Indexed sources",
+            "Acquire:Sources","Acquire:Creators","Acquire:Artwork","Acquire:Video")
+        fun activeSection(section:String)=when{
+            retiredGalleryRoute(section)->"Library"
+            retiredDownloadRoute(section)->NexusDownloadRoutes.active(section)
+            else->section
+        }
         fun resumeDestination(requested:NexusNavigationFrame,saved:NexusNavigationFrame?):NexusNavigationFrame=
             (saved?.takeIf{destination(it.section)==destination(requested.section)}?:requested).withoutRetiredCollection()
 
@@ -141,9 +149,11 @@ internal data class NexusNavigationFrame(
             destination(section)=="Library"->libraryChoice(section)
             section.startsWith("Astra:")->section.substringAfter(":")
             section=="Review:files"->"Review"
-            section=="Creators"||section.startsWith("Download:")||section.startsWith("Acquire:")||section.startsWith("Indexed sources")||section=="Transfers"->"Modules"
+            // The Modules section is the actual directory, not every
+            // nested module/website or retired transfer history. Do not
+            // attach a checkmark to a different currently open inner screen.
             section in setOf("Activity","Taxonomy","Review","Asterion Bridges",
-                "Modules","Suggestions","Search","Transfers")->section
+                "Modules","Suggestions","Search")->section
             else->null
         }
 

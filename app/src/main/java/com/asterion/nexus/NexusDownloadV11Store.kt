@@ -273,11 +273,13 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         db.execSQL("CREATE INDEX naming_acquisitions_account ON naming_acquisitions(account,id)")
         db.execSQL("CREATE INDEX naming_acquisitions_member ON naming_acquisitions(account,work,member,id)")
         db.execSQL("""CREATE TABLE naming_ordinals(account TEXT NOT NULL,work TEXT NOT NULL,member TEXT NOT NULL,combination TEXT NOT NULL,
-            ordinal INTEGER NOT NULL,event INTEGER NOT NULL,PRIMARY KEY(account,work,member,combination))""")
+            ordinal INTEGER NOT NULL,event INTEGER NOT NULL,stable INTEGER NOT NULL,PRIMARY KEY(account,work,member,combination))""")
         db.execSQL("CREATE INDEX naming_ordinals_combination ON naming_ordinals(account,combination,ordinal)")
         db.execSQL("""CREATE TABLE naming_exact_content(account TEXT NOT NULL,combination TEXT NOT NULL,sha TEXT NOT NULL,bytes INTEGER NOT NULL,
             ordinal INTEGER NOT NULL,PRIMARY KEY(account,combination,sha,bytes))""")
         db.execSQL("""CREATE TABLE naming_acquisition_frontier(account TEXT PRIMARY KEY,after_event INTEGER NOT NULL)""")
+        db.execSQL("""CREATE TABLE naming_identity_conflicts(account TEXT NOT NULL,work TEXT NOT NULL,member TEXT NOT NULL,
+            combination TEXT NOT NULL,event INTEGER NOT NULL,PRIMARY KEY(account,work,member,combination))""")
         db.execSQL("""INSERT INTO naming_acquisitions(account,work,member,metadata,acquired,sha,bytes)
             SELECT account,work,member,metadata,acquired,sha,bytes FROM (
                 SELECT o.account,b.work_id AS work,b.member_id AS member,b.metadata,b.verified_at AS acquired,o.sha,o.bytes,o.id AS object_id
@@ -330,11 +332,66 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     /** Advance in immutable acquisition order using a bounded transactional
      * window. A missing roster cannot allocate a fabricated group. A later
      * event for a previously known work/member reuses its exact allocation. */
-    internal fun acquisitionOrdinal(account:String,work:String,member:String,combination:String):Long?=tx{db->
-        require(account==currentBrowser()&&combination.matches(Regex("[a-f0-9]{64}")))
+    internal data class NamingOrdinal(val number:Long?,val conflict:Boolean=false)
+    internal fun acquisitionOrdinal(account:String,work:String,member:String,roster:List<NexusAcquiredNaming.Actress>,
+                                    sha:String,bytes:Long):NamingOrdinal=tx{db->
+        require(account==currentBrowser()&&sha.matches(Regex("[a-f0-9]{64}"))&&bytes>0)
+        val combination=NexusAcquiredNaming.rosterCombination(roster)
         fun existing(w:String,m:String,g:String)=query(db,"SELECT ordinal FROM naming_ordinals WHERE account=? AND work=? AND member=? AND combination=?",
             listOf(account,w,m,g)){it.n("ordinal")}.singleOrNull()
-        existing(work,member,combination)?.let{return@tx it}
+        fun conflictEvent(w:String,m:String,g:String)=query(db,"SELECT event FROM naming_identity_conflicts WHERE account=? AND work=? AND member=? AND combination=?",
+            listOf(account,w,m,g)){it.n("event")}.singleOrNull()
+        fun conflicted(w:String,m:String,g:String)=conflictEvent(w,m,g)!=null
+        existing(work,member,combination)?.let{return@tx NamingOrdinal(it)}
+        fun conflict(w:String,m:String,g:String,event:Long){
+            db.insertWithOnConflict("naming_identity_conflicts",null,values("account" to account,"work" to w,"member" to m,
+                "combination" to g,"event" to event),SQLiteDatabase.CONFLICT_REPLACE)
+        }
+        fun exact(g:String,hash:String,extent:Long)=query(db,"SELECT ordinal FROM naming_exact_content WHERE account=? AND combination=? AND sha=? AND bytes=?",
+            listOf(account,g,hash,extent.toString())){it.n("ordinal")}.singleOrNull()
+        fun allocate(w:String,m:String,persons:List<NexusAcquiredNaming.Actress>,hash:String,extent:Long,event:Long,allowNew:Boolean):Long?{
+            val group=NexusAcquiredNaming.rosterCombination(persons)
+            val stable=persons.any{it.identity!=null}
+            if(conflictEvent(w,m,group)?.let{event<=it}==true)return null
+            val assigned=existing(w,m,group)
+            val alias=exact(group,hash,extent)
+            data class Prior(val group:String,val ordinal:Long,val event:Long)
+            val provisional=if(stable&&assigned==null)query(db,"SELECT combination,ordinal,event FROM naming_ordinals WHERE account=? AND work=? AND member=? AND stable=0",
+                listOf(account,w,m)){Prior(it.s("combination"),it.n("ordinal"),it.n("event"))}else emptyList()
+            var continuity:Long?=null
+            if(provisional.isNotEmpty()){
+                // Same actual published member AND same exact bytes, with
+                // all distinct matching old labels and current positive IDs.
+                // This transfers only that one historical allocation, never
+                // every file sharing a displayed performer name.
+                val old=provisional.singleOrNull()
+                val oldFacts=old?.let{
+                    query(db,"SELECT metadata FROM naming_acquisitions WHERE account=? AND id=? AND work=? AND member=? AND sha=? AND bytes=?",
+                        listOf(account,it.event.toString(),w,m,hash,extent.toString())){row->
+                        json(row.s("metadata")).optJSONObject("preferenceContext")?.optJSONObject("metadata")
+                    }.singleOrNull()?.let(NexusAcquiredNaming::actressRoster)
+                }
+                if(old==null||oldFacts==null||!NexusAcquiredNaming.retainedContinuity(persons,oldFacts)||
+                    exact(old.group,hash,extent)!=old.ordinal||alias!=null&&alias!=old.ordinal||
+                    query(db,"SELECT 1 FROM naming_exact_content WHERE account=? AND combination=? AND ordinal=? AND (sha<>? OR bytes<>?)",
+                        listOf(account,group,old.ordinal.toString(),hash,extent.toString())){it.getInt(0)}.isNotEmpty()){
+                    conflict(w,m,group,event);return null
+                }
+                continuity=old.ordinal
+            }
+            val next=assigned?:continuity?:alias?:if(allowNew){
+                val high=query(db,"SELECT MAX(ordinal) AS highest FROM naming_ordinals WHERE account=? AND combination=?",
+                    listOf(account,group)){it.number("highest")}.singleOrNull()?:0L
+                Math.addExact(high,1L)
+            }else return null
+            if(assigned==null)db.insertOrThrow("naming_ordinals",null,values("account" to account,"work" to w,
+                "member" to m,"combination" to group,"ordinal" to next,"event" to event,"stable" to stable))
+            if(alias==null)db.insertOrThrow("naming_exact_content",null,values("account" to account,
+                "combination" to group,"sha" to hash,"bytes" to extent,"ordinal" to next))
+            db.delete("naming_identity_conflicts","account=? AND work=? AND member=? AND combination=?",
+                arrayOf(account,w,m,group))
+            return next
+        }
         val after=query(db,"SELECT after_event FROM naming_acquisition_frontier WHERE account=?",listOf(account)){it.n("after_event")}.singleOrNull()?:0L
         data class Event(val id:Long,val w:String,val m:String,val metadata:String,val sha:String,val bytes:Long)
         val rows=query(db,"SELECT id,work,member,metadata,sha,bytes FROM naming_acquisitions WHERE account=? AND id>? ORDER BY id LIMIT 256",
@@ -342,29 +399,21 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         var cursor=after
         for(event in rows){
             val facts=json(event.metadata).optJSONObject("preferenceContext")?.optJSONObject("metadata")
-            val roster=facts?.let(NexusAcquiredNaming::actresses)
-            if(roster!=null){
-                val group=NexusAcquiredNaming.combination(roster)
-                val assigned=existing(event.w,event.m,group)
-                val exact=query(db,"SELECT ordinal FROM naming_exact_content WHERE account=? AND combination=? AND sha=? AND bytes=?",
-                    listOf(account,group,event.sha,event.bytes.toString())){it.n("ordinal")}.singleOrNull()
-                val next=assigned?:exact?:run{
-                    val high=query(db,"SELECT MAX(ordinal) AS highest FROM naming_ordinals WHERE account=? AND combination=?",
-                        listOf(account,group)){it.number("highest")}.singleOrNull()?:0L
-                    Math.addExact(high,1L)
-                }
-                // A verified representation replacement keeps its logical
-                // number. Exact-byte acquisitions from other source aliases
-                // reuse the same number instead of consuming another.
-                if(assigned==null)db.insertOrThrow("naming_ordinals",null,values("account" to account,"work" to event.w,
-                    "member" to event.m,"combination" to group,"ordinal" to next,"event" to event.id))
-                if(exact==null)db.insertOrThrow("naming_exact_content",null,values("account" to account,
-                    "combination" to group,"sha" to event.sha,"bytes" to event.bytes,"ordinal" to next))
-            }
+            val persons=facts?.let(NexusAcquiredNaming::actressRoster)
+            if(persons!=null)allocate(event.w,event.m,persons,event.sha,event.bytes,event.id,true)
             cursor=event.id
         }
         if(cursor!=after)db.insertWithOnConflict("naming_acquisition_frontier",null,values("account" to account,"after_event" to cursor),SQLiteDatabase.CONFLICT_REPLACE)
-        existing(work,member,combination)
+        existing(work,member,combination)?.let{return@tx NamingOrdinal(it)}
+        if(conflicted(work,member,combination))return@tx NamingOrdinal(null,true)
+        // The current exact publication may have received typed identity
+        // evidence after the original name-only receipt. Permit only the
+        // individually witnessed historical reservation, with no arbitrary
+        // fresh number if the original event is not yet processed.
+        val processed=query(db,"SELECT MIN(id) AS first FROM naming_acquisitions WHERE account=? AND work=? AND member=? AND sha=? AND bytes=? AND id<=?",
+            listOf(account,work,member,sha,bytes.toString(),cursor.toString())){it.number("first")}.singleOrNull()
+        val continued=if(processed!=null)allocate(work,member,roster,sha,bytes,processed,false)else null
+        NamingOrdinal(continued,conflicted(work,member,combination))
     }
     private fun upgradeRatingMemberProvenance(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE rating_policy_members(work_id TEXT NOT NULL,member_id TEXT NOT NULL,version TEXT NOT NULL,

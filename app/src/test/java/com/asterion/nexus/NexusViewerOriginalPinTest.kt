@@ -103,9 +103,15 @@ class NexusViewerOriginalPinTest {
             assertThrows(IOException::class.java) { NexusViewerOriginalPin().bind("scope", path, -1L, null, row) }
         }
         assertThrows(IOException::class.java) { NexusViewerOriginalPin().bind("scope", path, 4L, null, details()) }
-        assertThrows(IOException::class.java) {
-            NexusViewerOriginalPin().bind("scope", path, -1L, null, details().put("md5", "invalid"))
-        }
+        // An opaque provider token is not an MD5. Exact observed object,
+        // length and modification clock may still authorize ordinary read;
+        // it must not become a retained-content integrity receipt.
+        val opaque = NexusViewerOriginalPin().bind("scope",path,-1L,null,details().put("md5","invalid"))
+        assertEquals(requested.suffix(),opaque.qualifiedRevision().suffix())
+        assertFalse(opaque.hasChecksum)
+        assertThrows(IOException::class.java){opaque.requireRetained("scope",path,42L,3L,md5)}
+        val pinned=NexusViewerOriginalPin().bind("scope",path,3L,requested,details())
+        assertThrows(IOException::class.java){pinned.qualifiedRevision().requireDetails(details().put("md5","invalid"))}
         val noDigest = NexusViewerOriginalPin().bind("scope", path, 3L, null, details().apply { remove("md5") })
         assertEquals(requested.suffix(), noDigest.revision.suffix())
         assertFalse(noDigest.hasChecksum)

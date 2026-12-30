@@ -196,7 +196,7 @@ public final class NexusMesh {
     }
     private static NexusMesh obj(InputStream stream)throws IOException{
         ArrayList<float[]> vertices=new ArrayList<>();Builder b=new Builder();
-        try(NexusMeshLines in=new NexusMeshLines(stream)){
+        try(NexusMeshLines in=new NexusMeshLines(stream,true)){
             for(String line;(line=in.readLine())!=null;){
                 if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Mesh cancelled");
                 int comment=line.indexOf('#');if(comment>=0)line=line.substring(0,comment);

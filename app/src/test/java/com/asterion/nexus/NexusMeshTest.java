@@ -48,15 +48,30 @@ public class NexusMeshTest {
         assertEquals(0,NexusMesh.previewBudget(128L<<20,121L<<20));
         assertTrue(NexusMesh.previewBudget(256L<<20,20L<<20)>NexusMesh.previewBudget(256L<<20,80L<<20));
     }
-    @Test public void rejectOversizeLineBeforeReadingArbitraryStream()throws Exception{
+    @Test public void largeCommentsDoNotConsumeGeometryParsingWorkspace()throws Exception{
+        String obj="#"+"a".repeat(1024*1024)+"\rv 0 0 0\r\nv 1 0 0 #"+"b".repeat(1024*1024)+"\nv 0 1 0\nf 1 2 3";
+        NexusMesh mesh=NexusMesh.open(new ByteArrayInputStream(utf(obj)),"model.obj",null);
+        assertEquals(1,mesh.triangles);
+        assertEquals(.5,mesh.surfaceArea,1e-6);
+        // Same production reader with a small supplied workspace: ignored
+        // comments fit, while actual token-bearing syntax is still bounded.
+        try(NexusMeshLines lines=new NexusMeshLines(new ByteArrayInputStream(utf(obj)),true,()->96L*64)){
+            assertEquals("",lines.readLine());
+            assertEquals("v 0 0 0",lines.readLine());
+            assertEquals("v 1 0 0 ",lines.readLine());
+        }
+    }
+    @Test public void actualSyntaxCannotExceedAvailableParsingWorkspace()throws Exception{
         InputStream huge=new InputStream(){
             int length;
             public int read(){
-                if(++length>147456)throw new AssertionError("Consumed full unterminated comment");
-                return length==1?'#':'a';
+                if(++length>32768)throw new AssertionError("Read past actual parsing workspace and input buffer");
+                return 'a';
             }
         };
-        try{NexusMesh.open(huge,"model.obj",null);fail("Unbounded line");}catch(IOException expected){}
+        try(NexusMeshLines lines=new NexusMeshLines(huge,true,()->96L*64)){
+            assertThrows(IOException.class,lines::readLine);
+        }
     }
     @Test public void binaryStlPipeCanStartWithSolidButNotCarryTrailingData()throws Exception{
         ByteBuffer b=ByteBuffer.allocate(135).order(ByteOrder.LITTLE_ENDIAN);

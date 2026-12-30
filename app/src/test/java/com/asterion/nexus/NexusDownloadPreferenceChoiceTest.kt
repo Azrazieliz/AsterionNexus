@@ -10,14 +10,15 @@ class NexusDownloadPreferenceChoiceTest {
         assertEquals(NexusDownloadPreferenceChoice.Result.DEFER,choice.evaluate(NexusDownloadPreferenceChoice.Opportunity(NexusDownloadPreferenceChoice.Value(0,1.0,true),100,100)))
     }
     @Test fun followCannotAuthorizeAnUnwantedRecording(){
-        assertEquals(NexusDownloadPreferenceChoice.Result.DEFER,choice.evaluate(NexusDownloadPreferenceChoice.Opportunity(NexusDownloadPreferenceChoice.Value(10,0.95),100,100,true)))
+        assertEquals(NexusDownloadPreferenceChoice.Result.DEFER,choice.evaluate(NexusDownloadPreferenceChoice.Opportunity(NexusDownloadPreferenceChoice.Value(-80,0.95),100,100,true)))
         assertEquals(NexusDownloadPreferenceChoice.Result.EXPLORE,choice.evaluate(NexusDownloadPreferenceChoice.Opportunity(null,100,100,true)))
+        assertEquals(NexusDownloadPreferenceChoice.Result.DEFER,choice.evaluate(NexusDownloadPreferenceChoice.Opportunity(NexusDownloadPreferenceChoice.Value(0,1.0,true),100,100,true)))
         assertEquals(NexusDownloadPreferenceChoice.Result.ACQUIRE,choice.evaluate(NexusDownloadPreferenceChoice.Opportunity(NexusDownloadPreferenceChoice.Value(91,0.9),100,100,true)))
     }
     @Test fun acquisitionChoiceDependsOnConfidenceAndRelativeCost(){
-        assertEquals(NexusDownloadPreferenceChoice.Result.EXPLORE,choice.evaluate(NexusDownloadPreferenceChoice.Opportunity(NexusDownloadPreferenceChoice.Value(75,0.2),100,100)))
-        assertEquals(NexusDownloadPreferenceChoice.Result.ACQUIRE,choice.evaluate(NexusDownloadPreferenceChoice.Opportunity(NexusDownloadPreferenceChoice.Value(75,0.9),100,100)))
-        assertEquals(NexusDownloadPreferenceChoice.Result.DEFER,choice.evaluate(NexusDownloadPreferenceChoice.Opportunity(NexusDownloadPreferenceChoice.Value(75,0.9),1000000000,100)))
+        assertEquals(NexusDownloadPreferenceChoice.Result.EXPLORE,choice.evaluate(NexusDownloadPreferenceChoice.Opportunity(NexusDownloadPreferenceChoice.Value(50,0.2),100,100)))
+        assertEquals(NexusDownloadPreferenceChoice.Result.ACQUIRE,choice.evaluate(NexusDownloadPreferenceChoice.Opportunity(NexusDownloadPreferenceChoice.Value(50,0.9),100,100)))
+        assertEquals(NexusDownloadPreferenceChoice.Result.DEFER,choice.evaluate(NexusDownloadPreferenceChoice.Opportunity(NexusDownloadPreferenceChoice.Value(50,0.9),1000000000,100)))
     }
     @Test fun unfamiliarExplorationIsValueOfInformationNotAnOwnerRating(){
         val unknown=NexusDownloadPreferenceChoice.Opportunity(null,100,100)
@@ -27,7 +28,7 @@ class NexusDownloadPreferenceChoiceTest {
         assertNull(choice.explorationValue(unknown.copy(typicalBytes=null),true))
         assertNull(choice.explorationValue(unknown.copy(memberBytes=100000),true))
         assertNull(choice.explorationValue(unknown.copy(value=NexusDownloadPreferenceChoice.Value(0,1.0,true)),true))
-        assertNull(choice.explorationValue(unknown.copy(value=NexusDownloadPreferenceChoice.Value(10,0.95)),true))
+        assertNull(choice.explorationValue(unknown.copy(value=NexusDownloadPreferenceChoice.Value(-80,0.95)),true))
         // An erroneous weak prior does not forbid an independently novel
         // affordable candidate; it still has to win the agent's selection.
         assertNotNull(choice.explorationValue(unknown.copy(value=NexusDownloadPreferenceChoice.Value(35,0.1)),true))

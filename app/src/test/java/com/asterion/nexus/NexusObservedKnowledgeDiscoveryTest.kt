@@ -62,7 +62,7 @@ class NexusObservedKnowledgeDiscoveryTest {
         observed.put("changedProtectedPixels",1)
         assertNull(NexusObservedKnowledgeDiscovery.candidate(row("E01",native),receipt))
     }
-    @Test fun styleUsesDifferentExactCharacterIdentityKeys(){
+    @Test fun sharedFreeBriefCannotNominateKnowledgeEvenAcrossExactCharacterIdentities(){
         val native=JSONObject().put("brief","Flat ink treatment").put("artworkPlan",JSONObject())
         fun knowledge(ns:String,profile:String)=JSONObject().put("profile",profile).put("namespace",ns)
             .put("revision",source).put("sha256",receipt)
@@ -70,7 +70,9 @@ class NexusObservedKnowledgeDiscoveryTest {
         val one=NexusObservedKnowledgeDiscovery.candidate(row("E01",native),receipt)
         native.put("knowledge",JSONArray().put(knowledge(second,"K01")))
         val two=NexusObservedKnowledgeDiscovery.candidate(row("E01",native),receipt)
-        assertEquals("K04",one?.profile);assertEquals(one?.group,two?.group);assertNotEquals(one?.distinct,two?.distinct)
+        // Different signed Character pins do not establish an intended
+        // Style identity or independently sourced K04 reference roster.
+        assertNull(one);assertNull(two)
         native.getJSONArray("knowledge").put(knowledge(first,"K04"))
         assertNull(NexusObservedKnowledgeDiscovery.candidate(row("E01",native),receipt))
     }
