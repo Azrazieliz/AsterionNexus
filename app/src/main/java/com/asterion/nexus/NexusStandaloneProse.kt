@@ -100,8 +100,9 @@ internal object NexusStandaloneProse {
      * as a complete acquired reading document. */
     private fun html(c:Context,source:File,work:File,declared:String?,stop:()->Boolean):Pair<JSONObject,Map<String,File>>{
         val vm=Runtime.getRuntime();val room=vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())
-        if(source.length() !in 1..minOf(Int.MAX_VALUE.toLong(),room/16))
-            throw NexusBookEnglishStaging.Pending("HTML source needs a larger live structural parsing budget")
+        if(source.length()<=0)incomplete("Empty standalone HTML source")
+        if(source.length()>minOf(Int.MAX_VALUE.toLong(),room/16))
+            return streamingHtml(c,source,work,declared,stop)
         val bytes=source.readBytes()
         if(bytes.size.toLong()!=source.length())incomplete("HTML source changed during projection")
         val head=String(bytes,0,minOf(8192,bytes.size),Charsets.ISO_8859_1)
@@ -187,6 +188,254 @@ internal object NexusStandaloneProse {
             .put("bodySha256",sha(bodyFile(work),stop)).put("embeddedImageCoverage",proofs)
             .put("externalRequiredAssets",false).put("title",doc.title().ifBlank{"Reading document"})
         return evidence to assets
+    }
+
+    /** Resource-aware fallback for genuine, self-contained XHTML. The DOM
+     * path remains available for tolerant HTML and ordinary documents. This
+     * path never flattens an inaccessible reading dependency, and preserves
+     * all actual text/formatting through an independently parsed output. */
+    private fun streamingHtml(c:Context,source:File,work:File,declared:String?,stop:()->Boolean):Pair<JSONObject,Map<String,File>>{
+        val xhtml="http://www.w3.org/1999/xhtml"
+        val xml="http://www.w3.org/XML/1998/namespace"
+        val deps=setOf("script","iframe","frame","frameset","object","embed","canvas","math","video","audio","source","picture","svg","base","form")
+        val deferred=setOf("srcset","poster","background","data-src","data-original","data-lazy-src")
+        val accessible=setOf("alt","title","aria-label","placeholder","summary")
+        val cssReference=Regex("(?i)url\\s*\\(|@import|expression\\s*\\(|behavior\\s*:")
+        data class Asset(val file:File,val mime:String)
+        data class Proof(val shape:String,val body:String,val title:String,val language:String?,val images:Int)
+        val assets=linkedMapOf<String,Asset>()
+        fun style(value:String){
+            // CSS escapes may spell resource/function names which the
+            // strict dependency check cannot yet resolve. Don't remove them.
+            if(cssReference.containsMatchIn(value)||'\\' in value)
+                incomplete("Standalone XHTML has a style dependency outside verified self-contained reading")
+        }
+        fun textSourceEncoding(file:File):String?{
+            val bytes=ByteArray(8192)
+            val used=file.inputStream().use{input->
+                var n=0
+                while(n<bytes.size){
+                    active(stop);val got=input.read(bytes,n,bytes.size-n)
+                    if(got<0)break
+                    if(got==0)throw IOException("HTML source encoding probe did not progress")
+                    n+=got
+                };n
+            }
+            val bom=bytes.take(minOf(used,3)).map{it.toInt() and 255}
+            if(bom.size>=3&&bom[0]==239&&bom[1]==187&&bom[2]==191||
+                bom.size>=2&&((bom[0]==255&&bom[1]==254)||(bom[0]==254&&bom[1]==255)))return null
+            val head=String(bytes,0,used,Charsets.ISO_8859_1)
+            if(head.trimStart().startsWith("<?xml"))return null // actual XML parser handles its declared encoding
+            val charset=Regex("(?i)<meta[^>]+charset\\s*=\\s*['\"]?([^\\s'\";/>]+)").find(head)?.groupValues?.get(1)
+            return charset?.let{try{java.nio.charset.Charset.forName(it).name()}catch(_:Exception){incomplete("Unsupported HTML source encoding")}}
+        }
+        fun image(src:String,index:Int):String{
+            val comma=src.indexOf(',')
+            if(comma<0)incomplete("Standalone XHTML image has no exact embedded bytes")
+            val mime=when(src.substring(0,comma).lowercase(Locale.ROOT)){
+                "data:image/png;base64"->"image/png";"data:image/jpeg;base64"->"image/jpeg";"data:image/webp;base64"->"image/webp"
+                else->incomplete("Standalone XHTML image encoding unsupported")
+            }
+            val ext=if(mime=="image/jpeg")"jpg" else mime.substringAfter('/')
+            val path="EPUB/assets/image-"+index+"."+ext
+            val file=File(work,"html-asset-"+index+"."+ext)
+            val partial=File(work,file.name+".part")
+            try{
+                // Avoid a second giant base64 copy. XML already holds this
+                // attribute; only bounded decoded chunks reach private disk.
+                val encoded=object:InputStream(){
+                    var at=comma+1
+                    override fun read():Int{
+                        while(at<src.length){
+                            val ch=src[at++]
+                            if(ch in " \t\r\n")continue
+                            if(ch.code>127)throw IOException("Non-ASCII embedded image encoding")
+                            return ch.code
+                        }
+                        return -1
+                    }
+                }
+                java.util.Base64.getDecoder().wrap(encoded).use{input->
+                    FileOutputStream(partial).use{out->
+                        var available=NexusPhoneBudget.spendable(work)
+                        val block=ByteArray(65536)
+                        while(true){
+                            active(stop);val n=input.read(block)
+                            if(n<0)break
+                            if(n==0)throw IOException("Embedded image decoding did not progress")
+                            if(n>available)throw NexusBookEnglishStaging.Pending("Waiting for embedded XHTML image storage")
+                            out.write(block,0,n);available-=n
+                        }
+                        if(encoded.read()!=-1||out.channel.size()<=0)incomplete("Embedded XHTML image has an incomplete or trailing encoding")
+                        out.fd.sync()
+                    }
+                }
+                active(stop)
+                if(file.exists()&&!file.delete()||!partial.renameTo(file))throw IOException("Cannot seal exact embedded XHTML image")
+                if(assets.put(path,Asset(file,mime))!=null)incomplete("Repeated XHTML image name")
+                return path.removePrefix("EPUB/")
+            }finally{partial.delete()}
+        }
+        fun scan(file:File,encoding:String?,writer:org.xmlpull.v1.XmlSerializer?,readback:Boolean):Proof{
+            val shape=MessageDigest.getInstance("SHA-256");val bodyHash=MessageDigest.getInstance("SHA-256")
+            val textHash=MessageDigest.getInstance("SHA-256");var inText=false
+            fun field(value:String){
+                val data=p.utf8(value)
+                shape.update(p.utf8(data.size.toString()+":"));shape.update(data)
+            }
+            fun flushText(){if(inText){field("text");field(hex(textHash));inText=false}}
+            val tags=ArrayList<String>()
+            val languages=linkedSetOf<String>()
+            val title=StringBuilder();var inTitle=false;var seenTitle=false;var styleText:StringBuilder?=null
+            fun appendBounded(destination:StringBuilder,value:String){
+                val vm=Runtime.getRuntime()
+                if((destination.length.toLong()+value.length)*4L>vm.maxMemory()-(vm.totalMemory()-vm.freeMemory()))
+                    throw NexusBookEnglishStaging.Pending("Waiting for XHTML metadata/style working memory")
+                destination.append(value)
+            }
+            var root=false;var body=-1;var seenBody=false;var seenHead=false;var imageCount=0
+            file.inputStream().use{input->
+                val parser=android.util.Xml.newPullParser()
+                parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES,true)
+                parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL,false)
+                parser.setInput(input,encoding)
+                while(true){
+                    active(stop)
+                    when(parser.nextToken()){
+                        XmlPullParser.START_TAG->{
+                            flushText()
+                            val ns=parser.namespace.orEmpty()
+                            val name=parser.name
+                            if(ns.isNotEmpty()&&ns!=xhtml||readback&&ns!=xhtml||name!=name.lowercase(Locale.ROOT)||name in deps)
+                                incomplete("Unsupported active or non-XHTML reading structure")
+                            if(inTitle||styleText!=null)incomplete("Nested XHTML title/style markup")
+                            if(parser.depth==1){
+                                if(root||name!="html")incomplete("No exact standalone XHTML document root")
+                                root=true;writer?.setPrefix("",xhtml)
+                            }else if(parser.depth==2){
+                                if(tags.singleOrNull()!="html")incomplete("Invalid XHTML root structure")
+                                when(name){
+                                    "head"->{if(seenHead||seenBody)incomplete("XHTML head order changed");seenHead=true}
+                                    "body"->{if(seenBody)incomplete("Multiple XHTML reading bodies");seenBody=true;body=parser.depth}
+                                    else->incomplete("Unexpected standalone XHTML root child")
+                                }
+                            }else if(name in setOf("html","head","body"))incomplete("Nested XHTML document structure")
+                            val attrs=(0 until parser.attributeCount).map{i->
+                                Triple(parser.getAttributeNamespace(i).orEmpty(),parser.getAttributeName(i),parser.getAttributeValue(i))
+                            }
+                            val values=attrs.filter{it.first.isEmpty()}.associate{it.second to it.third}
+                            fun language(raw:String?){raw?.split(',')?.forEach{tag->NexusBookEnglishStaging.language(tag)?.let(languages::add)}}
+                            if(parser.depth==1){
+                                language(values["lang"])
+                                attrs.singleOrNull{it.first==xml&&it.second=="lang"}?.let{language(it.third)}
+                            }
+                            if(name=="meta"&&values["http-equiv"].equals("content-language",true))language(values["content"])
+                            if(name=="meta"&&values["http-equiv"].equals("refresh",true))incomplete("Active XHTML metadata navigation")
+                            if(name=="link"&&values["rel"].orEmpty().lowercase(Locale.ROOT) !in setOf("canonical","author","license","icon"))
+                                incomplete("Standalone XHTML has an unavailable linked reading dependency")
+                            if(name=="title"&&tags.lastOrNull()=="head"){
+                                if(seenTitle)incomplete("Ambiguous XHTML document title")
+                                seenTitle=true;inTitle=true
+                            }
+                            if(name=="style"){
+                                if(styleText!=null)incomplete("Nested XHTML style")
+                                styleText=StringBuilder()
+                            }
+                            val normalized=attrs.map{(n,k,v)->
+                                if(n.isNotBlank()&&n!=xml||k!=k.lowercase(Locale.ROOT)||k.startsWith("on",true)||k in deferred)
+                                    incomplete("Unsupported active, namespaced or deferred XHTML attribute")
+                                if(k in accessible&&NexusTranslationQueue.hasCjk(v))
+                                    incomplete("Original-language XHTML accessibility wording needs verified translation")
+                                if(k=="style")style(v)
+                                if(k=="href"){
+                                    if(name!="a"&&name!="link")incomplete("Unexpected XHTML link dependency")
+                                    if(v.isNotBlank()&&!v.startsWith("#")&&!v.startsWith("https://",true)&&!v.startsWith("http://",true)&&!v.startsWith("mailto:",true))
+                                        incomplete("Unavailable or active XHTML link dependency")
+                                }
+                                if(k=="src"&&name!="img")incomplete("Unavailable XHTML media source")
+                                val value=when{
+                                    name=="img"&&k=="src"->{
+                                        if(readback){
+                                            if(!assets.containsKey("EPUB/"+v))incomplete("XHTML projection changed exact embedded image")
+                                            imageCount++;v
+                                        }else image(v,imageCount++)
+                                    }
+                                    name=="meta"&&k=="charset"->"UTF-8"
+                                    name=="meta"&&k=="content"&&values["http-equiv"].equals("content-type",true)->
+                                        v.replace(Regex("(?i)charset\\s*=\\s*[^;\\s]+"),"charset=UTF-8")
+                                    else->v
+                                }
+                                Triple(n,k,value)
+                            }
+                            if(name=="img"&&values["src"].isNullOrBlank())incomplete("XHTML image source missing")
+                            field("start");field(name)
+                            for((n,k,v) in normalized.sortedWith(compareBy<Triple<String,String,String>>{it.first}.thenBy{it.second})){
+                                field("attribute");field(n);field(k);field(v)
+                            }
+                            writer?.startTag(xhtml,name)
+                            normalized.forEach{(n,k,v)->writer?.attribute(n,k,v)}
+                            tags+=name
+                        }
+                        XmlPullParser.END_TAG->{
+                            flushText();val name=parser.name
+                            if(tags.lastOrNull()!=name)incomplete("XHTML document nesting changed")
+                            if(name=="style"){style(checkNotNull(styleText).toString());styleText=null}
+                            if(name=="title"&&inTitle)inTitle=false
+                            if(parser.depth==body)body=-1
+                            field("end");field(name);writer?.endTag(xhtml,name);tags.removeAt(tags.lastIndex)
+                        }
+                        XmlPullParser.TEXT,XmlPullParser.CDSECT,XmlPullParser.ENTITY_REF,XmlPullParser.IGNORABLE_WHITESPACE->{
+                            val value=parser.text?:incomplete("Unresolved XHTML source entity")
+                            if(tags.isEmpty()){
+                                if(value.isNotBlank())incomplete("Readable content outside XHTML root")
+                            }else if(value.isNotEmpty()){
+                                inText=true;textHash.update(p.utf8(value))
+                                if(body>0)contribute(bodyHash,value)
+                                if(inTitle)appendBounded(title,value)
+                                styleText?.let{appendBounded(it,value)}
+                                writer?.text(value)
+                            }
+                        }
+                        XmlPullParser.COMMENT->{flushText();field("comment");field(parser.text.orEmpty());writer?.comment(parser.text.orEmpty())}
+                        XmlPullParser.DOCDECL->{
+                            flushText();val value=parser.text.orEmpty()
+                            if(!value.trim().equals("html",true))incomplete("External/custom XHTML document declaration")
+                            field("doctype");field(value.trim());writer?.docdecl(value)
+                        }
+                        XmlPullParser.PROCESSING_INSTRUCTION->incomplete("XHTML processing instruction has unresolved reading semantics")
+                        XmlPullParser.END_DOCUMENT->{
+                            flushText()
+                            if(!root||!seenBody||tags.isNotEmpty()||body>=0||styleText!=null)incomplete("Incomplete standalone XHTML reading body")
+                            break
+                        }
+                    }
+                }
+            }
+            if(languages.size>1||declared!=null&&languages.singleOrNull()?.let{it!=declared}==true)
+                incomplete("Publisher and actual XHTML language declarations disagree")
+            return Proof(hex(shape),hex(bodyHash),title.toString().trim().ifBlank{"Reading document"},languages.singleOrNull()?:declared,imageCount)
+        }
+        var original:Proof?=null
+        withOutput(bodyFile(work),stop){destination->
+            val writer=android.util.Xml.newSerializer().apply{setOutput(destination);startDocument("UTF-8",null)}
+            original=scan(source,textSourceEncoding(source),writer,false)
+            writer.endDocument();writer.flush()
+        }
+        val before=checkNotNull(original)
+        val after=scan(bodyFile(work),"UTF-8",null,true)
+        if(before!=after||before.images!=assets.size)incomplete("XHTML projection changed reading text, order, references or exact presentation structure")
+        val proofs=JSONArray()
+        val outputAssets=linkedMapOf<String,File>()
+        for((path,asset) in assets){
+            active(stop)
+            val visual=NexusBookEnglishStaging.verifyStandaloneImage(c,asset.file,asset.mime,before.language,stop)
+            outputAssets[path]=asset.file
+            proofs.put(JSONObject().put("path",path).put("sha256",sha(asset.file,stop)).put("bytes",asset.file.length()).put("visual",visual))
+        }
+        return JSONObject().put("sourceFormat","standalone-streaming-xhtml").put("language",before.language?:JSONObject.NULL)
+            .put("readingMarkupPreserved",true).put("sourceBodyTextSha256",before.body).put("exactReadingStructureSha256",before.shape)
+            .put("bodySha256",sha(bodyFile(work),stop)).put("embeddedImageCoverage",proofs).put("externalRequiredAssets",false)
+            .put("title",before.title) to outputAssets
     }
 
     /** Restrict Word conversion to the exact rich body subset understood by
