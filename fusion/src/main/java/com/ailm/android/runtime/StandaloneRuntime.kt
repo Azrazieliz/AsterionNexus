@@ -2798,6 +2798,11 @@ object StandaloneRuntime {
                                                                 // Junk-review projection are written here.
                                                                 CoreE08JunkOnly.save(this,work.image,revision,basis,ref,receipt,
                                                                     suggestion?.let{CoreE08JunkOnly.correctionEvidence(raw)})
+                                                                if(suggestion==null)
+                                                                    execSQL("""UPDATE review_items SET status='auto_resolved',last_updated_ms=?
+                                                                        WHERE image_id=? AND review_type=? AND comparison_key=? AND status='pending'
+                                                                        AND payload_json LIKE '%"junk_only":true%'""",
+                                                                        arrayOf(System.currentTimeMillis(),work.image,CoreE08Junk.REVIEW,revision))
                                                                 if(suggestion!=null&&CoreE08Junk.decision(this,work.image,input)==null)
                                                                     resolutionStore.queueReview(work.image,CoreE08Junk.REVIEW,suggestion.reason,
                                                                         mapOf("processing_revision" to revision,"analysis_key" to analysisReviewKey(revision,ref,receipt),
@@ -2868,8 +2873,21 @@ object StandaloneRuntime {
                     val live=resolutionStore.getReviewItem(reviewId)?:return false
                     if(explicit)return live["status"]=="approved"&&CoreE08Junk.decision(db,image,source)==true
                     val data=live["payload"] as? Map<*,*>?:return false
-                    return live["status"]=="pending"&&data["automatic_cleanup_proof"]==witness&&
-                        CoreE08Junk.decision(db,image,source)==null&&nativeJunkReviewBinding(db,live,key)?.first==source
+                    if(live["status"]!="pending"||data["automatic_cleanup_proof"]!=witness||
+                        CoreE08Junk.decision(db,image,source)!=null)return false
+                    val binding=nativeJunkReviewBinding(db,live,key)?:return false
+                    if(binding.first!=source)return false
+                    if(data["junk_only"]==true){
+                        val ref=binding.second
+                        if(!ownerArtworkAnalysisCurrent(ref,null))return false
+                        val port=ownerArtworkAnalysis?:return false
+                        val roster=port.recognitionRoster(ref)?:return false
+                        val digest=CoreOwnerArtworkEvidence.conceptSnapshot(db,ref)?.reviewDigest.orEmpty()
+                        val revision=ReviewProcessing.revision(image,source)?:return false
+                        if(!CoreE08JunkOnly.currentProof(db,image,revision,ref,key.substringAfterLast(':'),ref.encode()+":"+roster+":"+digest+":"))
+                            return false
+                    }
+                    return true
                 }
                 if(current()&&remove(source,witness,::current)){
                     // Never teach from this automatic cleanup. The signed
@@ -3991,24 +4009,49 @@ object StandaloneRuntime {
         val choice=selectedArtworkRatingEdition() as? CoreOwnerArtworkAnalysis.Selection.Selected?:return
         if(!port.usesNativeRecognition(choice.ref)||!active()||CoreE08Junk.decision(db,image,source)==true)return
         val revision=ReviewProcessing.revision(image,source)?:return
-        val saved=CoreOwnerArtworkEvidence.read(db,image,revision,choice.ref)?:return
-        val retained=CoreOwnerArtworkEvidence.retainedLearning(db,choice.ref,image,revision)?:return
+        fun anyReview()=db.rawQuery("SELECT 1 FROM review_items WHERE image_id=? AND status='pending' LIMIT 1",arrayOf(image.toString())).use{it.moveToFirst()}
+        fun requeueChangedAuthority(){
+            // Only already pending, exact recognized originals affected by a
+            // genuinely available changed authority need another observation.
+            // Never reopen the Library or override a pending owner decision.
+            if(!automationRecognitionEnabled()||!active()||port.recognitionRoster(choice.ref)==null||anyReview())return
+            database.writableDatabase.transaction(exclusive=false){
+                if(!active()||!automationRecognitionEnabled()||nexusRatingSource(image)!=source||selectedArtworkRatingEdition()!=choice||anyReview())return@transaction
+                val pending=rawQuery("SELECT 1 FROM fusion_automation_state WHERE image_id=? AND state='organization_pending'",arrayOf(image.toString())).use{it.moveToFirst()}
+                if(pending)resolutionStore.markAutomationState(image,"pending",false,false,false)
+            }
+        }
+        val saved=CoreOwnerArtworkEvidence.read(db,image,revision,choice.ref)?:run{requeueChangedAuthority();return}
+        val retained=CoreOwnerArtworkEvidence.retainedLearning(db,choice.ref,image,revision)?:run{requeueChangedAuthority();return}
         if(saved.abstained||saved.receipt!=retained.proof)return
         val raw=JSONObject(retained.evidence)
         if(raw.optJSONObject("original")?.optString("sha256")!=source.sha256)return
         val reviewed=readyOwnerRoute(image)
-        val unreviewedPending=db.rawQuery("""SELECT 1 FROM review_items WHERE image_id=? AND status='pending' LIMIT 1""",
-            arrayOf(image.toString())).use{it.moveToFirst()}
-        val native=if(reviewed==null&&!unreviewedPending)CoreE08Junk.retainedRoute(raw)?.takeIf{port.routeCurrent(choice.ref,it)}else null
+        fun acceptedSubjectsCurrent(route:CoreOwnerArtworkAnalysis.NativeRoute):Boolean {
+            if(route.originalCharacter)return resolutionStore.currentResolvedSubjectIdentities(image).isEmpty()
+            val accepted=raw.optJSONArray("acceptedSeriesSubjects")?:return false
+            val rows=(0 until accepted.length()).map(accepted::getJSONObject)
+            val identities=rows.associate{it.getInt("subjectIndex") to it.getString("identity")}
+            // A newly corrected identity or a changed partition cannot be
+            // silently replaced by the old inferred filing decision.
+            return identities.size==rows.size&&identities==resolutionStore.currentResolvedSubjectIdentities(image)&&
+                route.subjects.map{it.identity}.sorted()==identities.values.sorted()
+        }
+        val native=if(reviewed==null&&!anyReview())CoreE08Junk.retainedRoute(raw)?.takeIf{
+            acceptedSubjectsCurrent(it)&&port.routeCurrent(choice.ref,it)
+        }else null
+        if(reviewed==null&&native==null&&!anyReview()){
+            val roster=port.recognitionRoster(choice.ref)
+            if(roster!=null&&roster!=raw.optString("recognitionRosterDigest"))requeueChangedAuthority()
+        }
         val plan=reviewed?.plan()?:native?.let{route->AutomationPathPolicy.plan(route.subjects.mapIndexed{index,subject->
             ResolvedCharacterPathInput(index,subject.prominence,subject.name,subject.seriesCode,subject.seriesName)
         },originalCharacter=route.originalCharacter)}?:return
         val record=repository.getImageRecordsByIds(listOf(image)).singleOrNull()?:return
         fun current():Boolean = active()&&nexusRatingSource(image)==source&&selectedArtworkRatingEdition()==choice&&
             !nexusArtworkCatalogStore().hasSourceConflict(image)&&CoreE08Junk.decision(db,image,source)!=true&&
-            (if(reviewed!=null)readyOwnerRoute(image)==reviewed else native!=null&&port.routeCurrent(choice.ref,native)&&
-                CoreOwnerArtworkEvidence.read(db,image,revision,choice.ref)?.receipt==saved.receipt&&
-                !db.rawQuery("SELECT 1 FROM review_items WHERE image_id=? AND status='pending' LIMIT 1",arrayOf(image.toString())).use{it.moveToFirst()})
+            (if(reviewed!=null)readyOwnerRoute(image)==reviewed else native!=null&&acceptedSubjectsCurrent(native)&&port.routeCurrent(choice.ref,native)&&
+                CoreOwnerArtworkEvidence.read(db,image,revision,choice.ref)?.receipt==saved.receipt&&!anyReview())
         if(!current())return
         val move=hostArtworkMove(record,plan.folderSegments,plan.filenameParts.map(::safeAutomationPathSegment).joinToString(" - "),
             record.filename.substringAfterLast('.',""),generation,source,decisionCurrent=::current)?:return
@@ -4375,8 +4418,9 @@ object StandaloneRuntime {
         // Train acquires each actual SHA once; it is not the Core
         // duplicate/visual-variant organization pass. Do not make a human
         // referral from merely selecting a training original.
-        val exact = if(trainingOnly)null else resolutionStore.findExactDuplicate(imageId, fingerprint.sha256)
-        val visual = if (!trainingOnly&&exact == null) {
+        fun duplicatesEnabled()=!trainingOnly&&NexusAutomationPolicy.enabled(appContext,NexusAutomationPolicy.Feature.DUPLICATES)
+        val exact = if(!duplicatesEnabled())null else resolutionStore.findExactDuplicate(imageId, fingerprint.sha256)
+        val visual = if (duplicatesEnabled()&&exact == null) {
             resolutionStore
                 .perceptualDuplicateCandidates(
                     imageId = imageId,
@@ -4396,7 +4440,7 @@ object StandaloneRuntime {
         // character variants, clothing recolors or minor composition changes.
         // A visually similar work is a distinct original until the owner says
         // otherwise: continue rating + full Fusion tagging. It is never a dupe.
-        if (visual != null) {
+        if (visual != null&&duplicatesEnabled()) {
             resolutionStore.queueReview(
                 imageId = imageId,
                 reviewType = "visual_variant",
@@ -4410,7 +4454,7 @@ object StandaloneRuntime {
             )
         }
         val duplicate = exact
-        if (duplicate != null) {
+        if (duplicate != null&&duplicatesEnabled()) {
             if(!resolutionStore.upsertImageFingerprint(
                 imageId = imageId, sha256 = fingerprint.sha256,
                 perceptualHash = fingerprint.perceptualHash,
@@ -4424,6 +4468,7 @@ object StandaloneRuntime {
             if(first.sha256!=fingerprint.sha256 || second.uri!=duplicate.uri ||
                 nexusArtworkCatalogStore().hasSourceConflict(duplicate.imageId))
                 return automationFingerprintSourceChanged()
+            if(!duplicatesEnabled())return null
             val notice=queueExactComparison(imageId,first,duplicate.imageId,second)
                 ?:return automationFingerprintSourceChanged()
             if(!notice.pending)return null

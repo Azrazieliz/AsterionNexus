@@ -32,6 +32,11 @@ internal object CoreE08JunkOnly {
         val current=db.rawQuery("SELECT after_image,complete FROM core_junk_only_seed WHERE slot=1 AND basis=?",arrayOf(basis)).use{r->
             if(r.moveToFirst())r.getInt(0) to (r.getInt(1)!=0)else return false}
         if(current.second)return false
+        // Bound the *ready* preparation window rather than accumulating
+        // thousands of unprocessed queue rows ahead of the actual receiver.
+        // Deferred originals remain retained and never starve later ones.
+        if(db.rawQuery("SELECT 1 FROM core_junk_only_pending WHERE retry_at<=? LIMIT 1 OFFSET 127",
+            arrayOf(System.currentTimeMillis().toString())).use{it.moveToFirst()})return true
         val ids=db.rawQuery("""SELECT i.image_id FROM images i JOIN nexus_artwork_catalog_bindings b ON b.image_id=i.image_id
             WHERE i.image_id>? AND i.active=1 ORDER BY i.image_id LIMIT 128""",arrayOf(current.first.toString())).use{r->
             buildList{while(r.moveToNext())add(r.getInt(0))}}
@@ -58,6 +63,11 @@ internal object CoreE08JunkOnly {
         return db.rawQuery("""SELECT evidence FROM core_junk_only_evidence WHERE image=? AND revision=? AND producer=? AND authority=? AND proof=?
             AND evidence IS NOT NULL LIMIT 1""",arrayOf(image.toString(),revision,ref.edition,ref.authority.toString(),proof)).use{
             if(it.moveToFirst())CoreOwnerArtworkAnalysis.RetainedLearning(proof,it.getString(0))else null}
+    }
+    fun currentProof(db:SQLiteDatabase,image:Int,revision:String,ref:CoreOwnerArtworkAnalysis.Ref,proof:String,basisPrefix:String):Boolean{
+        return db.rawQuery("""SELECT 1 FROM core_junk_only_evidence WHERE image=? AND revision=? AND producer=? AND authority=? AND proof=?
+            AND substr(basis,1,length(?))=? AND evidence IS NOT NULL LIMIT 1""",
+            arrayOf(image.toString(),revision,ref.edition,ref.authority.toString(),proof,basisPrefix,basisPrefix)).use{it.moveToFirst()}
     }
     /** Keep the exact source/checkpoint and learned whole-image features
      * needed for a later explicit Junk correction, not identities, canonical
