@@ -42,15 +42,30 @@ internal object NexusProseContext {
     }
     /** The actual BookArchive spine, not central directory order. Existing
      * sealed source-part addresses are never silently moved. */
-    fun bindSpine(db:SQLiteDatabase,run:String,spine:List<String>){
+    fun bindSpine(db:SQLiteDatabase,run:String,spine:List<String>)=
+        bindSpine(db,run,spine.size){spine[it]}
+    /** Compare/insert ordered actual reader spine by ordinal. No complete
+     * chapter-name List or set is needed for a giant reading edition. */
+    fun bindSpine(db:SQLiteDatabase,run:String,count:Int,member:(Int)->String){
+        require(count>0)
         db.beginTransactionNonExclusive()
         try{
-            val old=db.rawQuery("SELECT part,member FROM prose_spine_context WHERE run=? ORDER BY part",arrayOf(run)).use{r->
-                buildList{var i=0;while(r.moveToNext()){check(r.getInt(0)==i++);add(r.getString(1))}}
+            var found=0
+            db.rawQuery("SELECT part,member FROM prose_spine_context WHERE run=? ORDER BY part",arrayOf(run)).use{r->
+                while(r.moveToNext()){
+                    if(Thread.currentThread().isInterrupted)throw InterruptedException()
+                    check(found<count&&r.getInt(0)==found&&r.getString(1)==member(found)){"The actual source reading spine changed"}
+                    found++
+                }
             }
-            if(old.isEmpty())for((i,name) in spine.withIndex())
-                db.execSQL("INSERT INTO prose_spine_context(run,part,member) VALUES(?,?,?)",arrayOf(run,i,name))
-            else check(old==spine){"The actual source reading spine changed"}
+            if(found==0){
+                db.compileStatement("INSERT INTO prose_spine_context(run,part,member) VALUES(?,?,?)").use{insert->
+                    for(i in 0 until count){
+                        if(Thread.currentThread().isInterrupted)throw InterruptedException()
+                        insert.bindString(1,run);insert.bindLong(2,i.toLong());insert.bindString(3,member(i));insert.executeInsert()
+                    }
+                }
+            }else check(found==count){"The actual source reading spine changed"}
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
     }

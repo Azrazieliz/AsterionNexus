@@ -160,6 +160,15 @@ internal object NexusTranslationCheckpoint {
         return hex(digest.digest())
     }
 
+    /** Only the already sealed exact receipt supplies a writer extent.
+     * copy() and independently reopened readback still verify every byte. */
+    fun extent(work:File,id:Identity):Long=proof(work,id).getLong("bytes")
+    fun verifyDecodedProof(work:File,id:Identity,bytes:Long,sha:String){
+        val row=proof(work,id)
+        if(row.getLong("bytes")!=bytes||row.getString("sha256")!=sha)
+            throw Invalid(id.index,"Independent decoded EPUB part differs from its sealed byte proof")
+    }
+
     /** Caller must discard the uncommitted output if any part is invalid.
      * Destination failures propagate as IO errors rather than invalidating
      * known-good source checkpoints. */

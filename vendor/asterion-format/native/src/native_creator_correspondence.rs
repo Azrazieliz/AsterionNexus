@@ -9,8 +9,10 @@ fn path(s:&str)->bool{
         let mut chars=part.chars();while let Some(c)=chars.next(){if c=='~'&&!matches!(chars.next(),Some('0'|'1')){return false;}}true
     })
 }
-fn overlap(a:&str,z:&str)->bool{
-    a.is_empty()||z.is_empty()||a==z||a.strip_prefix(z).is_some_and(|s|s.starts_with('/'))||z.strip_prefix(a).is_some_and(|s|s.starts_with('/'))
+// JSON-pointer ancestry uses only actual '/' token separators. Prefixes
+// with similar field names (for example /arm and /armour) are distinct.
+fn has_ancestor(path:&str,paths:&BTreeSet<&str>)->bool{
+    path.match_indices('/').any(|(index,_)|paths.contains(&path[..index]))
 }
 fn number(v:&Value)->Result<f64>{
     if v.as_i64().is_some_and(|n|n.unsigned_abs()>(1u64<<53))||v.as_u64().is_some_and(|n|n>(1u64<<53)){
@@ -74,20 +76,37 @@ pub(super) fn validate(v:&Value,b:&mut Budget<'_>)->Result<()>{
     if v.as_object().is_none_or(|m|m.len()!=3)||v["schema"]!="asterion.native-preservation-correspondence/1"{
         return Err("E_TYPE: actual independently authored preservation correspondence".into());
     }
-    let evidence=v["evidence"].as_array().filter(|a|!a.is_empty()&&a.len()<=256).ok_or("E_EVIDENCE: independent correspondence roots")?;
+    let evidence=v["evidence"].as_array().filter(|a|!a.is_empty()).ok_or("E_EVIDENCE: independent correspondence roots")?;
+    let rows=v["rules"].as_array().filter(|a|!a.is_empty()).ok_or("E_RESOURCE: correspondence rule extent")?;
+    let held=(evidence.len()as u64).checked_mul(128).and_then(|n|n.checked_add((rows.len()as u64).checked_mul(256)?))
+        .filter(|n|*n<=b.limits.memory_bytes/8).ok_or("E_RESOURCE_EXHAUSTED: exact correspondence indices")?;
+    b.charge(held,0)?;
     let mut roots=BTreeSet::new();
-    for root in evidence{let root=root.as_str().ok_or("E_TYPE: correspondence evidence root")?;Digest::from_str(root)?;if !roots.insert(root){return Err("E_EVIDENCE: repeated correspondence evidence root".into());}}
-    let rows=v["rules"].as_array().filter(|a|!a.is_empty()&&a.len()<=4096).ok_or("E_RESOURCE: correspondence rule extent")?;
-    let mut pairs:Vec<(&str,&str)>=Vec::new();
+    for root in evidence{
+        b.check()?;let root=root.as_str().ok_or("E_TYPE: correspondence evidence root")?;Digest::from_str(root)?;
+        if !roots.insert(root){return Err("E_EVIDENCE: repeated correspondence evidence root".into());}
+    }
+    let mut sources=BTreeSet::new();let mut targets=BTreeSet::new();
+    let log=u64::from(usize::BITS-rows.len().max(1).leading_zeros()).checked_mul(8).ok_or("E_LIMIT: correspondence index work")?;
     for row in rows{
-        b.charge(pairs.len()as u64+1,0)?;
         let source=operative::field(row,"sourcePointer")?;let target=operative::field(row,"targetPointer")?;
+        let bytes=(source.len()as u64).checked_add(target.len()as u64).ok_or("E_LIMIT: correspondence pointer extent")?;
+        b.charge(bytes.checked_add(1).and_then(|n|n.checked_mul(log)).ok_or("E_LIMIT: correspondence index work")?,0)?;
         if row.as_object().is_none_or(|m|m.len()!=3)||!path(source)||!path(target)||
-            pairs.iter().any(|(s,t)|overlap(source,s)||overlap(target,t)){
+            !sources.insert(source)||!targets.insert(target){
             return Err("E_EVALUATION: correspondence must be disjoint and one-to-one, not a lossy projection".into());
         }
-        law_valid(&row["law"])?;pairs.push((source,target));
+        law_valid(&row["law"])?;
     }
+    // Complete sparse ancestry check, independent of roster order. It does
+    // not compare every disjoint pair, and retains all independently signed
+    // roots/rules admitted by the actual work and memory grant.
+    for paths in [&sources,&targets]{for pointer in paths{
+        let levels=pointer.bytes().filter(|&v|v==b'/').count()as u64;
+        b.charge(levels.checked_add(1).and_then(|n|n.checked_mul(log)).and_then(|n|n.checked_mul(pointer.len()as u64+1))
+            .ok_or("E_LIMIT: correspondence ancestry work")?,0)?;
+        if has_ancestor(pointer,paths){return Err("E_EVALUATION: overlapping correspondence source or target coverage".into());}
+    }}
     Ok(())
 }
 pub(super) fn evidence_roots(v:&Value)->Result<Vec<Digest>>{
@@ -108,11 +127,14 @@ fn complete(value:&Value,p:&str,paths:&BTreeSet<&str>,b:&mut Budget<'_>,depth:u3
     }
 }
 fn keyed<'a>(v:&'a Value,p:&str,b:&mut Budget<'_>)->Result<BTreeMap<String,&'a Value>>{
-    let rows=v.as_array().filter(|a|a.len()<=65536).ok_or("E_TYPE: actual bounded keyed native rows")?;
+    let rows=v.as_array().ok_or("E_TYPE: actual keyed native rows")?;
+    let held=(rows.len()as u64).checked_mul(512).filter(|n|*n<=b.limits.memory_bytes/8).ok_or("E_RESOURCE_EXHAUSTED: correspondence row identity index")?;
+    b.charge(held.div_ceil(16),0)?;
     let mut result=BTreeMap::new();let mut retained=0u64;
     for row in rows{
         b.charge(1,0)?;
         let identity=row.pointer(p).filter(|v|v.is_string()||v.is_i64()||v.is_u64()).ok_or("E_IDENTITY: actual stable row identity")?;
+        b.charge(crate::native_program::value_bytes(identity,b.limits.memory_bytes,0)?.div_ceil(8)+1,0)?;
         let key=operative::digest("native-preservation-row-key",identity)?;
         retained=retained.checked_add(512).filter(|n|*n<=b.limits.memory_bytes/8).ok_or("E_RESOURCE_EXHAUSTED: correspondence row identity index")?;
         if result.insert(key,row).is_some(){return Err("E_IDENTITY: duplicate semantic row identity".into());}
@@ -151,15 +173,22 @@ pub(super) fn compare(source:&Value,target:&Value,correspondence:&Value,b:&mut B
     validate(correspondence,b)?;
     let rows=correspondence["rules"].as_array().unwrap();let paths=rows.iter().map(|r|operative::field(r,"sourcePointer")).collect::<Result<BTreeSet<_>>>()?;
     if !complete(source,"",&paths,b,0)?{return Err("E_EVALUATION: independent correspondence does not account for every actual source field".into());}
-    let mut results=Vec::new();let mut equal=true;
+    let mut results=Vec::new();let mut equal=true;let mut retained=0u64;
     for row in rows{
         b.branch()?;let a=source.pointer(operative::field(row,"sourcePointer")?).ok_or("E_EVIDENCE: exact correspondence source fragment")?;
         let z=target.pointer(operative::field(row,"targetPointer")?).ok_or("E_EVIDENCE: exact correspondence target fragment")?;
+        let bytes=crate::native_program::value_bytes(a,b.limits.memory_bytes,0)?.checked_add(crate::native_program::value_bytes(z,b.limits.memory_bytes,0)?)
+            .ok_or("E_LIMIT: correspondence comparison extent")?;
+        b.charge(bytes.div_ceil(8)+1,0)?;
         let (matches,measurement)=compare_law(a,z,&row["law"],b)?;equal&=matches;
-        results.push(json!({"sourcePointer":row["sourcePointer"],"targetPointer":row["targetPointer"],
+        let receipt=json!({"sourcePointer":row["sourcePointer"],"targetPointer":row["targetPointer"],
             "sourceDigest":operative::digest("native-preservation-correspondence-value",a)?,
             "targetDigest":operative::digest("native-preservation-correspondence-value",z)?,
-            "lawDigest":operative::digest("native-preservation-correspondence-law",&row["law"])?,"measurement":measurement,"equal":matches}));
+            "lawDigest":operative::digest("native-preservation-correspondence-law",&row["law"])?,"measurement":measurement,"equal":matches});
+        let extent=crate::native_program::value_bytes(&receipt,b.limits.memory_bytes,0)?;
+        retained=retained.checked_add(extent.checked_mul(2).ok_or("E_LIMIT: correspondence receipt")?)
+            .filter(|n|*n<=b.limits.memory_bytes/4).ok_or("E_RESOURCE_EXHAUSTED: complete correspondence receipt")?;
+        results.push(receipt);
     }
     Ok(json!({"schema":"asterion.native-preservation-correspondence-result/1","correspondenceDigest":operative::digest("native-preservation-correspondence",correspondence)?,
         "evidence":correspondence["evidence"],"completeSourceCoverage":true,"comparisons":results,"equal":equal,"independentlyAccepted":false}))
@@ -181,4 +210,13 @@ mod future_fixtures{
         policy["rules"].as_array_mut().unwrap().remove(1);
         assert!(compare(&source,&target,&policy,&mut b).is_err());
     }
+    #[test]fn large_disjoint_roster_not_a_fixed_4096_rule_ceiling(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits{work:100_000_000,..Default::default()},&cancel);
+        let mut p=json!({"schema":"asterion.native-preservation-correspondence/1","evidence":["ab".repeat(32)],
+            "rules":(0..5000).map(|i|json!({"sourcePointer":format!("/arm{i}"),"targetPointer":format!("/part{i}"),"law":{"kind":"exact"}})).collect::<Vec<_>>()});
+        assert!(validate(&p,&mut b).is_ok());
+        p["rules"].as_array_mut().unwrap().push(json!({"sourcePointer":"/arm10/child","targetPointer":"/other","law":{"kind":"exact"}}));
+        assert!(validate(&p,&mut b).is_err());
+    }
+
 }

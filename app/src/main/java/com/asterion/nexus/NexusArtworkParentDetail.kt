@@ -118,6 +118,43 @@ internal object NexusArtworkParentDetail {
         return compared
     }
 
+    /** Independently inspect bytes returned (or exactly replayed) by the
+     * native parent application. Binary32 signed-unit arithmetic and final
+     * 8-bit rounding may perturb a cell mean by less than one encoded code;
+     * use that conservative allowance over the same visible alpha mass,
+     * never a permissive global average that could hide a local drift. */
+    private fun verifyAppliedPixels(source:ByteArray,pixels:ByteArray,tw:Int,th:Int,cell:Int,verifyMean:Boolean,cancel:()->Unit):Long{
+        require(source.size==pixels.size&&source.size==Math.multiplyExact(Math.multiplyExact(tw,th),4))
+        var changed=0L
+        for(y in 0 until th){
+            cancel()
+            for(x in 0 until tw){
+                val at=(y*tw+x)*4
+                require(pixels[at+3]==source[at+3]){"E_INTEGRITY: parent detail alpha changed"}
+                if(source[at+3].toInt()!=0){
+                    for(c in 0..2)if(pixels[at+c]!=source[at+c])changed++
+                }else for(c in 0..2)require(pixels[at+c]==source[at+c]){"E_INTEGRITY: hidden parent pixels changed"}
+            }
+        }
+        if(verifyMean){
+            require(cell>0&&tw%cell==0&&th%cell==0)
+            fun code(data:ByteArray,at:Int)=data[at].toInt() and 255
+            for(y0 in 0 until th step cell)for(x0 in 0 until tw step cell){
+                cancel();var mass=0L;var r=0L;var g=0L;var b=0L
+                for(y in y0 until y0+cell)for(x in x0 until x0+cell){
+                    val at=(y*tw+x)*4;val a=code(source,at+3).toLong();mass+=a
+                    r+=a*(code(pixels,at)-code(source,at))
+                    g+=a*(code(pixels,at+1)-code(source,at+1))
+                    b+=a*(code(pixels,at+2)-code(source,at+2))
+                }
+                require(maxOf(kotlin.math.abs(r),kotlin.math.abs(g),kotlin.math.abs(b))<=mass){
+                    "E_INCONCLUSIVE: actual quantised detail shifts a parent cell mean"
+                }
+            }
+        }
+        return changed
+    }
+
     /** Optional existing enhancement arm. The signed scope and durable
      * state never outlive their exact parent/producer/seed. All large media
      * stays row-streamed and no raster-sized accumulators are allocated. */
@@ -156,7 +193,23 @@ internal object NexusArtworkParentDetail {
             detail.nativeCount.toLong()*8+tw.toLong()*th*8)+131072L
         val residentFits=memory<=available/3&&disk<=NexusPhoneBudget.spendable(dir)&&wireAllowance<=jniBytes
         val pagedPath=File(dir,"artwork-parent-detail-paged-$key")
-        val pagedDisk=try{Math.addExact(NexusArtworkPagedLattice.disk(base,detail),sourceCache)}catch(_:ArithmeticException){Long.MAX_VALUE}
+        fun requirePrivateTarget(){
+            require(target.canonicalFile==target.absoluteFile&&target.canonicalFile!=parent.canonicalFile)
+            if(target.exists()){
+                val actual=android.system.Os.lstat(target.path);val original=android.system.Os.lstat(parent.path)
+                require(android.system.OsConstants.S_ISREG(actual.st_mode)&&actual.st_nlink.toLong()==1L&&
+                    (actual.st_ino!=original.st_ino||actual.st_dev!=original.st_dev))
+            }
+        }
+        // An interrupted, partially assembled output is not the source or
+        // the retained result. Its exact apply journal survives separately.
+        // Reclaim only this work-local target before measuring resumed free
+        // space; the final application can reconstruct every byte.
+        if(previous?.optString("route")=="paged"&&target.exists()){
+            requirePrivateTarget();RandomAccessFile(target,"rw").use{it.setLength(0)}
+        }
+        val targetBytes=Math.multiplyExact(Math.multiplyExact(width.toLong(),height.toLong()),4L)
+        val pagedDisk=try{Math.addExact(NexusArtworkPagedLattice.disk(base,detail,targetBytes),sourceCache)}catch(_:ArithmeticException){Long.MAX_VALUE}
         val pagedFree=try{Math.addExact(NexusPhoneBudget.spendable(dir),NexusArtworkPagedLattice.allocated(pagedPath))}catch(_:ArithmeticException){0L}
         val pagedFits=nativeWindowMemory+(1L shl 20)<=available/3&&pagedDisk<=pagedFree&&wireAllowance<=jniBytes
         // Keep existing retained routes authoritative. A new large canvas
@@ -284,36 +337,53 @@ internal object NexusArtworkParentDetail {
                 }
                 val fieldDigest=finalAccess.sha
                 var compared=0L;var changed=0L;var previousY=-1;var previousRowEnd=0;var previousColumnEnd=0
+                var appliedNative=0L;var appliedReused=0L
                 progress("Texturifier · applying coherent learned detail to exact parent pixels")
-                RandomAccessFile(target,"rw").use{out->
-                    out.setLength(width.toLong()*height*4)
-                    for(at in base.tiles){
-                        signal.throwIfCanceled()
-                        val x=at.x*base.px;val y=at.y*base.py
-                        if(y!=previousY){if(previousY>=0)previousRowEnd=min(height,previousY+th);previousY=y;previousColumnEnd=0}
-                        val rgba=tile(input,width,height,x,y,tw,th,signal::throwIfCanceled);val sha=hash(rgba)
-                        val detailWire=NexusArtworkLattice.wire(finalAccess.slice(at))
-                        val q=baseRequest(at,"apply").put("rgba",wire(rgba))
-                        q.getJSONObject("artworkParentDetail").put("sourceTileSha256",sha).put("baseLatticeSha256",baseDigest)
-                            .put("fieldLatticeSha256",fieldDigest).put("detailState",detailWire)
-                        val (_,proof)=call(q,at,"apply");val pixels=decode(proof.getString("rgba"))
-                        require(proof.getString("sourceTileSha256")==sha&&proof.getString("detailWireSha256")==p.digest(detailWire)&&
-                            proof.getString("baseLatticeSha256")==baseDigest&&proof.getString("fieldLatticeSha256")==fieldDigest&&
-                            proof.getString("outputSha256")==hash(pixels)&&pixels.size==rgba.size&&proof.getBoolean("actualParentAlphaPreserved")&&
-                            proof.getBoolean("parentCellMeanConstrained")&&!proof.getBoolean("baseCodecRedecoded"))
-                        // Independently verify alpha/hidden source custody of
-                        // the actual native output; not just a receipt claim.
-                        for(i in 0 until rgba.size step 4){
-                            require(pixels[i+3]==rgba[i+3])
-                            if(rgba[i+3].toInt()!=0){
-                                for(c in 0..2)if(pixels[i+c]!=rgba[i+c])changed++
-                            }else for(c in 0..2)require(pixels[i+c]==rgba[i+c])
+                fun renderApplied(journal:NexusCanvasWindowJournal?){
+                    requirePrivateTarget()
+                    RandomAccessFile(target,"rw").use{out->
+                        // Never trust a partially written raster. Reassemble
+                        // from exact verified tile bytes and compare every
+                        // truly overlapping cell in this invocation.
+                        out.setLength(0);out.setLength(targetBytes)
+                        for(at in base.tiles){
+                            signal.throwIfCanceled()
+                            val x=at.x*base.px;val y=at.y*base.py
+                            if(y!=previousY){if(previousY>=0)previousRowEnd=min(height,previousY+th);previousY=y;previousColumnEnd=0}
+                            val rgba=tile(input,width,height,x,y,tw,th,signal::throwIfCanceled);val sha=hash(rgba)
+                            val detailWire=NexusArtworkLattice.wire(finalAccess.slice(at))
+                            val q=baseRequest(at,"apply").put("rgba",wire(rgba))
+                            q.getJSONObject("artworkParentDetail").put("sourceTileSha256",sha).put("baseLatticeSha256",baseDigest)
+                                .put("fieldLatticeSha256",fieldDigest).put("detailState",detailWire)
+                            var verified:Long?=null
+                            fun materialize():ByteArray{
+                                val (_,proof)=call(q,at,"apply");val pixels=decode(proof.getString("rgba"))
+                                require(proof.getString("sourceTileSha256")==sha&&proof.getString("detailWireSha256")==p.digest(detailWire)&&
+                                    proof.getString("baseLatticeSha256")==baseDigest&&proof.getString("fieldLatticeSha256")==fieldDigest&&
+                                    proof.getString("outputSha256")==hash(pixels)&&pixels.size==rgba.size&&proof.getBoolean("actualParentAlphaPreserved")&&
+                                    proof.getBoolean("parentCellMeanConstrained")&&!proof.getBoolean("baseCodecRedecoded"))
+                                // Only save pixels after actual native proof
+                                // and independent recipient verification.
+                                verified=verifyAppliedPixels(rgba,pixels,tw,th,base.px,paged,signal::throwIfCanceled)
+                                appliedNative=Math.addExact(appliedNative,1L)
+                                return pixels
+                            }
+                            val pixels=if(journal!=null)journal.next(q.toString()){materialize()}else materialize()
+                            val actual=verified?:verifyAppliedPixels(rgba,pixels,tw,th,base.px,paged,signal::throwIfCanceled).also{
+                                appliedReused=Math.addExact(appliedReused,1L)
+                            }
+                            changed=Math.addExact(changed,actual)
+                            compared=Math.addExact(compared,writeTile(out,width,height,x,y,tw,th,previousRowEnd,previousColumnEnd,pixels,signal::throwIfCanceled))
+                            previousColumnEnd=min(width,x+tw)
                         }
-                        compared=Math.addExact(compared,writeTile(out,width,height,x,y,tw,th,previousRowEnd,previousColumnEnd,pixels,signal::throwIfCanceled))
-                        previousColumnEnd=min(width,x+tw)
+                        out.fd.sync()
                     }
-                    out.fd.sync()
                 }
+                if(paged){
+                    val applyKey=p.digest("$detailKey/${NexusArtworkPagedLattice.SCHEMA}/actual-apply/$parentSha/$baseDigest/$fieldDigest")
+                    NexusArtworkPagedLattice.apply(checkNotNull(pagedRoot),applyKey,base,signal::throwIfCanceled,::renderApplied)
+                }else renderApplied(null)
+                require(appliedNative+appliedReused==base.tiles.size.toLong()){"E_INTEGRITY: incomplete parent application roster"}
                 require(hashFile(parent,signal)==parentSha){"Exact detail parent raster changed during execution"}
                 val candidateSha=hashFile(target,signal)
                 if(paged)saveRoute("paged",complete=true)
@@ -323,7 +393,9 @@ internal object NexusArtworkParentDetail {
                     .put("originalSourceWindows",base.tiles.size).put("newEncodedWindowsThisRun",encoded).put("sharedVelocityCallsThisRun",velocityCalls)
                     .put("semanticCellObservationsThisRun",semanticCells).put("identicalOverlapSamples",compared).put("changedColorSamplesIncludingOverlap",changed)
                     .put("actualParentAlphaPreserved",true).put("baseCodecRedecoded",false).put("artisticAcceptance","unreviewed")
-                    .also{if(paged)it.put("latticeStorage",NexusArtworkPagedLattice.SCHEMA).put("exactImmutableHalfStepSnapshots",true)}
+                    .also{if(paged)it.put("latticeStorage",NexusArtworkPagedLattice.SCHEMA).put("exactImmutableHalfStepSnapshots",true)
+                        .put("nativeApplicationWindowsThisRun",appliedNative).put("replayedApplicationWindowsThisRun",appliedReused)
+                        .put("actualQuantisedParentCellMeansVerified",true)}
             }
         }catch(error:Exception){
             signal.throwIfCanceled()

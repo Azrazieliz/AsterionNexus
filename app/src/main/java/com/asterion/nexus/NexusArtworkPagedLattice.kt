@@ -43,7 +43,7 @@ internal object NexusArtworkPagedLattice {
         require(root.isDirectory||root.mkdir())
         return root
     }
-    private val scratchName=Regex("(?:base-[01]\\.raw|state-[01]\\.raw|first\\.(?:raw|cache)|second\\.(?:raw|cache)|predictor\\.raw|merge-mass\\.raw|(?:base|state)\\.signed(?:\\.new|\\.bak)?)")
+    private val scratchName=Regex("(?:base-[01]\\.raw|state-[01]\\.raw|first\\.(?:raw|cache)|second\\.(?:raw|cache)|apply\\.cache|predictor\\.raw|merge-mass\\.raw|(?:base|state)\\.signed(?:\\.new|\\.bak)?)")
     fun release(root:File){
         require(root.name.matches(Regex("$PREFIX[0-9a-f]{64}")))
         if(root.isDirectory&&root.canonicalFile==root.absoluteFile){
@@ -69,14 +69,23 @@ internal object NexusArtworkPagedLattice {
         }
         return bytes
     }
-    fun disk(g:NexusArtworkLattice.Geometry,detail:NexusArtworkLattice.Geometry):Long{
+    fun disk(g:NexusArtworkLattice.Geometry,detail:NexusArtworkLattice.Geometry,targetBytes:Long):Long{
+        require(targetBytes>0)
         val base=extent(g);val state=extent(detail)
         val mass=Math.multiplyExact(Math.multiplyExact(detail.w.toLong(),detail.h.toLong()),4L)
         val journal=Math.multiplyExact(detail.tiles.size.toLong(),Math.addExact(detail.nativeCount.toLong()*4,NexusCanvasWindowJournal.OVERHEAD))
         // Both independently replayable velocities, predictor, A/B state,
         // exact base and temporary merge mass. Allow scratch slack and
         // signed metadata without claiming full resident memory is needed.
-        return Math.addExact(Math.addExact(Math.addExact(base,Math.multiplyExact(state,6L)),mass),Math.addExact(Math.multiplyExact(journal,2L),1L shl 20))
+        val solvePeak=Math.addExact(Math.addExact(Math.addExact(base,Math.multiplyExact(state,6L)),mass),Math.addExact(Math.multiplyExact(journal,2L),1L shl 20))
+        val rgba=Math.multiplyExact(Math.multiplyExact(g.tileW.toLong(),g.tileH.toLong()),4L)
+        val applyCache=Math.multiplyExact(g.tiles.size.toLong(),Math.addExact(rgba,NexusCanvasWindowJournal.OVERHEAD))
+        // Solver scratch is released after the last exact committed state.
+        // Do not add mutually exclusive phase maxima and unnecessarily
+        // deny large output. Actual application keeps its own pixel journal
+        // only until the completed ordinary canvas result is retained.
+        val applyPeak=Math.addExact(Math.addExact(base,state),Math.addExact(Math.addExact(applyCache,targetBytes),1L shl 20))
+        return maxOf(solvePeak,applyPeak)
     }
     private fun hash(file:File,cancel:()->Unit):String{
         checked(file);require(file.isFile)
@@ -262,6 +271,25 @@ internal object NexusArtworkPagedLattice {
         }
         val first=checked(File(root,"first.raw"));val second=checked(File(root,"second.raw"))
         val predictor=checked(File(root,"predictor.raw"));val dt=1f/steps
+        fun releaseSolverScratch(previous:File){
+            for(file in listOf(previous,first,second,predictor,File(root,"first.cache"),File(root,"second.cache"))){
+                checked(file)
+                if(file.exists())require(file.delete()){"E_RESOURCE: exact solver scratch could not be released"}
+            }
+        }
+        // A kill can follow the signed final marker but precede transient
+        // cleanup. Only after reopening and hashing that exact committed
+        // state is it safe to recover the application phase's disk grant.
+        if(current.step==steps){
+            val other=if(current.file.name=="state-0.raw")"state-1.raw" else "state-0.raw"
+            releaseSolverScratch(File(root,other))
+        }else{
+            // A nonfinal committed state cannot authorize old application
+            // pixels. This exact work-local derived cache is disposable;
+            // reclaim it before asking the solver for its own phase grant.
+            val stale=checked(File(root,"apply.cache"))
+            if(stale.exists())require(stale.delete()){"E_RESOURCE: stale derived application cache could not be released"}
+        }
         for(i in current.step until steps){
             cancel()
             velocity(root,key,g,current,i.toFloat()/steps,"first",first,cancel,prepare)
@@ -275,9 +303,29 @@ internal object NexusArtworkPagedLattice {
             current=commit(root,"state",key,g,i+1,nextSlot,cancel)
             // Exact committed new state owns recovery; transient velocity
             // journals only serve the half-step until this atomic boundary.
-            for(file in listOf(previous,first,second,predictor,File(root,"first.cache"),File(root,"second.cache")))checked(file).delete()
+            releaseSolverScratch(previous)
             progress(i+1)
         }
         return current
+    }
+
+    /** Exact final native application windows. Reopen only the bytes bound
+     * to the actually selected parent, immutable final field and complete
+     * native request. Caller independently reassembles all overlap and
+     * validates real source alpha, hidden bytes and cell means again. */
+    fun <T> apply(root:File,key:String,g:NexusArtworkLattice.Geometry,cancel:()->Unit,
+                  render:(NexusCanvasWindowJournal)->T):T{
+        require(p.sha.matches(key))
+        val sample=Math.multiplyExact(Math.multiplyExact(g.tileW,g.tileH),4)
+        val maximum=Math.multiplyExact(g.tiles.size.toLong(),Math.addExact(sample.toLong(),NexusCanvasWindowJournal.OVERHEAD))
+        return RandomAccessFile(checked(File(root,"apply.cache")),"rw").use{backing->
+            val journal=NexusCanvasWindowJournal(backing,sample,key,cancel){i->
+                require(i<g.tiles.size.toLong()&&backing.length()<=maximum)
+            }
+            val result=render(journal)
+            require(journal.index==g.tiles.size.toLong())
+            backing.fd.sync()
+            result
+        }
     }
 }

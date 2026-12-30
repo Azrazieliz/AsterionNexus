@@ -9,6 +9,10 @@ import org.jsoup.nodes.Node
 import org.jsoup.nodes.TextNode
 import java.io.File
 import java.io.InterruptedIOException
+import java.io.IOException
+import java.io.Writer
+import java.nio.ByteBuffer
+import java.util.zip.ZipFile
 import java.net.URI
 import java.security.MessageDigest
 import java.util.UUID
@@ -81,6 +85,103 @@ internal object NexusDownloadV11WrittenChapter {
     }
 
     private data class Image(val href:String,val mime:String,val bytes:Long,val sha:String,val source:String)
+    private data class ExactEntry(val bytes:Long,val sha:String)
+    private fun fileDigest(file:File,stop:()->Boolean):String{
+        val md=MessageDigest.getInstance("SHA-256")
+        file.inputStream().buffered().use{input->
+            val buffer=ByteArray(256*1024)
+            while(true){active(stop);val n=input.read(buffer);if(n<0)break;if(n>0)md.update(buffer,0,n)}
+        }
+        return p.hex(md.digest())
+    }
+    private fun readReceipt(file:File)=runCatching{
+        JSONObject(android.util.AtomicFile(file).readFully().toString(Charsets.UTF_8))
+    }.getOrNull()
+    private fun writeReceipt(file:File,row:JSONObject){
+        val atomic=android.util.AtomicFile(file);val out=atomic.startWrite()
+        try{out.write(row.toString().toByteArray(Charsets.UTF_8));atomic.finishWrite(out)}
+        catch(e:Throwable){atomic.failWrite(out);throw e}
+    }
+    /** Bind retry custody to the actual selected chapter tree, not merely a
+     * URL or a filename. Hash ordered nodes and every retained attribute
+     * incrementally, with a depth stack and bounded UTF-8 text chunks. */
+    private fun sourceBinding(source:NexusDownloadV11Contract.Source,work:NexusDownloadV11Contract.Work,
+                              member:NexusDownloadV11Contract.Member,selected:Element,title:String,language:String,stop:()->Boolean):String{
+        val md=MessageDigest.getInstance("SHA-256")
+        fun field(value:String){
+            md.update(ByteBuffer.allocate(8).putLong(value.length.toLong()).array())
+            var at=0
+            while(at<value.length){
+                active(stop)
+                var end=minOf(value.length,at+8192)
+                if(end<value.length&&Character.isHighSurrogate(value[end-1]))end--
+                md.update(value.substring(at,end).toByteArray(Charsets.UTF_8));at=end
+            }
+        }
+        field("nexus-written-stage/2")
+        for(value in listOf(source.id,source.url,work.id,work.edition,member.id,member.url,member.method,member.mime,
+            member.bytes?.toString().orEmpty(),member.sha256.orEmpty(),member.metadata,title,language))field(value)
+        data class Frame(val children:Iterator<Node>)
+        val stack=java.util.ArrayDeque<Frame>()
+        fun element(node:Element){
+            field("element");field(node.normalName())
+            val attrs=node.attributes().asList().sortedBy{it.key}
+            field(attrs.size.toString());for(attr in attrs){field(attr.key);field(attr.value)}
+            stack.addLast(Frame(node.childNodes().iterator()))
+        }
+        element(selected)
+        while(stack.isNotEmpty()){
+            active(stop)
+            val frame=stack.peekLast()
+            if(!frame.children.hasNext()){stack.removeLast();field("end");continue}
+            when(val node=frame.children.next()){
+                is Element->element(node)
+                is TextNode->{field("text");field(node.wholeText)}
+                else->{field("ignored");field(node.nodeName())}
+            }
+        }
+        return p.hex(md.digest())
+    }
+    private fun writeXml(out:Writer,raw:String,stop:()->Boolean,space:()->Unit){
+        var start=0
+        for(i in raw.indices){
+            val ch=raw[i]
+            if(i%8192==0){active(stop);space()}
+            if(i-start>=8192&&!Character.isLowSurrogate(ch)){
+                out.write(raw,start,i-start);start=i
+            }
+            if(Character.isHighSurrogate(ch))require(i+1<raw.length&&Character.isLowSurrogate(raw[i+1])){"Reader contains invalid Unicode"}
+            if(Character.isLowSurrogate(ch))require(i>0&&Character.isHighSurrogate(raw[i-1])){"Reader contains invalid Unicode"}
+            require(!(ch<' '&&ch !in setOf('\t','\n','\r')||ch=='\uFFFE'||ch=='\uFFFF')){"Reader contains invalid XML text"}
+            val escape=when(ch){'&'->"&amp;";'<'->"&lt;";'>'->"&gt;";'"'->"&quot;";'\''->"&apos;";else->null}
+            if(escape!=null){
+                if(i>start)out.write(raw,start,i-start)
+                out.write(escape);start=i+1
+            }
+        }
+        if(start<raw.length)out.write(raw,start,raw.length-start)
+    }
+    private fun verifyArchive(file:File,entries:Map<String,ExactEntry>,stop:()->Boolean){
+        ZipFile(file).use{zip->
+            val names=linkedSetOf<String>();val enumeration=zip.entries();val buffer=ByteArray(256*1024)
+            while(enumeration.hasMoreElements()){
+                active(stop);val entry=enumeration.nextElement()
+                val expected=entries[entry.name]?:throw IOException("Unexpected chapter package member")
+                if(names.isEmpty())require(entry.name=="mimetype"&&entry.method==ZipEntry.STORED)
+                require(!entry.isDirectory&&names.add(entry.name)&&entry.size==expected.bytes)
+                val md=MessageDigest.getInstance("SHA-256");val crc=CRC32();var count=0L
+                zip.getInputStream(entry).use{input->while(true){
+                    active(stop);val n=input.read(buffer);if(n<0)break;if(n==0)continue
+                    count=Math.addExact(count,n.toLong());require(count<=expected.bytes)
+                    md.update(buffer,0,n);crc.update(buffer,0,n)
+                }}
+                require(count==expected.bytes&&p.hex(md.digest())==expected.sha&&crc.value==entry.crc){
+                    "Completed chapter package member failed exact readback"
+                }
+            }
+            require(names==entries.keys){"Completed chapter package omitted a source member"}
+        }
+    }
 
     fun materialize(context:Context,source:NexusDownloadV11Contract.Source,work:NexusDownloadV11Contract.Work,
                     member:NexusDownloadV11Contract.Member,document:Document,title:String,language:String,
@@ -114,13 +215,35 @@ internal object NexusDownloadV11WrittenChapter {
             .put("readerRootLanguage",rootLanguage?:JSONObject.NULL).put("typedChapterLanguages",JSONArray(typedLanguages.sorted()))
             .put("inlineLanguages",JSONArray(inlineLanguages.sorted())).put("independentlyIdentified",false)
         val root=checkNotNull(destination.parentFile).canonicalFile
+        val binding=sourceBinding(source,work,member,selected,title,language+"\u0000"+languageAuthority.toString(),stop)
         val stage=File(root,destination.name+".source-epub.part")
-        val imageDir=File(root,destination.name+".illustrations")
-        require(stage.canonicalFile.parentFile==root&&imageDir.canonicalFile.parentFile==root)
+        val completed=File(root,destination.name+".source-epub.verified")
+        val imageRoot=File(root,destination.name+".illustrations")
+        val imageDir=File(imageRoot,binding)
+        require(listOf(destination,stage,completed,imageRoot,imageDir).all{it.canonicalFile==it.absoluteFile}&&
+            destination.parentFile==root&&imageDir.canonicalFile.parentFile==imageRoot)
         require(imageDir.isDirectory||imageDir.mkdirs())
+        val chapterStage=File(imageDir,"chapter.xhtml")
+        require(chapterStage.canonicalFile==chapterStage.absoluteFile)
+        // Actual complete, independently reopened archive bytes can resume
+        // after a process death before or after promotion. Do not require
+        // another network transfer, paragraph rendering or image packaging.
+        val prior=readReceipt(completed)?.takeIf{it.optString("binding")==binding&&it.optLong("bytes")>0&&
+            p.sha.matches(it.optString("sha256"))}
+        fun exact(file:File)=prior!=null&&file.isFile&&file.length()==prior.optLong("bytes")&&fileDigest(file,stop)==prior.optString("sha256")
+        fun promote():File{
+            active(stop)
+            java.nio.file.Files.move(stage.toPath(),destination.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            return destination
+        }
+        if(exact(destination))return destination
+        if(exact(stage))return promote()
+        val entries=linkedMapOf<String,ExactEntry>()
+        var sealedArchive=false
         try{
             ZipOutputStream(stage.outputStream().buffered()).use{zip->
                 fun add(path:String,data:ByteArray,stored:Boolean=false){
+                    require(entries.putIfAbsent(path,ExactEntry(data.size.toLong(),p.hex(MessageDigest.getInstance("SHA-256").digest(data))))==null)
                     active(stop)
                     require(data.size.toLong()<=NexusPhoneBudget.spendable(root))
                     zip.putNextEntry(ZipEntry(path).apply{
@@ -136,92 +259,151 @@ internal object NexusDownloadV11WrittenChapter {
                 fun image(node:Element):Image{
                     val address=imageAddress(node,member.url)
                     val expectedSha=node.attr("data-sha256").takeIf{p.sha.matches(it.lowercase())}?.lowercase()
-                    images[address]?.let{prior->require(expectedSha==null||expectedSha==prior.sha);return prior}
+                    val expectedBytes=node.attr("data-bytes").toLongOrNull()?.takeIf{it>0L}
+                    images[address]?.let{prior->
+                        require((expectedSha==null||expectedSha==prior.sha)&&(expectedBytes==null||expectedBytes==prior.bytes))
+                        return prior
+                    }
                     val ordinal=images.size+1
                     val suffix=ext(address)
                     val name="image-"+ordinal+"."+(suffix.takeIf{it in extensionTypes}?:"bin")
                     val exact=NexusDownloadV11Contract.Member(p.digest(member.id+"\n"+address),address,name,
-                        extensionTypes[suffix]?:"application/octet-stream",sha256=expectedSha,method="direct",
+                        extensionTypes[suffix]?:"application/octet-stream",bytes=expectedBytes,sha256=expectedSha,method="direct",
                         metadata=JSONObject().put("referer",member.url).put("sourcePage",member.url).put("role","book-illustration").toString())
                     val input=File(imageDir,p.digest(address)+"."+name.substringAfterLast('.'))
-                    val obtained=// Exact inline illustration was observed inside this
-                    // admitted chapter. The shared transport's membership
-                    // fence must receive the actual new leaf, not falsely
-                    // require it to be an independent title-roster chapter.
-                    NexusDownloadV11Web.retrieve(context,source,work.copy(members=listOf(exact)),exact,input,stop)
+                    val receipt=File(imageDir,p.digest(address)+".source.verified")
+                    require(input.canonicalFile==input.absoluteFile&&receipt.canonicalFile==receipt.absoluteFile)
+                    val saved=readReceipt(receipt)?.takeIf{it.optString("binding")==binding&&it.optString("source")==address&&
+                        it.optLong("bytes")>0&&p.sha.matches(it.optString("sha256"))&&
+                        (expectedSha==null||expectedSha==it.optString("sha256"))&&(expectedBytes==null||expectedBytes==it.optLong("bytes"))}
+                    // Complete earlier illustrations are private source
+                    // custody for this exact chapter transaction. Reuse the
+                    // original bytes, not a preview, and rehash as the ZIP
+                    // member is actually written. Missing/altered custody is
+                    // never a valid source merely because the pathname exists.
+                    if(saved!=null&&input.isFile&&input.length()!=saved.optLong("bytes")){
+                        require(input.delete()){"Altered private illustration could not be retired"}
+                        android.util.AtomicFile(receipt).delete()
+                    }
+                    val reuse=saved!=null&&input.isFile&&input.length()==saved.optLong("bytes")
+                    val obtained=if(reuse)input else NexusDownloadV11Web.retrieve(context,source,work.copy(members=listOf(exact)),exact,input,stop)
                     val file=obtained.canonicalFile
                     require(file.parentFile==imageDir.canonicalFile&&file.isFile&&file.length()>0){"Illustration retrieval escaped its exact chapter stage"}
-                    try{
-                        file.inputStream().buffered().use{stream->
-                            val header=stream.readNBytes(16);val type=checkNotNull(originalType(header)){"Reader illustration response is not a supported image"}
-                            val href="assets/"+ordinal.toString().padStart(6,'0')+"."+type
-                            val digest=MessageDigest.getInstance("SHA-256")
-                            val length=file.length();var count=header.size.toLong()
-                            zip.putNextEntry(ZipEntry("OEBPS/"+href).apply{time=0L})
-                            zip.write(header);digest.update(header)
-                            val buffer=ByteArray(128*1024)
-                            while(true){active(stop);val n=stream.read(buffer);if(n<0)break;if(n==0)continue;zip.write(buffer,0,n);digest.update(buffer,0,n);count+=n}
-                            zip.closeEntry()
-                            val sha=p.hex(digest.digest())
-                            require(count==length&&(expectedSha==null||expectedSha==sha))
-                            val result=Image(href,extensionTypes.getValue(type),count,sha,address)
-                            images[address]=result
-                            return result
+                    file.inputStream().buffered().use{stream->
+                        val header=stream.readNBytes(16);val type=checkNotNull(originalType(header)){"Reader illustration response is not a supported image"}
+                        val href="assets/"+ordinal.toString().padStart(6,'0')+"."+type
+                        val digest=MessageDigest.getInstance("SHA-256")
+                        val length=file.length();var count=header.size.toLong()
+                        val path="OEBPS/"+href
+                        zip.putNextEntry(ZipEntry(path).apply{time=0L})
+                        zip.write(header);digest.update(header)
+                        val buffer=ByteArray(128*1024)
+                        while(true){
+                            active(stop);val n=stream.read(buffer);if(n<0)break;if(n==0)continue
+                            if(n.toLong()>NexusPhoneBudget.spendable(root))throw IOException("Insufficient chapter package staging space")
+                            count=Math.addExact(count,n.toLong());require(count<=length)
+                            zip.write(buffer,0,n);digest.update(buffer,0,n)
                         }
-                    }finally{file.delete()}
-                }
-                val html=StringBuilder()
-                fun attrs(element:Element):String=buildString{
-                    for(key in listOf("id","title","lang","xml:lang","dir","colspan","rowspan","start","value")){
-                        if(element.hasAttr(key))append(" ").append(key).append("=\"").append(xml(element.attr(key))).append("\"")
+                        zip.closeEntry()
+                        val sha=p.hex(digest.digest())
+                        if(count!=length||(reuse&&sha!=checkNotNull(saved).optString("sha256"))||
+                            (expectedSha!=null&&expectedSha!=sha)||(expectedBytes!=null&&expectedBytes!=count)){
+                            // This is a conclusively altered disposable file,
+                            // not a user original or another chapter's stage.
+                            android.util.AtomicFile(receipt).delete()
+                            require(file.delete()){"Altered private illustration could not be retired"}
+                            throw IOException("Reader illustration failed exact custody verification")
+                        }
+                        require(entries.putIfAbsent(path,ExactEntry(count,sha))==null)
+                        writeReceipt(receipt,JSONObject().put("binding",binding).put("source",address)
+                            .put("sha256",sha).put("bytes",count).put("mime",extensionTypes.getValue(type)))
+                        val result=Image(href,extensionTypes.getValue(type),count,sha,address)
+                        images[address]=result
+                        return result
                     }
                 }
-                fun node(value:Node){
-                    active(stop)
-                    when(value){
-                        is TextNode->html.append(xml(value.wholeText))
-                        is Element->{
-                            val tag=value.normalName()
-                            when(tag){
-                                "img"->{
-                                    val exact=image(value)
-                                    html.append("<img src=\"").append(xml(exact.href)).append("\" alt=\"")
-                                        .append(xml(value.attr("alt"))).append("\"").append(attrs(value)).append("/>")
-                                }
-                                "br","hr"->html.append("<").append(tag).append("/>")
-                                "source"->Unit // Exact img in the picture element supplies the representative original.
-                                "picture"->{
-                                    require(value.select("img").size==1){"Reader picture has no single supported original"}
-                                    value.childNodes().forEach(::node)
-                                }
-                                "a"->{
-                                    // Preserve local cross-references; never reinterpret an outside work as an image.
-                                    val href=value.attr("href")
-                                    val resolved=runCatching{URI(member.url).resolve(href)}.getOrNull()
-                                    val link=if(href.startsWith("#"))href else resolved?.takeIf{it.scheme in setOf("https","http")&&
-                                        !it.host.isNullOrBlank()&&it.userInfo==null}?.toASCIIString()
-                                    if(link!=null){
-                                        html.append("<a href=\"").append(xml(link)).append("\"").append(attrs(value)).append(">")
-                                        value.childNodes().forEach(::node);html.append("</a>")
-                                    }else{
-                                        html.append("<span").append(attrs(value)).append(">")
-                                        value.childNodes().forEach(::node);html.append("</span>")
-                                    }
-                                }
-                                in tags->{
-                                    html.append("<").append(tag).append(attrs(value)).append(">")
-                                    value.childNodes().forEach(::node);html.append("</").append(tag).append(">")
-                                }
-                                else->value.childNodes().forEach(::node)
+                // Materialize actual XHTML to a private stream, not a
+                // chapter-sized StringBuilder and then another UTF-8 copy.
+                // The iterative walk preserves source text/inline order and
+                // avoids a recursive call per authored nesting level.
+                chapterStage.outputStream().buffered().writer(Charsets.UTF_8).use{html->
+                    val rootLang=rootLanguage?.let{" lang=\""+xml(it)+"\""}.orEmpty()
+                    html.write("""<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>${xml(title)}</title><meta charset="utf-8"/></head><body$rootLang>""")
+                    var spaceChecks=0L
+                    fun space(){
+                        if((spaceChecks++ and 63L)==0L&&NexusPhoneBudget.spendable(root)<=0L)
+                            throw IOException("Insufficient chapter text staging space")
+                    }
+                    fun attrs(element:Element){
+                        for(key in listOf("id","title","lang","xml:lang","dir","colspan","rowspan","start","value")){
+                            if(element.hasAttr(key)){
+                                html.append(" ").append(key).append("=\"");writeXml(html,element.attr(key),stop,::space);html.append("\"")
                             }
                         }
                     }
+                    data class Walk(val children:Iterator<Node>,val close:String?)
+                    val walk=java.util.ArrayDeque<Walk>()
+                    walk.addLast(Walk(selected.childNodes().iterator(),null))
+                    while(walk.isNotEmpty()){
+                        active(stop)
+                        space()
+                        val frame=walk.peekLast()
+                        if(!frame.children.hasNext()){
+                            walk.removeLast();frame.close?.let{html.append("</").append(it).append(">")};continue
+                        }
+                        when(val value=frame.children.next()){
+                            is TextNode->writeXml(html,value.wholeText,stop,::space)
+                            is Element->{
+                                val tag=value.normalName()
+                                when(tag){
+                                    "img"->{
+                                        val exact=image(value)
+                                        html.append("<img src=\"");writeXml(html,exact.href,stop,::space);html.append("\" alt=\"")
+                                        writeXml(html,value.attr("alt"),stop,::space);html.append("\"");attrs(value);html.append("/>")
+                                    }
+                                    "br","hr"->html.append("<").append(tag).append("/>")
+                                    "source"->Unit
+                                    "picture"->{
+                                        require(value.select("img").size==1){"Reader picture has no single supported original"}
+                                        walk.addLast(Walk(value.childNodes().iterator(),null))
+                                    }
+                                    "a"->{
+                                        val href=value.attr("href")
+                                        val resolved=runCatching{URI(member.url).resolve(href)}.getOrNull()
+                                        val link=if(href.startsWith("#"))href else resolved?.takeIf{it.scheme in setOf("https","http")&&
+                                            !it.host.isNullOrBlank()&&it.userInfo==null}?.toASCIIString()
+                                        val emitted=if(link!=null){
+                                            html.append("<a href=\"");writeXml(html,link,stop,::space);html.append("\"");"a"
+                                        }else{html.append("<span");"span"}
+                                        attrs(value);html.append(">")
+                                        walk.addLast(Walk(value.childNodes().iterator(),emitted))
+                                    }
+                                    in tags->{
+                                        html.append("<").append(tag);attrs(value);html.append(">")
+                                        walk.addLast(Walk(value.childNodes().iterator(),tag))
+                                    }
+                                    else->walk.addLast(Walk(value.childNodes().iterator(),null))
+                                }
+                            }
+                        }
+                    }
+                    html.write("</body></html>")
                 }
-                selected.childNodes().forEach(::node)
-                require(html.isNotBlank())
-                val rootLang=rootLanguage?.let{" lang=\""+xml(it)+"\""}.orEmpty()
-                val chapter="""<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>${xml(title)}</title><meta charset="utf-8"/></head><body$rootLang>"""+html+"</body></html>"
-                add("OEBPS/chapter.xhtml",chapter.toByteArray(Charsets.UTF_8))
+                val chapterExtent=chapterStage.length();require(chapterExtent>0L)
+                val chapterDigest=MessageDigest.getInstance("SHA-256")
+                zip.putNextEntry(ZipEntry("OEBPS/chapter.xhtml").apply{time=0L})
+                var chapterBytes=0L
+                chapterStage.inputStream().buffered().use{input->
+                    val buffer=ByteArray(128*1024)
+                    while(true){
+                        active(stop);val n=input.read(buffer);if(n<0)break;if(n==0)continue
+                        if(n.toLong()>NexusPhoneBudget.spendable(root))throw IOException("Insufficient chapter package staging space")
+                        chapterBytes=Math.addExact(chapterBytes,n.toLong());require(chapterBytes<=chapterExtent)
+                        zip.write(buffer,0,n);chapterDigest.update(buffer,0,n)
+                    }
+                }
+                zip.closeEntry()
+                require(chapterBytes==chapterExtent&&entries.putIfAbsent("OEBPS/chapter.xhtml",ExactEntry(chapterBytes,p.hex(chapterDigest.digest())))==null)
                 val navigation="""<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Contents</title></head><body><nav epub:type="toc"><ol><li><a href="chapter.xhtml">${xml(title)}</a></li></ol></nav></body></html>"""
                 add("OEBPS/nav.xhtml",navigation.toByteArray(Charsets.UTF_8))
                 val manifest=images.values.mapIndexed{i,img->"""<item id="img-${i+1}" href="${xml(img.href)}" media-type="${img.mime}"/>"""}.joinToString("")
@@ -237,9 +419,18 @@ internal object NexusDownloadV11WrittenChapter {
                     })).toString().toByteArray(Charsets.UTF_8))
             }
             active(stop)
-            require(!destination.exists()||destination.delete())
-            require(stage.renameTo(destination))
-            return destination
-        }finally{stage.delete();imageDir.deleteRecursively()}
+            java.io.RandomAccessFile(stage,"rw").use{it.fd.sync()}
+            verifyArchive(stage,entries,stop)
+            val sha=fileDigest(stage,stop)
+            writeReceipt(completed,JSONObject().put("binding",binding).put("sha256",sha)
+                .put("bytes",stage.length()).put("members",entries.size))
+            sealedArchive=true
+            return promote()
+        }finally{
+            // Keep exact acquired illustration custody and verified package
+            // through interruption. The common work workspace is released
+            // only after ordinary verified cloud delivery.
+            if(!sealedArchive)stage.delete()
+        }
     }
 }

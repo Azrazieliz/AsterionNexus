@@ -884,29 +884,41 @@ class NexusTranslationQueue(context:Context){
         val selected=scope?.let { binding->
             DB(app).use{helper->NexusEpubSourceSlices.selected(helper.readableDatabase,p.sha,run,binding.key,p.next)}
         }
-        if(scope!=null && selected!=null && selected.length<=NexusEpubSourceSlices.DOM_MARKUP && selected.index+1<selected.count){
+        if(scope!=null&&selected!=null&&selected.index+1<selected.count){
             val part=partIdentity(p,p.next,selected.path)
-            val retained=NexusTranslationCheckpoint.retained(work,part,stop)
-            val bytes=if(retained)null else try {
-                NexusEpubSourceSlices.read(app,item,scope,selected,stop)
-            }catch(e:InterruptedIOException){throw e}
-            catch(e:NexusCloudRetention.SourceUnavailable){throw e}
-            catch(unseekable:IOException){
-                // A nonseekable provider may still supply a valid complete
-                // stream. Never fall back on a CRC, extent or SHA mismatch.
-                if((unseekable.cause as? android.system.ErrnoException)?.errno!=android.system.OsConstants.ESPIPE)
-                    throw unseekable
-                checkStop(stop)
-                null
-            }
-            if(retained||bytes!=null){
-                if(bytes!=null){
-                    val changed=translatedMarkup(selected.path,utf8(bytes),p.next,p,engine,memory,stop,review)
-                    NexusTranslationCheckpoint.write(work,part,changed)
+            val large=selected.length>NexusEpubSourceSlices.DOM_MARKUP&&selected.path.substringAfterLast('.').lowercase(java.util.Locale.ROOT) in setOf("xhtml","html","htm")
+            val eligible=selected.length<=NexusEpubSourceSlices.DOM_MARKUP||large
+            if(eligible){
+                val retained=NexusTranslationCheckpoint.retained(work,part,stop)
+                val advanced=if(retained)true else try{
+                    if(large){
+                        NexusEpubSourceSlices.withStagedMember(app,item,scope,selected,work,stop){open->
+                            translateLargeEpub(work,part,selected.path,p.next,p,engine,memory,stop,review,open)
+                        }
+                    }else{
+                        val bytes=NexusEpubSourceSlices.read(app,item,scope,selected,stop)
+                        val changed=translatedMarkup(selected.path,utf8(bytes),p.next,p,engine,memory,stop,review)
+                        NexusTranslationCheckpoint.write(work,part,changed)
+                    }
+                    true
+                }catch(e:NexusEpubSourceSlices.MemberStagingPressure){
+                    // A compressed full-source processing lease may fit
+                    // where an expanded standalone chapter does not.
+                    checkStop(stop);false
+                }catch(e:InterruptedIOException){throw e}
+                catch(e:NexusCloudRetention.SourceUnavailable){throw e}
+                catch(unseekable:IOException){
+                    // Only genuine pipe-only access can use the full
+                    // independently verified original fallback.
+                    if((unseekable.cause as? android.system.ErrnoException)?.errno!=android.system.OsConstants.ESPIPE)
+                        throw unseekable
+                    checkStop(stop);false
                 }
-                checkStop(stop)
-                if(!update(p,"running",next=p.next+1,total=selected.count,model=p.model))throw InterruptedException()
-                return null
+                if(advanced){
+                    checkStop(stop)
+                    if(!update(p,"running",next=p.next+1,total=selected.count,model=p.model))throw InterruptedException()
+                    return null
+                }
             }
         }
         return input.file(app,registry,item,stop){file->
@@ -914,134 +926,156 @@ class NexusTranslationQueue(context:Context){
         }
     }
 
+    private fun translateLargeEpub(work:File,part:NexusTranslationCheckpoint.Identity,name:String,index:Int,p:Work,
+                                   engine:NexusMarianEngine,memory:NexusLoreStore.Snapshot,stop:()->Boolean,
+                                   review:NexusProseReview.Recorder,open:()->InputStream){
+        review.begin(index,name)
+        NexusTranslationCheckpoint.writeBlock(work,part){out->
+            NexusBookEnglishStaging.ordinaryStreamTranslate(work,open,{
+                object:java.io.FilterOutputStream(out){
+                    var remaining=NexusPhoneBudget.spendable(work)
+                    override fun write(bytes:ByteArray,offset:Int,count:Int){
+                        checkStop(stop);if(count>remaining)throw InterruptedIOException("Waiting for EPUB translation workspace")
+                        this.out.write(bytes,offset,count);remaining-=count
+                    }
+                    override fun write(value:Int){write(byteArrayOf(value.toByte()),0,1)}
+                }
+            },name,p.language,{value,next->translated(value,engine,memory,stop,review,next)},stop)
+            review.seal()
+        }
+    }
+
     private fun completeSourceEpub(source:File,work:File,p:Work,engine:NexusMarianEngine,
             memory:NexusLoreStore.Snapshot,stop:()->Boolean,review:NexusProseReview.Recorder,
             scope:NexusEpubSourceSlices.Scope?,needsProofs:Boolean):File? {
-        val plan=NexusZipExtraction.open(source){stop()}.use{it.plan}
-        require(plan.files.size<=250_000)
-        // Do not touch signed/encrypted EPUBs, scripts or external entities.
-        require(plan.files.none{it.path in setOf("META-INF/encryption.xml","META-INF/signatures.xml")}){"Protected EPUB cannot be translated"}
-        ZipFile(source).use{zip->
-            val markup=plan.files.filter{it.path.substringAfterLast('.',"").lowercase(java.util.Locale.ROOT) in setOf("xhtml","html","htm","opf","ncx")}
-            val content=if(checkNotNull(p.model).contains(NexusProseContext.EDITION_MARKER+":")){
-                val spine=com.openlocal.office.core.BookArchive(app,Uri.fromFile(source),true,null,
-                    com.openlocal.office.core.BookArchive.DescriptorSource{android.os.ParcelFileDescriptor.open(source,android.os.ParcelFileDescriptor.MODE_READ_ONLY)}).use{book->
-                    List(book.chapterCount()){checkNotNull(book.chapterMember(it))}
-                }
-                require(spine.isNotEmpty()&&spine.distinct().size==spine.size){"The actual source spine is ambiguous"}
-                val byExact=markup.associateBy{it.originalPath}
-                val ordered=spine.map{checkNotNull(byExact[it]){"Actual EPUB reader chapter is unsupported markup"}}
+        NexusZipExtraction.openPaged(app,source){stop()}.use{archive->
+            val roster=archive.roster
+            // Protected/signed originals are not editable reading drafts.
+            require(roster.find("META-INF/encryption.xml")==null&&roster.find("META-INF/signatures.xml")==null){"Protected EPUB cannot be translated"}
+            val contextual=checkNotNull(p.model).contains(NexusProseContext.EDITION_MARKER+":")
+            NexusEpubPagePlan.open(app,source,roster,contextual,stop).use{plan->
                 val run=NexusProseReview.run(p.sha,checkNotNull(p.model))
-                DB(app).use{h->NexusProseContext.bindSpine(h.writableDatabase,run,ordered.map{it.path})}
-                val spineNames=spine.toSet()
-                ordered+markup.filter{it.originalPath !in spineNames}
-            }else markup
-            require(content.isNotEmpty()){"EPUB contains no supported markup"}
-            val start=p.next.coerceIn(0,content.size)
-            val limit=(start+1).coerceAtMost(content.size)
-            if(scope!=null && needsProofs && limit<content.size-1)DB(app).use{helper->
-                NexusEpubSourceSlices.retain(helper.writableDatabase,p.sha,checkNotNull(p.model),p.token,scope,content,zip,stop)
-            }
-            for(i in start until limit){
-                checkStop(stop)
-                val entry=content[i]
-                val part=partIdentity(p,i,entry.path)
-                if(NexusTranslationCheckpoint.retained(work,part,stop)){
-                    if(!update(p,"running",next=i+1,total=content.size,model=p.model))throw InterruptedException()
-                    continue
+                if(contextual)DB(app).use{h->
+                    NexusProseContext.bindSpine(h.writableDatabase,run,plan.spineCount){i->plan.part(i).path()}
                 }
-                val member=zip.getEntry(entry.originalPath)?:throw IOException("Missing EPUB markup")
-                if(entry.length>NexusEpubSourceSlices.DOM_MARKUP&&entry.path.substringAfterLast('.').lowercase(java.util.Locale.ROOT) in setOf("xhtml","html","htm")){
-                    // Verify the exact selected member before streaming its
-                    // original body through the existing review recorder.
-                    zip.getInputStream(member).use{NexusEpubSourceSlices.stream(member,entry.originalPath,entry.length,entry.crc,it,stop){_,_->}}
-                    review.begin(i,entry.path)
-                    NexusTranslationCheckpoint.writeBlock(work,part){out->
-                        NexusBookEnglishStaging.ordinaryStreamTranslate(work,{zip.getInputStream(member)},{
-                            object:java.io.FilterOutputStream(out){
-                                var remaining=NexusPhoneBudget.spendable(work)
-                                override fun write(bytes:ByteArray,offset:Int,count:Int){
-                                    checkStop(stop);if(count>remaining)throw InterruptedIOException("Waiting for EPUB translation workspace")
-                                    this.out.write(bytes,offset,count);remaining-=count
-                                }
-                                override fun write(value:Int){write(byteArrayOf(value.toByte()),0,1)}
-                            }
-                        },entry.path,p.language,{value,next->translated(value,engine,memory,stop,review,next)},stop)
-                        // Publish the exact completed review inventory before
-                        // the output part is permitted to become resumable.
-                        review.seal()
+                check(p.next in 0..plan.count){"Translation cursor differs from the exact EPUB inventory"}
+                val limit=minOf(Math.addExact(p.next.toLong(),1L),plan.count.toLong()).toInt()
+                if(scope!=null&&needsProofs&&limit<plan.count-1){
+                    DB(app).use{helper->
+                        NexusEpubSourceSlices.retainPaged(helper.writableDatabase,p.sha,checkNotNull(p.model),p.token,scope,plan,archive,stop)
                     }
-                }else{
-                    val bytes=zip.getInputStream(member).use{
-                        NexusEpubSourceSlices.markup(member,entry.originalPath,entry.length,entry.crc,null,it,stop)
-                    }
-                    val changed=translatedMarkup(entry.path,utf8(bytes),i,p,engine,memory,stop,review)
-                    NexusTranslationCheckpoint.write(work,part,changed)
                 }
-                if(!update(p,"running",next=i+1,total=content.size,model=p.model))throw InterruptedException()
-            }
-            if(limit<content.size)return null
-            val out=File(work,"edition.epub")
-            val translated=content.mapIndexed{index,e->e.path to partIdentity(p,index,e.path)}.toMap()
-            val marker=plan.files.singleOrNull{it.originalPath=="mimetype"}?:throw IOException("EPUB mimetype missing")
-            val signatures=HashMap<String,String>()
-            try{NexusDraftHandoff.archive(out,stop).use{dest->
-                val mime="application/epub+zip".toByteArray(Charsets.US_ASCII)
-                val member=zip.getEntry("mimetype")?:throw IOException("EPUB mimetype missing")
-                require(marker.length==mime.size.toLong() && zip.getInputStream(member).use{
-                    NexusEpubSourceSlices.markup(member,marker.originalPath,marker.length,marker.crc,null,it,stop)
-                }.contentEquals(mime)){"Invalid EPUB mimetype"}
-                val first=NexusDraftHandoff.entry("mimetype").apply{
-                    method=ZipEntry.STORED;size=mime.size.toLong();crc=CRC32().apply{update(mime)}.value
-                }
-                dest.putNextEntry(first);dest.write(mime);dest.closeEntry()
-                for(entry in plan.files){
+                for(i in p.next until limit){
                     checkStop(stop)
-                    if(entry.path=="mimetype")continue
-                    // Preserve exact spelling. Normalizing an NFD file name
-                    // without rewriting all references would break the book.
-                    dest.putNextEntry(NexusDraftHandoff.entry(entry.originalPath))
-                    val changed=translated[entry.path]
-                    if(changed!=null)NexusTranslationCheckpoint.copy(work,changed,dest,stop)
-                    else {
-                        val asset=zip.getEntry(entry.originalPath)?:throw IOException("Missing EPUB resource")
-                        signatures[entry.path]=zip.getInputStream(asset).use{
-                            NexusEpubSourceSlices.stream(asset,entry.originalPath,entry.length,entry.crc,it,stop){buffer,n->
-                                dest.write(buffer,0,n)
-                            }
-                        }
-                    }
-                    dest.closeEntry()
-                }
-            }}catch(e:NexusTranslationCheckpoint.Invalid){
-                rewindPart(p,e.index,content.size)
-                return null
-            }
-            // Validate archive independently and ensure non-text member bytes are unchanged.
-            val result=NexusZipExtraction.open(out){stop()}.use{it.plan}
-            require(result.files.map{it.originalPath}.toSet()==plan.files.map{it.originalPath}.toSet()){"EPUB output member mismatch"}
-            val originals=plan.files.associateBy{it.path}
-            ZipFile(out).use{reopened->
-                for(e in result.files){
-                    checkStop(stop)
-                    val asset=reopened.getEntry(e.originalPath)?:throw IOException("Missing translated EPUB resource")
-                    val changed=translated[e.path]
-                    if(changed!=null){
-                        reopened.getInputStream(asset).use{ NexusTranslationCheckpoint.readback(work,changed,it,stop) }
+                    val entry=plan.part(i)
+                    val part=partIdentity(p,i,entry.path())
+                    if(NexusTranslationCheckpoint.retained(work,part,stop)){
+                        if(!update(p,"running",next=i+1,total=plan.count,model=p.model))throw InterruptedException()
                         continue
                     }
-                    val old=originals.getValue(e.path)
-                    require(e.crc==old.crc&&e.length==old.length){"EPUB resource metadata changed"}
-                    if(e.path=="mimetype")require(asset.method==ZipEntry.STORED && reopened.getInputStream(asset).use{
-                        NexusEpubSourceSlices.markup(asset,e.originalPath,e.length,e.crc,null,it,stop)
-                    }.contentEquals("application/epub+zip".toByteArray(Charsets.US_ASCII))){"Invalid EPUB output type"}
-                    else require(signatures.getValue(e.path)==reopened.getInputStream(asset).use{
-                        NexusEpubSourceSlices.stream(asset,e.originalPath,e.length,e.crc,it,stop){_,_->}
-                    }){"EPUB resource bytes changed"}
+                    val retained=scope?.let{binding->
+                        DB(app).use{h->NexusEpubSourceSlices.selected(h.readableDatabase,p.sha,run,binding.key,i)}
+                    }
+                    if(retained!=null)check(retained.count==plan.count&&retained.exactName==entry.originalPath()&&
+                        retained.length==entry.length()&&retained.crc==entry.crc()){"The exact source member inventory changed"}
+                    val expected=retained?.sha?:archive.proveOne(entry){stop()}
+                    // XML readers may end on the last parsed token rather
+                    // than explicitly request the final EOF. Close drains
+                    // the selected checked member to complete its SHA/CRC
+                    // proof, except cancellation where nothing is sealed.
+                    fun open():InputStream=object:java.io.FilterInputStream(archive.openProven(entry,expected){stop()}){
+                        override fun close(){
+                            try{if(!stop()&&!Thread.currentThread().isInterrupted){
+                                val buffer=ByteArray(65536)
+                                while(true){checkStop(stop);val n=read(buffer);if(n<0)break;if(n==0)throw IOException("Source member made no progress")}
+                            }}finally{super.close()}
+                        }
+                    }
+                    if(entry.length()>NexusEpubSourceSlices.DOM_MARKUP&&entry.path().substringAfterLast('.').lowercase(java.util.Locale.ROOT) in setOf("xhtml","html","htm")){
+                        translateLargeEpub(work,part,entry.path(),i,p,engine,memory,stop,review,::open)
+                    }else{
+                        require(entry.length() in 0..NexusEpubSourceSlices.DOM_MARKUP){"EPUB metadata markup exceeds the supported DOM route"}
+                        val bytes=ByteArray(entry.length().toInt())
+                        open().use{stream->
+                            var at=0
+                            while(at<bytes.size){
+                                checkStop(stop);val n=stream.read(bytes,at,bytes.size-at)
+                                if(n<=0)throw IOException("Incomplete verified EPUB markup")
+                                at+=n
+                            }
+                            check(stream.read()==-1){"Verified EPUB markup extent changed"}
+                        }
+                        val changed=translatedMarkup(entry.path(),utf8(bytes),i,p,engine,memory,stop,review)
+                        NexusTranslationCheckpoint.write(work,part,changed)
+                    }
+                    if(!update(p,"running",next=i+1,total=plan.count,model=p.model))throw InterruptedException()
+                }
+                if(limit<plan.count)return null
+                val marker=roster.find("mimetype")?:throw IOException("EPUB mimetype missing")
+                val mime="application/epub+zip"
+                val mimeSha=NexusLorePolicy.digest(mime)
+                check(marker.length()==mime.toByteArray(Charsets.US_ASCII).size.toLong()&&archive.proveOne(marker){stop()}==mimeSha){"Invalid EPUB mimetype"}
+                NexusEpubZipWriter(work,p.sha,checkNotNull(p.model),roster.fileCount(),plan.count,stop).use{writer->
+                    try{
+                        if(!writer.hasFirst)writer.first()
+                        while(writer.cursor<roster.fileCount()){
+                            checkStop(stop)
+                            val entry=roster.file(writer.cursor)
+                            if(entry.originalPath()=="mimetype"){writer.skipMimetype(entry);continue}
+                            val translated=plan.partForArchive(entry.ordinal())
+                            if(translated!=null){
+                                val id=partIdentity(p,translated,entry.path())
+                                writer.translated(entry,NexusTranslationCheckpoint.extent(work,id)){out->
+                                    NexusTranslationCheckpoint.copy(work,id,out,stop)
+                                }
+                            }else{
+                                val sha=archive.proveOne(entry){stop()}
+                                writer.source(entry,sha){out->archive.copyPackedForReadback(entry,out){stop()}}
+                            }
+                        }
+                        writer.finish()
+                    }catch(e:NexusTranslationCheckpoint.Invalid){
+                        writer.discard();rewindPart(p,e.index,plan.count);return null
+                    }
+                    try{
+                        // A prior assembly journal is not a completion
+                        // certificate. Reopen the complete output through a
+                        // fresh validated disk roster, compare every decoded
+                        // member and exact source proof, then actual reader.
+                        NexusZipExtraction.openPaged(app,writer.file){stop()}.use{output->
+                            check(output.roster.fileCount()==roster.fileCount()){"EPUB output member count changed"}
+                            val first=output.roster.file(0)
+                            check(first.originalPath()=="mimetype"&&first.method()==ZipEntry.STORED&&
+                                first.length()==marker.length()&&output.proveOne(first){stop()}==mimeSha){"Invalid EPUB output mimetype"}
+                            writer.proofs().use{proofs->
+                                for(ordinal in 0 until roster.fileCount()){
+                                    checkStop(stop)
+                                    val original=roster.file(ordinal)
+                                    if(original.originalPath()=="mimetype")continue
+                                    val emitted=output.roster.find(original.originalPath())?:throw IOException("Reopened EPUB member missing")
+                                    val sha=output.proveOne(emitted){stop()}
+                                    val translated=plan.partForArchive(original.ordinal())
+                                    if(translated!=null){
+                                        NexusTranslationCheckpoint.verifyDecodedProof(work,partIdentity(p,translated,original.path()),emitted.length(),sha)
+                                    }else{
+                                        check(original.length()==emitted.length()&&original.crc()==emitted.crc()&&
+                                            original.packed()==emitted.packed()&&original.method()==emitted.method()&&proofs.sha(original)==sha){
+                                            "Independent EPUB resource readback changed"
+                                        }
+                                    }
+                                }
+                                proofs.finish()
+                            }
+                        }
+                        NexusEpubReadback.verify(app,source,writer.file,review,stop)
+                    }catch(e:NexusTranslationCheckpoint.Invalid){
+                        writer.discard();rewindPart(p,e.index,plan.count);return null
+                    }catch(e:InterruptedException){throw e}
+                    catch(e:InterruptedIOException){throw e}
+                    catch(e:Exception){writer.discard();throw e}
+                    return writer.promote(File(work,"edition.epub"))
                 }
             }
-            NexusEpubReadback.verify(app,source,out,review,stop)
-            return out
         }
     }
     /** One service invocation may keep the already admitted immutable

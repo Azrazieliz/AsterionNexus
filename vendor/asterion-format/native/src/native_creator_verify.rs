@@ -56,10 +56,10 @@ fn meaningful(value:&Value)->bool{match value{
     Value::Null=>false,Value::Array(v)=>!v.is_empty(),Value::Object(v)=>!v.is_empty(),Value::String(v)=>!v.is_empty(),_=>true
 }}
 fn escaped(name:&str)->String{name.replace('~',"~0").replace('/',"~1")}
-fn below(path:&str,parent:&str)->bool{path==parent||path.strip_prefix(parent).is_some_and(|tail|tail.starts_with('/'))}
-fn inventory_row(value:&Value,path:&str,role:&str,context:bool,out:&mut Vec<Value>,b:&mut Budget<'_>)->Result<()>{
+fn inventory_row(value:&Value,path:&str,role:&str,context:bool,out:&mut Vec<Value>,held:&mut u64,b:&mut Budget<'_>)->Result<()>{
     if !meaningful(value){return Ok(());}
-    if out.len()>=4096{return Err("E_RESOURCE_EXHAUSTED: exact original fragment inventory".into());}
+    let resident=(path.len()as u64).checked_mul(2).and_then(|n|n.checked_add(1536)).ok_or("E_LIMIT: exact original fragment record")?;
+    *held=(*held).checked_add(resident).filter(|n|*n<=b.limits.memory_bytes/8).ok_or("E_RESOURCE_EXHAUSTED: complete original fragment inventory")?;
     let bytes=crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?;
     b.charge(bytes.div_ceil(8)+1,0)?;
     out.push(json!({"sourcePointer":path,"role":role,"contextEligible":context,
@@ -76,7 +76,7 @@ fn has_typed_field(value:&Value,b:&mut Budget<'_>,depth:u32)->Result<bool>{
         _=>Ok(false)
     }
 }
-fn inventory_walk(value:&Value,path:&str,inherited:&str,context:bool,out:&mut Vec<Value>,b:&mut Budget<'_>,depth:u32)->Result<()>{
+fn inventory_walk(value:&Value,path:&str,inherited:&str,context:bool,out:&mut Vec<Value>,held:&mut u64,b:&mut Budget<'_>,depth:u32)->Result<()>{
     b.branch()?;if depth>b.limits.depth{return Err("E_RESOURCE_EXHAUSTED: original source inventory depth".into());}
     if !meaningful(value){return Ok(());}
     if let Some(fields)=value.as_object(){
@@ -87,26 +87,26 @@ fn inventory_walk(value:&Value,path:&str,inherited:&str,context:bool,out:&mut Ve
             // but an explicitly typed identity/geometry/material/etc field
             // inside a context is still an available operative fragment.
             if let Some(role)=role{
-                inventory_row(child,&path,role,false,out,b)?;
+                inventory_row(child,&path,role,false,out,held,b)?;
             }else if contextual_field(name){
-                if has_typed_field(child,b,depth+1)?{inventory_walk(child,&path,inherited,true,out,b,depth+1)?;}
-                else{inventory_row(child,&path,inherited,true,out,b)?;}
+                if has_typed_field(child,b,depth+1)?{inventory_walk(child,&path,inherited,true,out,held,b,depth+1)?;}
+                else{inventory_row(child,&path,inherited,true,out,held,b)?;}
             }else if (child.is_object()&&inherited=="construction")||(child.is_array()&&has_typed_field(child,b,depth+1)?){
-                inventory_walk(child,&path,inherited,context,out,b,depth+1)?;
-            }else{inventory_row(child,&path,inherited,context,out,b)?;}
+                inventory_walk(child,&path,inherited,context,out,held,b,depth+1)?;
+            }else{inventory_row(child,&path,inherited,context,out,held,b)?;}
         }
     }else if let Some(items)=value.as_array(){
         if has_typed_field(value,b,depth+1)?{
-            for(index,child)in items.iter().enumerate(){inventory_walk(child,&format!("{path}/{index}"),inherited,context,out,b,depth+1)?;}
-        }else{inventory_row(value,path,inherited,context,out,b)?;}
-    }else{inventory_row(value,path,inherited,context,out,b)?;}
+            for(index,child)in items.iter().enumerate(){inventory_walk(child,&format!("{path}/{index}"),inherited,context,out,held,b,depth+1)?;}
+        }else{inventory_row(value,path,inherited,context,out,held,b)?;}
+    }else{inventory_row(value,path,inherited,context,out,held,b)?;}
     Ok(())
 }
 pub(super) fn original_inventory(native:&Value,b:&mut Budget<'_>)->Result<Value>{
     if native["schema"]!="asterion.retained-methodology-candidate/1"{return Err("E_EVIDENCE: exact retained original native source required".into());}
-    let mut rows=Vec::new();
+    let mut rows=Vec::new();let mut held=0u64;
     let candidate=native.pointer("/candidate/native").filter(|v|meaningful(v)).ok_or("E_EVIDENCE: original native construction is absent")?;
-    inventory_walk(candidate,"/candidate/native","construction",false,&mut rows,b,0)?;
+    inventory_walk(candidate,"/candidate/native","construction",false,&mut rows,&mut held,b,0)?;
     // These are actual retained native-result fields emitted by the owned
     // WP03/WP04 production contracts, not inferred from raster resemblance.
     // In particular, do not discard an analytic drawing, radiometric scene
@@ -124,14 +124,14 @@ pub(super) fn original_inventory(native:&Value,b:&mut Budget<'_>)->Result<Value>
             "owned:E03-construction"=>{
                 let asset=&payload["asset"];
                 if !meaningful(asset){return Err("E_EVIDENCE: actual original E03 native asset is absent".into());}
-                inventory_row(asset,&format!("{base}/asset"),"geometry",false,&mut rows,b)?;
+                inventory_row(asset,&format!("{base}/asset"),"geometry",false,&mut rows,&mut held,b)?;
             },
             "owned:E01-construction"=>{
                 if let Some(value)=payload.get("native").filter(|v|meaningful(v)){
-                    inventory_row(value,&format!("{base}/native"),"representations",false,&mut rows,b)?;
+                    inventory_row(value,&format!("{base}/native"),"representations",false,&mut rows,&mut held,b)?;
                 }
                 if let Some(value)=payload.get("sourceNativeConstruction").and_then(|v|v.get("nativeConstruction")).filter(|v|meaningful(v)){
-                    inventory_walk(value,&format!("{base}/sourceNativeConstruction/nativeConstruction"),"construction",false,&mut rows,b,0)?;
+                    inventory_walk(value,&format!("{base}/sourceNativeConstruction/nativeConstruction"),"construction",false,&mut rows,&mut held,b,0)?;
                 }
             },
             "owned:E02-construction"=>{
@@ -139,29 +139,29 @@ pub(super) fn original_inventory(native:&Value,b:&mut Budget<'_>)->Result<Value>
                     // Scene cameras/lights are not intrinsic identity, but
                     // explicit geometry, material and appearance inside the
                     // actual physical construction must not be discarded.
-                    inventory_walk(value,&format!("{base}/physical"),"construction",true,&mut rows,b,0)?;
+                    inventory_walk(value,&format!("{base}/physical"),"construction",true,&mut rows,&mut held,b,0)?;
                 }
                 if let Some(value)=payload.get("nativeConstruction").and_then(|v|v.get("nativeConstruction")).filter(|v|meaningful(v)){
-                    inventory_walk(value,&format!("{base}/nativeConstruction/nativeConstruction"),"construction",false,&mut rows,b,0)?;
+                    inventory_walk(value,&format!("{base}/nativeConstruction/nativeConstruction"),"construction",false,&mut rows,&mut held,b,0)?;
                 }
             },
             "owned:visual-construction"|"owned:E04-construction"=>{
                 if let Some(value)=payload.get("nativeConstruction").and_then(|v|v.get("nativeConstruction")).filter(|v|meaningful(v)){
-                    inventory_walk(value,&format!("{base}/nativeConstruction/nativeConstruction"),"construction",false,&mut rows,b,0)?;
+                    inventory_walk(value,&format!("{base}/nativeConstruction/nativeConstruction"),"construction",false,&mut rows,&mut held,b,0)?;
                 }
                 if kind=="owned:E04-construction"{
                     if let Some(value)=payload.get("motionConstruction").filter(|v|meaningful(v)){
                         // Particular animation trajectories remain context;
                         // embedded typed rig/geometry/appearance evidence is
                         // intrinsic where available.
-                        inventory_walk(value,&format!("{base}/motionConstruction"),"construction",true,&mut rows,b,0)?;
+                        inventory_walk(value,&format!("{base}/motionConstruction"),"construction",true,&mut rows,&mut held,b,0)?;
                     }
                 }
             },
             "owned:E06-construction"=>{
                 for field in ["identity","audio"]{
                     if let Some(value)=payload.get(field).filter(|v|meaningful(v)){
-                        inventory_row(value,&format!("{base}/{field}"),"voice",false,&mut rows,b)?;
+                        inventory_row(value,&format!("{base}/{field}"),"voice",false,&mut rows,&mut held,b)?;
                     }
                 }
             },
@@ -176,15 +176,32 @@ pub(super) fn original_inventory(native:&Value,b:&mut Budget<'_>)->Result<Value>
 // Coverage may use one enclosing comparison or several actual descendant
 // comparisons. Every present descendant must be accounted for. A source
 // role that is present cannot be excused as unavailable.
-fn covered(value:&Value,path:&str,role:&str,bindings:&[(String,String)],b:&mut Budget<'_>,depth:u32)->Result<bool>{
+struct CoverageIndex{all:BTreeSet<String>,roles:BTreeMap<String,BTreeSet<String>>}
+impl CoverageIndex{
+    fn new(bindings:&[Value],b:&mut Budget<'_>)->Result<Self>{
+        let mut index=Self{all:BTreeSet::new(),roles:BTreeMap::new()};let mut held=0u64;
+        for row in bindings{
+            let pointer=operative::field(row,"sourcePointer")?;let role=operative::field(row,"role")?;
+            let extent=(pointer.len()as u64).checked_mul(2).and_then(|n|n.checked_add(role.len()as u64+256)).ok_or("E_LIMIT: preservation pointer index")?;
+            held=held.checked_add(extent).filter(|n|*n<=b.limits.memory_bytes/8).ok_or("E_RESOURCE_EXHAUSTED: preservation pointer index")?;
+            b.charge(extent.div_ceil(8)+1,0)?;
+            index.all.insert(pointer.to_owned());index.roles.entry(role.to_owned()).or_default().insert(pointer.to_owned());
+        }
+        Ok(index)
+    }
+    fn paths(&self,role:&str)->Option<&BTreeSet<String>>{if role=="construction"{Some(&self.all)}else{self.roles.get(role)}}
+}
+fn covered(value:&Value,path:&str,role:&str,bindings:&CoverageIndex,b:&mut Budget<'_>,depth:u32)->Result<bool>{
     b.branch()?;if depth>b.limits.depth{return Err("E_RESOURCE_EXHAUSTED: original fragment coverage depth".into());}
     if !meaningful(value){return Ok(true);}
-    // An unfamiliar source field may be assigned any genuine preservation
-    // role by the independent reviewer; do not make a new taxonomy out of
-    // these schema hints. Strongly typed fields require their matching role.
-    let compatible=|r:&str|role=="construction"||r==role;
-    if bindings.iter().any(|(pointer,r)|compatible(r)&&below(path,pointer)){return Ok(true);}
-    if !bindings.iter().any(|(pointer,r)|compatible(r)&&below(pointer,path)){return Ok(false);}
+    // Unfamiliar construction fields accept any actual independent role;
+    // typed fields only accept the matching role, exactly as before.
+    let Some(paths)=bindings.paths(role)else{return Ok(false)};
+    let log=u64::from(usize::BITS-paths.len().max(1).leading_zeros());
+    b.charge((path.len()as u64+1).checked_mul(u64::from(depth)+2).and_then(|n|n.checked_mul(log)).ok_or("E_LIMIT: source coverage lookup work")?,0)?;
+    if paths.contains(path)||path.match_indices('/').any(|(i,_)|paths.contains(&path[..i])){return Ok(true);}
+    let prefix=format!("{path}/");
+    if !paths.range(prefix.clone()..).next().is_some_and(|pointer|pointer.starts_with(&prefix)){return Ok(false);}
     match value{
         Value::Object(fields)=>{for(name,child)in fields{
             if !covered(child,&format!("{path}/{}",escaped(name)),role,bindings,b,depth+1)?{return Ok(false);}
@@ -200,18 +217,19 @@ pub(super) fn original_source_coverage(native:&Value,plan:&Value,b:&mut Budget<'
     let policy=&plan["originalPreservation"];
     let rows=inventory["rows"].as_array().ok_or("E_INTEGRITY: original native fragment inventory")?;
     let bindings=policy["bindings"].as_array().ok_or("E_EVALUATION: independently frozen original bindings")?;
-    let bindings=bindings.iter().map(|row|Ok((operative::field(row,"sourcePointer")?.to_owned(),operative::field(row,"role")?.to_owned()))).collect::<Result<Vec<_>>>()?;
-    let mut contexts=BTreeMap::<String,&Value>::new();
+    let bindings=CoverageIndex::new(bindings,b)?;
+    let mut contexts=BTreeMap::<String,&Value>::new();let mut held_context=0u64;
     if let Some(dispositions)=policy.get("retainedContext"){
-        let entries=dispositions.as_array().filter(|v|v.len()<=4096).ok_or("E_EVALUATION: bounded independent context dispositions")?;
+        let entries=dispositions.as_array().ok_or("E_EVALUATION: independent context dispositions")?;
         for entry in entries{
             b.branch()?;let path=operative::field(entry,"sourcePointer")?;
+            held_context=held_context.checked_add(path.len()as u64+256).filter(|n|*n<=b.limits.memory_bytes/8).ok_or("E_RESOURCE_EXHAUSTED: complete context dispositions")?;
             if operative::field(entry,"reason")?.trim().is_empty()||contexts.insert(path.to_owned(),entry).is_some(){
                 return Err("E_EVALUATION: exact independently justified context disposition".into());
             }
         }
     }
-    let mut witnesses=Vec::new();
+    let mut witnesses=Vec::new();let mut held_witnesses=0u64;
     for row in rows{
         b.branch()?;let path=operative::field(row,"sourcePointer")?;let role=operative::field(row,"role")?;
         let actual=native.pointer(path).ok_or("E_INTEGRITY: original fragment inventory no longer resolves")?;
@@ -230,6 +248,9 @@ pub(super) fn original_source_coverage(native:&Value,plan:&Value,b:&mut Budget<'
         }
         let mut witness=row.clone();witness["disposition"]=json!(disposition);
         if let Some(entry)=context{witness["reason"]=entry["reason"].clone();}
+        let extent=crate::native_program::value_bytes(&witness,b.limits.memory_bytes,0)?;
+        held_witnesses=held_witnesses.checked_add(extent.checked_mul(2).ok_or("E_LIMIT: source coverage witness")?)
+            .filter(|n|*n<=b.limits.memory_bytes/8).ok_or("E_RESOURCE_EXHAUSTED: complete source coverage witnesses")?;
         witnesses.push(witness);
     }
     if !contexts.is_empty(){return Err("E_EVALUATION: context disposition refers to a nonexistent original fragment".into());}
@@ -254,16 +275,23 @@ fn original_selector(path:&str)->bool{
 }
 fn original_plan(plan:&Value,b:&mut Budget<'_>)->Result<()>{
 
-    let bindings=plan["originalPreservation"]["bindings"].as_array().filter(|v|!v.is_empty()&&v.len()<=256)
+    let bindings=plan["originalPreservation"]["bindings"].as_array().filter(|v|!v.is_empty())
         .ok_or("E_PENDING: frozen original preservation needs actual source-to-operation comparisons")?;
     let unavailable=plan["originalPreservation"]["unavailable"].as_object()
         .ok_or("E_EVALUATION: original preservation must explicitly account for unavailable source roles")?;
     let tasks=plan["tasks"].as_array().ok_or("E_EVALUATION: actual preservation tasks")?;
-    let mut roles=BTreeSet::new();let mut seen=BTreeSet::new();
+    let mut roles=BTreeSet::new();let mut seen=BTreeSet::new();let mut held=0u64;
+    let mut task_index=BTreeMap::new();
+    for task in tasks{
+        b.charge(1,0)?;let id=operative::field(task,"id")?;
+        held=held.checked_add(128).filter(|n|*n<=b.limits.memory_bytes/8).ok_or("E_RESOURCE_EXHAUSTED: original task index")?;
+        if task_index.insert(id,task).is_some(){return Err("E_EVALUATION: repeated frozen preservation task".into());}
+    }
     for row in bindings{
         b.branch()?;let role=operative::field(row,"role")?;let source=operative::field(row,"sourcePointer")?;
         let output=operative::field(row,"outputPointer")?;let task_id=operative::field(row,"task")?;
-        let task=tasks.iter().find(|t|t["id"]==task_id).ok_or("E_EVALUATION: original preservation task is not frozen")?;
+        held=held.checked_add(256).filter(|n|*n<=b.limits.memory_bytes/8).ok_or("E_RESOURCE_EXHAUSTED: original preservation bindings")?;
+        let task=*task_index.get(task_id).ok_or("E_EVALUATION: original preservation task is not frozen")?;
         let operation=operative::field(task,"operation")?;
         if !original_role(role)||!original_pointer(source)||!output.starts_with('/')||
             !operation.starts_with("character.")||!seen.insert((role,source,task_id,output))||
@@ -322,13 +350,22 @@ fn original_preservation(state:&Value,profile:&Value,b:&mut Budget<'_>)->Result<
     let identity_map=profile.pointer("/payload/data/constructionIdentityMap").and_then(Value::as_object)
         .ok_or("E_INCOMPLETE: actual independent Character local identity map")?;
     let plan=&resolved["originalPreservation"];
-    let mut comparisons=Vec::new();
+    let mut comparisons=Vec::new();let mut comparison_bytes=0u64;
+    let mut observed_tasks=BTreeMap::<&str,&Value>::new();let mut observed_bytes=0u64;
+    for observation in state["observations"].as_array().into_iter().flatten(){
+        b.charge(1,0)?;
+        if observation["completed"]!=true||observation["actualCandidateRevision"]!=candidate["revision"]{continue;}
+        let task=operative::field(observation,"task")?;
+        observed_bytes=observed_bytes.checked_add(128).filter(|n|*n<=b.limits.memory_bytes/8).ok_or("E_RESOURCE_EXHAUSTED: original preservation observation index")?;
+        if let Some(existing)=observed_tasks.insert(task,observation){
+            if existing["result"]!=observation["result"]{return Err("E_EVIDENCE: conflicting complete original preservation observations".into());}
+        }
+    }
     for row in plan["bindings"].as_array().ok_or("E_EVALUATION: frozen original comparisons")?{
         b.branch()?;
         let original=native.pointer(operative::field(row,"sourcePointer")?).filter(|v|!v.is_null())
             .ok_or("E_EVIDENCE: independently declared original source fragment is absent")?;
-        let task=state["observations"].as_array().into_iter().flatten().find(|t|t["task"]==row["task"]&&t["completed"]==true&&t["actualCandidateRevision"]==candidate["revision"])
-            .ok_or("E_INCOMPLETE: exact staged Character was not exercised for original preservation")?;
+        let task=*observed_tasks.get(operative::field(row,"task")?).ok_or("E_INCOMPLETE: exact staged Character was not exercised for original preservation")?;
         let observed=task["result"]["result"].pointer(operative::field(row,"outputPointer")?)
             .ok_or("E_EVIDENCE: original preservation output was not observed")?;
         let mut identities=BTreeMap::new();let mut targets=BTreeSet::new();
@@ -352,8 +389,12 @@ fn original_preservation(state:&Value,profile:&Value,b:&mut Budget<'_>)->Result<
             super::correspondence::compare(&expected,observed,policy,b)?
         }else{Value::Null};
         let equal=if correspondence.is_null(){expected_digest==actual_digest}else{correspondence["equal"]==true&&correspondence["completeSourceCoverage"]==true};
-        comparisons.push(json!({"role":row["role"],"sourcePointer":row["sourcePointer"],"task":row["task"],"outputPointer":row["outputPointer"],
-            "expectedDigest":expected_digest,"actualDigest":actual_digest,"correspondence":correspondence,"equal":equal}));
+        let receipt=json!({"role":row["role"],"sourcePointer":row["sourcePointer"],"task":row["task"],"outputPointer":row["outputPointer"],
+            "expectedDigest":expected_digest,"actualDigest":actual_digest,"correspondence":correspondence,"equal":equal});
+        let extent=crate::native_program::value_bytes(&receipt,b.limits.memory_bytes,0)?;
+        comparison_bytes=comparison_bytes.checked_add(extent.checked_mul(2).ok_or("E_LIMIT: original preservation receipt")?)
+            .filter(|n|*n<=b.limits.memory_bytes/4).ok_or("E_RESOURCE_EXHAUSTED: complete original preservation receipt")?;
+        comparisons.push(receipt);
     }
     let complete=comparisons.iter().all(|r|r["equal"]==true);
     Ok(json!({"schema":"asterion.original-character-operative-preservation/1","sourceRoot":source["root"],
@@ -362,15 +403,19 @@ fn original_preservation(state:&Value,profile:&Value,b:&mut Budget<'_>)->Result<
 }
 
 fn correspondence_evidence(reviewer:&NativeSession,plan:&Value,b:&mut Budget<'_>)->Result<()>{
+    let mut verified=BTreeSet::new();let mut held=0u64;
     for row in plan["originalPreservation"]["bindings"].as_array().into_iter().flatten(){
         if let Some(policy)=row.get("correspondence").filter(|v|!v.is_null()){
             super::correspondence::validate(policy,b)?;
             for root in super::correspondence::evidence_roots(policy)?{
                 b.charge(1,0)?;
+                if verified.contains(&root){continue;}
                 if !reviewer.source.reader.manifest().manifest.evidence_roots.contains(&root){
                     return Err("E_EVIDENCE: correspondence evidence must belong to the independently signed reviewer".into());
                 }
                 reviewer.source.reader.reference(root)?;
+                held=held.checked_add(128).filter(|n|*n<=b.limits.memory_bytes/8).ok_or("E_RESOURCE_EXHAUSTED: reviewer root index")?;
+                verified.insert(root);
             }
         }
     }
@@ -508,13 +553,19 @@ fn contains_exact_fragment(value:&Value,fragment:&Value,b:&mut Budget<'_>,depth:
 }
 pub(super) fn check_original_exercise_inputs(plan:&Value,native:&Value,b:&mut Budget<'_>)->Result<()>{
     let tasks=plan["tasks"].as_array().ok_or("E_EVALUATION: actual original preservation tasks")?;
+    let mut indexed=BTreeMap::new();let mut held=0u64;
+    for task in tasks{
+        b.charge(1,0)?;let id=operative::field(task,"id")?;
+        held=held.checked_add(128).filter(|n|*n<=b.limits.memory_bytes/8).ok_or("E_RESOURCE_EXHAUSTED: original exercise task index")?;
+        if indexed.insert(id,task).is_some(){return Err("E_EVALUATION: repeated original exercise task".into());}
+    }
     for row in plan["originalPreservation"]["bindings"].as_array().ok_or("E_EVALUATION: original preservation bindings")?{
         b.branch()?;let original=native.pointer(operative::field(row,"sourcePointer")?).ok_or("E_EVIDENCE: selected original fragment is absent")?;
         // Numeric test parameters and short names are legitimate independent
         // probes. Passing the actual nonempty structured expected answer to
         // the candidate is not independent preservation testing.
         if (original.is_object()||original.is_array())&&meaningful(original){
-            let task=tasks.iter().find(|t|t["id"]==row["task"]).ok_or("E_EVALUATION: actual preservation task")?;
+            let task=*indexed.get(operative::field(row,"task")?).ok_or("E_EVALUATION: actual preservation task")?;
             if contains_exact_fragment(&task["inputs"],original,b,0)?{
                 return Err("E_EVALUATION: preservation exercise supplied the original structured answer as an input".into());
             }

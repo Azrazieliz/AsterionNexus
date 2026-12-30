@@ -606,6 +606,24 @@ public final class NexusZipExtraction {
         public InputStream openProven(PagedEntry entry,String expectedSha,BooleanSupplier stop)throws IOException{
             require(expectedSha!=null,"Missing sealed member proof");return checked(entry,expectedSha,stop);
         }
+        /** Copy only the validated packed extent; this is not a source hash
+         * or output certificate. EPUB assembly must first obtain proveOne's
+         * decoded SHA and independently reopen the written member against it.
+         * Keep immutable nontranslated media compression without reencoding. */
+        void copyPackedForReadback(PagedEntry expected,OutputStream output,BooleanSupplier stop)throws IOException{
+            synchronized(this){
+                require(!closed,"Archive source closed");
+                require(roster.file(expected.ordinal()).equals(expected),"ZIP member roster changed");
+            }
+            try(InputStream input=packed(expected)){
+                byte[] block=new byte[65536];long copied=0;
+                while(true){interrupt(stop);int n=input.read(block);if(n<0)break;
+                    require(n>0&&n<=expected.packed()-copied,"ZIP packed source extent changed");
+                    output.write(block,0,n);copied+=n;
+                }
+                require(copied==expected.packed(),"Incomplete ZIP packed source extent");
+            }
+        }
         public PagedVerified stageOne(PagedEntry expected,File staging,BooleanSupplier stop)throws IOException{
             require(staging.isDirectory(),"Member staging directory unavailable");
             PagedEntry entry=roster.file(expected.ordinal());require(entry.equals(expected),"ZIP member roster changed");

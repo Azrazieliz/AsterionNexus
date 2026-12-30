@@ -3,11 +3,9 @@ package com.asterion.nexus
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import com.openlocal.office.core.SeekableZip
-import java.io.IOException
-import java.io.InputStream
+import java.io.*
 import java.text.Normalizer
 import java.util.zip.ZipEntry
-import java.util.zip.ZipFile
 
 /**
  * This index contains proofs, never a second copy of a cloud book. Only the
@@ -38,7 +36,7 @@ internal object NexusEpubSourceSlices {
                       val crc:Long,val sha:String) {
         val path:String=Normalizer.normalize(exactName,Normalizer.Form.NFC)
         init{
-            require(index in 0 until count && count<=250_000 && exactName.isNotBlank() &&
+            require(index in 0 until count && exactName.isNotBlank() &&
                 length>=0 && crc in 0..0xffffffffL && sha.matches(Regex("[0-9a-f]{64}")))
         }
     }
@@ -77,46 +75,99 @@ internal object NexusEpubSourceSlices {
         return bytes
     }
 
-    fun retain(db:SQLiteDatabase,source:String,revision:String,token:String,scope:Scope,
-               files:List<NexusZipExtraction.Entry>,zip:ZipFile,stop:()->Boolean) {
-        require(files.size in 1..250_000)
+    /** Persist exact source-part proofs incrementally. A previously sealed
+     * member under this same whole-source digest/run/custody can be reused
+     * without decompression. No complete in-memory markup/member roster;
+     * interruption leaves already verified rows useful. */
+    fun retainPaged(db:SQLiteDatabase,source:String,revision:String,token:String,scope:Scope,
+                   plan:NexusEpubPagePlan,session:NexusZipExtraction.PagedSession,stop:()->Boolean){
         val run=NexusProseReview.run(source,revision)
-        // Hash outside the queue writer. A pause must be able to invalidate
-        // this invocation before the complete new map becomes visible.
-        val rows=files.mapIndexed{index,file->
-            active(stop)
-            val entry=zip.getEntry(file.originalPath)?:throw IOException("Missing EPUB markup")
-            val digest=zip.getInputStream(entry).use{
-                stream(entry,file.originalPath,file.length,file.crc,it,stop){_,_->}
-            }
-            Member(index,files.size,file.originalPath,file.length,file.crc,digest)
-        }
-        active(stop)
+        fun owns()=db.rawQuery("SELECT 1 FROM jobs WHERE sha=? AND model=? AND run_token=? AND state='running'",
+            arrayOf(source,revision,token)).use{it.moveToFirst()}
         db.beginTransactionNonExclusive()
         try{
-            if(!db.rawQuery("SELECT 1 FROM jobs WHERE sha=? AND model=? AND run_token=? AND state='running'",
-                    arrayOf(source,revision,token)).use{it.moveToFirst()})throw InterruptedException()
-            db.delete("epub_source_parts","source_sha=?",arrayOf(source))
-            db.compileStatement("""INSERT INTO epub_source_parts(
-                source_sha,run,scope,part,total,exact_name,bytes,crc,member_sha) VALUES(?,?,?,?,?,?,?,?,?)""").use{insert->
-                for(row in rows){
-                    if(Thread.currentThread().isInterrupted)throw InterruptedException()
-                    insert.bindString(1,source);insert.bindString(2,run);insert.bindString(3,scope.key)
-                    insert.bindLong(4,row.index.toLong());insert.bindLong(5,row.count.toLong())
-                    insert.bindString(6,row.exactName);insert.bindLong(7,row.length)
-                    insert.bindLong(8,row.crc);insert.bindString(9,row.sha)
-                    insert.executeInsert()
-                }
-            }
+            if(!owns())throw InterruptedException()
+            db.delete("epub_source_parts","source_sha=? AND (run<>? OR scope<>?)",arrayOf(source,run,scope.key))
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
+        for(index in 0 until plan.count){
+            active(stop)
+            val entry=plan.part(index)
+            val old=selected(db,source,run,scope.key,index)
+            if(old!=null){
+                check(old.count==plan.count&&old.exactName==entry.originalPath()&&old.length==entry.length()&&old.crc==entry.crc()){
+                    "The exact EPUB source-part inventory changed"
+                }
+                continue
+            }
+            val sha=session.proveOne(entry){stop()}
+            active(stop)
+            db.beginTransactionNonExclusive()
+            try{
+                if(!owns())throw InterruptedException()
+                db.execSQL("""INSERT INTO epub_source_parts(source_sha,run,scope,part,total,exact_name,bytes,crc,member_sha)
+                    VALUES(?,?,?,?,?,?,?,?,?)""",arrayOf<Any>(source,run,scope.key,index,plan.count,entry.originalPath(),entry.length(),entry.crc(),sha))
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
+    }
+
+    class MemberStagingPressure:IOException("Waiting for selected EPUB member staging space")
+
+    /** A large selected chapter is an exact member of a previously
+     * verified complete source. Transfer that member once, check its SHA
+     * and CRC, then let contextual parser passes reread its anonymous local
+     * file descriptor. The full book and unrelated media are never retained
+     * or acquired through this route. The remote lease ends before native
+     * translation begins. */
+    fun <T> withStagedMember(context:Context,item:NexusRegistry.Item,scope:Scope,member:Member,
+                             work:File,stop:()->Boolean,body:(()->InputStream)->T):T{
+        active(stop)
+        if(member.length>NexusPhoneBudget.spendable(work))
+            throw MemberStagingPressure()
+        val file=File.createTempFile("epub-member-",".tmp",work)
+        var anonymous=false
+        try{
+            FileOutputStream(file).use{output->
+                FileInputStream(file).use{staged->
+                    if(!file.delete())throw IOException("Cannot open anonymous EPUB member staging")
+                    anonymous=true
+                    var remaining=NexusPhoneBudget.spendable(work)
+                    val digest=NexusCloudRetention.readSelectedRange(context,item,scope.remote){handle->
+                        active(stop)
+                        SeekableZip.exactMember(handle,member.exactName).use{zip->
+                            val entry=zip.getEntry(member.exactName)?:throw IOException("EPUB chapter unavailable")
+                            zip.getInputStream(entry).use{input->
+                                stream(entry,member.exactName,member.length,member.crc,input,stop){bytes,n->
+                                    active(stop)
+                                    if(n>remaining)throw MemberStagingPressure()
+                                    output.write(bytes,0,n);remaining-=n
+                                }
+                            }
+                        }
+                    }
+                    if(digest!=member.sha||output.channel.size()!=member.length)
+                        throw IOException("Selected EPUB chapter differs from its verified original")
+                    output.flush()
+                    // The same private immutable descriptor is re-read in
+                    // sequence, never handed to concurrent parser passes.
+                    fun open():InputStream{
+                        active(stop);staged.channel.position(0)
+                        return object:FilterInputStream(staged){override fun close(){}}
+                    }
+                    return body(::open)
+                }
+            }
+        }finally{if(!anonymous)file.delete()}
     }
 
     fun read(context:Context,item:NexusRegistry.Item,scope:Scope,member:Member,stop:()->Boolean):ByteArray {
         active(stop)
         return NexusCloudRetention.readSelectedRange(context,item,scope.remote){handle->
             active(stop)
-            SeekableZip(handle).use{zip->
+            // Exact-member mode scans the validated central directory in
+            // bounded windows without retaining unrelated names/entries.
+            SeekableZip.exactMember(handle,member.exactName).use{zip->
                 val entry=zip.getEntry(member.exactName)?:throw IOException("EPUB chapter unavailable")
                 zip.getInputStream(entry).use{
                     markup(entry,member.exactName,member.length,member.crc,member.sha,it,stop)
