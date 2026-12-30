@@ -565,6 +565,10 @@ object NexusFileDetails {
             text="Optional: what was this use for?";isAllCaps=false;isEnabled=false
             ratingContent.addView(this,design.lp(activity))
         }else null
+        val featureButton=if((panel==null||ratingOnly)&&!specialistTools)android.widget.Button(activity).apply{
+            text="Rate a specific feature";isAllCaps=false;isEnabled=false
+            ratingContent.addView(this,design.lp(activity))
+        }else null
         var uploadButton:android.widget.Button?=null
         // Gallery's ordinary surface must not mount the historical toolbox.
         // The underlying specialist functions remain available to their own
@@ -1098,8 +1102,66 @@ object NexusFileDetails {
                         }
                     }.setNegativeButton("Cancel",null).show()
             }
+            featureButton?.setOnClickListener{
+                val identity=target?:return@setOnClickListener
+                val sha=identity.sha?:return@setOnClickListener
+                featureButton.isEnabled=false
+                reads.launch{
+                    val w=runCatching{NexusMetadataRead.read{NexusPreferenceEvidence.verifiedLibraryDescriptor(activity,sha,requireCurrent=true)}}.getOrNull()
+                    if(!visible()||activity.isFinishing||activity.isDestroyed)return@launch
+                    featureButton.isEnabled=true
+                    if(w==null||w.domain.equals("Library",true)){status.text="Feature assessment pending · reopen when original is verified";kotlinx.coroutines.runInterruptible(kotlinx.coroutines.Dispatchers.IO){queueAssessment(activity,identity)};return@launch}
+                    val excluded=setOf("rating","score","technical-quality","classification","content-rating","identification-confidence","reference-usefulness","methodology-compliance")
+                    val facets=w.facets.filter{it.role in setOf("observed","subject","narrative","treatment","composition","material","motion","acoustic")&&it.key !in excluded}.distinct()
+                    fun rateFeature(f:NexusPersonalUnderstanding.Facet,source:String){
+                        val number=android.widget.EditText(activity).apply{hint="−100 to +100";inputType=android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_SIGNED}
+                        fun commitFeature(score:Int?){
+                            val event="local-feature:"+java.util.UUID.randomUUID().toString();val stamp=System.currentTimeMillis()
+                            featureButton.isEnabled=false
+                            worker.execute{
+                                val result=runCatching{
+                                    val current=identify(activity,uri,type)
+                                    check(current.sha==sha&&current.remote==identity.remote&&current.cloudModified==identity.cloudModified&&current.localSource==identity.localSource){"Original changed"}
+                                    val a=NexusPersonalUnderstanding.authorityState(activity)
+                                    NexusPersonalUnderstanding.recordExactLibraryFeatureRating(activity,w.domain,emptyMap(),sha,f,source,score,event,stamp,
+                                        a.getLong("revision"),a.getString("knowledgeAuthority")){exact->NexusPreferenceEvidence.verifiedLibraryDescriptor(activity,exact,requireCurrent=true)}
+                                    NexusPreferenceEvidence.nudge(activity);NexusLibraryPreferenceProjection.mark(activity,sha)
+                                }
+                                activity.runOnUiThread{
+                                    if(!visible()||activity.isFinishing||activity.isDestroyed)return@runOnUiThread
+                                    featureButton.isEnabled=true
+                                    status.text=if(result.isSuccess)"Feature judgement saved · whole-work rating unchanged" else "Feature judgement not saved · reopen to retry"
+                                }
+                            }
+                        }
+                        val d=AlertDialog.Builder(activity).setTitle(f.value).setMessage("Personal appreciation of this specific feature only").setView(number)
+                            .setNegativeButton("Cancel",null).setNeutralButton("Clear",null).setPositiveButton("Save",null).create()
+                        d.setOnShowListener{
+                            d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+                                val value=number.text.toString().toIntOrNull()
+                                if(value==null||!PersonalRating.isScore(value)){number.error="Enter −100 to +100";return@setOnClickListener}
+                                d.dismiss();commitFeature(value)
+                            }
+                            d.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener{d.dismiss();commitFeature(null)}
+                        };d.show()
+                    }
+                    val choices=(facets.map{"${it.key}: ${it.value}"}+"Describe another feature…").toTypedArray()
+                    AlertDialog.Builder(activity).setTitle("Which feature?").setItems(choices){_,i->
+                        if(i<facets.size)rateFeature(facets[i],"verified-facet")
+                        else{
+                            val field=android.widget.EditText(activity).apply{hint="Feature you want to judge";isSingleLine=true}
+                            val d=AlertDialog.Builder(activity).setTitle("Describe the feature").setView(field).setNegativeButton("Cancel",null).setPositiveButton("Continue",null).create()
+                            d.setOnShowListener{d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+                                val value=field.text.toString().trim()
+                                if(value.isEmpty()||value.any{it.code<32}){field.error="Describe a specific feature";return@setOnClickListener}
+                                d.dismiss();rateFeature(NexusPersonalUnderstanding.Facet("observed","feature",value),"owner-described")
+                            }};d.show()
+                        }
+                    }.setNegativeButton("Cancel",null).show()
+                }
+            }
             fun loadRating(){
-                purposeButton?.isEnabled=false
+                purposeButton?.isEnabled=false;featureButton?.isEnabled=false
                 status.setOnClickListener(null)
                 status.text="Reading personal rating…"
                 reads.launch{
@@ -1111,7 +1173,7 @@ object NexusFileDetails {
                         }
                         if(!visible()||activity.isFinishing||activity.isDestroyed)return@launch
                         target=identity
-                        purposeButton?.isEnabled=identity.sha!=null
+                        purposeButton?.isEnabled=identity.sha!=null;featureButton?.isEnabled=identity.sha!=null
                         showSuggestion(identity,scores.conflict||PersonalRating.isScore(scores.manual))
                         val displayed=scores.manual.takeIf(PersonalRating::isScore)
                         slider.progress=(displayed?:0)-PersonalRating.MIN

@@ -18,6 +18,14 @@ class NexusWritingMemoryTest {
         val candidates=listOf(passage(2,"彼女は赤い宝石を隠した"),passage(3,"昨日の会議は終わった"))
         assertEquals(listOf(2),NexusWritingMemory.select(query,candidates,1000).map{it.section})
     }
+    @Test fun unsegmentedThaiAndHangulMatchDifferentContainingPassages(){
+        for((term,context,other) in listOf(
+            Triple("แผนที่","เขาเก็บแผนที่ไว้ในกระเป๋า","อาหารเย็นเสร็จแล้ว"),
+            Triple("비밀지도","그녀는비밀지도를숨겼다","오늘저녁식사를했다"))){
+            val candidates=listOf(passage(2,context),passage(3,other))
+            assertEquals(listOf(2),NexusWritingMemory.select(NexusWritingMemory.profile(term),candidates,1000).map{it.section})
+        }
+    }
     @Test fun exactExcerptMustMatchFullVerifiedSourceAndUnicodeBoundaries(){
         fun digest(bytes:ByteArray)=java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString(""){(it.toInt()and 255).toString(16).padStart(2,'0')}
         val text="before 星海 after";val original=text.toByteArray(Charsets.UTF_8);val sha=digest(original)

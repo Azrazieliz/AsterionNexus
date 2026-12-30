@@ -46,14 +46,20 @@ fn continuity_excerpt(s:&str,n:usize,opening:bool)->&str{
 // retrieval ranking uses actual observed token frequencies; byte boundaries
 // remain independently checkable against the retained original section.
 fn lexical_terms(text:&str,mut visit:impl FnMut(usize,usize,String)){
-    let cjk=|ch:char|matches!(ch as u32,0x3040..=0x30ff|0x3400..=0x9fff|0x20000..=0x3134f);
+    // Exact adjacent scalar pairs for scripts in which whitespace is
+    // not a reliable word boundary. This is a retrieval heuristic, not
+    // language identification or a transliteration.
+    let unsegmented=|ch:char|matches!(ch as u32,
+        0x3040..=0x30ff|0x3400..=0x9fff|0x20000..=0x3134f|
+        0x1100..=0x11ff|0x3130..=0x318f|0xa960..=0xa97f|0xac00..=0xd7ff|
+        0x0e00..=0x0eff|0x1780..=0x17ff|0x19e0..=0x19ff|0x1000..=0x109f|0xaa60..=0xaa7f|0xa9e0..=0xa9ff);
     let normalized=|word:&str|word.to_lowercase().nfc().collect::<String>();
     let mut start=None;
     for (offset,ch) in text.char_indices().chain(std::iter::once((text.len(),' '))){
         if ch.is_alphanumeric()||is_combining_mark(ch){start.get_or_insert(offset);}
         else if let Some(from)=start.take(){
             let word=&text[from..offset];
-            if word.chars().any(cjk){
+            if word.chars().any(unsegmented){
                 let mut chars=word.char_indices().peekable();
                 while let Some((a,_))=chars.next(){
                     if let Some(&(b,ch))=chars.peek(){let z=b+ch.len_utf8();visit(from+a,from+z,normalized(&word[a..z]));}
@@ -1703,6 +1709,19 @@ mod tests{
         let source="昨日の会議は終わった。彼女は赤い宝石を隠した。夕食を食べた。";
         let (_,part)=relevant_excerpt(source,"赤い宝石",24,&mut b)?;
         assert!(part.contains("赤い宝石"));Ok(())
+    }
+    #[test]
+    fn automatic_memory_uses_pairs_in_thai_and_hangul()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits::default(),&cancel);
+        for (source,query) in [
+            ("อาหารเย็นเสร็จแล้ว เขาเก็บแผนที่ไว้ในกระเป๋า แล้วกลับบ้าน","แผนที่"),
+            ("오늘저녁식사를했다. 그녀는비밀지도를숨겼다. 집으로갔다.","비밀지도")
+        ]{
+            let (offset,literal)=relevant_excerpt(source,query,27,&mut b)?;
+            assert!(literal.contains(query));assert_eq!(&source[offset..offset+literal.len()],literal);
+        }
+        Ok(())
     }
     #[test]
     fn automatic_memory_matches_canonically_equivalent_words_without_rewriting_source()->Result<()>{

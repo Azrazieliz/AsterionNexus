@@ -96,9 +96,24 @@ internal object NexusPersonalUnderstanding {
     private fun contrastFacets(w:Work)=w.facets.filter(::contrastAxis).groupBy{family(it)}
         .values.mapNotNull{it.singleOrNull()}
     private val visualDomains=setOf("artworks","cosplays","3d assets")
+    // Explicit measured narrative, motion and acoustic axes can be shared
+    // across genuinely different media. A generic name/genre/style does
+    // not imply the same measured concept (e.g. prose "lighting" versus
+    // image lighting). Existing visual treatment remains visual-only.
+    private fun typedCrossMedia(f:Facet)=f.role in setOf("narrative","motion","acoustic")
     private fun transferable(f:Facet)=contrastAxis(f)&&(
-        f.role in setOf("treatment","composition","material")||
+        typedCrossMedia(f)||f.role in setOf("treatment","composition","material")||
         f.role=="observed"&&f.key in setOf("style","composition","material","form"))
+    private fun transferEligible(domain:String,f:Facet)=transferable(f)&&(domain in visualDomains||typedCrossMedia(f))
+    private fun transferCompatible(a:String,b:String,f:Facet)=a!=b&&transferEligible(a,f)&&transferEligible(b,f)
+    private fun transferDomains(db:SQLiteDatabase,domain:String,f:Facet):List<String>{
+        if(!transferEligible(domain,f))return emptyList()
+        if(!typedCrossMedia(f))return (visualDomains-domain).sorted()
+        // Discover only domains retaining this exact typed family, never
+        // map disparate or unknown label systems through a generic word.
+        return db.rawQuery("SELECT DISTINCT domain FROM knowledge_terms WHERE family=? AND domain<>? ORDER BY domain",
+            arrayOf(family(f),domain)).use{q->buildList{while(q.moveToNext())add(q.getString(0))}}
+    }
     private fun contrastTerm(f:Facet)="contrast:"+family(f)
     private fun transferTerm(f:Facet)="transfer:"+family(f)
     private fun sharedRepresentationTerm(key:String)="shared-native:"+key
@@ -106,14 +121,14 @@ internal object NexusPersonalUnderstanding {
         w.representations.forEach{add(sharedRepresentationTerm(vectorTerm(it)))}
         for(f in contrastFacets(w)) {
             add(contrastTerm(f))
-            if(w.domain in visualDomains&&transferable(f))add(transferTerm(f))
+            if(transferEligible(w.domain,f))add(transferTerm(f))
         }
     }
 
     private const val PROPOSITION_PREFIX="qualitative-proposition:"
     private fun propositionFacet(f:Facet):Facet {
         require(f.role.isNotBlank()&&f.key.isNotBlank()&&f.value.isNotBlank()&&!norm(f.role).startsWith(PROPOSITION_PREFIX))
-        require(listOf(f.role,f.key,f.value).all{v->v.none{it.code<32}})
+        require(listOf(f.role,f.key).all{v->v.none{it.code<32}}&&f.value.none{it.code<32&&it !in "\t\n\r"})
         return Facet(PROPOSITION_PREFIX+norm(f.role),norm(f.key),f.value.trim())
     }
     private fun isProposition(f:Facet)=f.role.startsWith(PROPOSITION_PREFIX)
@@ -176,6 +191,7 @@ internal object NexusPersonalUnderstanding {
         }
         private fun ensureContrastIndex(db:SQLiteDatabase){
             db.execSQL("CREATE INDEX IF NOT EXISTS knowledge_term_family ON knowledge_terms(domain,family,revision DESC,term)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS knowledge_term_cross_family ON knowledge_terms(family,domain,term)")
         }
         private fun refreshContrastDependencies(db:SQLiteDatabase){
             val related=linkedSetOf<Pair<String,String>>()
@@ -183,7 +199,7 @@ internal object NexusPersonalUnderstanding {
                 while(q.moveToNext()){
                     val d=q.getString(0);val f=parseTerm(q.getString(1))
                     if(contrastAxis(f))related.add(d to contrastTerm(f))
-                    if(d in visualDomains&&transferable(f))for(other in visualDomains-d)related.add(other to transferTerm(f))
+                    for(other in transferDomains(db,d,f))related.add(other to transferTerm(f))
                 }
             }
             if(related.isEmpty())return
@@ -197,7 +213,7 @@ internal object NexusPersonalUnderstanding {
             ensureContextIndex(db)
             // v6 already performed the one authorized signed-scale reset.
             // New model dependencies must never reset ratings a second time.
-            if(oldVersion>=6)return
+            if(oldVersion>=6){ensureContrastIndex(db);return}
             ensureWithdrawalIndex(db)
             if(oldVersion>=3){ensureContrastIndex(db);refreshContrastDependencies(db);resetOldRatingEvidence(db);return}
             // Published v1 editions evolved before the schema version
@@ -514,7 +530,7 @@ internal object NexusPersonalUnderstanding {
             val related=family(observed)
             if(contrastAxis(observed))db.execSQL("INSERT OR REPLACE INTO changed(domain,term,revision) VALUES(?,?,?)",
                 arrayOf<Any>(domain,contrastTerm(observed),r))
-            if(domain in visualDomains&&transferable(observed))for(other in visualDomains-domain){
+            for(other in transferDomains(db,domain,observed)){
                 db.execSQL("INSERT OR REPLACE INTO changed(domain,term,revision) VALUES(?,?,?)",
                     arrayOf<Any>(other,transferTerm(observed),r))
             }
@@ -635,9 +651,40 @@ internal object NexusPersonalUnderstanding {
             r
         }
     }
+    /** A real earlier judgement may arrive after an asynchronous usage
+     * sample. That sample cannot help train this or a later judgement.
+     * Remove only the affected factual representation, preserving its
+     * immutable event and the actual rating/descriptor correction. */
+    private fun invalidatePostFeedbackUsage(db:SQLiteDatabase,id:String,revision:Long,feedbackAt:Long){
+        val current=last(db,id)?:return
+        for(v in current.representations.filter{it.space.startsWith("owner-usage-factual:")}){
+            val slot="vector:"+id+":"+vectorTerm(v)
+            val stamp=db.rawQuery("SELECT stamp FROM events WHERE slot=? AND kind='representation' AND active=1",arrayOf(slot)).use{q->if(q.moveToFirst())q.getLong(0)else null}
+            if(stamp!=null&&feedbackAt>0&&stamp<feedbackAt)continue
+            db.execSQL("UPDATE events SET active=0 WHERE slot=? AND kind='representation' AND active=1",arrayOf(slot))
+            db.execSQL("UPDATE slot_state SET revision=? WHERE slot=?",arrayOf<Any>(revision,slot))
+            merge(db,current.copy(representations=emptyList()),revision,feedbackAt,remove=v.space to v.revision)
+            readTermChanged(db,current.domain,vectorTerm(v),revision)
+        }
+    }
+    /** Defense for already retained work: old asynchronous receipts cannot
+     * participate in an owner-rated cohort after the actual earlier feedback. */
+    private fun preFeedbackWork(db:SQLiteDatabase,w:Work,ratingStamp:Long):Work{
+        if(w.representations.none{it.space.startsWith("owner-usage-factual:")})return w
+        val id=workKey(w)
+        val earliest=db.rawQuery("""SELECT MIN(stamp) FROM events WHERE kind='rating' AND
+            (work=? OR work IN (SELECT alias FROM rating_aliases WHERE exact_work=?))""",arrayOf(id,id)).use{q->
+            if(q.moveToFirst()&&!q.isNull(0))minOf(ratingStamp,q.getLong(0))else ratingStamp}
+        return w.copy(representations=w.representations.filter{v->
+            if(!v.space.startsWith("owner-usage-factual:"))true else earliest>0&&db.rawQuery(
+                "SELECT 1 FROM events WHERE slot=? AND kind='representation' AND active=1 AND stamp<? LIMIT 1",
+                arrayOf("vector:"+id+":"+vectorTerm(v),earliest.toString())).use{it.moveToFirst()}
+        })
+    }
     fun recordRating(c:Context,work:Work,score:Int?,eventId:String,observedAt:Long):Long {
         val w=canonical(work.copy(representations=emptyList()));val id=workKey(w)
         return submit(c,eventId,observedAt,"rating","rating:"+id,w.domain,id,score,workJson(w)){db,r,effective->
+            invalidatePostFeedbackUsage(db,id,r,observedAt)
             if(effective){val next=merge(db,w,r,observedAt,true);changed(db,next,r)}
         }
     }
@@ -660,6 +707,7 @@ internal object NexusPersonalUnderstanding {
                 // A later/replayed genuine source event refers to that
                 // same immutable revision. Route it directly to the exact
                 // owner slot; never reactivate the opaque alias.
+                invalidatePostFeedbackUsage(db,id,r,observedAt)
                 if(effective){val next=merge(db,w,r,observedAt,true);changed(db,next,r)}
                 return@submit
             }
@@ -678,6 +726,9 @@ internal object NexusPersonalUnderstanding {
             db.execSQL("UPDATE events SET active=0 WHERE slot=? AND active=1",arrayOf(oldSlot))
             db.execSQL("UPDATE slot_state SET revision=? WHERE slot=?",arrayOf<Any>(r,oldSlot))
             last(db,aliasId)?.let{changed(db,it,r)}
+            val earliest=db.rawQuery("SELECT MIN(stamp) FROM events WHERE work=? AND kind='rating'",arrayOf(aliasId)).use{q->
+                if(q.moveToFirst()&&!q.isNull(0))minOf(observedAt,q.getLong(0))else observedAt}
+            invalidatePostFeedbackUsage(db,id,r,earliest)
             if(effective){val next=merge(db,w,r,observedAt,true);changed(db,next,r)}
         }
     }
@@ -840,7 +891,13 @@ internal object NexusPersonalUnderstanding {
         // turn a retrospective observation into pre-feedback evidence.
         if(hasRatingHistory(db,id)||db.rawQuery("SELECT 1 FROM rating_aliases a JOIN events e ON e.work=a.alias AND e.kind='rating' WHERE a.exact_work=? LIMIT 1",arrayOf(id)).use{it.moveToFirst()})return@write false
         if(last(db,id)?.representations?.any{it.space==v.space&&it.revision==v.revision}==true)return@write false
-        recordRepresentation(c,w,v,"exact-usage:"+sha(id+"|"+v.space+"|"+v.revision),observedAt)
+        // A custody retraction is not replaced by the same historical
+        // observation. A subsequent actual visit may establish a new sample.
+        val priorStamp=db.rawQuery("SELECT stamp FROM slot_state WHERE slot=?",arrayOf("vector:"+id+":"+vectorTerm(v))).use{q->if(q.moveToFirst())q.getLong(0)else null}
+        if(priorStamp!=null&&observedAt<=priorStamp)return@write false
+        val event="exact-usage:"+sha(id+"|"+v.space+"|"+v.revision+"|"+v.receipt)
+        if(db.rawQuery("SELECT 1 FROM events WHERE id=?",arrayOf(event)).use{it.moveToFirst()})return@write false
+        recordRepresentation(c,w,v,event,observedAt)
         true
     }
     fun retractRepresentation(c:Context,work:Work,space:String,revision:String,eventId:String,observedAt:Long,
@@ -889,7 +946,7 @@ internal object NexusPersonalUnderstanding {
      * factual classifier result. A verified facet retains its source context. */
     fun recordExactLibraryFeatureRating(c:Context,domain:String,context:Map<String,String>,sourceSha:String,feature:Facet,
         featureSource:String,score:Int?,eventId:String,observedAt:Long,expectedRevision:Long,authority:String,resolve:(String)->Work?):Long {
-        require(eventId.startsWith("control:")&&rawSha.matches(sourceSha)&&observedAt>0&&(score==null||PersonalRating.isScore(score)))
+        require((eventId.startsWith("control:")||eventId.startsWith("local-feature:"))&&rawSha.matches(sourceSha)&&observedAt>0&&(score==null||PersonalRating.isScore(score)))
         val f=canonical(feature);val d=norm(domain);val scope=canonicalContext(context);val id="sha:$sourceSha"
         require(featureSource in setOf("verified-facet","owner-described")&&d!="library")
         require(f.role in setOf("observed","subject","narrative","treatment","composition","material","motion","acoustic")&&
@@ -926,7 +983,7 @@ internal object NexusPersonalUnderstanding {
                     // a previously recognized feature needn't be recognized now.
                     prior.first.getString("featureReceipt")
                 }
-                featureSource=="owner-described"->"owner-confirmed-control"
+                featureSource=="owner-described"->if(eventId.startsWith("local-feature:"))"owner-confirmed-nexus" else "owner-confirmed-control"
                 f in w.facets->"exact-current-descriptor:"+sha(workJson(w).toString())
                 else->db.rawQuery("SELECT facets,receipt FROM observed_facets WHERE work=? AND domain=?",arrayOf(id,d)).use{q->
                     var proof:String?=null
@@ -1069,7 +1126,7 @@ internal object NexusPersonalUnderstanding {
      * whole-work score, automatic intake, mere ownership, or a preference
      * label for the selected work's every characteristic. Stable outbox
      * events supersede repeated choices of the same scoped catalogue work. */
-    internal fun recordAcquisitionChoice(c:Context,work:Work,eventId:String,observedAt:Long):Long{
+    internal fun recordAcquisitionChoice(c:Context,work:Work,eventId:String,observedAt:Long,expectedAuthority:String?=null):Long{
         require(eventId.matches(Regex("acquisition-choice:[a-f0-9]{64}"))&&observedAt>0)
         val w=canonical(work.copy(representations=emptyList()))
         val scope=canonicalContext(w.context+("purpose" to "acquisition"))
@@ -1078,7 +1135,7 @@ internal object NexusPersonalUnderstanding {
         return submit(c,eventId,observedAt,"proposition","acquisition-choice:"+sha(w.domain+term(prop)+JSONObject(scope)),
             w.domain,"",null,JSONObject().put("facet",facetJson(original)).put("context",JSONObject(scope))
                 .put("affirmed",true).put("provenance","owner-explicit-download-selection")
-                .put("selectedWork",workJson(w))){db,r,effective->
+                .put("selectedWork",workJson(w)),expectedAuthority=expectedAuthority){db,r,effective->
             if(effective){
                 changedFacet(db,w.domain,prop,r)
                 // Distinct namespace, never admitted to numeric feature,
@@ -1181,7 +1238,7 @@ internal object NexusPersonalUnderstanding {
         }.getOrDefault(false)
         require((eventId.startsWith("control:")||local)&&rawSha.matches(sourceSha)&&observedAt>0&&action in NexusConsumptionPreference.actions&&purpose in NexusConsumptionPreference.purposes)
         val d=norm(domain);val scope=canonicalContext(context);val id="sha:$sourceSha"
-        require(d!="library"&&d.isNotBlank()&&(reason==null||reason.length<=512&&reason.none{it.code<32}))
+        require(d!="library"&&d.isNotBlank()&&(reason==null||reason.none{it.code<32&&it !in "\t\n\r"}))
         val slot="consumption-purpose:"+id+":"+sha(JSONObject(scope).toString())
         fun replay(db:SQLiteDatabase):Long?=db.rawQuery("SELECT revision,stamp,kind,domain,slot,payload FROM events WHERE id=?",arrayOf(eventId)).use{q->
             if(!q.moveToFirst())null else {
@@ -1287,7 +1344,7 @@ internal object NexusPersonalUnderstanding {
                 // this eligibility check; never walk its entire pixel set.
                 val representative=linkedMapOf<String,Example>()
                 while(q.moveToNext()){
-                    val w=work(JSONObject(q.getString(0)))
+                    val w=preFeedbackWork(db,work(JSONObject(q.getString(0))),q.getLong(3))
                     if(w.representations.isNotEmpty()&&w.context.isEmpty())representative.putIfAbsent(w.cohort,Example(w,q.getInt(1),q.getString(2),q.getLong(3)))
                 }
                 representative.values.toList()
@@ -1301,8 +1358,8 @@ internal object NexusPersonalUnderstanding {
             space==null||r.space==space&&r.revision==revision}}?:return false
         val probe=sample.work.copy(identity="study-probe",cohort="study-unbound",
             representations=sample.work.representations.filter{space==null||it.space==space&&it.revision==revision})
-        val foreign=read(c){db->sharedMediaExamples(db,probe)}
-        return Transfer.canStudyShared(probe,samples,foreign)
+        val evidence=read(c){db->sharedMediaExamples(db,probe) to ordinalExamples(db,probe)}
+        return Transfer.canStudyOrdinal(probe,samples,evidence.second)||Transfer.canStudyShared(probe,samples,evidence.first)
     }
     /** Bounded current owner-rated complete-book representation population,
      * using retained observation receipts only. No book text, re-parsing,
@@ -1879,18 +1936,19 @@ internal object NexusPersonalUnderstanding {
             synchronized(ordinalFits){ordinalFits[key]=accepted}
             return accepted
         }
-        /** Cross-medium treatment evidence is only a centered contrast
-         * from independently rated works within its own source medium.
-         * Exact observed axes only; character, artist and generic tags never
-         * cross domain. Target held-out ratings decide whether it transfers. */
+        /** Cross-medium evidence is a centered contrast of one actual typed
+         * axis measured in each source medium. Exact shared semantics only;
+         * character, artist and generic tags never cross domain. Independent
+         * target held-out ratings decide whether it transfers. */
         private fun crossMediaSignal(query:Work,source:List<Example>,excluded:Set<String>):OrdinalSignal? {
-            if(query.domain !in visualDomains)return null
-            val axes=contrastFacets(query).filter(::transferable)
-            val available=source.filter{it.work.domain in visualDomains&&it.work.domain!=query.domain&&
+            val axes=contrastFacets(query).filter{transferEligible(query.domain,it)}
+            if(axes.isEmpty())return null
+            val available=source.filter{it.work.domain!=query.domain&&
                 it.work.identity!=query.identity&&it.work.cohort!=query.cohort&&it.work.cohort !in excluded&&
                 contextApplies(it.work.context,query.context)}
             val effects=mutableListOf<Double>();val refs=mutableListOf<String>()
-            for((_,medium) in available.groupBy{it.work.domain})for(axis in axes){
+            for((domain,medium) in available.groupBy{it.work.domain})for(axis in axes){
+                if(!transferCompatible(query.domain,domain,axis))continue
                 val positive=mutableMapOf<String,MutableList<Example>>()
                 val alternate=mutableMapOf<String,MutableList<Example>>()
                 for(e in medium){
@@ -2269,6 +2327,58 @@ internal object NexusPersonalUnderstanding {
                     Locale.ROOT,fitted.sealedCohorts,fitted.targetCohorts,fitted.error,fitted.neutralError,fitted.targetOnlyError,fitted.sourceCohorts)),
                 fitted.references,family="native-shared-space-calibrated")
         }
+        private data class OrdinalBank(val representation:Representation,val target:List<Example>,
+            val scope:Map<String,String>,val choices:List<NexusOrdinalNativeResponse.Choice>){
+            val targetCohorts get()=target.map{it.work.cohort}.distinct().size
+        }
+        private fun ordinalBank(query:Work,rows:List<Example>,pairs:List<OrdinalExample>):OrdinalBank?{
+            if(query.representations.isEmpty()||pairs.isEmpty())return null
+            val own=rows.filter{it.work.domain==query.domain&&contextApplies(it.work.context,query.context)}
+            val excluded=own.map{it.work.cohort}.toSet()+query.cohort
+            val identities=own.map{it.work.identity}.toSet()+query.identity
+            val banks=mutableListOf<OrdinalBank>()
+            for(r in query.representations){
+                val key=space(r)
+                for((scope,target)in own.filter{representation(it.work,key)!=null}.groupBy{it.work.context}){
+                    if(target.map{it.work.cohort}.distinct().size<3)continue
+                    val choices=pairs.mapNotNull{p->
+                        if(p.preferred.domain!=query.domain||p.other.domain!=query.domain||
+                            p.preferred.cohort in excluded||p.other.cohort in excluded||
+                            p.preferred.identity in identities||p.other.identity in identities||
+                            !contextApplies(p.context,scope)||!contextApplies(p.preferred.context,scope)||
+                            !contextApplies(p.other.context,scope))return@mapNotNull null
+                        val a=representation(p.preferred,key)?:return@mapNotNull null
+                        val b=representation(p.other,key)?:return@mapNotNull null
+                        NexusOrdinalNativeResponse.Choice(p.event,p.preferred.cohort,p.other.cohort,a.values,b.values)
+                    }
+                    if(choices.size>=3)banks+=OrdinalBank(r,target,scope,choices)
+                }
+            }
+            // One applicable exact producer space chosen by coverage alone.
+            val sorted=banks.sortedWith(compareByDescending<OrdinalBank>{it.scope.size}
+                .thenByDescending{it.targetCohorts}.thenByDescending{bank->bank.choices.flatMap{listOf(it.preferredCohort,it.otherCohort)}.distinct().size}
+                .thenBy{it.representation.space}.thenBy{it.representation.revision})
+            val chosen=sorted.firstOrNull()?:return null
+            if(sorted.any{it.scope.size==chosen.scope.size&&it.scope!=chosen.scope&&
+                !contextApplies(it.scope,chosen.scope)&&!contextApplies(chosen.scope,it.scope)})return null
+            return chosen
+        }
+        private fun sparseOrdinalEstimate(query:Work,rows:List<Example>,pairs:List<OrdinalExample>,revision:Long):Estimate?{
+            val bank=ordinalBank(query,rows,pairs)?:return null
+            val result=NexusSharedRepresentationTransfer.estimateOrdinal(sharedRows(bank.target,bank.representation),
+                bank.choices,bank.representation.values)?:return null
+            if(!result.independentlyQualified)return null
+            return Estimate(result.rating.roundToInt().coerceIn(-100,100),
+                result.confidence*(if(bank.scope==query.context)1.0 else 0.75),revision,result.targetCohorts,
+                "Actual independent ordinal choices in "+bank.representation.space+
+                    (": %d sealed numerical target cohorts (of %d), error %.1f (neutral %.1f; target-only %.1f); %d independently observed pair choices. No numerical vote inferred from a choice.".format(
+                        Locale.ROOT,result.sealedCohorts,result.targetCohorts,result.error,result.neutralError,result.targetOnlyError,result.sourceCohorts)),
+                result.references,family="native-ordinal-sealed-calibration")
+        }
+        internal fun canStudyOrdinal(query:Work,rows:List<Example>,pairs:List<OrdinalExample>):Boolean{
+            val bank=ordinalBank(query,rows,pairs)?:return false
+            return NexusSharedRepresentationTransfer.admitsOrdinalStudy(sharedRows(bank.target,bank.representation),bank.choices)
+        }
         internal fun canStudyShared(query:Work,rows:List<Example>,foreign:List<Example>):Boolean{
             val bank=sharedBank(query,rows,foreign)?:return false
             return NexusSharedRepresentationTransfer.admitsStudy(sharedRows(bank.target,bank.representation),
@@ -2279,6 +2389,7 @@ internal object NexusPersonalUnderstanding {
             sharedMedia:List<Example> = emptyList()):Estimate? {
             val eligible=rows.filter{it.work.identity!=query.identity&&it.work.cohort!=query.cohort&&compatible(query,it.work)}.sortedBy{it.event}
             fun independentlyObserved()=observedEstimate(query,eligible,revision)
+                ?:sparseOrdinalEstimate(query,eligible,pairs,revision)
                 ?:sharedEstimate(query,eligible,sharedMedia,revision)?:smallEstimate(query,eligible,revision)
             val selected=qualify(eligible)?:return independentlyObserved()
             // A qualified interaction still abstains if this particular
@@ -2347,7 +2458,9 @@ internal object NexusPersonalUnderstanding {
             val cohorts=hashSetOf<String>()
             buildList{while(size<limit&&q.moveToNext()){
                 val descriptor=work(JSONObject(q.getString(5)));val cohort=q.getString(1)
-                if(descriptor.identity==w.identity||descriptor.cohort!=cohort||!contextApplies(descriptor.context,w.context)||!cohorts.add(cohort))continue
+                if(descriptor.identity==w.identity||descriptor.cohort!=cohort||!contextApplies(descriptor.context,w.context))continue
+                if(key.startsWith("representation:")&&preFeedbackWork(db,descriptor,q.getLong(4)).representations.none{vectorTerm(it)==key})continue
+                if(!cohorts.add(cohort))continue
                 add(NexusPreferenceEvidenceSampling.RatedOriginal(q.getString(0),cohort,q.getInt(2),q.getString(3),q.getLong(4)))
             }}
         }
@@ -2370,7 +2483,7 @@ internal object NexusPersonalUnderstanding {
                 val actual=observedValue(descriptor,f)?:continue
                 if(descriptor.identity==w.identity||descriptor.cohort!=cohort||cohort in cohorts||
                     !contextApplies(descriptor.context,w.context)||actual==f.value||observedTerm!=term(f.copy(value=actual)))continue
-                if(!admit(Example(descriptor,q.getInt(2),q.getString(3),q.getLong(4))))continue
+                if(!admit(Example(preFeedbackWork(db,descriptor,q.getLong(4)),q.getInt(2),q.getString(3),q.getLong(4))))continue
                 val novel=observedTerm !in terms
                 if(!novel&&repeats.size>=limit)continue
                 val row=NexusPreferenceEvidenceSampling.RatedOriginal(q.getString(0),cohort,q.getInt(2),q.getString(3),q.getLong(4))
@@ -2386,7 +2499,7 @@ internal object NexusPersonalUnderstanding {
         contrast:List<List<NexusPreferenceEvidenceSampling.RatedOriginal>>,budget:Int):List<Example> =
         NexusPreferenceEvidenceSampling.select(buckets,contrast,budget){row->
             last(db,row.id)?.takeIf{it.identity!=w.identity&&it.cohort!=w.cohort&&it.cohort==row.cohort&&
-                contextApplies(it.context,w.context)}?.let{Example(it,row.score,row.event,row.stamp)}
+                contextApplies(it.context,w.context)}?.let{Example(preFeedbackWork(db,it,row.stamp),row.score,row.event,row.stamp)}
         }
     private fun examples(db:SQLiteDatabase,w:Work):List<Example> {
         val bucket=keys(w).distinct().map{ratedBucket(db,w.domain,it,w,64)}
@@ -2394,12 +2507,14 @@ internal object NexusPersonalUnderstanding {
         return samples(db,w,bucket,contrast,96)
     }
     private fun crossMediaExamples(db:SQLiteDatabase,w:Work):List<Example> {
-        if(w.domain !in visualDomains)return emptyList()
-        val axes=contrastFacets(w).filter(::transferable)
+        val axes=contrastFacets(w).filter{transferEligible(w.domain,it)}
         if(axes.isEmpty())return emptyList()
-        return (visualDomains-w.domain).sorted().flatMap{domain->
-            val same=axes.map{ratedBucket(db,domain,term(it),w,16)}
-            val alternatives=axes.map{ratedFamilyBucket(db,domain,it,w,32)}
+        val applicable=linkedMapOf<String,MutableList<Facet>>()
+        for(axis in axes)for(domain in transferDomains(db,w.domain,axis))
+            applicable.getOrPut(domain){mutableListOf()}.add(axis)
+        return applicable.entries.sortedBy{it.key}.flatMap{(domain,sharedAxes)->
+            val same=sharedAxes.map{ratedBucket(db,domain,term(it),w,16)}
+            val alternatives=sharedAxes.map{ratedFamilyBucket(db,domain,it,w,32)}
             samples(db,w,same,alternatives,32)
         }.distinctBy{it.event}
     }
@@ -2619,8 +2734,9 @@ internal object NexusPersonalUnderstanding {
     private fun predictionInput(db:SQLiteDatabase,query:Work,rev:Long,includeConsumption:Boolean=true):PredictionInput {
         val rows=examples(db,query)
         val useful=rows.map{it.work.cohort}.distinct().size>=8
+        val sparseNative=rows.map{it.work.cohort}.distinct().size>=3&&query.representations.isNotEmpty()
         return PredictionInput(query,rows,rev,familiarity(db,query),
-            if(useful)ordinalExamples(db,query)else emptyList(),if(useful)featureConstraints(db,query)else FeaturePool(emptyList()),
+            if(useful||sparseNative)ordinalExamples(db,query)else emptyList(),if(useful)featureConstraints(db,query)else FeaturePool(emptyList()),
             if(useful)crossMediaExamples(db,query)else emptyList(),if(includeConsumption&&useful)consumptionStudy(db,query)else null,
             if(rows.map{it.work.cohort}.distinct().size>=3&&query.representations.isNotEmpty())sharedMediaExamples(db,query)else emptyList())
     }
@@ -3327,6 +3443,11 @@ internal object NexusPersonalUnderstanding {
                 a.refs.distinct().size==2&&b.refs.distinct().size==2}.map{b->a to b}}
                 .maxByOrNull{(a,b)->a.effect-b.effect}?:return null
             val (a,b)=pair;val examples=(a.refs+b.refs).distinct().sorted()
+            if(ctx.isNotEmpty()&&!examples.any{event->
+                db.rawQuery("SELECT work FROM events WHERE id=? AND active=1 AND kind='rating'",arrayOf(event)).use{q->
+                    q.moveToFirst()&&last(db,q.getString(0))?.context==ctx
+                }
+            })return null
             return facetJson(f).put("id","calibration:"+sha(d+k+JSONObject(ctx)+examples.joinToString(":")))
                 .put("context",JSONObject(ctx)).put("examples",JSONArray(examples))
                 .put("comparisons",JSONArray(listOf(a,b).map{pair->JSONObject()
@@ -3357,7 +3478,7 @@ internal object NexusPersonalUnderstanding {
         }
     }
     fun activeEvidenceContexts(c:Context,domain:String,afterRevision:Long,limit:Int,
-        expectedAuthority:String,expectedRevision:Long,afterEventId:String?=null):JSONObject=read(c){db->
+        expectedAuthority:String,expectedRevision:Long,afterEventId:String?=null,ratingOnly:Boolean=false):JSONObject=read(c){db->
         require(afterRevision>=0&&limit>0)
         verifyAuthority(db,expectedAuthority)
         check(revision(db)==expectedRevision){"PREFERENCE_REVISION_CONFLICT"}
@@ -3377,6 +3498,7 @@ internal object NexusPersonalUnderstanding {
                      WHERE cw.event=e.id),0)) AS effective
             FROM affected a JOIN events e ON e.id=a.id LEFT JOIN works w ON e.work=w.id
             WHERE e.active=1 AND COALESCE(w.domain,e.domain)=?
+                AND (CAST(? AS INTEGER)=0 OR e.kind='rating')
                 AND (e.kind IN ('comparison','proposition') OR
                 (e.kind IN ('rating','feature','statement') AND e.score IS NOT NULL))
             )
@@ -3385,7 +3507,7 @@ internal object NexusPersonalUnderstanding {
                 (effective=CAST(? AS INTEGER) AND CAST(? AS INTEGER)=1 AND id>?))
             ORDER BY effective,id LIMIT ?""",
             arrayOf(d,afterRevision.toString(),d,afterRevision.toString(),d,afterRevision.toString(),d,
-                expectedRevision.toString(),afterRevision.toString(),afterRevision.toString(),
+                if(ratingOnly)"1"else "0",expectedRevision.toString(),afterRevision.toString(),afterRevision.toString(),
                 if(afterEventId!=null)"1"else "0",afterEventId.orEmpty(),Math.addExact(limit,1).toString())).use{q->
             buildList{while(q.moveToNext()){
                 val p=JSONObject(q.getString(2));val w=if(q.isNull(3))null else work(JSONObject(q.getString(3)))
@@ -3421,7 +3543,7 @@ internal object NexusPersonalUnderstanding {
             buildList{while(q.moveToNext())add(q.getString(0))}
         }
     }
-    fun calibrationAgendaPage(c:Context,domain:String,cursor:CalibrationCursor,pageSize:Int):CalibrationPage?=read(c){db->
+    fun calibrationAgendaPage(c:Context,domain:String,cursor:CalibrationCursor,pageSize:Int,context:Map<String,String> = emptyMap()):CalibrationPage?=read(c){db->
         require(pageSize>0&&cursor.revision>=0)
         val d=norm(domain);val authority=evidenceIdentity(db)
         val family=(if(cursor.afterTerm!=null)cursor.revision to cursor.family else
@@ -3438,18 +3560,18 @@ internal object NexusPersonalUnderstanding {
         val visible=rows.take(pageSize)
         CalibrationPage(authority,d,CalibrationCursor(family.first,family.second,
             if(rows.size>pageSize)visible.last()else null), visible.map{k->
-            CalibrationChange(k,calibrationCandidate(db,d,k,emptyMap(),false))
+            CalibrationChange(k,calibrationCandidate(db,d,k,canonicalContext(context),false))
         })
     }
     /** Pending prompts remain only proposals, not observations. Before
      * delivery recompute the exact term against the current owner authority,
      * so changes, retractions and answered comparisons invalidate old rows. */
-    fun calibrationAgendaCurrent(c:Context,domain:String,term:String,expectedAuthority:String,expectedRevision:Long):JSONObject?=read(c){db->
+    fun calibrationAgendaCurrent(c:Context,domain:String,term:String,expectedAuthority:String,expectedRevision:Long,context:Map<String,String> = emptyMap()):JSONObject?=read(c){db->
         verifyAuthority(db,expectedAuthority)
         check(revision(db)==expectedRevision){"PREFERENCE_REVISION_CONFLICT"}
         val d=norm(domain)
         val present=db.rawQuery("SELECT 1 FROM knowledge_terms WHERE domain=? AND term=?",arrayOf(d,term)).use{it.moveToFirst()}
-        if(present)calibrationCandidate(db,d,term,emptyMap(),false)else null
+        if(present)calibrationCandidate(db,d,term,canonicalContext(context),false)else null
     }
     fun calibrationCandidates(c:Context,domain:String,context:Map<String,String> = emptyMap(),offset:Int=0,limit:Int=50,includeAddressed:Boolean=false):JSONObject=read(c){db->
         val d=norm(domain);val ctx=canonicalContext(context);val n=limit.coerceIn(1,100)

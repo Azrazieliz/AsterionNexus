@@ -59,11 +59,34 @@ internal object NexusKnowledgeAutonomy {
         query.status(series,character).apply{
             optString("namespace").takeIf(p.uuid::matches)?.let{namespace->
                 NexusKnowledgeFiles.current(c,namespace)?.let{row->
-                    val conflict=contradicted(c,row,CancellationSignal())
-                    put("revision",row.getString("revision")).put("sha256",row.getString("sha256"))
-                    put("contradicted",conflict).put("usable",!conflict)
+                    val signal=CancellationSignal()
+                    val conflict=contradicted(c,row,signal)
+                    val pin=NexusKnowledgeFiles.binding(row)
+                    val operational=try{
+                        NexusKnowledgeFiles.file(c,pin)
+                        NexusKnowledgeFiles.operationalMetadata(c,pin,signal)
+                    }catch(cancel:OperationCanceledException){throw cancel}
+                    catch(_:Exception){null}
+                    val operations=operational?.takeIf(NexusKnowledgeCapabilities::current)?.optJSONObject("signedCapabilities")
+                        ?.optJSONArray("exports")?.let{a->(0 until a.length()).map(a::getString).toSet()}.orEmpty()
+                    val recognition=operational!=null&&NexusVisualKnowledge.accepts(operational,"E08")&&
+                        operations.containsAll(setOf("character.compare","character.observations"))
+                    val association=try{
+                        NexusK07Transfer.characterLookup(c,character,series,signal,exactIds=true).singleOrNull()
+                            ?.getJSONObject("character")?.let(NexusKnowledgeQuestions::characterLink)
+                    }catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){null}
+                    val associated=association!=null&&association.namespace==pin.namespace&&association.revision==pin.revision&&
+                        association.manifest==row.optString("manifestChunk")
+                    val usable=!conflict&&associated&&recognition
+                    put("revision",pin.revision).put("sha256",pin.sha)
+                    put("contradicted",conflict).put("usable",usable)
+                    put("currentCanonicalAssociation",associated).put("workingRecognitionAvailable",recognition)
+                    put("workingArtworkAvailable",operational!=null&&NexusVisualKnowledge.accepts(operational,"E01")&&"character.appearance" in operations)
+                    put("workingVoiceAvailable",operational!=null&&NexusVisualKnowledge.accepts(operational,"E06"))
+                    put("readiness",when{conflict->"contradictory-source";!associated->"awaiting-current-association"
+                        !recognition->"awaiting-working-recognition";else->"working-recognition"})
                     if(conflict)put("state","awaiting-correction")
-                    put("independentDownstreamWitnesses",if(conflict)0 else query.witnessCount(namespace,row.getString("revision")))
+                    put("independentDownstreamWitnesses",if(usable)query.witnessCount(namespace,pin.revision) else 0)
                     put("independentAdmission",row.optBoolean("independentCreatorAdmitted")||row.optBoolean("collectionIndependentlyAdmitted"))
                 }
             }
@@ -177,6 +200,109 @@ internal object NexusKnowledgeAutonomy {
         watch?:return null
         val row=NexusK07RosterWatch.read(c,watch)?:return null
         return NexusDirectReferenceCreator.PublicRosterPlan(binding,watch,opening.identity,row.optString("locale").ifBlank{"en"})
+    }
+    /** The owner-authorized signed K07 catalogue can contain authentic
+     * named works/characters long before provider IDs were indexed. Study
+     * only its declared public names and aliases, never Gallery-derived
+     * guesses, private locally authored series or the Original bucket.
+     * The same active writer and canonical entry CAS are required at commit. */
+    private fun researchPublicBinding(c:Context,need:NexusCharacterNeeds.Need,match:JSONObject,
+                                      needs:NexusCharacterNeeds,signal:CancellationSignal):Boolean{
+        if(!NexusK07RosterWatch.automatic(c)||!needs.stillCurrent(need))return false
+        val series=match.getJSONObject("series");val character=match.getJSONObject("character")
+        if(series.optString("lifecycle")!="active"||character.optString("lifecycle")!="active"||
+            character.optJSONObject("character")!=null||character.optString("associationStatus")=="conflicted"||
+            character.optString("status")=="owner-source-correction-unresolved")return false
+        val signedWork=NexusK07Wikidata.signedWork(series)
+        val evidence=series.optJSONObject("provenance")?.optJSONArray("evidence")?:series.optJSONArray("evidence")?:JSONArray()
+        val seriesTitle=series.optString("canonicalName").ifBlank{series.optString("name")}
+        val norm=NexusK07Wikidata.normalized(seriesTitle)
+        if(norm=="original"||norm.startsWith("original project ")||
+            (signedWork==null&&(0 until evidence.length()).any{evidence.optString(it).startsWith("signed-k01-series:")}))return false
+        fun terms(row:JSONObject):Set<String>{
+            val values=linkedSetOf(row.optString("canonicalName").ifBlank{row.optString("name")})
+            val aliases=row.optJSONArray("aliases")?:JSONArray()
+            for(i in 0 until aliases.length()){
+                val alias=aliases.opt(i)
+                if(alias is String)values.add(alias)else if(alias is JSONObject)values.add(alias.optString("text"))
+            }
+            return values.filter{it.isNotBlank()}.toSet()
+        }
+        val seriesTerms=terms(series);val characterTerms=terms(character)
+        if(seriesTerms.isEmpty()||characterTerms.isEmpty())return false
+        val wantedSeries=seriesTerms.map(NexusK07Wikidata::normalized).toSet()
+        val wantedCharacter=characterTerms.map(NexusK07Wikidata::normalized).toSet()
+        val opening=NexusK07LivingIndex.opening(c,signal)
+        if(opening.grant.namespace!=match.getString("taxonomyNamespace"))return false
+        // Explicitly paused matching public watches remain paused. An
+        // existing exact writer authority is not permission to override it.
+        if(NexusK07RosterWatch.rows(c).any{it.optString("writer")==opening.identity&&
+            it.optString("canonicalSeries")==need.series&&!it.optBoolean("enabled")})return false
+        val locale=listOf(character.optString("locale"),series.optString("locale"))
+            .map{it.substringBefore('-').lowercase(java.util.Locale.ROOT)}.firstOrNull{it in setOf("ja","ko","zh","en")}?: "en"
+        val works=try{listOf(NexusK07Wikidata.work(c,seriesTerms,locale,signedWork,signal))}
+            catch(ambiguous:NexusK07Wikidata.Ambiguous){
+                // A title alone cannot choose between a franchise, remake,
+                // or namesake. Independently test exact typed membership in
+                // every complete public candidate work, not the top hit.
+                ambiguous.choices.map{(id,_)->signal.throwIfCanceled();NexusK07Wikidata.work(c,emptySet(),locale,id,signal)}
+            }catch(missing:IllegalArgumentException){
+                if(missing.message.orEmpty().startsWith("No exact Wikidata series item found"))return false
+                throw missing
+            }
+        val hits=NexusK07Wikidata.characterIds(c,characterTerms,locale,signal)
+        if(hits.isEmpty())return false
+        val candidates=NexusK07Wikidata.ResearchSelection(seriesTerms,characterTerms,signedWork)
+        for(work in works){
+            signal.throwIfCanceled()
+            if(signedWork==null&&(listOf(work.name)+work.aliases).none{NexusK07Wikidata.normalized(it) in wantedSeries})continue
+            for(member in NexusK07Wikidata.findCharacter(c,work,hits,locale,signal)){
+                candidates.offer(work,member)
+            }
+        }
+        val pair=candidates.unique()?:return false
+        val pinned=NexusK07Wikidata.pinnedCharacter(c,pair.first,pair.second,locale,signal)?:return false
+        if(!NexusK07Wikidata.fictionalCharacter(pinned)||
+            (listOf(pinned.member.name)+pinned.member.aliases).none{NexusK07Wikidata.normalized(it) in wantedCharacter}||
+            (signedWork==null&&(listOf(pinned.work.name)+pinned.work.aliases).none{NexusK07Wikidata.normalized(it) in wantedSeries}))return false
+        fun current():JSONObject{
+            signal.throwIfCanceled()
+            require(needs.stillCurrent(need)&&NexusK07RosterWatch.automatic(c)){"Current canonical research authority changed"}
+            val actual=NexusK07Transfer.characterLookup(c,need.character,need.series,signal,exactIds=true).singleOrNull()
+                ?:error("Exact current canonical research entry unavailable")
+            require(actual.getString("taxonomyNamespace")==match.getString("taxonomyNamespace")&&
+                actual.getJSONObject("character").getString("entryDigest")==character.getString("entryDigest")){"Character identity changed during public research"}
+            return actual
+        }
+        val before=current()
+        require(before.getJSONObject("series").getString("entryDigest")==series.getString("entryDigest")){"Series identity changed during public research"}
+        if(signedWork==null){
+            val result=NexusK07LivingIndex.request(c,opening,JSONObject().put("operation","refresh-series-source")
+                .put("series",need.series).put("expectedEntryDigest",series.getString("entryDigest"))
+                .put("expectedCharacter",need.character).put("expectedCharacterDigest",character.getString("entryDigest"))
+                .put("source",pinned.work.evidence).put("aliases",JSONArray(pinned.work.aliases)),signal)
+            val receipt=result.optJSONObject("canonicalMaintenance")?:result
+            if(receipt.optString("state") !in setOf("existing","updated","update")&&!result.optBoolean("published"))return false
+        }
+        val updated=current()
+        val signed=NexusK07Wikidata.signedWork(updated.getJSONObject("series"))
+        if(signed!=pair.first)return false
+        val result=NexusK07LivingIndex.request(c,opening,JSONObject().put("operation","register-character")
+            .put("series",need.series).put("name",pinned.member.name).put("aliases",JSONArray(pinned.member.aliases))
+            .put("expectedCanonicalId",need.character).put("expectedEntryDigest",character.getString("entryDigest"))
+            .put("expectedSeriesDigest",updated.getJSONObject("series").getString("entryDigest"))
+            .put("source",pinned.member.source),signal)
+        val receipt=result.optJSONObject("canonicalMaintenance")?:result
+        if(receipt.optString("canonicalId")!=need.character||receipt.optString("state") !in setOf("added","existing","updated","update"))return false
+        val after=NexusK07Transfer.characterLookup(c,need.character,need.series,signal,exactIds=true).singleOrNull()?:return false
+        val binding=NexusPublicCharacterEvidence.binding(after)?:return false
+        if(binding.work!=pair.first||binding.external!=pair.second||binding.character!=need.character||
+            binding.taxonomyNamespace!=opening.grant.namespace)return false
+        // The signed provider binding, not this research or a name, is the
+        // authority subsequently used to obtain independent originals.
+        runCatching{NexusK07RosterWatch.registered(c,opening.grant.namespace,opening.grant.baseline,
+            binding.series,binding.seriesName,binding.work)}
+        return true
     }
     private fun buildPublic(c:Context,needs:NexusCharacterNeeds,need:NexusCharacterNeeds.Need,
                             match:JSONObject,history:String,signal:CancellationSignal):Boolean{
@@ -396,6 +522,11 @@ internal object NexusKnowledgeAutonomy {
                         val retained=linked?:saved?:existing(c,need.character,need.series,
                             series.optString("canonicalName").ifBlank{series.optString("name")},exact.getString("taxonomyNamespace"),signal)
                         if(retained==null){
+                            if(NexusPublicCharacterEvidence.binding(exact)==null&&researchPublicBinding(c,need,exact,needs,signal)){
+                                needs.finish(need,"waiting-roster-reference",null,history,
+                                    "Exact canonical public series and Character membership independently resolved; reference acquisition pending",0L)
+                                return@use true
+                            }
                             if(buildPublic(c,needs,need,exact,history,signal))return@use true
                             needs.finish(need,"waiting-roster-reference",null,history,
                                 "Missing K01 requires current canonical K07 and independent external reference information",24L*60*60*1000)

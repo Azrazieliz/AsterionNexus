@@ -128,7 +128,7 @@ internal data class E04Artwork(
     TextButton(onClick={open=!open;error=""},enabled=enabled&&!busy){Text(if(open)"Close artwork" else "Choose retained artwork")}
     if(open){
         Text("Only choose artwork you may use for this animation. This won't train a model or share the source.")
-        CreativeResultPicker(listOf("E01","E02"),"image/png",enabled&&!busy,project){item->
+        CreativeResultPicker(listOf("E01","E02"),"image/png",enabled&&!busy,project,personalRelevance=true){item->
                 busy=true
                 scope.launch{
                     try{

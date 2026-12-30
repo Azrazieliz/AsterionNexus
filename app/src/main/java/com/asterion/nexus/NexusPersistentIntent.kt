@@ -16,12 +16,12 @@ import java.util.UUID
  * dispatcher. Exact worker IDs and generation fences join native outcomes. */
 internal object NexusPersistentIntent {
     private val contract=NexusIntentContract
-    private class Store(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-persistent-objectives.db",null,5){
+    private class Store(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-persistent-objectives.db",null,6){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE objective(id TEXT PRIMARY KEY,kind TEXT NOT NULL,origin TEXT NOT NULL,mode TEXT NOT NULL,revision INTEGER NOT NULL,generation INTEGER NOT NULL,desired TEXT NOT NULL,phase TEXT NOT NULL,due INTEGER NOT NULL,updated INTEGER NOT NULL,body TEXT NOT NULL)")
             db.execSQL("CREATE INDEX objective_due ON objective(kind,desired,due,origin,updated)")
             db.execSQL("CREATE TABLE event(id TEXT PRIMARY KEY,objective TEXT NOT NULL,body TEXT NOT NULL,revision INTEGER NOT NULL)")
-            db.execSQL("CREATE TABLE retired(work TEXT PRIMARY KEY,objective TEXT NOT NULL,generation INTEGER NOT NULL,updated INTEGER NOT NULL,nextAt INTEGER NOT NULL DEFAULT 0)")
+            db.execSQL("CREATE TABLE retired(work TEXT PRIMARY KEY,objective TEXT NOT NULL,generation INTEGER NOT NULL,updated INTEGER NOT NULL,nextAt INTEGER NOT NULL DEFAULT 0,producerKind TEXT NOT NULL DEFAULT 'creative',profile TEXT)")
             db.execSQL("CREATE TABLE outcome(objective TEXT NOT NULL,generation INTEGER NOT NULL,receipt TEXT NOT NULL,PRIMARY KEY(objective,generation)) WITHOUT ROWID")
             db.execSQL("CREATE TABLE rejected_attempt(objective TEXT NOT NULL,definition TEXT NOT NULL,producer TEXT NOT NULL,ideation TEXT NOT NULL,PRIMARY KEY(objective,definition,producer,ideation)) WITHOUT ROWID")
             db.execSQL("CREATE TABLE interest_scan(profile TEXT PRIMARY KEY,revision INTEGER NOT NULL,offset INTEGER NOT NULL,checked INTEGER NOT NULL,complete INTEGER NOT NULL)")
@@ -49,13 +49,15 @@ internal object NexusPersistentIntent {
             db.execSQL("CREATE INDEX interest_context_due ON interest_context(authority,complete,checked,profile,scope)")
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            require(oldVersion in 1..4&&newVersion==5)
+            require(oldVersion in 1..5&&newVersion==6)
             if(oldVersion==1)holdReviews(db)
             if(oldVersion<3)authority(db)
-            if(oldVersion<4)interestContexts(db)else{
+            if(oldVersion<4)interestContexts(db)else if(oldVersion==4){
                 db.execSQL("ALTER TABLE interest_context_source ADD COLUMN after_event TEXT")
                 db.execSQL("ALTER TABLE interest_context_source ADD COLUMN dependency INTEGER NOT NULL DEFAULT 0")
             }
+            db.execSQL("ALTER TABLE retired ADD COLUMN producerKind TEXT NOT NULL DEFAULT 'creative'")
+            db.execSQL("ALTER TABLE retired ADD COLUMN profile TEXT")
         }
     }
     private inline fun <T> read(c:Context,block:(SQLiteDatabase)->T):T{
@@ -93,13 +95,29 @@ internal object NexusPersistentIntent {
     }
     private fun deterministicWork(row:JSONObject):String=UUID.nameUUIDFromBytes(NexusCorpusProtocol.utf8(NexusCorpusProtocol.canonical(
         JSONObject().put("objective",row.getString("id")).put("revision",row.getLong("generation").toString())))).toString()
+    private fun localRequest(row:JSONObject):Boolean=row.optString("kind")=="learning"&&
+        row.optJSONObject("definition")?.optJSONObject("scope")?.optString("source")=="local-request"
     private fun retire(db:SQLiteDatabase,row:JSONObject){
-        if(row.optString("kind")!="creative")return
+        val local=localRequest(row)
+        if(row.optString("kind")!="creative"&&!local)return
         val work=row.optString("workId").takeIf{it.isNotBlank()}?:deterministicWork(row)
         if(row.optString("phase")=="verified")return
         db.insertWithOnConflict("retired",null,ContentValues().apply{
             put("work",work);put("objective",row.getString("id"));put("generation",row.getLong("generation"));put("updated",System.currentTimeMillis())
+            if(local){put("producerKind","local-learning");put("profile",row.getJSONObject("definition").getJSONObject("scope").getString("profile"))}
         },SQLiteDatabase.CONFLICT_IGNORE)
+    }
+    fun learningEnrollmentAllowed(c:Context,id:String,generation:Long,profile:String,root:String):Boolean=read(c){db->
+        val row=load(db,id)?:return@read false
+        localRequest(row)&&row.getLong("generation")==generation&&row.optString("desired")=="active"&&root==deterministicWork(row)&&
+            row.getJSONObject("definition").getJSONObject("scope").getString("profile")==profile&&
+            row.optString("workId").let{it.isEmpty()||it==root}
+    }
+    fun learningMayExecute(c:Context,id:String,generation:Long,profile:String,root:String):Boolean=read(c){db->
+        val row=load(db,id)?:return@read false
+        localRequest(row)&&row.getLong("generation")==generation&&row.optString("desired")=="active"&&
+            row.optString("workId")==root&&root==deterministicWork(row)&&
+            row.getJSONObject("definition").getJSONObject("scope").getString("profile")==profile
     }
     private fun definition(row:JSONObject,d:NexusIntentContract.Definition){
         row.put("kind",d.kind).put("mode",d.mode).put("definition",d.wire())
@@ -116,6 +134,11 @@ internal object NexusPersistentIntent {
             val replay=read(c){db->authority(db).requireExpected(request.expectedAuthority);db.rawQuery("SELECT 1 FROM event WHERE id=?",arrayOf(request.event)).use{it.moveToFirst()}}
             if(!replay)requireCataloguedOriginal(c,contract.requiredOriginal(q))
         }
+        request.definition?.takeIf{it.kind in NexusObjectiveProducer.kinds&&it.scope.optString("source")!="local-request"}?.let{definition->
+            val replay=read(c){db->authority(db).requireExpected(request.expectedAuthority);db.rawQuery("SELECT 1 FROM event WHERE id=?",arrayOf(request.event)).use{it.moveToFirst()}}
+            if(!replay)require(NexusObjectiveProducer.inspect(c,definition.kind,definition.scope).phase !in
+                setOf("source-unavailable","producer-scope-changed","control-unavailable")){"EXACT_PRODUCER_SCOPE_UNAVAILABLE"}
+        }
         val result=write(c){db->
             authority(db).requireExpected(request.expectedAuthority)
             val command=JSONObject().put("id",request.id).put("expectedRevision",request.expectedRevision).put("action",request.action)
@@ -128,6 +151,14 @@ internal object NexusPersistentIntent {
                 return@write authority(db).bind(JSONObject().put("objectiveId",request.id).put("revision",oldEvent.third).put("duplicate",true))
             }
             val old=load(db,request.id)
+            request.definition?.takeIf{it.kind in NexusObjectiveProducer.kinds&&it.scope.optString("source")!="local-request"}?.let{definition->
+                // Two adopter objectives cannot emit competing pause/resume
+                // requests for the same independently owned operation.
+                val duplicate=db.rawQuery("""SELECT 1 FROM objective WHERE kind=? AND id<>? AND desired NOT IN ('cancelled','complete')
+                    AND json_extract(body,'$.definition.scope.target')=? LIMIT 1""",
+                    arrayOf(definition.kind,request.id,definition.scope.getString("target"))).use{it.moveToFirst()}
+                require(!duplicate){"EXACT_PRODUCER_ALREADY_ADOPTED"}
+            }
             check((old?.getLong("revision")?:0L)==request.expectedRevision){"OBJECTIVE_REVISION_CONFLICT"}
             val row=if(request.action=="create"){
                 require(old==null)
@@ -142,7 +173,7 @@ internal object NexusPersistentIntent {
                         require(desired!="cancelled")
                         val next=checkNotNull(request.definition)
                         if(r.getString("origin")!="explicit"||!NexusCorpusProtocol.same(r.getJSONObject("definition"),next.wire())||r.optString("phase") in setOf("producer-incomplete","awaiting-replacement")){
-                            retire(db,r);r.remove("workId");r.remove("receipt");r.remove("evidence");r.remove("observed");r.remove("ownerAdoptedInference");r.remove("expectedReplacement");r.remove("automaticRetry");r.remove("avoidRejected");r.remove("blockedReason");r.remove("restoredInference");r.remove("waitingSince")
+                            retire(db,r);r.remove("workId");r.remove("producerScope");r.remove("controlObserved");r.remove("receipt");r.remove("evidence");r.remove("observed");r.remove("ownerAdoptedInference");r.remove("expectedReplacement");r.remove("automaticRetry");r.remove("avoidRejected");r.remove("blockedReason");r.remove("restoredInference");r.remove("waitingSince")
                             r.put("origin","explicit").put("generation",Math.addExact(r.getLong("generation"),1L))
                                 .put("desired",if(desired=="paused")"paused" else "active").put("phase","pending").put("due",0L)
                             definition(r,next)
@@ -150,7 +181,7 @@ internal object NexusPersistentIntent {
                     }
                     "pause"->{require(!terminal);r.put("desired","paused").put("due",0L)
                         if(desired=="waiting-evidence"&&r.getString("mode")==NexusAmbitionInterests.MODE)r.put("phase","waiting-evidence-paused")
-                        else if(r.getString("kind")=="creative")r.put("phase","pause-pending")}
+                        else if(r.getString("kind")=="creative"||r.getString("kind") in NexusObjectiveProducer.kinds)r.put("phase","pause-pending")}
                     "resume"->{require(desired in setOf("paused","inferred-hold"));r.put("due",0L)
                         if(r.optString("phase")=="waiting-evidence-paused"&&r.getString("mode")==NexusAmbitionInterests.MODE){
                             // Resuming a dormant interest does not rerun its
@@ -160,9 +191,11 @@ internal object NexusPersistentIntent {
                             r.put("desired","active")
                             if(r.getString("origin")=="inferred")r.put("origin","explicit").put("ownerAdoptedInference",true)
                             if(r.getString("kind")=="creative")r.put("phase","paused")
+                            else if(r.getString("kind") in NexusObjectiveProducer.kinds)r.put("phase","resume-pending")
                         }}
 
-                    "cancel"->{require(!terminal);retire(db,r);r.put("desired","cancelled").put("due",0L)}
+                    "cancel"->{require(!terminal);retire(db,r);r.put("desired","cancelled").put("due",0L)
+                        if(r.getString("kind") in NexusObjectiveProducer.kinds)r.put("phase","cancel-pending")}
                     else->error("Unknown mutation")
                 }
                 r.put("revision",Math.addExact(r.getLong("revision"),1L));r
@@ -182,6 +215,7 @@ internal object NexusPersistentIntent {
         if(!result.optBoolean("duplicate")){
             runCatching{NexusObjectiveControlWorker.wake(c)}
             runCatching{NexusInitiativeWorker.nudge(c,"creative")};runCatching{NexusInitiativeWorker.nudge(c,"knowledge")}
+            runCatching{NexusInitiativeWorker.nudge(c,"improvement")}
         }
         return result
     }
@@ -240,6 +274,12 @@ internal object NexusPersistentIntent {
                 return output.put("state","current-account-changed")
             return output.put("state",if(retained)"exact-selected-location-and-current-verified-cloud-custody" else "current-custody-unconfirmed")
                 .put("physicalRemoteReadPerformed",false)
+        }
+        if(q.kind in NexusObjectiveProducer.kinds){
+            val retained=receipt.optJSONObject("producerScope")?:return JSONObject().put("state","historical-incomplete")
+            val state=NexusObjectiveProducer.inspect(c,q.kind,retained)
+            return JSONObject().put("state",state.phase).put("observed",state.observation)
+                .put("operationCompletionObserved",state.completed).put("professionalQualityVerified",false)
         }
         if(!receipt.optBoolean("independentAdmission")||receipt.optInt("independentDownstreamWitnesses")<=0)return JSONObject().put("state","historical-incomplete")
         val namespace=receipt.getString("namespace");val sha=receipt.getString("sha256");val revision=receipt.getString("revision")
@@ -547,14 +587,18 @@ internal object NexusPersistentIntent {
         }else live.put("phase","producer-incomplete").put("due",System.currentTimeMillis()+900_000L)
         save(db,live);eligible
     }
-    private fun retired(c:Context):String?=read(c){db->db.rawQuery("SELECT work FROM retired WHERE nextAt<=? ORDER BY updated LIMIT 1",arrayOf(System.currentTimeMillis().toString())).use{if(it.moveToFirst())it.getString(0)else null}}
+    private data class Retired(val work:String,val objective:String,val generation:Long,val kind:String,val profile:String?)
+    private fun retired(c:Context):Retired?=read(c){db->db.rawQuery("SELECT work,objective,generation,producerKind,profile FROM retired WHERE nextAt<=? ORDER BY updated LIMIT 1",
+        arrayOf(System.currentTimeMillis().toString())).use{if(it.moveToFirst())Retired(it.getString(0),it.getString(1),it.getLong(2),it.getString(3),if(it.isNull(4))null else it.getString(4))else null}}
     /** Small independent control reconciliation, also allowed when the
      * device is foreground or master power is OFF. This never begins work. */
     fun advanceControl(c:Context):Boolean{
-        retired(c)?.let{work->
-            try{NexusOriginalInitiative.withdrawObjective(c,work)
-                write(c){it.delete("retired","work=?",arrayOf(work))}
-            }catch(_:Exception){write(c){db->db.execSQL("UPDATE retired SET nextAt=? WHERE work=?",arrayOf<Any>(System.currentTimeMillis()+30_000L,work))}}
+        retired(c)?.let{retired->
+            try{
+                if(retired.kind=="local-learning")NexusSelfTraining.pauseOwnedObjective(c,checkNotNull(retired.profile),retired.work,retired.objective,retired.generation)
+                else NexusOriginalInitiative.withdrawObjective(c,retired.work)
+                write(c){it.delete("retired","work=?",arrayOf(retired.work))}
+            }catch(_:Exception){write(c){db->db.execSQL("UPDATE retired SET nextAt=? WHERE work=?",arrayOf<Any>(System.currentTimeMillis()+30_000L,retired.work))}}
             return true
         }
         val paused=read(c){db->db.rawQuery("SELECT body FROM objective WHERE kind='creative' AND desired IN ('paused','inferred-hold') AND phase='pause-pending' AND due<=? ORDER BY updated LIMIT 1",arrayOf(System.currentTimeMillis().toString())).use{
@@ -565,10 +609,93 @@ internal object NexusPersistentIntent {
                 update(c,paused){it.put("phase",if(it.getString("desired")=="inferred-hold")"evidence-withdrawn" else if(it.has("blockedReason"))"producer-incomplete" else "paused")}
             }catch(_:Exception){update(c,paused){it.put("due",System.currentTimeMillis()+30_000L)}}
         }
+        // These are controls on adopted already-authorized producer
+        // operations, not a second acquisition or learning dispatcher.
+        val auxiliary=read(c){db->db.rawQuery("""SELECT body FROM objective WHERE kind IN ('learning','research','acquisition')
+            AND phase IN ('pause-pending','cancel-pending') AND due<=? ORDER BY due,updated,id LIMIT 1""",
+            arrayOf(System.currentTimeMillis().toString())).use{if(it.moveToFirst())JSONObject(it.getString(0))else null}}
+        if(auxiliary!=null){
+            try{
+                val action=if(auxiliary.optString("desired")=="cancelled")"cancel" else "pause"
+                val scope=auxiliary.optJSONObject("producerScope")?:auxiliary.getJSONObject("definition").getJSONObject("scope")
+                val observed=if(localRequest(auxiliary)&&scope.optString("source")=="local-request"){
+                    // Cancellation before the producer binding must also
+                    // fence a concurrently enrolled deterministic root.
+                    NexusSelfTraining.pauseOwnedObjective(c,scope.getString("profile"),deterministicWork(auxiliary),
+                        auxiliary.getString("id"),auxiliary.getLong("generation"))
+                    NexusObjectiveProducer.Status("producer-paused",JSONObject().put("boundCourse",false))
+                }else NexusObjectiveProducer.inspect(c,auxiliary.getString("kind"),scope,action){
+                    read(c){db->current(db,auxiliary)?.optString("phase")==auxiliary.optString("phase")}
+                }
+                val settled=when(action){
+                    "pause"->observed.phase in setOf("producer-paused","producer-boundary","producer-cancelled","completed-study")
+                    // Local cancellation deliberately retains and pauses
+                    // the numerical checkpoint; native research cancel
+                    // waits for the actual native cancellation state.
+                    else->observed.phase in setOf("producer-cancelled","completed-study")||observed.phase=="producer-paused"&&
+                        auxiliary.getString("kind") in setOf("acquisition","learning")
+                }
+                update(c,auxiliary){live->
+                    live.put("observed",observed.observation).put("controlObserved",observed.phase)
+                    if(settled)live.put("phase",if(action=="cancel")"cancelled-retained"else "paused").put("due",0L)
+                    else if(observed.phase in setOf("producer-scope-changed","control-unavailable"))
+                        live.put("phase","control-conflict").put("due",0L)
+                    else live.put("due",System.currentTimeMillis()+30_000L)
+                }
+            }catch(_:Exception){update(c,auxiliary){it.put("due",System.currentTimeMillis()+30_000L)}}
+            return true
+        }
         return false
     }
     fun pendingControl(c:Context):Boolean=read(c){db->db.rawQuery("""SELECT 1 FROM retired UNION ALL SELECT 1 FROM objective
-        WHERE kind='creative' AND desired IN ('paused','inferred-hold') AND phase='pause-pending' LIMIT 1""",null).use{it.moveToFirst()}}
+        WHERE (kind='creative' AND desired IN ('paused','inferred-hold') AND phase='pause-pending') OR
+        (kind IN ('learning','research','acquisition') AND phase IN ('pause-pending','cancel-pending')) LIMIT 1""",null).use{it.moveToFirst()}}
+    fun advanceAuxiliary(c:Context,signal:CancellationSignal):Boolean{
+        var progressed=false
+        for(kind in NexusObjectiveProducer.kinds){
+            signal.throwIfCanceled()
+            val row=next(c,kind)?:continue
+            var scope=row.optJSONObject("producerScope")?:row.getJSONObject("definition").getJSONObject("scope")
+            if(localRequest(row)&&scope.optString("source")=="local-request"){
+                val profile=scope.getString("profile");val root=deterministicWork(row)
+                val enrolled=try{NexusSelfTraining.beginRequested(c,profile,root,row.getString("id"),row.getLong("generation"))}
+                    catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){deferred(c,row,"producer-unavailable",15);continue}
+                if(enrolled==null){deferred(c,row,"awaiting-independent-lab",15);continue}
+                require(enrolled==root)
+                val actual=NexusSelfTraining.courseStatus(c,profile,root)
+                if(actual==null){deferred(c,row,"producer-unavailable",15);continue}
+                scope=JSONObject().put("profile",profile).put("source","local").put("target",root)
+                    .put("pin",NexusObjectiveProducer.localPin(actual))
+                val resumePending=row.optString("phase")=="resume-pending"
+                val bound=update(c,row){it.put("workId",root).put("producerScope",scope)
+                    .put("phase",if(resumePending)"resume-pending"else "working")
+                    .put("due",if(resumePending)0L else System.currentTimeMillis()+60_000L)}
+                if(!bound)NexusSelfTraining.pauseOwnedObjective(c,profile,root,row.getString("id"),row.getLong("generation"))
+                progressed=bound||progressed;continue
+            }
+            val resume=row.optString("phase")=="resume-pending"
+            val observed=try{NexusObjectiveProducer.inspect(c,kind,scope,if(resume)"resume"else null){
+                    read(c){db->current(db,row)?.optString("phase")==row.optString("phase")}
+                }}
+                catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){
+                    deferred(c,row,if(resume)"resume-pending"else "producer-unavailable",15);continue
+                }
+            if(observed.completed){
+                val result=JSONObject(observed.observation.toString()).put("producerScope",scope)
+                    .put("operationCompletionObserved",true).put("professionalQualityVerified",false)
+                progressed=receipt(c,row,result)||progressed
+            }else{
+                progressed=update(c,row){live->
+                    val phase=if(resume&&observed.phase in setOf("control-unavailable","producer-scope-changed"))"control-conflict"
+                        else if(resume&&observed.phase=="source-unavailable")"resume-pending"else observed.phase
+                    val wait=if(phase in setOf("source-unavailable","producer-scope-changed","producer-blocked","control-conflict","resume-pending"))900_000L else 60_000L
+                    live.put("phase",phase).put("observed",observed.observation)
+                        .put("due",System.currentTimeMillis()+wait)
+                }||progressed
+            }
+        }
+        return progressed||NexusObjectiveProducer.kinds.any{next(c,it)!=null}
+    }
     /** The creative agent owns its own exact native objective. A retry of
      * enqueueObjective uses the same generation ID, never a new project.
      * A stale generation cannot commit a receipt after correction. */

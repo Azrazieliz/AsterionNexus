@@ -269,7 +269,14 @@ internal object NexusPreferencePredictionJournal {
             buildList{while(q.moveToNext())add(q.getString(0)+":"+q.getLong(1))}.joinToString("|")
         }
     }
-    private data class FamilyKey(val domain:String,val family:String,val familiar:Boolean,val band:Int,val revision:Long,val joint:String?=null)
+    private data class FamilyKey(val domain:String,val family:String,val familiar:Boolean?,val band:Int,val revision:Long,val joint:String?=null)
+    /** Unknown subject is an actual separate evidence scope, especially for
+     * audio, documents and unfamiliar media lacking a subject dimension.
+     * Do not suppress their later genuine calibration, or equate them to
+     * verified unfamiliar/known subjects. */
+    internal fun familiarityFilter(familiar:Boolean?):Pair<String,List<String>>=
+        if(familiar==null)"familiar_subject IS NULL" to emptyList()
+        else "familiar_subject=?" to listOf(if(familiar)"1"else "0")
     private val adjustments=object:LinkedHashMap<FamilyKey,NexusPreferenceCalibration.Adjustment?>(64,0.75f,true){
         override fun removeEldestEntry(eldest:MutableMap.MutableEntry<FamilyKey,NexusPreferenceCalibration.Adjustment?>?)=size>128
     }
@@ -289,7 +296,7 @@ internal object NexusPreferencePredictionJournal {
     private fun attenuationFor(c:Context,domain:String,estimate:NexusPersonalUnderstanding.Estimate,observedRevision:Long?,
                                joint:String?):NexusPreferenceCalibration.Adjustment?{
         val family=estimate.family?.takeIf{it.isNotBlank()}?:return null
-        val familiar=estimate.familiarSubject?:return null
+        val familiar=estimate.familiarSubject
         val d=domain.trim().lowercase(Locale.ROOT)
         // Match the decision's existing uncertainty bands, not an
         // after-the-fact selection of whichever stratum looks worst.
@@ -300,9 +307,10 @@ internal object NexusPreferencePredictionJournal {
         val result=Index(c).use{h->
             val db=h.readableDatabase
             val confidenceRange=when(band){0->"confidence<0.5";1->"confidence>=0.5 AND confidence<0.7";else->"confidence>=0.7"}
-            val where="domain=? AND model_generation=? AND model_family=? AND familiar_subject=? AND feedback IS NOT NULL AND ($confidenceRange)"+
+            val stratum=familiarityFilter(familiar)
+            val where="domain=? AND model_generation=? AND model_family=? AND "+stratum.first+" AND feedback IS NOT NULL AND ($confidenceRange)"+
                 if(joint!=null)" AND combination=?"else ""
-            val args=arrayOf(d,generation(),family,if(familiar)"1"else "0")+(joint?.let{arrayOf(it)}?:emptyArray<String>())
+            val args=(listOf(d,generation(),family)+stratum.second+listOfNotNull(joint)).toTypedArray()
             val count=db.rawQuery("SELECT COUNT(DISTINCT cohort) FROM forecasts WHERE $where",args).use{q->q.moveToFirst();q.getInt(0)}
             val all=NexusPreferenceCalibration.Population();val recent=NexusPreferenceCalibration.Population()
             db.rawQuery("""SELECT AVG(ABS(predicted-feedback)),AVG(ABS(feedback)) FROM forecasts WHERE $where
@@ -327,7 +335,7 @@ internal object NexusPreferencePredictionJournal {
      * Cache against its independent calibration revision. */
     fun explorationHistory(c:Context,domain:String,estimate:NexusPersonalUnderstanding.Estimate,observedRevision:Long?=null):NexusPreferenceExplorationEvidence.History? {
         val family=estimate.family?.takeIf{it.isNotBlank()}?:return null
-        val familiar=estimate.familiarSubject?:return null
+        val familiar=estimate.familiarSubject
         val d=domain.trim().lowercase(Locale.ROOT)
         val band=when{estimate.confidence<0.5->0;estimate.confidence<0.7->1;else->2}
         val key=FamilyKey(d,family,familiar,band,observedRevision?:revision(c,d))
@@ -336,8 +344,9 @@ internal object NexusPreferencePredictionJournal {
         val result=Index(c).use{h->
             val db=h.readableDatabase
             val confidenceRange=when(band){0->"confidence<0.5";1->"confidence>=0.5 AND confidence<0.7";else->"confidence>=0.7"}
-            val where="domain=? AND model_generation=? AND model_family=? AND familiar_subject=? AND feedback IS NOT NULL AND ($confidenceRange)"
-            val args=arrayOf(d,generation(),family,if(familiar)"1"else "0")
+            val stratum=familiarityFilter(familiar)
+            val where="domain=? AND model_generation=? AND model_family=? AND "+stratum.first+" AND feedback IS NOT NULL AND ($confidenceRange)"
+            val args=(listOf(d,generation(),family)+stratum.second).toTypedArray()
             val count=db.rawQuery("SELECT COUNT(DISTINCT cohort) FROM forecasts WHERE $where",args).use{q->q.moveToFirst();q.getInt(0)}
             val all=NexusPreferenceExplorationEvidence.Population();val recent=NexusPreferenceExplorationEvidence.Population()
             db.rawQuery("""SELECT AVG(MAX(0,feedback-predicted))/200.0 FROM forecasts WHERE $where

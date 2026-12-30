@@ -160,4 +160,24 @@ class NexusPreferencePeerContractTest{
         assertTrue(runCatching{p.usageReceipt(JSONObject(receipt.toString()).apply{remove("expectedAuthority")})}.isFailure)
         assertTrue(p.USAGE_AGENDA in p.operations&&p.USAGE_RECEIPT in p.operations)
     }
+    @Test fun genuineLiteralScopeIsNotTruncatedToDemonstrationSize(){
+        val text="Original concluding text in any language. ".repeat(40)+"\nSecond exact line."
+        val context=JSONObject()
+        repeat(24){context.put("context-$it","value-$it")}
+        val row=statement().put("context",context)
+        row.getJSONObject("facet").put("value",text)
+        val result=p.statement(p.parse(row.toString()),300L)
+        assertEquals(text,result.value)
+        assertEquals(24,result.scope.context.size)
+        context.put("CONTEXT-0","conflicting")
+        assertTrue(runCatching{p.statement(row,300L)}.isFailure)
+    }
+    @Test fun preparedScopeContinuationPreservesExactContext(){
+        val authority="123e4567-e89b-12d3-a456-426614174000"
+        val after=JSONObject().put("domain","literary").put("term","scope-term")
+            .put("context",JSONObject().put("purpose","reading").put("situation","evening"))
+        val row=JSONObject().put("schema",p.SCHEMA).put("expectedAuthority",authority).put("expectedRevision",8L).put("after",after)
+        val actual=JSONObject(requireNotNull(p.agenda(row).after).scope)
+        assertEquals("reading",actual.getString("purpose"));assertEquals("evening",actual.getString("situation"))
+    }
 }

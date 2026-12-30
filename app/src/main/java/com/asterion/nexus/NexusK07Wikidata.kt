@@ -32,6 +32,13 @@ internal object NexusK07Wikidata {
     class Ambiguous(val choices:List<Pair<String,String>>):Exception("Choose the exact series source: "+choices.joinToString { it.first+" "+it.second })
     internal fun normalized(text:String)=Normalizer.normalize(text,Normalizer.Form.NFKC).trim().replace(Regex("\\s+")," ").lowercase(Locale.ROOT)
     private fun lang(value:String)=value.takeIf{languagePattern.matches(it)}?:"en"
+    private fun searchLanguages(locale:String,term:String):List<String>{
+        val scripts=term.codePoints().toArray().map{Character.UnicodeScript.of(it)}.toSet()
+        return (listOf(lang(locale),"en")+
+            (if(Character.UnicodeScript.HAN in scripts||Character.UnicodeScript.HIRAGANA in scripts||Character.UnicodeScript.KATAKANA in scripts)listOf("ja")else emptyList())+
+            (if(Character.UnicodeScript.HAN in scripts)listOf("zh")else emptyList())+
+            (if(Character.UnicodeScript.HANGUL in scripts)listOf("ko")else emptyList())).distinct()
+    }
     private fun checkedId(value:String)=value.also{require(idPattern.matches(it)){"Invalid Wikidata item"}}
     private fun label(value:String)=value.trim().takeIf{it.isNotEmpty()&&it.length<=2048&&it.none(Char::isISOControl)}
     private fun encode(s:String)=URLEncoder.encode(s,"UTF-8")
@@ -85,11 +92,11 @@ internal object NexusK07Wikidata {
     private fun entity(c:Context,ids:List<String>,locale:String,signal:CancellationSignal,includeClaims:Boolean=false):Source{
         require(ids.isNotEmpty()&&ids.size<=50)
         return api(c,mapOf("action" to "wbgetentities","ids" to ids.map(::checkedId).joinToString("|"),
-            "props" to (if(includeClaims)"labels|aliases|info|claims" else "labels|aliases|info"),"languages" to listOf(lang(locale),"en","ja").distinct().joinToString("|")),signal)
+            "props" to (if(includeClaims)"labels|aliases|info|claims" else "labels|aliases|info"),"languages" to listOf(lang(locale),"en","ja","ko","zh").distinct().joinToString("|")),signal)
     }
     internal fun names(row:JSONObject,locale:String):Pair<String,List<String>>?{
         val labels=row.optJSONObject("labels")?:return null
-        val languages=listOf(lang(locale),"en","ja").distinct()
+        val languages=listOf(lang(locale),"en","ja","ko","zh").distinct()
         val name=languages.firstNotNullOfOrNull{label(labels.optJSONObject(it)?.optString("value").orEmpty())}?:return null
         val all=linkedSetOf<String>()
         for(language in languages){
@@ -122,7 +129,7 @@ internal object NexusK07Wikidata {
         val id=if(!pinned.isNullOrBlank())checkedId(pinned)else{
             val hits=linkedMapOf<String,String>()
             for(term in terms.filter{!it.isBlank()}.distinctBy(::normalized)){
-                for(language in listOf(lang(locale),"en").distinct()){
+                for(language in searchLanguages(locale,term)){
                     var next:Int?=null
                     do{
                         signal.throwIfCanceled()
@@ -186,13 +193,34 @@ internal object NexusK07Wikidata {
     }
     /** Point discovery: verify the exact character label and a membership
      * statement, without walking a potentially enormous series roster. */
-    fun findCharacter(c:Context,work:Work,name:String,locale:String,signal:CancellationSignal):List<Member>{
+    /** Complete exact character name/alias hits once. The result is only
+     * a public candidate roster, never a canonical K07 identification. */
+    fun characterIds(c:Context,terms:Set<String>,locale:String,signal:CancellationSignal):Set<String>{
         val hits=linkedSetOf<String>()
-        for(language in listOf(lang(locale),"en").distinct()){
-            val result=api(c,mapOf("action" to "wbsearchentities","search" to name,"language" to language,
-                "uselang" to language,"type" to "item","limit" to "50"),signal)
-            exactSearch(result.json,setOf(name)).forEach{hits.add(checkedId(it.first))}
+        for(term in terms.filter{it.isNotBlank()}.distinctBy(::normalized)){
+            for(language in searchLanguages(locale,term)){
+                var next:Int?=null
+                do{
+                    signal.throwIfCanceled()
+                    val parameters=linkedMapOf("action" to "wbsearchentities","search" to term,"language" to language,
+                        "uselang" to language,"type" to "item","limit" to "50")
+                    next?.let{parameters["continue"]=it.toString()}
+                    val result=api(c,parameters,signal)
+                    exactSearch(result.json,terms).forEach{hits.add(checkedId(it.first))}
+                    val previous=next?:-1
+                    next=if(result.json.has("search-continue"))result.json.getInt("search-continue").also{
+                        require(it>previous){"Public character search continuation did not advance"}
+                    }else null
+                }while(next!=null)
+            }
         }
+        return hits
+    }
+    fun findCharacter(c:Context,work:Work,name:String,locale:String,signal:CancellationSignal):List<Member> =
+        findCharacter(c,work,characterIds(c,setOf(name),locale,signal),locale,signal)
+    /** Reuse one complete candidate roster across possible exact works.
+     * Each public candidate needs actual declared membership in that work. */
+    fun findCharacter(c:Context,work:Work,hits:Set<String>,locale:String,signal:CancellationSignal):List<Member>{
         if(hits.isEmpty())return emptyList()
         val actual=linkedMapOf<String,Membership>()
         work.directMembers.filter{it.id in hits}.forEach{actual[it.id]=it}
@@ -214,6 +242,27 @@ internal object NexusK07Wikidata {
                     .put("responseSha256",member.sha).put("labelSha256",result.sha).put("characterRevision",row.optLong("lastrevid")))
             }
         }
+    }
+
+    /** A complete independent provider membership population can support a
+     * canonical research lead only when one exact work/Character pair remains.
+     * Duplicate responses do not multiply identity evidence; competing work
+     * or Character identifiers remain ambiguous. */
+    internal class ResearchSelection(seriesTerms:Set<String>,characterTerms:Set<String>,private val signedWork:String?){
+        private val series=seriesTerms.map(::normalized).toSet()
+        private val character=characterTerms.map(::normalized).toSet()
+        private val pairs=linkedSetOf<Pair<String,String>>()
+        fun offer(work:Work,member:Member){
+            if(signedWork!=null&&signedWork!=work.id||signedWork==null&&(listOf(work.name)+work.aliases).none{normalized(it) in series})return
+            if((listOf(member.name)+member.aliases).none{normalized(it) in character})return
+            val source=member.source
+            if(source.optString("provider")!="wikidata"||source.optString("work")!=work.id||source.optString("character")!=member.id||
+                source.optString("relationship") !in setOf("P674","P1441")||
+                !NexusCorpusProtocol.sha.matches(source.optString("responseSha256"))||
+                !NexusCorpusProtocol.sha.matches(source.optString("labelSha256")))return
+            pairs.add(work.id to member.id)
+        }
+        fun unique():Pair<String,String>?=pairs.singleOrNull()
     }
 
     /** Exact structured subject lookup for a previously signed provider
@@ -293,7 +342,7 @@ internal object NexusK07Wikidata {
         val labels=sources[1].json.getJSONObject("entities").getJSONObject(member.id)
         require(names(labels,locale)?.first==member.name)
         val claims=api(c,mapOf("action" to "wbgetentities","ids" to checkedId(member.id),
-            "props" to "labels|aliases|descriptions|claims|info","languages" to listOf(lang(locale),"en","ja").distinct().joinToString("|")),signal)
+            "props" to "labels|aliases|descriptions|claims|info","languages" to listOf(lang(locale),"en","ja","ko","zh").distinct().joinToString("|")),signal)
         require(claims.json.getJSONObject("entities").getJSONObject(member.id).optString("id")==member.id)
         return sources+claims
     }

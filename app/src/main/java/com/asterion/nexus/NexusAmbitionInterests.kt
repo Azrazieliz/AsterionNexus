@@ -14,7 +14,7 @@ internal object NexusAmbitionInterests {
     const val DOMAIN="ambitions"
     val profiles=setOf("E01","E02","E03","E04","E05","E06","E07")
     data class Spec(val profile:String,val direction:String,val project:String?){
-        init{require(profile in profiles&&direction.isNotBlank()&&direction.length<=512&&direction.none{it.code<32})
+        init{require(profile in profiles&&direction.isNotBlank()&&direction.none{it.code<32&&it !in "\t\n\r"})
             if(project!=null)require(UUID.fromString(project).toString()==project)}
         fun context():Map<String,String> = buildMap{put("recipient","nexus");put("purpose","creation");put("horizon","ongoing");put("profile",profile.lowercase(java.util.Locale.ROOT));project?.let{put("project",it)}}.toSortedMap()
         fun wire()=JSONObject().put("profile",profile).put("direction",direction).apply{project?.let{put("project",it)}}

@@ -145,24 +145,27 @@ internal object NexusPreferencePeer {
         check(query.authority==null||query.authority==authority){"PREFERENCE_AUTHORITY_CONFLICT"}
         check(query.revision==null||query.revision==revision){"PREFERENCE_REVISION_CONFLICT"}
         val page=NexusPreferenceCalibrationAgenda.page(c,authority,query.after,query.limit)
-        val grouped=linkedMapOf<String,JSONArray>()
+        val grouped=linkedMapOf<Pair<String,String>,JSONArray>()
+        fun scope(raw:String)=JSONObject(raw).let{row->row.keys().asSequence().associateWith{row.getString(it)}}
         for(prepared in page.rows){
             val key=prepared.key
-            val candidate=model.calibrationAgendaCurrent(c,key.domain,key.term,authority,revision)?:continue
+            val candidate=model.calibrationAgendaCurrent(c,key.domain,key.term,authority,revision,scope(key.scope))?:continue
             if(candidate.getString("id")!=prepared.candidateId)continue
-            grouped.getOrPut(key.domain){JSONArray()}.put(candidate)
+            grouped.getOrPut(key.domain to key.scope){JSONArray()}.put(candidate)
         }
         val proposals=JSONArray()
-        for((domain,candidates)in grouped){
-            val scope=NexusPreferencePeerContract.Scope(domain,emptyMap(),0,query.limit,authority,revision)
-            val row=offerRows(c,scope,JSONObject(state.toString()).put("candidates",candidates))
-            if(row.getJSONArray("candidates").length()>0)proposals.put(row.put("domain",domain).put("context",JSONObject()))
+        for((key,candidates)in grouped){
+            val (domain,rawScope)=key
+            val context=scope(rawScope)
+            val request=NexusPreferencePeerContract.Scope(domain,context,0,query.limit,authority,revision)
+            val row=offerRows(c,request,JSONObject(state.toString()).put("candidates",candidates))
+            if(row.getJSONArray("candidates").length()>0)proposals.put(row.put("domain",domain).put("context",JSONObject(context)))
         }
         val latest=model.authorityState(c)
         check(latest.getString("knowledgeAuthority")==authority){"PREFERENCE_AUTHORITY_CONFLICT"}
         check(latest.getLong("revision")==revision){"PREFERENCE_REVISION_CONFLICT"}
         return state.put("schema","nexus.preference.calibration-agenda/1").put("proposals",proposals)
-            .put("next",page.next?.let{JSONObject().put("domain",it.domain).put("term",it.term)}?:JSONObject.NULL)
+            .put("next",page.next?.let{JSONObject().put("domain",it.domain).put("term",it.term).put("context",JSONObject(it.scope))}?:JSONObject.NULL)
     }
     fun apply(c:Context,method:String,raw:String):JSONObject{
         val request=p.parse(raw)

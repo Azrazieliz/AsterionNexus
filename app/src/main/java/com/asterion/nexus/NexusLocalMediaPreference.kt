@@ -22,7 +22,7 @@ internal object NexusLocalMediaPreference {
     private const val VIDEO_REV="native-adjacent-luma-rgb-grid/1"
     private const val GEOMETRY="nexus.private-geometry-observation"
     private const val GEOMETRY_REV="geometry-trial-readback/2"
-    private val videoDomains=setOf("artworks","cosplays","porn","hentai")
+    private val videoDomains=setOf("artworks","cosplays","porn","hentai","video")
     private val p=NexusCorpusProtocol
     private fun norm(s:String)=s.lowercase(Locale.ROOT)
     private class Queue(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-local-media-preference.db",null,1),java.io.Closeable{

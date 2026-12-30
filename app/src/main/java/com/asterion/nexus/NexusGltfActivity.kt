@@ -145,8 +145,20 @@ class NexusGltfActivity : Activity() {
             }
         }
     }
+    private var usageSession=NexusUsageEvidence.session()
+    private var usageChosen=false
+    private fun observeModel(){
+        if(!renderReady||isFinishing||isDestroyed)return
+        // The card itself, not its temporary reconstructed display GLB, is
+        // the selected work. Never attach a constructed model hash to a card.
+        val source=intent.getStringExtra("nexus_card_source")?.let(Uri::parse)?:intent.data?:return
+        if(!usageChosen){usageChosen=true;NexusUsageEvidence.observe(applicationContext,source,null,"model","choose",usageSession,-1L,-1L,false)}
+        NexusUsageEvidence.observe(applicationContext,source,null,"model","view-interaction",usageSession,-1L,-1L,false)
+    }
     override fun onCreate(state:Bundle?) {
         super.onCreate(state)
+        usageSession=state?.getString("nexus-owner-usage-session")?:usageSession
+        usageChosen=state?.getBoolean("nexus-owner-usage-chosen",false)==true
         val uri=intent.data?:run{finish();return}
         val name=intent.getStringExtra("title")?:"Model"
         mmdStatic=intent.type in setOf("model/x-pmx","model/x-pmd")||name.lowercase(Locale.ROOT).let{it.endsWith(".pmx")||it.endsWith(".pmd")||it.endsWith(".pmx.zip")||it.endsWith(".pmd.zip")}
@@ -516,14 +528,14 @@ class NexusGltfActivity : Activity() {
         val gestures=android.view.GestureDetector(this,object:android.view.GestureDetector.SimpleOnGestureListener(){
             override fun onDown(event:android.view.MotionEvent)=true
             override fun onScroll(first:android.view.MotionEvent?,last:android.view.MotionEvent,dx:Float,dy:Float):Boolean{
-                if(renderReady){chromeVisible=false;updateChrome()};return false
+                if(renderReady){observeModel();chromeVisible=false;updateChrome()};return false
             }
             override fun onSingleTapConfirmed(event:android.view.MotionEvent):Boolean{
                 chromeVisible=!chromeVisible;updateChrome();return true
             }
         })
         surface.setOnTouchListener{view,event->
-            if(event.pointerCount>1&&renderReady){chromeVisible=false;updateChrome()}
+            if(event.pointerCount>1&&renderReady&&event.actionMasked==android.view.MotionEvent.ACTION_MOVE){observeModel();chromeVisible=false;updateChrome()}
             gestures.onTouchEvent(event)
             v.onTouch(view,event)
         }
@@ -768,6 +780,7 @@ class NexusGltfActivity : Activity() {
     }
     override fun onSaveInstanceState(state:Bundle){
         super.onSaveInstanceState(state)
+        state.putString("nexus-owner-usage-session",usageSession);state.putBoolean("nexus-owner-usage-chosen",usageChosen)
         state.putInt("animation",if(viewer!=null)animation else restoredAnimation)
         state.putFloat("elapsed",if(viewer!=null)elapsed else restoredElapsed)
         state.putString("modelDigest",modelDigest)

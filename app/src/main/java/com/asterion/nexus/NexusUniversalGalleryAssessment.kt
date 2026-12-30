@@ -105,13 +105,7 @@ internal object NexusUniversalGalleryAssessment {
     }
     private fun domain(c:Context,t:Task):String {
         val known=NexusDownloadV11Store(c).use{it.destinationDomains(t.scope,t.path)}.distinct().singleOrNull()
-        return known?:when{
-            t.mime.startsWith("image/")->"Artworks"
-            t.mime.startsWith("audio/")->"Audio"
-            t.mime=="application/epub+zip"||t.mime.startsWith("application/vnd.comicbook")->"Books"
-            t.mime.startsWith("model/")->"3D Assets"
-            else->"Library"
-        }
+        return known?:NexusPreferenceEvidence.mimeDomain(t.mime)?:"Library"
     }
     private fun where(t:Task)=arrayOf(t.scope,t.path,t.id.toString(),t.bytes.toString(),t.modified.toString(),t.checksum)
     private const val EXACT="scope=? AND path=? AND id=? AND bytes=? AND modified=? AND checksum=?"
@@ -179,7 +173,7 @@ internal object NexusUniversalGalleryAssessment {
                         // original observation merely because the unproved
                         // fallback domain has no labels. The actual model
                         // still must support a prediction after observation.
-                        val unresolvedDomain=d.equals("Library",true)&&genuine.exactCohorts.values.any{it>0L}
+                        val unresolvedDomain=d.lowercase(Locale.ROOT) in setOf("library","video","documents","archives","games")&&genuine.exactCohorts.values.any{it>0L}
                         if(!explicit&&examples==0L&&!unresolvedDomain){
                             db.execSQL("UPDATE pending SET waiting_revision=?,note='Awaiting genuine owner evidence' WHERE $EXACT",arrayOf<Any>(assessmentEpoch,*where(t)))
                             progress=true;continue

@@ -37,7 +37,7 @@ internal object NexusOriginalSceneDialogue {
         NexusOriginalNarrativeSpeaker.validate(narrative)
         val (item,_)=saved(c,source);require(item.project==narrative.getString("project"))
         val take=NexusVoiceRetake.inspect(c,item,signal);val record=take.data
-        require(record.getString("originalInitiative")==work&&record.getString("scriptDigest")==narrative.getString("literalSha256")&&
+        require(record.getString("originalInitiative")==work&&NexusVoiceAutoJoins.sourceMatches(record,narrative.getString("literalSha256"))&&
             !record.has("nativeRetakeSources")&&!record.has("originalSingingPlanDigest")&&!record.has("signedTask"))
         val raw=checkNotNull(NexusIntegratedResults.observationReceipt(c,item.id));val digest=p.hex(MessageDigest.getInstance("SHA-256").digest(raw))
         require(p.same(NexusIntegratedResults.evolutionReceipt(c,item.id,digest,signal).getJSONObject("nativeResult"),record))

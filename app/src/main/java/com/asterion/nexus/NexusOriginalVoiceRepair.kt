@@ -61,7 +61,8 @@ internal object NexusOriginalVoiceRepair {
                 candidateDecision:JSONObject,signal:CancellationSignal):JSONObject{
         val a=NexusVoiceRetake.inspect(c,prior,signal);val b=NexusVoiceRetake.inspect(c,next,signal)
         require(a.saved.project==b.saved.project&&a.saved.producer==b.saved.producer&&a.saved.revision==b.saved.revision&&a.rate==b.rate&&a.channels==b.channels)
-        require(listOf(a,b).all{it.data.getString("scriptDigest")==literal&&it.data.getString("originalInitiative")==initiative})
+        require(listOf(a,b).all{NexusVoiceAutoJoins.sourceMatches(it.data,literal)&&it.data.getString("originalInitiative")==initiative})
+        require(a.data.getString("scriptDigest")==b.data.getString("scriptDigest"))
         require(a.data.getString("seed")==b.data.getString("seed")&&a.data.getInt("pauseMs")==b.data.getInt("pauseMs"))
         fun uses(t:NexusVoiceRetake.Take,row:JSONObject):Boolean{
             val k=t.data.getJSONArray("knowledge")

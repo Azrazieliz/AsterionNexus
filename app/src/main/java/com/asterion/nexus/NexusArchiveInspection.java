@@ -84,14 +84,14 @@ final class NexusArchiveInspection {
     }
     static void show(Activity activity,NexusArchiveSession.Plan plan,Executor worker,Runnable extract,Runnable flat,
                      Consumer<NexusArchiveFolderExtraction.MemberPin> selected,Runnable release){
-        show(activity,"Inspect archive",plan,worker,extract,flat,selected,release,null);
+        show(activity,"Inspect archive",plan,worker,extract,flat,selected,release,null,()->{});
     }
     static void readOnly(Activity activity,String title,NexusArchiveSession.Plan plan,Executor worker,
-                         Runnable rating,Runnable release){
-        show(activity,title,plan,worker,null,null,null,release,rating);
+                         Runnable rating,Runnable release,Runnable interaction){
+        show(activity,title,plan,worker,null,null,null,release,rating,interaction);
     }
     private static void show(Activity activity,String title,NexusArchiveSession.Plan plan,Executor worker,Runnable extract,Runnable flat,
-                     Consumer<NexusArchiveFolderExtraction.MemberPin> selected,Runnable release,Runnable rating){
+                     Consumer<NexusArchiveFolderExtraction.MemberPin> selected,Runnable release,Runnable rating,Runnable interaction){
         LinearLayout body=new LinearLayout(activity);
         body.setPadding(dp(activity,18),dp(activity,8),dp(activity,18),0);
         body.setOrientation(LinearLayout.VERTICAL);
@@ -187,10 +187,10 @@ final class NexusArchiveInspection {
         }
         Navigation navigation=new Navigation();
         dialog.setOnDismissListener(ignored->{generation.incrementAndGet();release.run();});
-        find.setOnClickListener(v->navigation.reset());
+        find.setOnClickListener(v->{interaction.run();navigation.reset();});
         search.setOnEditorActionListener((v,action,event)->{
             if(action!=EditorInfo.IME_ACTION_SEARCH)return false;
-            navigation.reset();return true;
+            interaction.run();navigation.reset();return true;
         });
         filter.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
             @Override public void onNothingSelected(AdapterView<?> parent){}
@@ -198,9 +198,9 @@ final class NexusArchiveInspection {
                 if(dialog.isShowing())navigation.reset();
             }
         });
-        previous.setOnClickListener(v->{if(!back.isEmpty()){navigation.offset=back.pop();navigation.read();}});
+        previous.setOnClickListener(v->{if(!back.isEmpty()){interaction.run();navigation.offset=back.pop();navigation.read();}});
         next.setOnClickListener(v->{if(navigation.forward>=0){
-            back.push(navigation.offset);navigation.offset=navigation.forward;navigation.read();
+            interaction.run();back.push(navigation.offset);navigation.offset=navigation.forward;navigation.read();
         }});
         dialog.show();
         if(rating!=null)dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->rating.run());

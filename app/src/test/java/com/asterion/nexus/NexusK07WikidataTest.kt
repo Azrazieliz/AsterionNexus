@@ -52,4 +52,26 @@ class NexusK07WikidataTest {
         legacy.getJSONObject("provenance").getJSONArray("evidence").put("https://www.wikidata.org/wiki/Q10")
         assertTrue(runCatching{NexusK07Wikidata.signedWork(legacy)}.isFailure)
     }
+    @Test fun completeResearchRequiresOneIndependentExactWorkAndCharacterPair(){
+        fun work(id:String,title:String)=NexusK07Wikidata.Work(id,title,emptyList(),JSONObject())
+        fun member(work:String,id:String,name:String)=NexusK07Wikidata.Member(id,name,emptyList(),JSONObject()
+            .put("provider","wikidata").put("work",work).put("character",id).put("relationship","P674")
+            .put("responseSha256","a".repeat(64)).put("labelSha256","b".repeat(64)))
+        val a=work("Q1","Shared title");val b=work("Q2","Shared title")
+        val selected=NexusK07Wikidata.ResearchSelection(setOf("Shared title"),setOf("Character"),null)
+        selected.offer(a,member("Q9","Q3","Character")) // unrelated claimed work
+        selected.offer(a,member("Q1","Q4","Different Character"))
+        assertNull(selected.unique())
+        selected.offer(a,member("Q1","Q3","Character"))
+        selected.offer(a,member("Q1","Q3","Character"))
+        assertEquals("Q1" to "Q3",selected.unique())
+        selected.offer(b,member("Q2","Q3","Character"))
+        assertNull(selected.unique()) // same Character in two namesake works
+        val pinned=NexusK07Wikidata.ResearchSelection(setOf("Shared title"),setOf("Character"),"Q1")
+        pinned.offer(b,member("Q2","Q3","Character"))
+        pinned.offer(a,member("Q1","Q3","Character"))
+        assertEquals("Q1" to "Q3",pinned.unique())
+        pinned.offer(a,member("Q1","Q5","Character"))
+        assertNull(pinned.unique()) // namesake in the same exact work
+    }
 }

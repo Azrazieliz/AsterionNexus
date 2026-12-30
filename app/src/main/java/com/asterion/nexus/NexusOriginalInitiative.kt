@@ -2155,8 +2155,28 @@ internal object NexusOriginalInitiative {
             }
             if(definition!=null&&knowledge==null&&!w.has("originalVoiceKnowledge")){w.put("originalVoiceSelectionClosed",true);put(c,w)}
             val seed=if(definition?.has("character")==true)checkNotNull(definition).getString("identity")else w.getString("id")
-            val result=NexusVoicePhrases.produce(c,pin,idea,seed,180,null,false,signal,project=project,literalText=true,
-                originalInitiative=w.getString("id"),progress={})
+            // Use the real ordinary native planner before rendering a long
+            // authored narration. Persist the exact complete partition; a
+            // restart must not silently change its wording or its take key.
+            val speech=w.optJSONObject("originalSpeechPlan")?:run{
+                // Exact historical corrections or already-chosen output
+                // have a direct-script identity and must remain replayable.
+                val alreadyRendered=w.has("voiceCorrections")||w.has("audioCandidate")||w.has("originalVoiceUse")||w.has("originalVoiceIncumbentUse")
+                val planned=if(alreadyRendered)idea else NexusVoicePhrases.measuredPlan(c,pin,idea,signal,progress={})
+                val parts=NexusVoiceScript.rows(planned,true).map{it.getString("text")}
+                val split=NexusVoiceAutoJoins.plan(idea,parts)!=null
+                val literal=if(split)planned else idea
+                JSONObject().put("sourceSha256",p.digest(idea)).put("script",literal)
+                    .put("scriptSha256",p.digest(literal)).put("producer",pin.sha).put("revision",pin.revision)
+                    .also{w.put("originalSpeechPlan",it);put(c,w)}
+            }
+            val script=speech.getString("script")
+            require(speech.getString("sourceSha256")==p.digest(idea)&&speech.getString("scriptSha256")==p.digest(script)&&
+                speech.getString("producer")==pin.sha&&speech.getString("revision")==pin.revision)
+            val splitSource=idea.takeIf{it!=script}
+            splitSource?.let{require(NexusVoiceAutoJoins.plan(it,NexusVoiceScript.rows(script,true).map{row->row.getString("text")})!=null)}
+            val result=NexusVoicePhrases.produce(c,pin,script,seed,180,null,false,signal,project=project,literalText=true,
+                originalSpeechScript=splitSource,originalInitiative=w.getString("id"),progress={})
             var repair:JSONObject?=null
             if(knowledge!=null&&definition!=null&&!w.has("originalVoiceIndependentSourceDuty")){
                 try{repair=originalVoiceCorrectiveSelection(c,w,definition,knowledge,p.digest(idea),signal)}
@@ -2179,8 +2199,8 @@ internal object NexusOriginalInitiative {
                 // delivered source-envelope witness and non-regressed PCM
                 // can select the conditioned take.
                 try{
-                    val candidate=NexusVoicePhrases.produce(c,pin,idea,seed,180,knowledge,false,signal,
-                        project=project,literalText=true,originalInitiative=w.getString("id"),progress={})
+                    val candidate=NexusVoicePhrases.produce(c,pin,script,seed,180,knowledge,false,signal,
+                        project=project,literalText=true,originalSpeechScript=splitSource,originalInitiative=w.getString("id"),progress={})
                     val measurement=NexusOriginalArtistVoice.compare(c,knowledge,result,candidate,p.digest(idea),w.getString("id"),signal)
                     w.put("originalVoiceIncumbentUse",p.copy(measurement));put(c,w)
                     fun retainPair(row:JSONObject,output:NexusIntegratedResults.Saved,decision:JSONObject){
@@ -2194,8 +2214,8 @@ internal object NexusOriginalInitiative {
                     val corrective=repair
                     if(definition!=null&&corrective!=null){
                         try{
-                                val alternative=NexusVoicePhrases.produce(c,pin,idea,seed,180,corrective,false,signal,
-                                    project=project,literalText=true,originalInitiative=w.getString("id"),progress={})
+                                val alternative=NexusVoicePhrases.produce(c,pin,script,seed,180,corrective,false,signal,
+                                    project=project,literalText=true,originalSpeechScript=splitSource,originalInitiative=w.getString("id"),progress={})
                                 val observed=NexusOriginalArtistVoice.compare(c,corrective,result,alternative,p.digest(idea),w.getString("id"),signal)
                                 val comparison=NexusOriginalVoiceRepair.compare(c,candidate,alternative,knowledge,corrective,
                                     p.digest(idea),w.getString("id"),observed,signal)
@@ -2234,15 +2254,15 @@ internal object NexusOriginalInitiative {
                 }
             }
             val history=w.optJSONArray("voiceCorrections")?:JSONArray()
-            val corrected=NexusOriginalVoiceCorrection.correct(c,result,idea,w.getString("id"),history,signal){
+            val corrected=NexusOriginalVoiceCorrection.correct(c,result,script,w.getString("id"),history,signal){
                 w.put("voiceCorrections",history);put(c,w)
             }
             w.put("unresolvedClipping",corrected.unresolvedClipping).put("unresolvedSilentPhrase",corrected.unresolvedSilent)
             if(corrected.unresolvedClipping)failure(c,w,"voice-native-boundary-unresolved",JSONObject().put("source",corrected.saved.sha).put("corrections",history))
-            if(corrected.unresolvedSilent){
+            if(corrected.unresolvedSilent||corrected.unresolvedClipping){
                 w.put("result",output(corrected.saved))
-                failure(c,w,"voice-native-silent-phrase",JSONObject().put("source",corrected.saved.sha).put("corrections",history))
-                phase(c,w,"unfinished","Actual silent phrase remains unresolved after native corrective performance; retained privately")
+                if(corrected.unresolvedSilent)failure(c,w,"voice-native-silent-phrase",JSONObject().put("source",corrected.saved.sha).put("corrections",history))
+                phase(c,w,"unfinished","Actual silent or clipped phrase remains unresolved after native corrective performance; retained privately")
                 return
             }
             checkInitiative(c,w.getString("id"),signal)

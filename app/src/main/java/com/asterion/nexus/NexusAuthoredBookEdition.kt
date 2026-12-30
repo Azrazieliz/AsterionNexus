@@ -81,8 +81,8 @@ internal object NexusAuthoredBookEdition {
                     val links=parts.joinToString(""){"<li><a href='"+it.path.substringAfter('/')+"'>Chapter "+it.chapter+(if(it.ordinal>1)" (continued "+it.ordinal+")"else "")+"</a></li>"}
                     put("EPUB/nav.xhtml","<?xml version='1.0'?><html xmlns='http://www.w3.org/1999/xhtml' xmlns:epub='http://www.idpf.org/2007/ops'><head><title>Contents</title></head><body><nav epub:type='toc'><ol>"+links+"</ol></nav></body></html>")
                     val stamp=Instant.ofEpochMilli(created).truncatedTo(ChronoUnit.SECONDS).toString()
-                    // English is the autonomous authoring direction; the
-                    // package does not claim an independent language assessment.
+                    // Creative language is independent of the app interface.
+                    // The source does not claim an independent language assessment.
                     put("EPUB/book.opf","<?xml version='1.0'?><package xmlns='http://www.idpf.org/2007/opf' version='3.0' unique-identifier='id'><metadata xmlns:dc='http://purl.org/dc/elements/1.1/'><dc:identifier id='id'>"+packageId+"</dc:identifier><dc:title>"+xml(title)+"</dc:title><dc:language>und</dc:language><meta property='dcterms:modified'>"+stamp+"</meta></metadata><manifest><item id='nav' href='nav.xhtml' properties='nav' media-type='application/xhtml+xml'/>"+manifest+"</manifest><spine>"+spine+"</spine></package>")
                 }
             }

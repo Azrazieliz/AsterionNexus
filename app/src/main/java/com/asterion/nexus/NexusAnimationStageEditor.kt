@@ -47,7 +47,7 @@ import kotlinx.coroutines.*
         Text("Choose a Stereo surface or a rig prepared in Geometry for this project.",style=MaterialTheme.typography.labelLarge)
         val app=LocalContext.current.applicationContext
         var choice by remember(shot,take.project){mutableStateOf<NexusIntegratedResults.Saved?>(null)}
-        CreativeResultPicker(listOf("E03"),"model/gltf-binary",enabled&&choice==null,take.project){source->
+        CreativeResultPicker(listOf("E03"),"model/gltf-binary",enabled&&choice==null,take.project,personalRelevance=true){source->
             error=null;choice=source
         }
         choice?.let{source->

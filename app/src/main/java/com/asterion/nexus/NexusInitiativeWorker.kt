@@ -91,8 +91,9 @@ internal class NexusInitiativeWorker(c:Context,p:WorkerParameters):Worker(c,p){
                         // The producer itself continues explicit owner work
                         // and gates autonomous construction independently.
                         independent(signal){NexusOriginalInitiative.advance(c,::stop)}||intent}
-                    "improvement"->{val observed=independent(signal){NexusSpecialistImprovement.advance(c,signal,allowIntervention=autonomous)}
-                        (autonomous&&independent(signal){NexusCreatorAutoStudy.advance(c,signal)})||observed}
+                    "improvement"->{val objective=independent(signal){NexusPersistentIntent.advanceAuxiliary(c,signal)}
+                        val observed=independent(signal){NexusSpecialistImprovement.advance(c,signal,allowIntervention=autonomous)}
+                        (autonomous&&independent(signal){NexusCreatorAutoStudy.advance(c,signal)})||observed||objective}
                     else->false
                 }}
                 if(!changed)return Result.success()

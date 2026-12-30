@@ -38,22 +38,30 @@ internal object NexusPreferencePeerContract {
     private fun expect(row:JSONObject,required:Set<String>,optional:Set<String> = emptySet()){
         require(keys(row).containsAll(required)&&keys(row).all{it in required||it in optional})
     }
-    private fun text(row:JSONObject,k:String,max:Int):String{
+    private fun text(row:JSONObject,k:String,max:Int=REQUEST_BYTES):String{
         val v=row.get(k);require(v is String&&v.isNotBlank()&&v.length<=max&&v.none{it.code<32});return v
+    }
+    /** A literal owner conclusion or creative direction is bounded by the
+     * actual request transport, not by an arbitrary per-field word count. */
+    private fun literal(row:JSONObject,k:String):String{
+        val value=row.get(k);require(value is String&&value.isNotBlank()&&value.none{it.code<32&&it !in "\t\n\r"})
+        return value
     }
     private fun integer(row:JSONObject,k:String,min:Long,max:Long):Long{
         val v=row.get(k);require(v is Int||v is Long);return (v as Number).toLong().also{require(it in min..max)}
     }
     private fun context(row:JSONObject):Map<String,String>{
         if(!row.has("context"))return emptyMap()
-        val o=row.getJSONObject("context");require(o.length()<=16)
-        return keys(o).associateWith{key->require(key.isNotBlank()&&key.length<=80&&key.none{it.code<32});text(o,key,512)}
+        val o=row.getJSONObject("context")
+        val supplied=keys(o)
+        require(supplied.map{it.trim().lowercase(java.util.Locale.ROOT)}.distinct().size==supplied.size)
+        return supplied.associateWith{key->require(key.isNotBlank()&&key.none{it.code<32});text(o,key)}
     }
     data class Scope(val domain:String,val context:Map<String,String>,val offset:Int,val limit:Int,
         val expectedAuthority:String?=null,val expectedRevision:Long?=null)
     data class EvidenceRequest(val scope:Scope,val ids:List<String>?)
     data class CalibrationRequest(val scope:Scope,val voluntary:Boolean)
-    data class AgendaKey(val domain:String,val term:String)
+    data class AgendaKey(val domain:String,val term:String,val scope:String="{}")
     data class AgendaRequest(val authority:String?,val revision:Long?,val after:AgendaKey?,val limit:Int)
     data class UsageQuery(val authority:String?,val revision:Long?,val limit:Int)
     data class UsageReceipt(val authority:String,val sha:String,val revision:Long,val observedAt:Long,val disposition:String)
@@ -94,8 +102,9 @@ internal object NexusPreferencePeerContract {
         val a=authority(row)
         val r=if(row.has("expectedRevision"))integer(row,"expectedRevision",0,Long.MAX_VALUE)else null
         val after=if(row.has("after"))row.getJSONObject("after").let{cursor->
-            expect(cursor,setOf("domain","term"));require(a!=null&&r!=null)
-            AgendaKey(text(cursor,"domain",100),text(cursor,"term",4096))
+            expect(cursor,setOf("domain","term"),setOf("context"));require(a!=null&&r!=null)
+            val context=JSONObject(context(cursor).toSortedMap()).toString()
+            AgendaKey(text(cursor,"domain",100),text(cursor,"term"),context)
         }else null
         return AgendaRequest(a,r,after,if(row.has("limit"))integer(row,"limit",1,50).toInt()else 10)
     }
@@ -163,7 +172,7 @@ internal object NexusPreferencePeerContract {
     fun statement(row:JSONObject,now:Long):Statement{
         expect(row,setOf("schema","domain","eventId","ownerConfirmed","facet","score","ratingScale","observedAt","expectedRevision"),setOf("context","expectedAuthority"))
         owner(row);require(row.getString("ratingScale")==com.ailm.android.runtime.PersonalRating.SCHEMA);val f=row.getJSONObject("facet");expect(f,setOf("role","key","value"))
-        return Statement(id(row),scope(row,false),text(f,"role",100),text(f,"key",150),text(f,"value",512),
+        return Statement(id(row),scope(row,false),text(f,"role"),text(f,"key"),literal(f,"value"),
             integer(row,"score",-100,100).toInt(),integer(row,"observedAt",1,Math.addExact(now,300_000)),integer(row,"expectedRevision",0,Long.MAX_VALUE),authority(row))
     }
     /** Qualitative owner-confirmed fact or stance, never a taste score,
@@ -173,7 +182,7 @@ internal object NexusPreferencePeerContract {
         expect(row,setOf("schema","domain","eventId","ownerConfirmed","facet","affirmed","observedAt","expectedRevision","expectedAuthority"),setOf("context"))
         owner(row);val f=row.getJSONObject("facet");expect(f,setOf("role","key","value"))
         val affirmed=row.get("affirmed");require(affirmed is Boolean)
-        return Proposition(id(row),scope(row,false),text(f,"role",100),text(f,"key",150),text(f,"value",512),affirmed,
+        return Proposition(id(row),scope(row,false),text(f,"role"),text(f,"key"),literal(f,"value"),affirmed,
             integer(row,"observedAt",1,Math.addExact(now,300_000)),integer(row,"expectedRevision",0,Long.MAX_VALUE),checkNotNull(authority(row)))
     }
     fun consumption(row:JSONObject,now:Long):Consumption {
@@ -181,14 +190,14 @@ internal object NexusPreferencePeerContract {
         owner(row);val sha=text(row,"sha256",64).also{require(it.matches(Regex("[a-f0-9]{64}")))}
         val action=text(row,"action",32).also{require(it in NexusConsumptionPreference.actions)}
         val purpose=text(row,"purpose",32).also{require(it in NexusConsumptionPreference.purposes)}
-        return Consumption(id(row),scope(row,false),sha,action,purpose,if(row.has("reason"))text(row,"reason",512)else null,
+        return Consumption(id(row),scope(row,false),sha,action,purpose,if(row.has("reason"))literal(row,"reason")else null,
             integer(row,"observedAt",1,Math.addExact(now,300_000)),integer(row,"expectedRevision",0,Long.MAX_VALUE),checkNotNull(authority(row)))
     }
     fun creativeAmbition(row:JSONObject,now:Long):CreativeAmbition {
         expect(row,setOf("schema","eventId","occasionId","ownerConfirmed","profile","direction","affirmed","context","observedAt","expectedRevision","expectedAuthority"),setOf("project"))
         owner(row);val occasion=text(row,"occasionId",36).also{require(UUID.fromString(it).toString()==it)}
         require(id(row)!=occasion&&context(row)==mapOf("recipient" to "nexus","purpose" to "creation","horizon" to "ongoing"))
-        val spec=NexusAmbitionInterests.Spec(text(row,"profile",3),text(row,"direction",512).trim(),if(row.has("project"))text(row,"project",36)else null)
+        val spec=NexusAmbitionInterests.Spec(text(row,"profile",3),literal(row,"direction").trim(),if(row.has("project"))text(row,"project",36)else null)
         val affirmed=row.get("affirmed");require(affirmed is Boolean)
         return CreativeAmbition(id(row),occasion,spec,affirmed,integer(row,"observedAt",1,Math.addExact(now,300_000)),integer(row,"expectedRevision",0,Long.MAX_VALUE),checkNotNull(authority(row)))
     }
@@ -221,7 +230,7 @@ internal object NexusPreferencePeerContract {
         owner(row);require(row.getString("judgement")=="personal-appreciation")
         val sha=text(row,"sha256",64).also{require(it.matches(Regex("[0-9a-f]{64}")))}
         val f=row.getJSONObject("facet");expect(f,setOf("role","key","value"))
-        val role=text(f,"role",100);val key=text(f,"key",150);val value=text(f,"value",512)
+        val role=text(f,"role");val key=text(f,"key");val value=literal(f,"value")
         val featureSource=text(row,"featureSource",32).also{require(it in setOf("verified-facet","owner-described"))}
         require(role.trim().lowercase(java.util.Locale.ROOT) in setOf("observed","subject","narrative","treatment","composition","material","motion","acoustic"))
         require(key.trim().lowercase(java.util.Locale.ROOT) !in setOf("rating","score","technical-quality","classification","content-rating","identification-confidence","reference-usefulness","methodology-compliance"))

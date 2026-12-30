@@ -84,7 +84,7 @@ class NexusSoundMixActivity:ComponentActivity(){
                         FilterChip(flac,{flac=true},label={Text("FLAC")},enabled=active==null)
                     }
                     CreativeResultPicker(if(voice)listOf("E06")else if(flac)listOf("E05")else listOf("E05","E06"),
-                        if(flac)"audio/flac" else "audio/wav",active==null,project){item->
+                        if(flac)"audio/flac" else "audio/wav",active==null,project,personalRelevance=true){item->
                         add(item.name){stop->
                             require(project==null||item.project==project){"Use a recording from this project."}
                             E04Sound.forAssembly(app,item,stop,project)

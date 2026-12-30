@@ -25,7 +25,7 @@ internal object NexusSharedRepresentationTransfer {
             return (mean+slope*(feature-center)).coerceIn(-100.0,100.0)
         }
     }
-    private fun calibration(points:List<Point>):Calibration? {
+    private fun calibration(points:List<Point>,positiveOnly:Boolean=false):Calibration? {
         if(points.size<2)return null
         val x=points.map{it.feature}.average();val y=points.map{it.score}.average()
         val xx=points.sumOf{(it.feature-x).pow(2)}
@@ -34,10 +34,11 @@ internal object NexusSharedRepresentationTransfer {
         // Fixed regularization. Target evidence may establish a reversed
         // response as readily as a positive transfer; no presumed alignment.
         val slope=xy/(xx+25.0)
-        if(!slope.isFinite())return null
+        if(!slope.isFinite()||positiveOnly&&slope<=0.0)return null
         return Calibration(x,y,slope,points.minOf{it.feature},points.maxOf{it.feature})
     }
-    private data class Qualified(val source:NexusObservedPreferenceRegressor.Model,val calibration:Calibration,
+    private data class MeasuredResponse(val value:Double,val weight:Double,val references:List<String>)
+    private data class Qualified(val source:(List<Double>)->MeasuredResponse?,val calibration:Calibration,
         val target:List<Point>,val error:Double,val neutralError:Double,val targetOnlyError:Double,
         val evaluated:Int,val sourceCohorts:Int,val sealed:Seal?)
     private data class Seal(val groups:Int,val error:Double,val neutral:Double,val incumbent:Double,val signTail:Double)
@@ -65,7 +66,7 @@ internal object NexusSharedRepresentationTransfer {
      * is unavailable to the source response and calibration during its
      * sealed evaluation. The sign-tail requirement determines sufficiency
      * from actual improvement, not a hard training population threshold. */
-    private fun seal(points:List<Point>):Seal?{
+    private fun seal(points:List<Point>,positiveOnly:Boolean=false):Seal?{
         // Partition by the already fitted foreign response, never a target
         // rating. Keep both support boundaries in calibration and seal
         // evenly spread interior cohorts where predictions can be meaningful.
@@ -78,7 +79,7 @@ internal object NexusSharedRepresentationTransfer {
         if(positions.size!=heldCount)return null
         val held=ordered.filterIndexed{i,_->i in positions}
         val train=ordered.filterIndexed{i,_->i !in positions}
-        val fitted=calibration(train)?:return null
+        val fitted=calibration(train,positiveOnly)?:return null
         val errors=held.mapNotNull{against(it,train,fitted,false)}
         // A work outside the qualified target scope is unknown, not a
         // manufactured heldout success.
@@ -97,23 +98,31 @@ internal object NexusSharedRepresentationTransfer {
         val sourceCohorts=safe.map{it.cohort}.distinct().size
         if(sourceCohorts<4)return null
         val model=NexusObservedPreferenceRegressor.Model.fitSmall(safe)?:return null
+        return qualifyResponse(target,sourceCohorts,false){values->model.predict(values)?.let{
+            MeasuredResponse(it.rating,it.weight,it.references)
+        }}
+    }
+    private fun qualifyResponse(target:List<SharedObservation>,sourceCohorts:Int,positiveOnly:Boolean,
+        response:(List<Double>)->MeasuredResponse?):Qualified?{
+        val targetGroups=target.distinctBy{it.event}.groupBy{it.cohort}
+        if(targetGroups.size<3)return null
         val points=targetGroups.mapNotNull{(cohort,rows)->
-            val predictions=rows.mapNotNull{row->model.predict(row.values)?.let{it to row}}
+            val predictions=rows.mapNotNull{row->response(row.values)?.let{it to row}}
             if(predictions.size!=rows.size)return@mapNotNull null
-            Point(cohort,predictions.map{it.first.rating}.average(),rows.map{it.score.toDouble()}.average(),
+            Point(cohort,predictions.map{it.first.value}.average(),rows.map{it.score.toDouble()}.average(),
                 rows.map{it.event},rows)
         }
         if(points.size<3||points.size*4<targetGroups.size*3)return null
         val errors=points.mapNotNull{held->
             val others=points.filter{it.cohort!=held.cohort}
-            val fit=calibration(others)?:return@mapNotNull null
+            val fit=calibration(others,positiveOnly)?:return@mapNotNull null
             against(held,others,fit,true)
         }
         val error=errors.sumOf{it.bridge};val neutral=errors.sumOf{it.neutral};val ordinary=errors.sumOf{it.targetOnly}
         if(errors.size<3||errors.size!=points.size||neutral<=1e-9||ordinary<=1e-9||
             error>=0.95*neutral||error>=0.95*ordinary)return null
-        val final=calibration(points)?:return null
-        return Qualified(model,final,points,error/errors.size,neutral/errors.size,ordinary/errors.size,errors.size,sourceCohorts,seal(points))
+        val final=calibration(points,positiveOnly)?:return null
+        return Qualified(response,final,points,error/errors.size,neutral/errors.size,ordinary/errors.size,errors.size,sourceCohorts,seal(points,positiveOnly))
     }
     private val cache=object:LinkedHashMap<String,Qualified?>(16,0.75f,true){
         override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,Qualified?>?)=size>32
@@ -137,18 +146,46 @@ internal object NexusSharedRepresentationTransfer {
         synchronized(cache){cache[key]=fit}
         return fit
     }
+    private fun certifiedOrdinal(target:List<SharedObservation>,pairs:List<NexusOrdinalNativeResponse.Choice>):Qualified?{
+        val digest=java.security.MessageDigest.getInstance("SHA-256")
+        fun add(text:String){
+            val bytes=text.toByteArray(Charsets.UTF_8);digest.update(java.nio.ByteBuffer.allocate(4).putInt(bytes.size).array());digest.update(bytes)
+        }
+        add("ordinal-native-response/1")
+        for(row in target.sortedBy{it.event}){
+            add(row.event);add(row.cohort);add(row.score.toString());add(row.values.size.toString());row.values.forEach{add(it.toBits().toString())}
+        }
+        add("actual-pairs")
+        for(pair in pairs.sortedBy{it.event}){
+            add(pair.event);add(pair.preferredCohort);add(pair.otherCohort)
+            for(values in listOf(pair.preferred,pair.other)){add(values.size.toString());values.forEach{add(it.toBits().toString())}}
+        }
+        val key=digest.digest().joinToString(""){"%02x".format(it.toInt()and 255)}
+        synchronized(cache){if(cache.containsKey(key))return cache[key]}
+        val fit=NexusOrdinalNativeResponse.Model.fit(pairs,target.map{it.cohort}.toSet())?.let{(model,independent)->
+            qualifyResponse(target,independent,true){values->
+                model.predict(values)?.let{MeasuredResponse(it.feature,it.weight,it.references)}
+            }
+        }
+        synchronized(cache){cache[key]=fit}
+        return fit
+    }
     fun admitsStudy(target:List<SharedObservation>,source:List<SharedObservation>):Boolean=certified(target,source)!=null
-    fun estimate(target:List<SharedObservation>,source:List<SharedObservation>,query:List<Double>):Prediction?{
-        val fit=certified(target,source)?:return null
-        val descriptor=fit.source.predict(query)?:return null
-        val score=fit.calibration.predict(descriptor.rating)?:return null
+    fun admitsOrdinalStudy(target:List<SharedObservation>,pairs:List<NexusOrdinalNativeResponse.Choice>)=certifiedOrdinal(target,pairs)!=null
+    fun estimateOrdinal(target:List<SharedObservation>,pairs:List<NexusOrdinalNativeResponse.Choice>,query:List<Double>):Prediction?=
+        certifiedOrdinal(target,pairs)?.let{prediction(it,query)}
+    fun estimate(target:List<SharedObservation>,source:List<SharedObservation>,query:List<Double>):Prediction?=
+        certified(target,source)?.let{prediction(it,query)}
+    private fun prediction(fit:Qualified,query:List<Double>):Prediction?{
+        val descriptor=fit.source(query)?:return null
+        val score=fit.calibration.predict(descriptor.value)?:return null
         val seal=fit.sealed
         val confidence=if(seal!=null){
             ((1.0-seal.signTail)*min(1.0,descriptor.weight/4.0)*
                 (1.0-seal.error/100.0).coerceIn(0.0,1.0)).coerceIn(0.0,0.99)
         }else (fit.evaluated.toDouble()/(fit.evaluated+8.0)*min(1.0,descriptor.weight/4.0)*
             (1.0-fit.error/100.0).coerceIn(0.0,1.0)).coerceIn(0.0,1.0)
-        val closest=fit.target.sortedBy{abs(it.feature-descriptor.rating)}.flatMap{it.events.take(1)}
+        val closest=fit.target.sortedBy{abs(it.feature-descriptor.value)}.flatMap{it.events.take(1)}
         return Prediction(score,confidence,fit.evaluated,fit.sourceCohorts,seal?.error?:fit.error,
             seal?.neutral?:fit.neutralError,seal?.incumbent?:fit.targetOnlyError,
             (closest.take(12)+descriptor.references).distinct().take(24),seal!=null,seal?.groups?:0)

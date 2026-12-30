@@ -21,31 +21,11 @@ object AsterionSuggestedUi {
         parent.addView(heading,ui.lp(a,13))
         thread(name="asterion-home-suggestions"){
             val data=runCatching{
-                val prefs=a.getSharedPreferences("asterion_recommendations",0)
-                    .getString("interests","").orEmpty().split('\n',',',';')
-                val following=NameWatchDb(a).use{it.list().take(40).map{w->w.name}}
-                val terms=(prefs+following).filter{CreatorNameTokens.words(it).isNotEmpty()}.distinct()
-                SourceIndex.items(a,null,1500)
-                    .filter{AsterionAdultHub.realMedia(it) &&
-                        !it.preview.isNullOrBlank() &&
-                        SearchRanking.validUrl(it.preview)}
-                    .map{item->
-                        val relevance=AsterionContentSuggestions.relevance(
-                            terms,item.title).first
-                        item to relevance
-                    }
-                    .filter{it.second>0}
-                    .sortedWith(compareByDescending<Pair<IndexedItem,Int>>{it.second}
-                        .thenByDescending{it.first.discoveredAt})
-                    .distinctBy{SearchRanking.canonicalKey(it.first.url)}
-                    .let{list->
-                        val seen=HashMap<String,Int>()
-                        list.filter{entry->
-                            val source=SiteControls.key(entry.first.source)
-                            val count=seen.getOrDefault(source,0)
-                            if(count>=3)false else {seen[source]=count+1;true}
-                        }
-                    }.take(12)
+                AsterionContentSuggestions.discoveryPage(a,"ALL","",null,40,includeConnected=true).picks
+                    .mapNotNull{pick->pick.observation?.takeIf{item->
+                        AsterionAdultHub.realMedia(item)&&!item.preview.isNullOrBlank()&&SearchRanking.validUrl(item.preview)
+                    }?.let{it to pick.relevance}}
+                    .take(12)
             }
             a.runOnUiThread{
                 if(a.isDestroyed||a.isFinishing||holder.parent!==heading)return@runOnUiThread
@@ -54,7 +34,7 @@ object AsterionSuggestedUi {
                         parent.removeView(heading)
                         return@onSuccess
                     }
-                    info.text="Matched to followed models/interests · indexed, not downloaded"
+                    info.text="Personal relevance and exploration · indexed, not downloaded"
                     val strip=LinearLayout(a).apply{orientation=LinearLayout.HORIZONTAL}
                     for((item,_) in rows){
                         val tile=LinearLayout(a).apply{

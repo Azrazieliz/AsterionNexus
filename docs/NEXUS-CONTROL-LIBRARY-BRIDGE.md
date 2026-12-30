@@ -817,3 +817,25 @@ requires a real pixel change inside the requested rectangle, exact straight
 RGBA outside it, and native provenance naming the earlier encoded source.
 An edited image that fails any check cannot be disclosed under that request.
 This is edit-scope proof, not art review, engine qualification, or learning.
+
+## Independently prepared personal-understanding proposals
+
+Nexus prepares optional questions from actual contradictory rated examples and
+actual repeated deliberate interactions even when Control is absent. The
+existing signed preference provider exposes `asterion.control.preference.v1.calibration_agenda`
+and `asterion.control.preference.v1.usage_agenda`. Use the usual
+`asterion.control.preference/1` request schema; `limit` is a transport page,
+not a preparation limit. Calibration returns scope-grouped proposals and an
+optional `next` cursor (domain, term, context). A continuation must pin the
+returned `knowledgeAuthority` and `revision` as `expectedAuthority` and
+`expectedRevision`. An empty proposal page can still have a continuation.
+
+Usage proposals identify the exact retained source SHA, scope, observed event
+time, and measured engagement; no appreciation is established merely by a
+proposal. Record actual presentation, dismissal or skip with
+`asterion.control.preference.v1.usage_receipt` using the returned authority,
+SHA, revision and observed time. Existing calibration receipts remain
+separate. Neither receipt is an owner vote. Actual confirmed answers use the
+existing consumption-purpose, comparison, feature-rating or proposition
+commands with their exact scope, event and authority fencing. Nexus does
+not initiate dialogue or require a reply to continue its own work.

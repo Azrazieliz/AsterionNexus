@@ -11,7 +11,8 @@ import kotlin.math.ln
  * Selection uses term rarity across the manuscript, not a fixed vocabulary. */
 internal object NexusWritingMemory {
     private val words=Regex("[\\p{L}\\p{N}\\p{M}]+")
-    private val unsegmentedScripts=setOf(Character.UnicodeScript.HAN,Character.UnicodeScript.HIRAGANA,Character.UnicodeScript.KATAKANA)
+    private val unsegmentedScripts=setOf(Character.UnicodeScript.HAN,Character.UnicodeScript.HIRAGANA,Character.UnicodeScript.KATAKANA,Character.UnicodeScript.HANGUL,
+        Character.UnicodeScript.THAI,Character.UnicodeScript.LAO,Character.UnicodeScript.KHMER,Character.UnicodeScript.MYANMAR)
     data class Profile(val frequencies:Map<String,Int>,val length:Int)
     data class Passage(val section:Int,val sha:String,val bytes:Long,val profile:Profile)
     data class Excerpt(val section:Int,val sourceSha256:String,val startByte:Int,val bytes:Int,val excerptSha256:String){

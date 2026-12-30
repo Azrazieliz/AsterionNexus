@@ -270,7 +270,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
      * ownership, automatic acquisition or completed transfers. */
     private fun upgradeOwnerAcquisitionChoices(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE owner_acquisition_choices(event_id TEXT PRIMARY KEY,origin_module TEXT NOT NULL,descriptor TEXT NOT NULL,
-            observed_at INTEGER NOT NULL,delivered INTEGER NOT NULL DEFAULT 0,retry_at INTEGER NOT NULL DEFAULT 0)""")
+            observed_at INTEGER NOT NULL,account TEXT NOT NULL,authority TEXT NOT NULL,delivered INTEGER NOT NULL DEFAULT 0,retry_at INTEGER NOT NULL DEFAULT 0)""")
         db.execSQL("CREATE INDEX owner_acquisition_choices_due ON owner_acquisition_choices(origin_module,delivered,retry_at,observed_at,event_id)")
     }
     /** Preserve acquisition order independently of live objects/bindings.
@@ -1495,54 +1495,94 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             }
         }.distinctBy{it.source.digest to it.publication}
 
+    /** Read actual, already observed catalogue metadata for an exact public
+     * suggestion source and work URL. Multiple retained editions or source
+     * aliases are unresolved; nothing is registered, acquired, or rated. */
+    internal fun suggestionCatalogueFacts(module:String,identity:String,sourceUrl:String):String?=
+        query(readableDatabase,"""SELECT w.metadata FROM works w JOIN sources s ON s.id=w.source_id AND s.module=w.module
+            WHERE w.identity=? AND w.module=? AND s.url=? AND s.enabled=1 AND w.removed=0 LIMIT 2""",
+            listOf(identity,module,sourceUrl)){it.s("metadata")}.singleOrNull()
     fun work(workId:String):Work? = query(readableDatabase,"SELECT * FROM works WHERE id=?",listOf(workId)){work(readableDatabase,it)}.singleOrNull()
     fun select(workId:String,memberIds:List<String>?=null)=tx{db->selectInternal(db,workId,memberIds)}
     /** Separate owner UI admission; ordinary select() is also used by
      * migration and independent agents, so an explicit DB flag alone is
      * never evidence of a deliberate personal choice. */
-    fun selectUserChoice(workId:String,memberIds:List<String>?=null)=tx{db->
-        selectInternal(db,workId,memberIds)
-        val current=query(db,"SELECT * FROM works WHERE id=?",listOf(workId)){work(db,it)}.single()
-        captureOwnerAcquisitionChoice(db,current,memberIds,states(db,workId))
+    private data class OwnerChoiceScope(val account:String,val authority:String)
+    private fun ownerChoiceScope():OwnerChoiceScope=OwnerChoiceScope(runCatching{currentBrowser()}.getOrDefault(""),
+        runCatching{NexusPersonalUnderstanding.authorityState(app).getString("knowledgeAuthority")}.getOrDefault(""))
+    fun selectUserChoice(workId:String,memberIds:List<String>?=null){
+        val scope=ownerChoiceScope()
+        tx{db->
+            selectInternal(db,workId,memberIds)
+            val current=query(db,"SELECT * FROM works WHERE id=?",listOf(workId)){work(db,it)}.single()
+            captureOwnerAcquisitionChoice(db,current,memberIds,states(db,workId),scope)
+        }
     }
-    private fun captureOwnerAcquisitionChoice(db:SQLiteDatabase,w:Work,memberIds:List<String>?,current:Map<String,MemberState>){
+    private fun captureOwnerAcquisitionChoice(db:SQLiteDatabase,w:Work,memberIds:List<String>?,current:Map<String,MemberState>,scope:OwnerChoiceScope){
         if(w.module=="Unassigned"||w.identity.isBlank()||w.edition.isBlank()||w.members.isEmpty())return
         val asked=memberIds?:w.members.map(Member::id)
         if(asked.isEmpty()||asked.distinct().size!=asked.size||asked.any{id->current[id]?.let{!it.removed&&it.explicit}!=true})return
         val torrent=w.module=="Torrents"||w.kind=="torrent"
         if(torrent&&(memberIds==null||!w.completeInventory))return
         val catalogue=w.copy(members=w.members.map{it.copy(sha256=null)})
-        // An ordinary whole work is one choice. Only the exact selected
-        // receiving members from a torrent are individual choices. Merely
-        // viewing unselected candidates supplies no counterexample.
-        val selected=if(torrent)catalogue.members.filter{it.id in asked&&it.destinationModule!=null}.map{it as Member?}else listOf(null)
+        // A whole-work choice requires an actual whole-work selection.
+        // Every explicit partial roster is member-scoped even outside the
+        // torrent receiver. Nonselected siblings remain unknown.
+        val selected=if(torrent||memberIds!=null)catalogue.members.filter{it.id in asked&&(!torrent||it.destinationModule!=null)}
+            .map{it as Member?}else listOf(null)
         for(member in selected){
             val descriptor=NexusDownloadV11Preference.descriptor(catalogue,member)
             val versions=(if(member==null)asked.sorted()else listOf(member.id)).map{id->id+":"+current.getValue(id).version}
-            val event="acquisition-choice:"+digest("owner-ui-selection/1",w.sourceId,w.identity,w.edition,w.module,
-                descriptor.domain,descriptor.identity,JSONArray(versions))
             val payload=JSONObject().put("domain",descriptor.domain).put("identity",descriptor.identity).put("cohort",descriptor.cohort)
-                .put("facets",JSONArray(descriptor.facets.map{JSONObject().put("role",it.role).put("key",it.key).put("value",it.value)}))
+                .put("facets",JSONArray(descriptor.facets.sortedWith(compareBy({it.role},{it.key},{it.value})).map{JSONObject().put("role",it.role).put("key",it.key).put("value",it.value)}))
+            // Same exact observation, scope and selected members are one
+            // event, even after retry. Corrected source facts can be a new
+            // explicit observation of the same scoped work (not a new vote).
+            val event="acquisition-choice:"+digest("owner-ui-selection/2",scope.account,scope.authority,w.sourceId,w.identity,w.edition,w.module,
+                descriptor.domain,descriptor.identity,JSONArray(versions),payload)
             db.insertWithOnConflict("owner_acquisition_choices",null,values("event_id" to event,"origin_module" to w.module,
-                "descriptor" to payload.toString(),"observed_at" to System.currentTimeMillis()),SQLiteDatabase.CONFLICT_IGNORE)
+                "descriptor" to payload.toString(),"observed_at" to System.currentTimeMillis(),"account" to scope.account,
+                "authority" to scope.authority),SQLiteDatabase.CONFLICT_IGNORE)
         }
     }
     /** Deliver outside the selection transaction. Process death after
      * native admission simply retries the same immutable event ID. */
     fun drainOwnerAcquisitionChoices(module:String,stop:()->Boolean):Boolean{
-        data class Pending(val event:String,val descriptor:JSONObject,val stamp:Long)
-        val rows=query(readableDatabase,"""SELECT event_id,descriptor,observed_at FROM owner_acquisition_choices
-            WHERE origin_module=? AND delivered=0 AND retry_at<=? ORDER BY observed_at,event_id LIMIT 32""",
-            listOf(module,System.currentTimeMillis().toString())){Pending(it.s("event_id"),json(it.s("descriptor")),it.n("observed_at"))}
+        if(query(readableDatabase,"SELECT 1 FROM owner_acquisition_choices WHERE origin_module=? AND delivered=0 AND retry_at<=? AND (authority<>'' OR account<>'') LIMIT 1",
+                listOf(module,System.currentTimeMillis().toString())){it.getInt(0)}.isEmpty())return false
+        val scope=ownerChoiceScope()
+        if(scope.authority.isBlank())return false
+        data class Pending(val event:String,val descriptor:JSONObject,val stamp:Long,val account:String,val authority:String)
+        val rows=query(readableDatabase,"""SELECT event_id,descriptor,observed_at,account,authority FROM owner_acquisition_choices
+            WHERE origin_module=? AND delivered=0 AND retry_at<=? AND (account='' OR account=?) AND
+                (authority=? OR (authority='' AND account<>'' AND account=?)) ORDER BY observed_at,event_id LIMIT 32""",
+            listOf(module,System.currentTimeMillis().toString(),scope.account,scope.authority,scope.account)){
+                Pending(it.s("event_id"),json(it.s("descriptor")),it.n("observed_at"),it.s("account"),it.s("authority"))}
         var completed=false
         for(row in rows){
             if(stop()||Thread.currentThread().isInterrupted)break
+            if(row.account.isNotBlank()&&row.account!=currentBrowser())continue
             try{
+                // A temporarily unavailable preference authority may bind
+                // once, only via the same positively established account.
+                // An event with neither account nor authority is retained as
+                // unresolved and never silently assigned to another owner.
+                if(row.authority.isBlank()){
+                    if(row.account.isBlank()||row.account!=scope.account)continue
+                    val bound=tx{db->
+                        db.update("owner_acquisition_choices",values("authority" to scope.authority),
+                            "event_id=? AND authority='' AND account=? AND delivered=0",arrayOf(row.event,row.account))
+                        query(db,"SELECT authority FROM owner_acquisition_choices WHERE event_id=? AND delivered=0",listOf(row.event)){it.s("authority")}.singleOrNull()==scope.authority
+                    }
+                    if(!bound)continue
+                }
+                if(row.account.isNotBlank()&&row.account!=currentBrowser())continue
                 val body=row.descriptor;val facets=body.getJSONArray("facets")
                 val descriptor=NexusPersonalUnderstanding.Work(body.getString("domain"),body.getString("identity"),body.getString("cohort"),
                     List(facets.length()){i->facets.getJSONObject(i).let{NexusPersonalUnderstanding.Facet(it.getString("role"),it.getString("key"),it.getString("value"))}})
-                NexusPersonalUnderstanding.recordAcquisitionChoice(app,descriptor,row.event,row.stamp)
-                tx{db->db.update("owner_acquisition_choices",values("delivered" to true),"event_id=? AND delivered=0",arrayOf(row.event))}
+                NexusPersonalUnderstanding.recordAcquisitionChoice(app,descriptor,row.event,row.stamp,expectedAuthority=scope.authority)
+                tx{db->db.update("owner_acquisition_choices",values("delivered" to true),"event_id=? AND authority=? AND account=? AND delivered=0",
+                    arrayOf(row.event,scope.authority,row.account))}
                 completed=true
             }catch(e:InterruptedException){Thread.currentThread().interrupt();throw e}
             catch(_:Exception){tx{db->db.update("owner_acquisition_choices",values("retry_at" to System.currentTimeMillis()+60_000L),
@@ -1576,13 +1616,15 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     private fun userTransfer(db:SQLiteDatabase,workId:String):UserTransfer?=query(db,
         "SELECT * FROM user_transfer_requests WHERE work_id=?",listOf(workId),::userTransfer).singleOrNull()
     fun userTransfer(workId:String):UserTransfer?=userTransfer(readableDatabase,workId)
-    fun selectUserTransfer(workId:String,memberIds:List<String>?=null):UserTransfer?=tx{db->
+    fun selectUserTransfer(workId:String,memberIds:List<String>?=null):UserTransfer?{
+        val scope=ownerChoiceScope()
+        return tx{db->
         selectInternal(db,workId,memberIds)
         val (w,revision)=query(db,"SELECT * FROM works WHERE id=?",listOf(workId)){work(db,it) to it.s("revision")}.single()
         val actual=states(db,workId)
         val asked=memberIds?:w.members.map(Member::id)
         val selected=asked.filter{actual[it]?.let{s->!s.removed}==true}
-        captureOwnerAcquisitionChoice(db,w,memberIds,actual)
+        captureOwnerAcquisitionChoice(db,w,memberIds,actual,scope)
         val account=currentBrowser()
         if(!w.completeInventory||w.module=="Torrents"||selected.isEmpty()||selected.size!=asked.size||account.isBlank()||selected.all{actual.getValue(it).verified})return@tx null
         val prior=userTransfer(db,workId)
@@ -1608,6 +1650,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             "revision" to revision,"account" to account,"module" to w.module,"created" to created))
         for(id in selected)db.insertOrThrow("user_transfer_members",null,values("nonce" to nonce,"member_id" to id,"version" to actual.getValue(id).version))
         UserTransfer(workId,nonce,job,revision,account,w.module,created=created)
+        }
     }
     private fun userMembers(db:SQLiteDatabase,request:UserTransfer):Map<String,String> = query(db,
         "SELECT member_id,version FROM user_transfer_members WHERE nonce=?",listOf(request.nonce)){it.s("member_id") to it.s("version")}.toMap()
@@ -1657,7 +1700,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     }
     fun userTransfers():List<UserTransfer> = query(readableDatabase,"SELECT * FROM user_transfer_requests WHERE held=0",emptyList(),::userTransfer)
     fun claimUserTransfer(request:UserTransfer,leaseMs:Long):Claim?=
-        tryClaim(request.module,"uidt:"+request.nonce,leaseMs,request.workId,false,false,request)
+        tryClaim(request.module,"uidt:"+request.nonce,leaseMs,request.workId,false,emptyList(),request)
     /** Maintenance must be evidence-bound to the same exact previously
      * selected title and a verified compatible subsequent variant. */
     private fun maintained(db:SQLiteDatabase,w:Work):Boolean{
@@ -2014,13 +2057,15 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
      * subscription, multi-member acquisition or implicit need expansion. */
     fun requestProjectReference(workId:String,project:String,revision:String,detail:String):Boolean{
         if(listOf(workId,project,revision,detail).any{it.isBlank()})return false
+        val account=currentBrowser().takeIf{it.isNotBlank()}?:return false
         val candidate=work(workId)?:return false
-        val need=runCatching{referenceNeeded(candidate,project,revision)}.getOrNull()?:return false
+        val need=runCatching{referenceNeeded(candidate,project,revision,account)}.getOrNull()?:return false
         return tx{db->
+            if(currentBrowser()!=account)return@tx false
             val row=query(db,"SELECT * FROM works WHERE id=? AND removed=0",listOf(workId)){work(db,it)}.singleOrNull()?:return@tx false
             if(row!=candidate||referenceMember(db,row,need.getString("member"),need.getString("sha256"),need.getLong("bytes"))==null)return@tx false
             val manifest=referenceRoster(row)
-            val facts=JSONObject().put("project",project).put("projectRevision",revision).put("detail",detail)
+            val facts=JSONObject().put("project",project).put("projectRevision",revision).put("detail",detail).put("account",account)
                 .put("exactWork",workId).put("roster",manifest).put("member",need.getString("member"))
                 .put("sha256",need.getString("sha256")).put("bytes",need.getLong("bytes"))
             val o=Objective("reference:"+digest(project,revision,workId),row.module,row.title,emptyList(),
@@ -2031,43 +2076,62 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         }
     }
     private fun referenceRoster(w:Work)=digest(w.id,w.sourceId,w.identity,w.edition,JSONArray(w.members.map(::memberVersion)))
-    private fun referenceNeeded(w:Work,project:String,revision:String):JSONObject?{
+    private fun referenceNeeded(w:Work,project:String,revision:String,account:String):JSONObject?{
+        check(account.isNotBlank()&&currentBrowser()==account){"Current Library account is temporarily unavailable"}
         val required=NexusOriginalInitiative.exactReferenceNeed(app,project,revision,w.id)?:return null
         if(required.optString("work")!=w.id)return null
         val hash=required.optString("sha256")
         val bytes=required.optLong("bytes",-1)
         if(referenceMember(readableDatabase,w,required.optString("member"),hash,bytes)==null)return null
-        val account=currentBrowser()
-        check(account.isNotBlank()){"Current Library account is temporarily unavailable"}
         val owned=knownOwnedReference(hash,bytes,account)
+        check(currentBrowser()==account){"Current Library account changed during reference consultation"}
         if(!NexusDownloadPreferenceChoice.projectNeedsOriginal(NexusDownloadPreferenceChoice.ReferenceNeed(
                 project,revision,required.optString("member"),w.id,active=true,required=true,ownedAlternative=owned)))return null
         return required
     }
-    fun recheckCurrentReferences(module:String):Set<String>{
-        val allowed=linkedSetOf<String>()
+    /** Return the exact checked objective definitions, rather than a work
+     * ID authorization bit that could accidentally authorize a different
+     * newly registered need for the same work after the check. */
+    private fun recheckCurrentReferences(module:String):Map<String,List<Objective>>{
+        val allowed=linkedMapOf<String,List<Objective>>()
+        val account=currentBrowser()
         val pending=objectives(module).filter{it.enabled&&it.action=="current-reference"}
             .groupBy{json(it.metadata).optString("exactWork")}
         for((id,requirements)in pending){
             val candidate=work(id)
-            var justified=false
+            val justified=mutableListOf<Objective>()
             for(o in requirements){
                 val facts=json(o.metadata)
+                // A former unbound or differently bound objective remains
+                // pending but cannot authorize a transfer for this account.
+                if(account.isBlank()||facts.optString("account")!=account)continue
                 val valid=runCatching{candidate!=null&&candidate.completeInventory&&facts.optString("detail").isNotBlank()&&
                     referenceRoster(candidate)==facts.optString("roster")&&
-                    referenceNeeded(candidate,facts.optString("project"),facts.optString("projectRevision"))?.let{need->
+                    referenceNeeded(candidate,facts.optString("project"),facts.optString("projectRevision"),account)?.let{need->
                         need.optString("member")==facts.optString("member")&&need.optString("sha256")==facts.optString("sha256")&&
                             need.optLong("bytes",-1)==facts.optLong("bytes",-2)
                     }==true}.getOrNull()
-                if(valid==true)justified=true
-                else if(valid==false)completeObjective(o)
+                if(valid==true&&objectiveCurrent(o))justified.add(o)
+                else if(valid==false&&currentBrowser()==account)completeObjective(o)
                 // Transient authority/readback failure remains a pending
                 // need, but cannot independently justify byte acquisition.
             }
-            if(justified)allowed.add(id)
+            if(justified.isNotEmpty())allowed[id]=justified
             else tx{db->fenceObjectiveClaims(db,id,false)}
         }
         return allowed
+    }
+    private fun referenceAdmissionCurrent(db:SQLiteDatabase,w:Work,witnesses:List<Objective>):Boolean{
+        val account=currentBrowser()
+        if(witnesses.isEmpty()||account.isBlank())return false
+        val roster=referenceRoster(w)
+        return witnesses.any{o->
+            val facts=json(o.metadata)
+            facts.optString("exactWork")==w.id&&facts.optString("account")==account&&facts.optString("roster")==roster&&
+                o.enabled&&o.action=="current-reference"&&objective(db,o.id)==o&&
+                query(db,"SELECT work_id FROM objective_works WHERE objective_id=? AND objective_revision=? AND work_id=?",
+                    listOf(o.id,objectiveRevision(o),w.id)){it.s("work_id")}.singleOrNull()==w.id
+        }
     }
     fun activeObjectives(workId:String):List<String> = query(readableDatabase,
         """SELECT a.objective_id FROM objective_works a JOIN objectives o ON o.id=a.objective_id
@@ -2172,7 +2236,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             for(id in candidates){
                 val projected=runCatching{updatePreference(id)}
                 if(projected.getOrDefault(false))changed=true
-                val claim=tryClaim(module,worker,leaseMs,id,projected.isSuccess,id in currentRefs)
+                val claim=tryClaim(module,worker,leaseMs,id,projected.isSuccess,currentRefs[id].orEmpty())
                 if(claim!=null){
                     runCatching{forecastUse(claim,id in currentRefs)}
                     return claim
@@ -2262,7 +2326,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                 val projected=if(request==null)runCatching{updatePreference(work.id)}else Result.success(false)
                 if(projected.getOrDefault(false))changed=true
                 val claim=tryClaim("Books",if(request==null)worker else "uidt:"+request.nonce,leaseMs,work.id,
-                    projected.isSuccess,false,request,stagedBookOnly=true)
+                    projected.isSuccess,emptyList(),request,stagedBookOnly=true)
                 if(claim!=null)return claim
             }
             if(changed){offset=0;continue}
@@ -2284,7 +2348,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         else if(discretionary.size==w.members.size)
             NexusDownloadV11Preference.recordUsed(app,w)
     }
-    private fun tryClaim(module:String,worker:String,leaseMs:Long,id:String,preferenceCurrent:Boolean,referenceAllowed:Boolean,
+    private fun tryClaim(module:String,worker:String,leaseMs:Long,id:String,preferenceCurrent:Boolean,referenceWitnesses:List<Objective>,
                          user:UserTransfer?=null,stagedBookOnly:Boolean=false):Claim?=tx{db->
             if(user==null&&userTransfer(db,id)!=null||user!=null&&userTransferState(db,user)!=UserTransferState.READY)return@tx null
             val now=System.currentTimeMillis()
@@ -2292,6 +2356,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             val (w,revision)=query(db,"""SELECT w.* FROM works w LEFT JOIN claims c ON c.work_id=w.id
                 WHERE w.id=? AND w.module=? AND w.removed=0 AND w.retry_at<=? AND c.token IS NULL""",
                 listOf(id,module,now.toString())){work(db,it) to it.s("revision")}.singleOrNull()?:return@tx null
+            val referenceAllowed=referenceAdmissionCurrent(db,w,referenceWitnesses)
             val current=states(db,w.id)
             val src=query(db,"SELECT * FROM sources WHERE id=? AND module=?",listOf(w.sourceId,w.module),::source).single()
             val flags=json(src.metadata)
@@ -2349,12 +2414,14 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         val projection=runCatching{if(recheckPreference)updatePreference(claim.work.id)else false}
         val references=recheckCurrentReferences(claim.work.module)
         tx{db->
-            fenceObjectiveClaims(db,claim.work.id,claim.work.id in references)
+            val current=query(db,"SELECT * FROM works WHERE id=? AND removed=0",listOf(claim.work.id)){work(db,it)}.singleOrNull()
+            val referenceAllowed=current?.let{referenceAdmissionCurrent(db,it,references[claim.work.id].orEmpty())}==true
+            fenceObjectiveClaims(db,claim.work.id,referenceAllowed)
             if(claim.controlOnly&&!controlAuthorized(db,claim.work.id))db.delete("claims","token=?",arrayOf(claim.token))
             if(projection.isFailure&&isCurrent(db,claim)){
-                val current=work(claim.work.id)?:return@tx
+                if(current==null)return@tx
                 val state=states(db,current.id)
-                val objective=hasActiveObjective(db,current.id,current.id in references)
+                val objective=hasActiveObjective(db,current.id,referenceAllowed)
                 val storage=storageDecision(db,current.sourceId,current.module)?.acceptable==true
                 if(claim.work.members.any{m->state[m.id]?.let{!it.explicit}==true&&!current.explicit&&!objective&&
                     !(storage&&(m.destinationModule?:current.module)==current.module)&&!eligible(db,current,m,false,false)})
@@ -3694,13 +3761,18 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     fun objectiveCurrent(expected:Objective):Boolean = expected.enabled&&objective(readableDatabase,expected.id)==expected
     /** Point consultation for an already registered objective. No new acquisition grant. */
     internal fun objectiveById(id:String):Objective?=objective(readableDatabase,id)
+    internal fun objectiveControlSnapshot(id:String):Pair<Objective,Long>?=
+        query(readableDatabase,"SELECT * FROM objectives WHERE id=?",listOf(id)){objective(it) to it.n("updated")}.singleOrNull()
+    private fun nextObjectiveStamp(previous:Long):Long=maxOf(System.currentTimeMillis(),Math.addExact(previous,1L))
     /** A caller owning a durable explicit pause/resume intent may change only
      * the enabled bit of its exact retained objective. Keep its frontier and
      * working associations instead of rediscovering already known inventory.
      * A signed one-off or current-project reference is never re-enabled by
      * this route: it must establish its normal independent current grant. */
-    internal fun setObjectiveEnabled(expected:Objective,enabled:Boolean):Boolean=tx{db->
-        if(objective(db,expected.id)!=expected)return@tx false
+    internal fun setObjectiveEnabled(expected:Objective,enabled:Boolean,expectedUpdated:Long?=null):Boolean=tx{db->
+        val actual=query(db,"SELECT * FROM objectives WHERE id=?",listOf(expected.id)){objective(it) to it.n("updated")}.singleOrNull()
+            ?:return@tx false
+        if(actual.first!=expected||expectedUpdated!=null&&actual.second!=expectedUpdated)return@tx false
         val oneOff=expected.action==NexusControlDownloadAuthority.ACTION||expected.id.startsWith("control-browser:")||expected.action=="current-reference"
         if(enabled&&oneOff)return@tx false
         if(expected.enabled==enabled)return@tx true
@@ -3709,8 +3781,8 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         val priorRevision=objectiveRevision(expected);val revision=objectiveRevision(next)
         val affected=if(!enabled)query(db,"SELECT a.work_id FROM objective_works a JOIN claims c ON c.work_id=a.work_id WHERE a.objective_id=? AND a.objective_revision=?",
             listOf(expected.id,priorRevision)){it.s("work_id")}else emptyList()
-        val changed=db.update("objectives",values("enabled" to enabled,"revision" to revision,"updated" to System.currentTimeMillis()),
-            "id=? AND revision=?",arrayOf(expected.id,priorRevision))
+        val changed=db.update("objectives",values("enabled" to enabled,"revision" to revision,"updated" to nextObjectiveStamp(actual.second)),
+            "id=? AND revision=? AND updated=?",arrayOf(expected.id,priorRevision,actual.second.toString()))
         // An unresolved historical revision cannot be promoted by a pause or
         // resume. The ordinary evidence mechanism must re-establish custody.
         if(changed!=1)return@tx false
@@ -3760,14 +3832,15 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     }
     private fun putObjective(db:SQLiteDatabase,objective:Objective){
         require(objective.id.isNotBlank()&&objective.subject.isNotBlank()&&objective.module.isNotBlank())
-        val old=this.objective(db,objective.id)
+        val prior=query(db,"SELECT * FROM objectives WHERE id=?",listOf(objective.id)){this.objective(it) to it.n("updated")}.singleOrNull()
+        val old=prior?.first
         val edited=old!=null&&old!=objective
         val affected=if(edited)query(db,"SELECT a.work_id FROM objective_works a JOIN claims c ON c.work_id=a.work_id WHERE a.objective_id=?",listOf(objective.id)){it.s("work_id")}
             else emptyList()
         db.insertWithOnConflict("objectives",null,values("id" to objective.id,"module" to objective.module,
             "subject" to objective.subject,"aliases" to JSONArray(objective.aliases).toString(),"scope" to objective.scope,
             "action" to objective.action,"metadata" to objective.metadata,"enabled" to objective.enabled,
-            "revision" to objectiveRevision(objective),"updated" to System.currentTimeMillis()),SQLiteDatabase.CONFLICT_REPLACE)
+            "revision" to objectiveRevision(objective),"updated" to nextObjectiveStamp(prior?.second?:0L)),SQLiteDatabase.CONFLICT_REPLACE)
         if(edited){
             db.delete("objective_works","objective_id=?",arrayOf(objective.id))
             // The edit also invalidates its old discovery frontier, not the

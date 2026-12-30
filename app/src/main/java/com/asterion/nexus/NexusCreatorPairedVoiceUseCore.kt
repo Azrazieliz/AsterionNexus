@@ -23,7 +23,8 @@ internal object NexusCreatorPairedVoiceUseCore {
         if(listOf("project","namespace","revision","executableSha256").any{!baseline.has(it)||baseline.opt(it)!=candidate.opt(it)})return null
         if(baseline.optString("project")!=proof.optJSONObject("definition")?.optString("project"))return null
         if(listOf(a,b).any{it.optString("schema")!="nexus.vocal-phrases/1"||it.has("measuredProduction")||it.has("signedTask")})return null
-        val literal=a.optString("scriptDigest")
+        val literal=NexusVoiceAutoJoins.sourceDigest(a)
+        if(!NexusVoiceAutoJoins.sourceMatches(b,literal))return null
         val taught=(0 until sources.length()).map{sources.getJSONObject(it).optString("literalSha256")}
         if(!p.sha.matches(literal)||taught.distinct().size!=3||taught.any{!p.sha.matches(it)||it==literal})return null
         val roots=(0 until sources.length()).map{sources.getJSONObject(it).optJSONObject("source")?.optString("sha").orEmpty()}

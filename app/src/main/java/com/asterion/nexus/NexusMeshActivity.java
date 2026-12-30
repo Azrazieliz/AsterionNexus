@@ -27,12 +27,21 @@ public final class NexusMeshActivity extends Activity {
     private boolean paused;
     private final android.os.CancellationSignal reading=new android.os.CancellationSignal();
     private String selectedDigest;
+    private String usageSession=NexusUsageEvidence.session();
+    private boolean usageChosen;
+    private void observeModel(){
+        if(renderer==null||selectedDigest==null||paused||isFinishing()||isDestroyed())return;
+        Uri uri=getIntent().getData();if(uri==null)return;
+        if(!usageChosen){usageChosen=true;NexusUsageEvidence.observe(getApplicationContext(),uri,null,"model","choose",usageSession,-1L,-1L,false);}
+        NexusUsageEvidence.observe(getApplicationContext(),uri,null,"model","view-interaction",usageSession,-1L,-1L,false);
+    }
     private int displayMode;
     private String detailsText;
     private Button inspect;
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
         if(state!=null){
+            usageSession=state.getString("nexus-owner-usage-session",usageSession);usageChosen=state.getBoolean("nexus-owner-usage-chosen",false);
             savedYaw=state.getFloat("yaw",30f);savedPitch=state.getFloat("pitch",15f);savedZoom=state.getFloat("zoom",1f);
             chromeVisible=state.getBoolean("chrome",true);
             selectedDigest=state.getString("modelDigest");
@@ -119,7 +128,7 @@ public final class NexusMeshActivity extends Activity {
         ScaleGestureDetector scale=new ScaleGestureDetector(this,new ScaleGestureDetector.SimpleOnScaleGestureListener(){
             @Override public boolean onScale(ScaleGestureDetector d){
                 float factor=d.getScaleFactor();
-                if(Float.isFinite(factor)&&factor>0){renderer.zoom=Math.max(.35f,Math.min(3.2f,renderer.zoom*factor));setChrome(false);surface.requestRender();}
+                if(Float.isFinite(factor)&&factor>0){observeModel();renderer.zoom=Math.max(.35f,Math.min(3.2f,renderer.zoom*factor));setChrome(false);surface.requestRender();}
                 return true;
             }
         });
@@ -132,7 +141,7 @@ public final class NexusMeshActivity extends Activity {
                 if(e.getActionMasked()==MotionEvent.ACTION_MOVE&&e.getPointerCount()==1&&!scale.isInProgress()){
                     float nx=e.getX(),ny=e.getY();
                     if(Math.hypot(nx-downX,ny-downY)>8*getResources().getDisplayMetrics().density){moved=true;setChrome(false);}
-                    if(single&&moved){renderer.yaw=(renderer.yaw+(nx-x)*.35f)%360f;renderer.pitch=Math.max(-89f,Math.min(89f,renderer.pitch+(ny-y)*.35f));surface.requestRender();}
+                    if(single&&moved){observeModel();renderer.yaw=(renderer.yaw+(nx-x)*.35f)%360f;renderer.pitch=Math.max(-89f,Math.min(89f,renderer.pitch+(ny-y)*.35f));surface.requestRender();}
                     x=nx;y=ny;single=true;
                 }
                 if(e.getActionMasked()==MotionEvent.ACTION_UP){if(!moved)v.performClick();single=false;}
@@ -158,7 +167,7 @@ public final class NexusMeshActivity extends Activity {
         for(int i=0;i<labels.length;i++){
             final int action=i;Button b=new Button(this);b.setText(labels[i]);b.setTextSize(14);NexusViewRoles.action(b);
             b.setOnClickListener(v->{
-                if(action==0)renderer.yaw-=20;
+                observeModel();if(action==0)renderer.yaw-=20;
                 else if(action==1)renderer.yaw+=20;
                 else if(action==2)renderer.zoom=Math.max(.35f,renderer.zoom/1.25f);
                 else if(action==3)renderer.zoom=Math.min(3.2f,renderer.zoom*1.25f);
@@ -181,6 +190,7 @@ public final class NexusMeshActivity extends Activity {
     }
     @Override public void onSaveInstanceState(Bundle state){
         super.onSaveInstanceState(state);
+        state.putString("nexus-owner-usage-session",usageSession);state.putBoolean("nexus-owner-usage-chosen",usageChosen);
         state.putFloat("yaw",renderer==null?savedYaw:renderer.yaw);
         state.putFloat("pitch",renderer==null?savedPitch:renderer.pitch);
         state.putFloat("zoom",renderer==null?savedZoom:renderer.zoom);

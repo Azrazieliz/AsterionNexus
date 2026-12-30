@@ -109,7 +109,7 @@ import org.json.JSONObject
         else{
             Text("Choose a 3D model. Use Motion Knowledge or a plan for rigged models, or select authored GLB motion to transfer its supported rig and skin to corresponding original surfaces, including proportion-changed or remodeled models.")
             OutlinedTextField(plan,{plan=it},enabled=idle,label={Text("Action or pose plan (optional with Knowledge)")},minLines=2,modifier=Modifier.fillMaxWidth())
-            CreativeResultPicker(listOf("E03"),"model/gltf-binary",idle,project){item->rigModel=item;originalModel=null}
+            CreativeResultPicker(listOf("E03"),"model/gltf-binary",idle,project,personalRelevance=true){item->rigModel=item;originalModel=null}
             OutlinedButton(enabled=idle,onClick={modelFile.launch(arrayOf("model/gltf-binary","application/octet-stream"))},modifier=Modifier.fillMaxWidth()){Text("Choose existing GLB model")}
             originalModel?.let{Text("Original GLB · "+it.sha.take(8));TextButton(enabled=idle,onClick={originalModel=null}){Text("Remove model")}}
             rigModel?.let{Text(it.name);TextButton(enabled=idle,onClick={rigModel=null}){Text("Remove model")}}
@@ -135,7 +135,7 @@ import org.json.JSONObject
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){for(option in NexusAnimationStudioPlan.Format.entries)FilterChip(format==option,{format=option},enabled=idle&&(option!=NexusAnimationStudioPlan.Format.APNG||sounds.isEmpty()),label={Text(option.label)})}
         Row{Checkbox(loop,{loop=it},enabled=idle);Text("Loop")}
         TextButton(enabled=idle,onClick={audioPicker=!audioPicker}){Text(if(audioPicker)"Hide retained sound" else "Sound and dialogue · ${sounds.size}")}
-        if(audioPicker){OutlinedButton(enabled=idle,onClick={soundFiles.launch(arrayOf("audio/*"))},modifier=Modifier.fillMaxWidth()){Text("Choose existing audio")};CreativeResultPicker(listOf("E05","E06"),"audio/wav",idle,project){saved->
+        if(audioPicker){OutlinedButton(enabled=idle,onClick={soundFiles.launch(arrayOf("audio/*"))},modifier=Modifier.fillMaxWidth()){Text("Choose existing audio")};CreativeResultPicker(listOf("E05","E06"),"audio/wav",idle,project,personalRelevance=true){saved->
             val signal=CancellationSignal();busy=signal;scope.launch{try{val cue=withContext(Dispatchers.IO){E04Sound.forAssembly(app,saved,signal,project)};sounds=(sounds+cue).distinctBy{it.sha};format=NexusAnimationStudioPlan.Format.VIDEO}catch(e:Exception){status=e.message?:"Sound unavailable"}finally{if(busy===signal)busy=null}}
         };sounds.forEach{sound->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text("${sound.label?:sound.profile} · ${"%.1f".format(java.util.Locale.ROOT,sound.samples.toDouble()/sound.rate)} s");TextButton(enabled=idle,onClick={sounds=sounds.filterNot{it.sha==sound.sha}}){Text("Remove")}}}}
         if(running)OutlinedButton(onClick={val id=job?:return@OutlinedButton;scope.launch{withContext(Dispatchers.IO){NexusAnimationStudioJobs.pause(app,id)};refresh++}},modifier=Modifier.fillMaxWidth()){Text("Pause")}

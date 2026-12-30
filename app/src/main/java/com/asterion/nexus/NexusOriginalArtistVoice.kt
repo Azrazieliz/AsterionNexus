@@ -63,7 +63,7 @@ internal object NexusOriginalArtistVoice {
      * of an existing score, no conditioned/self-reinforcing generated input. */
     internal fun admissible(record:JSONObject,work:String,scriptSha:String,outputSha:String):Boolean=
         record.optString("schema")=="nexus.vocal-phrases/1"&&record.optString("originalInitiative")==work&&
-            record.optString("scriptDigest")==scriptSha&&record.optString("waveSha256")==outputSha&&
+            NexusVoiceAutoJoins.sourceMatches(record,scriptSha)&&record.optString("waveSha256")==outputSha&&
             record.optJSONArray("knowledge")?.length()==0&&!record.has("ownedVocalArticulation")&&
             !record.has("originalSingingPlanDigest")&&!record.has("nativeRetakeSources")&&!record.has("listeningReference")&&
             !record.has("signedTask")&&!record.has("measuredProduction")
@@ -313,7 +313,8 @@ internal object NexusOriginalArtistVoice {
     fun compare(c:Context,row:JSONObject,baseline:NexusIntegratedResults.Saved,candidate:NexusIntegratedResults.Saved,
                 scriptSha:String,initiative:String,signal:CancellationSignal):JSONObject{
         val first=NexusVoiceRetake.inspect(c,baseline,signal);val next=NexusVoiceRetake.inspect(c,candidate,signal)
-        require(first.data.getString("scriptDigest")==scriptSha&&next.data.getString("scriptDigest")==scriptSha&&
+        require(NexusVoiceAutoJoins.sourceMatches(first.data,scriptSha)&&NexusVoiceAutoJoins.sourceMatches(next.data,scriptSha) &&
+            first.data.getString("scriptDigest")==next.data.getString("scriptDigest")&&
             first.data.getString("originalInitiative")==initiative&&next.data.getString("originalInitiative")==initiative&&
             first.saved.project==next.saved.project&&first.saved.producer==next.saved.producer&&
             first.data.getString("seed")==next.data.getString("seed")&&first.data.getInt("pauseMs")==next.data.getInt("pauseMs")&&

@@ -158,7 +158,7 @@ internal object NexusOriginalEnsemble{
             stems+=saved;inputs+=NexusRetainedSoundMix.Layer(sound,0,level)
         }
         current();progress("Mixing all original parts on their common sample clock…")
-        val mix=NexusRetainedSoundMix.publish(c,inputs,project,signal,voiceBalance=vocal!=null,automaticMaster=true,verifyOriginalMaster=verifyOriginalMaster||plan.authoredDuet!=null,requireCleanOriginal=plan.authoredDuet!=null)
+        val mix=NexusRetainedSoundMix.publish(c,inputs,project,signal,voiceBalance=vocal!=null,automaticMaster=true,verifyOriginalMaster=verifyOriginalMaster||plan.authoredDuet!=null,requireCleanOriginal=verifyOriginalMaster||plan.authoredDuet!=null)
         val duetUse=vocal?.authoredDuetUse?.let{proof->
             val exact=checkNotNull(plan.authoredDuet);val focused=checkNotNull(vocal)
             require(proof.getString("duet")==p.digest(exact)&&proof.getString("waveSha256")==focused.saved.sha&&focused.clock.frames==clock.frames&&

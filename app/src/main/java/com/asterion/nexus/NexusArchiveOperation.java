@@ -84,7 +84,7 @@ public final class NexusArchiveOperation {
      * only retains the admitted directory metadata; the exact temporary
      * original is released after scanning, and there is no extraction,
      * installation, publication or member registration action. */
-    static void inspectOnly(Activity activity,Uri uri,String name,String mime,AtomicBoolean cancelled){
+    static void inspectOnly(Activity activity,Uri uri,String name,String mime,AtomicBoolean cancelled,Runnable interaction){
         Context app=activity.getApplicationContext();
         AlertDialog loading=new AlertDialog.Builder(activity).setTitle(name)
             .setMessage("Reading archive contents…")
@@ -111,7 +111,7 @@ public final class NexusArchiveOperation {
                     if(activity.isFinishing()||activity.isDestroyed()||cancelled.get()){close(lease);return;}
                     loading.dismiss();
                     try{NexusArchiveInspection.readOnly(activity,name,directory,WORK,
-                        ()->NexusFileDetails.showRating(activity,uri,mime,name),()->{close(lease);activity.finish();});}
+                        ()->NexusFileDetails.showRating(activity,uri,mime,name),()->{close(lease);activity.finish();},interaction);}
                     catch(RuntimeException failure){close(lease);finishArchiveError(activity,name,failure);}
                 });
             }catch(Exception failure){

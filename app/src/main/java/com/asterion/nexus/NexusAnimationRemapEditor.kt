@@ -210,7 +210,7 @@ private fun E04Basis.label()=when(this){
     val item=source
     if(item==null){
         Text("Choose a finished local take from this project. It must contain an unrepaired shot with original joint keys, "+frames+" frames and "+fps+" fps.")
-        CreativeResultPicker(listOf("E04"),"image/apng",idle,project){saved->
+        CreativeResultPicker(listOf("E04"),"image/apng",idle,project,personalRelevance=true){saved->
             run("Reading the saved cut list…",{service.choices(app,project,saved,frames,fps)}){cuts->
                 if(cuts.isEmpty())status="No original joint tracks at this shot length. Choose another take."
                 else{source=saved;choices=cuts}

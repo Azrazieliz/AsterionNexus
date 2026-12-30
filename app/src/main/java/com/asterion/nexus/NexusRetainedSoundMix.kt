@@ -174,7 +174,7 @@ internal object NexusRetainedSoundMix {
                 correction=report.put("selectedSha256",sha)
             }
             if(requireCleanOriginal){val clean=checkNotNull(correction);val selected=clean.getJSONObject(if(clean.getBoolean("selected"))"after"else "before")
-                require(selected.getLong("nonzero")>0&&selected.getLong("clipped")==0L){"Exact original duet master retained source parts but did not qualify"}}
+                require(selected.getLong("nonzero")>0&&selected.getLong("clipped")==0L){"Exact original master retained source parts but did not qualify"}}
             val overlapProof=if(requiredAudibleSpans.isNotEmpty()){
                 val measurements=JSONArray(requiredAudibleSpans.map{(first,end)->signal.throwIfCanceled()
                     val measured=NexusOriginalVoiceCorrection.measure(dest,Math.addExact(44L,Math.multiplyExact(first,6L)),end-first,2,signal::throwIfCanceled)

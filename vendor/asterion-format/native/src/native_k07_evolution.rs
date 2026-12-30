@@ -181,6 +181,15 @@ pub(super) fn independent_attribute_request(request:&Value,taxonomy:&Value)->Res
     let evidence=format!("owner-entry:{}",operative::digest("k07-living-index/v1",request)?);
     Ok((family,json!({"status":"known","values":terms,"evidence":[evidence],"applicability":"applicable","complete":false})))
 }
+/// An autonomous public investigation is an update of one exact existing
+/// canonical entry. No candidate or a changed/ambiguous candidate must
+/// never fall through into new Character allocation.
+fn exact_existing_research(request:&Value,candidates:&std::collections::BTreeMap<String,Value>)->bool{
+    if request.get("expectedCanonicalId").is_none()&&request.get("expectedEntryDigest").is_none(){return true;}
+    let(Some(id),Some(digest))=(request["expectedCanonicalId"].as_str(),request["expectedEntryDigest"].as_str())else{return false;};
+    candidates.len()==1&&candidates.get(id).is_some_and(|row|row["entryDigest"]==digest)
+}
+
 impl NativeSession{
     pub(super) fn evolve_k07(&mut self,q:&Value,b:&mut Budget<'_>)->Result<Value>{
         let grant=self.task_runtime.as_ref().and_then(|v|v.get("k07LivingIndex")).ok_or("E_PERMISSION: owner-selected K07 evolution")?;
@@ -375,6 +384,17 @@ impl NativeSession{
                 let rows=reply["entries"].as_array().ok_or("E_TYPE: exact series lookup")?;
                 if rows.len()!=1||rows[0]["lifecycle"]=="retired"{return Ok(json!({"state":"series-review-required","published":false}));}
                 let row=&rows[0];
+                if request.get("expectedEntryDigest").is_some()&&request["expectedEntryDigest"]!=row["entryDigest"]{
+                    return Ok(json!({"state":"source-revision-stale","canonicalId":series,"published":false}));
+                }
+                if request.get("expectedCharacter").is_some()||request.get("expectedCharacterDigest").is_some(){
+                    let character=label(request,"expectedCharacter")?;
+                    let exact=query(self,json!({"canonicalNamespace":"CH","mode":"get","canonicalId":character}),b)?;
+                    let rows=exact["entries"].as_array().ok_or("E_TYPE: exact public research Character")?;
+                    if rows.len()!=1||rows[0]["lifecycle"]!="active"||rows[0]["entryDigest"]!=request["expectedCharacterDigest"]||!belongs(&rows[0],&series){
+                        return Ok(json!({"state":"character-review-required","published":false}));
+                    }
+                }
                 let source=&request["source"];let (work,revision)=living_work_source(source)?;
                 if let Some((prior,current))=prior_work_binding(row)?{
                     if prior!=work{return Ok(json!({"state":"series-source-conflict","canonicalId":series,"published":false}));}
@@ -411,6 +431,9 @@ impl NativeSession{
                 let reply=query(self,json!({"canonicalNamespace":"SE","mode":"get","canonicalId":series}),b)?;
                 let rows=reply["entries"].as_array().ok_or("E_TYPE: series lookup")?;
                 if rows.len()!=1||rows[0]["lifecycle"]=="retired"{return Ok(json!({"state":"series-review-required","published":false}));}
+                if request.get("expectedSeriesDigest").is_some()&&request["expectedSeriesDigest"]!=rows[0]["entryDigest"]{
+                    return Ok(json!({"state":"source-revision-stale","canonicalId":series,"published":false}));
+                }
                 let name=label(request,"name")?;
                 let source=&request["source"];
                 let source_id=qid(source,"character")?;
@@ -462,6 +485,9 @@ impl NativeSession{
                         return Ok(json!({"state":"character-review-required","candidates":spelling.values().collect::<Vec<_>>(),"published":false}));
                     }
                     candidates=spelling;
+                }
+                if !exact_existing_research(request,&candidates){
+                    return Ok(json!({"state":"character-review-required","candidates":candidates.values().collect::<Vec<_>>(),"published":false}));
                 }
                 if !candidates.is_empty(){
                     let rows=candidates.values().collect::<Vec<_>>();
@@ -523,6 +549,20 @@ impl NativeSession{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn public_research_never_allocates_or_adopts_another_entry(){
+        let mut candidates=std::collections::BTreeMap::new();
+        let wanted=json!({"expectedCanonicalId":"CH1","expectedEntryDigest":"current"});
+        assert!(exact_existing_research(&json!({}),&candidates)); // established roster API
+        assert!(!exact_existing_research(&wanted,&candidates));
+        candidates.insert("CH1".into(),json!({"entryDigest":"old"}));
+        assert!(!exact_existing_research(&wanted,&candidates));
+        candidates.insert("CH1".into(),json!({"entryDigest":"current"}));
+        assert!(exact_existing_research(&wanted,&candidates));
+        assert!(!exact_existing_research(&json!({"expectedCanonicalId":"CH2","expectedEntryDigest":"current"}),&candidates));
+        assert!(!exact_existing_research(&json!({"expectedCanonicalId":"CH1"}),&candidates));
+        candidates.insert("CH2".into(),json!({"entryDigest":"current"}));
+        assert!(!exact_existing_research(&wanted,&candidates));
+    }
     #[test]fn new_local_series_needs_exact_signed_declaration_and_no_current_owner()->Result<()>{
         let title=declared_series(&json!({"series":{"name":"  Original Universe  "}}))?.unwrap();
         assert_eq!(title,"Original Universe");

@@ -40,7 +40,7 @@ import java.io.File
     Text("Add at shot ${selected+1} · frame $startFrame",style=MaterialTheme.typography.titleSmall)
     val idle=enabled&&!busy
     CreativeResultPicker(listOf("E05","E06"),"audio/wav",idle&&total in 1..Int.MAX_VALUE.toLong(),
-        take.project.takeIf{it.isNotBlank()}){sound->
+        take.project.takeIf{it.isNotBlank()},personalRelevance=true){sound->
             busy=true;error=""
             val before=take
             scope.launch{

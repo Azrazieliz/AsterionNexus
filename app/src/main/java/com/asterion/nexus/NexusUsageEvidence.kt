@@ -16,7 +16,7 @@ import java.util.concurrent.Executors
  * rating/statement ingress merely because a viewer was opened. */
 internal object NexusUsageEvidence {
     private val digest=Regex("[0-9a-f]{64}")
-    private val surfaces=setOf("image","book","video","audio")
+    private val surfaces=setOf("image","book","video","audio","document","archive","game-package","model")
     private val actions=setOf("choose","view-interaction","advance","seek","replay","play","progress","finish")
     private val writer=Executors.newSingleThreadExecutor{r->Thread(r,"nexus-local-usage").apply{isDaemon=true}}
     private val stampGuard=Any()
@@ -162,12 +162,60 @@ internal object NexusUsageEvidence {
         if(rows.size<96&&edge==(rows.lastOrNull()?.key?:after))edge=""
         db.execSQL("INSERT OR REPLACE INTO frontier VALUES('identity',?)",arrayOf(edge))
     }
+    /** A contradictory SHA for the SAME independently observed provider
+     * revision is a custody correction, not a new edition or relocation.
+     * Retire only affected usage-derived evidence; never a genuine rating.
+     * A changed/absent revision alone leaves historical observations intact. */
+    private fun reconcileBoundPage(c:Context,db:SQLiteDatabase,stop:()->Boolean):Boolean{
+        val after=db.rawQuery("SELECT after_key FROM frontier WHERE slot='bound-correction'",null).use{q->if(q.moveToFirst())q.getString(0)else ""}
+        val rows=db.rawQuery("""SELECT key,sha,account,id,bytes,modified,md5,path FROM source
+            WHERE sha IS NOT NULL AND account IS NOT NULL AND key>? ORDER BY key LIMIT 64""",arrayOf(after)).use{q->
+            buildList{while(q.moveToNext())add(Ref(q.getString(0),q.getString(1),q.getString(2),q.getLong(3),q.getLong(4),q.getLong(5),q.getString(6),q.getString(7)))}}
+        val registry=NexusRegistry(c);var edge=after;var changed=false
+        for(row in rows){
+            if(stop()||Thread.currentThread().isInterrupted)break
+            edge=row.key
+            val account=row.account?:continue;val old=row.sha?:continue;val md5=row.md5?:continue
+            val binding=registry.remote(account,row.id)?:continue
+            if(binding.sha256==old||binding.length!=row.bytes||binding.md5!=md5||!registry.hasVerifiedCloudLocation(binding))continue
+            val current=com.openlocal.office.core.FgTeraboxSearchIndex.currentExactObjectLocation(c,account,row.id,row.bytes,md5)?:continue
+            if(current.path!=binding.path||current.modified!=com.openlocal.office.core.FgCloudRevision.canonicalMillis(row.modified))continue
+            // Revalidate the exact competing retained content proof before
+            // invalidating a mixed usage aggregate, then rebind only this
+            // observation alias. All other exact source rows are preserved.
+            if(registry.remote(account,row.id)?.sha256!=binding.sha256||!digest.matches(binding.sha256))continue
+            val receipt="usage-source-correction:"+hash(listOf(row.key,old,binding.sha256,current.modified).joinToString(":"))
+            NexusPersonalUnderstanding.retractRepresentationsForSource(c,old,"owner-usage-factual:",receipt,System.currentTimeMillis())
+            db.beginTransactionNonExclusive()
+            try{db.execSQL("UPDATE source SET sha=? WHERE key=? AND sha=?",arrayOf(binding.sha256,row.key,old))
+                db.delete("candidate","sha=?",arrayOf(old));db.setTransactionSuccessful()}
+            finally{db.endTransaction()}
+            changed=true
+        }
+        if(rows.size<64&&edge==(rows.lastOrNull()?.key?:after))edge=""
+        db.execSQL("INSERT OR REPLACE INTO frontier VALUES('bound-correction',?)",arrayOf(edge))
+        // The ordinary persistent worker will continue this independent
+        // correction cursor on later wakes. Merely wrapping two different
+        // source frontiers is not productive work and must not busy-loop.
+        return changed
+    }
     private fun currentWork(c:Context,sha:String):NexusPersonalUnderstanding.Work?{
         val registry=NexusRegistry(c);val item=registry.find(sha)?:return null
         if(!registry.localPresent(item)&&registry.exactVerifiedCloudLocation(item)?.let{
             com.openlocal.office.core.FgTeraboxClient.retainedScopeActive(c,it.account)&&registry.hasVerifiedCloudLocation(it)
         }!=true)return null
         return runCatching{NexusPreferenceEvidence.verifiedLibraryDescriptor(c,sha,true)}.getOrNull()?.takeUnless{it.domain.equals("library",true)}
+    }
+    /** Gallery can have committed an explicit decision before its durable
+     * preference outbox runs. Never sample after even a current clear, and
+     * recheck the selected opaque cloud revision before using its history. */
+    private fun pendingOwnerDecision(c:Context,db:SQLiteDatabase,sha:String):Boolean{
+        val registry=NexusRegistry(c)
+        if(registry.selectedRatingDecisions(sha,null,0L,0L,0L,"").isNotEmpty())return true
+        return db.rawQuery("SELECT account,id,bytes,modified,md5 FROM source WHERE sha=? AND account IS NOT NULL",arrayOf(sha)).use{q->
+            while(q.moveToNext())if(registry.selectedRatingDecisions(null,q.getString(0),q.getLong(1),q.getLong(2),q.getLong(3),q.getString(4)).isNotEmpty())return@use true
+            false
+        }
     }
     private data class Row(val sha:String,val actions:Int,val sessions:Int,val last:Long)
     /** Independent preparation runs even with no Control connection. Every
@@ -177,6 +225,7 @@ internal object NexusUsageEvidence {
         var progressed=false
         Store(c).use{h->
             val db=h.writableDatabase;resolvePage(c,db,stop)
+            progressed=reconcileBoundPage(c,db,stop)||progressed
             val after=db.rawQuery("SELECT after_key FROM frontier WHERE slot='prepare'",null).use{q->if(q.moveToFirst())q.getString(0)else ""}
             val page=db.rawQuery("""SELECT s.sha,SUM(v.actions),COUNT(DISTINCT v.session),MAX(v.last)
                 FROM source s JOIN visit v ON v.ref=s.key WHERE s.sha IS NOT NULL AND s.sha>? AND v.actions>0
@@ -189,7 +238,7 @@ internal object NexusUsageEvidence {
                 if(stop()||Thread.currentThread().isInterrupted)break
                 edge=row.sha
                 val w=currentWork(c,row.sha)?:continue
-                if(NexusPersonalUnderstanding.ownerRating(c,w)==null){
+                if(NexusPersonalUnderstanding.ownerRating(c,w)==null&&!pendingOwnerDecision(c,db,row.sha)){
                     // Each surface uses compatible observed quantities only.
                     // Do not count unchosen automatic plays, seeks as progress,
                     // or restored offsets. No feature represents appreciation.
@@ -209,7 +258,7 @@ internal object NexusUsageEvidence {
                     }
                 }
                 val suppressed=db.rawQuery("SELECT 1 FROM disposition WHERE sha=?",arrayOf(row.sha)).use{it.moveToFirst()}
-                if(suppressed||NexusPersonalUnderstanding.hasConfirmedConsumption(c,row.sha)||NexusPersonalUnderstanding.ownerRating(c,w)!=null){
+                if(suppressed||NexusPersonalUnderstanding.hasConfirmedConsumption(c,row.sha)||NexusPersonalUnderstanding.ownerRating(c,w)!=null||pendingOwnerDecision(c,db,row.sha)){
                     if(db.delete("candidate","sha=?",arrayOf(row.sha))>0)progressed=true
                     continue
                 }
@@ -241,7 +290,7 @@ internal object NexusUsageEvidence {
                     if(stop()||Thread.currentThread().isInterrupted)break
                     if(row.sha in excludedSha||NexusPersonalUnderstanding.hasConfirmedConsumption(c,row.sha))continue
                     val w=currentWork(c,row.sha)?:continue
-                    if(NexusPersonalUnderstanding.ownerRating(c,w)!=null)continue
+                    if(NexusPersonalUnderstanding.ownerRating(c,w)!=null||pendingOwnerDecision(c,db,row.sha))continue
                     picked.add(Candidate(row.sha,w.domain,emptyMap(),row.actions,row.sessions,row.last,
                         "You deliberately returned to this work. Was it for personal enjoyment, inspection, translation, a reference, a task, or another reason?"))
                     if(picked.size>=limit)return picked

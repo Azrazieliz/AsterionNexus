@@ -88,7 +88,7 @@ import org.json.JSONObject
     if(message.isNotEmpty())Text(message,color=MaterialTheme.colorScheme.error)
     val book=current
     if(book==null){
-        CreativeResultPicker(listOf("E07"),"text/plain",idle,take.project){choose(it,1)}
+        CreativeResultPicker(listOf("E07"),"text/plain",idle,take.project,personalRelevance=true){choose(it,1)}
         return
     }
     var entry by remember(book,section){mutableStateOf(section.toString())}

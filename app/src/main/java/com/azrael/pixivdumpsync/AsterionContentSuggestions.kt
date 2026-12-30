@@ -7,13 +7,15 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.*
 import android.view.View
-import com.azrael.galleryflow.GalleryDb
 import com.asterion.videoflow.VideoDb
 import com.asterion.videoflow.VideoEngine
 import com.asterion.nexus.NexusOriginalStore
-import com.asterion.nexus.NexusRegistry
 import com.asterion.nexus.NexusPersonalUnderstanding
 import com.asterion.nexus.NexusPreferenceEvidence
+import com.asterion.nexus.NexusDownloadV11Preference
+import com.asterion.nexus.NexusDownloadV11Store
+import com.asterion.nexus.NexusPreferencePredictionJournal
+import com.asterion.nexus.NexusDecisionPreference
 import org.json.JSONObject
 import java.text.Normalizer
 import java.util.Locale
@@ -55,22 +57,6 @@ object AsterionContentSuggestions {
         if(matches.isEmpty())return 0 to ""
         return (matches.size*14+if(matches.size>1)8 else 0) to
             "Related: "+matches.take(3).joinToString(", ")
-    }
-    private fun following(a:Context):List<String>{
-        val user=a.getSharedPreferences("asterion_recommendations",0)
-            .getString("interests","").orEmpty().split('\n',',',';')
-        // A failed or not-yet-migrated donor database must not disable every recommendation.
-        val creators=runCatching{ NameWatchDb(a).use{it.list().map{x->x.name}} }.getOrDefault(emptyList())
-        val gallery=runCatching{ GalleryDb(a).use{it.listEntities().map{x->x.displayName}} }.getOrDefault(emptyList())
-        val pixiv=runCatching{ AppDb(a).use{it.listArtists().mapNotNull{x->x.label}} }.getOrDefault(emptyList())
-        val chosen=runCatching{ CreatorNameDb(a).use{it.chosen(null,150)} }.getOrDefault(emptyList())
-        val x=runCatching{ XPhotoQueue(a).use{it.allSources().filter{source->source.enabled}
-            .map{source->source.handle}} }.getOrDefault(emptyList())
-        val koi=runCatching{ KoikatsuFollowDb(a).use{it.follows().filter{follow->follow.enabled}
-            .map{follow->follow.name}} }.getOrDefault(emptyList())
-        return (user+chosen+creators+gallery+pixiv+x+koi)
-            .map{it.trim().removePrefix("@")}.filter{words(it).isNotEmpty()}
-            .distinct().take(240)
     }
     internal data class DiscoveryPage(val picks:List<Pick>,val next:DiscoveryCursor?,val scanned:Int){
         val hasMore get()=next!=null
@@ -415,16 +401,9 @@ object AsterionContentSuggestions {
         val deadline=android.os.SystemClock.elapsedRealtime()+budgetMs
         signal?.throwIfCanceled()
         val areas=areas(mode)
-        // Optional preference donors may be busy. A reduced pass still uses
-        // explicit feedback and interests, and must never omit dismissal,
-        // queue, retirement or registration checks.
-        val evidence=if(localOnly){
-            // The rescue path omits only expensive catalogue/favorite
-            // donors, not the owner's trained preference snapshot.
-            val learned=learnedCoreTopics(a,diskOnly=true)
-            val snapshot=localEvidence
-            Evidence(snapshot.follows,learned.prefer,snapshot.library,choices(a),interestTerms(interests(a).text),learned.avoid)
-        }else preferenceEvidence(a)
+        // A recommendation page consults the same personal Knowledge as
+        // Download and Library; no donor ownership/follow history is taste.
+        val evidence=preferenceEvidence(a,mode,query,after!=null||localOnly)
         signal?.throwIfCanceled()
         val terms=after?.terms?:catalogueTerms(evidence)
         val candidates=ArrayList<IndexedItem>(pageSize)
@@ -436,7 +415,7 @@ object AsterionContentSuggestions {
             var position=after?.position
             val floor=after?.floor?:db.discoveryFloor(through,signal)
             val range=DiscoveryCursor(through,asOf,mode,query,terms,position,floor,localOnly)
-            fun finishRange()=DiscoveryPage(ranked(candidates,evidence),range.nextRange(),inspected)
+            fun finishRange()=DiscoveryPage(ranked(candidates,evidence,signal),range.nextRange(),inspected)
             // Short foreground scan with a reusable exact cursor. Excluded
             // candidates do not occupy the display quota or exhaust later pages.
             val scanLimit=512
@@ -444,17 +423,17 @@ object AsterionContentSuggestions {
                 // Return already checked matches rather than having the UI
                 // timeout discard an entire page while searching for more.
                 if(inspected>0&&android.os.SystemClock.elapsedRealtime()>=deadline)
-                    return DiscoveryPage(ranked(candidates,evidence),position?.let{range.copy(position=it)},inspected)
+                    return DiscoveryPage(ranked(candidates,evidence,signal),position?.let{range.copy(position=it)},inspected)
                 val extent=minOf(if(localOnly)32 else 64,scanLimit-inspected)
                 val rows=db.discoveryRows(areas,through,asOf,position,extent+1,terms,
-                    includeConnected=includeConnected&&terms.isNotEmpty(),floor=floor,signal=signal)
+                    includeConnected=includeConnected,floor=floor,signal=signal)
                 if(rows.isEmpty())return finishRange()
                 // Only open donor queues for plausible matches. An unrelated
                 // video database must not disable book and artwork suggestions.
                 val scoped=rows.take(extent).map{it.item}.filter{
                     SearchExactness.catalogueMatches(query,it.title,it.filename,it.creators)
                 }
-                val rankedUrls=scored(scoped,evidence.profile).filter{it.relevance>0}.map{it.url}
+                val rankedUrls=scoped.filter{!it.queued&&!isDismissed(evidence.dismissed,it.url)}.map{it.url}
                 signal?.throwIfCanceled()
                 val relevant=SuggestionCandidates.select(rankedUrls,SearchRanking::discoveryKey){positive->
                     available(a,mode,scoped.filter{it.url in positive},signal).mapTo(hashSetOf()){it.url}
@@ -465,104 +444,83 @@ object AsterionContentSuggestions {
                     if(row.item.url in relevant&&unique.add(SearchRanking.discoveryKey(row.item.url)))candidates.add(row.item)
                     if(candidates.size==pageSize){
                         val next=if(index+1<rows.size)range.copy(position=row.position) else range.nextRange()
-                        return DiscoveryPage(ranked(candidates,evidence),next,inspected)
+                        return DiscoveryPage(ranked(candidates,evidence,signal),next,inspected)
                     }
                 }
                 if(rows.size<=extent)return finishRange()
             }
-            return DiscoveryPage(ranked(candidates,evidence),
+            return DiscoveryPage(ranked(candidates,evidence,signal),
                 position?.let{range.copy(position=it)},inspected)
         }
     }
 
-    private fun ranked(items:List<IndexedItem>,evidence:Evidence):List<Pick> =
-        scored(items,evidence.profile).filter{it.relevance>0}.distinctBy{SearchRanking.discoveryKey(it.url)}
-
-    private class Evidence(val follows:List<String>,val core:List<String>,
-        val library:List<String>,val feedback:List<Choice>,val personal:List<String>,coreAvoid:List<String> = emptyList()){
-        val profile=Profile(follows,core,library,feedback,personal,coreAvoid)
+    /** One exact publisher observation. No assumed visual attributes or
+     * creator roles beyond actually credited names; no URL as a feature. */
+    private fun recommendationDomain(area:String):String?=when(area){
+        "ARTWORK","X"->"Artworks";"COSPLAY"->"Cosplays";
+        "ADULT"->"Porn";"HENTAI"->"Hentai";
+        "BOOKS","COMICS"->"Books";"GAMES"->"Games";"ASSETS","KOIKATSU"->"3D Assets"
+        "AUDIO","MUSIC","SOUND"->"Audio";else->null
     }
-    private data class CoreTopics(val prefer:List<String> = emptyList(),val avoid:List<String> = emptyList())
-    private var coreCache=CoreTopics()
-    private data class LearnedSnapshot(val revision:Long,val topics:CoreTopics)
-    @Volatile private var learnedSnapshot=LearnedSnapshot(-1L,CoreTopics())
-    /** This snapshot does not wait on coreLock, never starts the runtime,
-     * and cannot trigger the expensive favorite/collection query. */
-    private fun learnedCoreTopics(a:Context,diskOnly:Boolean=false):CoreTopics{
-        // A cold startup can use the labels retained by the last rating
-        // change without starting Core, touching the image catalogue, or
-        // waiting for an unrelated donor read.
-        val disk=a.getSharedPreferences("asterion_personal_topics_signed_v1",Context.MODE_PRIVATE).all
-        val revision=disk["revision"] as? Long?:-1L
-        if(revision>learnedSnapshot.revision){
-            fun labels(key:String)=runCatching{
-                val array=org.json.JSONArray(disk[key] as? String?:"[]")
-                List(array.length()){array.getString(it)}
-            }.getOrDefault(emptyList())
-            learnedSnapshot=LearnedSnapshot(revision,CoreTopics(labels("prefer"),labels("avoid")))
+    private fun recommendationDescriptor(c:Context,x:IndexedItem):NexusPersonalUnderstanding.Work?{
+        val domain=recommendationDomain(x.area)?:return null
+        val key=SearchRanking.discoveryKey(x.url).takeIf{it.isNotBlank()}?:return null
+        val sha=NexusOriginalStore.sourceKey(key)
+        val facts=buildList{
+            val observed=consult{NexusDownloadV11Store(c).use{it.suggestionCatalogueFacts(domain,x.url,x.source)}}
+            if(observed!=null)addAll(NexusDownloadV11Preference.facets(observed))
+            preferenceTitle(x.title).takeIf{it.isNotBlank()}?.let{add(NexusPersonalUnderstanding.Facet("observed","title",it))}
+            x.creators.map(::preferenceTitle).filter{it.isNotBlank()}.distinct().forEach{
+                add(NexusPersonalUnderstanding.Facet("observed","creator",it))
+            }
         }
-        if(diskOnly||!com.ailm.android.startup.AppBootstrap.isRuntimeInitialized())return learnedSnapshot.topics
-        return runCatching{
-            val runtime=com.ailm.android.runtime.StandaloneRuntime
-            val revision=runtime.nexusLearnedRecommendationRevision()
-            val old=learnedSnapshot
-            if(old.revision==revision)return@runCatching old.topics
-            val raw=runtime.nexusLearnedRecommendationPreferences()
-            val topics=CoreTopics(raw["prefer"].orEmpty(),raw["avoid"].orEmpty())
-            if(runtime.nexusLearnedRecommendationRevision()==revision){
-                learnedSnapshot=LearnedSnapshot(revision,topics)
-                topics
-            }else learnedSnapshot.topics
-        }.getOrElse{
-            if(it is InterruptedException)throw it
-            learnedSnapshot.topics
-        }
+        // No guessed alias to a verified original or catalogue edition.
+        return NexusPersonalUnderstanding.Work(domain,"recommendation:$sha","recommendation-group:$sha",facts.distinct())
     }
-    private var coreCacheAt = -1L
-    private var coreCacheRevision:String?=null
-
-    // Never hold the owner preference monitor during optional Core I/O.
-    private val coreLock=Any()
-    private fun coreTerms(a:Context):CoreTopics = synchronized(coreLock){
-        // Core already has a managed startup. Do not initialize the neural
-        // runtime concurrently from a catalogue page or trigger model loading.
-        if(!com.ailm.android.startup.AppBootstrap.isRuntimeInitialized())return@synchronized learnedCoreTopics(a)
-        val now=android.os.SystemClock.elapsedRealtime()
-        runCatching{
-            val runtime=com.ailm.android.runtime.StandaloneRuntime
-            val revision=runtime.nexusRecommendationRevision()
-            if(coreCacheRevision==revision&&coreCacheAt>=0L&&now-coreCacheAt<120_000L)return@synchronized coreCache
-            val learned=learnedCoreTopics(a)
-            val terms=CoreTopics((learned.prefer+runtime.nexusRecommendationTerms()).distinct(),
-                learned.avoid)
-            check(revision==runtime.nexusRecommendationRevision())
-            coreCache=terms
-            coreCacheAt=now
-            coreCacheRevision=revision
-            terms
-        }.getOrElse{
-            coreCacheRevision=null
-            coreCache=CoreTopics()
-            if(it is InterruptedException)throw it
-            learnedCoreTopics(a,diskOnly=true)
-        }
+    private data class Evidence(val app:Context,val query:String,val personal:List<String>,val feedback:List<Choice>,val topics:List<String>){
+        val dismissed=feedback.filter{!it.accepted}.mapTo(hashSetOf()){it.identity}
+        val accepted=feedback.filter{it.accepted}.mapTo(hashSetOf()){it.identity}
+        val profile=Profile(emptyList(),emptyList(),emptyList(),emptyList(),personal)
     }
-
-    private fun libraryEvidence(a:Context):List<String> = runCatching{
-            val registry=NexusRegistry(a)
-            registry.recentContinuation(true,8).map{it.name().substringBeforeLast('.')}+
-                registry.recentContinuation(false,8).map{it.name().substringBeforeLast('.')}+
-                registry.collectionPage("local_rating","80",0,16).map{it.displayName.substringBeforeLast('.')}
-        }.getOrDefault(emptyList())+
-        runCatching{com.asterion.nexus.NexusBookOwnership.recentSeries(a)}.getOrDefault(emptyList())
-    private data class LocalEvidence(val follows:List<String> = emptyList(),val library:List<String> = emptyList())
-    @Volatile private var localEvidence=LocalEvidence()
-    private fun preferenceEvidence(a:Context):Evidence{
-        val topics=coreTerms(a)
-        val follows=following(a)
-        val library=libraryEvidence(a)
-        if(!Thread.currentThread().isInterrupted)localEvidence=LocalEvidence(follows,library)
-        return Evidence(follows,topics.prefer,library,choices(a),interestTerms(interests(a).text),topics.avoid)
+    private inline fun <T> consult(block:()->T):T?=try{block()}
+        catch(stop:InterruptedException){throw stop}catch(stop:android.os.OperationCanceledException){throw stop}
+        catch(stop:kotlinx.coroutines.CancellationException){throw stop}catch(_:Exception){null}
+    private fun ranked(items:List<IndexedItem>,evidence:Evidence,signal:android.os.CancellationSignal?):List<Pick>{
+        val c=evidence.app
+        return items.asSequence().filter{!it.queued&&!isDismissed(evidence.dismissed,it.url)}.map{x->
+            signal?.throwIfCanceled()
+            if(Thread.currentThread().isInterrupted)throw InterruptedException("Recommendation lookup stopped")
+            val work=recommendationDescriptor(c,x)
+            val owner=work?.let{consult{NexusPersonalUnderstanding.ownerRating(c,it)}}
+            val estimate=if(owner!=null)null else work?.let{consult{NexusPersonalUnderstanding.predict(c,it)}}
+            val calibration=estimate?.let{e->work?.let{w->consult{
+                NexusPreferencePredictionJournal.attenuation(c,w.domain,e,NexusPreferencePredictionJournal.revision(c,w.domain),w)?.factor
+            }}}
+            val confidence=estimate?.confidence?.times(calibration?:1.0)
+            val selected=work?.let{consult{NexusPersonalUnderstanding.acquisitionChoiceSupport(c,it)}}
+            val local=evidence.profile.privateMatches(listOf(x.title)+x.creators).map{it.label}.sorted()
+            val exactAccepted=NexusOriginalStore.sourceKey(SearchRanking.discoveryKey(x.url)) in evidence.accepted
+            val exactSearch=evidence.query.isNotBlank()&&SearchExactness.catalogueMatches(evidence.query,x.title,x.filename,x.creators)
+            val savedSearch=x.discoveryQuery?.takeIf{AsterionSearchHub.watchable(it)&&SearchExactness.catalogueMatches(it,x.title,x.filename,x.creators)}
+            val decision=NexusDecisionPreference.recommendation(owner,estimate?.rating,confidence,
+                exactSearch||savedSearch!=null,local.isNotEmpty(),exactAccepted,
+                selected?.optInt("sampledIndependentCohorts",0)?:0)
+            val reason=listOfNotNull(decision.reason,
+                local.takeIf{it.isNotEmpty()}?.let{"Your stated interests: "+it.joinToString(", ")},
+                savedSearch?.let{"Related to your search: $it"}).joinToString(" · ")
+            x.pick(reason,decision.priority)
+        }.sortedWith(compareByDescending<Pick>{it.relevance}.thenByDescending{it.preview!=null}.thenBy{it.url})
+            .distinctBy{SearchRanking.discoveryKey(it.url)}.toList()
+    }
+    private fun preferenceEvidence(a:Context,mode:String,query:String,continuing:Boolean):Evidence{
+        val domains=if(mode=="ALL")listOf("Artworks","Cosplays","Porn","Hentai","Books","Games","Audio","3D Assets")
+            else if(mode=="VIDEOS")listOf("Porn","Hentai")else listOfNotNull(recommendationDomain(mode))
+        // These are only a local candidate-ordering index, not independent
+        // judgments. The exact candidate above uses current model inference.
+        val topics=if(continuing)emptyList()else domains.flatMap{domain->
+            consult{NexusDownloadV11Preference.current(a,domain).prefer}.orEmpty()
+        }.distinct()
+        return Evidence(a,query,interestTerms(interests(a).text),choices(a),topics)
     }
 
     /** Input comes only from discoveryRows. A missing discovery query means
@@ -649,121 +607,22 @@ object AsterionContentSuggestions {
         }
         return selected.entries.map{it.key to it.value}.take(12)
     }
-    private fun catalogueTerms(evidence:Evidence)=catalogueTerms(evidence.core,evidence.personal+evidence.follows,evidence.library,
-        evidence.feedback.filter{it.accepted}.sortedByDescending{it.updatedAt}.take(24).map{it.title})
+    private fun catalogueTerms(evidence:Evidence)=catalogueTerms(evidence.topics,evidence.personal,emptyList(),emptyList())
 
     /** Home uses the global public ordering. The connected Suggestions
      * surface ranks consecutive bounded ranges of that same ledger. */
     fun homeRecommendations(a:Activity):List<Pick> =
         discoveryPage(a,"ALL","",null,12).picks
 
-    fun picks(a:Activity,mode:String="ALL"):List<Pick>{
-        val terms=following(a)
-        if(terms.isEmpty())return emptyList()
-        val stored=SourceIndex.items(a,null,250)
-        val sources=stored.mapNotNull{x->
-            val area=suggestionArea(x.area)
-            if(mode!="ALL"&&area!=mode)return@mapNotNull null
-            val (score,reason)=relevance(terms,(listOf(x.title)+x.creators).joinToString(" "))
-            if(score<=0)return@mapNotNull null
-            x.pick(reason,score)
-        }
-        val saved=if(mode=="ALL"||mode=="VIDEOS")
-            SearchResultsDb(a).use{it.list(250)}.asSequence().filter{!it.queued}
-                .mapNotNull{x->
-                    val (score,reason)=relevance(terms,x.title+" "+x.query)
-                    if(score<=0)return@mapNotNull null
-                    Pick(x.title,x.url,x.thumbnail,"VIDEOS","video",x.source,reason,
-                        score+x.score.coerceIn(0,20))
-                }.toList()
-            else emptyList()
-        val native=ArrayList<Pick>()
-        // Reuse Kuroha's already downloaded artist previews. Do not scrape
-        // Pixiv again or substitute lower-quality image variants.
-        if(mode in setOf("ALL","ARTWORK")){
-            AppDb(a).use{db->
-                for(artist in db.listSelectedArtists().take(150)){
-                    val alias=artist.label?.takeIf{it.isNotBlank()}
-                        ?:artist.userId
-                    for(work in ArtworkPreviewCodec.decode(artist.previewJson).take(12)){
-                        val preview=work.thumbnailUrl?.takeIf{
-                            SearchRanking.validUrl(it)
-                        } ?:continue
-                        val (score,reason)=relevance(terms,alias+" "+work.title)
-                        if(score==0)continue
-                        native+=Pick(work.title.ifBlank{"Pixiv work "+work.id},
-                            "https://www.pixiv.net/artworks/"+work.id,preview,
-                            "ARTWORK","pixiv","https://www.pixiv.net/users/"+
-                            artist.userId,reason,score+14)
-                    }
-                }
-            }
-        }
-        if(mode in setOf("ALL","X")){
-            val photos=XPhotoQueue(a).use{it.recent(260)}
-            val handles=XPhotoQueue(a).use{it.allSources().map{v->
-                v.handle.lowercase() to v
-            }.toMap()}
-            for(photo in photos.take(180)){
-                val handle=runCatching{Uri.parse(photo.source).pathSegments
-                    .firstOrNull().orEmpty().lowercase()}.getOrDefault("")
-                if(handle !in handles)continue
-                val (score,reason)=relevance(terms,handle)
-                if(score==0)continue
-                native+=Pick("@"+handle+" · latest X photo",photo.photo,photo.photo,
-                    "X","xphoto",photo.source,reason,score+12)
-            }
-        }
-        if(mode in setOf("ALL","COSPLAY")){
-            val entityMap=GalleryDb(a).use{it.listEntities()
-                .associateBy{entity->entity.displayName}}
-            val gallery=GalleryDb(a).use{it.latestSelectedGalleries(90)}
-            for((creator,item) in gallery){
-                val origin=entityMap[creator]?.canonicalUrl?:continue
-                val image=item.firstUrl?.takeIf{SearchRanking.validUrl(it)}?:continue
-                val (score,reason)=relevance(terms,creator+" "+item.title)
-                if(score==0)continue
-                native+=Pick(creator+" · "+item.title,origin,image,"COSPLAY",
-                    "gallery",origin,reason,score+8)
-            }
-        }
-        if(mode in setOf("ALL","KOIKATSU")){
-            KoikatsuFollowDb(a).use{db->
-                for(follow in db.follows().filter{it.enabled}.take(60)){
-                    for(card in db.cards(follow.name,12)){
-                        val (score,reason)=relevance(terms,follow.name+" "+card.name+
-                            " "+card.author)
-                        if(score==0)continue
-                        val preview=card.preview?:card.download
-                            .takeIf{card.source=="BepisDB"}
-                        native+=Pick(card.name,card.page,preview,"KOIKATSU",
-                            "koikatsu",card.source,reason,score+10)
-                    }
-                }
-            }
-        }
-        val dedup=(sources+saved+native).distinctBy{SearchRanking.discoveryKey(it.url)}
-            .sortedWith(compareByDescending<Pick>{it.relevance}
-                .thenByDescending{it.preview!=null}.thenBy{it.title})
-        val dismissed=choices(a).asSequence().filter{!it.accepted}.map{it.identity}.toSet()
-        // Diversify sources: no single source may overwhelm the recommendations.
-        val seen=HashMap<String,Int>()
-        return dedup.filter{item->
-            if(isDismissed(dismissed,item.url))return@filter false
-            val host=runCatching{Uri.parse(item.source).host.orEmpty()}
-                .getOrDefault("").ifBlank{item.source}
-            val key=host+"|"+item.area
-            val n=seen.getOrDefault(key,0)
-            if(n>=8)false else {seen[key]=n+1;true}
-        }.take(60)
-    }
+    fun picks(a:Activity,mode:String="ALL"):List<Pick> =
+        discoveryPage(a,mode,"",null,60,includeConnected=true).picks
     fun render(a:Activity,parent:LinearLayout,refresh:()->Unit){
         val pref=a.getSharedPreferences("asterion_recommendations",0)
         val selected=pref.getString("content_filter","ALL").orEmpty().takeIf{it in areas}?:"ALL"
         val section=ui.card(a)
         section.addView(ui.text(a,"Recommended content",18f,ui.white,true))
         section.addView(ui.text(a,
-            "Matches from your follows and locally indexed titles. No invented results.",
+            "Indexed recommendations informed by your learned preferences, with unfamiliar works available for exploration.",
             12f,ui.secondary),ui.lp(a,4))
         val row=LinearLayout(a).apply{orientation=LinearLayout.HORIZONTAL}
         for(area in areas){

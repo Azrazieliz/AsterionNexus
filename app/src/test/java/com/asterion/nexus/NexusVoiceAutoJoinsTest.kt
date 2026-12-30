@@ -13,6 +13,18 @@ class NexusVoiceAutoJoinsTest {
         assertEquals(plan,NexusVoiceAutoJoins.plan(original,fragments))
         assertNull(NexusVoiceAutoJoins.plan("One\nTwo",listOf("One","Two")))
     }
+    @Test fun exactSourceIdentitySurvivesCapacityPartitionButNotRetake(){
+        val source="a".repeat(64);val script="b".repeat(64)
+        val record=org.json.JSONObject().put("scriptDigest",script)
+            .put("automaticPhraseJoinPolicy",NexusVoiceAutoJoins.POLICY)
+            .put("automaticPhraseSourceDigest",source).put("automaticPhraseJoinDigest","c".repeat(64))
+        assertTrue(NexusVoiceAutoJoins.sourceMatches(record,source))
+        assertFalse(NexusVoiceAutoJoins.sourceMatches(record,script))
+        record.remove("automaticPhraseJoinDigest")
+        assertFalse(NexusVoiceAutoJoins.sourceMatches(record,source))
+        record.put("automaticPhraseJoinDigest","c".repeat(64)).put("nativeRetakeSources",org.json.JSONObject())
+        assertFalse(NexusVoiceAutoJoins.sourceMatches(record,source))
+    }
     @Test fun refusesChangedOmittedOrMergedOwnerLines(){
         for(fragments in listOf(listOf("One","word"),listOf("One"),listOf("One Two"),listOf("One","  Two"))){
             assertTrue(runCatching{NexusVoiceAutoJoins.plan("One\nTwo",fragments)}.isFailure)

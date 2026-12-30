@@ -43,7 +43,7 @@ class PreferenceAgendaTest(unittest.TestCase):
             self.assertEqual(next_family(0,''),(3,'family:pace'))
             first=page('family:pace','',4)
             self.assertEqual(first,['term0','term1','term2','term3','term4'])
-            db.execute("INSERT INTO progress VALUES(?,?,?,?,?)",('authority','literary',3,'family:pace',first[3]))
+            db.execute("INSERT INTO progress VALUES(?,?,?,?,?,?,?,?)",('authority','literary','{}',3,'family:pace',first[3],-1,0))
             db.commit();db.close()
             db=sqlite3.connect(path)
             rev,family,after=db.execute("SELECT revision,family,after_term FROM progress").fetchone()
@@ -73,24 +73,43 @@ class PreferenceAgendaTest(unittest.TestCase):
         db.executemany("INSERT INTO comparison_works VALUES(?,?)",[('d','comparison'),('a','comparison')])
         query=sql(MODEL,"WITH affected(id) AS (")
         def page(after,edge,limit):
-            args=('books',str(after),'books',str(after),'books',str(after),'books','10',str(after),str(after),
+            args=('books',str(after),'books',str(after),'books',str(after),'books','0','10',str(after),str(after),
                   '1' if edge else '0',edge or '',str(limit))
             return [(r[0],r[4]) for r in db.execute(query,args)]
         self.assertEqual(page(5,None,1),[(9,'comparison')])
         self.assertEqual(page(9,'comparison',1),[(9,'rating-a')])
         self.assertEqual(page(9,'rating-a',1),[(9,'rating-b')])
         self.assertEqual(page(9,None,10),[])
+    def test_scoped_agenda_migrates_existing_pending_progress(self):
+        db=sqlite3.connect(':memory:')
+        db.execute("CREATE TABLE progress(authority TEXT NOT NULL,domain TEXT NOT NULL,revision INTEGER NOT NULL,family TEXT NOT NULL,after_term TEXT,PRIMARY KEY(authority,domain))")
+        db.execute("CREATE TABLE prepared(authority TEXT NOT NULL,domain TEXT NOT NULL,term TEXT NOT NULL,candidate TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(authority,domain,term))")
+        db.execute("CREATE TABLE turn(authority TEXT PRIMARY KEY,domain TEXT NOT NULL)")
+        db.execute("INSERT INTO progress VALUES('auth','books',8,'family:pacing','t1')")
+        db.execute("INSERT INTO prepared VALUES('auth','books','t1','{}','candidate')")
+        db.execute("INSERT INTO turn VALUES('auth','books')")
+        for prefix in ("ALTER TABLE progress RENAME TO prior_progress","ALTER TABLE prepared RENAME TO prior_prepared",
+                       "CREATE TABLE progress(","CREATE TABLE prepared(","CREATE INDEX agenda_due_scope",
+                       "CREATE TABLE scope_frontier(","INSERT INTO progress SELECT","INSERT INTO prepared SELECT",
+                       "DROP TABLE prior_progress","DROP TABLE prior_prepared"):
+            db.execute(sql(AGENDA,prefix))
+        self.assertEqual(db.execute("SELECT authority,domain,scope,revision,family,after_term,complete_dependency FROM progress").fetchone(),
+                         ('auth','books','{}',8,'family:pacing','t1',-1))
+        self.assertEqual(db.execute("SELECT authority,domain,scope,term,id FROM prepared").fetchone(),
+                         ('auth','books','{}','t1','candidate'))
+        self.assertEqual(db.execute("SELECT * FROM turn").fetchone(),('auth','books'))
     def test_agenda_keyset_and_receipt_authority(self):
         db=sqlite3.connect(':memory:')
         db.execute(sql(AGENDA,"CREATE TABLE prepared("))
-        db.executemany("INSERT INTO prepared VALUES(?,?,?,?,?)",[
-            ('authority','audio','a','{}','one'),('authority','audio','b','{}','two'),
-            ('authority','literary','a','{}','three'),('other','audio','a','{}','private')])
-        query=sql(AGENDA,"SELECT domain,term,id FROM prepared")
-        self.assertEqual(db.execute(query,('authority','','','','2')).fetchall(),[
-            ('audio','a','one'),('audio','b','two')])
-        self.assertEqual(db.execute(query,('authority','audio','audio','b','2')).fetchall(),[
-            ('literary','a','three')])
+        db.executemany("INSERT INTO prepared VALUES(?,?,?,?,?,?)",[
+            ('authority','audio','{}','a','{}','one'),('authority','audio','{}','b','{}','two'),
+            ('authority','literary','{}','a','{}','three'),('other','audio','{}','a','{}','private'),
+            ('authority','audio','{"context":"evening"}','b','{}','scoped')])
+        query=sql(AGENDA,"SELECT domain,scope,term,id FROM prepared")
+        self.assertEqual(db.execute(query,('authority','','','','','','2')).fetchall(),[
+            ('audio','{"context":"evening"}','b','scoped'),('audio','{}','a','one')])
+        self.assertEqual(db.execute(query,('authority','audio','audio','{}','{}','b','2')).fetchall(),[
+            ('literary','{}','a','three')])
         # Exact preexisting receipt migration retains old suppression but
         # new authority-scoped receipts may share a candidate without conflict.
         db.execute("CREATE TABLE receipt(candidate TEXT PRIMARY KEY,scope TEXT NOT NULL,disposition TEXT NOT NULL,observed INTEGER NOT NULL)")

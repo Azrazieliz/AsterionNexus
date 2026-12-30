@@ -17,15 +17,20 @@ internal object NexusPreferenceEvidence {
     private val gate=Any()
     private fun hash(value:String)=MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString(""){"%02x".format(it)}
     private fun facet(role:String,key:String,value:String)=NexusPersonalUnderstanding.Facet(role,key,value)
-    private fun mimeDomain(mime:String?):String?=when{
+    internal fun mimeDomain(mime:String?):String?=when{
         mime==null->null
         mime=="application/vnd.asterion"||mime.contains("asterion")->null
         mime.startsWith("image/")->"Artworks"
         mime.startsWith("audio/")->"Audio"
         mime=="application/epub+zip"||mime.startsWith("application/vnd.comicbook")->"Books"
         mime.startsWith("model/")->"3D Assets"
-        // Generic video, ZIP and binary formats cannot establish acquisition
-        // domain from their MIME alone. Preserve the judgement, not a guess.
+        // These are factual format families, not guessed acquisition
+        // modules, genres or content classifications. A verified actual
+        // destination/publication (including book ZIP and game assets) wins.
+        mime.startsWith("video/")->"Video"
+        NexusFileOpen.gamePackage(mime,null)->"Games"
+        mime=="application/pdf"||mime=="text/plain"||NexusOfficeDocuments.readable(mime,null)||NexusOfficeDocuments.editable(mime,null)||NexusSpreadsheet.supported(mime,null)->"Documents"
+        NexusFileOpen.zipReader(mime)||NexusArchiveOperation.supported(mime,null)->"Archives"
         else->null
     }
     private data class DescriptorObservation(val work:NexusPersonalUnderstanding.Work,val authorityWork:NexusPersonalUnderstanding.Work,
@@ -194,7 +199,7 @@ internal object NexusPreferenceEvidence {
         }else NexusPersonalUnderstanding.recordFeatureRating(c,work,facet("owner-quality-dimension",dimension,dimension),score,id,time)
     }
     fun suggestion(c:Context,sha:String,stillCurrent:()->Boolean={true}):String =
-        galleryAssessment(c,sha,stillCurrent)?.label ?: "Suggested rating: unknown"
+        galleryAssessment(c,sha,stillCurrent)?.label ?: "Assessment pending"
     /** One operational suggestion criterion used by the Gallery control,
      * exact sequence sort and low-rating policy. Provisional fits remain
      * learning diagnostics, not a second owner-visible numerical rating. */

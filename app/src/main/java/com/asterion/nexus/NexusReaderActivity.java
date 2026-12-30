@@ -39,6 +39,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private Runnable pendingProgress;
     private boolean progressPaused=true;
     private String usageSession=NexusUsageEvidence.session();
+    private boolean usageChosen=false;
     // Per-open-original cache: never share page pixels across books, accounts,
     // or reader sessions. The UI may retain a bitmap after LRU eviction.
     private final android.util.LruCache<String,Bitmap> decodedPages=
@@ -218,7 +219,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     }
     @Override public void onCreate(Bundle saved){
         super.onCreate(saved);
-        if(saved!=null)usageSession=saved.getString("nexus-owner-usage-session",usageSession);
+        if(saved!=null){usageSession=saved.getString("nexus-owner-usage-session",usageSession);usageChosen=saved.getBoolean("nexus-owner-usage-chosen",false);}
         BOOK_READER_ACTIVE.incrementAndGet();
         NexusPhoneUploadActions.attach(this,false);
         restoredSession=saved!=null;
@@ -737,8 +738,15 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         // A search result, correction/research view and ordinary restoration
         // are never treated as voluntary reading appreciation.
         if(!ready||readerClosed||progressPaused||metadataPane!=null||source==null||archiveMemberRequested||
-            getIntent().hasExtra("nexus_private_text_query"))return;
-        NexusUsageEvidence.observe(getApplicationContext(),source,readerBookmarkSha(),"book",action,usageSession,
+            getIntent().hasExtra("nexus_private_text_query")||getIntent().hasExtra("review_text_start")||
+            getIntent().hasExtra("review_word_block"))return;
+        String mime=NexusFileOpen.resolveMime(getIntent().getType(),getIntent().getStringExtra("title"));
+        String surface=NexusFileOpen.gamePackage(mime,getIntent().getStringExtra("title"))?"game-package":
+            mode==5?"archive":mode==0||mode==2||mode==6?"book":"document";
+        // A genuine page/scroll gesture establishes this reader encounter;
+        // restoring a saved offset or simply opening it never does.
+        if(!usageChosen){usageChosen=true;NexusUsageEvidence.observe(getApplicationContext(),source,readerBookmarkSha(),surface,"choose",usageSession,-1L,-1L,false);}
+        NexusUsageEvidence.observe(getApplicationContext(),source,readerBookmarkSha(),surface,action,usageSession,
             Math.max(0,current),Math.max(0,count),false);
     }
     private void pageBy(int delta){
@@ -749,6 +757,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     @Override public void onSaveInstanceState(Bundle state){
         super.onSaveInstanceState(state);
         state.putString("nexus-owner-usage-session",usageSession);
+        state.putBoolean("nexus-owner-usage-chosen",usageChosen);
         state.putInt("displayed-page",current);
         state.putInt("reader-layout",layoutMode);
         state.putInt("reader-mode",mode);
@@ -1017,9 +1026,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 menu.getMenu().add("Text size +").setEnabled(loaded&&textScale<180)
                     .setOnMenuItemClickListener(item->{changeTextScale(10);return true;});
             }
-            if((mode==2||mode==5||mode==6)&&NexusArchiveOperation.extractable(this,source))
-                menu.getMenu().add("Extract").setOnMenuItemClickListener(item->{NexusArchiveOperation.show(this,source,
-                    heading.getText().toString(),getIntent().getType());return true;});
+            // Ordinary Gallery archive access is read-only. Extraction and
+            // registration remain available in their specialist workflows.
             if(indexedMatch!=null){
                 menu.getMenu().add("Indexed text match").setOnMenuItemClickListener(item->{showIndexedMatch();return true;});
                 if(indexedGridMatch==null&&current==indexedChapter&&!rasterMode()&&!indexedMatch.matched().isBlank())

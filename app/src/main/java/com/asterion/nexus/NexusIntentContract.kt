@@ -7,7 +7,7 @@ import java.util.UUID
 /** Narrow semantic objectives are not tool calls. The permitted producer
  * owns all source selection, access, construction and verification. */
 internal object NexusIntentContract {
-    val kinds=setOf("creative","character")
+    val kinds=setOf("creative","character","learning","research","acquisition")
     val creative=setOf("E01","E02","E03","E04","E05","E06","E07")
     val mutations=setOf("create","correct","pause","resume","cancel")
     fun keys(row:JSONObject)=row.keys().asSequence().toSet()
@@ -69,6 +69,36 @@ internal object NexusIntentContract {
                         require(profile=="E07");put("writingKind",string(scope,"writingKind",30).also{require(it in setOf("light-novel","lyrics","game-script"))})
                     }
                 }
+            }
+            "learning"->{
+                require(mode=="once")
+                val profile=string(scope,"profile",3).also{require(it.matches(Regex("E0[1-9]")))}
+                val source=string(scope,"source",20).also{require(it in setOf("local","native","local-request"))}
+                if(source!="native")require(profile in setOf("E03","E04","E06","E09"))
+                if(source=="local-request"){
+                    // Explicit owner-confirmed local exercises only. The
+                    // ordinary signed library training and evaluation grants
+                    // cannot be manufactured by this instruction.
+                    expect(scope,setOf("profile","source"))
+                    JSONObject().put("profile",profile).put("source",source)
+                }else{
+                    expect(scope,setOf("profile","source","target","pin"))
+                    val target=if(source=="local")id(scope,"target")else string(scope,"target",64).also{require(NexusCorpusProtocol.sha.matches(it))}
+                    JSONObject().put("profile",profile).put("source",source).put("target",target)
+                        .put("pin",string(scope,"pin",64).also{require(NexusCorpusProtocol.sha.matches(it))})
+                }
+            }
+            "research"->{
+                require(mode=="once")
+                expect(scope,setOf("target","pin"))
+                JSONObject().put("target",string(scope,"target",64).also{require(NexusCorpusProtocol.sha.matches(it))})
+                    .put("pin",string(scope,"pin",64).also{require(NexusCorpusProtocol.sha.matches(it))})
+            }
+            "acquisition"->{
+                require(mode=="maintenance")
+                expect(scope,setOf("module","target","pin"))
+                JSONObject().put("module",string(scope,"module")).put("target",string(scope,"target"))
+                    .put("pin",string(scope,"pin",64).also{require(NexusCorpusProtocol.sha.matches(it))})
             }
             else->{
                 require(mode in setOf("once","maintenance"))
