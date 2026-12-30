@@ -93,7 +93,7 @@ impl NativeSession{
             original.manifest().chunk_digest()?.to_string()!=reference["manifestChunk"]||original.locked_commit_digest(b)?.to_string()!=reference["sha256"]{
             return Err("E_EVIDENCE: exact retained K01 changed".into());
         }
-        let row=PackageSnapshot::new(original).record("objects",object,b)?.ok_or("E_INCOMPLETE: signed K01 identity")?;
+        let row=PackageSnapshot::new(original.clone()).record("objects",object,b)?.ok_or("E_INCOMPLETE: signed K01 identity")?;
         let character=&row["payload"]["data"]["character"];
         let identity=&character["identity"];
         let local=operative::field(identity,"canonicalForm")?;

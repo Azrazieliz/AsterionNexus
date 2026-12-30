@@ -4,6 +4,9 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.content.ContentValues
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
 import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.CancellationSignal
@@ -41,18 +44,68 @@ internal object NexusKnowledgeStudyQueue{
     private fun lock(c:Context,id:String):File{
         require(p.sha.matches(id));return File(root(c),"capture-$id.lock").also{require(it.canonicalFile==it)}
     }
-    private fun ids(c:Context):Set<String>{
-        val result=linkedSetOf<String>()
-        java.nio.file.Files.newDirectoryStream(root(c).toPath()).use{paths->
-            for(path in paths){
-                val name=path.fileName.toString()
-                val id=when{ name.endsWith(".json.bak")->name.removeSuffix(".json.bak")
-                    name.endsWith(".json")->name.removeSuffix(".json")
-                    else->null }
-                if(id!=null&&p.sha.matches(id))result.add(id)
+    private val activeStates=setOf("queued","running","retrying")
+    private val terminalStates=setOf("complete","comparison-retained","failed")
+    /** Derived discovery index only. The immutable hashed base and sidecar
+     * remain authoritative for opening or running any study. Persist cheap
+     * file witnesses to avoid reparsing thousands of completed manifests
+     * during ordinary startup and active-work selection. */
+    private class Index(c:Context):SQLiteOpenHelper(c,"nexus-independent-study-index.db",null,1){
+        data class Candidate(val id:String,val updated:Long)
+        override fun onCreate(db:SQLiteDatabase){
+            db.execSQL("""CREATE TABLE study_jobs(id TEXT PRIMARY KEY,namespace TEXT NOT NULL,state TEXT NOT NULL,
+                updated INTEGER NOT NULL,stamp TEXT NOT NULL)""")
+            db.execSQL("CREATE INDEX study_active ON study_jobs(namespace,state,updated DESC,id)")
+            db.execSQL("CREATE TABLE study_index_status(slot INTEGER PRIMARY KEY CHECK(slot=1),complete INTEGER NOT NULL)")
+            db.execSQL("INSERT INTO study_index_status VALUES(1,0)")
+        }
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("Unexpected study index migration")
+        fun complete()=readableDatabase.rawQuery("SELECT complete FROM study_index_status WHERE slot=1",null).use{it.moveToFirst()&&it.getInt(0)!=0}
+        fun completed(value:Boolean){writableDatabase.execSQL("UPDATE study_index_status SET complete=? WHERE slot=1",arrayOf(if(value)1 else 0))}
+        fun state(id:String,stamp:String):String?=readableDatabase.rawQuery("SELECT state FROM study_jobs WHERE id=? AND stamp=?",
+            arrayOf(id,stamp)).use{if(it.moveToFirst())it.getString(0)else null}
+        fun put(id:String,row:JSONObject,stamp:String){
+            val current=state(id,stamp)
+            if(current==row.getString("state"))return
+            writableDatabase.insertWithOnConflict("study_jobs",null,ContentValues().apply{
+                put("id",id);put("namespace",row.getString("namespace"));put("state",row.getString("state"))
+                put("updated",row.optLong("updated",row.optLong("created")));put("stamp",stamp)
+            },SQLiteDatabase.CONFLICT_REPLACE)
+        }
+        fun update(id:String,row:JSONObject,stamp:String)=writableDatabase.update("study_jobs",ContentValues().apply{
+            put("state",row.getString("state"));put("updated",row.getLong("updated"));put("stamp",stamp)
+        },"id=?",arrayOf(id))>0
+        fun forget(id:String){writableDatabase.delete("study_jobs","id=?",arrayOf(id))}
+        fun active(namespace:String,after:Candidate?):List<Candidate>{
+            val sql="""SELECT id,updated FROM study_jobs WHERE namespace=? AND state IN ('queued','running','retrying')"""
+            val boundary=if(after==null)"" else " AND (updated<? OR (updated=? AND id>?))"
+            val args=if(after==null)arrayOf(namespace)else arrayOf(namespace,after.updated.toString(),after.updated.toString(),after.id)
+            return readableDatabase.rawQuery(sql+boundary+" ORDER BY updated DESC,id LIMIT 32",args).use{r->
+                buildList{while(r.moveToNext())add(Candidate(r.getString(0),r.getLong(1)))}
             }
         }
-        return result
+    }
+    private fun stamp(c:Context,id:String):String=buildString{
+        // Metadata is only an index-invalidating witness, not integrity
+        // evidence for source bytes or the signed file itself.
+        for(file in listOf(path(c,id),statusPath(c,id))){
+            for(candidate in listOf(file,File(file.path+".bak")))
+                append(candidate.lastModified()).append(':').append(candidate.length()).append(':')
+        }
+    }
+    private inline fun visit(c:Context,block:(String)->Unit){
+        java.nio.file.Files.newDirectoryStream(root(c).toPath()).use{paths->
+            for(entry in paths){
+                val name=entry.fileName.toString()
+                val id=when{ name.endsWith(".json.bak")->name.removeSuffix(".json.bak").takeIf{!File(root(c),"$it.json").exists()}
+                    name.endsWith(".json")->name.removeSuffix(".json")
+                    else->null }
+                if(id!=null&&p.sha.matches(id))block(id)
+            }
+        }
+    }
+    private fun indexed(c:Context,id:String,row:JSONObject){
+        runCatching{Index(c).use{index->index.put(id,row,stamp(c,id))}}
     }
     private fun sourceDir(c:Context,id:String,create:Boolean=false):File{
         require(p.sha.matches(id))
@@ -102,21 +155,29 @@ internal object NexusKnowledgeStudyQueue{
             return JSONObject().put("sha256",sha).put("bytes",file.length())
         }finally{stage.delete()}
     }
-    private fun dispatch(c:Context,id:String){
+    private fun dispatch(c:Context,id:String,wait:Boolean=true){
         val constraints=Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true).build()
         val request=OneTimeWorkRequestBuilder<NexusKnowledgeStudyWorker>().setInputData(workDataOf("id" to id))
             .setConstraints(constraints).build()
-        WorkManager.getInstance(c).enqueueUniqueWork(name(id),ExistingWorkPolicy.KEEP,request).result.get(30,TimeUnit.SECONDS)
+        val operation=WorkManager.getInstance(c).enqueueUniqueWork(name(id),ExistingWorkPolicy.KEEP,request)
+        if(wait)operation.result.get(30,TimeUnit.SECONDS)
     }
     fun recover(c:Context){
         // Scheduling the same id again is idempotent when its WorkManager
         // job is still queued/running. This closes the crash window between
         // durable source admission and scheduler submission.
-        val known=ids(c)
-        for(id in known){
-            val row=runCatching{read(c,id)}.getOrNull()?:continue
-            if(row.optString("state") in setOf("queued","running","retrying"))runCatching{dispatch(c,id)}
-            else if(row.optString("state") in setOf("complete","comparison-retained"))release(c,id)
+        Index(c).use{index->
+            var complete=true
+            visit(c){id->
+                val observed=index.state(id,stamp(c,id))
+                if(observed in terminalStates){if(sourceDir(c,id).isDirectory)release(c,id);return@visit}
+                val row=runCatching{read(c,id)}.getOrNull()
+                if(row==null){complete=false;return@visit}
+                index.put(id,row,stamp(c,id))
+                if(row.optString("state") in activeStates)runCatching{dispatch(c,id,wait=false)}
+                else if(row.optString("state") in terminalStates)release(c,id)
+            }
+            index.completed(complete)
         }
         // Interrupted source capture never authorizes learning. Reclaim
         // only an orphaned private batch with no durable admission, and
@@ -124,7 +185,7 @@ internal object NexusKnowledgeStudyQueue{
         java.nio.file.Files.newDirectoryStream(root(c).toPath(),"source-*").use{paths->
             for(entry in paths){
                 val id=entry.fileName.toString().removePrefix("source-")
-                if(!p.sha.matches(id)||id in known)continue
+                if(!p.sha.matches(id)||path(c,id).exists()||File(path(c,id).path+".bak").exists())continue
                 runCatching{RandomAccessFile(lock(c,id),"rw").use{file->
                     file.channel.tryLock()?.use{if(!path(c,id).exists()&&!File(path(c,id).path+".bak").exists())release(c,id)}
                 }}
@@ -193,6 +254,7 @@ internal object NexusKnowledgeStudyQueue{
             require(change.getString("base")==digest){"Knowledge input manifest changed"}
             for(key in listOf("state","detail","updated","resultRevision"))if(change.has(key))row.put(key,change.get(key))
         }
+        indexed(c,id,row)
         return row
     }
     @Synchronized private fun save(c:Context,id:String,row:JSONObject){
@@ -203,17 +265,35 @@ internal object NexusKnowledgeStudyQueue{
         // The base is the commit boundary. A missing sidecar is equivalent
         // to its initial status and may be recreated on the first update.
         runCatching{writeWire(statusPath(c,id),status(id,digest,row))}
+        indexed(c,id,row)
     }
     fun active(c:Context,namespace:String):String?{
-        var newest:JSONObject?=null
-        for(id in ids(c)){
-            val row=runCatching{read(c,id)}.getOrNull()?:continue
-            val previousTime=newest?.let{it.optLong("updated",it.optLong("created"))}?:0L
-            if(row.optString("namespace")==namespace&&row.optString("state") in setOf("queued","running","retrying")&&
-                row.optLong("updated",row.optLong("created"))>=previousTime)newest=row
+        Index(c).use{index->
+            // Finish legacy index discovery on first use if startup has
+            // not completed it. Only missing/changed receipts are parsed.
+            if(!index.complete()){
+                var complete=true
+                visit(c){id->
+                    if(index.state(id,stamp(c,id))!=null)return@visit
+                    val row=runCatching{read(c,id)}.getOrNull()
+                    if(row==null)complete=false else index.put(id,row,stamp(c,id))
+                }
+                index.completed(complete)
+            }
+            var after:Index.Candidate?=null
+            while(true){
+                val page=index.active(namespace,after)
+                if(page.isEmpty())return null
+                for(candidate in page){
+                    val row=runCatching{read(c,candidate.id)}.getOrNull()
+                    if(row==null){index.forget(candidate.id);continue}
+                    if(row.optString("namespace")!=namespace||row.optString("state") !in activeStates)continue
+                    if(row.optString("state")=="queued")runCatching{dispatch(c,candidate.id,wait=false)}
+                    return candidate.id
+                }
+                after=page.last()
+            }
         }
-        newest?.takeIf{it.optString("state")=="queued"}?.let{runCatching{dispatch(c,it.getString("id"))}}
-        return newest?.getString("id")
     }
     fun enqueue(c:Context,row:JSONObject,purpose:String,originals:List<Uri>,documents:List<Uri>,shapes:List<Uri>,
                 fps:Int,artist:String,project:String?,signal:CancellationSignal,libraryProof:JSONArray?=null):String{
@@ -280,6 +360,24 @@ internal object NexusKnowledgeStudyQueue{
         row.put("state",status).put("detail",detail).put("updated",System.currentTimeMillis())
         if(revision!=null)row.put("resultRevision",revision)
         writeWire(sidecar,row)
+        // Do not reopen the large base on every progress callback. A
+        // missing index entry can be rebuilt from the exact committed base.
+        runCatching{Index(c).use{index->if(!index.update(id,row,stamp(c,id)))read(c,id)}}
+    }
+    /** Resource/cancellation/transport pauses are retryable, while an
+     * actual changed exact input or structural rejection requires new
+     * evidence rather than endlessly rerunning the same failed batch. */
+    internal fun retryable(error:Throwable):Boolean{
+        if(error is NexusPhoneBudget.NotReady||error is InterruptedException||
+            error is java.io.InterruptedIOException||error is android.os.OperationCanceledException||error is LinkageError)return true
+        val message=error.message.orEmpty()
+        if(listOf("E_INTEGRITY","E_SCOPE","E_SIGNATURE","The exact Knowledge evidence snapshot is missing or changed",
+                "Autonomous study source identity or original changed","independently confirmed Character observation changed")
+            .any{message.contains(it,ignoreCase=true)})return false
+        if(listOf("E_RESOURCE","E_BUDGET","E_UNAVAILABLE","E_PENDING","E_IO",
+                "temporarily unavailable","Another learning or preparation job","signer","signing key","not currently authorized")
+            .any{message.contains(it,ignoreCase=true)})return true
+        return error is java.net.SocketTimeoutException||error is java.net.ConnectException||error is java.net.UnknownHostException
     }
 }
 class NexusKnowledgeStudyWorker(c:Context,p:WorkerParameters):Worker(c,p){
@@ -347,9 +445,17 @@ class NexusKnowledgeStudyWorker(c:Context,p:WorkerParameters):Worker(c,p){
             Result.success()
         }catch(e:Exception){
             val message=learning.reason()?:e.message?:"Knowledge learning did not finish"
-            val waiting=learning.reason()!=null||signal.isCanceled||message.startsWith("Another learning or preparation job")
-            NexusKnowledgeStudyQueue.state(c,id,if(waiting||runAttemptCount<3)"retrying" else "failed",message)
-            if(waiting||runAttemptCount<3)Result.retry() else Result.success()
+            val waiting=learning.reason()!=null||signal.isCanceled||NexusKnowledgeStudyQueue.retryable(e)
+            NexusKnowledgeStudyQueue.state(c,id,if(waiting)"retrying" else "failed",message)
+            if(waiting)Result.retry() else {
+                // A failed exact comparison never becomes a new revision.
+                // Keep its durable receipt, not the disposable private
+                // original copies; the user's actual source is untouched.
+                NexusKnowledgeStudyQueue.release(c,id);Result.success()
+            }
+        }catch(e:LinkageError){
+            NexusKnowledgeStudyQueue.state(c,id,"retrying","Native Knowledge runtime is temporarily unavailable")
+            Result.retry()
         }finally{learning.close()}
     }
 }

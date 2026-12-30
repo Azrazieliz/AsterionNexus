@@ -79,11 +79,15 @@ internal object NexusArtworkTrainingSetup {
         return envelope
     }
     /** Owner Train's separate local laboratory authority. */
-    internal fun geometryLabApproval(requestedAt:Long,lab:String,profile:String="E03"):JSONObject{
+    internal fun geometryLabApproval(requestedAt:Long,lab:String,profile:String="E03",autonomousBasis:String?=null):JSONObject{
         require(requestedAt>0&&p.uuid.matches(lab)&&profile in setOf("E03","E04"))
         return signed(JSONObject().put("schema",APPROVAL).put("account","").put("profile",profile)
             .put("purpose","train_owned_candidate").put("requestedAt",requestedAt).put("privateCandidateOnly",true)
-            .put("source","local-self-laboratory").put("lab",lab))
+            .put("source","local-self-laboratory").put("lab",lab).apply{
+                // Same previously authorized local exercise scope, not a
+                // newly manufactured owner approval or external corpus grant.
+                autonomousBasis?.let{require(p.sha.matches(it));put("continuation","autonomous-observed-deficit").put("deficitBasis",it)}
+            })
     }
     /** Same explicit owner Train consent as the other independently
      * acquired Library components. The E06 scope is distinct from Sound. */

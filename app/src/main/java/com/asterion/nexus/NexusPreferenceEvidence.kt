@@ -195,17 +195,30 @@ internal object NexusPreferenceEvidence {
     }
     fun suggestion(c:Context,sha:String,stillCurrent:()->Boolean={true}):String =
         galleryAssessment(c,sha,stillCurrent)?.label ?: "Suggested rating: unknown"
+    /** One operational suggestion criterion used by the Gallery control,
+     * exact sequence sort and low-rating policy. Provisional fits remain
+     * learning diagnostics, not a second owner-visible numerical rating. */
+    internal data class Qualified(val estimate:NexusPersonalUnderstanding.Estimate,val confidence:Double,val calibrationCohorts:Int?)
+    internal fun qualified(c:Context,work:NexusPersonalUnderstanding.Work,estimate:NexusPersonalUnderstanding.Estimate):Qualified?{
+        if(estimate.family.isNullOrBlank()||estimate.family==NexusPersonalUnderstanding.PROVISIONAL_FAMILY||
+            !com.ailm.android.runtime.PersonalRating.isScore(estimate.rating)||estimate.support<=0||
+            !estimate.confidence.isFinite()||estimate.confidence !in 0.5..1.0)return null
+        val revision=NexusPreferencePredictionJournal.revision(c,work.domain)
+        val adjustment=NexusPreferencePredictionJournal.attenuation(c,work.domain,estimate,revision,work)
+        val confidence=estimate.confidence*(adjustment?.factor?:1.0)
+        if(!confidence.isFinite()||confidence !in 0.5..1.0||NexusPreferencePredictionJournal.revision(c,work.domain)!=revision)return null
+        return Qualified(estimate,confidence,adjustment?.cohorts)
+    }
     fun galleryAssessment(c:Context,sha:String,stillCurrent:()->Boolean={true}):com.ailm.android.runtime.StandaloneRuntime.GalleryRatingSuggestion?{
         if(!digest.matches(sha))return null
         val work=reconcile(c,descriptorObservation(c,sha))
+        val dependency=NexusPersonalUnderstanding.dependencyRevision(c,work)
         val estimate=NexusLibraryPreferenceProjection.estimate(c,work)?:return null
-        check(stillCurrent()){"Selected original changed"}
+        val accepted=qualified(c,work,estimate)?:return null
+        check(stillCurrent()&&NexusPersonalUnderstanding.dependencyRevision(c,work)==dependency){"Selected original or preference evidence changed"}
         NexusPreferencePredictionJournal.remember(c,work,estimate)
-        val adjustment=NexusPreferencePredictionJournal.attenuation(c,work.domain,estimate,work=work)
-        val confidence=estimate.confidence*(adjustment?.factor?:1.0)
-        val label=if(estimate.family==NexusPersonalUnderstanding.PROVISIONAL_FAMILY)"provisional cross-cohort confidence"
-            else if(adjustment==null)"model confidence" else "calibrated confidence · ${adjustment.cohorts} independent prior outcomes"
-        return com.ailm.android.runtime.StandaloneRuntime.GalleryRatingSuggestion(estimate.rating,"Suggested personal rating: ${estimate.rating}/100 · ${estimate.support} independent examples · ${(confidence*100).toInt()}% $label")
+        val label=accepted.calibrationCohorts?.let{"calibrated confidence · $it independent prior outcomes"}?:"model confidence"
+        return com.ailm.android.runtime.StandaloneRuntime.GalleryRatingSuggestion(estimate.rating,"Suggested personal rating: ${estimate.rating}/100 · ${estimate.support} independent examples · ${(accepted.confidence*100).toInt()}% $label")
     }
     @JvmStatic fun nudge(c:Context){if(c.applicationContext is android.app.Application){
         runCatching{NexusInitiativeWorker.nudge(c,"evidence")}
@@ -219,19 +232,20 @@ internal object NexusPreferenceEvidence {
             private fun prediction(work:CorePreferenceEvidence.Work,display:Boolean):CorePreferenceEvidence.Prediction?{
                 val actual=reconcile(c,descriptorObservation(c,work.sha,work))
                 val estimate=NexusPersonalUnderstanding.predict(c,actual)?:return null
-                val provisional=estimate.family==NexusPersonalUnderstanding.PROVISIONAL_FAMILY
-                if(estimate.confidence>=0.5||display&&provisional)NexusPreferencePredictionJournal.remember(c,actual,estimate)
-                val calibration=NexusPreferencePredictionJournal.attenuation(c,actual.domain,estimate,work=actual)
+                val accepted=qualified(c,actual,estimate)?:return null
+                // Only an actual presented qualified forecast enters the
+                // pre-feedback journal; a sort is a read, not presentation.
+                if(display)NexusPreferencePredictionJournal.remember(c,actual,estimate)
                 return CorePreferenceEvidence.Prediction(estimate.rating,estimate.confidence,estimate.support,
-                    estimate.revision,estimate.confidence*(calibration?.factor?:1.0),calibration?.cohorts,provisional)
+                    estimate.revision,accepted.confidence,accepted.calibrationCohorts,false)
             }
             override fun projection(work:CorePreferenceEvidence.Work):CorePreferenceEvidence.Projection{
                 val actual=reconcile(c,descriptorObservation(c,work.sha,work));val domain=actual.domain.lowercase(java.util.Locale.ROOT)
                 val terms=NexusPersonalUnderstanding.dependencyTerms(c,actual)
                 val before=NexusPersonalUnderstanding.dependencyRevisionForTerms(c,domain,terms)
-                val prediction=NexusPersonalUnderstanding.predict(c,actual)?.let{
-                    CorePreferenceEvidence.Prediction(it.rating,it.confidence,it.support,it.revision,
-                        provisional=it.family==NexusPersonalUnderstanding.PROVISIONAL_FAMILY)
+                val prediction=NexusPersonalUnderstanding.predict(c,actual)?.let{estimate->
+                    qualified(c,actual,estimate)?.let{CorePreferenceEvidence.Prediction(estimate.rating,estimate.confidence,
+                        estimate.support,estimate.revision,it.confidence,it.calibrationCohorts,false)}
                 }
                 check(NexusPersonalUnderstanding.dependencyTerms(c,actual)==terms&&
                     NexusPersonalUnderstanding.dependencyRevisionForTerms(c,domain,terms)==before){"Personal projection changed during prediction"}
@@ -624,6 +638,7 @@ internal object NexusPreferenceEvidence {
         if(!stop())progressed=runCatching{idleWork(c,stop){NexusLocalMediaPreference.advance(c,it)}}.onFailure{Log.w("NexusPreferenceEvidence","Local media observation deferred",it)}.getOrDefault(false)||progressed
         if(!stop())progressed=runCatching{idleWork(c,stop){NexusLiteraryStudy.advance(c,it)}}.onFailure{Log.w("NexusPreferenceEvidence","Literary study deferred",it)}.getOrDefault(false)||progressed
         if(!stop())progressed=runCatching{NexusPreferenceCalibrationAgenda.advance(c,stop)}.getOrDefault(false)||progressed
+        if(!stop())progressed=runCatching{NexusUsageEvidence.advance(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Local engagement preparation deferred",it)}.getOrDefault(false)||progressed
         if(!stop())progressed=runCatching{NexusPersonalUnderstanding.materializePending(c,8)}.onFailure{Log.w("NexusPreferenceEvidence","Preference Knowledge projection deferred",it)}.getOrDefault(false)||progressed
         progressed
     }

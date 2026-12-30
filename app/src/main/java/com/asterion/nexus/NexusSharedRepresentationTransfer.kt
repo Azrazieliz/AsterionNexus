@@ -51,7 +51,7 @@ internal object NexusSharedRepresentationTransfer {
         val ordinary=if(predictions.all{it!=null})predictions.filterNotNull().average() else neutral
         return Errors(abs(predicted-held.score),abs(neutral-held.score),abs(ordinary-held.score))
     }
-    private fun signTail(wins:Int,losses:Int):Double{
+    internal fun signTail(wins:Int,losses:Int):Double{
         val total=wins+losses
         if(total==0||wins<=losses)return 1.0
         var mass=0.5.pow(total);var tail=0.0

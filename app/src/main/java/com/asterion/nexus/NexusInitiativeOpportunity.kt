@@ -16,8 +16,17 @@ internal object NexusInitiativeOpportunity {
     private val sourceKinds=mapOf("owner-statement" to "statement","owner-feature" to "feature",
         "owner-comparison" to "comparison","matched-context-contrast" to "rating")
 
+    fun contextPermits(scope:JSONObject):Boolean{
+        // A judgement explicitly made to steer another assistant or for a
+        // different purpose cannot become a Nexus creative instruction.
+        // Unscoped Library appreciation can still be an optional creative
+        // inspiration; actual scoped exceptions retain their conditions.
+        if(scope.has("recipient")&&scope.optString("recipient")!="nexus")return false
+        if(scope.has("purpose")&&scope.optString("purpose")!="creation")return false
+        return true
+    }
     fun references(conclusion:JSONObject):List<String>?{
-        if(sourceKinds[conclusion.optString("kind")]==null)return null
+        if(sourceKinds[conclusion.optString("kind")]==null||!contextPermits(conclusion.optJSONObject("context")?:JSONObject()))return null
         // Technical observations and unresolved identity/causal comparisons
         // are not owner appreciation. The upstream native Knowledge
         // conclusion classifies these independently.

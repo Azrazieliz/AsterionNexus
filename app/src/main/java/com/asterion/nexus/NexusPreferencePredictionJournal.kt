@@ -263,6 +263,12 @@ internal object NexusPreferencePredictionJournal {
         h.readableDatabase.rawQuery("SELECT revision FROM calibration_revisions WHERE domain=?",
             arrayOf(domain.trim().lowercase(Locale.ROOT))).use{q->if(q.moveToFirst())q.getLong(0)else 0L}
     }
+    /** Small domain-level fence for newly opened rating-sort sequences. */
+    fun currentStamp(c:Context):String=Index(c).use{h->
+        h.readableDatabase.rawQuery("SELECT domain,revision FROM calibration_revisions ORDER BY domain",null).use{q->
+            buildList{while(q.moveToNext())add(q.getString(0)+":"+q.getLong(1))}.joinToString("|")
+        }
+    }
     private data class FamilyKey(val domain:String,val family:String,val familiar:Boolean,val band:Int,val revision:Long,val joint:String?=null)
     private val adjustments=object:LinkedHashMap<FamilyKey,NexusPreferenceCalibration.Adjustment?>(64,0.75f,true){
         override fun removeEldestEntry(eldest:MutableMap.MutableEntry<FamilyKey,NexusPreferenceCalibration.Adjustment?>?)=size>128

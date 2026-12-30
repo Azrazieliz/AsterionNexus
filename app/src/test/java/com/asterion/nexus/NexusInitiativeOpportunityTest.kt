@@ -27,6 +27,9 @@ class NexusInitiativeOpportunityTest {
         assertNull(opportunity.references(conclusion().put("contradiction",1)))
         assertNull(opportunity.references(conclusion("previous-prediction")))
         assertFalse(opportunity.evidenceMatches(conclusion(),evidence("automatic-acquisition")))
+        assertNull(opportunity.references(conclusion().put("context",JSONObject().put("recipient","temporary-assistant"))))
+        assertNull(opportunity.references(conclusion().put("context",JSONObject().put("purpose","inspection"))))
+        assertNotNull(opportunity.references(conclusion().put("context",JSONObject().put("purpose","creation").put("circumstance","winter"))))
     }
     @Test fun exactContextAndRelationshipAreDistinctGoalIdentities(){
         val first=conclusion()

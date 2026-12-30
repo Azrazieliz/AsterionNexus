@@ -31,7 +31,8 @@ class NexusWritingPreferenceDirectionsTest {
                 assertTrue(w.getString("vectorEvent").startsWith("vector-"))
             }
         }
-        assertTrue(learner.brief(learned).contains("Depart from it"))
+        assertTrue(learner.brief(learned).contains("not an instruction"))
+        assertFalse(learner.brief(learned).contains("Consider letting"))
     }
     @Test fun noFalseDirectionFromCopiedSourcesOrUnqualifiedOrMixedParserEvidence(){
         assertNull(learner.learn(rows.map{it.copy(cohort="one-book")}))

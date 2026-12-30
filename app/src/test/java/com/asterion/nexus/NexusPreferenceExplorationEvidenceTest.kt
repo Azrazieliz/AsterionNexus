@@ -48,6 +48,9 @@ class NexusPreferenceExplorationEvidenceTest {
         assertNull(choice.explorationValue(candidate.copy(memberBytes=100000),true,contrast,history))
         assertNull(choice.explorationValue(candidate.copy(value=NexusDownloadPreferenceChoice.Value(0,1.0,true)),true,contrast,history))
         assertNull(choice.explorationValue(candidate.copy(value=NexusDownloadPreferenceChoice.Value(2,0.99)),true,contrast,history))
-        assertNull(choice.explorationValue(candidate,false,contrast,history))
+        // Individually familiar subject/creator does not establish a
+        // contextual combination; real comparison evidence can justify it.
+        assertNotNull(choice.explorationValue(candidate,false,contrast,history))
+        assertNull(choice.explorationValue(candidate,false,null,history))
     }
 }

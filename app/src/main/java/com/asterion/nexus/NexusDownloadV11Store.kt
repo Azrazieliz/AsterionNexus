@@ -20,7 +20,7 @@ import com.asterion.nexus.NexusDownloadV11Contract.Receipt
  * short claim transactions shared by all agents. No network or file transfer
  * belongs inside a transaction. Expired tokens never authorize a commit. */
 internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
-    context.applicationContext,"nexus-download-revision11.db",null,22) {
+    context.applicationContext,"nexus-download-revision11.db",null,23) {
 
     data class Position(val cursor:String?,val complete:Boolean,val updated:Long=0,val generation:Long=0)
     data class Status(val state:String,val total:Int,val verified:Int,val error:String?=null,
@@ -126,6 +126,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         upgradeRatingPolicyCauses(db)
         upgradeRatingPolicyRestores(db)
         upgradeAcquisitionNaming(db)
+        upgradeOwnerAcquisitionChoices(db)
     }
     private fun upgradeV2(db:SQLiteDatabase){
         db.execSQL("ALTER TABLE positions ADD COLUMN generation INTEGER NOT NULL DEFAULT 0")
@@ -240,7 +241,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         db.execSQL("""CREATE TABLE preference_indexed(work_id TEXT PRIMARY KEY,FOREIGN KEY(work_id) REFERENCES works(id) ON DELETE CASCADE)""")
     }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-        require(oldVersion in 1..21&&newVersion==22){"Unsupported download store schema migration $oldVersion to $newVersion"}
+        require(oldVersion in 1..22&&newVersion==23){"Unsupported download store schema migration $oldVersion to $newVersion"}
         if(oldVersion==1)upgradeV2(db)
         if(oldVersion<=2)upgradeV3(db)
         if(oldVersion<=3)upgradeV4(db)
@@ -261,7 +262,16 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         if(oldVersion<=18)upgradeRatingMemberProvenance(db)
         if(oldVersion<=19)upgradeRatingPolicyCauses(db)
         if(oldVersion<=20)upgradeRatingPolicyRestores(db)
-        upgradeAcquisitionNaming(db)
+        if(oldVersion<=21)upgradeAcquisitionNaming(db)
+        upgradeOwnerAcquisitionChoices(db)
+    }
+    /** Only new deliberate UI selection transactions can create these
+     * events. Never backfill from old explicit flags, imported favourites,
+     * ownership, automatic acquisition or completed transfers. */
+    private fun upgradeOwnerAcquisitionChoices(db:SQLiteDatabase){
+        db.execSQL("""CREATE TABLE owner_acquisition_choices(event_id TEXT PRIMARY KEY,origin_module TEXT NOT NULL,descriptor TEXT NOT NULL,
+            observed_at INTEGER NOT NULL,delivered INTEGER NOT NULL DEFAULT 0,retry_at INTEGER NOT NULL DEFAULT 0)""")
+        db.execSQL("CREATE INDEX owner_acquisition_choices_due ON owner_acquisition_choices(origin_module,delivered,retry_at,observed_at,event_id)")
     }
     /** Preserve acquisition order independently of live objects/bindings.
      * Upgrade copies only retained database evidence, never Library originals.
@@ -1487,6 +1497,59 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
 
     fun work(workId:String):Work? = query(readableDatabase,"SELECT * FROM works WHERE id=?",listOf(workId)){work(readableDatabase,it)}.singleOrNull()
     fun select(workId:String,memberIds:List<String>?=null)=tx{db->selectInternal(db,workId,memberIds)}
+    /** Separate owner UI admission; ordinary select() is also used by
+     * migration and independent agents, so an explicit DB flag alone is
+     * never evidence of a deliberate personal choice. */
+    fun selectUserChoice(workId:String,memberIds:List<String>?=null)=tx{db->
+        selectInternal(db,workId,memberIds)
+        val current=query(db,"SELECT * FROM works WHERE id=?",listOf(workId)){work(db,it)}.single()
+        captureOwnerAcquisitionChoice(db,current,memberIds,states(db,workId))
+    }
+    private fun captureOwnerAcquisitionChoice(db:SQLiteDatabase,w:Work,memberIds:List<String>?,current:Map<String,MemberState>){
+        if(w.module=="Unassigned"||w.identity.isBlank()||w.edition.isBlank()||w.members.isEmpty())return
+        val asked=memberIds?:w.members.map(Member::id)
+        if(asked.isEmpty()||asked.distinct().size!=asked.size||asked.any{id->current[id]?.let{!it.removed&&it.explicit}!=true})return
+        val torrent=w.module=="Torrents"||w.kind=="torrent"
+        if(torrent&&(memberIds==null||!w.completeInventory))return
+        val catalogue=w.copy(members=w.members.map{it.copy(sha256=null)})
+        // An ordinary whole work is one choice. Only the exact selected
+        // receiving members from a torrent are individual choices. Merely
+        // viewing unselected candidates supplies no counterexample.
+        val selected=if(torrent)catalogue.members.filter{it.id in asked&&it.destinationModule!=null}.map{it as Member?}else listOf(null)
+        for(member in selected){
+            val descriptor=NexusDownloadV11Preference.descriptor(catalogue,member)
+            val versions=(if(member==null)asked.sorted()else listOf(member.id)).map{id->id+":"+current.getValue(id).version}
+            val event="acquisition-choice:"+digest("owner-ui-selection/1",w.sourceId,w.identity,w.edition,w.module,
+                descriptor.domain,descriptor.identity,JSONArray(versions))
+            val payload=JSONObject().put("domain",descriptor.domain).put("identity",descriptor.identity).put("cohort",descriptor.cohort)
+                .put("facets",JSONArray(descriptor.facets.map{JSONObject().put("role",it.role).put("key",it.key).put("value",it.value)}))
+            db.insertWithOnConflict("owner_acquisition_choices",null,values("event_id" to event,"origin_module" to w.module,
+                "descriptor" to payload.toString(),"observed_at" to System.currentTimeMillis()),SQLiteDatabase.CONFLICT_IGNORE)
+        }
+    }
+    /** Deliver outside the selection transaction. Process death after
+     * native admission simply retries the same immutable event ID. */
+    fun drainOwnerAcquisitionChoices(module:String,stop:()->Boolean):Boolean{
+        data class Pending(val event:String,val descriptor:JSONObject,val stamp:Long)
+        val rows=query(readableDatabase,"""SELECT event_id,descriptor,observed_at FROM owner_acquisition_choices
+            WHERE origin_module=? AND delivered=0 AND retry_at<=? ORDER BY observed_at,event_id LIMIT 32""",
+            listOf(module,System.currentTimeMillis().toString())){Pending(it.s("event_id"),json(it.s("descriptor")),it.n("observed_at"))}
+        var completed=false
+        for(row in rows){
+            if(stop()||Thread.currentThread().isInterrupted)break
+            try{
+                val body=row.descriptor;val facets=body.getJSONArray("facets")
+                val descriptor=NexusPersonalUnderstanding.Work(body.getString("domain"),body.getString("identity"),body.getString("cohort"),
+                    List(facets.length()){i->facets.getJSONObject(i).let{NexusPersonalUnderstanding.Facet(it.getString("role"),it.getString("key"),it.getString("value"))}})
+                NexusPersonalUnderstanding.recordAcquisitionChoice(app,descriptor,row.event,row.stamp)
+                tx{db->db.update("owner_acquisition_choices",values("delivered" to true),"event_id=? AND delivered=0",arrayOf(row.event))}
+                completed=true
+            }catch(e:InterruptedException){Thread.currentThread().interrupt();throw e}
+            catch(_:Exception){tx{db->db.update("owner_acquisition_choices",values("retry_at" to System.currentTimeMillis()+60_000L),
+                "event_id=? AND delivered=0",arrayOf(row.event))}}
+        }
+        return completed
+    }
     private fun selectInternal(db:SQLiteDatabase,workId:String,memberIds:List<String>?){
         val w=query(db,"SELECT * FROM works WHERE id=?",listOf(workId)){work(db,it)}.single()
         if(memberIds==null){
@@ -1519,6 +1582,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         val actual=states(db,workId)
         val asked=memberIds?:w.members.map(Member::id)
         val selected=asked.filter{actual[it]?.let{s->!s.removed}==true}
+        captureOwnerAcquisitionChoice(db,w,memberIds,actual)
         val account=currentBrowser()
         if(!w.completeInventory||w.module=="Torrents"||selected.isEmpty()||selected.size!=asked.size||account.isBlank()||selected.all{actual.getValue(it).verified})return@tx null
         val prior=userTransfer(db,workId)
@@ -1660,7 +1724,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         val account=currentBrowser();if(account.isBlank())return false
         val mind=NexusPersonalUnderstanding.authorityState(app)
         val authority=mind.getString("knowledgeAuthority");val evidenceRevision=mind.getLong("revision")
-        data class Candidate(val work:Work,val utility:Double)
+        data class Candidate(val work:Work,val utility:Double,val choiceCohort:Boolean,val choiceSupport:Int)
         val eligible=discovered.mapNotNull{id->
             val work=work(id)?:return@mapNotNull null
             val db=readableDatabase
@@ -1670,8 +1734,11 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             val projected=projectPreference(work);val meta=json(projected.metadata)
             if(meta.optString("preferenceProjection")!=NexusDownloadV11Preference.SCHEMA||meta.optString("preferenceDecision")!="EXPLORE")return@mapNotNull null
             val utility=meta.optDouble("preferenceExplorationPotential",Double.NaN)
-            Candidate(work,utility).takeIf{utility.isFinite()&&utility>0}
-        }.sortedWith(compareByDescending<Candidate>{it.utility}.thenBy{it.work.id})
+            if(!utility.isFinite()||utility<=0)return@mapNotNull null
+            val choice=runCatching{NexusPersonalUnderstanding.acquisitionChoiceSupport(app,NexusDownloadV11Preference.descriptor(work))}.getOrNull()
+            Candidate(work,utility,choice?.optBoolean("sameSelectionCohort")==true,choice?.optInt("sampledIndependentCohorts",0)?:0)
+        }.sortedWith(compareByDescending<Candidate>{it.utility}.thenByDescending{it.choiceCohort}
+            .thenByDescending{it.choiceSupport}.thenBy{it.work.id})
         // Comparison-only learning may prioritize among already affordable,
         // eligible choices, but does not estimate an absolute score or add
         // a work to the eligible set. Unrankable candidates keep their
@@ -1701,9 +1768,29 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         if(account.isBlank())return null
         val key=account+"\u0000"+module;val now=System.currentTimeMillis()
         synchronized(CostMemo.values){CostMemo.values[key]?.takeIf{now-it.first<300000}?.let{return it.second}}
-        val result=query(readableDatabase,"""SELECT bytes FROM objects WHERE module=? AND account=? AND valid=1 AND verified_at>0 AND bytes>0
+        val retained=query(readableDatabase,"""SELECT bytes FROM objects WHERE module=? AND account=? AND valid=1 AND verified_at>0 AND bytes>0
                 ORDER BY verified_at DESC LIMIT 128""",listOf(module,account)){it.n("bytes")}
-            .sorted().let{sizes->sizes.getOrNull(sizes.size/2)}
+        // An empty new module cannot obtain its first informative sample
+        // if relative cost requires a previously owned original. Use actual
+        // complete, known publisher-declared catalogue rosters as a
+        // provisional transfer-cost baseline only when verified costs are
+        // absent. This is neither a rating nor a claim of source integrity.
+        // Real byte reservation and verification still govern retrieval.
+        val sizes=if(retained.isNotEmpty())retained else {
+            val candidates=query(readableDatabase,"""SELECT w.id FROM works w JOIN sources s ON s.id=w.source_id AND s.module=w.module
+                WHERE w.module=? AND w.inventory=1 AND w.removed=0 AND s.enabled=1 AND
+                EXISTS(SELECT 1 FROM members m WHERE m.work_id=w.id AND m.active=1 AND m.removed=0) AND
+                NOT EXISTS(SELECT 1 FROM members m WHERE m.work_id=w.id AND m.active=1 AND
+                    (m.removed=1 OR m.bytes IS NULL OR m.bytes<=0)) ORDER BY w.changed DESC,w.id LIMIT 128""",
+                listOf(module)){it.s("id")}
+            candidates.mapNotNull{id->
+                // Do not use SQL SUM with an overflowing logical package
+                // extent. A missing/unrepresentable cost remains unknown.
+                runCatching{readableDatabase.rawQuery("SELECT SUM(bytes) FROM members WHERE work_id=? AND active=1 AND removed=0",
+                    arrayOf(id)).use{r->if(r.moveToFirst()&&!r.isNull(0))r.getLong(0)else 0L}}.getOrNull()?.takeIf{it>0}
+            }
+        }
+        val result=sizes.sorted().let{ordered->ordered.getOrNull(ordered.size/2)}
         synchronized(CostMemo.values){CostMemo.values[key]=now to result}
         return result
     }
@@ -1714,10 +1801,11 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         // active source member revision and roster.
         val db=readableDatabase
         data class PublishedIdentity(val member:String,val version:String,val digest:String,val receipt:Long)
-        val rows=query(db,"""SELECT DISTINCT m.id,m.version,o.sha,o.id AS object_id FROM members m JOIN bindings b ON
+        val account=currentBrowser()
+        val rows=if(account.isBlank())emptyList()else query(db,"""SELECT DISTINCT m.id,m.version,o.sha,o.id AS object_id FROM members m JOIN bindings b ON
             b.work_id=m.work_id AND b.member_id=m.id AND b.version=m.version JOIN objects o ON o.id=b.object_id
-            WHERE m.work_id=? AND m.active=1 AND m.removed=0 AND o.valid=1 AND o.verified_at>0 AND b.verified_at>0""",
-            listOf(w.id)){PublishedIdentity(it.s("id"),it.s("version"),it.s("sha"),it.n("object_id"))}
+            WHERE m.work_id=? AND o.account=? AND m.active=1 AND m.removed=0 AND o.valid=1 AND o.verified_at>0 AND b.verified_at>0""",
+            listOf(w.id,account)){PublishedIdentity(it.s("id"),it.s("version"),it.s("sha"),it.n("object_id"))}
         val versions=w.members.associate{it.id to memberVersion(it)}
         val current=rows.filter{versions[it.member]==it.version}
         val byMember=current.groupBy{it.member}
@@ -1925,6 +2013,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     /** Bind only the exact frozen current native requirement. No permanent
      * subscription, multi-member acquisition or implicit need expansion. */
     fun requestProjectReference(workId:String,project:String,revision:String,detail:String):Boolean{
+        if(listOf(workId,project,revision,detail).any{it.isBlank()})return false
         val candidate=work(workId)?:return false
         val need=runCatching{referenceNeeded(candidate,project,revision)}.getOrNull()?:return false
         return tx{db->
@@ -1950,7 +2039,9 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         if(referenceMember(readableDatabase,w,required.optString("member"),hash,bytes)==null)return null
         val account=currentBrowser()
         check(account.isNotBlank()){"Current Library account is temporarily unavailable"}
-        if(knownOwnedReference(hash,bytes,account))return null
+        val owned=knownOwnedReference(hash,bytes,account)
+        if(!NexusDownloadPreferenceChoice.projectNeedsOriginal(NexusDownloadPreferenceChoice.ReferenceNeed(
+                project,revision,required.optString("member"),w.id,active=true,required=true,ownedAlternative=owned)))return null
         return required
     }
     fun recheckCurrentReferences(module:String):Set<String>{
@@ -1962,7 +2053,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             var justified=false
             for(o in requirements){
                 val facts=json(o.metadata)
-                val valid=runCatching{candidate!=null&&candidate.completeInventory&&
+                val valid=runCatching{candidate!=null&&candidate.completeInventory&&facts.optString("detail").isNotBlank()&&
                     referenceRoster(candidate)==facts.optString("roster")&&
                     referenceNeeded(candidate,facts.optString("project"),facts.optString("projectRevision"))?.let{need->
                         need.optString("member")==facts.optString("member")&&need.optString("sha256")==facts.optString("sha256")&&
@@ -3601,6 +3692,32 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         putObjective(db,request.copy(enabled=false));true
     }
     fun objectiveCurrent(expected:Objective):Boolean = expected.enabled&&objective(readableDatabase,expected.id)==expected
+    /** Point consultation for an already registered objective. No new acquisition grant. */
+    internal fun objectiveById(id:String):Objective?=objective(readableDatabase,id)
+    /** A caller owning a durable explicit pause/resume intent may change only
+     * the enabled bit of its exact retained objective. Keep its frontier and
+     * working associations instead of rediscovering already known inventory.
+     * A signed one-off or current-project reference is never re-enabled by
+     * this route: it must establish its normal independent current grant. */
+    internal fun setObjectiveEnabled(expected:Objective,enabled:Boolean):Boolean=tx{db->
+        if(objective(db,expected.id)!=expected)return@tx false
+        val oneOff=expected.action==NexusControlDownloadAuthority.ACTION||expected.id.startsWith("control-browser:")||expected.action=="current-reference"
+        if(enabled&&oneOff)return@tx false
+        if(expected.enabled==enabled)return@tx true
+        val next=expected.copy(enabled=enabled)
+        if(oneOff){putObjective(db,next);return@tx true}
+        val priorRevision=objectiveRevision(expected);val revision=objectiveRevision(next)
+        val affected=if(!enabled)query(db,"SELECT a.work_id FROM objective_works a JOIN claims c ON c.work_id=a.work_id WHERE a.objective_id=? AND a.objective_revision=?",
+            listOf(expected.id,priorRevision)){it.s("work_id")}else emptyList()
+        val changed=db.update("objectives",values("enabled" to enabled,"revision" to revision,"updated" to System.currentTimeMillis()),
+            "id=? AND revision=?",arrayOf(expected.id,priorRevision))
+        // An unresolved historical revision cannot be promoted by a pause or
+        // resume. The ordinary evidence mechanism must re-establish custody.
+        if(changed!=1)return@tx false
+        db.update("objective_works",values("objective_revision" to revision),"objective_id=? AND objective_revision=?",arrayOf(expected.id,priorRevision))
+        affected.forEach{fenceObjectiveClaims(db,it)}
+        true
+    }
     /** Internal one-shot recovery may stop its own objective only if the
      * user has not edited/stopped it since the work was started. */
     fun completeObjective(expected:Objective):Boolean=tx{db->

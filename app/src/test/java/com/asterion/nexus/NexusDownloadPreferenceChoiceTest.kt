@@ -59,4 +59,17 @@ class NexusDownloadPreferenceChoiceTest {
         assertFalse(choice.projectNeedsOriginal(need.copy(ownedAlternative=true)))
         assertFalse(choice.projectNeedsOriginal(need.copy(revision="")))
     }
+    @Test fun explorationDiscoveryCompetesOnEvidenceNotAForcedRatio(){
+        fun direction(key:String,signal:Double,pages:Long,mass:Double)=NexusDownloadPreferenceChoice.Direction(
+            key,signal,NexusDownloadPreferenceChoice.DiscoveryHistory(pages,mass))
+        val established=direction("positive",0.9,100,95.0)
+        val unproductive=direction("exploration",0.2,100,0.0)
+        repeat(5){assertEquals("positive",choice.chooseDirection(listOf(established,unproductive),200L+it)!!.key)}
+        val promisingUnknown=direction("exploration",1.0,0,0.0)
+        assertEquals("exploration",choice.chooseDirection(listOf(established,promisingUnknown),100)!!.key)
+        val observation=promisingUnknown.history.observed(4,2)
+        assertEquals(1L,observation.pages)
+        assertEquals(0.5,observation.productiveMass,0.0)
+        assertEquals(0.5,observation.observed(0,0).productiveMass,0.0)
+    }
 }

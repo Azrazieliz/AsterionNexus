@@ -10,8 +10,8 @@ object CorePreferenceEvidence {
     data class OwnerEvent(val work:Work,val score:Int?,val time:Long,val dimension:String?=null)
     interface Port {
         fun prediction(work:Work):Prediction?
-        /** An actual display may expose supported provisional evidence
-         * without entering the discard-candidate projection. */
+        /** An actual display uses the same operational qualification as the
+         * ordinary prediction. Provisional fits remain study-only. */
         fun predictionDisplay(work:Work):Prediction?=prediction(work)
         fun projection(work:Work):Projection
         fun projectionCurrent(projection:Projection):Boolean=true

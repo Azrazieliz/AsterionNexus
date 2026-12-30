@@ -7609,12 +7609,12 @@ object StandaloneRuntime {
     fun nexusRetainedRatingSuggestion(context: Context, imageId: Int, sourceUri: String): String =
         nexusRetainedRatingAssessment(context,imageId,sourceUri)?.label
             ?: "Suggested personal rating unavailable · awaiting genuine owner evidence."
-    fun nexusRetainedRatingAssessment(context:Context,imageId:Int,sourceUri:String):GalleryRatingSuggestion? {
+    fun nexusRetainedRatingAssessment(context:Context,imageId:Int,sourceUri:String,display:Boolean=true):GalleryRatingSuggestion? {
         require(imageId > 0 && sourceUri.isNotBlank())
         val db=libraryDatabase(context).readableDatabase
         val original=readNexusRatingSource(db,imageId)?.takeIf{it.uri==sourceUri&&it.sha256?.matches(Regex("[0-9a-f]{64}"))==true}?:return null
         val owner=retainedOwnerArtworkRating(db,imageId,sourceUri)
-        val assessment=currentPreferenceSuggestion(context,db,imageId,sourceUri,owner,allowProvisional=true)
+        val assessment=currentPreferenceSuggestion(context,db,imageId,sourceUri,owner,allowProvisional=display)
         check(readNexusRatingSource(db,imageId)==original&&retainedOwnerArtworkRating(db,imageId,sourceUri)==owner){"The approved Analysis evidence or original changed. Retry from the original."}
         return assessment?.let{GalleryRatingSuggestion(it.score,it.label)}
     }
@@ -7952,10 +7952,8 @@ object StandaloneRuntime {
                 db.execSQL("UPDATE core_preference_recompute SET retry_after=? WHERE image_id=? AND token=?",arrayOf(System.currentTimeMillis()+60000,image,token))
                 continue
             }
-            // Preserve the established absolute personal learner while the
-            // common richer model is being migrated/qualified. Its output is
-            // personal evidence, not the technical Analysis aesthetic value.
-            val legacy=if(projection?.prediction!=null||uri==null)null else runCatching{personalEstimate(context,db,image,uri)}.getOrNull()
+            // The common qualified authority is the only operational
+            // suggestion. An unqualified legacy learner cannot substitute.
             val candidateSource=work?.let{readNexusRatingSource(db,image)?.takeIf{pin->pin.uri==uri&&pin.sha256==work.sha}}
             val owner=work?.let{port.ownerJudgement(it.sha)}
             val authority=try{candidateSource?.let{coreCurrentOwnerAuthority(db,image,it,owner)}}catch(error:Exception){
@@ -7976,9 +7974,9 @@ object StandaloneRuntime {
                         candidateSource!=null&&coreCurrentOwnerAuthority(db,image,candidateSource,owner)!=authority)){db.setTransactionSuccessful();continue}
                 db.delete("core_preference_candidate_terms","image_id=?",arrayOf(image.toString()))
                 if(work!=null&&projection!=null){
-                    val p=projection.prediction?.takeIf{!it.provisional&&it.confidence>=0.5}
+                    val p=projection.prediction?.takeIf{!it.provisional&&it.displayedConfidence in 0.5..1.0}
                     db.execSQL("INSERT OR REPLACE INTO core_preference_candidates(image_id,sha,domain,score,confidence,evidence_revision,owner_score) VALUES(?,?,?,?,?,?,?)",
-                        arrayOf(image,work.sha,projection.domain,p?.score?:legacy?.score,p?.confidence?:legacy?.visualConfidence?:0.0,p?.revision?:current,authority?.takeUnless{it.conflicted}?.decision?.score?.let(PersonalRating::value)))
+                        arrayOf(image,work.sha,projection.domain,p?.score,p?.displayedConfidence?:0.0,p?.revision?:current,authority?.takeUnless{it.conflicted}?.decision?.score?.let(PersonalRating::value)))
                     for(term in projection.terms)db.execSQL("INSERT OR IGNORE INTO core_preference_candidate_terms(image_id,domain,term) VALUES(?,?,?)",
                         arrayOf(image,projection.domain,term))
                 }else db.delete("core_preference_candidates","image_id=?",arrayOf(image.toString()))
@@ -8091,20 +8089,15 @@ object StandaloneRuntime {
                 // The current model's calibrated uncertainty is authoritative
                 // for advisory Review. A weak or provisional current estimate
                 // cannot fall through to a conflicting older residual.
-                if(!allowProvisional&&(estimate.provisional||estimate.displayedConfidence<0.5))return null
-                val uncertainty=if(estimate.provisional)"provisional cross-cohort confidence"
-                    else estimate.calibrationCohorts?.let{"calibrated confidence · $it independent prior outcomes"}?:"model confidence"
+                if(estimate.provisional||estimate.displayedConfidence !in 0.5..1.0)return null
+                val uncertainty=estimate.calibrationCohorts?.let{"calibrated confidence · $it independent prior outcomes"}?:"model confidence"
                 return FusionPreferenceReview.Suggested(estimate.score,
                     "Suggested personal rating: ${estimate.score}/100 · ${estimate.examples} independent examples · ${(estimate.displayedConfidence*100).toInt()}% $uncertainty",
                     0,estimate.examples,0,estimate.displayedConfidence,"owner-preference:${estimate.revision}:${estimate.displayedConfidence}:${estimate.calibrationCohorts}")
             }
         }
-        personalEstimate(context,db,imageId,uri)?.let{estimate->
-            return FusionPreferenceReview.Suggested(estimate.score,
-                "Learned preference: ${estimate.score}/100 · ${estimate.examples} rated examples",
-                0,estimate.examples,estimate.confirmedTags,estimate.visualConfidence,
-                "personal:${estimate.revision}")
-        }
+        // Preserve the native learner for continued study, but not as a
+        // second unqualified operational score when the authority abstains.
         // A selected technical Analysis is not by itself a personal estimate.
         return null
     }

@@ -16,7 +16,7 @@ import java.util.UUID
  * dispatcher. Exact worker IDs and generation fences join native outcomes. */
 internal object NexusPersistentIntent {
     private val contract=NexusIntentContract
-    private class Store(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-persistent-objectives.db",null,4){
+    private class Store(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-persistent-objectives.db",null,5){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE objective(id TEXT PRIMARY KEY,kind TEXT NOT NULL,origin TEXT NOT NULL,mode TEXT NOT NULL,revision INTEGER NOT NULL,generation INTEGER NOT NULL,desired TEXT NOT NULL,phase TEXT NOT NULL,due INTEGER NOT NULL,updated INTEGER NOT NULL,body TEXT NOT NULL)")
             db.execSQL("CREATE INDEX objective_due ON objective(kind,desired,due,origin,updated)")
@@ -41,7 +41,7 @@ internal object NexusPersistentIntent {
         }
         private fun interestContexts(db:SQLiteDatabase){
             db.execSQL("""CREATE TABLE interest_context_source(authority TEXT NOT NULL,profile TEXT NOT NULL,
-                after_revision INTEGER NOT NULL,checked INTEGER NOT NULL,
+                after_revision INTEGER NOT NULL,after_event TEXT,dependency INTEGER NOT NULL DEFAULT 0,checked INTEGER NOT NULL,
                 PRIMARY KEY(authority,profile)) WITHOUT ROWID""")
             db.execSQL("""CREATE TABLE interest_context(authority TEXT NOT NULL,profile TEXT NOT NULL,scope TEXT NOT NULL,
                 dirty INTEGER NOT NULL,scan_revision INTEGER NOT NULL,offset INTEGER NOT NULL,checked INTEGER NOT NULL,
@@ -49,10 +49,13 @@ internal object NexusPersistentIntent {
             db.execSQL("CREATE INDEX interest_context_due ON interest_context(authority,complete,checked,profile,scope)")
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            require(oldVersion in 1..3&&newVersion==4)
+            require(oldVersion in 1..4&&newVersion==5)
             if(oldVersion==1)holdReviews(db)
             if(oldVersion<3)authority(db)
-            interestContexts(db)
+            if(oldVersion<4)interestContexts(db)else{
+                db.execSQL("ALTER TABLE interest_context_source ADD COLUMN after_event TEXT")
+                db.execSQL("ALTER TABLE interest_context_source ADD COLUMN dependency INTEGER NOT NULL DEFAULT 0")
+            }
         }
     }
     private inline fun <T> read(c:Context,block:(SQLiteDatabase)->T):T{
@@ -886,12 +889,13 @@ internal object NexusPersistentIntent {
         }
         return created||proposed==null&&!page.isNull("nextOffset")
     }
-    private data class InterestSource(val profile:String,val domain:String,val after:Long)
+    private data class InterestSource(val profile:String,val domain:String,val after:Long,val afterEvent:String?,val dependency:Long)
     private data class InterestScope(val profile:String,val context:String,val dirty:Long,val scanRevision:Long,val offset:Int)
     /** A general observation applies to compatible narrower scopes only,
      * never the reverse. Preserve any observed purpose verbatim rather
      * than replacing its condition with "creation". */
     private fun registerInterestContext(db:SQLiteDatabase,authority:String,profile:String,raw:JSONObject,revision:Long){
+        if(!NexusInitiativeOpportunity.contextPermits(raw))return
         val context=NexusCorpusProtocol.canonical(JSONObject(raw.toString()).apply{
             if(!has("purpose"))put("purpose","creation")
         })
@@ -925,27 +929,39 @@ internal object NexusPersistentIntent {
         }
     }
     private fun advanceInterestContexts(c:Context,authority:String,revision:Long,signal:CancellationSignal):Boolean{
-        val selected=read(c){db->db.rawQuery("""SELECT profile,after_revision FROM interest_context_source
-            WHERE authority=? AND after_revision<? ORDER BY checked,profile LIMIT 1""",arrayOf(authority,revision.toString())).use{q->
-            if(!q.moveToFirst())null else q.getString(0).let{profile->InterestSource(profile,checkNotNull(creativeDomains[profile]),q.getLong(1))}
+        val selected=read(c){db->db.rawQuery("""SELECT profile,after_revision,after_event,dependency FROM interest_context_source
+            WHERE authority=? AND (after_revision<? OR after_event IS NOT NULL) ORDER BY checked,profile LIMIT 1""",arrayOf(authority,revision.toString())).use{q->
+            if(!q.moveToFirst())null else q.getString(0).let{profile->InterestSource(profile,checkNotNull(creativeDomains[profile]),q.getLong(1),
+                if(q.isNull(2))null else q.getString(2),q.getLong(3))}
         }}?:return false
         signal.throwIfCanceled()
-        val page=NexusPersonalUnderstanding.activeEvidenceContexts(c,selected.domain,selected.after,32,authority,revision)
+        val page=NexusPersonalUnderstanding.activeEvidenceContexts(c,selected.domain,selected.after,32,authority,revision,selected.afterEvent)
         if(page.getString("knowledgeAuthority")!=authority||page.getLong("revision")!=revision)return false
         val next=if(page.isNull("nextAfterRevision"))revision else page.getLong("nextAfterRevision")
-        require(next>selected.after&&next<=revision)
+        val nextEvent=if(page.isNull("nextAfterEventId"))null else page.getString("nextAfterEventId")
+        require(next>=selected.after&&next<=revision&&(!page.isNull("nextAfterRevision")||nextEvent==null))
+        if(next==selected.after&&nextEvent!=null)require(selected.afterEvent!=null&&nextEvent>selected.afterEvent)
+        val dependency=NexusPersonalUnderstanding.creativeContextDependency(c,selected.domain,authority,revision)
+        require(dependency>=selected.dependency)
         val rows=page.getJSONArray("contexts")
         signal.throwIfCanceled()
         return write(c){db->
-            val actual=db.rawQuery("SELECT after_revision FROM interest_context_source WHERE authority=? AND profile=?",
-                arrayOf(authority,selected.profile)).use{q->if(q.moveToFirst())q.getLong(0)else -1L}
-            if(actual!=selected.after)return@write false
+            val actual=db.rawQuery("SELECT after_revision,after_event,dependency FROM interest_context_source WHERE authority=? AND profile=?",
+                arrayOf(authority,selected.profile)).use{q->if(q.moveToFirst())Triple(q.getLong(0),if(q.isNull(1))null else q.getString(1),q.getLong(2))else null}
+            if(actual!=Triple(selected.after,selected.afterEvent,selected.dependency))return@write false
+            // Retractions or corrected attributions can change a scoped
+            // conclusion without submitting another positive event. Only
+            // this domain's actual Knowledge dependency dirties its contexts.
+            if(dependency>selected.dependency)db.execSQL("""UPDATE interest_context SET dirty=?,
+                complete=0,offset=CASE WHEN complete=1 THEN 0 ELSE offset END,
+                scan_revision=CASE WHEN complete=1 THEN -1 ELSE scan_revision END
+                WHERE authority=? AND profile=? AND dirty<?""",arrayOf<Any>(revision,authority,selected.profile,revision))
             for(i in 0 until rows.length()){
                 signal.throwIfCanceled()
                 registerInterestContext(db,authority,selected.profile,rows.getJSONObject(i),revision)
             }
-            db.execSQL("UPDATE interest_context_source SET after_revision=?,checked=? WHERE authority=? AND profile=?",
-                arrayOf<Any>(next,System.currentTimeMillis(),authority,selected.profile))
+            db.execSQL("UPDATE interest_context_source SET after_revision=?,after_event=?,dependency=?,checked=? WHERE authority=? AND profile=?",
+                arrayOf<Any?>(next,nextEvent,dependency,System.currentTimeMillis(),authority,selected.profile))
             true
         }
     }
@@ -966,8 +982,13 @@ internal object NexusPersistentIntent {
         val profile=selected.profile;val domain=checkNotNull(creativeDomains[profile])
         val offset=selected.offset
         val startRevision=if(selected.scanRevision<0)revision else selected.scanRevision
-        val context=JSONObject(selected.context).let{q->q.keys().asSequence().associateWith{q.getString(it)}}
-        val snapshot=NexusPersonalUnderstanding.snapshot(c,domain,context,offset,8)
+        val context=JSONObject(selected.context)
+        if(!NexusInitiativeOpportunity.contextPermits(context)){
+            write(c){it.execSQL("UPDATE interest_context SET complete=1,checked=? WHERE authority=? AND profile=? AND scope=?",
+                arrayOf<Any>(System.currentTimeMillis(),expectedAuthority,profile,selected.context))}
+            return true
+        }
+        val snapshot=NexusPersonalUnderstanding.snapshot(c,domain,context.keys().asSequence().associateWith{context.getString(it)},offset,8)
         val actual=snapshot.getLong("revision");val authority=snapshot.getString("knowledgeAuthority")
         if(actual!=revision||authority!=expectedAuthority)return false
         val rows=snapshot.getJSONArray("conclusions")

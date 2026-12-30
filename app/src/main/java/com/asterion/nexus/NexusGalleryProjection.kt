@@ -199,14 +199,16 @@ internal object NexusGalleryProjection {
         if(active.size>1)return null
         active.singleOrNull()?.takeIf(PersonalRating::isScore)?.let{return it}
         // Sorting is not an owner judgement, nor a displayed prediction receipt.
-        val retained=bound?.let{StandaloneRuntime.nexusRetainedRatingAssessment(c,it.imageId,it.uri)?.score}
+        val retained=bound?.let{StandaloneRuntime.nexusRetainedRatingAssessment(c,it.imageId,it.uri,display=false)?.score}
         if(bound!=null){
             val current=NexusCloudIdentity.boundArtwork(c,row.uri(),remote)
             check(current==bound){"The selected rating original changed"}
         }
         // Same exact-work fallback as the opened-file rating control. An
         // unready Core fingerprint cannot suppress genuine shared knowledge.
-        return retained?:sha?.let{NexusPreferenceEvidence.verifiedLibraryDescriptor(c,it,requireCurrent=true)}?.let{NexusLibraryPreferenceProjection.estimate(c,it)?.rating}
+        return retained?:sha?.let{NexusPreferenceEvidence.verifiedLibraryDescriptor(c,it,requireCurrent=true)}?.let{work->
+            NexusLibraryPreferenceProjection.estimate(c,work)?.let{NexusPreferenceEvidence.qualified(c,work,it)?.estimate?.rating}
+        }
     }
     private fun bound(c:Context,row:FgTeraboxSearchIndex.HomeMedia):com.ailm.android.runtime.NexusArtworkCatalogStore.StoredSelection? {
         if(row.kind!="image")return null
@@ -251,7 +253,7 @@ internal object NexusGalleryProjection {
         prune(c)
         val coreRevision=if(filter.active||order.startsWith("Rating"))StandaloneRuntime.nexusSmartCollections(c).viewStamp() else ""
         val preferenceRevision=if(order.startsWith("Rating"))NexusPersonalUnderstanding.revision(c) else 0L
-        val signature=JSONArray(listOf("provider-listing-rank-v1",scope,path,frontier.generation,frontier.revision,order,filter.encode(),seed,coreRevision,preferenceRevision,if(order.startsWith("Rating"))NexusFileDetails.ratingRevision.intValue else 0)).toString()
+        val signature=JSONArray(listOf("provider-listing-rank-v2",scope,path,frontier.generation,frontier.revision,order,filter.encode(),seed,coreRevision,preferenceRevision,if(order.startsWith("Rating"))NexusPreferencePredictionJournal.currentStamp(c) else "",if(order.startsWith("Rating"))NexusFileDetails.ratingRevision.intValue else 0)).toString()
         if(!series)snapshots[signature]?.let{cached->if(file(c,cached).isFile)return cached}
         val id=UUID.randomUUID().toString();val target=file(c,id)
         try{

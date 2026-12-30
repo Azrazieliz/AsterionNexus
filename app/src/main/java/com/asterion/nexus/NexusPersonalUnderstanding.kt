@@ -129,7 +129,7 @@ internal object NexusPersonalUnderstanding {
         val path=app.getDatabasePath(DATABASE_NAME).absolutePath
         return databases.computeIfAbsent(path){Db(app)}
     }
-    private class Db(c:Context):SQLiteOpenHelper(c,DATABASE_NAME,null,7) {
+    private class Db(c:Context):SQLiteOpenHelper(c,DATABASE_NAME,null,8) {
         init {setWriteAheadLoggingEnabled(true)}
         override fun onCreate(db:SQLiteDatabase) {
             db.execSQL("CREATE TABLE state(revision INTEGER NOT NULL)")
@@ -139,6 +139,7 @@ internal object NexusPersonalUnderstanding {
             db.execSQL("CREATE TABLE facts(domain TEXT NOT NULL,term TEXT NOT NULL,work TEXT NOT NULL,PRIMARY KEY(domain,term,work))")
             db.execSQL("CREATE INDEX facts_work ON facts(work)")
             ensureSharedSpaceIndex(db)
+            ensureContextIndex(db)
             db.execSQL("CREATE TABLE observed_facets(work TEXT NOT NULL,authority TEXT NOT NULL,domain TEXT NOT NULL,facets TEXT NOT NULL,receipt TEXT NOT NULL,PRIMARY KEY(work,authority))")
             db.execSQL("CREATE TABLE events(id TEXT PRIMARY KEY,revision INTEGER NOT NULL,stamp INTEGER NOT NULL,kind TEXT NOT NULL,slot TEXT NOT NULL,domain TEXT NOT NULL,work TEXT NOT NULL,score INTEGER,payload TEXT NOT NULL,active INTEGER NOT NULL)")
             db.execSQL("CREATE INDEX event_slot ON events(slot,active,stamp)")
@@ -170,6 +171,9 @@ internal object NexusPersonalUnderstanding {
             // producer space never scans unrelated Library observations.
             db.execSQL("CREATE INDEX IF NOT EXISTS facts_native_term_domain ON facts(term,domain,work) WHERE term LIKE 'representation:%'")
         }
+        private fun ensureContextIndex(db:SQLiteDatabase){
+            db.execSQL("CREATE INDEX IF NOT EXISTS work_changed_domain ON works(domain,changed,id)")
+        }
         private fun ensureContrastIndex(db:SQLiteDatabase){
             db.execSQL("CREATE INDEX IF NOT EXISTS knowledge_term_family ON knowledge_terms(domain,family,revision DESC,term)")
         }
@@ -188,11 +192,12 @@ internal object NexusPersonalUnderstanding {
             db.execSQL("UPDATE state SET revision=?",arrayOf(rev))
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int) {
-            require(oldVersion in 1..6&&newVersion==7){"Unsupported preference evidence migration"}
+            require(oldVersion in 1..7&&newVersion==8){"Unsupported preference evidence migration"}
             ensureSharedSpaceIndex(db)
+            ensureContextIndex(db)
             // v6 already performed the one authorized signed-scale reset.
             // New model dependencies must never reset ratings a second time.
-            if(oldVersion==6)return
+            if(oldVersion>=6)return
             ensureWithdrawalIndex(db)
             if(oldVersion>=3){ensureContrastIndex(db);refreshContrastDependencies(db);resetOldRatingEvidence(db);return}
             // Published v1 editions evolved before the schema version
@@ -822,6 +827,21 @@ internal object NexusPersonalUnderstanding {
             JSONObject().put("work",id).put("cohort",w.cohort).put("representation",receipt)){db,r,effective->
             if(effective)merge(db,w,r,observedAt)
         }
+    }
+    /** A pre-feedback factual behaviour sample: not a rating, vote, or
+     * inferred reason. Freeze one compatible surface observation before any
+     * genuine whole-work judgement, including withdrawals. The ordinary
+     * measured-representation learner may use it only through independently
+     * qualified owner-rated cohorts; confirmed purposes remain independent. */
+    internal fun recordExactUsageRepresentation(c:Context,work:Work,representation:Representation,observedAt:Long):Boolean=write(c){db->
+        val w=canonical(work.copy(representations=listOf(representation)));val id=workKey(w);val v=w.representations.single()
+        require(id=="sha:"+v.sourceSha256&&v.space.startsWith("owner-usage-factual:")&&v.revision=="pre-feedback-v1"&&observedAt>0)
+        // Ratings include resolved aliases so delayed media preparation cannot
+        // turn a retrospective observation into pre-feedback evidence.
+        if(hasRatingHistory(db,id)||db.rawQuery("SELECT 1 FROM rating_aliases a JOIN events e ON e.work=a.alias AND e.kind='rating' WHERE a.exact_work=? LIMIT 1",arrayOf(id)).use{it.moveToFirst()})return@write false
+        if(last(db,id)?.representations?.any{it.space==v.space&&it.revision==v.revision}==true)return@write false
+        recordRepresentation(c,w,v,"exact-usage:"+sha(id+"|"+v.space+"|"+v.revision),observedAt)
+        true
     }
     fun retractRepresentation(c:Context,work:Work,space:String,revision:String,eventId:String,observedAt:Long,
         reasonReceipt:String?=null):Long {
@@ -2049,7 +2069,7 @@ internal object NexusPersonalUnderstanding {
             return fit
         }
         private data class SmallFit(val model:NexusObservedPreferenceRegressor.Model,val error:Double,
-                                    val baseline:Double,val evaluated:Int)
+                                    val baseline:Double,val evaluated:Int,val seal:NexusSparsePreferenceSeal.Seal?)
         private val smallFits=object:LinkedHashMap<String,SmallFit?>(16,0.75f,true){
             override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,SmallFit?>?)=size>48
         }
@@ -2086,8 +2106,17 @@ internal object NexusPersonalUnderstanding {
             }
             val baseline=errors.sumOf{it.second}
             val error=errors.sumOf{it.first}
-            val accepted=if(errors.size>=3&&errors.size*2>=groups.size&&baseline>0.0&&error<baseline*0.95)
-                NexusObservedPreferenceRegressor.Model.fitSmall(samples)?.let{SmallFit(it,error/errors.size,baseline/errors.size,errors.size)}
+            val crossFit=errors.size>=3&&errors.size*2>=groups.size&&baseline>0.0&&error<baseline*0.95
+            val seal=NexusSparsePreferenceSeal.qualify(samples)
+            // An independently qualified seal need not be rejected merely
+            // because leave-one-out edge cohorts went beyond the smaller
+            // fold's observed support. Conversely cross-fit alone grants
+            // study but never authorizes disposal.
+            val accepted=if(crossFit||seal!=null)
+                NexusObservedPreferenceRegressor.Model.fitSmall(samples)?.let{SmallFit(it,
+                    if(crossFit)error/errors.size else seal!!.error,
+                    if(crossFit)baseline/errors.size else seal!!.neutral,
+                    if(crossFit)errors.size else seal!!.groups,seal)}
                 else null
             synchronized(smallFits){smallFits[stable]=accepted}
             return accepted
@@ -2112,15 +2141,23 @@ internal object NexusPersonalUnderstanding {
             val (r,key,_)=chosen.second
             val fit=smallFit(chosen.first.value,key)?:return null
             val predicted=fit.model.predict(r.values)?:return null
-            // A small population can guide exploration and show a useful
-            // forecast, but cannot independently justify a discard
-            // suggestion or a confident discretionary exclusion.
-            val confidence=(fit.evaluated.toDouble()/(fit.evaluated+8.0)*
-                min(1.0,predicted.weight/3.0)*(1.0-fit.error/100.0).coerceIn(0.0,1.0)*
-                (if(scope==query.context)1.0 else 0.75)).coerceIn(0.0,0.49)
+            // Independent sealed target evidence can now qualify an
+            // ordinary operational suggestion even in a small population.
+            // Cross-fit alone remains an internal study signal, not a
+            // substitute for a supported rating.
+            val seal=fit.seal
+            val confidence=if(seal!=null)
+                ((1.0-seal.signTail)*min(1.0,predicted.weight/3.0)*(1.0-seal.error/100.0).coerceIn(0.0,1.0)*
+                    (if(scope==query.context)1.0 else 0.75)).coerceIn(0.0,0.99)
+                else (fit.evaluated.toDouble()/(fit.evaluated+8.0)*
+                    min(1.0,predicted.weight/3.0)*(1.0-fit.error/100.0).coerceIn(0.0,1.0)*
+                    (if(scope==query.context)1.0 else 0.75)).coerceIn(0.0,0.49)
             return Estimate(predicted.rating.roundToInt().coerceIn(-100,100),confidence,revision,predicted.support,
-                "Provisional exact native representation regression: %d independent cross-fitted cohorts, mean error %.1f (neutral %.1f); not yet sealed qualification".format(
-                    Locale.ROOT,fit.evaluated,fit.error,fit.baseline),predicted.references,family=PROVISIONAL_FAMILY)
+                if(seal!=null)"Sparse native representation regression: %d independently sealed cohorts, mean error %.1f (neutral %.1f)".format(
+                    Locale.ROOT,seal.groups,seal.error,seal.neutral)
+                else "Provisional exact native representation regression: %d independent cross-fitted cohorts, mean error %.1f (neutral %.1f); not yet sealed qualification".format(
+                    Locale.ROOT,fit.evaluated,fit.error,fit.baseline),predicted.references,
+                family=if(seal!=null)"native-sparse-sealed-regression" else PROVISIONAL_FAMILY)
         }
 
         /** Only already rated and represented evidence is examined. When a
@@ -3307,19 +3344,49 @@ internal object NexusPersonalUnderstanding {
      * Pagination is by submitted evidence revision; an empty page can have
      * a continuation. Never widen a scoped observation or merge incompatible
      * contexts merely to suggest an objective. */
+    /** Same term/family dependencies as concluded Knowledge. A retracted
+     * rating or corrected descriptor advances this even though no new active
+     * event is introduced. Unrelated domains and raw media-only changes do
+     * not force another creative context scan. */
+    fun creativeContextDependency(c:Context,domain:String,expectedAuthority:String,expectedRevision:Long):Long=read(c){db->
+        verifyAuthority(db,expectedAuthority)
+        check(revision(db)==expectedRevision){"PREFERENCE_REVISION_CONFLICT"}
+        db.rawQuery("""SELECT COALESCE(MAX(revision),0) FROM changed WHERE domain=? AND
+            (term LIKE 'family:%' OR substr(term,1,1)='[')""",arrayOf(norm(domain))).use{q->
+            check(q.moveToFirst());q.getLong(0)
+        }
+    }
     fun activeEvidenceContexts(c:Context,domain:String,afterRevision:Long,limit:Int,
-        expectedAuthority:String,expectedRevision:Long):JSONObject=read(c){db->
+        expectedAuthority:String,expectedRevision:Long,afterEventId:String?=null):JSONObject=read(c){db->
         require(afterRevision>=0&&limit>0)
         verifyAuthority(db,expectedAuthority)
         check(revision(db)==expectedRevision){"PREFERENCE_REVISION_CONFLICT"}
         val d=norm(domain)
-        val rows=db.rawQuery("""SELECT e.revision,e.kind,e.payload,w.descriptor
-            FROM events e LEFT JOIN works w ON e.work=w.id
-            WHERE e.active=1 AND e.revision>? AND e.revision<=? AND
-            COALESCE(w.domain,e.domain)=? AND (e.kind IN ('comparison','proposition') OR
-            (e.kind IN ('rating','feature','statement') AND e.score IS NOT NULL))
-            ORDER BY e.revision LIMIT ?""",
-            arrayOf(afterRevision.toString(),expectedRevision.toString(),d,Math.addExact(limit,1).toString())).use{q->
+        val rows=db.rawQuery("""WITH affected(id) AS (
+            SELECT e.id FROM events e WHERE e.domain=? AND e.active=1 AND e.revision>=?
+            UNION
+            SELECT e.id FROM works w JOIN events e ON e.work=w.id AND e.active=1
+                WHERE w.domain=? AND w.changed>=?
+            UNION
+            SELECT cw.event FROM works w JOIN comparison_works cw ON cw.work=w.id
+                JOIN events e ON e.id=cw.event AND e.active=1 WHERE w.domain=? AND w.changed>=?
+            ), current AS (
+            SELECT e.id,e.kind,e.payload,w.descriptor,
+                MAX(e.revision,COALESCE(w.changed,0),COALESCE(
+                    (SELECT MAX(member.changed) FROM comparison_works cw JOIN works member ON cw.work=member.id
+                     WHERE cw.event=e.id),0)) AS effective
+            FROM affected a JOIN events e ON e.id=a.id LEFT JOIN works w ON e.work=w.id
+            WHERE e.active=1 AND COALESCE(w.domain,e.domain)=?
+                AND (e.kind IN ('comparison','proposition') OR
+                (e.kind IN ('rating','feature','statement') AND e.score IS NOT NULL))
+            )
+            SELECT effective,kind,payload,descriptor,id FROM current
+            WHERE effective<=CAST(? AS INTEGER) AND (effective>CAST(? AS INTEGER) OR
+                (effective=CAST(? AS INTEGER) AND CAST(? AS INTEGER)=1 AND id>?))
+            ORDER BY effective,id LIMIT ?""",
+            arrayOf(d,afterRevision.toString(),d,afterRevision.toString(),d,afterRevision.toString(),d,
+                expectedRevision.toString(),afterRevision.toString(),afterRevision.toString(),
+                if(afterEventId!=null)"1"else "0",afterEventId.orEmpty(),Math.addExact(limit,1).toString())).use{q->
             buildList{while(q.moveToNext()){
                 val p=JSONObject(q.getString(2));val w=if(q.isNull(3))null else work(JSONObject(q.getString(3)))
                 val explicit=p.optJSONObject("context")?.let{a->canonicalContext(a.keys().asSequence().associateWith{a.getString(it)})}.orEmpty()
@@ -3341,12 +3408,13 @@ internal object NexusPersonalUnderstanding {
                     "rating"->w?.context
                     else->explicit
                 }
-                add(q.getLong(0) to scope)
+                add(Triple(q.getLong(0),q.getString(4),scope))
             }}
         }
         val visible=rows.take(limit)
-        authorityState(c,db).put("contexts",JSONArray(visible.mapNotNull{it.second}.distinct().map{JSONObject(it)}))
+        authorityState(c,db).put("contexts",JSONArray(visible.mapNotNull{it.third}.distinct().map{JSONObject(it)}))
             .put("nextAfterRevision",if(rows.size>limit)visible.last().first else JSONObject.NULL)
+            .put("nextAfterEventId",if(rows.size>limit)visible.last().second else JSONObject.NULL)
     }
     fun calibrationAgendaDomains(c:Context):List<String> = read(c){db->
         db.rawQuery("SELECT DISTINCT domain FROM knowledge_terms ORDER BY domain",null).use{q->

@@ -22,6 +22,8 @@ internal object NexusSelfTraining {
     private val p=NexusCorpusProtocol
     private val profiles=setOf("E03","E04","E06","E09")
     private val active=setOf("queued","preparing","learning","testing")
+    private val deficitProfiles=setOf("E03","E04","E06")
+    private fun automatic(row:JSONObject)=row.has("creatorAutoEvidenceSha")||row.has("failureStudy")
     private fun root(c:Context)=File(c.noBackupFilesDir.canonicalFile,"nexus-self-training").also{require(it.canonicalFile==it&&(it.isDirectory||it.mkdirs()))}
     private fun file(c:Context,profile:String)=AtomicFile(File(root(c),"$profile.signed").also{require(profile in profiles&&it.canonicalFile==it)})
     private fun accepted(c:Context,profile:String)=AtomicFile(File(root(c),"$profile-accepted.signed"))
@@ -31,13 +33,36 @@ internal object NexusSelfTraining {
     fun status(c:Context,profile:String)=NexusPhoneReview.load(file(c,profile),
         maximumBytes=if(profile=="E09")maxOf(9L shl 20,4L*NexusJournalWire.request)else 9L shl 20,
         checkCapacity=profile=="E09")
-    private fun save(c:Context,profile:String,row:JSONObject){require(row.getString("profile")==profile);NexusPhoneReview.save(file(c,profile),row)}
+    private fun studySummary(row:JSONObject):JSONObject?{
+        val basis=row.optJSONObject("failureStudy")?:return null
+        return JSONObject().put("profile",row.getString("profile")).put("root",basis.getString("root"))
+            .put("basis",basis.getString("basis")).put("receipt",basis.getString("receipt"))
+            .put("currentLab",row.getString("id")).put("phase",row.getString("phase"))
+            .put("localMeasured",measuredLocalStudy(row)?:row.optJSONObject("localStudyMeasured")?:JSONObject.NULL)
+            .put("ownerAccepted",false).put("productionQualityVerified",false)
+    }
+    private fun save(c:Context,profile:String,row:JSONObject){
+        require(row.getString("profile")==profile)
+        NexusPhoneReview.save(file(c,profile),row)
+        // The small signed summary preserves the actual observed outcome
+        // across successive native local rounds and later manual studies.
+        studySummary(row)?.let{summary->NexusPhoneReview.save(
+            AtomicFile(File(directory(c,summary.getString("root")),"deficit-result.signed")),summary)}
+    }
+    internal fun retainedDeficitStudy(c:Context,profile:String,root:String,basis:String):JSONObject?{
+        require(profile in deficitProfiles&&p.uuid.matches(root)&&p.sha.matches(basis))
+        val current=status(c,profile)?.let(::studySummary)?.takeIf{it.optString("root")==root&&it.optString("basis")==basis}
+        return (current?:NexusPhoneReview.load(AtomicFile(File(directory(c,root),"deficit-result.signed"))))?.takeIf{
+            it.optString("profile")==profile&&it.optString("root")==root&&it.optString("basis")==basis
+        }
+    }
     private fun name(id:String)="nexus-self-training-$id"
     private fun schedule(c:Context,row:JSONObject){
         val id=row.getString("id")
         val request=OneTimeWorkRequestBuilder<NexusSelfTrainingWorker>()
             .setInputData(workDataOf("profile" to row.getString("profile"),"lab" to id))
-            .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true).build())
+            .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true)
+                .setRequiresCharging(automatic(row)).build())
             .setBackoffCriteria(BackoffPolicy.LINEAR,30,TimeUnit.SECONDS).build()
         WorkManager.getInstance(c).enqueueUniqueWork(name(id),ExistingWorkPolicy.KEEP,request).result.get(30,TimeUnit.SECONDS)
     }
@@ -45,7 +70,9 @@ internal object NexusSelfTraining {
         require(profile in profiles)
         val prior=status(c,profile)
         if(prior!=null&&prior.optString("phase") in active){
-            if(profile=="E09"){prior.put("creatorFutureEnabled",true);save(c,profile,prior)}
+            if(profile=="E09")prior.put("creatorFutureEnabled",true)
+            if(profile in deficitProfiles)prior.put("localFutureEnabled",true)
+            save(c,profile,prior)
             schedule(c,prior);return prior.getString("id")
         }
         if(prior!=null&&prior.optString("phase") in setOf("paused","blocked")){
@@ -53,12 +80,14 @@ internal object NexusSelfTraining {
             // population or discard a signed numerical cursor.
             prior.put("phase","queued").put("message","Resuming the exact retained laboratory.")
             if(profile=="E09")prior.put("creatorFutureEnabled",true)
+            if(profile in deficitProfiles)prior.put("localFutureEnabled",true)
             save(c,profile,prior);schedule(c,prior);return prior.getString("id")
         }
         if(profile=="E09"&&prior?.optString("phase")=="complete")NexusCreatorAutoStudy.noteCompletion(c,prior)
         val id=UUID.randomUUID().toString();val at=System.currentTimeMillis()
         val row=JSONObject().put("schema","nexus.self-training/1").put("id",id).put("profile",profile)
             .put("phase","queued").put("message","Preparing independent local exercises and tested outputs").put("requestedAt",at)
+        if(profile in deficitProfiles)row.put("localFutureEnabled",true)
         if(profile in setOf("E03","E04"))row.put("approval",NexusArtworkTrainingSetup.geometryLabApproval(at,id,profile))
         if(profile=="E06")row.put("voiceCampaign",id)
         if(profile=="E09"){
@@ -70,6 +99,62 @@ internal object NexusSelfTraining {
         }
         NexusPhoneReview.load(accepted(c,profile))?.let{row.put("parent",it)}
         save(c,profile,row);schedule(c,row);return id
+    }
+    /** A genuine observed output defect can request another independent
+     * local lab only inside an existing retained Train authority. Failed
+     * production evidence is a reason to investigate, not teaching truth.
+     * The laboratory's existing separate development/sealed tests still
+     * decide whether to retain a numerical parent. */
+    @Synchronized fun beginFromDeficit(c:Context,profile:String,basis:String,receipt:String):String?{
+        require(profile in deficitProfiles&&p.sha.matches(basis)&&p.sha.matches(receipt))
+        if(!NexusInitiativePower.intensiveReady(c))return null
+        val prior=status(c,profile)?:return null
+        val study=prior.optJSONObject("failureStudy")
+        if(study?.optString("basis")==basis){
+            if(prior.optString("phase") in active)schedule(c,prior)
+            return study.getString("root")
+        }
+        // Do not infer a new owner authorization or revive an explicit
+        // hold. A prior completed signed local Train can be reused unless
+        // the owner disabled future continuation in its actual journal.
+        if(prior.optString("phase")!="complete"||!prior.optBoolean("localFutureEnabled",true))return null
+        val at=prior.getLong("requestedAt")
+        val id=UUID.nameUUIDFromBytes(p.utf8("local-deficit-study:"+profile+":"+basis)).toString()
+        val row=JSONObject().put("schema","nexus.self-training/1").put("id",id).put("profile",profile)
+            .put("phase","queued").put("message","Investigating a genuine output deficiency with independently tested local exercises")
+            .put("requestedAt",at).put("previousLab",prior.getString("id")).put("localFutureEnabled",true)
+            .put("failureStudy",JSONObject().put("basis",basis).put("receipt",receipt).put("root",id)
+                .put("ownerConfirmedNewStudy",false).put("teachingFromFailure",false))
+        if(profile in setOf("E03","E04"))row.put("approval",NexusArtworkTrainingSetup.geometryLabApproval(at,id,profile,basis))
+        if(profile=="E06")row.put("voiceCampaign",id)
+        NexusPhoneReview.load(accepted(c,profile))?.let{row.put("parent",it)}
+        NexusPhoneReview.save(AtomicFile(File(directory(c,prior.getString("id")),"round-result.signed")),prior)
+        save(c,profile,row)
+        // The signed new row is already committed. Recovery can reenroll
+        // this exact root after a crash between save and WorkManager.
+        schedule(c,row)
+        return id
+    }
+    fun automaticWork(c:Context,profile:String,id:String)=status(c,profile)?.let{it.optString("id")==id&&automatic(it)}==true
+    internal fun localStudyAvailable(c:Context,profile:String):Boolean{
+        if(profile !in deficitProfiles)return false
+        val row=status(c,profile)?:return false
+        return row.optString("phase")=="complete"&&row.optBoolean("localFutureEnabled",true)
+    }
+    private fun inheritLocalPolicy(previous:JSONObject,next:JSONObject){
+        previous.opt("localFutureEnabled")?.let{next.put("localFutureEnabled",it)}
+        previous.optJSONObject("failureStudy")?.let{study->
+            next.put("failureStudy",study)
+            previous.optJSONObject("localStudyMeasured")?.let{next.put("localStudyMeasured",it)}
+            measuredLocalStudy(previous)?.let{next.put("localStudyMeasured",it)}
+        }
+    }
+    internal fun measuredLocalStudy(row:JSONObject):JSONObject?{
+        val gain=row.optBoolean("candidateRetainedAsNumericalParent")||row.optBoolean("componentImproved")
+        if(!gain)return null
+        val comparison=row.optJSONObject("developmentComparison")?:row.optJSONObject("comparison")?:return null
+        return JSONObject().put("lab",row.getString("id")).put("comparison",p.digest(comparison))
+            .put("localIndependentNumericalGain",true).put("professionalQualityVerified",false)
     }
     /** A previous explicit Creator Train enables future source-triggered
      * local studies. Legacy rows without the owner's ongoing learning
@@ -141,7 +226,9 @@ internal object NexusSelfTraining {
     @Synchronized fun pause(c:Context,profile:String){
         val row=status(c,profile)?:return
         if(profile=="E09")row.put("creatorFutureEnabled",false)
+        if(profile in deficitProfiles)row.put("localFutureEnabled",false)
         if(row.optString("phase") !in active){
+            if(profile in deficitProfiles)save(c,profile,row)
             if(profile=="E09"){
                 if(row.optString("phase")=="complete")row.put("message","Future Creator learning paused. The retained edition remains available.")
                 save(c,profile,row)
@@ -159,6 +246,7 @@ internal object NexusSelfTraining {
     @Synchronized private fun record(c:Context,row:JSONObject,phase:String,message:String,s:CancellationSignal){
         current(c,row,s)
         if(row.getString("profile")=="E09")status(c,"E09")?.opt("creatorFutureEnabled")?.let{row.put("creatorFutureEnabled",it)}
+        if(row.getString("profile") in deficitProfiles)status(c,row.getString("profile"))?.opt("localFutureEnabled")?.let{row.put("localFutureEnabled",it)}
         row.put("phase",phase).put("message",message)
         save(c,row.getString("profile"),row)
         if(row.getString("profile")=="E09"&&phase=="complete")runCatching{NexusCreatorAutoStudy.noteCompletion(c,row)}
@@ -290,7 +378,9 @@ internal object NexusSelfTraining {
         val id=UUID.randomUUID().toString();val at=row.getLong("requestedAt")
         val successor=JSONObject().put("schema","nexus.self-training/1").put("id",id).put("profile",profile)
             .put("requestedAt",at).put("previousLab",row.getString("id")).put("phase","queued")
-            .put("message",message).put("approval",NexusArtworkTrainingSetup.geometryLabApproval(at,id,profile))
+            .put("message",message).put("approval",NexusArtworkTrainingSetup.geometryLabApproval(at,id,profile,
+                row.optJSONObject("failureStudy")?.optString("basis")))
+        inheritLocalPolicy(row,successor)
         (parentOverride?:NexusPhoneReview.load(accepted(c,profile)))?.let{successor.put("parent",it)}
         NexusPhoneReview.save(AtomicFile(File(directory(c,row.getString("id")),"round-result.signed")),row)
         save(c,profile,successor)
@@ -1032,6 +1122,7 @@ internal object NexusSelfTraining {
         val successor=JSONObject().put("schema","nexus.self-training/1").put("id",UUID.randomUUID().toString()).put("profile","E06")
             .put("requestedAt",row.getLong("requestedAt")).put("voiceCampaign",campaign).put("voiceRound",Math.addExact(row.optInt("voiceRound",0),1))
             .put("previousLab",row.getString("id")).put("phase","queued").put("message","Continuing with the next verified Voice outputs using the independently tested parent.")
+        inheritLocalPolicy(row,successor)
         NexusPhoneReview.load(accepted(c,"E06"))?.let{successor.put("parent",it)}
         // Preserve the full actual test/comparison before replacing the
         // small live status. The native journal and signed bank also remain.
@@ -1063,6 +1154,9 @@ class NexusSelfTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
     override fun doWork():Result{
         val c=applicationContext;val profile=inputData.getString("profile")?:return Result.failure()
         val id=inputData.getString("lab")?:return Result.failure()
+        val automatic=NexusSelfTraining.automaticWork(c,profile,id)
+        if(automatic&&!NexusInitiativePower.intensiveReady(c))return Result.retry()
+        val power=if(automatic)NexusInitiativePower.watch(c,signal)else null
         val learning=NexusBackgroundLearningDemand.observe(c,signal)
         return try{
             signal.throwIfCanceled()
@@ -1087,7 +1181,7 @@ class NexusSelfTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
             }
         }
         catch(_:LinkageError){NexusSelfTraining.failure(c,profile,id,"Install the matching native runtime to resume this laboratory.");Result.success()}
-        finally{learning.close()}
+        finally{learning.close();power?.close()}
     }
 }
 @Composable internal fun NexusSelfTrainingAction(host:Activity,profile:String,account:String,onClose:()->Unit){

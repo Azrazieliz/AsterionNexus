@@ -381,7 +381,12 @@ internal object NexusDownloadV11Runtime {
                 if(prior!=null)NexusDownloadV11UserTransfers.cancelPlatform(c,prior)
                 if(!NexusDownloadV11UserTransfers.schedule(c,request))store.releaseUserTransferForOrdinary(request)
             }
-        }else store.select(id,members)
+        }else if(userInitiated)store.selectUserChoice(id,members)else store.select(id,members)
+        if(userInitiated){
+            // The durable outbox arrived only through this explicit UI
+            // route. No automatic transfer or retry may impersonate it.
+            store.work(id)?.module?.let{module->runCatching{store.drainOwnerAcquisitionChoices(module){Thread.currentThread().isInterrupted}}}
+        }
     }
     private fun acquireExact(context:Context,url:String,module:String,title:String?,legacy:JSONObject?,stop:()->Boolean,userInitiated:Boolean=false):List<Work>{
         require(SearchRanking.validUrl(url)){"Enter a specific original or work URL"};val c=context.applicationContext
@@ -550,27 +555,49 @@ internal object NexusDownloadV11Runtime {
     /** Pick observed unfamiliar catalogue facets first. When knowledge
      * is sparse, explore the ordinary module itself instead of recycling
      * its favourites. This only proposes catalogue observations. */
-    private fun unfamiliarTopic(c:Context,module:String,known:Set<String>):String {
-        val p=prefs(c);val key="preference-exploration-frontier:"+module
-        // Drain a retained page's unfamiliar directions one by one. A
-        // page cursor advances only when its directions have had their turn.
-        val prior=runCatching{JSONArray(p.getString(key+":directions","[]"))}.getOrDefault(JSONArray())
-        var offset=p.getInt(key+":direction-offset",0).coerceAtLeast(0)
+    private fun unfamiliarTopic(c:Context,module:String,known:Set<String>):NexusDownloadV11Preference.ExplorationDirection{
+        val state=prefs(c);val key="preference-exploration-frontier:"+module
+        val prior=runCatching{JSONArray(state.getString(key+":directions","[]"))}.getOrDefault(JSONArray())
+        var offset=state.getInt(key+":direction-offset",0).coerceAtLeast(0)
         while(offset<prior.length()){
-            val value=prior.optString(offset++)
-            p.edit().putInt(key+":direction-offset",offset).apply()
-            if(value.isNotBlank())return value
+            val item=prior.opt(offset++)
+            state.edit().putInt(key+":direction-offset",offset).apply()
+            // Older retained catalogue direction strings remain just
+            // discovery leads, never automatically authorized acquisitions.
+            val value=if(item is JSONObject)item.optString("term")else item as? String?:continue
+            val information=(item as? JSONObject)?.optDouble("information",Double.NaN)
+                ?.takeIf{it.isFinite()&&it in 0.0..1.0}?:1.0/kotlin.math.sqrt(1.0+known.size)
+            if(value.isNotBlank())return NexusDownloadV11Preference.ExplorationDirection(value,information)
         }
-        val after=p.getString(key,"").orEmpty()
+        val after=state.getString(key,"").orEmpty()
         return NexusDownloadV11Store(c).use{store->
             val candidates=store.explorationSeeds(module,after,24)
-            val terms=candidates.flatMap{w->NexusDownloadV11Preference.explorationFacets(c,w,known)}
-                .distinctBy{it.lowercase()}
-            p.edit().putString(key,if(candidates.size<24)""else candidates.last().id)
-                .putString(key+":directions",JSONArray(terms).toString())
+            val terms=candidates.flatMap{w->NexusDownloadV11Preference.explorationDirections(c,w,known)}
+                .groupBy{it.term.lowercase(java.util.Locale.ROOT)}.values.map{it.maxBy{direction->direction.information}}
+                .sortedWith(compareByDescending<NexusDownloadV11Preference.ExplorationDirection>{it.information}.thenBy{it.term})
+            state.edit().putString(key,if(candidates.size<24)""else candidates.last().id)
+                .putString(key+":directions",JSONArray(terms.map{JSONObject().put("term",it.term).put("information",it.information)}).toString())
                 .putInt(key+":direction-offset",if(terms.isEmpty())0 else 1).apply()
-            terms.firstOrNull()?:store.customModules().firstOrNull{it.name==module}?.description?.takeIf{it.isNotBlank()}?:module
+            terms.firstOrNull()?:NexusDownloadV11Preference.ExplorationDirection(
+                store.customModules().firstOrNull{it.name==module}?.description?.takeIf{it.isNotBlank()}?:module,
+                1.0/kotlin.math.sqrt(1.0+known.size))
         }
+    }
+    private fun discoveryHistory(c:Context,key:String):NexusDownloadPreferenceChoice.DiscoveryHistory{
+        val state=prefs(c);val base="preference-discovery-outcome:"+key
+        val pages=state.getLong(base+":pages",0).coerceAtLeast(0)
+        val mass=state.getString(base+":mass","0")?.toDoubleOrNull()?.takeIf{it.isFinite()&&it in 0.0..pages.toDouble()}?:0.0
+        return NexusDownloadPreferenceChoice.DiscoveryHistory(pages,mass)
+    }
+    /** Successful catalogue observations measure discovery effectiveness,
+     * not whether the owner appreciated or consumed the resulting material. */
+    private fun discoveryOutcome(c:Context,objective:NexusDownloadV11Store.Objective,distinct:Int,promising:Int){
+        if(objective.action !in setOf("preference","exploration"))return
+        val state=prefs(c);val key="preference-discovery-outcome:"+objective.id
+        val next=discoveryHistory(c,objective.id).observed(distinct,promising)
+        val pages="preference-discovery-pages:"+objective.module
+        state.edit().putLong(key+":pages",next.pages).putString(key+":mass",next.productiveMass.toString())
+            .putLong(pages,Math.addExact(state.getLong(pages,0).coerceAtLeast(0),1L)).apply()
     }
     private fun objectiveAuthorizes(w:Work,o:NexusDownloadV11Store.Objective):Boolean{
         if(o.action!="maintain"||w.module in setOf("Games","Torrents")||!matchesScope(w,o)||!objectiveMatches(w,o))return false
@@ -855,6 +882,8 @@ internal object NexusDownloadV11Runtime {
             val page=KeywordSources.generalWeb(c,term,cursor?.getOrNull(1)?.toLongOrNull()?:1L,cursor?.firstOrNull()?:"bing")
             var added=false
             val explorationCandidates=linkedSetOf<String>()
+            val distinctDiscoveries=linkedSetOf<String>()
+            val promisingDiscoveries=linkedSetOf<String>()
             for(hit in page.hits){
                 checkActive(stop)
                 if(KeywordSources.generalPublisherUrl(hit.url)==null)continue
@@ -873,12 +902,20 @@ internal object NexusDownloadV11Runtime {
                 val linked=if(persisted!=null)scored.filter{objectiveAuthorizes(it,persisted)}.map(Work::id).toSet()else emptySet()
                 val independent=persisted?.takeUnless{module in setOf("Audio","Torrents")&&linked.isEmpty()}
                 NexusDownloadV11Store(c).use{db->
-                    val new=scored.any{!db.hasIdentity(it.identity,it.edition,module)}
+                    val newlyDiscovered=scored.filter{!db.hasIdentity(it.identity,it.edition,module)}
+                    val new=newlyDiscovered.isNotEmpty()
                     if(persisted!=null&&!db.objectiveCurrent(persisted))return false
                     db.putSource(source)
                     db.recordPage(source,Scope.OBJECTIVE,objective.id,Page(scored,null,true),objective=independent,objectiveWorkIds=linked)
                     if(persisted!=null)db.observeSiteCoverage(persisted,source,scored)
                     if(new)added=true
+                    for(w in newlyDiscovered){
+                        val identity=w.identity+"\u0000"+w.edition
+                        distinctDiscoveries.add(identity)
+                        val meta=json(w.metadata)
+                        if(meta.optBoolean("preferenceEligible")||meta.optDouble("preferenceExplorationPotential",0.0)>0.0)
+                            promisingDiscoveries.add(identity)
+                    }
                     if(exploring)explorationCandidates.addAll(scored.map(Work::id))
                 }
                 // A mirror is useful for a missing original without being a
@@ -904,7 +941,10 @@ internal object NexusDownloadV11Runtime {
             if(explorationCandidates.isNotEmpty())NexusDownloadV11Store(c).use{if(it.selectExploration(module,explorationCandidates))added=true}
             NexusDownloadV11Store(c).use{it.recordPage(probe,Scope.OBJECTIVE,objective.id,
                 Page(emptyList(),page.nextFirst?.let{"${page.provider}:$it"},!page.incomplete&&page.nextFirst==null),position.generation,objective.takeUnless{it.action in setOf("preference","exploration")})}
-            if(!page.incomplete&&page.nextFirst==null)advanceObjectiveTerm(c,objective,key)
+            if(!page.incomplete){
+                discoveryOutcome(c,objective,distinctDiscoveries.size,promisingDiscoveries.size)
+                if(page.nextFirst==null)advanceObjectiveTerm(c,objective,key)
+            }
             p.edit().putLong(key,now+(if(page.nextFirst==null)RELEASE_POLL_MS else 60_000L)).apply();added
         }catch(e:InterruptedException){throw e}catch(e:Exception){p.edit().putLong(key,now+60_000L).apply();false}
     }
@@ -913,7 +953,6 @@ internal object NexusDownloadV11Runtime {
         // Each network task below is a single discovery page, not a blocking
         // barrier across every registered website and persistent objective.
         var preferenceTask:NexusDownloadV11Discovery.Task?=null
-        var preferenceFirst=false
         var preferenceProposed=false
         val refreshed=AtomicBoolean(false)
         NexusDownloadV11Discovery.run(stop=stop,tasks={
@@ -943,7 +982,8 @@ internal object NexusDownloadV11Runtime {
                     reclaimCompletedWorkspaces(c,module,stop)
                     if(module=="Books")NexusDownloadV11BookReplacement.recover(c,stop)
                     NexusDownloadV11MediaReplacement.recover(c,module,stop)
-                    if(refreshed.compareAndSet(false,true))updateCataloguePreference(c,module,stop) else false
+                    val choices=runCatching{NexusDownloadV11Store(c).use{it.drainOwnerAcquisitionChoices(module,stop)}}.getOrDefault(false)
+                    (if(refreshed.compareAndSet(false,true))updateCataloguePreference(c,module,stop)else false)||choices
                 }
                 // Maintenance will remain a candidate until it has actually
                 // entered a slot; the discovery pump parks it when complete.
@@ -973,43 +1013,50 @@ internal object NexusDownloadV11Runtime {
             if(!preferenceProposed&&(module in setOf("Books","Audio","3D Assets","Porn","Hentai","Games")||
                     NexusDownloadV11Store(c).use{db->db.customModules().any{it.name==module&&it.policy in setOf("preference","storage-aware")}})){
                 val topics=runCatching{taste(c,module)}.getOrDefault(NexusDownloadV11Preference.Topics(emptyList(),emptyList()))
-                val state=prefs(c);val cycle=state.getLong("taste-cycle:$module",0L).coerceAtLeast(0L)
-                val explore=topics.prefer.isEmpty()||cycle%3L==2L
+                val state=prefs(c)
                 val known=topics.established.map{it.lowercase(java.util.Locale.ROOT)}.toSet()
                 val probe=transient("https://www.bing.com/",module,"Objective discovery")
-                fun next(value:Long)=if(value==Long.MAX_VALUE)0L else value+1L
-                fun proposal(exploration:Boolean):NexusDownloadV11Store.Objective?{
+                val pages=state.getLong("preference-discovery-pages:"+module,0L).coerceAtLeast(0L)
+                fun proposal(subject:String,exploration:Boolean):NexusDownloadV11Store.Objective{
                     val mode=if(exploration)"exploration"else "preference"
-                    if(!exploration&&topics.prefer.isEmpty())return null
-                    // Separate persisted rotations mean a third-cycle
-                    // exploration cannot permanently skip every third
-                    // positive topic. Cooldown consumes a turn, not a lane.
-                    val attempts=if(exploration)3 else minOf(16,topics.prefer.size)
-                    repeat(attempts){
-                        val subject=if(exploration)unfamiliarTopic(c,module,known)else{
-                            val cursor=state.getLong("taste-positive:$module",0L).coerceAtLeast(0L)
-                            state.edit().putLong("taste-positive:$module",next(cursor)).apply()
-                            topics.prefer[(cursor%topics.prefer.size).toInt()]
-                        }
-                        val preference=NexusDownloadV11Store.Objective(mode+":"+digest(module+subject),module,subject,emptyList(),"history",mode)
-                        if(due(pollKey(probe,Scope.OBJECTIVE,preference.id)))return preference
-                    }
-                    return null
+                    return NexusDownloadV11Store.Objective(mode+":"+digest(module+subject),module,subject,emptyList(),"history",mode)
                 }
-                val preference=proposal(explore)?:proposal(!explore)
-                if(preference!=null){
-                    preferenceTask=NexusDownloadV11Discovery.Task("preference:${preference.id}","public-index"){
-                        externalObjective(c,preference,stop)
-                    }
-                    // One turn in three an unfamiliar public-index query
-                    // gets timely access even with a long objective backlog.
-                    // Explicit/current objectives remain first otherwise.
-                    preferenceFirst=cycle%3L==2L&&preference.action=="exploration"
+                data class Proposal(val objective:NexusDownloadV11Store.Objective,val direction:NexusDownloadPreferenceChoice.Direction)
+                fun dueProposal(subject:String,signal:Double,exploration:Boolean):Proposal?{
+                    val candidate=proposal(subject,exploration)
+                    if(!due(pollKey(probe,Scope.OBJECTIVE,candidate.id)))return null
+                    return Proposal(candidate,NexusDownloadPreferenceChoice.Direction(candidate.id,signal.coerceIn(0.0,1.0),
+                        discoveryHistory(c,candidate.id)))
                 }
-                state.edit().putLong("taste-cycle:$module",next(cycle)).apply()
+                val options=topics.prefer.mapNotNull{subject->
+                    dueProposal(subject,topics.strength[subject.lowercase(java.util.Locale.ROOT)]?:0.0,false)
+                }.toMutableList()
+                // Keep a not-yet-selected unfamiliar direction rather than
+                // advancing its catalogue cursor on every ordinary preference
+                // turn. No fixed alternation or every-N wake quota.
+                val pendingKey="preference-discovery-unfamiliar:"+module
+                val pending=runCatching{JSONObject(state.getString(pendingKey,"{}"))}.getOrDefault(JSONObject())
+                val potential=if(pending.optString("term").isNotBlank()&&pending.optDouble("information",Double.NaN).let{it.isFinite()&&it in 0.0..1.0}){
+                    NexusDownloadV11Preference.ExplorationDirection(pending.getString("term"),pending.getDouble("information"))
+                }else unfamiliarTopic(c,module,known).also{
+                    state.edit().putString(pendingKey,JSONObject().put("term",it.term).put("information",it.information).toString()).apply()
+                }
+                val explore=dueProposal(potential.term,potential.information,true)
+                if(explore!=null)options.add(explore)
+                else state.edit().remove(pendingKey).apply() // a cooling query is not lost; ordinary retained direction polling may return it later.
+                val selected=NexusDownloadPreferenceChoice.chooseDirection(options.map{it.direction},pages)?.let{choice->
+                    options.firstOrNull{it.direction.key==choice.key}
+                }
+                if(selected!=null){
+                    val preference=selected.objective
+                    preferenceTask=NexusDownloadV11Discovery.Task("preference:"+preference.id,"public-index"){
+                        try{externalObjective(c,preference,stop)}
+                        finally{if(preference.action=="exploration")state.edit().remove(pendingKey).apply()}
+                    }
+                }
                 preferenceProposed=true
             }
-            preferenceTask?.let{if(preferenceFirst)result.add(0,it)else result.add(it)}
+            preferenceTask?.let(result::add)
             for(s in sources){
                 for(scope in listOf(Scope.RELEASES,Scope.HISTORY)){
                     val key=pollKey(s,scope,null)

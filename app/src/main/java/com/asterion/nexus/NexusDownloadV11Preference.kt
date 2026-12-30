@@ -15,7 +15,8 @@ import com.asterion.nexus.NexusPersonalUnderstanding as Understanding
  * ownership, automatic acquisition or model predictions train this layer. */
 internal object NexusDownloadV11Preference {
     const val SCHEMA="asterion.nexus.acquisition-preference/signed-rating-1"
-    data class Topics(val prefer:List<String>,val avoid:List<String>,val established:List<String> = emptyList())
+    data class Topics(val prefer:List<String>,val avoid:List<String>,val established:List<String> = emptyList(),
+                      val strength:Map<String,Double> = emptyMap())
     private fun json(raw:String)=runCatching{JSONObject(raw)}.getOrDefault(JSONObject())
     private fun hash(raw:String)=MessageDigest.getInstance("SHA-256").digest(raw.toByteArray()).joinToString(""){"%02x".format(it)}
     private fun clean(raw:String)=Normalizer.normalize(raw,Normalizer.Form.NFKC).trim().takeIf{
@@ -103,7 +104,7 @@ internal object NexusDownloadV11Preference {
         val exploration=m==null&&metadata.optBoolean("preferenceExploration")
         val revision=Understanding.dependencyRevision(c,d,exploration||explorationSelected)
         val authority=Understanding.authorityState(c).getString("knowledgeAuthority")
-        val fingerprint=hash("projection-policy-3\u0000"+Understanding.PREDICTION_GENERATION+"\u0000"+authority+"\u0000"+d+"\u0000"+revision+"\u0000"+size+"\u0000"+typical+
+        val fingerprint=hash("projection-policy-4\u0000"+Understanding.PREDICTION_GENERATION+"\u0000"+authority+"\u0000"+d+"\u0000"+revision+"\u0000"+size+"\u0000"+typical+
             "\u0000"+follow+"\u0000"+w.completeInventory+"\u0000"+exploration+"\u0000"+explorationSelected)
         val sameInput=metadata.optString("preferenceProjection")==SCHEMA&&metadata.optString("preferenceFingerprint")==fingerprint&&
             metadata.optJSONArray("preferenceDependencies")!=null
@@ -136,8 +137,11 @@ internal object NexusDownloadV11Preference {
             // may inform the missing cell; acquiring it never does.
             val familiarity=Understanding.familiarity(c,d)
             val unfamiliar=listOf(familiarity.subject,familiarity.creator,familiarity.series).any{it==false}
-            val base=NexusDownloadPreferenceChoice.explorationValue(opportunity,unfamiliar)
-            if(base!=null){
+            // Affordability is independent of whether the subject itself
+            // is new. An unfamiliar combination of familiar attributes may
+            // be more informative than another generic unseen subject.
+            val affordable=NexusDownloadPreferenceChoice.explorationValue(opportunity,true)
+            if(affordable!=null){
                 contrast=Understanding.explorationContrast(c,d)
                 if(contrast!=null&&estimate!=null)history=NexusPreferencePredictionJournal.explorationHistory(c,d.domain,estimate,calibrationRevision(d.domain))
                 NexusDownloadPreferenceChoice.explorationValue(opportunity,unfamiliar,contrast,history)
@@ -171,7 +175,10 @@ internal object NexusDownloadV11Preference {
     }
     private fun readTopics(p:android.content.SharedPreferences,module:String):Topics{
         fun list(k:String)=runCatching{val a=JSONArray(p.getString("$module:$k","[]"));List(a.length()){a.getString(it)}}.getOrDefault(emptyList())
-        return Topics(list("prefer"),list("avoid"),list("established"))
+        val strengths=runCatching{JSONObject(p.getString("$module:strength","{}"))}.getOrDefault(JSONObject())
+        val signals=strengths.keys().asSequence().mapNotNull{key->strengths.optDouble(key,Double.NaN)
+            .takeIf{it.isFinite()&&it in 0.0..1.0}?.let{key to it}}.toMap()
+        return Topics(list("prefer"),list("avoid"),list("established"),signals)
     }
     /** Topics are discovery directions only; no topic list can authorize a
      * transfer. Traverse a bounded page even if unrelated/new feedback moves
@@ -180,7 +187,7 @@ internal object NexusDownloadV11Preference {
     fun current(c:Context,module:String):Topics{
         val p=c.getSharedPreferences("nexus-v11-shared-preference-topics",Context.MODE_PRIVATE)
         val state=Understanding.authorityState(c);val revision=state.getLong("revision");val authority=state.getString("knowledgeAuthority")
-        val sameAuthority=p.getString("$module:authority",null)==authority
+        val sameAuthority=p.getString("$module:authority",null)==authority&&p.contains("$module:strength")
         val offset=p.getInt("$module:offset",-1)
         val scanStart=p.getLong("$module:scan-start",-1L)
         val completed=p.getLong("$module:revision",-1L)
@@ -196,43 +203,70 @@ internal object NexusDownloadV11Preference {
         val arr=batch.optJSONArray("conclusions")?:JSONArray()
         val old=if(continuing)readTopics(p,module)else Topics(emptyList(),emptyList())
         val yes=old.prefer.toMutableList();val no=old.avoid.toMutableList();val established=old.established.toMutableList()
+        val strengths=old.strength.toMutableMap()
         for(i in 0 until arr.length()){
             val v=arr.optJSONObject(i)?:continue
             val word=clean(v.optString("value"))?:continue
             // Conditional/ordinal and qualitative propositions must not
             // become global good/bad discovery labels. Keep actual item
             // predictions responsible for discretionary acquisition.
-            if(v.optString("key")=="title"||v.optString("role")=="owner-quality-dimension"||
+            if(v.optString("key") in setOf("title","catalogue-work")||v.optString("role") in setOf("owner-quality-dimension","selection")||
                 v.optString("kind") in setOf("matched-context-contrast","owner-comparison")||
                 (v.optJSONObject("context")?.length()?:0)>0||
                 (v.optJSONArray("relationships")?.length()?:0)>0)continue
             val strength=v.optDouble("strength",0.0);val confidence=v.optDouble("confidence",0.0)
-            if(confidence>0.0&&strength>0)yes.add(word)
+            if(confidence.isFinite()&&strength.isFinite()&&confidence>0.0&&strength>0){
+                yes.add(word)
+                val folded=word.lowercase(Locale.ROOT)
+                strengths[folded]=maxOf(strengths[folded]?:0.0,(strength*confidence).coerceIn(0.0,1.0))
+            }
             if(confidence>0.0&&strength<0)no.add(word)
             if(NexusDownloadPreferenceChoice.establishedTopic(strength,confidence,v.optInt("support"),v.optInt("contradiction")))
                 established.add(word)
         }
-        val topics=Topics(yes.distinctBy{it.lowercase(Locale.ROOT)},no.distinctBy{it.lowercase(Locale.ROOT)},established.distinctBy{it.lowercase(Locale.ROOT)})
+        val topics=Topics(yes.distinctBy{it.lowercase(Locale.ROOT)},no.distinctBy{it.lowercase(Locale.ROOT)},
+            established.distinctBy{it.lowercase(Locale.ROOT)},strengths.toMap())
         val next=batch.optInt("nextOffset",-1)
         p.edit().putString("$module:authority",authority).putLong("$module:scan-start",start)
             .putLong("$module:revision",if(next<0&&start==actual)actual else start).putInt("$module:offset",next)
             .putString("$module:prefer",JSONArray(topics.prefer).toString()).putString("$module:avoid",JSONArray(topics.avoid).toString())
-            .putString("$module:established",JSONArray(topics.established).toString()).apply()
+            .putString("$module:established",JSONArray(topics.established).toString())
+            .putString("$module:strength",JSONObject(topics.strength).toString()).apply()
         return topics
     }
     /** Prefer a genuinely unfamiliar subject or creator, measured against
      * independent owner-rated works, rather than merely an absent keyword.
      * This is a catalogue discovery direction, not acquisition permission. */
-    fun explorationFacets(c:Context,w:Work,known:Set<String>):List<String>{
-        val d=descriptor(w);val facts=d.facets.filter{it.key!="title"}
+    data class ExplorationDirection(val term:String,val information:Double)
+    fun explorationDirections(c:Context,w:Work,known:Set<String>):List<ExplorationDirection>{
+        val d=descriptor(w)
+        val facts=d.facets.filter{it.key!="title"}
         val familiarity=runCatching{Understanding.familiarity(c,d)}.getOrNull()
-        val novel=facts.filter{f->when(f.key){
-            "character","subject","identity"->familiarity?.subject==false
-            "creator","artist","author","performer","studio"->familiarity?.creator==false
-            "series","franchise"->familiarity?.series==false
-            else->false
-        }}
-        return (if(novel.isNotEmpty())novel else facts.filter{it.value.lowercase(Locale.ROOT) !in known}).map{it.value}.distinctBy{it.lowercase(Locale.ROOT)}
+        val contrast=if(listOf(familiarity?.subject,familiarity?.creator,familiarity?.series).none{it==false}&&facts.size>=2)
+            runCatching{Understanding.explorationContrast(c,d)}.getOrNull()else null
+        val contrastTerms=contrast?.let{listOf(it.values.first,it.values.second).map{v->v.lowercase(Locale.ROOT)}.toSet()}.orEmpty()
+        val acquisition=runCatching{Understanding.acquisitionChoiceSupport(c,d)}.getOrNull()
+        val selectedCohorts=acquisition?.optInt("sampledIndependentCohorts",0)?.coerceAtLeast(0)?:0
+        val choiceRelevance=if(acquisition?.optBoolean("sameSelectionCohort")==true)1.0
+            else selectedCohorts.toDouble()/(1.0+selectedCohorts)
+        return facts.mapNotNull{f->
+            val unfamiliar=when(f.key){
+                "character","subject","identity"->familiarity?.subject
+                "creator","artist","author","performer","studio"->familiarity?.creator
+                "series","franchise"->familiarity?.series
+                else->null
+            }
+            val term=f.value.lowercase(Locale.ROOT)
+            val contextual=if(term in contrastTerms)(contrast?.magnitude?:0.0)/200.0 else 0.0
+            val information=maxOf(contextual.coerceIn(0.0,1.0),
+                if(unfamiliar==false)1.0 else if(unfamiliar==null&&term !in known)1.0/kotlin.math.sqrt(1.0+known.size) else 0.0)
+            // Genuine deliberate selections can help prioritize a
+            // meaningful direction, but do not turn a familiar/no-evidence
+            // direction into an acquisition or a rating.
+            if(information<=0.0)null else ExplorationDirection(f.value,
+                information+choiceRelevance*(1.0-information))
+        }.groupBy{it.term.lowercase(Locale.ROOT)}.values.map{it.maxBy(ExplorationDirection::information)}
+            .sortedWith(compareByDescending<ExplorationDirection>{it.information}.thenBy{it.term})
     }
     fun recordDisplayed(c:Context,w:Work,m:Member?=null){
         val data=json(m?.metadata?:w.metadata)

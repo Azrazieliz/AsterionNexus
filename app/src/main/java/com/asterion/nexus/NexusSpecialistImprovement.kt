@@ -16,7 +16,7 @@ import org.json.JSONObject
 internal object NexusSpecialistImprovement {
     private val p=NexusCorpusProtocol
     private val store=NexusIntegratedExecutables
-    private class Ledger(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-specialist-improvement.db",null,4){
+    private class Ledger(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-specialist-improvement.db",null,5){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE observations(profile TEXT NOT NULL,signature TEXT NOT NULL,source TEXT NOT NULL,event TEXT NOT NULL,producer TEXT NOT NULL,receipt TEXT NOT NULL,seen INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(profile,signature,source,event)) WITHOUT ROWID")
             db.execSQL("CREATE INDEX issue_profile ON observations(profile,signature,producer,seen)")
@@ -26,14 +26,21 @@ internal object NexusSpecialistImprovement {
             db.execSQL("CREATE TABLE unreadable(profile TEXT NOT NULL,trial TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,next_retry INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'unreadable',PRIMARY KEY(profile,trial)) WITHOUT ROWID")
             createRetryIndex(db)
             db.execSQL("CREATE TABLE interventions(profile TEXT NOT NULL,trial TEXT NOT NULL,diagnosis TEXT NOT NULL,action TEXT NOT NULL,observed INTEGER NOT NULL,PRIMARY KEY(profile,trial,diagnosis)) WITHOUT ROWID")
-            createReports(db)
+            createReports(db);createLocalStudies(db)
+        }
+        private fun createLocalStudies(db:SQLiteDatabase){
+            db.execSQL("""CREATE TABLE local_study(profile TEXT NOT NULL,signature TEXT NOT NULL,producer TEXT NOT NULL,
+                basis TEXT NOT NULL,receipt TEXT NOT NULL,lab TEXT NOT NULL,state TEXT NOT NULL,result TEXT,updated INTEGER NOT NULL,
+                PRIMARY KEY(profile,signature,producer)) WITHOUT ROWID""")
+            db.execSQL("CREATE INDEX local_study_due ON local_study(profile,state,updated)")
         }
         private fun createReports(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE control_report(profile TEXT NOT NULL,id TEXT NOT NULL,offered INTEGER NOT NULL,disposition TEXT,acknowledged INTEGER,PRIMARY KEY(profile,id)) WITHOUT ROWID")
         }
         private fun createRetryIndex(db:SQLiteDatabase){db.execSQL("CREATE INDEX unreadable_due ON unreadable(profile,next_retry,trial)")}
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            require(oldVersion in 1..3&&newVersion==4)
+            require(oldVersion in 1..4&&newVersion==5)
+            if(oldVersion==4){createLocalStudies(db);return}
             if(oldVersion==1)createReports(db)
             // Old in-progress journals attributed incomplete native E07
             // concept receipts to the downstream producer. Preserve those
@@ -49,7 +56,7 @@ internal object NexusSpecialistImprovement {
             db.execSQL("ALTER TABLE unreadable ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
             db.execSQL("ALTER TABLE unreadable ADD COLUMN next_retry INTEGER NOT NULL DEFAULT 0")
             db.execSQL("ALTER TABLE unreadable ADD COLUMN state TEXT NOT NULL DEFAULT 'unreadable'")
-            createRetryIndex(db)
+            createRetryIndex(db);createLocalStudies(db)
         }
     }
     private inline fun <T> read(c:Context,block:(SQLiteDatabase)->T):T{
@@ -210,6 +217,86 @@ internal object NexusSpecialistImprovement {
         }
         return changed
     }
+    private data class LocalStudy(val profile:String,val signature:String,val producer:String,val basis:String,val receipt:String,val lab:String,val state:String)
+    /** A local diagnostic is keyed to the exact observed deficit and actual
+     * producer edition. Repeated failure receipts of the same scope don't
+     * provoke repeated numerical courses on an unchanged producer. */
+    private fun advanceLocalStudy(c:Context,profile:String,signal:CancellationSignal,allowIntervention:Boolean):Boolean{
+        val codes=NexusImprovementEvidencePolicy.localDiagnosticCodes(profile)
+        if(codes.isEmpty())return false
+        var progressed=false
+        val pending=read(c){db->db.rawQuery("""SELECT signature,producer,basis,receipt,lab,state FROM local_study
+            WHERE profile=? AND state IN ('pending','started','paused','blocked')
+            ORDER BY updated LIMIT 1""",arrayOf(profile)).use{r->
+                if(r.moveToFirst())LocalStudy(profile,r.getString(0),r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getString(5))else null
+            }}
+        if(pending!=null){
+            signal.throwIfCanceled()
+            val actual=NexusSelfTraining.retainedDeficitStudy(c,profile,pending.lab,pending.basis)
+            if(actual!=null){
+                val phase=actual.getString("phase")
+                val state=when(phase){
+                    "complete"->if(actual.optJSONObject("localMeasured")!=null)"local-measured-gain"else "no-new-local-gain"
+                    "paused"->"paused"
+                    "blocked"->"blocked"
+                    else->"started"
+                }
+                // Compare exact signed observation; a polling repeat does
+                // not create a fresh success or another training request.
+                progressed=write(c){db->
+                    val old=db.rawQuery("SELECT result FROM local_study WHERE profile=? AND signature=? AND producer=?",
+                        arrayOf(profile,pending.signature,pending.producer)).use{r->if(r.moveToFirst()&&!r.isNull(0))r.getString(0)else null}
+                    if(state==pending.state&&old==p.canonical(actual))false else{
+                        db.execSQL("""UPDATE local_study SET state=?,result=?,updated=?
+                            WHERE profile=? AND signature=? AND producer=?""",
+                            arrayOf<Any>(state,p.canonical(actual),System.currentTimeMillis(),profile,pending.signature,pending.producer))
+                        true
+                    }
+                }
+                if(phase!="complete")return progressed
+            }else if(pending.state=="pending"&&allowIntervention&&NexusInitiativePower.intensiveReady(c)){
+                // Crash recovery between exact agenda commit and actual
+                // course enrollment; an identical deterministic root rejoins.
+                val current=store.current(c,profile,signal)?.binding?.sha
+                if(current!=pending.producer){
+                    write(c){it.execSQL("UPDATE local_study SET state='producer-changed',updated=? WHERE profile=? AND signature=? AND producer=?",
+                        arrayOf<Any>(System.currentTimeMillis(),profile,pending.signature,pending.producer))}
+                    return true
+                }
+                if(NexusSelfTraining.beginFromDeficit(c,profile,pending.basis,pending.receipt)==pending.lab)return true
+                return progressed
+            }
+        }
+        if(!allowIntervention||!NexusInitiativePower.intensiveReady(c)||!NexusSelfTraining.localStudyAvailable(c,profile))return progressed
+        val placeholders=codes.joinToString(","){"?"}
+        // Avoid opening a native producer when no observed compatible
+        // failure needs an actual laboratory.
+        val exists=read(c){db->db.rawQuery("""SELECT 1 FROM observations o WHERE o.profile=? AND o.source='production'
+            AND json_extract(o.body,'$.failureKind')='native-output' AND json_extract(o.body,'$.failureCode') IN ($placeholders)
+            AND NOT EXISTS(SELECT 1 FROM local_study l WHERE l.profile=o.profile AND l.signature=o.signature AND l.producer=o.producer)
+            LIMIT 1""",(listOf(profile)+codes).toTypedArray()).use{it.moveToFirst()}}
+        if(!exists)return progressed
+        val producer=store.current(c,profile,signal)?.binding?.sha?:return progressed
+        val next=read(c){db->db.rawQuery("""SELECT o.signature,o.receipt FROM observations o WHERE o.profile=? AND o.producer=?
+            AND o.source='production' AND json_extract(o.body,'$.failureKind')='native-output'
+            AND json_extract(o.body,'$.failureCode') IN ($placeholders)
+            AND NOT EXISTS(SELECT 1 FROM local_study l WHERE l.profile=o.profile AND l.signature=o.signature AND l.producer=o.producer)
+            ORDER BY o.seen,o.event LIMIT 1""",(listOf(profile,producer)+codes).toTypedArray()).use{r->
+                if(r.moveToFirst())r.getString(0) to r.getString(1)else null}}?:return progressed
+        signal.throwIfCanceled()
+        val basis=p.digest(JSONObject().put("profile",profile).put("signature",next.first).put("producer",producer))
+        val lab=java.util.UUID.nameUUIDFromBytes(p.utf8("local-deficit-study:"+profile+":"+basis)).toString()
+        val admitted=write(c){db->db.insertWithOnConflict("local_study",null,ContentValues().apply{
+            put("profile",profile);put("signature",next.first);put("producer",producer);put("basis",basis);put("receipt",next.second)
+            put("lab",lab);put("state","pending");put("updated",System.currentTimeMillis())
+        },SQLiteDatabase.CONFLICT_IGNORE)>=0}
+        if(!admitted)return progressed
+        // Preserve the actual retained work before asynchronous enrollment.
+        // No success claim until its genuine independent local comparison.
+        if(NexusInitiativePower.intensiveReady(c)&&store.current(c,profile,signal)?.binding?.sha==producer)
+            NexusSelfTraining.beginFromDeficit(c,profile,basis,next.second)
+        return true
+    }
     fun advance(c:Context,signal:CancellationSignal,allowIntervention:Boolean=NexusInitiativePower.intensiveReady(c)):Boolean{
         signal.throwIfCanceled();var changed=try{creative(c)}catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){false}
         val pending=store.profiles.toMutableSet()
@@ -253,6 +340,8 @@ internal object NexusSpecialistImprovement {
             // resets or advances the normal append-only retired frontier.
             changed=try{retryRetired(c,profile,signal)||changed}catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){changed}
             changed=next>position||changed
+            changed=try{advanceLocalStudy(c,profile,signal,allowIntervention)||changed}
+                catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();changed}
         }
         return changed
     }
@@ -298,6 +387,11 @@ internal object NexusSpecialistImprovement {
             if(recoveries.isNotEmpty())row.put("recordedOperationalRecoveries",JSONArray(recoveries))
                 .put("allRecordedOutcomesHaveScopeRecovery",allObservedRecovered).put("recoveryIsGlobalQualification",false)
             if(unsupported.isNotEmpty())row.put("unsupportedQualifiedActions",JSONArray(unsupported))
+            if(source=="production")db.rawQuery("SELECT basis,receipt,lab,state,result FROM local_study WHERE profile=? AND signature=? AND producer=?",
+                arrayOf(profile,key,producer)).use{study->if(study.moveToFirst())row.put("localDiagnostic",JSONObject()
+                    .put("basis",study.getString(0)).put("receipt",study.getString(1)).put("lab",study.getString(2)).put("state",study.getString(3))
+                    .put("actualObservation",if(study.isNull(4))JSONObject.NULL else JSONObject(study.getString(4)))
+                    .put("productionQualityVerified",false).put("softwareChangeAuthorized",false))}
             row.put("latestProducer",producer)
             row.put("evidence",JSONArray(evidence)).put("route",kind).put("causeIdentified",false).put("softwareChangeAuthorized",false)
                 .put("ownerApprovalRequiredForNewTraining",true).put("currentBehaviorReverified",false)

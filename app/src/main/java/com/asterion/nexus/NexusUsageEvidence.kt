@@ -27,7 +27,7 @@ internal object NexusUsageEvidence {
     @JvmStatic fun session():String=UUID.randomUUID().toString()
     private data class Ref(val key:String,val sha:String?,val account:String?,val id:Long,val bytes:Long,
                            val modified:Long,val md5:String?,val path:String?)
-    private class Store(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus_local_usage.sqlite",null,1){
+    private class Store(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus_local_usage.sqlite",null,2){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("""CREATE TABLE source(key TEXT PRIMARY KEY,sha TEXT,account TEXT,id INTEGER NOT NULL,
                 bytes INTEGER NOT NULL,modified INTEGER NOT NULL,md5 TEXT,path TEXT)""")
@@ -43,8 +43,15 @@ internal object NexusUsageEvidence {
             db.execSQL("""CREATE TABLE disposition(sha TEXT PRIMARY KEY,kind TEXT NOT NULL,stamp INTEGER NOT NULL,
                 event TEXT)""")
             db.execSQL("CREATE TABLE frontier(slot TEXT PRIMARY KEY,after_key TEXT NOT NULL)")
+            candidates(db)
         }
-        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("Unknown local usage schema")
+        private fun candidates(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE IF NOT EXISTS candidate(sha TEXT PRIMARY KEY,domain TEXT NOT NULL,actions INTEGER NOT NULL,sessions INTEGER NOT NULL,last INTEGER NOT NULL)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS candidate_order ON candidate(last DESC,sha)")
+        }
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
+            require(oldVersion==1&&newVersion==2);candidates(db)
+        }
     }
     private fun exact(c:Context,uri:Uri):Ref?=runCatching{
         val local=NexusPlaybackHistory.retainedSha(c,uri)
@@ -155,37 +162,87 @@ internal object NexusUsageEvidence {
         if(rows.size<96&&edge==(rows.lastOrNull()?.key?:after))edge=""
         db.execSQL("INSERT OR REPLACE INTO frontier VALUES('identity',?)",arrayOf(edge))
     }
+    private fun currentWork(c:Context,sha:String):NexusPersonalUnderstanding.Work?{
+        val registry=NexusRegistry(c);val item=registry.find(sha)?:return null
+        if(!registry.localPresent(item)&&registry.exactVerifiedCloudLocation(item)?.let{
+            com.openlocal.office.core.FgTeraboxClient.retainedScopeActive(c,it.account)&&registry.hasVerifiedCloudLocation(it)
+        }!=true)return null
+        return runCatching{NexusPreferenceEvidence.verifiedLibraryDescriptor(c,sha,true)}.getOrNull()?.takeUnless{it.domain.equals("library",true)}
+    }
+    private data class Row(val sha:String,val actions:Int,val sessions:Int,val last:Long)
+    /** Independent preparation runs even with no Control connection. Every
+     * bounded slice advances a durable source cursor; the peer never needs to
+     * perform this scan or create an owner/presentation event. */
+    fun advance(c:Context,stop:()->Boolean):Boolean{
+        var progressed=false
+        Store(c).use{h->
+            val db=h.writableDatabase;resolvePage(c,db,stop)
+            val after=db.rawQuery("SELECT after_key FROM frontier WHERE slot='prepare'",null).use{q->if(q.moveToFirst())q.getString(0)else ""}
+            val page=db.rawQuery("""SELECT s.sha,SUM(v.actions),COUNT(DISTINCT v.session),MAX(v.last)
+                FROM source s JOIN visit v ON v.ref=s.key WHERE s.sha IS NOT NULL AND s.sha>? AND v.actions>0
+                GROUP BY s.sha HAVING COUNT(DISTINCT v.session)>1
+                AND (SUM(v.actions)>COUNT(DISTINCT v.session) OR SUM(v.progress)>0)
+                ORDER BY s.sha LIMIT 96""",arrayOf(after)).use{q->
+                buildList{while(q.moveToNext())add(Row(q.getString(0),q.getInt(1),q.getInt(2),q.getLong(3)))} }
+            var edge=after
+            for(row in page){
+                if(stop()||Thread.currentThread().isInterrupted)break
+                edge=row.sha
+                val w=currentWork(c,row.sha)?:continue
+                if(NexusPersonalUnderstanding.ownerRating(c,w)==null){
+                    // Each surface uses compatible observed quantities only.
+                    // Do not count unchosen automatic plays, seeks as progress,
+                    // or restored offsets. No feature represents appreciation.
+                    data class Sample(val surface:String,val sessions:Int,val actions:Long,val replays:Long,val progress:Long,val duration:Long,val last:Long)
+                    val samples=db.rawQuery("""SELECT v.surface,COUNT(DISTINCT v.session),SUM(v.actions),SUM(v.replays),SUM(v.progress),MAX(v.duration),MAX(v.last)
+                        FROM source s JOIN visit v ON v.ref=s.key WHERE s.sha=? AND v.chosen>0 AND v.actions>0
+                        GROUP BY v.surface HAVING COUNT(DISTINCT v.session)>1""",arrayOf(row.sha)).use{q->
+                        buildList{while(q.moveToNext())add(Sample(q.getString(0),q.getInt(1),q.getLong(2),q.getLong(3),q.getLong(4),q.getLong(5),q.getLong(6)))}}
+                    for(sample in samples){
+                        if(stop())break
+                        val n=sample.sessions.toDouble()
+                        val values=listOf(kotlin.math.ln1p(n),kotlin.math.ln1p(sample.actions/n),kotlin.math.ln1p(sample.replays/n),
+                            if(sample.duration>0)kotlin.math.ln1p(sample.progress.toDouble()/sample.duration/n) else 0.0)
+                        val receipt="local-deliberate-session:"+hash(listOf(row.sha,sample.surface,sample.sessions,sample.actions,sample.replays,sample.progress,sample.duration,sample.last).joinToString(":"))
+                        val r=NexusPersonalUnderstanding.Representation("owner-usage-factual:"+sample.surface,"pre-feedback-v1",row.sha,values,receipt)
+                        if(NexusPersonalUnderstanding.recordExactUsageRepresentation(c,w,r,sample.last))progressed=true
+                    }
+                }
+                val suppressed=db.rawQuery("SELECT 1 FROM disposition WHERE sha=?",arrayOf(row.sha)).use{it.moveToFirst()}
+                if(suppressed||NexusPersonalUnderstanding.hasConfirmedConsumption(c,row.sha)||NexusPersonalUnderstanding.ownerRating(c,w)!=null){
+                    if(db.delete("candidate","sha=?",arrayOf(row.sha))>0)progressed=true
+                    continue
+                }
+                val known=db.rawQuery("SELECT domain,actions,sessions,last FROM candidate WHERE sha=?",arrayOf(row.sha)).use{q->
+                    q.moveToFirst()&&q.getString(0)==w.domain&&q.getInt(1)==row.actions&&q.getInt(2)==row.sessions&&q.getLong(3)==row.last
+                }
+                if(!known){db.execSQL("INSERT OR REPLACE INTO candidate VALUES(?,?,?,?,?)",arrayOf<Any>(row.sha,w.domain,row.actions,row.sessions,row.last));progressed=true}
+            }
+            if(page.size<96&&edge==(page.lastOrNull()?.sha?:after))edge=""
+            db.execSQL("INSERT OR REPLACE INTO frontier VALUES('prepare',?)",arrayOf(edge))
+            if(edge.isNotEmpty()&&edge!=after)progressed=true
+        }
+        return progressed
+    }
     fun pending(c:Context,limit:Int,stop:()->Boolean,excludedSha:Set<String> = emptySet()):List<Candidate>{
         require(limit>0)
         val picked=ArrayList<Candidate>()
         Store(c).use{h->
-            val db=h.writableDatabase;resolvePage(c,db,stop)
+            val db=h.readableDatabase
             var after=Long.MAX_VALUE;var key=""
             do{
                 if(stop()||Thread.currentThread().isInterrupted)break
-                data class Row(val sha:String,val actions:Int,val sessions:Int,val last:Long)
-                val page=db.rawQuery("""SELECT s.sha,SUM(v.actions),COUNT(DISTINCT v.session),MAX(v.last)
-                    FROM source s JOIN visit v ON v.ref=s.key WHERE s.sha IS NOT NULL AND v.actions>0
-                    AND NOT EXISTS(SELECT 1 FROM disposition d WHERE d.sha=s.sha)
-                    GROUP BY s.sha HAVING COUNT(DISTINCT v.session)>1
-                    AND (SUM(v.actions)>COUNT(DISTINCT v.session) OR SUM(v.progress)>0)
-                    AND (MAX(v.last)<? OR (MAX(v.last)=? AND s.sha>?))
-                    ORDER BY MAX(v.last) DESC,s.sha ASC LIMIT 96""",arrayOf(after.toString(),after.toString(),key)).use{q->
-                    buildList{while(q.moveToNext())add(Row(q.getString(0),q.getInt(1),q.getInt(2),q.getLong(3)))}
-                }
+                val page=db.rawQuery("""SELECT sha,actions,sessions,last FROM candidate WHERE NOT EXISTS(SELECT 1 FROM disposition d WHERE d.sha=candidate.sha)
+                    AND (last<? OR (last=? AND sha>?)) ORDER BY last DESC,sha ASC LIMIT 96""",arrayOf(after.toString(),after.toString(),key)).use{q->
+                    buildList{while(q.moveToNext())add(Row(q.getString(0),q.getInt(1),q.getInt(2),q.getLong(3)))} }
                 if(page.isEmpty())break
                 after=page.last().last;key=page.last().sha
                 for(row in page){
                     if(stop()||Thread.currentThread().isInterrupted)break
-                    val sha=row.sha
-                    if(sha in excludedSha||NexusPersonalUnderstanding.hasConfirmedConsumption(c,sha))continue
-                    val registry=NexusRegistry(c);val item=registry.find(sha)?:continue
-                    if(!registry.localPresent(item)&&registry.exactVerifiedCloudLocation(item)?.let{
-                        com.openlocal.office.core.FgTeraboxClient.retainedScopeActive(c,it.account)&&registry.hasVerifiedCloudLocation(it)
-                    }!=true)continue
-                    val w=runCatching{NexusPreferenceEvidence.verifiedLibraryDescriptor(c,sha,true)}.getOrNull()?:continue
-                    if(w.domain.equals("library",true)||NexusPersonalUnderstanding.ownerRating(c,w)!=null)continue
-                    picked.add(Candidate(sha,w.domain,emptyMap(),row.actions,row.sessions,row.last,
+                    if(row.sha in excludedSha||NexusPersonalUnderstanding.hasConfirmedConsumption(c,row.sha))continue
+                    val w=currentWork(c,row.sha)?:continue
+                    if(NexusPersonalUnderstanding.ownerRating(c,w)!=null)continue
+                    picked.add(Candidate(row.sha,w.domain,emptyMap(),row.actions,row.sessions,row.last,
                         "You deliberately returned to this work. Was it for personal enjoyment, inspection, translation, a reference, a task, or another reason?"))
                     if(picked.size>=limit)return picked
                 }
@@ -196,7 +253,7 @@ internal object NexusUsageEvidence {
     fun dismiss(c:Context,sourceSha:String){
         require(digest.matches(sourceSha))
         Store(c).use{h->h.writableDatabase.execSQL("INSERT OR REPLACE INTO disposition VALUES(?,?,?,NULL)",
-            arrayOf(sourceSha,"dismissed",System.currentTimeMillis()))}
+            arrayOf<Any>(sourceSha,"dismissed",System.currentTimeMillis()))}
     }
     /** The caller is an actual explicit Nexus owner choice, never the
      * automatic session ledger. Preserve the same immutable owner-event

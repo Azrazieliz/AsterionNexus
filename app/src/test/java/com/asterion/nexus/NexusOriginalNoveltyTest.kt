@@ -16,4 +16,11 @@ class NexusOriginalNoveltyTest {
         assertFalse(NexusOriginalNovelty.substantiallyRepeated(original,NexusOriginalNovelty.signature(independent)))
         assertNull(NexusOriginalNovelty.overlap(NexusOriginalNovelty.signature("a familiar short phrase"),original))
     }
+    @Test fun unspacedOriginalScriptStillRetainsSubstantialRepetitionEvidence(){
+        val text=(0 until 96).joinToString(""){i->String(Character.toChars(0x4e00+i))}
+        val changed=text.take(86)+"新しい結末"
+        assertTrue(NexusOriginalNovelty.substantiallyRepeated(NexusOriginalNovelty.signature(text),NexusOriginalNovelty.signature(changed)))
+        val different=(0 until 96).joinToString(""){i->String(Character.toChars(0x5200+i))}
+        assertFalse(NexusOriginalNovelty.substantiallyRepeated(NexusOriginalNovelty.signature(text),NexusOriginalNovelty.signature(different)))
+    }
 }

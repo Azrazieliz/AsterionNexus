@@ -13,6 +13,10 @@ internal object NexusOriginalNovelty {
     private const val MIN=32
     private const val START=-3750763034362895579L
     private const val PRIME=1099511628211L
+    private val CONTIGUOUS=setOf(Character.UnicodeScript.HAN,Character.UnicodeScript.HIRAGANA,
+        Character.UnicodeScript.KATAKANA,Character.UnicodeScript.HANGUL,Character.UnicodeScript.THAI,
+        Character.UnicodeScript.LAO,Character.UnicodeScript.KHMER,Character.UnicodeScript.MYANMAR)
+    private val MARKS=setOf(Character.NON_SPACING_MARK.toInt(),Character.COMBINING_SPACING_MARK.toInt(),Character.ENCLOSING_MARK.toInt())
     class Sketch {
         private val set=TreeSet<Long>()
         private val words=LongArray(N)
@@ -35,7 +39,16 @@ internal object NexusOriginalNovelty {
             while(i<text.length){
                 val cp=text.codePointAt(i);i+=Character.charCount(cp)
                 if(Character.isLetterOrDigit(cp)){
+                    val script=Character.UnicodeScript.of(cp)
+                    // Scripts without obligatory inter-word spaces remain
+                    // observable; use their actual Unicode units rather
+                    // than treating a whole paragraph as one token.
+                    val contiguous=script in CONTIGUOUS
+                    if(contiguous)flush()
                     inside=true;token=(token xor Character.toLowerCase(cp).toLong())*PRIME
+                    if(contiguous)flush()
+                }else if(inside&&Character.getType(cp) in MARKS){
+                    token=(token xor cp.toLong())*PRIME
                 }else flush()
             }
         }

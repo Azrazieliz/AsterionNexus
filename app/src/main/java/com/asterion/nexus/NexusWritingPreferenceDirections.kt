@@ -13,24 +13,21 @@ internal object NexusWritingPreferenceDirections {
     data class Source(val cohort:String,val ratingEvent:String,val vectorEvent:String,val receipt:String,
                       val space:String,val revision:String,val values:List<Double>,val rating:Int)
     private data class Axis(val key:String,val space:String,val dimensions:Int,val indices:Set<Int>,val nuisanceExcluded:Set<Int>,
-                            val higher:String,val lower:String)
+                            val observedMeaning:String)
     private val axes=listOf(
-        Axis("quoted-claims","claims",140,setOf(2,3),(0..5).toSet(),
-            "Consider letting reported or quoted speech contribute meaningfully to the unfolding narrative.",
-            "Consider a premise whose development relies more on narrated events than on reported or quoted speech."),
-        Axis("hypothetical-claims","claims",140,setOf(4,5),(0..5).toSet(),
-            "Consider choices, contingency and hypothetical possibilities with meaningful consequences.",
-            "Consider a premise developed chiefly through actual unfolding events rather than repeated hypothetical possibilities."),
-        Axis("recurring-relationships","chapter-recurrence",7,setOf(1),setOf(1,2,6),
-            "Consider recurring relationships that evolve through the book, instead of treating encounters as isolated.",
-            "Consider a narrative with varied encounters and settings, rather than forcing every relationship to recur."),
-        Axis("cross-chapter-relations","chapter-recurrence",7,setOf(6),setOf(1,2,6),
-            "Consider a relationship whose consequences develop across several chapters.",
-            "Consider distinct local relationships suited to individual chapters, wherever coherent."),
-        Axis("recurring-quoted-speakers","speaker-recurrence",2,setOf(0),setOf(0),
-            "Consider a recurring group of speaking characters whose contributions develop naturally.",
-            "Consider distinct speaking roles where useful rather than requiring the same speakers to recur.")
-    )
+        Axis("quoted-claims","claims",140,setOf(2,3),(0..5).toSet(),"observed share of reported or quoted speech"),
+        Axis("hypothetical-claims","claims",140,setOf(4,5),(0..5).toSet(),"observed share of hypothetical claims"),
+        Axis("recurring-relationships","chapter-recurrence",7,setOf(1),setOf(1,2,6),"observed recurrence of relationships"),
+        Axis("cross-chapter-relations","chapter-recurrence",7,setOf(6),setOf(1,2,6),"observed relationship recurrence across chapters"),
+        Axis("recurring-quoted-speakers","speaker-recurrence",2,setOf(0),setOf(0),"observed recurrence of quoted speakers"),
+        Axis("asserted-claims","claims",140,setOf(0,1),(0..5).toSet(),"observed share of asserted claims"),
+        Axis("negative-claims","claims",140,setOf(1,3,5),(0..5).toSet(),"observed share of negative claims"),
+        Axis("argument-rich-claims","claims",140,setOf(9),(6..9).toSet(),"observed share of claims with three or more argument roles"),
+        Axis("claim-category-diversity","claims",140,setOf(10,11),setOf(10,11),"observed diversity of semantic claim categories"),
+        Axis("recurring-entities","chapter-recurrence",7,setOf(0),setOf(0,5),"observed recurrence of entities"),
+        Axis("cross-chapter-entities","chapter-recurrence",7,setOf(5),setOf(0,5),"observed recurrence of entities across chapters"),
+        Axis("recurring-section-relationships","section-recurrence",5,setOf(1),setOf(1,2),"observed recurrence of relationships across the measured sections"),
+        Axis("quoted-speaker-distribution","speaker-recurrence",2,setOf(1),setOf(1),"observed distribution of quoted speakers per claim"))
     private data class Pairing(val high:Source,val low:Source,val contrast:Double,val distance:Double){val effect get()=(high.rating-low.rating).toDouble()}
     private data class Candidate(val axis:Axis,val revision:String,val direction:Int,val calibration:List<Pairing>,val bounds:List<Pair<Double,Double>>,val magnitude:Double)
     private fun hash(id:String)=MessageDigest.getInstance("SHA-256").digest(id.toByteArray()).joinToString(""){"%02x".format(it)}
@@ -67,9 +64,15 @@ internal object NexusWritingPreferenceDirections {
     }
     private fun chance(wins:Int,tested:Int):Double{
         if(tested==0)return 1.0
-        var p=0.5.pow(tested);var sum=0.0
-        for(i in 0..tested){if(i>=wins)sum+=p;if(i<tested)p*=((tested-i).toDouble()/(i+1))}
-        return sum.coerceIn(0.0,1.0)
+        // The old tail calculation could underflow to a perfect zero
+        // before reaching any central binomial terms. Use log-sum-exp.
+        var logP=-tested*ln(2.0)
+        var acc=Double.NEGATIVE_INFINITY
+        for(i in 0..tested){
+            if(i>=wins){val top=max(acc,logP);acc=if(acc.isInfinite())logP else top+ln(exp(acc-top)+exp(logP-top))}
+            if(i<tested)logP+=ln((tested-i).toDouble())-ln((i+1).toDouble())
+        }
+        return exp(acc).coerceIn(0.0,1.0)
     }
     fun learn(rows:List<Source>,check:()->Unit={}):JSONObject? {
         // A single sealed cohort split across ALL candidate axes/spaces.
@@ -104,13 +107,16 @@ internal object NexusWritingPreferenceDirections {
         fun comparisons(rows:List<Pairing>)=JSONArray(rows.map{pair->JSONObject().put("higherObservedCoordinate",witness(pair.high)).put("lowerObservedCoordinate",witness(pair.low))})
         return JSONObject().put("schema","nexus.writer-literary-direction/1").put("axis",selected.axis.key)
             .put("space",NexusLiteraryRepresentation.PREFIX+selected.axis.space).put("representationRevision",selected.revision)
-            .put("direction",selected.direction).put("optionalDirection",if(selected.direction>0)selected.axis.higher else selected.axis.lower)
+            .put("direction",selected.direction).put("optionalDirection",(if(selected.direction>0)"Higher " else "Lower ")+selected.axis.observedMeaning)
             .put("sealedMeanContrast",effect).put("sealedSignProbability",probability).put("calibrationComparisons",comparisons(selected.calibration))
             .put("sealedComparisons",comparisons(independently)).put("causalInterpretation",false).put("ownerInstruction",false)
     }
     fun brief(receipt:JSONObject):String{
         require(receipt.getString("schema")=="nexus.writer-literary-direction/1"&&!receipt.getBoolean("causalInterpretation")&&!receipt.getBoolean("ownerInstruction"))
-        return "One optional creative direction from independently rated complete-book semantic contrasts (not a required style, causal conclusion, or a target category count): "+receipt.getString("optionalDirection")+
-            " Depart from it whenever the story's own coherence, purpose or originality calls for a different choice."
+        val observed=axes.single{it.key==receipt.getString("axis")}
+        require(receipt.getString("space")==NexusLiteraryRepresentation.PREFIX+observed.space&&receipt.getInt("direction") in setOf(-1,1))
+        val relation=(if(receipt.getInt("direction")>0)"Higher "else "Lower ")+observed.observedMeaning
+        return "Observed association in independently rated whole books: "+relation+" correlated with greater appreciation in matched comparisons. "+
+            "This is contextual evidence, not an instruction, required creative pattern, causal conclusion, or target. The original work makes its own creative choices."
     }
 }

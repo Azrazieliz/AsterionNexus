@@ -56,6 +56,30 @@ class PreferenceAgendaTest(unittest.TestCase):
             self.assertEqual(next_family(3,'family:style'),(7,'family:pace'))
             self.assertEqual(page('family:pace','',4),first)
             db.close()
+    def test_corrected_evidence_scope_ties_and_unrated_exclusion(self):
+        db=sqlite3.connect(':memory:')
+        for prefix in ("CREATE TABLE works(","CREATE TABLE events(","CREATE TABLE comparison_works("):
+            db.execute(sql(MODEL,prefix))
+        db.executemany("INSERT INTO works VALUES(?,?,?,?,?,?,?)",[
+            ('a','books','a','{}','{}',9,1),('b','books','b','{}','{}',9,2),
+            ('c','books','c','{}','{}',9,3),('d','books','d','{}','{}',1,1),
+            ('other','audio','other','{}','{}',10,1)])
+        db.executemany("INSERT INTO events VALUES(?,?,?,?,?,?,?,?,?,?)",[
+            ('rating-a',2,1,'rating','a','books','a',35,'{}',1),
+            ('rating-b',3,2,'rating','b','books','b',40,'{}',1),
+            ('comparison',4,3,'comparison','d','books','d',None,'{}',1),
+            ('withdrawn',5,4,'rating','c','books','c',90,'{}',0),
+            ('foreign',6,5,'rating','other','audio','other',10,'{}',1)])
+        db.executemany("INSERT INTO comparison_works VALUES(?,?)",[('d','comparison'),('a','comparison')])
+        query=sql(MODEL,"WITH affected(id) AS (")
+        def page(after,edge,limit):
+            args=('books',str(after),'books',str(after),'books',str(after),'books','10',str(after),str(after),
+                  '1' if edge else '0',edge or '',str(limit))
+            return [(r[0],r[4]) for r in db.execute(query,args)]
+        self.assertEqual(page(5,None,1),[(9,'comparison')])
+        self.assertEqual(page(9,'comparison',1),[(9,'rating-a')])
+        self.assertEqual(page(9,'rating-a',1),[(9,'rating-b')])
+        self.assertEqual(page(9,None,10),[])
     def test_agenda_keyset_and_receipt_authority(self):
         db=sqlite3.connect(':memory:')
         db.execute(sql(AGENDA,"CREATE TABLE prepared("))

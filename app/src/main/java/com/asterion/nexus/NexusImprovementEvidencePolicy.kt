@@ -2,6 +2,15 @@ package com.asterion.nexus
 
 /** Evidence labels, not causal inference or permission to train. */
 internal object NexusImprovementEvidencePolicy {
+    /** Actual existing independent local laboratories, not a heuristic
+     * claim that every failure has the same cause. Unsupported failures
+     * remain diagnoses and do not silently trigger unrelated lessons. */
+    fun localDiagnosticCodes(profile:String):Set<String> = when(profile){
+        "E03"->setOf("geometry-native-local-defect-unresolved")
+        "E04"->setOf("animation-projection-gap-unresolved")
+        "E06"->setOf("voice-native-silent-phrase","voice-native-boundary-unresolved")
+        else->emptySet()
+    }
     fun ideation(code:String):Boolean=code in setOf("native-idea-incomplete","native-idea-repetition","native-musical-arrangement-unresolved")
     fun attributedIdeation(profile:String,role:String,operation:String,downstream:String,downstreamSha:String):Boolean=
         profile=="E07"&&role=="ideation"&&operation=="nativeWritingSection"&&downstream in NexusIntentContract.creative&&

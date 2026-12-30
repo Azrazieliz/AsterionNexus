@@ -24,6 +24,8 @@ internal class NexusImprovementWorker(c:Context,params:WorkerParameters):Worker(
         val profile=inputData.getString("profile")?:return Result.failure()
         val id=inputData.getString("campaign")?:return Result.failure()
         if(profile !in NexusIntegratedExecutables.profiles||!NexusCorpusProtocol.uuid.matches(id))return Result.failure()
+        if(!NexusInitiativePower.intensiveReady(c))return Result.success()
+        val power=NexusInitiativePower.watch(c,signal)
         return try{
             signal.throwIfCanceled()
             if(NexusImprovementCampaign.ownsBackground(c,profile,id)){
@@ -39,10 +41,10 @@ internal class NexusImprovementWorker(c:Context,params:WorkerParameters):Worker(
             stopped(c,profile,id,e)
         }catch(e:LinkageError){
             stopped(c,profile,id,e)
-        }
+        }finally{power.close()}
     }
     private fun stopped(c:Context,profile:String,id:String,failure:Throwable):Result{
-        if(isStopped||signal.isCanceled)return Result.failure()
+        if(isStopped||signal.isCanceled)return Result.success() // exact signed background work remains pending
         val reason=NexusImprovementCampaign.backgroundStop(failure)?:return Result.success()
         // If an owner transaction wins the lease, leave it alone. Never let
         // a stale failed worker overwrite its signed phase or clear a pause.

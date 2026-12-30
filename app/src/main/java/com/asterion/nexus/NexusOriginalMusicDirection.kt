@@ -10,7 +10,7 @@ internal object NexusOriginalMusicDirection {
     private val p=NexusCorpusProtocol
     const val POLICY="nexus.original-musical-identity/1"
     data class Arrangement(val name:String,val character:String,val bpm:Int,val beats:Int,val bars:Int,val roles:List<String>)
-    const val REQUEST="Give a distinct original composition concept. Include exact separate lines: Musical identity: [invented name], Identity character: [broad expressive direction], Tempo BPM: [integer 30–300], Beats per bar: [integer 1–16], Bars: [positive integer], and one Part: [independent acoustic role] line for each of at least two parts. No existing artist, recording or melody."
+    const val REQUEST="Supply only independently authored private arrangement-control metadata for the intended original work, not its lyrics, artistic prose or a language requirement. Use these internal field labels; values, roles and names may use any language:  Musical identity: [invented name], Identity character: [broad expressive direction], Tempo BPM: [integer 30–300], Beats per bar: [integer 1–16], Bars: [positive integer], and one Part: [independent acoustic role] line for each of at least two parts. No existing artist, recording or melody."
     /** These controls are authored, not guessed from a few matching words.
      * Missing or conflicting values mean that exact clock is not established. */
     fun parse(text:String):Arrangement?{

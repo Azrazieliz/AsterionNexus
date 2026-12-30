@@ -1046,7 +1046,7 @@ internal object NexusOriginalInitiative {
         "E02"->"Invent an original realistic scene or costume design with coherent camera, wardrobe, environment, material and lighting."
         "E03"->"Invent an editable original three-dimensional creature, prop or environment. Describe volumes, links, shapes, materials and functions."
         "E04"->"Invent an original short animation with concrete action, movement, transitions, camera and conclusion."
-        "E05"->"Invent an entirely original music direction with rhythmic development, dynamics, melodic character, arrangement and contrast. "+NexusOriginalMusicDirection.REQUEST
+        "E05"->"Invent an entirely original musical work. Choose its form, expressive character, instruments or voices and development as appropriate to the work."
         "E06"->"Write the actual words of an original expressive narration or monologue in the language and form appropriate to that work. Do not copy any existing script or performer."
         else->error("Unsupported original work")
     }
@@ -1198,13 +1198,23 @@ internal object NexusOriginalInitiative {
             return Triple(passages.size-passages.distinct().size,claims,if(words.isEmpty())0.0 else words.distinct().size.toDouble()/words.size)
         }
         val ordered=candidates.sortedWith(compareBy<Int>{quality(ideas.getJSONObject(it)).first}
-            .thenByDescending{quality(ideas.getJSONObject(it)).second}.thenByDescending{quality(ideas.getJSONObject(it)).third}
-            .thenBy{if(w.optBoolean("explore"))-it else it})
-        val selected=if(w.getString("profile")=="E05")ordered.firstOrNull{NexusOriginalMusicDirection.parse(ideas.getJSONObject(it).getString("text"))!=null}?:ordered.first() else ordered.first()
+            .thenBy{p.digest(w.getString("id")+ideas.getJSONObject(it).getString("literalSha256"))})
+        // An internal arrangement contract is resolved separately from
+        // creative authorship. Never prefer an idea because it contains
+        // English technical labels or happens to resemble the control form.
+        val selected=ordered.first()
         w.put("selected",selected).put("proposalObservation",JSONArray(candidates.map{i->
             val q=quality(ideas.getJSONObject(i))
             JSONObject().put("index",i).put("repeatedLines",q.first).put("nativeClaims",q.second).put("wordVariation",q.third)
         }))
+        if(w.getString("profile")=="E05"&&w.optBoolean("song")&&w.optJSONObject("source")?.has("originalVoiceIdentity")!=true){
+            val receipt=w.optJSONObject("vocalIntentReceipt")?:nativeIdea(c,binding(c,w,"ideation"),
+                "Determine the naturally intended musical form of this exact original concept. Return only 1 for an intended original vocal song, or 0 for an instrumental composition. The numeral is internal execution metadata, not creative output. Concept: "+chosen(w).getString("text"),signal)
+                .also{w.put("vocalIntentReceipt",it);put(c,w)}
+            val mode=controlInteger(receipt,0)?.takeIf{it in 0..1}
+            if(mode==null){phase(c,w,"unfinished","Actual native musical intent remained unresolved; original concept retained");return true}
+            w.put("song",mode==1)
+        }
         if(w.getString("profile") in setOf("E01","E02")&&!w.has("source")&&!w.has("characterDesign")){
             val idea=chosen(w)
             val receipt=w.optJSONObject("characterIntentReceipt")?:nativeIdea(c,binding(c,w,"ideation"),
@@ -1501,7 +1511,8 @@ internal object NexusOriginalInitiative {
         require(saved.project==project&&saved.producer==pin.sha&&saved.sha==native.getString("literalSha256"))
         NexusAnimationWriting.index(native,saved);NexusIntegratedResults.verify(file,saved,signal);return saved
     }
-    internal fun positiveExtent(receipt:JSONObject):Int?{
+    internal fun positiveExtent(receipt:JSONObject):Int?=controlInteger(receipt,1)
+    private fun controlInteger(receipt:JSONObject,minimum:Int):Int?{
         if(!receipt.optBoolean("complete"))return null
         val literal=receipt.optString("text")
         if(literal.isBlank()||p.digest(literal)!=receipt.optString("literalSha256"))return null
@@ -1513,7 +1524,7 @@ internal object NexusOriginalInitiative {
             if(digit<0||Character.getType(cp)!=Character.DECIMAL_DIGIT_NUMBER.toInt())return null
             n=n*10+digit;if(n>Int.MAX_VALUE)return null
         }
-        return n.toInt().takeIf{it>0}
+        return n.toInt().takeIf{it>=minimum}
     }
 
     private fun writeBook(c:Context,w:JSONObject,signal:CancellationSignal){
@@ -2264,6 +2275,12 @@ internal object NexusOriginalInitiative {
                     text
                 }else null
             }else null
+            if(w.optBoolean("song")&&originalLyrics==null){
+                // A failed lyric step must not be silently certified as a
+                // finished song by publishing an unrelated instrumental mix.
+                phase(c,w,"unfinished","Original song lyrics did not complete; actual authored concept and lyric receipt retained")
+                return
+            }
             // A complete original song uses the existing E06 vocal performance
             // and its measured clock. If the lyric proposal is unfinished, do
             // not label the instrumental result a finished song.
@@ -3209,7 +3226,8 @@ internal object NexusOriginalInitiative {
             after=page.last().getLong("updated");afterId=page.last().getString("id")
         }
     }
-    private fun continuation(c:Context,profile:String,signal:CancellationSignal,derivedOnly:Boolean=false):JSONObject?{
+    private fun continuation(c:Context,profile:String,signal:CancellationSignal,derivedOnly:Boolean=false,
+                             accepts:(JSONObject)->Boolean={true}):JSONObject?{
         if(profile=="E06"&&!derivedOnly)return voiceContinuation(c,signal)
         // Only exact completed authored work may be carried forward.
         // Discover the complete available project history incrementally.
@@ -3264,7 +3282,7 @@ internal object NexusOriginalInitiative {
                     val series=seriesContext(c,item,signal)
                     context.put("series",series).put("seriesSha",p.digest(series))
                 }
-                return context
+                if(accepts(context))return context
             }catch(e:OperationCanceledException){throw e}catch(_:Exception){}
         }
         }
@@ -4043,6 +4061,29 @@ internal object NexusOriginalInitiative {
             after=page.last().getString("id")
         }
     }
+    /** Reconsider the actual completed novel and its working chronology.
+     * Continuing indefinitely is not a production rule. This private
+     * decision is retained per exact source and native ideator; changed
+     * source/producer or owner direction remains independently eligible. */
+    private fun worthwhileNovelContinuation(c:Context,source:JSONObject,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):Boolean {
+        val key=p.digest(JSONObject().put("schema","nexus.original-continuation-intent/1").put("producer",pin.sha)
+            .put("revision",pin.revision).put("work",source.getString("id"))
+            .put("source",source.getJSONObject("source").getString("sha")).put("series",source.getString("seriesSha")))
+        val stored=read(c){db->db.rawQuery("SELECT value FROM initiative_scheduler_cursor WHERE key=?",arrayOf("novel-continuation/"+key)).use{
+            if(it.moveToFirst())JSONObject(it.getString(0))else null
+        }}
+        val receipt=stored?:nativeIdea(c,pin,
+            "Assess this actual finished original novel's retained final passage. Would a distinct new volume serve a genuine further story development, rather than repeat an already complete ending? Return only 1 if there is a substantively meaningful continuation, or 0 if this work can remain complete and a new unrelated book should be invented. This is internal project-choice metadata only. Prior passage: "+
+                NexusOriginalSeriesText.tail(source.getString("excerpt"),NexusIntegratedExecutables.writingWindow(c).first/5),signal)
+        val choice=controlInteger(receipt,0)?.takeIf{it in 0..1}?:return false
+        if(stored==null){
+            val helper=Store(c.applicationContext)
+            try{signal.throwIfCanceled();helper.writableDatabase.execSQL("INSERT OR REPLACE INTO initiative_scheduler_cursor(key,value) VALUES(?,?)",
+                arrayOf("novel-continuation/"+key,p.canonical(receipt)))}finally{helper.close()}
+        }
+        return choice==1
+    }
+
     private fun projectOpportunity(c:Context,profile:String):Boolean {
         val sources=when(profile){
             "E01","E02"->listOf("E07",profile)
@@ -4265,7 +4306,8 @@ internal object NexusOriginalInitiative {
                         validateDerivedSource(app,new,signal);put(app,new);return true
                     }
                 }
-                if(shouldContinue)(context?:singerProject?:continuation(app,profile,signal,derivedOnly=ideation==null))?.let{context->
+                if(shouldContinue)(context?:singerProject?:continuation(app,profile,signal,derivedOnly=ideation==null,
+                    accepts={source->profile!="E07"||worthwhileNovelContinuation(app,source,pin,signal)}))?.let{context->
                     new.put("source",context)
                     if(profile in setOf("E01","E02")){
                         val identity=context.optJSONObject("workingIdentity")
