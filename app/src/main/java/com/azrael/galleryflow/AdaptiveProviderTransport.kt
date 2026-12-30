@@ -239,8 +239,12 @@ internal class AdaptiveProviderTransport(
             } else AdaptiveOriginal(candidate, detected, expectedBytes = total, observedTag=tag)
         }
 
-    fun open(media:MediaRef,resume:GalleryRangePin?=null):GalleryMediaResponse{
-        val opened=request(media.url,media.referer,transfer=true,resume=resume)
+    fun open(media:MediaRef,resume:GalleryRangePin?=null):GalleryMediaResponse=
+        openMedia(media,resume,null)
+    fun openV11(media:MediaRef,resume:GalleryV11RangePin?=null):GalleryMediaResponse=
+        openMedia(media,null,resume)
+    private fun openMedia(media:MediaRef,resume:GalleryRangePin?,v11Resume:GalleryV11RangePin?):GalleryMediaResponse{
+        val opened=request(media.url,media.referer,transfer=true,resume=resume,v11Resume=v11Resume)
         val response=opened.response
         try {
             val body = response.body ?: throw AdapterException("Original body is missing")
@@ -254,7 +258,7 @@ internal class AdaptiveProviderTransport(
                     throw AdapterException("Full original unexpectedly carries a partial range")
                 if(media.expectedOriginalBytes!=null&&size>=0L&&size!=media.expectedOriginalBytes)
                     throw AdapterException("Original length changed after provider verification")
-            }else if(response.code!=206||resume==null)
+            }else if(response.code!=206||(resume==null&&v11Resume==null))
                 throw AdapterException("Unrequested partial original")
             return object : GalleryMediaResponse {
                 override val input = BufferedInputStream(body.byteStream())
@@ -290,7 +294,8 @@ internal class AdaptiveProviderTransport(
         json: Boolean = false,
         range: Boolean = false,
         transfer:Boolean=false,
-        resume:GalleryRangePin?=null
+        resume:GalleryRangePin?=null,
+        v11Resume:GalleryV11RangePin?=null
     ):Observed{
         val initial = AdaptiveProviderUrl.parse(address) ?: throw AdapterException("Invalid publisher HTTPS URL")
         if(!admitUrl(initial.toString()))throw AdapterException("Selected original lies outside the admitted resource origin")
@@ -317,10 +322,16 @@ internal class AdaptiveProviderTransport(
                 .header("Accept-Encoding", "identity")
             if (json) request.header("Accept", "application/json,application/ld+json")
             if (range) request.header("Range", "bytes=0-${PROBE_BYTES - 1}")
-            if(resume!=null)check(transfer&&!range&&!page)
+            if(resume!=null||v11Resume!=null)check(transfer&&!range&&!page&&(resume==null||v11Resume==null))
             val suffix=GalleryRangePolicy.atTarget(resume,current.toString())
+            val v11Suffix=GalleryV11RangePolicy.atTarget(v11Resume,current.toString())
             if(suffix!=null){
                 request.header("Range","bytes="+suffix.offset+"-").header("If-Range",suffix.etag)
+            }else if(v11Suffix!=null){
+                request.header("Range","bytes="+v11Suffix.offset+"-")
+                // An exact independently declared digest can authenticate the
+                // completed reconstruction; it is never an HTTP If-Range.
+                v11Suffix.etag?.let{request.header("If-Range",it)}
             }
             if (!page) {
                 // A third-party CDN gets only the publisher's origin.
@@ -354,7 +365,7 @@ internal class AdaptiveProviderTransport(
                     else AdaptiveProviderUrl.resolve(current.toString(), it.header("Location").orEmpty())
                 } ?: throw AdapterException("Provider returned an invalid redirect")
                 current = requireNotNull(AdaptiveProviderUrl.parse(next))
-            } else if (response.code == 200 || (range||suffix!=null) && response.code == 206) return opened
+            } else if (response.code == 200 || (range||suffix!=null||v11Suffix!=null) && response.code == 206) return opened
             else {
                 val code = response.code
                 opened.close()

@@ -82,3 +82,52 @@ internal object GalleryRangePolicy{
             total.toLongOrNull()==pin.total&&(length<0||length==pin.total-pin.offset)
     }
 }
+
+// V11 permits a bounded suffix response. It can also use publisher-declared
+// exact SHA-256 AND total bytes when a server has no strong validator. This
+// does not weaken any legacy Gallery resume receipt or authorize a partial
+// file as an original. Only the verified full digest may release digest-pinned
+// bytes; the effective URL and every returned byte interval remain fenced.
+internal data class GalleryV11RangePin(
+    val offset:Long,val total:Long,val etag:String?,val urlHash:String,val wholeSha256:String?
+)
+internal data class GalleryV11RangeWindow(val begin:Long,val endExclusive:Long,val total:Long)
+internal object GalleryV11RangePolicy{
+    private val digestPattern=Regex("^[a-fA-F0-9]{64}$")
+    private val rangePattern=Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+)",RegexOption.IGNORE_CASE)
+    fun digest(value:String?)=value?.takeIf{digestPattern.matches(it)}?.lowercase(java.util.Locale.ROOT)
+    fun valid(pin:GalleryV11RangePin):Boolean=
+        pin.total>1L&&pin.offset in 0L until pin.total&&digest(pin.urlHash)!=null&&
+            (pin.etag==null||GalleryRangePolicy.strong(pin.etag))&&
+            (pin.wholeSha256==null||digest(pin.wholeSha256)==pin.wholeSha256)&&
+            (pin.etag!=null||pin.wholeSha256!=null)
+    fun atTarget(pin:GalleryV11RangePin?,address:String):GalleryV11RangePin?=pin?.takeIf{
+        valid(it)&&it.offset>0L&&it.urlHash==GalleryRangePolicy.hash(address)&&
+            '#' !in address&&AdaptiveProviderUrl.parse(address)!=null
+    }
+    fun newPin(response:GalleryMediaResponse,total:Long,exactSha:String?):GalleryV11RangePin?{
+        val sha=digest(exactSha)
+        val tag=response.entityTag?.takeIf(GalleryRangePolicy::strong)
+        if(total<=1L||response.statusCode!=200||response.contentRange!=null||
+            !GalleryRangePolicy.identityEncoding(response.contentEncoding)||
+            (response.contentLength>=0&&response.contentLength!=total)||
+            (sha==null&&(tag==null||response.contentLength!=total)))return null
+        return GalleryV11RangePin(0L,total,tag,GalleryRangePolicy.hash(response.finalUrl),sha)
+    }
+    fun window(pin:GalleryV11RangePin,response:GalleryMediaResponse):GalleryV11RangeWindow?=
+        window(pin,response.statusCode,response.entityTag,response.finalUrl,response.contentRange,
+            response.contentLength,response.contentEncoding)
+    internal fun window(pin:GalleryV11RangePin,status:Int,tag:String?,url:String,range:String?,length:Long,encoding:String?):GalleryV11RangeWindow?{
+        if(status!=206||atTarget(pin,url)==null||pin.etag!=null&&tag!=pin.etag||
+            !GalleryRangePolicy.identityEncoding(encoding))return null
+        val fields=rangePattern.matchEntire(range.orEmpty())?:return null
+        val (first,last,total)=fields.destructured
+        val start=first.toLongOrNull()?:return null
+        val end=last.toLongOrNull()?:return null
+        val extent=total.toLongOrNull()?:return null
+        if(start!=pin.offset||extent!=pin.total||end<start||end>=extent)return null
+        val endExclusive=end+1
+        if(length>=0L&&length!=endExclusive-start)return null
+        return GalleryV11RangeWindow(start,endExclusive,extent)
+    }
+}

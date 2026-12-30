@@ -101,4 +101,49 @@ class GalleryRangePolicyTest{
         assertFalse(match(length=11))
         assertFalse(match(encoding="gzip"))
     }
+    @Test fun v11BoundedWindowsAdvanceOnlyOnExactResourceValidatorAndInterval(){
+        val url="https://publisher.example/original.bin?token=a"
+        val pin=GalleryV11RangePin(8L,20L,"\"revision-a\"",GalleryRangePolicy.hash(url),null)
+        fun interval(code:Int=206,tag:String?=pin.etag,target:String=url,range:String?="bytes 8-11/20",
+                     length:Long=4L,encoding:String?=null)=GalleryV11RangePolicy.window(pin,code,tag,target,range,length,encoding)
+        assertEquals(GalleryV11RangeWindow(8L,12L,20L),interval())
+        assertEquals(GalleryV11RangeWindow(8L,12L,20L),interval(length=-1L))
+        assertEquals(GalleryV11RangeWindow(8L,20L,20L),interval(range="bytes 8-19/20",length=12L))
+        assertNull(interval(code=200));assertNull(interval(tag="\"different\""));assertNull(interval(tag=null))
+        assertNull(interval(target=url.replace("token=a","token=b")));assertNull(interval(encoding="gzip"))
+        assertNull(interval(range="bytes 7-11/20"));assertNull(interval(range="bytes 8-7/20"))
+        assertNull(interval(range="bytes 8-20/20"));assertNull(interval(range="bytes 8-11/21"));assertNull(interval(length=3L))
+        // The original Gallery full-suffix contract stays unchanged.
+        val legacy=GalleryRangePin(8,20,checkNotNull(pin.etag),pin.urlHash)
+        assertFalse(GalleryRangePolicy.matches(legacy,206,pin.etag,url,"bytes 8-11/20",4L,null))
+    }
+
+    @Test fun v11DigestAuthorityAllowsNoValidatorButNeverAnUnboundOrUnknownRepresentation(){
+        val url="https://publisher.example/original.bin"
+        val sha="a".repeat(64)
+        val pinned=GalleryV11RangePin(8L,20L,null,GalleryRangePolicy.hash(url),sha)
+        assertTrue(GalleryV11RangePolicy.valid(pinned))
+        assertEquals(pinned,GalleryV11RangePolicy.atTarget(pinned,url))
+        assertNull(GalleryV11RangePolicy.atTarget(pinned.copy(wholeSha256=null),url))
+        assertNull(GalleryV11RangePolicy.atTarget(pinned.copy(wholeSha256="bad"),url))
+        assertNull(GalleryV11RangePolicy.atTarget(pinned.copy(etag="W/\"weak\""),url))
+        assertNull(GalleryV11RangePolicy.atTarget(pinned.copy(offset=0),url))
+        assertNull(GalleryV11RangePolicy.atTarget(pinned.copy(offset=20),url))
+        assertEquals(GalleryV11RangeWindow(8L,12L,20L),GalleryV11RangePolicy.window(pinned,206,null,url,"bytes 8-11/20",4L,null))
+        assertNull(GalleryV11RangePolicy.window(pinned,206,null,url,"bytes 8-11/*",4L,null))
+        fun initial(tag:String?,length:Long,exactSha:String?)=GalleryV11RangePolicy.newPin(object:GalleryMediaResponse{
+            override val input=byteArrayOf().inputStream().buffered()
+            override val contentType="application/octet-stream"
+            override val contentDisposition:String?=null
+            override val contentLength=length
+            override val finalUrl=url
+            override val entityTag=tag
+            override fun close(){input.close()}
+        },20L,exactSha)
+        assertNull(initial(null,20L,null));assertNull(initial(null,-1L,null))
+        assertNull(initial("W/\"weak\"",20L,null));assertNull(initial(null,19L,sha))
+        assertEquals(pinned.copy(offset=0),initial(null,-1L,sha))
+        assertEquals(pinned.copy(offset=0),initial("W/\"weak\"",20L,sha))
+        assertEquals(pinned.copy(offset=0,etag="\"revision-a\"",wholeSha256=null),initial("\"revision-a\"",20L,null))
+    }
 }

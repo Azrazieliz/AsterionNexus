@@ -39,6 +39,47 @@ impl Item {
         }
     }
 }
+/// Single-page presentation frontier. It visits all admitted content to
+/// obtain an exact page count, holding only the active and selected pages.
+/// The one pending item preserves the existing heading keep-with-next rule.
+struct PageWindow{
+    requested:usize,capacity:f32,used:f32,count:usize,
+    current:Vec<Item>,pending:Option<Item>,selected:Option<Vec<Item>>,last:Vec<Item>,
+}
+impl PageWindow{
+    fn new(requested:usize,capacity:f32)->Self{Self{requested,capacity,used:0.,count:0,current:vec![],pending:None,selected:None,last:vec![]}}
+    fn emit(&mut self)->Result<()>{
+        while matches!(self.current.last(),Some(Item::Gap(_)|Item::Rule)){self.current.pop();}
+        if !self.current.is_empty(){
+            let page=std::mem::take(&mut self.current);
+            if self.count==self.requested{self.selected=Some(page);self.last.clear();}
+            else if self.selected.is_none(){self.last=page;}
+            self.count=self.count.checked_add(1).ok_or("E_LIMIT: publication page count")?;
+        }
+        self.used=0.;Ok(())
+    }
+    fn place(&mut self,item:Item,next_height:f32)->Result<()>{
+        if self.current.is_empty()&&matches!(&item,Item::Gap(_)|Item::Rule){return Ok(())}
+        let height=item.height();
+        let keep=if matches!(&item,Item::Text(_,_,_,_,_,"heading")|Item::Prose(_,_,_,_,_,"heading",_)){next_height}else{0.};
+        let needed=if height+keep<=self.capacity{height+keep}else{height};
+        if !self.current.is_empty()&&self.used+needed>self.capacity{self.emit()?;}
+        if self.current.is_empty()&&matches!(&item,Item::Gap(_)|Item::Rule){return Ok(())}
+        self.used+=height;self.current.push(item);Ok(())
+    }
+    fn push(&mut self,item:Item)->Result<()>{
+        let height=item.height();
+        if let Some(previous)=self.pending.replace(item){self.place(previous,height)?;}
+        Ok(())
+    }
+    fn extend(&mut self,items:Vec<Item>)->Result<()>{for item in items{self.push(item)?;}Ok(())}
+    fn finish(mut self)->Result<(Vec<Item>,usize,usize)>{
+        if let Some(item)=self.pending.take(){self.place(item,0.)?;}
+        self.emit()?;
+        let total=self.count.max(1);let at=self.requested.min(total-1);
+        Ok((self.selected.unwrap_or(self.last),at,total))
+    }
+}
 fn check(c:&AtomicBool)->Result<()> {
     if c.load(Ordering::Relaxed){Err("E_CANCELLED".into())}else{Ok(())}
 }
@@ -87,7 +128,7 @@ fn prose_fields(o:&Value)->Vec<(String,String)>{
         if o["value"][key].is_string(){fields.push((format!("/value/{key}"),key.to_owned()));}
     }
     if let Some(blocks)=o["value"]["blocks"].as_array(){
-        for (i,b) in blocks.iter().take(256).enumerate(){
+        for (i,b) in blocks.iter().enumerate(){
             if is_prose(&b["kind"])&&b["text"].is_string(){
                 fields.push((format!("/value/blocks/{i}/text"),b["kind"].as_str().unwrap_or("Text").to_owned()));
             }
@@ -98,7 +139,18 @@ fn prose_fields(o:&Value)->Vec<(String,String)>{
 fn prose_context(s:&Session,o:&Value,path:&str)->Result<Value>{
     s.require_root_write()?;
     if s.branch!="main"||o["authority"]!="editable"||o["id"]!=s.selected{return Err("E_AUTHORITY: protected publication".into());}
-    let (_,label)=prose_fields(o).into_iter().find(|(p,_)|p==path).ok_or("E_SCOPE: authored prose field")?;
+    let label=if o["type"]=="core:representation"&&matches!(o["value"]["kind"].as_str(),Some("publication"|"page")){
+        match path{
+            "/value/title"=>"title".to_owned(),"/value/kicker"=>"kicker".to_owned(),"/value/subtitle"=>"subtitle".to_owned(),
+            _=>{
+                let raw=path.strip_prefix("/value/blocks/").and_then(|p|p.strip_suffix("/text")).ok_or("E_SCOPE: authored prose field")?;
+                let index=raw.parse::<usize>()?;if index.to_string()!=raw{return Err("E_SCOPE: authored prose ordinal".into());}
+                let block=o["value"]["blocks"].as_array().and_then(|rows|rows.get(index)).ok_or("E_SCOPE: authored prose block")?;
+                if !is_prose(&block["kind"]){return Err("E_SCOPE: authored prose field".into());}
+                block["kind"].as_str().ok_or("E_SCOPE: authored prose kind")?.to_owned()
+            }
+        }
+    }else{prose_fields(o).into_iter().find(|(p,_)|p==path).map(|(_,label)|label).ok_or("E_SCOPE: authored prose field")?};
     let value=o.pointer(path).and_then(Value::as_str).filter(|v|v.len()<=16384).ok_or("E_LIMIT: text field")?;
     Ok(json!({"target":s.selected,"path":path,"value":value,"label":format!("Edit {label}"),"revision":s.revision,"prose":true}))
 }
@@ -289,15 +341,15 @@ fn revision_request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
 fn find_revision(s:&mut Session,label:&str,c:&AtomicBool)->Result<Value>{
     let mut matches=vec![];
     let objects=s.manifest["objects"].as_object().ok_or("E_SCHEMA")?;
-    if objects.len()>4096{return Err("E_LIMIT: revision search".into());}
     for id in objects.keys(){
         check(c)?;
         let o=s.package.object(&s.revision,id)?;
         if o["type"]!="core:representation"||o["value"]["kind"]!="publication"{continue;}
         if let Some(blocks)=o["value"]["blocks"].as_array(){
-            for (i,b) in blocks.iter().take(256).enumerate(){
+            for (i,b) in blocks.iter().enumerate(){
                 if let Ok((d,_))=revision_action(s,b){
                     if d["title"].as_str().is_some_and(|v|v.eq_ignore_ascii_case(label.trim())){
+                        if !matches.is_empty(){return Err("E_AMBIGUOUS: revision label absent or not unique".into());}
                         matches.push((id.to_owned(),i));
                     }
                 }
@@ -320,7 +372,6 @@ pub(super) fn replace_prose(s:&mut Session,q:&Value,c:&AtomicBool,rest:&str)->Re
     let to:String=serde_json::from_str(tail.strip_prefix(" with ").ok_or(r#"E_SEMANTIC: use replace "old" with "new""#)?)?;
     if from.is_empty()||from==to{return Err("E_TYPE: distinct nonempty search text required".into());}
     let index=s.manifest["objects"].as_object().ok_or("E_SCHEMA")?;
-    if index.len()>4096{return Err("E_LIMIT: publication search".into());}
     let mut changes=Vec::new();let mut occurrences=0usize;let mut protected=0usize;
     for id in index.keys(){
         check(c)?;let o=s.package.object(&s.revision,id)?;
@@ -375,16 +426,16 @@ fn command(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
     }else{
         let mut matches=std::collections::BTreeMap::new();
         let index=s.manifest["objects"].as_object().ok_or("E_SCHEMA")?;
-        if index.len()>4096{return Err("E_LIMIT: label search".into());}
         for id in index.keys(){
             check(c)?;
             let o=s.package.object(&s.revision,id)?;
             if o["type"]!="core:representation"||o["value"]["kind"]!="publication"{continue;}
             if let Some(blocks)=o["value"]["blocks"].as_array(){
-                for b in blocks.iter().take(256){
+                for b in blocks.iter(){
                     if b["kind"]=="binding"&&b["label"].as_str().is_some_and(|s|s.eq_ignore_ascii_case(label.trim())){
                         let info=context_info(s,b)?;
                         let key=format!("{}{}",info["target"],info["path"]);
+                        if !matches.is_empty()&&!matches.contains_key(&key){return Err("E_AMBIGUOUS: label is absent or not unique".into());}
                         matches.insert(key,info);
                     }
                 }
@@ -435,7 +486,7 @@ pub(crate) fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
             Ok(json!({"reading":s.reading}))
         }
         "publicationPage"=>{
-            s.publication_page=q["page"].as_u64().filter(|n|*n<=4096).ok_or("E_LIMIT: page")? as usize;
+            s.publication_page=usize::try_from(q["page"].as_u64().ok_or("E_TYPE: publication page")?)?;
             s.context=Value::Null;
             Ok(json!({"page":s.publication_page}))
         }
@@ -563,18 +614,14 @@ pub(super) fn image(s:&Session,env:&Environment,f:&mut Frame,b:&Value,r:[f32;4])
     let _=s;
     Ok(())
 }
-fn record_items(items:&mut Vec<Item>,headers:&[String],records:&[Value],capacity:f32,width:f32,size:f32,t:Theme){
-    // Repeat the header on each page-sized table rather than silently dropping
-    // everything beyond a preview. The explicit rendering budget is independent
-    // of the authoritative record collection.
-    let rows=records.len().min(4096);
+fn visit_record_items(headers:&[String],records:&[Value],capacity:f32,mut visit:impl FnMut(Item)->Result<()>)->Result<()>{
     let per=(((capacity-35.)/27.).floor().max(1.) as usize).min(40);
-    if rows==0{items.push(Item::Table(headers.to_vec(),vec![],33.));}
-    for group in records[..rows].chunks(per){
+    if records.is_empty(){visit(Item::Table(headers.to_vec(),vec![],33.))?;}
+    for group in records.chunks(per){
         let visible=group.iter().map(|row|headers.iter().map(|k|plain(&row[k]).unwrap_or_else(|_|"—".into())).collect()).collect();
-        items.push(Item::Table(headers.to_vec(),visible,(group.len() as f32+1.)*27.+6.));
+        visit(Item::Table(headers.to_vec(),visible,(group.len() as f32+1.)*27.+6.))?;
     }
-    if rows<records.len(){add_text(items,&format!("Showing {} of {} records; remaining records available through inspection.",rows,records.len()),size-2.,width,t.muted,8.);}
+    Ok(())
 }
 fn result_items(items:&mut Vec<Item>,b:&Value,result:&Value,width:f32,capacity:f32,size:f32,t:Theme)->Result<()>{
     match b["resultProjection"].as_str(){
@@ -591,11 +638,7 @@ fn result_items(items:&mut Vec<Item>,b:&Value,result:&Value,width:f32,capacity:f
         Some("mesh")=>{
             items.push(Item::Mesh(result.clone(),b["alt"].as_str().unwrap_or("Generated mesh").into(),(width*0.68).min(320.).min(capacity).max(60.)));
         }
-        Some("records")=>{
-            let headers=b["columns"].as_array().filter(|a|(1..=6).contains(&a.len())).ok_or("E_TYPE: result columns")?.iter().map(|v|v.as_str().map(str::to_owned).ok_or("E_TYPE: column")).collect::<std::result::Result<Vec<_>,_>>()?;
-            let records=result.as_array().ok_or("E_TYPE: result records")?;
-            record_items(items,&headers,records,capacity,width,size,t);
-        }
+        Some("records")=>return Err("E_SCOPE: record projection requires the paged visitor".into()),
         _=>{
             let text=plain(result).unwrap_or_else(|_|"Structured result available through the computational layer.".into());
             add_text(items,&text,size+6.,width,t.accent,12.);
@@ -603,8 +646,9 @@ fn result_items(items:&mut Vec<Item>,b:&Value,result:&Value,width:f32,capacity:f
     }
     Ok(())
 }
-fn build(s:&Session,env:&Environment,o:&Value,width:f32,capacity:f32,t:Theme,c:&AtomicBool)->Result<Vec<Vec<Item>>>{
-    let v=&o["value"];let mut items=vec![];
+fn build(s:&Session,env:&Environment,o:&Value,width:f32,capacity:f32,t:Theme,c:&AtomicBool)->Result<(Vec<Item>,usize,usize)>{
+    let v=&o["value"];let mut window=PageWindow::new(s.publication_page,capacity);
+    let mut items=vec![];let shaping=std::cell::Cell::new(s.scene_budget.fragment_work);
     let scale=s.text_scale as f32/100.;
     let title_size=((width*0.086).clamp(24.,42.)*scale).min(capacity/2.5);
     let body_size=((width*0.043).clamp(14.,18.)*scale).min(capacity/3.);
@@ -619,17 +663,35 @@ fn build(s:&Session,env:&Environment,o:&Value,width:f32,capacity:f32,t:Theme,c:&
     }
     let body_face=if v["typography"]=="sans"{Face::Sans}else{Face::Serif};
     items.push(Item::Rule);
-    let blocks=v["blocks"].as_array().filter(|a|a.len()<=256).ok_or("E_LIMIT: publication blocks")?;
+    window.extend(std::mem::take(&mut items))?;
+    let blocks=v["blocks"].as_array().ok_or("E_TYPE: publication blocks")?;
     for (i,b) in blocks.iter().enumerate(){
         check(c)?;
+        // The ordinary authored prose route must use the complete native
+        // line visitor; never the legacy 1024-line/paragraph preview.
+        if is_prose(&b["kind"]){
+            let mut text=std::borrow::Cow::Borrowed(string(b,"text")?);
+            let (size,color,gap,face,role)=match string(b,"kind")?{
+                "heading"=>(body_size+5.,t.accent,9.,Face::Serif,"heading"),
+                "lead"=>(body_size+3.,t.ink,14.,body_face,"text"),
+                "paragraph"|"body"=>(body_size,t.ink,13.,body_face,"text"),
+                "bullet"=>{text=std::borrow::Cow::Owned(format!("• {}",text));(body_size,t.ink,8.,Face::Sans,"text")},
+                "quote"=>{text=std::borrow::Cow::Owned(format!("“{}”",text));(body_size+2.,t.accent,14.,Face::Italic,"text")},
+                "caption"=>(body_size-3.,t.muted,12.,Face::Sans,"text"),
+                _=>return Err("E_TYPE: prose kind".into()),
+            };
+            let path=format!("/value/blocks/{i}/text");
+            let action=prose_context(s,o,&path).ok().map(|_|json!({"method":"contextText","part":path,"expected":s.revision}));
+            let height=size*if face==Face::Sans{1.42}else{1.57};
+            typography::visit_native_lines(&text,size,width,face,c,&|work|{
+                shaping.set(shaping.get().checked_sub(work).ok_or("E_RESOURCE_EXHAUSTED: publication shaping work")?);Ok(())
+            },&mut|line|window.push(if let Some(action)=&action{Item::Prose(line.to_owned(),size,color,height,face,role,action.clone())}
+                else{Item::Text(line.to_owned(),size,color,height,face,role)}))?;
+            window.push(Item::Gap(gap))?;continue;
+        }
         let at=items.len();
         let result=(||->Result<()>{
             match string(b,"kind")?{
-                "heading"=>add_style(&mut items,string(b,"text")?,body_size+5.,width,t.accent,9.,Face::Serif,"heading"),
-                "lead"=>add_style(&mut items,string(b,"text")?,body_size+3.,width,t.ink,14.,body_face,"text"),
-                "paragraph"|"body"=>add_style(&mut items,string(b,"text")?,body_size,width,t.ink,13.,body_face,"text"),
-                "bullet"=>add_text(&mut items,&format!("• {}",string(b,"text")?),body_size,width,t.ink,8.),
-                "quote"=>add_style(&mut items,&format!("“{}”",string(b,"text")?),body_size+2.,width,t.accent,14.,Face::Italic,"text"),
                 "formula"=>{
                     let text=string(b,"text")?.to_owned();
                     let fraction=match (b.get("numerator"),b.get("denominator")){
@@ -641,7 +703,6 @@ fn build(s:&Session,env:&Environment,o:&Value,width:f32,capacity:f32,t:Theme,c:&
                     let height=if fraction.is_some(){92.}else{58.};
                     items.push(Item::Formula(text,fraction,height));
                 }
-                "caption"=>add_text(&mut items,string(b,"text")?,body_size-3.,width,t.muted,12.),
                 "divider"=>items.push(Item::Rule),
                 "object"|"link"=>{
                     let (p,id)=string(b,"target")?.split_once('/').ok_or("E_SCOPE")?;
@@ -680,7 +741,7 @@ fn build(s:&Session,env:&Environment,o:&Value,width:f32,capacity:f32,t:Theme,c:&
                     let rows=data.as_array().ok_or("E_TYPE: records")?;
                     let headers=b["columns"].as_array().filter(|a|(1..=6).contains(&a.len())).ok_or("E_TYPE: table columns")?
                         .iter().map(|v|v.as_str().map(str::to_owned).ok_or("E_TYPE: column")).collect::<std::result::Result<Vec<_>,_>>()?;
-                    record_items(&mut items,&headers,rows,capacity,width,body_size,t);
+                    visit_record_items(&headers,rows,capacity,|item|{check(c)?;window.push(item)})?;
                 }
                 "columns"=>{
                     let parts=b["columns"].as_array().filter(|a|(2..=3).contains(&a.len())).ok_or("E_TYPE: editorial columns")?;
@@ -738,48 +799,43 @@ fn build(s:&Session,env:&Environment,o:&Value,width:f32,capacity:f32,t:Theme,c:&
                         let mut label=vec![];
                         add_text(&mut label,b["resultLabel"].as_str().unwrap_or("Result"),body_size-2.,width,t.muted,2.);
                         let label_height=label.iter().map(Item::height).sum::<f32>();
-                        let mut projection=vec![];
-                        result_items(&mut projection,b,result,width,(capacity-label_height).max(40.),body_size,t)?;
-                        let mut projected=projection.into_iter();
-                        if let Some(first)=projected.next(){
-                            let height=label_height+first.height();
-                            label.push(first);
-                            if height<=capacity{items.push(Item::Group(label,height));}else{items.extend(label);}
+                        if b["resultProjection"]=="records"{
+                            let headers=b["columns"].as_array().filter(|a|(1..=6).contains(&a.len())).ok_or("E_TYPE: result columns")?
+                                .iter().map(|v|v.as_str().map(str::to_owned).ok_or("E_TYPE: column")).collect::<std::result::Result<Vec<_>,_>>()?;
+                            let records=result.as_array().ok_or("E_TYPE: result records")?;
+                            window.extend(std::mem::take(&mut items))?;
+                            let mut prefix=Some(label);
+                            visit_record_items(&headers,records,(capacity-label_height).max(40.),|item|{
+                                check(c)?;
+                                if let Some(mut prefix)=prefix.take(){
+                                    let height=label_height+item.height();prefix.push(item);
+                                    if height<=capacity{window.push(Item::Group(prefix,height))}else{window.extend(prefix)}
+                                }else{window.push(item)}
+                            })?;
+                        }else{
+                            let mut projection=vec![];
+                            result_items(&mut projection,b,result,width,(capacity-label_height).max(40.),body_size,t)?;
+                            let mut projected=projection.into_iter();
+                            if let Some(first)=projected.next(){
+                                let height=label_height+first.height();
+                                label.push(first);
+                                if height<=capacity{items.push(Item::Group(label,height));}else{items.extend(label);}
+                            }
+                            items.extend(projected);
                         }
-                        items.extend(projected);
                     }
                 }
                 _=>return Err("E_CAPABILITY: unsupported publication block".into()),
             }
             Ok(())
         })();
-        if result.is_err(){add_text(&mut items,"This section is unavailable. See inspection for computational details.",body_size-2.,width,t.muted,8.);}
-        else if is_prose(&b["kind"]){mark_prose(s,o,&mut items[at..],&format!("/value/blocks/{i}/text"));}
-        if items.len()>16384{return Err("E_LIMIT: publication layout".into());}
-    }
-    let mut pages=vec![];let mut page:Vec<Item>=vec![];let mut used=0.;
-    let mut stream=items.into_iter().peekable();
-    while let Some(item)=stream.next(){
-        if page.is_empty()&&matches!(&item,Item::Gap(_)|Item::Rule){continue;}
-        let height=item.height();
-        // Keep a heading with its next line whenever both fit. Trailing padding
-        // does not occupy a page of its own.
-        let keep=if matches!(&item,Item::Text(_,_,_,_,_,"heading")|Item::Prose(_,_,_,_,_,"heading",_)){
-            stream.peek().map(Item::height).unwrap_or(0.)
-        }else{0.};
-        let needed=if height+keep<=capacity{height+keep}else{height};
-        if !page.is_empty()&&used+needed>capacity{
-            while matches!(page.last(),Some(Item::Gap(_)|Item::Rule)){page.pop();}
-            if !page.is_empty(){pages.push(std::mem::take(&mut page));}
-            used=0.;
-            if pages.len()>4096{return Err("E_LIMIT: publication pagination".into());}
+        if let Err(error)=result{
+            if b["kind"]=="table"||(b["kind"]=="tool"&&b["resultProjection"]=="records")||c.load(Ordering::Relaxed){return Err(error);}
+            items.truncate(at);add_text(&mut items,"This section is unavailable. See inspection for computational details.",body_size-2.,width,t.muted,8.);
         }
-        if page.is_empty()&&matches!(&item,Item::Gap(_)|Item::Rule){continue;}
-        used+=height;page.push(item);
+        window.extend(std::mem::take(&mut items))?;
     }
-    while matches!(page.last(),Some(Item::Gap(_)|Item::Rule)){page.pop();}
-    if !page.is_empty()||pages.is_empty(){pages.push(page);}
-    Ok(pages)
+    window.finish()
 }
 // Scientific samples have tightly spaced and sometimes coincident projected
 // points. Construct finite filled segments rather than delegating their
@@ -949,7 +1005,7 @@ pub(super) fn render(s:&Session,width:u32,height:u32,c:&AtomicBool)->Result<Fram
         if s.contents_open {
             f.text(x,43.,25.,"Contents",t.ink,span);
             f.semantic([x,15.,span,40.],"heading","Contents",None);
-            let mut y=62.;let mut sections=vec![];
+            let mut y=62.;
             if s.writable&&s.revision==s.root&&s.branch=="main"{
                 action_button(&mut f,[x,y,span,34.],"Request a modification",
                     json!({"method":"commandPrompt","expected":s.revision}),t);
@@ -961,21 +1017,32 @@ pub(super) fn render(s:&Session,width:u32,height:u32,c:&AtomicBool)->Result<Fram
                     action_button(&mut f,[x,y,span,34.],"Redo last change",json!({"method":"readerRedo","expected":s.revision}),t);y+=42.;
                 }
             }
-            for id in s.manifest["objects"].as_object().ok_or("E_SCHEMA")?.keys().take(4096){
+            let per=((h-y-92.)/40.).floor().max(1.) as usize;
+            let requested=s.publication_page;
+            let mut current=Vec::new();let mut selected=None;let mut last=Vec::new();let mut count=0usize;
+            for id in s.manifest["objects"].as_object().ok_or("E_SCHEMA")?.keys(){
                 check(c)?;
                 let o=s.package.object(&s.revision,id)?;
                 if o["type"]!="core:representation"{continue;}
                 let Some(title)=o["value"]["title"].as_str() else{continue};
-                sections.push((id.clone(),title.to_owned()));
+                let page=count/per;count=count.checked_add(1).ok_or("E_LIMIT: publication section count")?;
+                // Once the requested page is retained, count subsequent
+                // sections without storing their names or allocating pages.
+                if selected.is_none(){
+                    current.push((id.clone(),title.to_owned()));
+                    if current.len()==per{
+                        if page==requested{selected=Some(std::mem::take(&mut current));last.clear();}
+                        else{last=std::mem::take(&mut current);}
+                    }
+                }
             }
-            if sections.is_empty(){
+            if count==0{
                 f.text(x,85.,15.,"No authored sections.",t.muted,span);
                 footer(&mut f,x,span,h,t,None,s);return Ok(f);
             }
-            let per=((h-y-92.)/40.).floor().max(1.) as usize;
-            let total=sections.len().div_ceil(per);
-            let at=s.publication_page.min(total-1);
-            for (id,title) in sections.iter().skip(at*per).take(per){
+            let total=count.div_ceil(per);let at=requested.min(total-1);
+            let visible=selected.unwrap_or_else(||if current.is_empty(){last}else{current});
+            for (id,title) in &visible{
                 action_button(&mut f,[x,y,span,32.],title,json!({"method":"select","id":id}),t);y+=40.;
             }
             footer(&mut f,x,span,h,t,Some((at,total)),s);return Ok(f);
@@ -988,10 +1055,9 @@ pub(super) fn render(s:&Session,width:u32,height:u32,c:&AtomicBool)->Result<Fram
         }
         let env=s.env()?;
         let top=20.;let capacity=(h-top-68.).max(90.);
-        let pages=build(s,&env,object.as_ref().ok_or("E_INTERNAL")?,span,capacity,t,c)?;
-        let at=s.publication_page.min(pages.len()-1);
-        draw_items(s,&env,&mut f,&pages[at],x,top,span,t,c)?;
-        footer(&mut f,x,span,h,t,Some((at,pages.len())),s);
+        let (page,at,total)=build(s,&env,object.as_ref().ok_or("E_INTERNAL")?,span,capacity,t,c)?;
+        draw_items(s,&env,&mut f,&page,x,top,span,t,c)?;
+        footer(&mut f,x,span,h,t,Some((at,total)),s);
         return Ok(f);
     }
     // Existing specialist projections remain native; their presentation does not
@@ -1016,5 +1082,23 @@ fn add_fallback(f:&mut Frame,x:f32,w:f32,h:f32,t:Theme,empty:bool){
         let message=if empty{"This document is empty."}else{"No human-facing presentation was authored for this object."};
         f.text(x,82.,15.,message,t.muted,w);
         f.semantic([x,62.,w,28.],"text",message,None);
+    }
+}
+
+#[cfg(test)]
+mod publication_page_window_tests{
+    use super::*;
+    #[test]
+    fn retains_late_page_without_resident_offscreen_pages(){
+        let mut pages=PageWindow::new(4230,90.);
+        for i in 0..4500{pages.push(Item::Binding(format!("row{i}"),String::new(),None,72.)).unwrap();}
+        let (page,at,total)=pages.finish().unwrap();
+        assert_eq!((at,total),(4230,4500));
+        assert!(matches!(&page[..],[Item::Binding(label,_,_,_)] if label=="row4230"));
+        let mut past_end=PageWindow::new(9999,90.);
+        past_end.push(Item::Gap(8.)).unwrap();
+        for i in 0..3{past_end.push(Item::Binding(format!("row{i}"),String::new(),None,72.)).unwrap();}
+        let (page,at,total)=past_end.finish().unwrap();
+        assert_eq!((at,total),(2,3));assert!(matches!(&page[..],[Item::Binding(label,_,_,_)] if label=="row2"));
     }
 }

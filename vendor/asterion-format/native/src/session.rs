@@ -172,7 +172,7 @@ impl Session {
             }
         }
         let mut first=None;
-        for id in self.manifest["objects"].as_object().ok_or("E_SCHEMA")?.keys().take(4096){
+        for id in self.manifest["objects"].as_object().ok_or("E_SCHEMA")?.keys(){
             let o=self.package.object(&self.revision,id)?;
             if o["type"]!="core:representation" {continue;}
             if first.is_some(){

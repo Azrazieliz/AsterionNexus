@@ -1498,10 +1498,76 @@ internal object NexusDownloadV11Web : Adapter {
                 }
             }
         }
-        val landing=currentLocator(context,source,member,stop)
         val details=JSONObject(member.metadata)
         val publisherReferer=opt(details,"referer")?:opt(JSONObject(work.metadata),"workUrl")?:source.url
         require(safe(publisherReferer)&&AdaptiveProviderUrl.sameProvider(source.url,publisherReferer))
+        val part=File(destination.parentFile,destination.name+".download.part")
+        val journal=File(destination.parentFile,destination.name+".download.pin")
+        val receivedJournal=File(destination.parentFile,destination.name+".received")
+        val verified=File(destination.parentFile,destination.name+".verified")
+        require(listOf(part,journal,receivedJournal,verified).all{it.canonicalFile==it.absoluteFile})
+        // If an already selected direct member has an independent exact
+        // publisher SHA AND extent, a complete private file proves the same
+        // selected bytes without re-resolving a URL or re-probing a provider.
+        // This is deliberately separate from weak local-only sidecars and
+        // manifest/share/dependency/refresh paths with additional authority.
+        val declaredSha=GalleryV11RangePolicy.digest(member.sha256)
+        val declaredBytes=member.bytes?.takeIf{it>0}
+        if(member.method=="direct"&&declaredSha!=null&&declaredBytes!=null&&safe(member.url)&&
+            (!com.azrael.pixivdumpsync.ProviderRetirement.isRetired(member.url)||allowRetiredOriginal(member.url))){
+            val complete=if(destination.isFile)destination else part.takeIf{it.isFile}
+            if(complete!=null&&complete.length()==declaredBytes&&hash(complete,stop)==declaredSha){
+                val selectedKind=kind(member.mime)
+                if(member.mime=="text/plain")NexusDownloadV11WrittenText.verify(complete,stop)
+                else if(member.mime in NexusDownloadV11WrittenProse.mimes){
+                    require(work.module=="Books"&&JSONObject(work.metadata).optString("bookFormat")=="written"&&
+                        NexusDownloadV11WrittenProse.matches(member.name,member.mime))
+                    NexusDownloadV11WrittenProse.verify(complete,member.mime,stop)
+                }else{
+                    // Read actual format evidence from the existing complete
+                    // bytes, rather than manufacturing a network probe receipt.
+                    val prefix=ByteArray(minOf(declaredBytes,AdaptiveProviderTransport.PROBE_BYTES.toLong()).toInt())
+                    complete.inputStream().use{input->
+                        var offset=0
+                        while(offset<prefix.size){
+                            active(stop);val n=input.read(prefix,offset,prefix.size-offset)
+                            if(n<=0)throw IOException("Completed private original changed during format verification")
+                            offset+=n
+                        }
+                    }
+                    var width:Int?=null;var height:Int?=null
+                    if(selectedKind!=MediaKind.FILE){
+                        OriginalPayloadVerifier.verify(selectedKind,declaredBytes,prefix,prefix.size)
+                        val detected=OriginalPayloadVerifier.detectedMime(prefix,declaredBytes)
+                        if(selectedKind==MediaKind.IMAGE){
+                            val bounds=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true}
+                            android.graphics.BitmapFactory.decodeFile(complete.path,bounds)
+                            require(bounds.outWidth>0&&bounds.outHeight>0&&
+                                (bounds.outMimeType?:detected)==member.mime)
+                            width=bounds.outWidth;height=bounds.outHeight
+                            details.optInt("width",0).takeIf{it>0}?.let{require(width==it)}
+                            details.optInt("height",0).takeIf{it>0}?.let{require(height==it)}
+                        }else require(detected==member.mime||member.mime=="application/x-archive"&&selectedKind==MediaKind.ARCHIVE&&
+                            detected!=null&&kind(detected)==MediaKind.ARCHIVE)
+                    }
+                    val exactMedia=MediaRef(SourceId.ADAPTIVE,member.id,work.id,details.optInt("index"),member.url,member.url,publisherReferer,
+                        member.mime,selectedKind,expectedOriginalWidth=width,expectedOriginalHeight=height,expectedOriginalBytes=declaredBytes)
+                    val password=if(work.module=="Cosplays"&&selectedKind==MediaKind.ARCHIVE)
+                        opt(details,"publisherArchivePassword")?:opt(meta(source),"archivePassword") else null
+                    verifyPayload(complete,if(member.mime in subtitleTypes)null else exactMedia,member.mime,stop,password)
+                }
+                active(stop)
+                if(complete==part){
+                    require(!destination.exists())
+                    writeReceipt(verified,JSONObject().put("member",member.id).put("bytes",declaredBytes)
+                        .put("sha256",declaredSha).put("publisherShaVerified",true))
+                    atomically(part,destination)
+                }
+                android.util.AtomicFile(journal).delete();android.util.AtomicFile(receivedJournal).delete()
+                return destination
+            }
+        }
+        val landing=currentLocator(context,source,member,stop)
         val dependency=member.method=="exact-package-dependency"
         if(dependency)require(NexusDownloadV11Specialist.exactDependency(source,work,member)){"Unbound package dependency declaration"}
         val mediaType=member.mime
@@ -1587,9 +1653,7 @@ internal object NexusDownloadV11Web : Adapter {
             }
             throw IOException("Existing unverified destination requires separate staging recovery")
         }
-        val part=File(destination.parentFile,destination.name+".download.part")
-        val journal=File(destination.parentFile,destination.name+".download.pin")
-        val ready=readReceipt(File(destination.parentFile,destination.name+".verified"))
+        val ready=readReceipt(verified)
         if(part.isFile&&ready!=null&&ready.optString("member")==member.id&&ready.optLong("bytes")==part.length()&&
             ready.optString("sha256")==hash(part,stop)&&(expected==null||expected==part.length())&&
             (resolution?.expectedMd5==null||ready.optString("publisherMd5").equals(resolution.expectedMd5,true))&&
@@ -1601,7 +1665,6 @@ internal object NexusDownloadV11Web : Adapter {
         // checkpoint, not a finished or published original. Retain it before
         // asset/archive verification so an interruption there never repeats
         // a complete non-range transfer. Bind the exact catalogue revision.
-        val receivedJournal=File(destination.parentFile,destination.name+".received")
         val binding=digest(JSONObject().put("source",source.id).put("work",work.id)
             .put("edition",work.edition).put("member",member.id).put("url",member.url)
             .put("metadata",member.metadata).put("method",member.method).put("mime",member.mime)
@@ -1645,30 +1708,78 @@ internal object NexusDownloadV11Web : Adapter {
         // a new attempt, including a newly resumed valid prefix.
         android.util.AtomicFile(receivedJournal).delete()
         val retained=readReceipt(journal)
+        // A digest-only resume may use only the independently declared
+        // complete member extent, never the size inferred by a probe.
+        val exactWholeSha=declaredSha?.takeIf{declaredBytes!=null&&declaredBytes==expected}
         var prefixDigest:MessageDigest?=null
-        val pin=retained?.takeIf{part.isFile&&it.optString("member")==member.id&&it.optLong("offset") in 1L..part.length()}
+        var prefixSeal:String?=null
+        fun writePin(pin:GalleryV11RangePin,sha:String){
+            writeReceipt(journal,JSONObject().put("schema","nexus-v11-range/2").put("binding",binding)
+                .put("member",member.id).put("offset",pin.offset).put("total",pin.total)
+                .put("etag",pin.etag?:JSONObject.NULL).put("urlHash",pin.urlHash)
+                .put("wholeSha256",pin.wholeSha256?:JSONObject.NULL).put("sha256",sha))
+        }
+        val retainedPin=retained?.takeIf{part.isFile&&it.optString("member")==member.id&&it.optLong("offset") in 1L..part.length()}
             ?.let{row->
-                val pinned=GalleryRangePin(row.getLong("offset"),row.getLong("total"),row.getString("etag"),row.getString("urlHash"))
-                if(!GalleryRangePolicy.strong(pinned.etag)||pinned.offset !in 1L until pinned.total||
+                val legacy=row.optString("schema").isEmpty()
+                val bound=row.optString("schema")=="nexus-v11-range/2"&&row.optString("binding")==binding
+                // Old receipts do not bind the exact catalogue revision.
+                // They are usable only when the currently declared digest
+                // or current strong tag independently confirms that revision.
+                val tag=opt(row,"etag")?.takeIf(GalleryRangePolicy::strong)
+                val oldIdentity=legacy&&((exactWholeSha!=null&&declaredBytes==row.optLong("total"))||
+                    (tag!=null&&tag==media.observedTag&&expected==row.optLong("total")))
+                if(!bound&&!oldIdentity)return@let null
+                val recordedDigest=GalleryV11RangePolicy.digest(opt(row,"wholeSha256"))
+                if(!legacy&&recordedDigest!=null&&recordedDigest!=exactWholeSha)return@let null
+                val pinned=GalleryV11RangePin(row.optLong("offset"),row.optLong("total"),tag,row.optString("urlHash"),
+                    if(legacy)exactWholeSha else recordedDigest)
+                if(!GalleryV11RangePolicy.valid(pinned)||pinned.offset !in 1L until pinned.total||
                     (expected!=null&&pinned.total!=expected)||(media.observedTag!=null&&media.observedTag!=pinned.etag))null
                 else{
                     val state=hashPrefix(part,pinned.offset,stop)
                     val check=checkpointHash(state)
-                    if((check?:hex(state.digest()))!=row.getString("sha256"))null
+                    if((check?:hex(state.digest()))!=row.optString("sha256"))null
                     else{
                         prefixDigest=if(check!=null)state else hashPrefix(part,pinned.offset,stop)
-                        // A process death may leave an unjournaled suffix.
-                        // Retain every previously sealed byte, discard only
-                        // the unverified suffix of this disposable staging.
+                        prefixSeal=row.getString("sha256")
+                        // Crash recovery discards only the unsealed suffix.
                         RandomAccessFile(part,"rw").use{it.setLength(pinned.offset);it.fd.sync()}
                         pinned
                     }
                 }
             }
-        var resumePin:GalleryRangePin?=null
+        var pin=retainedPin
         var receivedSha:String?=null
-        try{
-            worker.open(media,pin).use{response->
+        // Each positively advancing bounded 206 consumes its actual byte
+        // interval. A transport inspection/work window can stop the loop,
+        // but the last sealed offset remains durable for a later agent wake.
+        // A genuinely non-ranging 200 replacement always starts at zero.
+        var restarted=false
+        while(receivedSha==null){
+            active(stop)
+            val requestedPin=pin
+            val response=try{worker.openV11(media,requestedPin)}catch(e:HttpStatusException){
+                if(requestedPin!=null&&!restarted&&e.code==416){
+                    restarted=true;pin=null;prefixDigest=null;prefixSeal=null
+                    // Keep the old private bytes until a replacement passes
+                    // format/extent checks; do not send the refused range again.
+                    android.util.AtomicFile(journal).delete()
+                    continue
+                }
+                throw e
+            }
+            val window=requestedPin?.let{GalleryV11RangePolicy.window(it,response)}
+            if(response.statusCode!=200&&window==null){
+                response.close()
+                if(requestedPin!=null&&!restarted){
+                    restarted=true;pin=null;prefixDigest=null;prefixSeal=null
+                    android.util.AtomicFile(journal).delete()
+                    continue
+                }
+                throw IOException("Original returned an unverified partial response")
+            }
+            response.use{
                 active(stop)
                 if(textPayload)require(response.contentType.orEmpty().lowercase(Locale.ROOT) in setOf("text/plain","application/octet-stream","")){
                     "Selected written original returned another content type"
@@ -1677,61 +1788,91 @@ internal object NexusDownloadV11Web : Adapter {
                     "Selected standalone document returned another content type"
                 }
                 if(dependency)require(!response.contentType.orEmpty().startsWith("text/html",true)){"Dependency provider returned a page rather than an original"}
-                val append=pin!=null&&GalleryRangePolicy.matches(pin,response)
-                require(response.statusCode==200||append){"Original returned an unverified partial response"}
-                val total=if(append)checkNotNull(pin).total else expected?:response.contentLength.takeIf{it>0}
+                val append=window!=null
+                val total=if(append)checkNotNull(requestedPin).total else expected?:response.contentLength.takeIf{it>0}
                 if(total!=null&&response.statusCode==200&&response.contentLength>=0)require(response.contentLength==total)
-                val begin=if(append)checkNotNull(pin).offset else 0L
+                val begin=window?.begin?:0L
+                val end=window?.endExclusive?:total
                 val effectiveTotal=total?:-1L
                 if(total!=null)GalleryRangePolicy.requireSpace(destination.parentFile!!.usableSpace,total-begin,if(append)0 else part.length())
-                resumePin=if(append)pin else total?.let{GalleryRangePolicy.newPin(response,it)}
+                val validator=if(append)requestedPin else total?.let{GalleryV11RangePolicy.newPin(response,it,exactWholeSha)}
                 if(!append&&textPayload)NexusDownloadV11WrittenText.replacement(response.input,effectiveTotal,stop)
                 else if(!append&&!subtitle&&!dependency&&!standalonePayload)GalleryRangePolicy.replacementPrefix(response.input,effectiveTotal,mediaKind,
                     AdaptiveFileFormat.fromMime(media.mimeHint),{active(stop)})
-                if(!append)journal.delete()
+                if(!append)android.util.AtomicFile(journal).delete()
                 RandomAccessFile(part,"rw").use{out->
                     if(!append)out.setLength(0)
                     out.seek(begin);val buffer=ByteArray(256*1024);var bytes=begin;var sealed=begin
                     val running=if(append)checkNotNull(prefixDigest) else MessageDigest.getInstance("SHA-256")
-                    fun checkpoint(){
-                        val validator=resumePin?:return
-                        if(bytes<=sealed||bytes>=validator.total)return
-                        val digest=checkpointHash(running)?:return
+                    val initialSeal=if(append)checkNotNull(prefixSeal)else null
+                    var checkpointedSha=initialSeal
+                    var invalidInterval=false
+                    fun rejectInterval(message:String):Nothing{
+                        // Explicitly malformed transport intervals cannot
+                        // replace the previous complete range boundary. An
+                        // interruption is different: its proven prefix may
+                        // retain periodic resume checkpoints.
+                        invalidInterval=true
+                        if(append){
+                            out.setLength(begin);out.fd.sync()
+                            writePin(checkNotNull(requestedPin),checkNotNull(initialSeal))
+                        }else android.util.AtomicFile(journal).delete()
+                        throw IOException(message)
+                    }
+                    fun checkpoint(recompute:Boolean=false){
+                        val receiptPin=validator?:return
+                        if(bytes<=sealed||bytes>=receiptPin.total)return
+                        val digest=checkpointHash(running)?:if(recompute){
+                            // The ordinary SHA provider normally supports a
+                            // clone. A complete bounded window must still be
+                            // resumable on a provider without that capability.
+                            out.fd.sync();hex(hashPrefix(part,bytes,stop).digest())
+                        }else return
                         out.fd.sync()
-                        writeReceipt(journal,JSONObject().put("member",member.id).put("offset",bytes)
-                            .put("total",validator.total).put("etag",validator.etag).put("urlHash",validator.urlHash).put("sha256",digest))
-                        sealed=bytes
+                        writePin(receiptPin.copy(offset=bytes),digest)
+                        sealed=bytes;checkpointedSha=digest
                     }
                     try{
                         while(true){
                             active(stop)
                             val n=response.input.read(buffer);if(n<0)break;if(n==0)continue
                             if(total==null)GalleryRangePolicy.requireSpace(destination.parentFile!!.usableSpace,n.toLong())
-                            bytes=Math.addExact(bytes,n.toLong())
-                            if(total!=null&&bytes>total)throw IOException("Original exceeds its proven extent")
-                            out.write(buffer,0,n);running.update(buffer,0,n)
+                            val next=Math.addExact(bytes,n.toLong())
+                            if(end!=null&&next>end)rejectInterval("Original response exceeds its proven byte interval")
+                            out.write(buffer,0,n);running.update(buffer,0,n);bytes=next
                             if(bytes-sealed>=8L*1024*1024)checkpoint()
                         }
                         out.fd.sync()
-                        require(bytes>0&&(total==null||bytes==total)){"Original ended before its proven extent"}
-                        val sha=hex(running.digest())
-                        writeReceipt(receivedJournal,JSONObject().put("binding",binding).put("bytes",bytes)
-                            .put("sha256",sha).put("observedTag",media.observedTag).put("publisherMd5",resolution?.expectedMd5.orEmpty()))
-                        receivedSha=sha
-                        // No need to seal a prefix after complete EOF.
-                        sealed=bytes
-                    }finally{checkpoint()}
+                        if(bytes<=begin||end!=null&&bytes!=end)
+                            rejectInterval("Original response ended before its proven byte interval")
+                        if(total!=null&&bytes<total){
+                            // Exact bounded EOF, not whole original EOF.
+                            require(append&&validator!=null)
+                            checkpoint(recompute=true)
+                            require(sealed==bytes){"Bounded original range could not be sealed"}
+                            pin=checkNotNull(validator).copy(offset=bytes)
+                            prefixDigest=running;prefixSeal=checkNotNull(checkpointedSha)
+                        }else{
+                            val sha=hex(running.digest())
+                            writeReceipt(receivedJournal,JSONObject().put("binding",binding).put("bytes",bytes)
+                                .put("sha256",sha).put("observedTag",media.observedTag).put("publisherMd5",resolution?.expectedMd5.orEmpty()))
+                            receivedSha=sha
+                            // No need to seal a prefix after complete EOF.
+                            sealed=bytes
+                        }
+                    }catch(e:java.net.ProtocolException){
+                        if(!stop()&&!Thread.currentThread().isInterrupted)
+                            rejectInterval("Original response violated its proven HTTP interval")
+                        throw e
+                    }finally{if(!invalidInterval)checkpoint()}
                 }
             }
-            // The streamed SHA already covered every original byte,
-            // including the independently rehashed sealed resume prefix.
-            // Ordinary staging still re-verifies payload and custody.
-            return finishReceived(checkNotNull(receivedSha))
-        }catch(e:Exception){
-            // Exact durable checkpoints were sealed while the output was
-            // open. Never reinterpret an unsealed tail after a failure.
-            throw e
         }
+        // The complete streamed SHA covers every original byte, including
+        // the independently rehashed durable prefix. No bounded range was
+        // presented as an original. Ordinary format, full member digest and
+        // custody verification still run before the caller may publish.
+        return finishReceived(checkNotNull(receivedSha))
     }
 
     internal data class Segment(val url:String,val seconds:Double)
