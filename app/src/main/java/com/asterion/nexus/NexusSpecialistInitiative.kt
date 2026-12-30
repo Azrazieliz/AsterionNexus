@@ -49,36 +49,54 @@ internal object NexusSpecialistInitiative {
 
     internal data class Previous(val key:String,val failed:Boolean,val sourceNamespaces:Set<String>,val controls:Set<String> = emptySet())
 
-    /**
-     * Explore unused reusable conditions first, then rotate the least observed
-     * independent alternatives. Prior failures lower priority without
-     * forbidding genuinely new native seeds. This is coverage/novelty scheduling,
-     * not a technical measure masquerading as artistic merit.
-     * No Cartesian materialization of a large Knowledge library.
-     */
-    internal fun select(profile:String,producer:String,rows:List<JSONObject>,history:List<Previous>,
-                        direction:String?,seed:String):List<JSONObject>?{
+    // An indexed history can be queried for each actual candidate without
+    // materializing the owner's cumulative original projects in memory.
+    internal interface HistoryLookup{
+        fun direction(key:String):Pair<Long,Long> // exact uses and unfinished uses
+        fun source(namespace:String):Long
+        fun control(term:String):Long
+    }
+    private fun listHistory(history:List<Previous>):HistoryLookup{
         val use=history.flatMap{it.sourceNamespaces}.groupingBy{it}.eachCount()
+        val controls=history.flatMap{it.controls}.groupingBy{it}.eachCount()
         val repeated=history.groupingBy{it.key}.eachCount()
         val failed=history.filter{it.failed}.groupingBy{it.key}.eachCount()
-        val sorted=rows.sortedWith(compareBy<JSONObject>{use[it.getString("namespace")]?:0}
-            .thenBy{p.digest(seed+"/"+it.getString("namespace"))})
-        val style=sorted.firstOrNull{it.getString("profile")=="K04"}
-        // A style is a transferable treatment; it is not a second Theme or
-        // Character. Body-specific motion is excluded by admission above.
-        val pairs=sequence {
-            yield(emptyList<JSONObject>())
-            for(row in sorted){
-                yield(listOf(row))
-                if(style!=null&&row.getString("profile")=="K03"&&profile in setOf("E01","E02"))yield(listOf(row,style))
+        return object:HistoryLookup{
+            override fun direction(key:String)=(repeated[key]?:0).toLong() to (failed[key]?:0).toLong()
+            override fun source(namespace:String)=(use[namespace]?:0).toLong()
+            override fun control(term:String)=(controls[term]?:0).toLong()
+        }
+    }
+    private data class Rank(val repeated:Long,val failed:Long,val use:Long,val size:Int,val tie:String)
+    private val rankOrder=compareBy<Rank>{it.repeated}.thenBy{it.failed}.thenBy{it.use}.thenByDescending{it.size}.thenBy{it.tie}
+    private fun selectStreaming(profile:String,producer:String,visit:((JSONObject)->Unit)->Unit,history:HistoryLookup,
+                                direction:String?,seed:String):List<JSONObject>{
+        var winner=emptyList<JSONObject>();var best:Rank?=null
+        fun offer(rows:List<JSONObject>){
+            val key=historyKey(profile,producer,rows,direction);val counts=history.direction(key)
+            val usage=rows.fold(0L){n,row->Math.addExact(n,history.source(row.getString("namespace")))}
+            val rank=Rank(counts.first,counts.second,usage,rows.size,p.digest(seed+"/"+key))
+            if(best==null||rankOrder.compare(rank,checkNotNull(best))<0){best=rank;winner=rows}
+        }
+        offer(emptyList());var style:JSONObject?=null;var styleUse=Long.MAX_VALUE;var styleTie=""
+        visit{row->
+            offer(listOf(row))
+            if(row.getString("profile")=="K04"){
+                val ns=row.getString("namespace");val count=history.source(ns);val tie=p.digest(seed+"/"+ns)
+                if(style==null||count<styleUse||count==styleUse&&tie<styleTie){style=row;styleUse=count;styleTie=tie}
             }
         }
-        return pairs.minWithOrNull(compareBy<List<JSONObject>>{repeated[historyKey(profile,producer,it,direction)]?:0}
-                .thenBy{failed[historyKey(profile,producer,it,direction)]?:0}
-                .thenBy{it.sumOf{row->use[row.getString("namespace")]?:0}}
-                .thenByDescending{it.size}
-                .thenBy{p.digest(seed+"/"+historyKey(profile,producer,it,direction))})
+        // Retain the independent least-observed Style and visit Themes a
+        // second time. This is not a permanently capped or Cartesian list;
+        // every current eligible standalone or Theme+selectedStyle competes.
+        if(profile in setOf("E01","E02"))style?.let{treatment->visit{row->
+            if(row.getString("profile")=="K03")offer(listOf(row,treatment))
+        }}
+        return winner
     }
+    internal fun select(profile:String,producer:String,rows:List<JSONObject>,history:List<Previous>,
+                        direction:String?,seed:String):List<JSONObject> =
+        selectStreaming(profile,producer,{visit->rows.forEach(visit)},listHistory(history),direction,seed)
 
     /** Consume the existing conclusion authority without independently
      * rating anything or requiring another specialist to explain it. */
@@ -124,11 +142,12 @@ internal object NexusSpecialistInitiative {
         val a=composition(c,pin,signal)?.getJSONObject("observation")?.getJSONArray("trainedVocabulary")?:return emptySet()
         return (0 until a.length()).map(a::getString).toSet()
     }
-    internal fun chooseControls(vocabulary:List<String>,history:List<Previous>,seed:String):List<String>{
-        val use=history.flatMap{it.controls}.groupingBy{it}.eachCount()
+    internal fun chooseControls(vocabulary:List<String>,history:List<Previous>,seed:String):List<String> =
+        chooseControls(vocabulary,listHistory(history),seed)
+    private fun chooseControls(vocabulary:List<String>,history:HistoryLookup,seed:String):List<String>{
         return vocabulary.distinct().filter{it.substringBeforeLast(' ') in axes}
             .groupBy{it.substringBeforeLast(' ')}.toSortedMap().values.map{values->
-                values.minWithOrNull(compareBy<String>{use[it]?:0}.thenBy{p.digest(seed+"/"+it)})!!
+                values.minWithOrNull(compareBy<String>{history.control(it)}.thenBy{p.digest(seed+"/"+it)})!!
             }
     }
 
@@ -208,18 +227,19 @@ internal object NexusSpecialistInitiative {
     }
 
     fun plan(c:Context,profile:String,producer:NexusPrivateReviewSource.Binding,project:String?,seed:String,
-             direction:String?,history:List<Previous>,signal:CancellationSignal,continuity:JSONObject?=null,character:JSONObject?=null):JSONObject?{
+             direction:String?,history:HistoryLookup,signal:CancellationSignal,continuity:JSONObject?=null,character:JSONObject?=null):JSONObject?{
         if(!supports(profile)||producer.profile!=profile)return null
         signal.throwIfCanceled()
         // The metadata frontier does not open all K01/K05/native packages.
         // Selected exact closures are opened by the existing production entry.
         val visualContinuity=continuity!=null&&profile in setOf("E01","E02")
         if(character!=null)require(continuity==null&&compatible(character,profile,project)&&character.getString("profile")=="K01")
-        val choices=if(profile=="E05"||visualContinuity||character!=null)emptyList()else NexusKnowledgeFiles.reusableInitiativeHeads(c,signal)
-            .filter{compatible(it,profile,project)}
         // A visual continuity direction is independently observed in the
         // earlier exact result, not a simultaneous guessed Theme or Style.
-        val selected=if(character!=null)listOf(character)else if(visualContinuity)emptyList()else select(profile,producer.sha,choices,history,direction,seed)?:return null
+        val selected=if(character!=null)listOf(character)else if(visualContinuity||profile=="E05")emptyList()else
+            selectStreaming(profile,producer.sha,{visit->NexusKnowledgeFiles.visitReusableInitiativeHeads(c,signal){row->
+                if(compatible(row,profile,project))visit(row)
+            }},history,direction,seed)
         val measured=if(profile in setOf("E01","E02")&&selected.isEmpty()&&(direction.isNullOrBlank()||visualContinuity))composition(c,producer,signal)else null
         val vocabulary=measured?.getJSONObject("observation")?.getJSONArray("trainedVocabulary")
         val exposed=vocabulary?.let{a->List(a.length(),a::getString)}.orEmpty()

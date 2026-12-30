@@ -281,15 +281,25 @@ internal object NexusKnowledgeFiles {
     /** Cheap reusable-condition discovery for independent specialist
      * initiative. No model, original-media or unrelated Artist inspection
      * is needed here; ordinary production reopens each selected closure. */
-    internal fun reusableInitiativeHeads(c:Context,signal:CancellationSignal):List<JSONObject> =
-        root(c).listFiles().orEmpty().filter{it.isDirectory&&it.canonicalFile==it&&p.sha.matches(it.name)}.mapNotNull{dir->
-            signal.throwIfCanceled()
-            try{selected(c,dir)?.takeIf{it.optString("profile") in setOf("K03","K04","K06")&&
-                !it.optBoolean("subordinateStyleStudy")&&!it.optBoolean("workingK07")}}
-            catch(cancel:android.os.OperationCanceledException){throw cancel}
-            catch(stop:java.io.InterruptedIOException){throw stop}
-            catch(_:Exception){signal.throwIfCanceled();null}
+    internal fun visitReusableInitiativeHeads(c:Context,signal:CancellationSignal,visit:(JSONObject)->Unit){
+        val directory=root(c);if(!directory.isDirectory)return
+        // Java DirectoryStream does not allocate all namespace paths merely
+        // to select one reusable condition. Each exact current head is visited.
+        java.nio.file.Files.newDirectoryStream(directory.toPath()).use{entries->
+            for(entry in entries){
+                signal.throwIfCanceled();val dir=entry.toFile()
+                if(!dir.isDirectory||dir.canonicalFile!=dir||!p.sha.matches(dir.name))continue
+                val row=try{selected(c,dir)?.takeIf{it.optString("profile") in setOf("K03","K04","K06")&&
+                    !it.optBoolean("subordinateStyleStudy")&&!it.optBoolean("workingK07")}}
+                catch(cancel:android.os.OperationCanceledException){throw cancel}
+                catch(stop:java.io.InterruptedIOException){throw stop}
+                catch(_:Exception){signal.throwIfCanceled();null}
+                row?.let(visit)
+            }
         }
+    }
+    internal fun reusableInitiativeHeads(c:Context,signal:CancellationSignal):List<JSONObject> =
+        buildList{visitReusableInitiativeHeads(c,signal){add(it)}}
     fun entries(c:Context,signal:CancellationSignal=CancellationSignal(),unavailable:()->Unit={}):List<JSONObject> =
         root(c).listFiles().orEmpty().filter{it.isDirectory&&it.canonicalFile==it&&p.sha.matches(it.name)}.mapNotNull{dir->
             signal.throwIfCanceled()

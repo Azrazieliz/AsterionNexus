@@ -28,7 +28,7 @@ internal object NexusOriginalInitiative {
     private val p=NexusCorpusProtocol
     private val profiles=listOf("E07","E01","E05","E03","E02","E04","E06")
     private val terminal=setOf("finished","unfinished","withdrawn")
-    private class Store(c:Context):SQLiteOpenHelper(c,"nexus-original-initiative.db",null,5){
+    private class Store(c:Context):SQLiteOpenHelper(c,"nexus-original-initiative.db",null,6){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE work(id TEXT PRIMARY KEY,profile TEXT NOT NULL,project TEXT,phase TEXT NOT NULL,due INTEGER NOT NULL,updated INTEGER NOT NULL,body TEXT NOT NULL)")
             db.execSQL("CREATE INDEX work_due ON work(phase,due,updated)")
@@ -54,8 +54,24 @@ internal object NexusOriginalInitiative {
             db.execSQL("CREATE TABLE IF NOT EXISTS specialist_directions(work TEXT PRIMARY KEY,profile TEXT NOT NULL,direction TEXT NOT NULL,sources TEXT NOT NULL,phase TEXT NOT NULL,output_sha TEXT)")
             db.execSQL("CREATE INDEX IF NOT EXISTS specialist_direction_profile ON specialist_directions(profile,direction)")
             db.execSQL("CREATE INDEX IF NOT EXISTS specialist_direction_output ON specialist_directions(profile,output_sha)")
+            val indexed=db.rawQuery("PRAGMA table_info(specialist_directions)",null).use{r->
+                var found=false;while(r.moveToNext())if(r.getString(1)=="source_indexed")found=true;found
+            }
+            if(!indexed)db.execSQL("ALTER TABLE specialist_directions ADD COLUMN source_indexed INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("CREATE INDEX IF NOT EXISTS specialist_direction_pending ON specialist_directions(profile,source_indexed,work)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS specialist_source_uses(work TEXT NOT NULL,profile TEXT NOT NULL,source TEXT NOT NULL,PRIMARY KEY(work,source))")
+            db.execSQL("CREATE INDEX IF NOT EXISTS specialist_source_counts ON specialist_source_uses(profile,source)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS specialist_source_summary(profile TEXT NOT NULL,source TEXT NOT NULL,uses INTEGER NOT NULL CHECK(uses>=0),PRIMARY KEY(profile,source))")
+            db.execSQL("""CREATE TRIGGER IF NOT EXISTS specialist_source_add AFTER INSERT ON specialist_source_uses BEGIN
+                INSERT OR IGNORE INTO specialist_source_summary(profile,source,uses) VALUES(NEW.profile,NEW.source,0);
+                UPDATE specialist_source_summary SET uses=uses+1 WHERE profile=NEW.profile AND source=NEW.source;
+                END""")
+            db.execSQL("""CREATE TRIGGER IF NOT EXISTS specialist_source_remove AFTER DELETE ON specialist_source_uses BEGIN
+                UPDATE specialist_source_summary SET uses=uses-1 WHERE profile=OLD.profile AND source=OLD.source;
+                DELETE FROM specialist_source_summary WHERE profile=OLD.profile AND source=OLD.source AND uses=0;
+                END""")
         }
-        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){require(oldVersion in 1..4&&newVersion==5);failures(db);designOffers(db);visualSources(db);specialistDirections(db)}
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){require(oldVersion in 1..5&&newVersion==6);failures(db);designOffers(db);visualSources(db);specialistDirections(db)}
     }
     private fun <T> read(c:Context,block:(SQLiteDatabase)->T):T{
         val store=Store(c.applicationContext)
@@ -87,6 +103,15 @@ internal object NexusOriginalInitiative {
             db.execSQL("CREATE INDEX IF NOT EXISTS finished_rig_cycle_due ON finished_rig_cycle_issuance(done,not_before)")
             db.execSQL("INSERT OR IGNORE INTO finished_rig_cycle_issuance(work) SELECT work FROM finished_rig_observations WHERE done=1 AND receipt IS NOT NULL")
         }
+    }
+    private fun indexSpecialistSources(db:SQLiteDatabase,work:String,profile:String,raw:String){
+        val sources=JSONArray(raw);db.delete("specialist_source_uses","work=?",arrayOf(work))
+        for(i in 0 until sources.length()){
+            val source=sources.getString(i)
+            if(p.uuid.matches(source)||source.startsWith("control:"))db.execSQL(
+                "INSERT OR IGNORE INTO specialist_source_uses(work,profile,source) VALUES(?,?,?)", arrayOf(work,profile,source))
+        }
+        db.execSQL("UPDATE specialist_directions SET source_indexed=1 WHERE work=? AND profile=? AND sources=?",arrayOf(work,profile,raw))
     }
     private fun saveRow(db:SQLiteDatabase,work:JSONObject){
         work.put("updated",System.currentTimeMillis())
@@ -183,11 +208,15 @@ internal object NexusOriginalInitiative {
                 proposal.getString("seed")==work.getString("id")&&p.sha.matches(proposal.getString("directionKey")))
             val sources=proposal.getJSONArray("sources")
             val terms=proposal.optJSONObject("composition")?.getJSONArray("terms")?:JSONArray()
-            db.execSQL("INSERT OR REPLACE INTO specialist_directions(work,profile,direction,sources,phase,output_sha) VALUES(?,?,?,?,?,?)",
-                arrayOf(work.getString("id"),work.getString("profile"),proposal.getString("directionKey"),
-                    JSONArray((0 until sources.length()).map{sources.getJSONObject(it).getString("namespace")}+
-                        (0 until terms.length()).map{"control:"+terms.getString(it)}).toString(),work.getString("phase"),
-                    work.optJSONObject("result")?.optString("sha")?.takeIf(p.sha::matches)))
+            val id=work.getString("id");val profile=work.getString("profile")
+            val raw=JSONArray((0 until sources.length()).map{sources.getJSONObject(it).getString("namespace")}+
+                (0 until terms.length()).map{"control:"+terms.getString(it)}).toString()
+            val indexed=db.rawQuery("SELECT 1 FROM specialist_directions WHERE work=? AND profile=? AND sources=? AND source_indexed=1",
+                arrayOf(id,profile,raw)).use{it.moveToFirst()}
+            db.execSQL("INSERT OR REPLACE INTO specialist_directions(work,profile,direction,sources,phase,output_sha,source_indexed) VALUES(?,?,?,?,?,?,?)",
+                arrayOf(id,profile,proposal.getString("directionKey"),raw,work.getString("phase"),
+                    work.optJSONObject("result")?.optString("sha")?.takeIf(p.sha::matches),if(indexed)1 else 0))
+            if(!indexed)indexSpecialistSources(db,id,profile,raw)
         }
         require(db.insertWithOnConflict("work",null,values,SQLiteDatabase.CONFLICT_REPLACE)>=0)
         if(work.getString("phase")=="finished"&&work.has("characterDesign"))
@@ -792,15 +821,34 @@ internal object NexusOriginalInitiative {
         return read(c){rows(it,"phase='finished' AND updated>?",arrayOf(after.toString()),limit=limit.toString())}
     }
 
-    private fun specialistHistory(c:Context,profile:String)=read(c){db->
-        db.rawQuery("SELECT direction,sources,phase FROM specialist_directions WHERE profile=?",arrayOf(profile)).use{r->
-            buildList{while(r.moveToNext()){
-                val a=JSONArray(r.getString(1))
-                val sources=(0 until a.length()).map(a::getString)
-                add(NexusSpecialistInitiative.Previous(r.getString(0),r.getString(2)=="unfinished",sources.filter(p.uuid::matches).toSet(),
-                    sources.filter{it.startsWith("control:")}.map{it.removePrefix("control:")}.toSet()))
-            }}
-        }
+    private fun <T> withSpecialistHistory(c:Context,profile:String,signal:CancellationSignal,block:(NexusSpecialistInitiative.HistoryLookup)->T):T?{
+        val store=Store(c.applicationContext)
+        try{
+            val db=store.writableDatabase;db.beginTransactionNonExclusive()
+            try{
+                // One durable normalization quantum for historical works. The
+                // pending index means no repeated full history scan, and
+                // subsequent activations eventually reach the entire history.
+                val page=db.rawQuery("SELECT work,sources FROM specialist_directions WHERE profile=? AND source_indexed=0 ORDER BY work LIMIT 128",
+                    arrayOf(profile)).use{r->buildList{while(r.moveToNext())add(r.getString(0) to r.getString(1))}}
+                for((work,raw) in page){signal.throwIfCanceled();indexSpecialistSources(db,work,profile,raw)}
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+            if(db.rawQuery("SELECT 1 FROM specialist_directions WHERE profile=? AND source_indexed=0 LIMIT 1",arrayOf(profile)).use{it.moveToFirst()})return null
+            val lookup=object:NexusSpecialistInitiative.HistoryLookup{
+                override fun direction(key:String):Pair<Long,Long>{
+                    signal.throwIfCanceled()
+                    return db.rawQuery("SELECT count(*),COALESCE(sum(CASE WHEN phase='unfinished' THEN 1 ELSE 0 END),0) FROM specialist_directions WHERE profile=? AND direction=?",
+                        arrayOf(profile,key)).use{r->check(r.moveToFirst());r.getLong(0) to r.getLong(1)}
+                }
+                override fun source(namespace:String):Long{
+                    signal.throwIfCanceled()
+                    return db.rawQuery("SELECT uses FROM specialist_source_summary WHERE profile=? AND source=?",arrayOf(profile,namespace)).use{r->if(r.moveToFirst())r.getLong(0)else 0L}
+                }
+                override fun control(term:String)=source("control:"+term)
+            }
+            return block(lookup)
+        }finally{store.close()}
     }
     private fun prepareSpecialist(c:Context,w:JSONObject,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,direction:String?=null,continuity:JSONObject?=null,
                                   character:JSONObject?=null):Boolean{
@@ -812,8 +860,10 @@ internal object NexusOriginalInitiative {
         val guidance=direction?:if(w.optBoolean("explore")||continuity!=null)null else
             NexusSpecialistInitiative.preferenceDirection(profile,w.getJSONObject("preference"))
         val proposal=try{
-            NexusSpecialistInitiative.plan(c,profile,pin,w.optString("requestedProject").takeIf{it.isNotBlank()},
-                w.getString("id"),guidance,specialistHistory(c,profile),signal,continuity,character)
+            withSpecialistHistory(c,profile,signal){history->
+                NexusSpecialistInitiative.plan(c,profile,pin,w.optString("requestedProject").takeIf{it.isNotBlank()},
+                    w.getString("id"),guidance,history,signal,continuity,character)
+            }
         }catch(e:OperationCanceledException){throw e}catch(e:Exception){signal.throwIfCanceled();null}?:return false
         // This is a new domain task, never an E07 literal or an invented
         // completed scene. Its actual content will come from the producer.
