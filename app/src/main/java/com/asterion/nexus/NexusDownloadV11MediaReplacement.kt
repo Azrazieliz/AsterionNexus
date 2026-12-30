@@ -24,7 +24,7 @@ internal object NexusDownloadV11MediaReplacement {
     private val m4aMime=setOf("audio/mp4","audio/x-m4a","audio/m4a")
     private val staticRasterMime=setOf("image/jpeg","image/png","image/webp")
     private fun rasterMime(path:String)=when(path.substringAfterLast('.',"").lowercase()){
-        "jpg","jpeg"->"image/jpeg";"png"->"image/png";"webp"->"image/webp";else->""
+        "jpg","jpeg"->"image/jpeg";"png"->"image/png";"webp"->"image/webp";"gif"->"image/gif";else->""
     }
     private fun active(stop:()->Boolean){if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Media edition paused")}
     private fun digest(s:String)=MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString(""){"%02x".format(it)}
@@ -45,7 +45,8 @@ internal object NexusDownloadV11MediaReplacement {
         // the exact member it represents, never the whole work or its
         // other parts. Bundled/mixed outputs are not proof of equivalence.
         val member=output.memberIds.singleOrNull()?.let{id->w.members.singleOrNull{it.id==id}}?:return output
-        val raster=w.module in setOf("Artworks","Cosplays")&&member.mime in staticRasterMime&&output.mime in staticRasterMime
+        val gif=w.module in videoModules&&member.mime=="image/gif"&&output.mime=="image/gif"
+        val raster=gif||w.module in setOf("Artworks","Cosplays")&&member.mime in staticRasterMime&&output.mime in staticRasterMime
         val video=w.module in videoModules&&member.mime.startsWith("video/")&&output.mime=="video/mp4"
         val audio=w.module=="Audio"&&member.mime in (flacMime+waveMime)&&output.mime in flacMime
         val packetAudio=w.module=="Audio"&&member.mime in m4aMime&&output.mime in m4aMime
@@ -57,7 +58,7 @@ internal object NexusDownloadV11MediaReplacement {
         val prior=store.mediaPredecessors(w,member.id).filter{it.receipt.sha256!=sha&&
             (!(raster||audio||packetAudio)||(JSONObject(it.metadata).optString("mediaPredecessorWork",w.id)==w.id&&it.memberIds==listOf(member.id)))}
         if(prior.isEmpty())return output.copy(metadata=meta.toString())
-        val extension=when{raster->when(output.mime){"image/webp"->"webp";"image/jpeg"->"jpg";else->"png"};audio->"flac";packetAudio->"m4a";else->"mp4"}
+        val extension=when{raster->when(output.mime){"image/webp"->"webp";"image/jpeg"->"jpg";"image/gif"->"gif";else->"png"};audio->"flac";packetAudio->"m4a";else->"mp4"}
         val name=output.name.substringBeforeLast('.')+" ["+sha.take(16)+"]."+extension
         val prepared=output.copy(name=name,relativePath=output.relativePath.substringBeforeLast('/',"").let{if(it.isEmpty())name else "$it/$name"},metadata=meta.toString())
         if(prior.size!=1)return prepared.copy(metadata=meta.put("mediaEditionHold","Multiple possible predecessors").toString())
@@ -75,7 +76,8 @@ internal object NexusDownloadV11MediaReplacement {
         val pngWebp=raster&&priorMime=="image/png"&&output.mime=="image/webp"
         val pngPng=raster&&priorMime=="image/png"&&output.mime=="image/png"
         val decodedRaster=raster&&NexusDecodedRasterEditionEvidence.supported(priorMime,output.mime)
-        if(raster&&!pngWebp&&!pngPng&&!decodedRaster)return prepared.copy(metadata=meta.put("mediaEditionHold","No admitted exact static predecessor container").toString())
+        val gifPair=gif&&priorMime=="image/gif"
+        if(raster&&!pngWebp&&!pngPng&&!decodedRaster&&!gifPair)return prepared.copy(metadata=meta.put("mediaEditionHold","No admitted exact raster predecessor container").toString())
         if(!raster&&!wavePrior&&!old.receipt.path.endsWith("."+extension,true))return prepared.copy(metadata=meta.put("mediaEditionHold","Unsupported predecessor container for exact track proof").toString())
         val key=digest(w.id+"\n"+member.id+"\n"+w.edition+"\n"+sha)
         fun bound()=prepared.copy(metadata=meta.put("mediaEarlierSha",old.receipt.sha256).put("mediaEarlierWork",oldWork).put("mediaEarlierMember",oldMember).put("mediaReplacementJournal",key).toString())
@@ -87,9 +89,18 @@ internal object NexusDownloadV11MediaReplacement {
                 // The exact same canonical source member and edition must
                 // still own this original. No new edition identity is guessed.
                 if(oldWork!=w.id||oldMember!=member.id)return prepared
+                if((pngWebp||decodedRaster||gifPair)&&output.file.length()>=old.receipt.bytes)return prepared.copy(metadata=meta.put("mediaEditionHold","No possible exact storage improvement").toString())
                 NexusDownloadV11Publication.restore(c,old.receipt,file,stop)
-                if((pngWebp||decodedRaster)&&output.file.length()>=old.receipt.bytes)return prepared.copy(metadata=meta.put("mediaEditionHold","No possible exact storage improvement").toString())
+                val gifProof=if(gifPair){
+                    val candidate=NexusGifEditionEvidence.improvement(file,output.file,stop)
+                        ?:return prepared.copy(metadata=meta.put("mediaEditionHold","GIF decoded frame or exact timeline/metadata differs").toString())
+                    if(!NexusGifEditionEvidence.platformReopens(file,candidate)||!NexusGifEditionEvidence.platformReopens(output.file,candidate))
+                        return prepared.copy(metadata=meta.put("mediaEditionHold","GIF animated viewer reopening unavailable").toString())
+                    candidate
+                }else null
                 val proof=(when{
+                    gifProof!=null->NexusPngEditionEvidence.Proof(NexusGifEditionEvidence.METHOD,gifProof.width,gifProof.height,
+                        gifProof.width,gifProof.height,gifProof.digest)
                     pngWebp->NexusPngEditionEvidence.webpImprovement(file,output.file,stop)
                     pngPng->NexusPngEditionEvidence.improvement(file,output.file,stop)
                     else->NexusDecodedRasterEditionEvidence.improvement(file,priorMime,output.file,output.mime,stop)
@@ -102,6 +113,8 @@ internal object NexusDownloadV11MediaReplacement {
                     .put("priorMime",priorMime).put("nextMime",output.mime)
                     .put("priorWidth",proof.priorWidth).put("priorHeight",proof.priorHeight)
                     .put("nextWidth",proof.nextWidth).put("nextHeight",proof.nextHeight).put("metadataProof",proof.metadata)
+                if(gifProof!=null)row.put("gifFrames",gifProof.frames).put("gifDeclaredDelayCentiseconds",gifProof.delayCentiseconds)
+                    .put("gifAnimatedReopened",true)
                 save(c,w.module,key,row);return bound()
             }
             if(audio){
@@ -271,6 +284,12 @@ internal object NexusDownloadV11MediaReplacement {
                     j.optString("metadataProof").matches(Regex("[0-9a-f]{64}"))&&next.bytes<old.bytes&&
                     NexusDecodedRasterEditionEvidence.supported(j.optString("priorMime"),j.optString("nextMime"))
                 if(j.optString("method")==NexusDecodedRasterEditionEvidence.METHOD&&!exactDecodedRaster)return@withFolderLocks
+                val exactGif=j.optBoolean("raster")&&j.optString("method")==NexusGifEditionEvidence.METHOD&&
+                    j.optString("oldWork")==work&&j.optString("oldMember")==member&&j.optString("priorMime")=="image/gif"&&j.optString("nextMime")=="image/gif"&&
+                    j.optInt("priorWidth")>0&&j.optInt("priorHeight")>0&&j.optInt("priorWidth")==j.optInt("nextWidth")&&j.optInt("priorHeight")==j.optInt("nextHeight")&&
+                    j.optLong("gifFrames")>=2L&&j.optLong("gifDeclaredDelayCentiseconds",-1)>=0&&j.optBoolean("gifAnimatedReopened")&&
+                    j.optString("metadataProof").matches(Regex("[0-9a-f]{64}"))&&next.bytes<old.bytes
+                if(j.optString("method")==NexusGifEditionEvidence.METHOD&&!exactGif)return@withFolderLocks
                 if(!NexusGalleryEditionFacts.stage(c,old.account,revision,newPin.qualifiedRevision(),old.sha256,next.sha256,key)){
                     j.put("state","held").put("reason","Exact equivalent metadata or owner rating could not be preserved");save(c,module,key,j)
                     return@withFolderLocks
@@ -279,7 +298,7 @@ internal object NexusDownloadV11MediaReplacement {
                     j.optString("method")=="png-webp-exact-opaque-lossless-smaller-storage/1"&&
                         j.optInt("priorWidth")==j.optInt("nextWidth")&&j.optInt("priorHeight")==j.optInt("nextHeight")&&
                         j.optString("metadataProof").matches(Regex("[0-9a-f]{64}"))&&next.bytes<old.bytes,
-                    exactDecodedRaster,j.optString("priorMime"),j.optString("nextMime"))
+                    exactDecodedRaster,j.optString("priorMime"),j.optString("nextMime"),exactGif)
                     else reg.preserveMediaEditionState(old.account,old.remoteId,next.remoteId,old.sha256,next.sha256,revision,newPin.qualifiedRevision(),j.getLong("durationUs"),key,
                         j.has("losslessAudio"),j.optString("method")=="same-member-exact-wav-flac-pcm-and-metadata-smaller-original/1"&&
                             j.optJSONObject("losslessAudio")?.optString("priorContainer")=="wav",exactPacketAudio)
@@ -292,7 +311,7 @@ internal object NexusDownloadV11MediaReplacement {
                 // that the prior derived still/embedded cover is valid.
                 // A higher-resolution image needs its own preview.
                 val exactRaster=j.optBoolean("raster")&&j.optString("method") in
-                    setOf("png-identical-pixels-smaller-storage","png-webp-exact-opaque-lossless-smaller-storage/1",NexusDecodedRasterEditionEvidence.METHOD)&&
+                    setOf("png-identical-pixels-smaller-storage","png-webp-exact-opaque-lossless-smaller-storage/1",NexusDecodedRasterEditionEvidence.METHOD,NexusGifEditionEvidence.METHOD)&&
                     j.optInt("priorWidth")>0&&j.optInt("priorWidth")==j.optInt("nextWidth")&&
                     j.optInt("priorHeight")>0&&j.optInt("priorHeight")==j.optInt("nextHeight")&&
                     j.optString("metadataProof").matches(Regex("[0-9a-f]{64}"))&&next.bytes<old.bytes

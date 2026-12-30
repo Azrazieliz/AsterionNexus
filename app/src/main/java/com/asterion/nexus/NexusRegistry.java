@@ -3720,7 +3720,13 @@ public final class NexusRegistry {
     boolean preserveRasterEditionState(String account,long oldId,long newId,String oldSha,String newSha,
             com.openlocal.office.core.FgCloudRevision.Selection oldRev,com.openlocal.office.core.FgCloudRevision.Selection newRev,String operation,
             boolean exactPngWebp,boolean exactDecodedRaster,String priorMime,String nextMime){
-        if(exactPngWebp&&exactDecodedRaster)return false;
+        return preserveRasterEditionState(account,oldId,newId,oldSha,newSha,oldRev,newRev,operation,
+            exactPngWebp,exactDecodedRaster,priorMime,nextMime,false);
+    }
+    boolean preserveRasterEditionState(String account,long oldId,long newId,String oldSha,String newSha,
+            com.openlocal.office.core.FgCloudRevision.Selection oldRev,com.openlocal.office.core.FgCloudRevision.Selection newRev,String operation,
+            boolean exactPngWebp,boolean exactDecodedRaster,String priorMime,String nextMime,boolean exactGif){
+        if((exactPngWebp?1:0)+(exactDecodedRaster?1:0)+(exactGif?1:0)>1)return false;
         requireRatingIdentity(oldSha);requireRatingIdentity(newSha);requireRatingIdentity(operation);
         if(oldSha.equals(newSha)||oldId==newId)return false;
         RemoteLocation oldRemote=remote(account,oldId),newRemote=remote(account,newId);
@@ -3731,7 +3737,10 @@ public final class NexusRegistry {
         Item before=findSourceIdentity("cloud-verified",account,"terabox:"+account+":"+oldId);
         Item after=findSourceIdentity("cloud-verified",account,"terabox:"+account+":"+newId);
         if(before==null||after==null)return false;
-        if(exactDecodedRaster){
+        if(exactGif){
+            if(!"image/gif".equals(priorMime)||!"image/gif".equals(nextMime)||!priorMime.equals(before.mime)||
+                !nextMime.equals(after.mime)||newRev.size>=oldRev.size)return false;
+        }else if(exactDecodedRaster){
             boolean supported="image/jpeg".equals(priorMime)&&java.util.Set.of("image/jpeg","image/png","image/webp").contains(nextMime)||
                 "image/webp".equals(priorMime)&&java.util.Set.of("image/png","image/webp").contains(nextMime);
             if(!supported||!priorMime.equals(before.mime)||!nextMime.equals(after.mime)||newRev.size>=oldRev.size)return false;

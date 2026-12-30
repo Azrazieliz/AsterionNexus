@@ -180,7 +180,7 @@ internal object NexusUniversalGalleryAssessment {
                         // Exact streamed SHA+MD5+extent verification uses the
                         // existing source pin, fallback and cloud-only Registry
                         // admission. The original is never saved to local storage.
-                        val item=NexusCloudIdentity.verifySelected(c,uri,t.name,t.mime,remote.takeIf{t.checksum.isNotEmpty()},
+                        val item=NexusCloudIdentity.verifySelectedResumable(c,uri,t.name,t.mime,remote.takeIf{t.checksum.isNotEmpty()},
                             {stop()||signal.isCanceled}){_,_->}
                         NexusLibraryPreferenceProjection.mark(c,item.sha256,false)
                         db.delete("pending",EXACT,where(t));return true

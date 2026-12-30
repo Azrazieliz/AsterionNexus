@@ -340,7 +340,9 @@ public final class NexusBookIndex {
                 "state='waiting_remote' AND updated<=?",
                 new String[]{Long.toString(System.currentTimeMillis()-120000L)});
         }finally{helper.close();}
-        if(changed>0)schedule();
+        // The ordinary cloud wake also checks newly indexed existing books.
+        // This is a local metadata frontier, never a remote full reindex.
+        schedule();
     }
     static final class Pending {
         final String sha,mime,title;final int next,total;final long location;
@@ -379,7 +381,8 @@ public final class NexusBookIndex {
     }
     public boolean indexNext(AtomicBoolean stop){
         if(interrupted(stop))return true;
-        boolean seedMore=seedExisting();
+        boolean seedMore=NexusExistingGalleryBooks.advance(app,stop);
+        seedMore|=seedExisting();
         DB edgeDb=new DB(app);
         try{seedMore|=NexusPlainBoundary.backfill(edgeDb.getWritableDatabase(),stop);}
         finally{edgeDb.close();}

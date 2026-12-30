@@ -42,8 +42,18 @@ internal object NexusV11Readback {
         override val binding=hash(framed("nexus-v11-readback/1",account,path,id.toString(),modified.toString(),extent.toString(),sha,md5))
         override fun matches(digests:ByteArray)=digests.size==48&&hex(digests.copyOfRange(0,32))==sha&&hex(digests.copyOfRange(32,48))==md5
     }
+    /** Unknown original SHA is an acquisition observation, not a prior
+     * claimed digest. Its journal binds the exact remote object, extent,
+     * revision and independently established MD5; the actual SHA becomes
+     * available only after reading every byte. */
+    data class UnknownOriginalIdentity(val account:String,val path:String,val id:Long,val modified:Long,
+                                       override val extent:Long,val md5:String):DigestBinding{
+        init{require(account.isNotBlank()&&path.startsWith("/")&&id>0&&modified>0&&extent>0&&md5.matches(Regex("[a-f0-9]{32}")))}
+        override val binding=hash(framed("nexus-unknown-original-readback/1",account,path,id.toString(),modified.toString(),extent.toString(),md5))
+        override fun matches(digests:ByteArray)=digests.size==48&&hex(digests.copyOfRange(32,48))==md5
+    }
     fun objectKey(account:String,id:Long,sha:String)=hex(hash(framed(account,id.toString(),sha)))
-    private data class Saved(val state:NexusReadbackDigest?=null,val at:Long=0L)
+    private data class Saved(val state:NexusReadbackDigest?=null,val at:Long=0L,val digests:ByteArray?=null)
     class Journal(private val file:File,private val identity:DigestBinding,private val persist:Boolean=true){
         private fun decode():Saved{
             if(!persist||!file.isFile)return Saved()
@@ -67,7 +77,7 @@ internal object NexusV11Readback {
                 }
                 1->{
                     val at=b.long;val digests=ByteArray(48);b.get(digests)
-                    if(at>0&&identity.matches(digests))Saved(at=at)else Saved()
+                    if(at>0&&identity.matches(digests))Saved(at=at,digests=digests)else Saved()
                 }
                 else->Saved()
             }
@@ -124,11 +134,13 @@ internal object NexusV11Readback {
         /** Reopen exactly at a durable block boundary after an interruption.
          * The open callback must validate range offset, total extent, and
          * authorization. Final metadata is confirmed before durable success. */
-        fun verify(stop:()->Boolean,confirm:()->Unit,observe:(Long)->Unit={},open:(Long)->InputStream):Long{
+        fun verify(stop:()->Boolean,confirm:()->Unit,observe:(Long)->Unit={},open:(Long)->InputStream):Long=
+            verifyDigests(stop,confirm,observe,open).first
+        fun verifyDigests(stop:()->Boolean,confirm:()->Unit,observe:(Long)->Unit={},open:(Long)->InputStream):Pair<Long,ByteArray>{
             fun active(){if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()}
             active();confirm();active()
             val saved=decode()
-            if(saved.at>0){observe(identity.extent);return saved.at}
+            if(saved.at>0){observe(identity.extent);return saved.at to checkNotNull(saved.digests)}
             val digest=saved.state?:NexusReadbackDigest()
             observe(digest.offset())
             var last=digest.offset();var lastTime=System.nanoTime();var tail=0
@@ -178,7 +190,7 @@ internal object NexusV11Readback {
                 confirm();active()
                 val at=System.currentTimeMillis()
                 completed(at,actual)
-                return at
+                return at to actual
             }catch(t:Throwable){
                 // A rejected digest never survives a retry. An incomplete or
                 // interrupted body keeps only its fully consumed aligned prefix.

@@ -90,6 +90,14 @@ internal data class NexusCloudPreviewSource(
         client.requireScope(scope)
         val previews=FgRounderOriginalPreviews(c,client)
         return when{
+            NexusUgoiraDrawable.supports(name)->FgDerivedPreviewCache.load(c,key,{
+                val decoded=NexusOriginalImage.decode(c,uri(),androidx.compose.ui.unit.IntSize(1920,1920),ugoiraExpected=true)
+                try{
+                    val animation=decoded.drawable as? NexusUgoiraDrawable?:throw IOException("Original Ugoira preview unavailable")
+                    client.requireScope(scope)
+                    FgDerivedPreviewCache.Produced(animation.firstFrame(),checksum!=null)
+                }finally{decoded.close()}
+            },false)
             linkedModel->NexusFilamentPreview.prepareCloud(c,client,path,name,size,modified,objectId,checksum)
             NexusMeshPreview.supports(name)->NexusMeshPreview.prepareCloud(c,client,path,name,size,modified,objectId,checksum)
             FgEmbeddedPackagePreview.supported(name)->FgEmbeddedPackagePreview.prepareCloud(c,client,path,name,size,modified,objectId,checksum)

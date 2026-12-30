@@ -28,6 +28,11 @@ public final class NexusFileOpen {
             resolved=concrete?inferred:"application/octet-stream";
         }else if(requested.endsWith("/*")&&concrete&&inferred.startsWith(requested.substring(0,requested.length()-1))){
             resolved=inferred;
+        }else if("image/x-ugoira".equals(inferred)&&zipReader(requested)){
+            // The retained package is an animated work, not a generic
+            // archive; its actual timing and nested original are verified
+            // by the native viewer before playback.
+            resolved=inferred;
         }else if(zipReader(requested)&&concrete&&java.util.Set.of(
                 "application/epub+zip","application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","application/vnd.openxmlformats-officedocument.presentationml.presentation",

@@ -84,4 +84,34 @@ class NexusV11ReadbackTest {
             assertTrue(runCatching{NexusV11Readback.Journal(file,id).verify({false},{throw IOException("changed")}){error("unreachable")}}.isFailure)
         }finally{root.deleteRecursively()}
     }
+    @Test fun unknownOriginalShaIsMeasuredAfterResumptionAndNeverInventedFromMetadata(){
+        val data=Random(81).nextBytes(1024*1024+53)
+        val root=java.nio.file.Files.createTempDirectory("unknown-original-proof").toFile()
+        val binding=NexusV11Readback.UnknownOriginalIdentity("owner","/books/source.epub",51,1700000000000L,data.size.toLong(),hex(hash("MD5",data)))
+        val file=NexusV11Readback.file(root,NexusV11Readback.objectKey("intake",51,"observed"))
+        try{
+            var reads=0
+            assertTrue(runCatching{NexusV11Readback.Journal(file,binding).verifyDigests({reads>=2},{}){offset->
+                assertEquals(0L,offset)
+                object:ByteArrayInputStream(data){
+                    override fun read(b:ByteArray,off:Int,len:Int):Int{
+                        reads++;return super.read(b,off,minOf(len,128*1024))
+                    }
+                }
+            }}.exceptionOrNull() is NexusCloudReadback.Stopped)
+            val proof=NexusV11Readback.Journal(file,binding).verifyDigests({false},{}){offset->
+                assertTrue(offset>0);ByteArrayInputStream(data,offset.toInt(),data.size-offset.toInt())
+            }
+            assertArrayEquals(hash("SHA-256",data)+hash("MD5",data),proof.second)
+            val recovered=NexusV11Readback.Journal(file,binding).verifyDigests({false},{}){error("exact current proof must not reread")}
+            assertArrayEquals(proof.second,recovered.second)
+            assertEquals(proof.first,recovered.first)
+            val different=binding.copy(md5="0".repeat(32))
+            assertTrue(runCatching{NexusV11Readback.Journal(file,different).verifyDigests({false},{}){offset->
+                assertEquals(0L,offset);ByteArrayInputStream(data)
+            }}.exceptionOrNull() is NexusCloudReadback.ChecksumMismatch)
+            assertFalse(file.exists())
+        }finally{root.deleteRecursively()}
+    }
+
 }

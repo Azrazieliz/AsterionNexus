@@ -849,7 +849,8 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
             value=ImageOpen.Ready(runInterruptible(Dispatchers.IO){
                 NexusOriginalImage.decode(context,item.uri,decodeViewport,originalPin,item.deviceImage,recovery,
                     pngCandidate=item.mime.equals("image/png",true)||item.mime.equals("image/apng",true)||item.title.endsWith(".png",true)||item.title.endsWith(".apng",true),
-                    apngExpected=item.mime.equals("image/apng",true)||item.title.endsWith(".apng",true)){
+                    apngExpected=item.mime.equals("image/apng",true)||item.title.endsWith(".apng",true),
+                    ugoiraExpected=item.mime.equals("image/x-ugoira",true)||NexusUgoiraDrawable.supports(item.title)){
                     handoff?.value=it
                 }.also{active=it}
             })
@@ -880,7 +881,8 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
     val moving=drawable?.takeIf{it is Animatable}
     val bitmap=(drawable as? BitmapDrawable)?.bitmap
     val expectsAnimation=item.mime.equals("image/gif",ignoreCase=true)||item.title.endsWith(".gif",ignoreCase=true)||
-        item.mime.equals("image/apng",true)||item.title.endsWith(".apng",true)
+        item.mime.equals("image/apng",true)||item.title.endsWith(".apng",true)||
+        item.mime.equals("image/x-ugoira",true)||NexusUgoiraDrawable.supports(item.title)
     var localScale by remember(item.key,item.uri,reload){mutableFloatStateOf(1f)}
     var localPan by remember(item.key,item.uri,reload){mutableStateOf(Offset.Zero)}
     // Once list movement starts, the image should move with its slot
@@ -1226,12 +1228,12 @@ internal object NexusOriginalImage {
     private val openDecoders=java.util.concurrent.Semaphore(2,true)
     fun decode(context:android.content.Context,uri:Uri,viewport:IntSize,
                pin:NexusViewerOriginalPin=NexusViewerOriginalPin(),deviceImage:NexusObservedDeviceImage?=null,
-               recovery:Boolean=false,pngCandidate:Boolean=false,apngExpected:Boolean=false,onCloudOriginal:(Uri)->Unit={}):Decoded{
+               recovery:Boolean=false,pngCandidate:Boolean=false,apngExpected:Boolean=false,ugoiraExpected:Boolean=false,onCloudOriginal:(Uri)->Unit={}):Decoded{
         openDecoders.acquire()
-        try{return open(context,uri,viewport,pin,deviceImage,recovery,pngCandidate,apngExpected,onCloudOriginal)}finally{openDecoders.release()}
+        try{return open(context,uri,viewport,pin,deviceImage,recovery,pngCandidate,apngExpected,ugoiraExpected,onCloudOriginal)}finally{openDecoders.release()}
     }
     private fun open(context:android.content.Context,requestedUri:Uri,viewport:IntSize,pin:NexusViewerOriginalPin,
-                     deviceImage:NexusObservedDeviceImage?,recovery:Boolean,pngCandidate:Boolean,apngExpected:Boolean,onCloudOriginal:(Uri)->Unit):Decoded{
+                     deviceImage:NexusObservedDeviceImage?,recovery:Boolean,pngCandidate:Boolean,apngExpected:Boolean,ugoiraExpected:Boolean,onCloudOriginal:(Uri)->Unit):Decoded{
         val uri=FgTeraboxDocumentsProvider.currentExactReadUri(context,requestedUri)
         if(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY){
             val source=ImageDecoder.createSource(context.contentResolver,uri)
@@ -1241,7 +1243,7 @@ internal object NexusOriginalImage {
                 pin.confirmDevice(uri.toString(),deviceImage,observation?.size(),observation?.modified())
             }
             confirm()
-            val decoded=decodeMaybeApng(context,source,viewport,pngCandidate,apngExpected,
+            val decoded=decodeMaybeApng(context,source,viewport,pngCandidate,apngExpected,ugoiraExpected,
                 descriptor={context.contentResolver.openFileDescriptor(uri,"r")},authorized=::confirm)
             confirm()
             return Decoded(decoded.drawable,decoded.width,decoded.height,decoded.source,authorized={confirm()})
@@ -1280,12 +1282,15 @@ internal object NexusOriginalImage {
                 val lease=sourceReader.open(complete,byParts=parts,confirm=::confirm).use{checked->
                     FgRounderOriginalPreviews.stageSelectedOriginal(context,checked,revision.size).also{acquired=it}
                 }
-                val decoded=decodeMaybeApng(context,lease.source(),viewport,pngCandidate,apngExpected,
+                val decoded=decodeMaybeApng(context,lease.source(),viewport,pngCandidate,apngExpected,ugoiraExpected,
                     descriptor={lease.readDescriptor()},authorized={client.requireScope(scope)})
                 client.requireScope(scope)
                 // The retained bounded private source is now independent of
                 // subsequent provider changes, but never of account revocation.
-                return Decoded(decoded.drawable,decoded.width,decoded.height,decoded.source,lease){
+                // Ugoira already verified and leased the nested original.
+                // Its outer encrypted-source staging is no longer needed.
+                val retainedLease=if(decoded.drawable is NexusUgoiraDrawable){lease.close();null}else lease
+                return Decoded(decoded.drawable,decoded.width,decoded.height,decoded.source,retainedLease){
                     client.requireScope(scope)
                 }
             }catch(problem:Throwable){
@@ -1300,14 +1305,14 @@ internal object NexusOriginalImage {
         // An explicitly animated PNG needs its original frame byte stream
         // throughout playback. Reuse one verified temporary lease rather
         // than redownloading the same compressed frames every loop.
-        if(apngExpected)return if(selected.hasChecksum)NexusCloudReadback.recoverBoundedOriginal(
+        if(apngExpected||ugoiraExpected)return if(selected.hasChecksum)NexusCloudReadback.recoverBoundedOriginal(
             stop={Thread.currentThread().isInterrupted},confirm=::confirm,attempt=::stage) else stage()
         if(bounded&&selected.hasChecksum)return NexusCloudReadback.recoverBoundedOriginal(
             stop={Thread.currentThread().isInterrupted},confirm=::confirm,attempt=::stage)
         // The proxy reader must not use a length-only URI for the first decode
         // or later zoom requests. Legacy grants were bound by clientForUri.
         val source=ImageDecoder.createSource(context.contentResolver,pinnedUri)
-        val decoded=try{decodeMaybeApng(context,source,viewport,pngCandidate,apngExpected,
+        val decoded=try{decodeMaybeApng(context,source,viewport,pngCandidate,apngExpected,ugoiraExpected,
             descriptor={context.contentResolver.openFileDescriptor(pinnedUri,"r")},authorized={client.requireScope(scope)})}
         catch(failure:IOException){
             if(Thread.currentThread().isInterrupted)throw failure
@@ -1324,8 +1329,13 @@ internal object NexusOriginalImage {
     }
 
     private fun decodeMaybeApng(context:android.content.Context,source:ImageDecoder.Source,viewport:IntSize,
-                                candidate:Boolean,required:Boolean,descriptor:()->android.os.ParcelFileDescriptor?,
+                                candidate:Boolean,required:Boolean,ugoira:Boolean,descriptor:()->android.os.ParcelFileDescriptor?,
                                 authorized:()->Unit):Decoded{
+        if(ugoira){
+            val fd=descriptor()?:throw IOException("Ugoira original archive unavailable")
+            val animation=NexusUgoiraDrawable.open(context,fd,viewport,authorized)
+            return Decoded(animation,animation.intrinsicWidth,animation.intrinsicHeight,source)
+        }
         if(candidate||required){
             val fd=descriptor()
             if(fd!=null){

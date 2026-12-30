@@ -58,7 +58,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         this(context,cloud,null,listener);
     }
     public FgTeraboxSearchIndex(Context context,FgTeraboxClient cloud,String scope,Listener listener) {
-        super(context.getApplicationContext(),"rounder-terabox-search-v1.db",null,21);
+        super(context.getApplicationContext(),"rounder-terabox-search-v1.db",null,22);
         this.cloud=cloud;
         this.context=context.getApplicationContext();
         this.boundScope=scope;
@@ -230,6 +230,12 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             db.execSQL("CREATE INDEX objects_exact ON objects(scope,generation,checksum,size,fs_id,path)");
         }
         if(oldVersion<21)db.execSQL("CREATE INDEX IF NOT EXISTS removed_duplicate_identity ON removed_objects(scope,path,fs_id,size,modified,checksum)");
+        if(oldVersion<22){
+            // Correct existing filename-recognized animation rows without
+            // changing file identities, revisions, ratings or reindexing.
+            db.execSQL("UPDATE objects SET kind='image' WHERE folder=0 AND kind<>'image' AND "+
+                "(lower(name) LIKE '%.apng' OR lower(name) LIKE '%.ugoira.zip' OR lower(name) LIKE '%.ugoira')");
+        }
     }
     private static final class State {
         int active,building;
@@ -1341,6 +1347,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
 
     private static String category(String name) {
         String n=name.toLowerCase(Locale.ROOT);
+        if(n.endsWith(".apng")||n.endsWith(".ugoira.zip")||n.endsWith(".ugoira"))return "image";
         if(n.matches(".*\\.(cbz|cbr)$"))return "comic";
         if(n.matches(".*\\.(zip|7z|rar|tar|gz)$"))return "archive";
         if(n.endsWith(".epub"))return "book";
@@ -2078,6 +2085,30 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         cloud.requireScope(scope);
         State latest=state(getReadableDatabase(),scope);
         if((latest.active>0?latest.active:latest.building)!=generation)throw new java.io.IOException("Gallery assessment generation changed");
+        return result;
+    }
+    /** Book intake shares the authoritative retained catalogue, but not
+     * media-rating evidence. A bounded metadata cursor never reads file
+     * bytes and never requires a browse or another full remote index. */
+    public java.util.List<PreviewItem> galleryBookMetadataPage(int generation,long afterRevision,String afterPath,int limit)throws java.io.IOException{
+        String scope=connectedScope();cloud.requireScope(scope);
+        State before=state(getReadableDatabase(),scope);
+        if((before.active>0?before.active:before.building)!=generation)throw new java.io.IOException("Gallery book generation changed");
+        if(limit<1||limit>256)throw new IllegalArgumentException("Book metadata page size");
+        java.util.ArrayList<PreviewItem> result=new java.util.ArrayList<>();String seq=Long.toString(afterRevision);
+        try(Cursor row=getReadableDatabase().rawQuery(
+            "SELECT o.path,o.name,o.kind,o.size,o.modified,o.fs_id,o.parent,o.listing_page,o.intake_revision,o.checksum FROM objects o "+
+            "WHERE o.scope=? AND o.generation=? AND o.folder=0 AND (o.intake_revision>? OR (o.intake_revision=? AND o.path>?)) "+
+            "AND (lower(o.name) LIKE '%.epub' OR lower(o.name) LIKE '%.cbz' OR lower(o.name) LIKE '%.cbr' OR lower(o.name) LIKE '%.zip' "+
+            "OR lower(o.name) LIKE '%.pdf' OR lower(o.name) LIKE '%.txt' OR lower(o.name) LIKE '%.docx' OR lower(o.name) LIKE '%.fb2' "+
+            "OR lower(o.name) LIKE '%.mobi' OR lower(o.name) LIKE '%.html' OR lower(o.name) LIKE '%.htm' OR lower(o.name) LIKE '%.xhtml' OR lower(o.name) LIKE '%.odt') "+
+            "ORDER BY o.intake_revision,o.path COLLATE BINARY LIMIT ?",
+            new String[]{scope,Integer.toString(generation),seq,seq,afterPath,Integer.toString(limit)})){
+            while(row.moveToNext())result.add(new PreviewItem(scope,row));
+        }
+        cloud.requireScope(scope);
+        State latest=state(getReadableDatabase(),scope);
+        if((latest.active>0?latest.active:latest.building)!=generation)throw new java.io.IOException("Gallery book generation changed");
         return result;
     }
     /** Distinguish an exact retained candidate, a positively changed or

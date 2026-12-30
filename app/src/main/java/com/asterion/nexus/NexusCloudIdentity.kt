@@ -201,6 +201,64 @@ object NexusCloudIdentity{
         expected:NexusCloudOperations.Remote?,stop:()->Boolean,progress:(Long,Long)->Unit):NexusRegistry.Item=
         verifySelectedTo(context,uri,title,mime,expected,null,stop,progress)
 
+    /** Ordinary background intake needs a durable full-byte proof, not
+     * an offline copy. A cancelled large book resumes at an authenticated
+     * aligned range with the existing dual-digest journal. Sharing the
+     * exact object lock with preference intake avoids duplicate reads. */
+    internal fun verifySelectedResumable(context:Context,uri:Uri,title:String,mime:String,
+        expected:NexusCloudOperations.Remote?,stop:()->Boolean,progress:(Long,Long)->Unit):NexusRegistry.Item{
+        val file=FgTeraboxDocumentsProvider.scopedFile(uri)
+        val client=FgTeraboxClient.forScope(context,file.scope)
+        val requested=FgTeraboxDocumentsProvider.revisionForUri(uri)
+        val pin=NexusViewerOriginalPin()
+        fun active(){
+            if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
+            client.requireScope(file.scope)
+        }
+        fun current():NexusViewerOriginalPin.Bound{
+            active();val row=client.selectedFileMetadata(file.path);active()
+            return pin.bind(file.scope,file.path,file.size,requested,row)
+        }
+        val selection=current();val revision=selection.qualifiedRevision()
+        check(selection.hasChecksum){"Cloud checksum unavailable"}
+        val remote=NexusCloudOperations.Remote(file.scope,revision.objectId,file.path,revision.size,selection.md5)
+        check(expected==null||expected==remote){"Selected cloud original changed"}
+        fun confirm(){current();active()}
+        val key=NexusV11Readback.objectKey("nexus-background-original-intake/1:"+remote.account,remote.fsId,"observed")
+        return NexusPublicationLock.withObjectLock(context.filesDir,"verified-background-original",key,stop){
+            val existing=verifiedRegistration(context,remote)
+            if(existing!=null){confirm();progress(remote.bytes,remote.bytes);return@withObjectLock existing}
+            val lease=com.openlocal.office.core.FgActiveOriginalUse.read(context,remote.account,remote.path,remote.fsId)
+            try{
+                val identity=NexusV11Readback.UnknownOriginalIdentity(remote.account,remote.path,remote.fsId,
+                    revision.modified,remote.bytes,remote.md5)
+                val journal=NexusV11Readback.Journal(NexusV11Readback.file(context.noBackupFilesDir,key),identity)
+                val measured=NexusCloudReadback.recoverBoundedOriginal(stop,::confirm){complete,parts->
+                    journal.verifyDigests({active();false},::confirm,{count->progress(count,remote.bytes)}){offset->
+                        active()
+                        when{
+                            parts||complete&&offset>0L->NexusImageRead.ranges(remote.bytes-offset,::active){position,length->
+                                client.readOriginalVerificationRange(revision,offset+position,length)
+                            }
+                            complete->client.openCompleteVerificationStream(remote.path,revision)
+                            offset==0L->client.openVerificationStream(remote.path,remote.bytes,revision)
+                            else->client.openRangeStream(remote.path,offset,remote.bytes,revision)
+                        }
+                    }
+                }
+                val fingerprint=measured.second.copyOfRange(0,32).joinToString(""){"%02x".format(it.toInt()and 255)}
+                confirm()
+                val registry=NexusRegistry(context)
+                val item=registry.registerVerifiedRemote(fingerprint,remote.account,remote.fsId,remote.path,remote.bytes,remote.md5,mime,title)
+                try{registry.resolveCloudObjectRating(remote.account,remote.fsId,remote.bytes,revision.modified,remote.md5,fingerprint)}
+                catch(failure:RuntimeException){android.util.Log.w("NexusCloudIdentity","Deferred rating reconciliation",failure)}
+                runCatching{journal.forget()}
+                progress(remote.bytes,remote.bytes)
+                item
+            }finally{lease.close()}
+        }
+    }
+
     // An editor already needs these exact verified bytes. Retain them in
     // its private temporary working file during the same integrity pass.
     // Other callers continue to verify without retaining the original.
