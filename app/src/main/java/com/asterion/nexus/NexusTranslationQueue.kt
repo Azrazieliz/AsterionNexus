@@ -957,16 +957,16 @@ class NexusTranslationQueue(context:Context){
                     zip.getInputStream(member).use{NexusEpubSourceSlices.stream(member,entry.originalPath,entry.length,entry.crc,it,stop){_,_->}}
                     review.begin(i,entry.path)
                     NexusTranslationCheckpoint.writeBlock(work,part){out->
-                        val guarded=object:java.io.FilterOutputStream(out){
-                            var remaining=NexusPhoneBudget.spendable(work)
-                            override fun write(bytes:ByteArray,offset:Int,count:Int){
-                                checkStop(stop);if(count>remaining)throw InterruptedIOException("Waiting for EPUB translation workspace")
-                                this.out.write(bytes,offset,count);remaining-=count
+                        NexusBookEnglishStaging.ordinaryStreamTranslate(work,{zip.getInputStream(member)},{
+                            object:java.io.FilterOutputStream(out){
+                                var remaining=NexusPhoneBudget.spendable(work)
+                                override fun write(bytes:ByteArray,offset:Int,count:Int){
+                                    checkStop(stop);if(count>remaining)throw InterruptedIOException("Waiting for EPUB translation workspace")
+                                    this.out.write(bytes,offset,count);remaining-=count
+                                }
+                                override fun write(value:Int){write(byteArrayOf(value.toByte()),0,1)}
                             }
-                            override fun write(value:Int){write(byteArrayOf(value.toByte()),0,1)}
-                        }
-                        zip.getInputStream(member).use{NexusBookEnglishStaging.ordinaryStreamTranslate(it,guarded,entry.path,p.language,
-                            {value->translated(value,engine,memory,stop,review)},stop)}
+                        },entry.path,p.language,{value,next->translated(value,engine,memory,stop,review,next)},stop)
                         // Publish the exact completed review inventory before
                         // the output part is permitted to become resumable.
                         review.seal()

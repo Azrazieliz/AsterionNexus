@@ -131,10 +131,15 @@ impl Stage{
     /// certified source transverse intersections relative to the already
     /// accepted observed pose. No guess when the check cannot complete.
     pub(super) fn nonworse(&self,rig:&Rig,original:&[Quat],candidate:&[Quat],b:&mut Numeric,c:&AtomicBool)->Result<bool>{
+        self.same_incidence(rig,original,rig,candidate,b,c)
+    }
+    /// The same complete triangle roster must preserve cross-domain
+    /// transverse incidence even when local translation changes.
+    pub(super) fn same_incidence(&self,original_rig:&Rig,original:&[Quat],candidate_rig:&Rig,candidate:&[Quat],b:&mut Numeric,c:&AtomicBool)->Result<bool>{
         b.with_live_scope(|b|{
             let memory=(self.faces.len()as u64).checked_mul(512).and_then(|v|v.checked_add(4<<20)).ok_or("E_LIMIT: actual pose bridge contact workspace")?;
             if memory>b.max_bytes.saturating_sub(b.live_bytes){return Ok(false);}
-            b.reserve(memory)?;let a=self.tree(rig,original,b,c)?;let z=self.tree(rig,candidate,b,c)?;
+            b.reserve(memory)?;let a=self.tree(original_rig,original,b,c)?;let z=self.tree(candidate_rig,candidate,b,c)?;
             Ok(a.cross_transverse_delta(&z,&self.faces,&self.domains,b,c)?["sameExactFaceContactIncidence"]==true)
         })
     }

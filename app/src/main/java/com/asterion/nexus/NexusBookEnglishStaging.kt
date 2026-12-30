@@ -174,7 +174,8 @@ internal object NexusBookEnglishStaging {
             return actual
         }
         fun translate(text:String,lang:String,address:String,nextSource:String?=null,
-                      sourceAttestation:String?=null,inlineLanguage:String?=null,label:Boolean=false):String{
+                      sourceAttestation:String?=null,inlineLanguage:String?=null,label:Boolean=false,
+                      legacyStreamContext:Boolean=false):String{
             val native=engine(lang);var sequence=0;var cursor=0
             val container=p.digest(text)
             fun preservedGap(end:Int){
@@ -194,16 +195,27 @@ internal object NexusBookEnglishStaging {
                 check(at>=cursor){"Exact source occurrence could not be rebound for context"}
                 preservedGap(at)
                 cursor=at+part.length
-                val following=NexusProseContext.following(text,cursor,container,native::fitsLookahead,stop)
+                val internalFollowing=NexusProseContext.following(text,cursor,container,native::fitsLookahead,stop)
+                val following=internalFollowing
                     ?:nextSource?.let{NexusProseContext.following(it,0,p.digest(it),native::fitsLookahead,stop)}
-                val key=p.digest(JSONObject().put("policy",POLICY).put("source",source).put("address",address)
-                    .put("sequence",sequence++).put("language",lang).put("model",native.identity).put("terms",terms.policy)
+                val ordinal=sequence++
+                fun keyFor(context:NexusProseContext.Following?)=p.digest(JSONObject().put("policy",POLICY).put("source",source).put("address",address)
+                    .put("sequence",ordinal).put("language",lang).put("model",native.identity).put("terms",terms.policy)
                     .put("literal",p.digest(part)).put("preceding",adjacent?.fingerprint.orEmpty())
-                    .put("context","edition-v2").put("following",following?.fingerprint.orEmpty()).apply{
+                    .put("context","edition-v2").put("following",context?.fingerprint.orEmpty()).apply{
                         authority.verifier?.let{put("latinVerifierRevision",it.revision)}
                     })
-                val retained=db.rawQuery("SELECT english,digest,compared FROM segments WHERE key=?",arrayOf(key)).use{r->
+                fun saved(key:String)=db.rawQuery("SELECT english,digest,compared FROM segments WHERE key=?",arrayOf(key)).use{r->
                     if(r.moveToFirst()&&p.digest(r.getString(0))==r.getString(1))NexusProseContext.Pick(r.getString(0),r.getInt(2))else null
+                }
+                // Reuse exact pre-lookahead streaming evidence on an interrupted
+                // older edition instead of recording the same source occurrence
+                // twice. Newly missing passages get the actual following source.
+                var key=keyFor(following)
+                var retained=saved(key)
+                if(retained==null && legacyStreamContext && internalFollowing==null && following!=null){
+                    val old=keyFor(null)
+                    saved(old)?.let{key=old;retained=it}
                 }
                 val choice=retained?:run{
                     if(SystemClock.elapsedRealtime()>=deadline)throw Pending("Translation checkpoint saved; the remaining passages will resume")
@@ -418,13 +430,112 @@ internal object NexusBookEnglishStaging {
     }
 
     private data class StreamMarkup(val shape:String,val languages:Set<String>,val bodyLatin:Long,val changed:Boolean,val matchedBody:Int)
+    /** Two ordered parser passes over the same verified member give a
+     * following-source fragment without collecting a chapter in heap or
+     * substituting a different rendition. The spool is an anonymous staged
+     * file: both descriptors are opened and its name removed before any
+     * source text is written, so cancellation/process death cannot orphan a
+     * permanent local original. The first pass uses the same readable-node
+     * parser as the second; each nonblank occurrence and language is checked.
+     */
+    private class StreamLookahead(private val input:DataInputStream,private var remaining:Long,
+                                  private val edition:String?,private val stop:()->Boolean){
+        private data class Literal(val text:String,val language:String?)
+        private fun size():Int{
+            active(stop)
+            if(remaining<4)throw Incomplete("Truncated streaming source context")
+            remaining-=4
+            return input.readInt()
+        }
+        private fun text(length:Int):String{
+            if(length<0||length.toLong()>remaining)throw Incomplete("Invalid streaming source context extent")
+            val rt=Runtime.getRuntime()
+            if(length.toLong()*4L>rt.maxMemory()-(rt.totalMemory()-rt.freeMemory()))
+                throw Pending("Waiting for streaming source context memory")
+            val bytes=ByteArray(length)
+            input.readFully(bytes);remaining-=length
+            return strictUtf8(bytes)
+        }
+        private fun read():Literal?{
+            val length=size()
+            if(length==-1){
+                if(remaining!=0L||input.read()!=-1)throw Incomplete("Trailing streaming source context")
+                return null
+            }
+            val source=text(length)
+            val languageSize=size()
+            val declared=if(languageSize==-1)null else text(languageSize)
+            if(source.isBlank())throw Incomplete("Invalid empty streaming source context")
+            return Literal(source,declared)
+        }
+        private var ahead=read()
+        fun following(current:String,declared:String?):String?{
+            if(current.isBlank())return null
+            val observed=ahead?:throw Incomplete("Streaming source context ended before the member")
+            if(observed.text!=current||observed.language!=declared)
+                throw Incomplete("Streaming source context moved inside the verified member")
+            ahead=read()
+            val following=ahead?:return null
+            if(!NexusTranslationQueue.hasCjk(current)||!NexusTranslationQueue.hasCjk(following.text))return null
+            // Never pass a quotation in an explicitly different language
+            // through the selected translator as contextual source.
+            return try{
+                if(sourceLanguage(current,declared,edition)==sourceLanguage(following.text,following.language,edition))following.text else null
+            }catch(_:Incomplete){null}
+        }
+        fun finish(){if(ahead!=null||remaining!=0L)throw Incomplete("Unconsumed streaming source context")}
+    }
+
+    private fun <T> withStreamLookahead(work:File,open:()->InputStream,path:String,edition:String?,
+                                        ordinary:Boolean,stop:()->Boolean,body:(StreamLookahead,StreamMarkup)->T):T{
+        active(stop)
+        val file=File.createTempFile("xhtml-context-",".tmp",work)
+        var anonymous=false
+        try{
+            FileOutputStream(file).use{raw->
+                FileInputStream(file).use{read->
+                    if(!file.delete())throw IOException("Unable to open anonymous streaming context")
+                    anonymous=true
+                    var remaining=NexusPhoneBudget.spendable(work)
+                    var written=0L
+                    val first=DataOutputStream(BufferedOutputStream(raw)).use{out->
+                        fun reserve(bytes:Long){
+                            active(stop)
+                            if(bytes<0||bytes>remaining)throw Pending("Waiting for temporary streaming source context workspace")
+                            remaining-=bytes;written=Math.addExact(written,bytes)
+                        }
+                        fun record(value:String?){
+                            if(value==null){reserve(4);out.writeInt(-1);return}
+                            val bytes=p.utf8(value)
+                            reserve(4L+bytes.size)
+                            out.writeInt(bytes.size);out.write(bytes)
+                        }
+                        val shape=open().use{streamingXhtml(it,null,path,edition,null,stop,ordinary=ordinary,
+                            capture={source,declared->if(source.isNotBlank()){record(source);record(declared)}})}
+                        reserve(4);out.writeInt(-1);out.flush()
+                        shape
+                    }
+                    DataInputStream(BufferedInputStream(read)).use{input->
+                        val contextualEdition=if(!ordinary&&(edition==null||edition=="en"))
+                            first.languages.singleOrNull()?:edition else edition
+                        val context=StreamLookahead(input,written,contextualEdition,stop)
+                        val result=body(context,first)
+                        context.finish()
+                        return result
+                    }
+                }
+            }
+        }finally{if(!anonymous)file.delete()}
+    }
+
     /** Strict streaming XHTML transform. We compare the ordered namespace-
      * resolved element/attribute shape and every protected text byte against
      * independent output parsing. Active content is never interpreted. */
     private fun streamingXhtml(input:java.io.InputStream,out:java.io.OutputStream?,path:String,edition:String?,
                                passages:Passages?,stop:()->Boolean,ordinary:Boolean=false,
-                               transform:((String,String?)->String)?=null,expected:(()->String?)?=null,
-                               attestedEdition:String?=edition):StreamMarkup{
+                               transform:((String,String?,String?)->String)?=null,expected:(()->String?)?=null,
+                               attestedEdition:String?=edition,capture:((String,String?)->Unit)?=null,
+                               context:StreamLookahead?=null):StreamMarkup{
         val parser=android.util.Xml.newPullParser()
         parser.setFeature(org.xmlpull.v1.XmlPullParser.FEATURE_PROCESS_NAMESPACES,true)
         parser.setFeature(org.xmlpull.v1.XmlPullParser.FEATURE_PROCESS_DOCDECL,false)
@@ -450,6 +561,9 @@ internal object NexusBookEnglishStaging {
                 writer?.text(text)
                 return
             }
+            val declared=stack.lastOrNull()?.language
+            capture?.invoke(text,declared)
+            val following=context?.following(text,declared)
             val block=stack.lastOrNull{it.local in blockNames}
             if(passages!=null&&text.isNotBlank()&&block!=null){
                 block.readableNodes++
@@ -460,13 +574,13 @@ internal object NexusBookEnglishStaging {
             if(script.mixed&&!ordinary)throw Incomplete("A readable source passage combines incompatible scripts")
             script.language?.let(scripts::add)
             val translated=if(transform!=null){
-                transform(text,stack.lastOrNull()?.language).also{if(it!=text)changed=true}
+                transform(text,declared,following).also{if(it!=text)changed=true}
             }else if(passages!=null&&NexusTranslationQueue.hasCjk(text)){
                 val lang=sourceLanguage(text,stack.lastOrNull()?.language,edition)
                 val label=stack.lastOrNull()?.local in setOf("title","subject","h1","h2","h3","h4","h5","h6")||
                     stack.any{it.local in setOf("nav","navlabel","doctitle","cite","abbr","dfn","var","kbd","samp")}
-                val result=passages.translate(text,lang,"stream-epub:"+path+":"+(occurrence++),
-                    sourceAttestation=attestedEdition,inlineLanguage=stack.lastOrNull()?.language,label=label)
+                val result=passages.translate(text,lang,"stream-epub:"+path+":"+(occurrence++),nextSource=following,
+                    sourceAttestation=attestedEdition,inlineLanguage=declared,label=label,legacyStreamContext=true)
                 if(NexusTranslationQueue.hasCjk(result)||unreadable(result)||!latin(result))throw Incomplete("A streamed translated passage remains incomplete")
                 changed=true;result
             }else{
@@ -563,6 +677,7 @@ internal object NexusBookEnglishStaging {
                 org.xmlpull.v1.XmlPullParser.END_DOCUMENT->{
                     flush()
                     if(stack.isNotEmpty())throw Incomplete("Incomplete reading markup")
+                    context?.finish()
                     writer?.endDocument();writer?.flush()
                     check(phrase==null){"Some translated wording was not found in the reopened chapter"}
                     return StreamMarkup(digest.digest().joinToString(""){"%02x".format(it.toInt()and 255)},scripts,bodyLatin,changed,matched)
@@ -570,20 +685,24 @@ internal object NexusBookEnglishStaging {
             }
         }
     }
-    internal fun ordinaryStreamTranslate(input:java.io.InputStream,out:java.io.OutputStream,path:String,lang:String,
-                                          translate:(String)->String,stop:()->Boolean){
-        streamingXhtml(input,out,path,lang,null,stop,ordinary=true,transform={text,declared->
-            if(!NexusTranslationQueue.hasCjk(text))text
-            else{
-                require(declared==null||!NexusEpubLanguage.mixedDeclaration(declared))
-                if(declared!=null&&!NexusEpubLanguage.unspecified(declared)&&!NexusEpubLanguage.matches(declared,lang))text
-                else{
-                    val detected=NexusTranslationQueue.scriptEvidence(text)
-                    require(!detected.mixed&&(detected.language==null||detected.language==lang))
-                    translate(text)
-                }
-            }
-        })
+    internal fun ordinaryStreamTranslate(work:File,open:()->InputStream,out:()->OutputStream,path:String,lang:String,
+                                          translate:(String,String?)->String,stop:()->Boolean){
+        withStreamLookahead(work,open,path,lang,true,stop){context,source->
+            val translated=open().use{input->streamingXhtml(input,out(),path,lang,null,stop,ordinary=true,
+                context=context,transform={text,declared,following->
+                    if(!NexusTranslationQueue.hasCjk(text))text
+                    else{
+                        require(declared==null||!NexusEpubLanguage.mixedDeclaration(declared))
+                        if(declared!=null&&!NexusEpubLanguage.unspecified(declared)&&!NexusEpubLanguage.matches(declared,lang))text
+                        else{
+                            val detected=NexusTranslationQueue.scriptEvidence(text)
+                            require(!detected.mixed&&(detected.language==null||detected.language==lang))
+                            translate(text,following)
+                        }
+                    }
+                })}
+            if(translated.shape!=source.shape)throw Incomplete("Streaming translation changed source structure")
+        }
     }
     internal fun ordinaryStreamInspect(input:java.io.InputStream,path:String,expected:(()->String?)?,stop:()->Boolean):NexusEpubReadback.Evidence{
         val state=streamingXhtml(input,null,path,null,null,stop,ordinary=true,expected=expected)
@@ -755,24 +874,28 @@ internal object NexusBookEnglishStaging {
                     }
                     if(entry.length>2L*1024*1024&&name.substringAfterLast('.').lowercase(Locale.ROOT) in setOf("xhtml","html","htm")){
                         val member=checkNotNull(zip.getEntry(name))
-                        val sourceShape=zip.getInputStream(member).use{streamingXhtml(it,null,name,memberEdition,null,stop)}
-                        val actualLanguage=if(memberEdition==null||memberEdition=="en")sourceShape.languages.singleOrNull()?:memberEdition else memberEdition
-                        var translated:StreamMarkup?=null
                         val part=NexusTranslationCheckpoint.Identity(sourceSha,POLICY+":"+terms.policy,index,name)
-                        val length=NexusTranslationCheckpoint.writeBlock(work,part){out->
-                            val guarded=object:java.io.FilterOutputStream(out){
-                                var remaining=NexusPhoneBudget.spendable(work)
-                                override fun write(bytes:ByteArray,offset:Int,count:Int){
-                                    active(stop);if(count>remaining||remaining<=0)throw Pending("Waiting for private EPUB translation workspace")
-                                    this.out.write(bytes,offset,count);remaining-=count
+                        var translated:StreamMarkup?=null
+                        var originalShape:String?=null
+                        val length=withStreamLookahead(work,{zip.getInputStream(member)},name,memberEdition,false,stop){context,sourceShape->
+                            originalShape=sourceShape.shape
+                            val actualLanguage=if(memberEdition==null||memberEdition=="en")sourceShape.languages.singleOrNull()?:memberEdition else memberEdition
+                            NexusTranslationCheckpoint.writeBlock(work,part){out->
+                                val guarded=object:java.io.FilterOutputStream(out){
+                                    var remaining=NexusPhoneBudget.spendable(work)
+                                    override fun write(bytes:ByteArray,offset:Int,count:Int){
+                                        active(stop);if(count>remaining||remaining<=0)throw Pending("Waiting for private EPUB translation workspace")
+                                        this.out.write(bytes,offset,count);remaining-=count
+                                    }
+                                    override fun write(value:Int){write(byteArrayOf(value.toByte()),0,1)}
                                 }
-                                override fun write(value:Int){write(byteArrayOf(value.toByte()),0,1)}
+                                translated=zip.getInputStream(member).use{streamingXhtml(it,guarded,name,actualLanguage,passages,stop,
+                                    attestedEdition=memberEdition,context=context)}
                             }
-                            translated=zip.getInputStream(member).use{streamingXhtml(it,guarded,name,actualLanguage,passages,stop,attestedEdition=memberEdition)}
                         }
                         val observed=checkNotNull(translated)
                         val file=File(work,"part-"+index);val shape=file.inputStream().use{streamingXhtml(it,null,name,"en",null,stop)}
-                        if(shape.shape!=sourceShape.shape||observed.shape!=sourceShape.shape)
+                        if(shape.shape!=originalShape||observed.shape!=originalShape)
                             throw Incomplete("The streamed translated EPUB markup changed structural references or protected content")
                         file.inputStream().use{streamedEnglish(it,name,stop)}
                         val sha=memberHash(zip,entry,stop);val outputSha=hash(file,stop)

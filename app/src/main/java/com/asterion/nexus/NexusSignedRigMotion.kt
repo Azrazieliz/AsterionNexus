@@ -310,9 +310,16 @@ internal object NexusSignedRigMotion {
                         val track=tracks.getJSONObject(i);val id=track.getString("system");val kind=track.getString("kind");val domain=track.getJSONObject("domain")
                         val receiver=bind(domain,rig.getJSONArray("directJointContexts"));val node=receiver.getInt("node")
                         require(joints.add(node to kind)){"Selected Motion files provide conflicting authority for a single joint"}
-                        rows.put(JSONObject().put("kind",kind).put("node",node).put("joint",receiver.getJSONObject("joint")).put("domain",domain)
+                        val selected=JSONObject().put("kind",kind).put("node",node).put("joint",receiver.getJSONObject("joint")).put("domain",domain)
                             .put("source",source).put("system",id).put("operation",PERIODIC_OP).put("frame",track.getString("frame")).put("units",track.getString("units"))
-                            .put("samples",samples.getValue(id)))
+                            .put("samples",samples.getValue(id))
+                        // Native evaluates the optional measured rest-link
+                        // declaration against the actual receiver. No
+                        // inferred dimensions are substituted in Android.
+                        track.optJSONObject("relativeRestTravel")?.let {
+                            selected.put("relativeRestTravel",p.copy(it))
+                        }
+                        rows.put(selected)
                     }
                 }
                 val origin=roster.keys().asSequence().map{system->

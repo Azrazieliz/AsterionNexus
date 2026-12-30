@@ -158,6 +158,12 @@ fn law(curves:&[Curve],rig:&Rig,contexts:&Value,period:usize,fps:usize,proof:&Va
         // Independently read the signed representation against original
         // knot and inter-knot samples in each disjoint observed period.
         let phases=phases.into_iter().collect::<Vec<_>>();let mut error=0f64;let mut heldout_error=0f64;let mut heldout=0u64;
+        // Rest-link normalized local travel is an additional measured
+        // interpretation, not an assertion that a different body has the
+        // same motion or physical contacts. Root travel stays in metres.
+        let length=norm(rest.translation);
+        let relative=!rotation_track&&parent.is_some()&&joint["parent"].as_str().is_some_and(|p|!p.is_empty())&&length.is_finite()&&length>0.;
+        let mut normalized_fit=0f64;let mut normalized_held=0f64;let mut normalized_finite=true;
         b.charge((curve.frames.len()as u64).checked_mul(96).ok_or("E_LIMIT: observed rig law validation")?,c)?;
         crate::native_program::rig_cycle_law::validate(&track,period as u64)?;
         let cycles=proof["observedCompleteCycles"].as_u64().unwrap() as usize;
@@ -169,6 +175,18 @@ fn law(curves:&[Curve],rig:&Rig,contexts:&Value,period:usize,fps:usize,proof:&Va
                 predicted.iter().zip(&observed).map(|(a,z)|(a-z).abs()/curve.extent).fold(0.,f64::max)
             };
             if cycle==0{error=error.max(e)}else{heldout_error=heldout_error.max(e);heldout+=1;}
+            if relative{
+                // Compare the normalized representation against actual
+                // independent later phase samples, not only its own knots.
+                let mut e=0f64;
+                for (a,z) in predicted.iter().zip(&observed){
+                    let x=a/length;let y=z/length;let d=(x-y).abs();
+                    if !x.is_finite()||!y.is_finite()||!d.is_finite(){normalized_finite=false;}
+                    else{e=e.max(d);}
+                }
+                if cycle==0{normalized_fit=normalized_fit.max(e);}
+                else{normalized_held=normalized_held.max(e);}
+            }
             Ok(())
         };
         for cycle in 0..cycles{
@@ -178,6 +196,12 @@ fn law(curves:&[Curve],rig:&Rig,contexts:&Value,period:usize,fps:usize,proof:&Va
         if error>EPS||heldout_error>EPS||heldout==0{return Ok(None);}
         track["sourceLawReadback"]=json!({"maximumFitError":error,"maximumDisjointPhaseError":heldout_error,"heldoutSamples":heldout,"tolerance":EPS,
             "independentCapture":false,"exactSeam":true});
+        if relative&&normalized_finite&&normalized_fit<=EPS&&normalized_held<=EPS{
+            track["relativeRestTravel"]=json!({"schema":"asterion.measured-nonroot-rest-travel/1","sourceRestLength":length,
+                "sourceRestDirection":rest.translation.map(|x|x/length),"maximumFitError":normalized_fit,
+                "maximumDisjointPhaseError":normalized_held,"heldoutSamples":heldout,"tolerance":EPS,
+                "exactSeam":true,"crossBodyApplicabilityEstablished":false});
+        }
         tracks.push(track);
     }
     Ok(Some(json!({"schema":crate::native_program::rig_cycle_law::SCHEMA,"periodFrames":period,"sourceFps":fps,

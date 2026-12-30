@@ -831,6 +831,97 @@ fn produce_direct_once(raw:&[u8],plan:&Value,frames:usize,fps:usize,closed:bool,
     Ok((output,witness))
 }
 const SIGNED_K06_MOTION:&str="asterion.e04-signed-k06-local-motion/1";
+const RELATIVE_REST_TRAVEL:&str="asterion.measured-nonroot-rest-travel/1";
+
+/// Optional receiver variant for a measured nonroot repeated local law.
+/// The metric route is always retained; match physical rest-link axes
+/// before scaling and compare the portable delivered coordinates rather
+/// than accepting a symbolic scale factor as motion evidence.
+fn relative_rest_variant(row:&Value,source_rest:Vec3,receiver_rest:Vec3,chart:Quat,metric:&[Vec3],
+    samples:&[Value],closed:bool,b:&mut Numeric,c:&AtomicBool)->Result<Option<(Vec<Vec3>,Value)>>{
+    let proof=&row["relativeRestTravel"];
+    let tolerance=32.*f64::from(f32::EPSILON);
+    if row["operation"]!="motion.sample-rig-cycle"||row["domain"]["parent"].as_str().is_none_or(str::is_empty)||
+        proof["schema"]!=RELATIVE_REST_TRAVEL||proof["exactSeam"]!=true||proof["crossBodyApplicabilityEstablished"]!=false||
+        proof["heldoutSamples"].as_u64().is_none_or(|n|n==0)||proof["tolerance"].as_f64()!=Some(tolerance)||
+        ["maximumFitError","maximumDisjointPhaseError"].iter().any(|key|proof[*key].as_f64().is_none_or(|v|!v.is_finite()||v<0.||v>tolerance)){
+        return Ok(None);
+    }
+    let length=norm(source_rest);let target_length=norm(receiver_rest);
+    let source_length=proof["sourceRestLength"].as_f64().unwrap_or(f64::NAN);
+    if !length.is_finite()||!target_length.is_finite()||length<=0.||target_length<=0.||
+        !source_length.is_finite()||(source_length-length).abs()>tolerance*length{return Ok(None);}
+    let source_direction=scale(source_rest,1./length);let target_direction=scale(receiver_rest,1./target_length);
+    let Ok(declared)=serde_json::from_value::<Vec3>(proof["sourceRestDirection"].clone())else{return Ok(None)};
+    let inverse=[-chart[0],-chart[1],-chart[2],chart[3]];
+    let rotate=|v:Vec3|{let z=qmul(qmul(chart,[v[0],v[1],v[2],0.]),inverse);[z[0],z[1],z[2]]};
+    if declared.iter().any(|v|!v.is_finite())||norm(sub(declared,source_direction))>tolerance||
+        norm(sub(rotate(source_direction),target_direction))>tolerance{return Ok(None);}
+    let ratio=target_length/length;
+    if !ratio.is_finite()||ratio<=0.||(ratio-1.).abs()<=tolerance{return Ok(None);}
+    if samples.len()!=metric.len()||samples.is_empty(){return Ok(None);}
+    b.reserve((samples.len()as u64).checked_mul(24).ok_or("E_LIMIT: relative receiver samples")?)?;
+    let mut variant=Vec::new();variant.try_reserve_exact(samples.len()).map_err(|_|"E_RESOURCE_EXHAUSTED: relative receiver allocation")?;
+    let mut strict=0usize;let mut before=0f64;let mut after=0f64;
+    for (sample,old) in samples.iter().zip(metric){
+        b.charge(160,c)?;
+        let source:Vec3=serde_json::from_value(sample.clone())?;
+        let delta=rotate(source);let desired=scale(delta,1./length);
+        let new=add(receiver_rest,scale(delta,ratio));
+        // Both branches use the same binary32 glTF accessor and actual
+        // recipient rest. Compare observed normalized displacement there.
+        let portable=|p:Vec3|p.map(|x|x as f32 as f64);
+        let a=portable(*old);let z=portable(new);
+        let e=|v:Vec3|norm(sub(scale(sub(v,receiver_rest),1./target_length),desired));
+        let x=e(a);let y=e(z);
+        if !x.is_finite()||!y.is_finite()||y>x||y>tolerance*(1.+norm(desired)){return Ok(None);}
+        if y<x{strict+=1;}
+        before=before.max(x);after=after.max(y);variant.push(z);
+    }
+    // Do not turn an approximate seam into exact closure or introduce
+    // proportional root locomotion.
+    if strict==0||closed&&variant[0]!=variant[variant.len()-1]{return Ok(None);}
+    Ok(Some((variant,json!({"schema":"asterion.e04-measured-relative-rest-candidate/1","sourceRestLength":length,
+        "receiverRestLength":target_length,"scale":ratio,"strictlyImprovedSamples":strict,"sampleCount":samples.len(),
+        "maximumMetricNormalizedError":before,"maximumProportionalNormalizedError":after,
+        "sourceHeldoutReadback":proof,"sourceChartMatched":true,"actualPortableDisplacementCompared":true}))))
+}
+
+/// Compare complete recipient geometry for the whole proportional clip
+/// rather than accepting isolated joints independently. If any actual
+/// sample lacks coverage or introduces collapse/contact changes, retain
+/// the original metric clip.
+fn relative_clip_nonworse(rig:&Rig,doc:&gltf::Document,bin:&[u8],keys:&BTreeMap<usize,Vec<Quat>>,
+    metric:&BTreeMap<usize,Vec<Vec3>>,relative:&BTreeMap<usize,(Vec<Vec3>,Value)>,frames:usize,
+    skin:&skin_quality::SkinQuality,b:&mut Numeric,c:&AtomicBool)->Result<bool>{
+    let subjects=subject_roots::Roots::read(rig,doc,b,c)?;
+    // If multiple root domains exist but the actual skin cannot assign
+    // them independently, treating them as one domain would erase the
+    // contact difference we are required to compare.
+    if subjects.is_none()&&rig.joint_parents.iter().filter(|v|v.is_none()).count()>1{return Ok(false);}
+    let Some(stage)=contact_stage::Stage::read_complete(rig,doc,bin,subjects.as_ref(),b,c)?else{return Ok(false)};
+    b.reserve((rig.locals.len()as u64).checked_mul(1536).ok_or("E_LIMIT: proportional receiver copies")?)?;
+    let rest=vec![QID;rig.joints.len()];let mut a=rig.clone();let mut z=rig.clone();
+    for frame in 0..frames{
+        b.charge((keys.len()+metric.len())as u64*96,c)?;
+        let mut pose=rest.clone();
+        for (&slot,samples) in keys{
+            let target=samples[frame];
+            let r=rig.animated[rig.joints[slot]].unwrap().rotation;
+            pose[slot]=qnormalize(qmul(target,[-r[0],-r[1],-r[2],r[3]]))?;
+        }
+        for (&slot,samples) in metric{
+            let node=rig.joints[slot];let l=rig.animated[node].unwrap();
+            let original=samples[frame].map(|v|v as f32 as f64);
+            let changed=relative.get(&slot).map_or(original,|(v,_)|v[frame]);
+            a.animated[node]=Some(Local{translation:original,..l});
+            z.animated[node]=Some(Local{translation:changed,..l});
+        }
+        if !skin.nonworse(rig,&rest,&z,&pose,b,c)?||!skin.nonworse(&a,&pose,&z,&pose,b,c)?||
+            !stage.same_incidence(&a,&pose,&z,&pose,b,c)?{return Ok(false);}
+    }
+    Ok(true)
+}
 
 /// The Android owner reader reopened and sampled each exact K06 revision.
 /// Native verifies the genuine receiver hierarchy/rest frame and absolute
@@ -863,6 +954,11 @@ fn produce_signed_k06(raw:&[u8],plan:&Value,frames:usize,fps:usize,closed:bool,b
     if candidates.is_empty(){return Err("E_EVIDENCE: signed K06 actual rotation roster".into());}
     b.reserve((candidates.len()as u64).checked_mul(frames as u64).and_then(|n|n.checked_mul(96)).ok_or("E_LIMIT: signed K06 frame workset")?)?;
     let mut keys=BTreeMap::<usize,Vec<[f64;4]>>::new();let mut travel=BTreeMap::<usize,Vec<[f64;3]>>::new();let mut bindings=Vec::new();
+    // Only candidates backed by a reopened measured periodic K06 are
+    // eligible. Never replace an authored or legacy metric law.
+    let mut relative=BTreeMap::<usize,(Vec<Vec3>,Value)>::new();
+    let optional_memory=b.max_bytes.saturating_sub(b.live_bytes)/8;let mut retained_relative=0u64;
+    let optional_work=b.max_work.saturating_sub(b.work)/8;let mut relative_work=0u64;
     for row in candidates{
         b.charge(64,c)?;
         let node=index(&row["node"])?;let context=rows(&contexts)?.iter().find(|r|r["node"]==node as u64&&r["joint"]==row["joint"]).ok_or("E_BINDING: exact signed K06 receiver node")?;
@@ -920,6 +1016,26 @@ fn produce_signed_k06(raw:&[u8],plan:&Value,frames:usize,fps:usize,closed:bool,b
             if closed&&norm(sub(actual[0],actual[frames-1]))>1e-8*norm(actual[0]).max(1.){
                 return Err("E_EVIDENCE: signed K06 authored local translation does not close".into());
             }
+            if named_parent.is_some()&&row.get("relativeRestTravel").is_some()&&relative_work<optional_work{
+                // Optional computation must not consume the mandatory
+                // output's full work or memory grant, including across
+                // many independently eligible joints.
+                let remaining=b.max_work.saturating_sub(b.work);let limit=b.max_work;let start=b.work;
+                b.max_work=b.work.saturating_add(remaining.min(optional_work-relative_work));
+                let result=b.with_live_scope(|b|relative_rest_variant(row,source_translation,receiver_translation,chart,&actual,samples,closed,b,c));
+                relative_work=relative_work.saturating_add(b.work-start);b.max_work=limit;
+                match result{
+                    Ok(Some(candidate))=>{
+                        let bytes=(candidate.0.len()as u64).checked_mul(24).and_then(|n|n.checked_add(2048)).ok_or("E_LIMIT: proportional receiver retention")?;
+                        if retained_relative.checked_add(bytes).is_some_and(|n|n<=optional_memory)&&bytes<=b.max_bytes.saturating_sub(b.live_bytes)/8{
+                            b.reserve(bytes)?;retained_relative+=bytes;relative.insert(slot,candidate);
+                        }
+                    },
+                    Ok(None)=>{},
+                    Err(e)if ["E_BUDGET","E_RESOURCE","E_LIMIT"].iter().any(|code|e.to_string().contains(code))=>{},
+                    Err(e)=>return Err(e),
+                }
+            }
             if travel.insert(slot,actual).is_some(){return Err("E_BINDING: overlapping signed K06 translation authority".into());}
             bindings.push(json!({"node":node,"path":"translation","source":row["source"],"system":row["system"],"operation":row["operation"],"joint":receiver["joint"],"parent":receiver["parent"],
                 "sourceRestRotation":source_rest,"receiverRestRotation":rest,"sourceRestTranslation":source_translation,"receiverRestTranslation":receiver_translation,
@@ -946,6 +1062,37 @@ fn produce_signed_k06(raw:&[u8],plan:&Value,frames:usize,fps:usize,closed:bool,b
     }
     if pins.iter().any(|pin|!bindings.iter().any(|row|row["source"]==*pin)){return Err("E_BINDING: unused signed K06 source".into());}
     let bank=skin_quality::SkinQuality::read_with_static_morphs(&rig,&doc,bin,&BTreeSet::new(),b,c)?;
+    let mut relative_report=None;
+    if let Some(skin)=bank.as_ref().filter(|_|!relative.is_empty()){
+        let limit=b.max_work;b.max_work=b.work.saturating_add(limit.saturating_sub(b.work)/3);
+        let verified=b.with_live_scope(|b|relative_clip_nonworse(&rig,&doc,bin,&keys,&travel,&relative,frames,skin,b,c));
+        b.max_work=limit;
+        match verified{
+            Ok(true)=>{
+                let mut chosen=Vec::new();
+                for (slot,(values,mut report)) in std::mem::take(&mut relative){
+                    let node=rig.joints[slot];
+                    report["node"]=json!(node);
+                    if let Some(binding)=bindings.iter_mut().find(|r|r["node"]==node as u64&&r["path"]=="translation"){
+                        binding["deliveredLocalTravel"]=json!("measured-proportional-rest-link");
+                        binding["metricBaselineRetainedBySource"]=json!(true);
+                    }
+                    // The earlier metric allocation is replaced, not kept
+                    // in memory. Retain the comparison record's allowance.
+                    if let Some(metric)=travel.insert(slot,values){b.release((metric.len()as u64)*24);}
+                    chosen.push(report);
+                }
+                relative_report=Some(json!({"schema":"asterion.e04-proportional-rest-travel/1","selected":chosen,
+                    "completePresentationSamples":frames,"actualSkinnedCollapseNonregression":true,
+                    "sameCrossDomainTransverseContactIncidence":true,"continuousSweptOrSelfContactEstablished":false,
+                    "independentlyAccepted":false}));
+            },
+            Ok(false)=>{},
+            Err(e)if ["E_BUDGET","E_RESOURCE","E_LIMIT","E_GEOMETRY","E_EVIDENCE","E_NUMERIC"].iter().any(|code|e.to_string().contains(code))=>{},
+            Err(e)=>return Err(e),
+        }
+    }
+    if !relative.is_empty(){drop(relative);b.release(retained_relative);}
     let rest_pose=vec![QID;rig.joints.len()];let mut tracks=keys.keys().map(|slot|Track{node:rig.joints[*slot],path:"rotation",times:Vec::new(),values:Vec::new(),width:4}).collect::<Vec<_>>();
     let mut translations=travel.keys().map(|slot|Track{node:rig.joints[*slot],path:"translation",times:Vec::new(),values:Vec::new(),width:3}).collect::<Vec<_>>();
     b.reserve((rig.locals.len()as u64).checked_mul(1536).ok_or("E_LIMIT: signed K06 receiver workset")?)?;
@@ -972,10 +1119,12 @@ fn produce_signed_k06(raw:&[u8],plan:&Value,frames:usize,fps:usize,closed:bool,b
     }
     tracks.extend(translations);
     let output=append_tracks(raw,&doc,&j,bin,&rig,tracks,b,c)?;
-    Ok((output,json!({"rig":rig.description(),"motion":{"schema":SIGNED_K06_MOTION,"sourcePins":pins,
+    let mut witness=json!({"rig":rig.description(),"motion":{"schema":SIGNED_K06_MOTION,"sourcePins":pins,
         "hostReopenedSourceSamples":true,"actualReceiverBindingVerified":true,"bindings":bindings,"actualCheckedSkinSamples":checked,
         "exactDeliveredFrames":frames,"fps":fps,"rotationTracks":keys.len(),"translationTracks":travel.len(),"rasterIkUsed":false,"untargetedJointsRetained":true,
-        "originalGeometryMaterialAndBindPreserved":true,"independentMotionQualityVerified":false}})))
+        "originalGeometryMaterialAndBindPreserved":true,"independentMotionQualityVerified":false}});
+    if let Some(report)=relative_report{witness["motion"]["actualRelativeRestTravel"]=report;}
+    Ok((output,witness))
 }
 
 fn produce(raw:&[u8],rules:&Value,frames:usize,fps:usize,closed:bool,mirror:bool,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
@@ -1332,6 +1481,25 @@ pub(super) fn request(q:&Value,b:&mut Budget<'_>,memory:u64,cached:Option<Arc<cr
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn proportional_rest_travel_requires_measured_nonroot_support_and_improves_portable_ratio()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Numeric::new(1<<20,1<<20);
+        let mut row=json!({"operation":"motion.sample-rig-cycle","domain":{"parent":"a"},
+            "relativeRestTravel":{"schema":RELATIVE_REST_TRAVEL,"sourceRestLength":1.,"sourceRestDirection":[1.,0.,0.],
+                "maximumFitError":0.,"maximumDisjointPhaseError":0.,"heldoutSamples":3,"tolerance":32.*f64::from(f32::EPSILON),
+                "exactSeam":true,"crossBodyApplicabilityEstablished":false}});
+        let samples=vec![json!([0.,0.,0.]),json!([0.5,0.,0.]),json!([0.,0.,0.])];
+        let metric=[[2.,0.,0.],[2.5,0.,0.],[2.,0.,0.]];
+        let (candidate,proof)=relative_rest_variant(&row,[1.,0.,0.],[2.,0.,0.],QID,&metric,&samples,true,&mut b,&c)?.unwrap();
+        assert_eq!(candidate,vec![[2.,0.,0.],[3.,0.,0.],[2.,0.,0.]]);
+        assert_eq!(proof["strictlyImprovedSamples"],1);
+        assert!(relative_rest_variant(&row,[1.,0.,0.],[0.,2.,0.],QID,&metric,&samples,true,&mut b,&c)?.is_none());
+        row["domain"]["parent"]=Value::Null;
+        assert!(relative_rest_variant(&row,[1.,0.,0.],[2.,0.,0.],QID,&metric,&samples,true,&mut b,&c)?.is_none());
+        row["domain"]["parent"]=json!("a");row["relativeRestTravel"]["heldoutSamples"]=json!(0);
+        assert!(relative_rest_variant(&row,[1.,0.,0.],[2.,0.,0.],QID,&metric,&samples,true,&mut b,&c)?.is_none());
+        Ok(())
+    }
     #[test]
     fn signed_k06_receiver_transports_distinct_rest_rotation_and_actual_translation()->Result<()>{
         let raw=original()?;let cancelled=AtomicBool::new(false);
