@@ -224,4 +224,36 @@ class NexusDownloadV11SpecialistTest {
             NexusDownloadV11Specialist.assembleBook(work,mapOf(second.id to newInput),dir,{false},mapOf(first.id to invalid))
         }
     }
+    @Test fun independentlyDiscoveredRelatedBookNeedsActualTypedReverseLink(){
+        val originUrl="https://publisher.invalid/original"
+        val targetUrl="https://another.invalid/sequel"
+        val origin=NexusDownloadV11Contract.Work("origin","s","Books","Original","original-id","edition",
+            emptyList(),true,JSONObject().put("workUrl",originUrl).toString())
+        val actual=JSONObject().put("workUrl",targetUrl)
+            .put("bookIdentity",JSONObject().put("schema","nexus.selected-book-identity/1").put("workUrl",targetUrl))
+            .put("related",org.json.JSONArray().put(JSONObject().put("relation","prequel").put("sourceWorkUrl",targetUrl)
+                .put("url",originUrl).put("types",org.json.JSONArray().put("Book"))))
+        val candidate=origin.copy(id="sequel",identity="sequel-id",title="Sequel",metadata=actual.toString())
+        val relation=checkNotNull(NexusDownloadV11Specialist.reverseBookTarget(origin,candidate))
+        assertEquals("sequel",relation.relation);assertEquals(targetUrl,relation.address)
+        assertTrue(relation.evidence.has("independentReverse"))
+        assertNull(NexusDownloadV11Specialist.reverseBookTarget(origin,candidate.copy(metadata=JSONObject(actual.toString()).apply{
+            getJSONArray("related").getJSONObject(0).put("url","https://publisher.invalid/namesake")
+        }.toString())))
+        assertNull(NexusDownloadV11Specialist.reverseBookTarget(origin,candidate.copy(metadata=JSONObject(actual.toString()).apply{
+            getJSONArray("related").getJSONObject(0).put("relation","citation")
+        }.toString())))
+    }
+    @Test fun audioRecordingsAreIndependentEvenWhenReleaseContainsAudiobook(){
+        val source=NexusDownloadV11Contract.Source("s","https://fixture.invalid","Fixture","Audio")
+        fun track(id:String,kind:String)=NexusDownloadV11Contract.Member(id,"https://fixture.invalid/$id.mp3","$id.mp3","audio/mpeg",
+            metadata=JSONObject().put("audioKind",kind).toString())
+        val work=NexusDownloadV11Contract.Work("w","s","Audio","Release","identity","edition",
+            listOf(track("spoken","Audio-Book"),track("song","music")),true,explicit=true)
+        val ordinary=NexusDownloadV11Specialist.recordings(source,work).single()
+        assertEquals(listOf("https://fixture.invalid/song.mp3"),ordinary.members.map{it.url})
+        assertFalse(ordinary.explicit) // selecting the parent must not select a whole album
+        assertEquals(false,JSONObject(ordinary.metadata).getBoolean("albumCompletionRequired"))
+        assertTrue(NexusDownloadV11Specialist.recordings(source,work.copy(metadata=JSONObject().put("audioKind","AudioBook").toString())).isEmpty())
+    }
 }

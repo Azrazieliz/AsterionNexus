@@ -59,6 +59,69 @@ internal object NexusDownloadV11BookOrigin{
             .put("editionLanguage",actual?:JSONObject.NULL).put("originalLanguage",origin?:JSONObject.NULL)
             .put("explicitOriginal",explicitOriginal).put("explicitTranslation",translation)
     }
+    /** Metadata of the actual selected work only, never a search snippet or
+     * recommendation. Independent matching requires explicit original-title,
+     * author and source-language evidence, in addition to the complete roster. */
+    fun identityEvidence(doc:Document,rows:List<JSONObject>):JSONObject?{
+        val direct=selected(doc,rows);val local=scopes(doc)
+        fun strings(value:Any?):List<String> = when(value){
+            is String->listOf(value)
+            is JSONObject->listOfNotNull(text(value,"name"))
+            is JSONArray->(0 until value.length()).flatMap{strings(value.opt(it))}
+            else->emptyList()
+        }
+        fun clean(values:List<String>)=values.map(String::trim).filter(String::isNotBlank).distinct()
+        val titles=clean(direct.flatMap{strings(it.opt("name"))+strings(it.opt("alternateName"))}+
+            local.map{it.attr("data-book-title")})
+        val originals=clean(direct.flatMap{strings(it.opt("originalTitle"))+strings(it.opt("originalName"))}+
+            local.map{it.attr("data-original-title")})
+        val authors=clean(direct.flatMap{strings(it.opt("author"))}+local.map{it.attr("data-author")})
+        if(titles.isEmpty()||authors.isEmpty())return null
+        return JSONObject().put("schema","nexus.selected-book-identity/1").put("workUrl",doc.location())
+            .put("titles",JSONArray(titles)).put("originalTitles",JSONArray(originals)).put("authors",JSONArray(authors))
+    }
+    private fun normalized(raw:String)=java.text.Normalizer.normalize(raw,java.text.Normalizer.Form.NFKC)
+        .lowercase(java.util.Locale.ROOT).replace(Regex("[\\p{P}\\p{Z}\\s]+"),"")
+    private fun names(row:JSONObject,key:String)=row.optJSONArray(key)?.let{a->
+        (0 until a.length()).map{normalized(a.optString(it))}.filter(String::isNotBlank).toSet()
+    }.orEmpty()
+    private fun kind(raw:String)=normalized(raw).let{when(it){"ln","lightnovel"->"lightnovel";"wn","webnovel"->"webnovel";else->it}}
+    fun independentClaim(original:JSONObject,english:JSONObject):JSONObject?{
+        val a=original.optString("workUrl");val b=english.optString("workUrl")
+        if(!GalleryListing.retainable(a)||!GalleryListing.retainable(b)||AdaptiveProviderUrl.sameSelection(a,b))return null
+        val sourceLang=lang(original.opt("language"))
+        if(sourceLang !in setOf("ja","ko","zh")||lang(english.opt("language"))!="en")return null
+        val sourceAuthority=original.optJSONObject("publisherBookOrigin")?:return null
+        val donorAuthority=english.optJSONObject("publisherBookOrigin")?:return null
+        if(sourceAuthority.optString("schema")!="nexus.publisher-book-origin/1"||donorAuthority.optString("schema")!="nexus.publisher-book-origin/1"||
+            !AdaptiveProviderUrl.sameSelection(a,sourceAuthority.optString("workUrl"))||
+            !AdaptiveProviderUrl.sameSelection(b,donorAuthority.optString("workUrl"))||
+            sourceAuthority.optString("state")!="publisher-original-nonenglish"&&
+                !(sourceAuthority.optString("state")=="original-language-unresolved"&&lang(sourceAuthority.opt("originalLanguage"))==sourceLang)||
+            donorAuthority.optString("state")!="translation-or-source-language-different"||
+            lang(donorAuthority.opt("originalLanguage"))!=sourceLang)return null
+        val publication=kind(original.optString("bookKind"))
+        val edition=original.optString("bookEdition")
+        if(publication.isBlank()||edition.isBlank()||publication!=kind(english.optString("bookKind"))||
+            edition!=english.optString("bookEdition")||original.optString("bookFormat") !in setOf("written","illustrated")||
+            original.optString("bookFormat")!=english.optString("bookFormat"))return null
+        val source=original.optJSONObject("bookIdentity")?:return null
+        val donor=english.optJSONObject("bookIdentity")?:return null
+        if(source.optString("schema")!="nexus.selected-book-identity/1"||donor.optString("schema")!="nexus.selected-book-identity/1"||
+            !AdaptiveProviderUrl.sameSelection(a,source.optString("workUrl"))||!AdaptiveProviderUrl.sameSelection(b,donor.optString("workUrl")))return null
+        val sourceNames=names(source,"titles")+names(source,"originalTitles")
+        val donorOriginal=names(donor,"originalTitles")
+        val sourceAuthors=names(source,"authors");val donorAuthors=names(donor,"authors")
+        if(sourceNames.intersect(donorOriginal).isEmpty()||sourceAuthors.isEmpty()||sourceAuthors!=donorAuthors)return null
+        // Explicit conflicting links override otherwise matching text.
+        if(english.optJSONArray("related")?.let{rows->(0 until rows.length()).mapNotNull(rows::optJSONObject)
+            .any{it.optString("relation")=="translationOfWork"&&(!AdaptiveProviderUrl.sameSelection(a,it.optString("url"))||
+                !AdaptiveProviderUrl.sameSelection(b,it.optString("sourceWorkUrl")))}}==true)return null
+        return JSONObject().put("relation","independently-matched-translation").put("sourceWorkUrl",a).put("url",b)
+            .put("language","en").put("sourceLanguage",sourceLang).put("bookKind",publication).put("bookEdition",edition)
+            .put("originalIdentity",source).put("englishIdentity",donor)
+            .put("sourceLanguageAuthority",sourceAuthority).put("englishLanguageAuthority",donorAuthority)
+    }
     /** Untyped generic rel=original commonly means an image download and
      * cannot serve as the original book relation. Only a publisher's
      * explicit selected-work translation relation admits a source lead. */
@@ -104,20 +167,20 @@ internal object NexusDownloadV11BookOrigin{
      * metadata leads only; no registration, source download or grant.
      * An actual reverse relation still requires a separately verified
      * reciprocal English source relation before it can authorize reuse. */
-    fun search(c:Context,work:NexusDownloadV11Contract.Work,stop:()->Boolean,
+    fun search(c:Context,work:NexusDownloadV11Contract.Work,stop:()->Boolean,englishTarget:Boolean=false,
                inspect:(String,String)->JSONObject?):JSONObject{
         val data=JSONObject(work.metadata)
         val prefs=c.getSharedPreferences("nexus-book-origin-search",Context.MODE_PRIVATE)
-        val key=key(data);val now=System.currentTimeMillis()
+        val key=key(data)+if(englishTarget)":english"else ":original";val now=System.currentTimeMillis()
         val creator=data.optString("creator")
         val medium=if(data.optString("bookFormat")=="illustrated")"comic"else "novel"
-        val query=(work.title.trim()+" "+creator.trim()+" original "+medium+" original language").trim().take(180).trim()
+        val query=(work.title.trim()+" "+creator.trim()+(if(englishTarget)" English "+medium else " original "+medium+" original language")).trim().take(180).trim()
         val previous=prefs.getString(key,null)?.let{runCatching{JSONObject(it)}.getOrNull()}
             ?.takeIf{it.optString("query")==query}
         if(previous!=null&&now<previous.optLong("retryAt"))return previous
         if(!AsterionSearchHub.publicWebQuery(query))return JSONObject().put("state","public-query-unavailable")
         active(stop)
-        val provider=previous?.optString("provider","bing")?:"bing"
+        val provider="bing"
         val cursor=previous?.optLong("next",1L)?.takeIf{it>0L}?:1L
         val page=try{KeywordSources.generalWeb(c,query,cursor,provider)}
             catch(e:Exception){active(stop);return JSONObject(previous?.toString()?:"{}").put("query",query).put("state","public-index-unavailable").put("retryAt",now+60_000L).also{

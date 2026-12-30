@@ -22,7 +22,7 @@ internal object BencodedTorrentManifest {
     private fun v1Files(info:Map<*,*>,name:String):List<Entry>{
         val multi=info["files"] as? List<*>
         if(multi==null)return listOf(Entry(name,length(info), 'p' in attrs(info)))
-        require(info["length"]==null&&multi.size in 1..20_000){"Invalid v1 file roster"}
+        require(info["length"]==null&&multi.isNotEmpty()){"Invalid v1 file roster"}
         return multi.map{item->
             val row=dictionary(item,"Invalid torrent file entry")
             val path=(row["path.utf-8"]?:row["path"]) as? List<*>?:error("Missing torrent path")
@@ -41,7 +41,6 @@ internal object BencodedTorrentManifest {
                 require('p' !in attrs(row)){"Unexpected padding in BEP52 file tree"}
                 val size=length(row);val hash=row["pieces root"] as? ByteArray
                 require(if(size==0L)hash==null else hash?.size==32){"Missing or invalid BEP52 file root"}
-                require(entries.size<20_000){"Torrent file count is unsafe"}
                 entries+=Entry(path.joinToString("/"),size,false,hash?.let(::hex));return
             }
             for((key,value) in node){
@@ -69,11 +68,11 @@ internal object BencodedTorrentManifest {
      * Its file roots authorize a chooser; selected transfer must obtain
      * native piece verification and independently prove the complete root. */
     fun parseNativeMagnetInfo(raw:ByteArray):Manifest {
-        require(raw.size in 27..8_388_600)
+        require(raw.size>=27 && TorrentDescriptorBudget.allows(raw.size.toLong()))
         return parse("d4:info".toByteArray(StandardCharsets.US_ASCII)+raw+byteArrayOf('e'.code.toByte()),false).also{require(it.v2!=null&&!it.completeDescriptor)}
     }
     private fun parse(bytes:ByteArray,completeDescriptor:Boolean):Manifest {
-        require(bytes.size in 33..8_388_608){"Torrent descriptor exceeds safe limits"}
+        require(bytes.size>=33 && TorrentDescriptorBudget.allows(bytes.size.toLong())){"Insufficient working memory for torrent metadata; retry when available"}
         val decoder=Decoder(bytes)
         val root=dictionary(decoder.value(0),"Torrent root is not a dictionary")
         require(decoder.complete()){"Torrent has trailing data"}
@@ -175,19 +174,26 @@ internal object BencodedTorrentManifest {
 
     private class Decoder(private val data:ByteArray) {
         private var index=0
-        private var nodes=0
-        private var rawInfo:ByteArray?=null
+        private var allocation=0L
+        private val allocationBudget=TorrentDescriptorBudget.availableHeap()/2
+        private var infoFrom=-1
+        private var infoEnd=-1
+        private fun charge(bytes:Long){
+            allocation=Math.addExact(allocation,bytes)
+            require(allocation<=allocationBudget){"Insufficient working memory for decoded torrent metadata"}
+        }
         var canonical=true;private set
         fun infoHashHex():String {
-            val bytes=rawInfo?:error("No captured info dictionary")
+            require(infoFrom>=0 && infoEnd>infoFrom)
             return java.security.MessageDigest.getInstance("SHA-1")
-                .digest(bytes).joinToString(""){"%02x".format(it)}
+                .also{it.update(data,infoFrom,infoEnd-infoFrom)}.digest().joinToString(""){"%02x".format(it)}
         }
         fun infoSha256():String=java.security.MessageDigest.getInstance("SHA-256")
-            .digest(rawInfo?:error("No captured info dictionary")).joinToString(""){"%02x".format(it)}
+            .also{require(infoFrom>=0 && infoEnd>infoFrom);it.update(data,infoFrom,infoEnd-infoFrom)}.digest().joinToString(""){"%02x".format(it)}
         fun complete()=index==data.size
         fun value(depth:Int):Any {
-            require(depth<=48 && ++nodes<=150_000){"Torrent metadata too complex"}
+            require(depth<=48){"Torrent nesting exceeds safe recursive parser depth"}
+            charge(96)
             require(index<data.size){"Truncated torrent descriptor"}
             return when(val tag=data[index].toInt().toChar()){
                 'd'->{
@@ -201,7 +207,7 @@ internal object BencodedTorrentManifest {
                         if(depth==0 && key=="info"){
                             val from=index
                             result[key]=value(depth+1)
-                            rawInfo=data.copyOfRange(from,index)
+                            infoFrom=from;infoEnd=index
                         }else result[key]=value(depth+1)
                     }
                     index++
@@ -211,7 +217,6 @@ internal object BencodedTorrentManifest {
                     index++
                     val result=ArrayList<Any>()
                     while(current()!='e'){
-                        require(result.size<30_000){"Too many metadata entries"}
                         result.add(value(depth+1))
                     }
                     index++
@@ -244,7 +249,7 @@ internal object BencodedTorrentManifest {
         private fun bytes():ByteArray{
             val start=index
             while(current()!=':'){
-                require(current() in '0'..'9' && index-start<=8){
+                require(current() in '0'..'9' && index-start<=9){
                     "Invalid bencoded string size"
                 }
                 index++
@@ -253,8 +258,8 @@ internal object BencodedTorrentManifest {
             if(numeral.length>1&&numeral[0]=='0')canonical=false
             val count=numeral.toIntOrNull()?:throw IllegalArgumentException("Bad metadata size")
             index++
-            require(count>=0 && count<=8_388_608 &&
-                count<=data.size-index){"Bencoded string out of bounds"}
+            require(count>=0 && count<=data.size-index){"Bencoded string out of bounds"}
+            charge(count.toLong()*3+32)
             val value=data.copyOfRange(index,index+count)
             index+=count
             return value

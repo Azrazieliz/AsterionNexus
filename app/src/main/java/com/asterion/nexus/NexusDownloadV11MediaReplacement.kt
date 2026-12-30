@@ -58,7 +58,7 @@ internal object NexusDownloadV11MediaReplacement {
         val audio=w.module=="Audio"&&member.mime in (flacMime+waveMime)&&output.mime in flacMime
         val packetAudio=w.module=="Audio"&&member.mime in m4aMime&&output.mime in m4aMime
         if(w.module !in eligibleModules||w.module!=output.module||!w.completeInventory||
-            (!video&&!raster&&!audio&&!packetAudio)||w.kind.lowercase() in setOf("preview","trailer","sample","thumbnail","excerpt","unknown","descriptor-pending"))return output
+            (!video&&!raster&&!audio&&!packetAudio)||w.kind.lowercase() in setOf("preview","trailer","sample","thumbnail","excerpt","clip","unknown","descriptor-pending"))return output
         require(sha.matches(Regex("[0-9a-f]{64}"))&&output.file.length()>0)
         val meta=JSONObject(output.metadata).put("mediaEditionCandidate",true).put("mediaSingleWork",w.members.size==1)
             .put("mediaSource",w.sourceId).put("mediaWork",w.id).put("mediaIdentity",w.identity).put("mediaEdition",w.edition)

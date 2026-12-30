@@ -34,7 +34,6 @@ import java.util.zip.ZipOutputStream
  * inputs do not count as acquired media; outputs belong to receiving modules. */
 internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
     private const val METHOD="torrent"
-    private const val DESCRIPTOR_LIMIT=8_388_608
     private fun active(stop:()->Boolean){if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Torrent request paused")}
     private fun key(value:String)=TorrentRelease.digest(value.toByteArray())
     private fun json(raw:String)=JSONObject(raw)
@@ -106,8 +105,8 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
     fun importRetained(context:Context,id:String,folder:String,indices:String):Pair<NexusDownloadV11Contract.Source,NexusDownloadV11Contract.Page>{
         require(id.matches(Regex("[0-9a-f]{24}")))
         val file=File(context.filesDir,"torrent-jobs/$id.torrent")
-        require(file.canonicalFile==file&&file.isFile&&file.length() in 33L..8_388_608L)
-        val bytes=file.readBytes();val hash=TorrentRelease.digest(bytes)
+        require(file.canonicalFile==file&&file.isFile&&file.length()>=33L&&com.azrael.pixivdumpsync.TorrentDescriptorBudget.allows(file.length()))
+        val bytes=com.azrael.pixivdumpsync.TorrentDescriptorBudget.read(file);val hash=TorrentRelease.digest(bytes)
         require(hash.take(24)==id)
         val manifest=BencodedTorrentManifest.parse(bytes)
         val selected=checkNotNull(TorrentDeferredSelection.retainedOrdinals(indices,manifest.files.map{it.size}))
@@ -136,12 +135,8 @@ internal object NexusDownloadV11Torrents:NexusDownloadV11Contract.Adapter {
             catch(e:Exception){return source to NexusDownloadV11Contract.Page(listOf(pending(source,source.title,magnet,intended)),null,false)}
         return source to NexusDownloadV11Contract.Page(listOf(work(context,source,resolved.first,resolved.second,intended)),null,true)
     }
-    private fun readDescriptor(input:java.io.InputStream,stop:()->Boolean):ByteArray{
-        val out=ByteArrayOutputStream();val buffer=ByteArray(32768)
-        while(true){active(stop);val n=input.read(buffer);if(n<0)break;if(n==0)throw IOException("Descriptor made no read progress")
-            require(n<=DESCRIPTOR_LIMIT-out.size()){"Torrent descriptor exceeds its metadata resource allowance"};out.write(buffer,0,n)}
-        return out.toByteArray()
-    }
+    private fun readDescriptor(input:java.io.InputStream,stop:()->Boolean):ByteArray=
+        com.azrael.pixivdumpsync.TorrentDescriptorBudget.read(input){active(stop)}
     private fun getDescriptor(c:Context,source:NexusDownloadV11Contract.Source,url:String,referer:String,stop:()->Boolean):Pair<String,BencodedTorrentManifest.Manifest>{
         require(GalleryListing.retainable(url)&&GalleryListing.retainable(referer)&&AdaptiveProviderUrl.samePublisher(source.url,referer)&&
             !com.azrael.galleryflow.SiteSession.explicitlyDisconnected(c,source.url))

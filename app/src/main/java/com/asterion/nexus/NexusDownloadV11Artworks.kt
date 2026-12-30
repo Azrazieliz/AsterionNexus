@@ -38,6 +38,7 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
     private val p=NexusCorpusProtocol
     private fun host(url:String)=runCatching{URI(url).host?.lowercase()}.getOrNull()
     private fun pixiv(source:NexusDownloadV11Contract.Source)=host(source.url) in pixivHosts
+    const val FOLLOWING_ROSTER_QUERY="asterion:following-roster"
     override fun supports(source:NexusDownloadV11Contract.Source)=source.module=="Artworks"&&host(source.url) in (pixivHosts+xHosts)
     private fun active(stop:()->Boolean){if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Artwork acquisition paused")}
     private fun owner(c:Context)=SessionStore.verifiedAccount(c)?:throw IOException("Connect your Pixiv account once to use its catalogue.")
@@ -211,7 +212,9 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
             }
             when(scope){
                 NexusDownloadV11Contract.Scope.HISTORY->{
-                    if(!cur.has("roster"))return pixivRosterPage(source,api,account,store,cur,stop)
+                    val currentRoster=store.head(source.id,account)
+                        ?:return NexusDownloadV11Contract.Page(emptyList(),null,false)
+                    if(!cur.has("roster"))return page(emptyList(),JSONObject().put("account",account).put("roster",currentRoster))
                     val revision=cur.getString("roster")
                     cur.optString("releaseFollowRun").takeIf{it.isNotBlank()}?.let{store.releaseCandidate(source.id,account,it);cur.remove("releaseFollowRun")}
                     val run=cur.optString("run").ifBlank{UUID.randomUUID().toString().also{cur.put("run",it)}}
@@ -219,6 +222,10 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
                     while(true){
                         active(stop)
                         val artist=store.artist(source.id,account,revision,artistPosition)?:return page(emptyList(),null)
+                        if(!store.hasArtist(source.id,account,artist.id)){
+                            cur.put("releaseSnapshot",JSONObject().put("run",run).put("artist",artist.id))
+                            return page(emptyList(),cur.put("artist",artistPosition+1).put("post",0))
+                        }
                         if(postPosition==0)verifyPixivIdentity(c,source,account,revision,artist,store,api,stop)
                         val count=store.postCount(source.id,account,run,artist.id)?:kotlin.run{
                             val known=store.seen(source.id,account,artist.id)
@@ -456,38 +463,45 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
             metadata.toString(),followed=followed,required=scope in setOf("history","recommendation","following"))
     }
 
+    private fun reconcileXFollowing(c:Context,source:NexusDownloadV11Contract.Source,cur:JSONObject,
+                                    store:NexusDownloadV11ArtCatalogue,stop:()->Boolean):NexusDownloadV11Contract.Page{
+        val run=cur.optString("followRun").ifBlank{UUID.randomUUID().toString().also{cur.put("followRun",it)}}
+        val token=cur.optString("followCursor").ifBlank{null}
+        val observed=try{NexusDownloadV11XSession(c,stop).use{it.followingPage(token,
+            cur.optString("followOwner").ifBlank{null},cur.optString("account").ifBlank{null})}}
+        catch(rejected:NexusDownloadV11XSession.ContinuationRejected){
+            cur.optString("account").takeIf{it.isNotBlank()}?.let{store.releaseCandidate(source.id,it,run)}
+            return page(emptyList(),JSONObject())
+        }catch(changed:NexusDownloadV11XSession.AccountChanged){
+            cur.optString("account").takeIf{it.isNotBlank()}?.let{store.releaseCandidate(source.id,it,run)}
+            return page(emptyList(),JSONObject())
+        }
+        val account=observed.account
+        if(cur.has("account")&&(cur.getString("account")!=account||cur.getInt("followTotal")!=observed.total)){
+            cur.optString("account").takeIf{it.isNotBlank()}?.let{store.releaseCandidate(source.id,it,run)}
+            return page(emptyList(),JSONObject())
+        }
+        try{store.stageRoster(source.id,account,run,observed.cursor,observed.artists)}
+        catch(changed:IllegalArgumentException){
+            store.releaseCandidate(source.id,account,run);return page(emptyList(),JSONObject())
+        }
+        if(!observed.terminal)return page(emptyList(),cur.put("account",account).put("followTotal",observed.total)
+            .put("followOwner",observed.owner).put("followCursor",checkNotNull(observed.next)))
+        val revision=try{store.completeRoster(source.id,account,run,observed.total)}
+        catch(changed:IllegalArgumentException){store.releaseCandidate(source.id,account,run);return page(emptyList(),JSONObject())}
+        store.releaseCandidate(source.id,account,run)
+        return page(emptyList(),null)
+    }
     private fun discoverX(c:Context,source:NexusDownloadV11Contract.Source,scope:NexusDownloadV11Contract.Scope,raw:String?,
                           query:String?,stop:()->Boolean):NexusDownloadV11Contract.Page{
         val cur=cursor(raw)
         if(scope==NexusDownloadV11Contract.Scope.HISTORY){
             NexusDownloadV11ArtCatalogue(c).use{store->
-                if(!cur.has("roster")){
-                    val run=cur.optString("followRun").ifBlank{UUID.randomUUID().toString().also{cur.put("followRun",it)}}
-                    val token=cur.optString("followCursor").ifBlank{null}
-                    val observed=try{NexusDownloadV11XSession(c,stop).use{it.followingPage(token,
-                        cur.optString("followOwner").ifBlank{null},cur.optString("account").ifBlank{null})}}
-                    catch(rejected:NexusDownloadV11XSession.ContinuationRejected){
-                        cur.optString("account").takeIf{it.isNotBlank()}?.let{store.releaseCandidate(source.id,it,run)}
-                        return page(emptyList(),JSONObject())
-                    }catch(changed:NexusDownloadV11XSession.AccountChanged){
-                        cur.optString("account").takeIf{it.isNotBlank()}?.let{store.releaseCandidate(source.id,it,run)}
-                        return page(emptyList(),JSONObject())
-                    }
-                    val account=observed.account
-                    if(cur.has("account")&&(cur.getString("account")!=account||cur.getInt("followTotal")!=observed.total)){
-                        cur.optString("account").takeIf{it.isNotBlank()}?.let{store.releaseCandidate(source.id,it,run)}
-                        return page(emptyList(),JSONObject())
-                    }
-                    try{store.stageRoster(source.id,account,run,observed.cursor,observed.artists)}
-                    catch(changed:IllegalArgumentException){
-                        store.releaseCandidate(source.id,account,run);return page(emptyList(),JSONObject())
-                    }
-                    if(!observed.terminal)return page(emptyList(),cur.put("account",account).put("followTotal",observed.total)
-                        .put("followOwner",observed.owner).put("followCursor",checkNotNull(observed.next)))
-                    val revision=try{store.completeRoster(source.id,account,run,observed.total)}
-                    catch(changed:IllegalArgumentException){store.releaseCandidate(source.id,account,run);return page(emptyList(),JSONObject())}
-                    return page(emptyList(),JSONObject().put("account",account).put("roster",revision).put("releaseFollowRun",run).put("artist",0))
-                }
+                val currentAccount=store.latestAccount(source.id)
+                    ?:return NexusDownloadV11Contract.Page(emptyList(),null,false)
+                val currentRoster=store.head(source.id,currentAccount)
+                    ?:return NexusDownloadV11Contract.Page(emptyList(),null,false)
+                if(!cur.has("roster"))return page(emptyList(),JSONObject().put("account",currentAccount).put("roster",currentRoster))
                 val account=cur.getString("account");val revision=cur.getString("roster")
                 cur.optString("releaseFollowRun").takeIf{it.isNotBlank()}?.let{store.releaseCandidate(source.id,account,it);cur.remove("releaseFollowRun")}
                 cur.optJSONObject("coverageAck")?.let{ack->
@@ -501,6 +515,10 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
                 }
                 var index=cur.optInt("artist",0)
                 val artist=store.artist(source.id,account,revision,index)?:return page(emptyList(),null)
+                if(currentAccount!=account)return page(emptyList(),JSONObject().put("account",currentAccount).put("roster",currentRoster))
+                if(!store.hasArtist(source.id,account,artist.id)){
+                    return page(emptyList(),JSONObject().put("account",account).put("roster",revision).put("artist",index+1))
+                }
                 if(!cur.has("continuation")&&!cur.has("pendingAfter"))verifyXIdentity(c,source,account,revision,artist,store,stop)
                 fun ack(works:List<NexusDownloadV11Contract.Work>){
                     cur.put("pendingAck",JSONObject().put("artist",artist.id)
@@ -761,6 +779,25 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
     override fun discover(context:Context,source:NexusDownloadV11Contract.Source,scope:NexusDownloadV11Contract.Scope,
                           cursor:String?,query:String?,stop:()->Boolean):NexusDownloadV11Contract.Page {
         require(supports(source));active(stop)
+        if(scope==NexusDownloadV11Contract.Scope.OBJECTIVE&&query==FOLLOWING_ROSTER_QUERY){
+            val cur=cursor?.let{JSONObject(it)}?:JSONObject()
+            return NexusDownloadV11ArtCatalogue(context).use{store->
+                if(pixiv(source)){
+                    val account=owner(context)
+                    if(cur.has("account")&&cur.getString("account")!=account){
+                        cur.optString("followRun").takeIf{it.isNotBlank()}?.let{store.releaseCandidate(source.id,cur.getString("account"),it)}
+                        return@use page(emptyList(),JSONObject().put("account",account))
+                    }
+                    cur.put("account",account)
+                    val observed=pixivRosterPage(source,api(context,account),account,store,cur,stop)
+                    val next=observed.nextCursor?.let{JSONObject(it)}
+                    if(next?.has("roster")==true){
+                        next.optString("releaseFollowRun").takeIf{it.isNotBlank()}?.let{store.releaseCandidate(source.id,account,it)}
+                        page(emptyList(),null)
+                    }else observed
+                }else reconcileXFollowing(context,source,cur,store,stop)
+            }
+        }
         return if(pixiv(source))discoverPixiv(context,source,scope,cursor,query,stop)
         else discoverX(context,source,scope,cursor,query,stop)
     }

@@ -248,6 +248,7 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
     var objectiveSubject by rememberSaveable{mutableStateOf("")}
     var objectiveAliases by rememberSaveable{mutableStateOf("")}
     var objectiveExceptions by rememberSaveable{mutableStateOf("")}
+    var objectiveKind by rememberSaveable{mutableStateOf("person")}
     var objectiveScope by rememberSaveable{mutableStateOf("past+future")}
     var objectiveModule by rememberSaveable{mutableStateOf(fixedModule)}
     var objectives by remember{mutableStateOf<List<NexusDownloadV11Store.Objective>>(emptyList())}
@@ -665,19 +666,26 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
             }
         }){Text(if(torrent)"Acquire "+selectedIds.size+" selected" else if(work.module=="Games")"Select game" else "Acquire")}},dismissButton={TextButton(onClick={selectedWork=null}){Text("Close")}})
     }
-    if(objectiveOpen)AlertDialog(onDismissRequest={objectiveOpen=false},title={Text("Ongoing acquisition")},text={
+    if(objectiveOpen)AlertDialog(onDismissRequest={objectiveOpen=false},title={Text(if(objectiveModule=="Games")"Ongoing acquisition" else "Monitor a subject")},text={
         Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
             NexusDownloadModuleSelect(modules,objectiveModule,{objectiveModule=it})
-            OutlinedTextField(objectiveSubject,{objectiveSubject=it},label={Text("Subject, title, artist or tags")})
+            OutlinedTextField(objectiveSubject,{objectiveSubject=it},label={Text(if(objectiveModule=="Games")"Subject, title, artist or tags" else "Name or title")})
             OutlinedTextField(objectiveAliases,{objectiveAliases=it},label={Text("Other names (optional)")},supportingText={Text("Separate names with commas.")})
-            OutlinedTextField(objectiveExceptions,{objectiveExceptions=it},label={Text("Exceptions for this objective (optional)")})
+            if(objectiveModule=="Games"){
+                OutlinedTextField(objectiveExceptions,{objectiveExceptions=it},label={Text("Exceptions for this objective (optional)")})
+            }else{
+                Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                    listOf("person" to "Person","title" to "Title","character" to "Character","series" to "Series").forEach{(kind,label)->
+                        FilterChip(selected=objectiveKind==kind,onClick={objectiveKind=kind},label={Text(label)})
+                    }
+                }
+            }
             Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
                 FilterChip(selected=objectiveScope=="past+future",onClick={objectiveScope="past+future"},label={Text("Past and future")})
                 FilterChip(selected=objectiveScope=="future",onClick={objectiveScope="future"},label={Text("Future only")})
             }
-            Text(if(editingObjective?.action==NexusDownloadV11WatchPolicy.ACTION)
-                "Convert this discovery watch to automatic acquisition under the module's normal rules. New games still need selection."
-                else "Applies this module's normal acquisition rules. New games still need selection.",style=MaterialTheme.typography.bodySmall)
+            Text(if(objectiveModule=="Games")"New games still need selection."
+                else "Finds publications by this subject and considers them under the ordinary module acquisition rules. Monitoring does not select every work.",style=MaterialTheme.typography.bodySmall)
         }
     },confirmButton={TextButton(enabled=objectiveSubject.isNotBlank()&&objectiveModule!=null,onClick={
         val chosen=checkNotNull(objectiveModule);val subject=objectiveSubject.trim()
@@ -689,13 +697,16 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
                     facts.put("since",System.currentTimeMillis())
                 val aliases=objectiveAliases.split(',').map(String::trim).filter(String::isNotBlank).distinct()
                 val exceptions=objectiveExceptions.split(',').map(String::trim).filter(String::isNotBlank).distinct()
-                facts.put("exceptions",JSONArray(exceptions))
-                val objective=NexusDownloadV11Store.Objective(id,chosen,subject,aliases,objectiveScope,"maintain",facts.toString(),editingObjective?.enabled?:true)
+                if(chosen=="Games")facts.put("exceptions",JSONArray(exceptions))
+                else facts.put("subjectKind",objectiveKind)
+                val maintained=editingObjective?.let{NexusDownloadV11SubjectPolicy.maintainsSelectedBook(it)}==true
+                val action=if(chosen=="Games"||maintained)"maintain" else NexusDownloadV11SubjectPolicy.MONITOR
+                val objective=NexusDownloadV11Store.Objective(id,chosen,subject,aliases,objectiveScope,action,facts.toString(),editingObjective?.enabled?:true)
                 NexusDownloadV11Store(app).use{it.putObjective(objective)}
                 NexusDownloadV11Runtime.objectiveChanged(app,objective)
             };objectiveOpen=false;editingObjective=null;refreshData()
         }
-    }){Text("Maintain")}},dismissButton={TextButton(onClick={objectiveOpen=false}){Text("Cancel")}})
+    }){Text(if(objectiveModule=="Games")"Maintain" else "Save")}},dismissButton={TextButton(onClick={objectiveOpen=false}){Text("Cancel")}})
     if(directory){
         LazyVerticalGrid(columns=GridCells.Adaptive(154.dp),contentPadding=PaddingValues(14.dp),
             horizontalArrangement=Arrangement.spacedBy(12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
@@ -811,7 +822,7 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
                     Row(verticalAlignment=Alignment.CenterVertically){Text(name,Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)
                         TextButton(onClick={clearSearch();query=""}){Text("Clear artist")}}
                 }
-                TextButton(onClick={editingObjective=null;objectiveOpen=true;objectiveSubject=query;objectiveModule=moduleFilter;objectiveAliases="";objectiveExceptions=""}){Text("Maintain ongoing objective")}
+                TextButton(onClick={editingObjective=null;objectiveOpen=true;objectiveSubject=query;objectiveModule=moduleFilter;objectiveAliases="";objectiveExceptions="";objectiveKind="person"}){Text(if(fixedModule=="Games")"Maintain ongoing objective" else "Monitor a subject")}
                 if(!suggestions){
                     OutlinedTextField(query,{query=it},label={Text(if(global)"Search the internet" else "Tags, names, titles…")},singleLine=true,modifier=Modifier.fillMaxWidth())
                     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
@@ -839,6 +850,7 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
                 objectives.forEach{objective->Row(verticalAlignment=Alignment.CenterVertically){
                     Column(Modifier.weight(1f)){
                         Text(objective.subject)
+                        if(objective.action==NexusDownloadV11SubjectPolicy.MONITOR)Text("Monitored subject",style=MaterialTheme.typography.bodySmall)
                         referenceSites[objective.id]?.let{Text("Reference: $it",style=MaterialTheme.typography.bodySmall)}
                     }
                     if(objective.action==NexusDownloadV11WatchPolicy.ACTION){
@@ -852,8 +864,8 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
                             TextButton(onClick={
                                 editingObjective=objective;objectiveOpen=true;objectiveModule=objective.module
                                 objectiveSubject=objective.subject;objectiveScope=objective.scope
-                                objectiveAliases=objective.aliases.joinToString(", ");objectiveExceptions=""
-                            }){Text("Maintain")}
+                                objectiveAliases=objective.aliases.joinToString(", ");objectiveExceptions="";objectiveKind="person"
+                            }){Text("Monitor")}
                             TextButton(onClick={
                                 scope.launch{withContext(Dispatchers.IO){
                                     val updated=objective.copy(enabled=!objective.enabled)
@@ -880,6 +892,7 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
                             }else{
                                 editingObjective=objective;objectiveOpen=true;objectiveModule=objective.module;objectiveSubject=objective.subject;objectiveScope=objective.scope
                                 objectiveAliases=objective.aliases.joinToString(", ")
+                                objectiveKind=runCatching{JSONObject(objective.metadata).optString("subjectKind","person")}.getOrDefault("person")
                                 objectiveExceptions=runCatching{JSONObject(objective.metadata).optJSONArray("exceptions")?.let{a->List(a.length()){a.optString(it)}.joinToString(", ")}.orEmpty()}.getOrDefault("")
                             }
                         }){Text(if(objective.action=="resume-exact")"Details" else "Edit")}
@@ -919,7 +932,7 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
                     }
                 }
             }
-            if(moreArtists)item(key="more-artists"){TextButton(onClick={artistRequested+=80}){Text("Show more artists")}}
+            if(moreArtists)item(key="more-artists"){Text("Loading artists…",style=MaterialTheme.typography.bodySmall)}
         }
         items(if(artistMode)emptyList()else workRows,key={"work:"+it.work.id}){row->
             val work=row.work

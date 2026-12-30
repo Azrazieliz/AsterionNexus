@@ -97,7 +97,7 @@ internal object TorrentV11Transport {
         };throw IOException("No reachable peers supplied exact magnet info")
     }
     private fun rawNativeInfo(native:TorrentInfo,stop:()->Boolean):Pair<ByteArray,BencodedTorrentManifest.Manifest>{
-        val span=native.swig().get_info_section();val n=span.size();require(n in 27L..8_388_600L)
+        val span=native.swig().get_info_section();val n=span.size();require(n>=27L&&TorrentDescriptorBudget.allows(n))
         val bytes=ByteArray(n.toInt());for(i in bytes.indices){if(i%4096==0)active(stop);bytes[i]=span.at(i.toLong())}
         val parsed=BencodedTorrentManifest.parseNativeMagnetInfo(bytes);nativeAuthority(native,parsed);return bytes to parsed
     }
@@ -106,7 +106,7 @@ internal object TorrentV11Transport {
     private data class RetainedMetadata(val bytes:ByteArray,val manifest:BencodedTorrentManifest.Manifest)
     private fun retainedMetadata(c:Context,sha:String,magnet:String?):RetainedMetadata{
         val file=descriptor(c,sha);val raw=!file.isFile
-        val bytes=(if(raw)rawInfo(c,sha)else file).readBytes();require(TorrentRelease.digest(bytes)==sha)
+        val bytes=TorrentDescriptorBudget.read(if(raw)rawInfo(c,sha)else file);require(TorrentRelease.digest(bytes)==sha)
         val parsed=if(raw)BencodedTorrentManifest.parseNativeMagnetInfo(bytes)else BencodedTorrentManifest.parse(bytes)
         if(raw)requireMagnet(parsed,checkNotNull(magnet));return RetainedMetadata(bytes,parsed)
     }
@@ -128,7 +128,7 @@ internal object TorrentV11Transport {
         val file=rawInfo(c,sha)
         com.asterion.nexus.NexusPublicationLock.withObjectLock(c.filesDir,"torrent-native-info",sha,{Thread.currentThread().isInterrupted}){
             if(!file.isFile){val atomic=AtomicFile(file);val out=atomic.startWrite();try{out.write(bytes);atomic.finishWrite(out)}catch(t:Throwable){atomic.failWrite(out);throw t}}
-            require(TorrentRelease.digest(file.readBytes())==sha)
+            require(TorrentRelease.digest(TorrentDescriptorBudget.read(file))==sha)
         };indexMetadata(c,sha,manifest);return sha
     }
     fun root(c:Context)=File(c.noBackupFilesDir,"nexus-download-v11-torrents").also{
@@ -153,7 +153,7 @@ internal object TorrentV11Transport {
                 val atomic=AtomicFile(file);val out=atomic.startWrite()
                 try{out.write(bytes);atomic.finishWrite(out)}catch(t:Throwable){atomic.failWrite(out);throw t}
             }
-            require(TorrentRelease.digest(file.readBytes())==sha)
+            require(TorrentRelease.digest(TorrentDescriptorBudget.read(file))==sha)
         }
         if(updateIndex)indexMetadata(c,sha,parsed)
         return sha to parsed
@@ -263,7 +263,7 @@ internal object TorrentV11Transport {
         val selection=TorrentDeferredSelection.read(id,c.getSharedPreferences("torrent_transfers",Context.MODE_PRIVATE).all,deferred=false)?:return
         if(index !in selection.indices.split(',').map{it.toInt()})return
         val descriptor=File(c.filesDir,"torrent-jobs/$id.torrent")
-        if(!descriptor.isFile||descriptor.length() !in 33L..8_388_608L||TorrentRelease.digest(descriptor.readBytes())!=sha)return
+        if(!descriptor.isFile||(descriptor.length()<33L||!TorrentDescriptorBudget.allows(descriptor.length()))||TorrentRelease.digest(TorrentDescriptorBudget.read(descriptor))!=sha)return
         val storage=c.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS)?:c.filesDir
         val root=File(storage,"torrent-data").canonicalFile
         val oldRoot=File(root,id).canonicalFile
@@ -313,18 +313,39 @@ internal object TorrentV11Transport {
         RandomAccessFile(File(root(c),digest+".worker"),"rw").use{file->
             val lock=tryLease(file)?:throw IOException("Torrent remains active")
             lock.use{
-                val directory=data(c,digest);if(directory.exists())require(directory.deleteRecursively())
-                for(index in publishedIndices){
-                    val file=proof(c,digest,index);val row=read(file)?:continue
-                    require(row.getString("infoDigest")==digest&&row.getInt("index")==index&&row.getBoolean("pieceVerified"))
-                    write(file,row.put("published",true))
+                val directory=data(c,digest)
+                // A selected original may have been satisfied by a prior
+                // remote receipt rather than native transfer. In that case
+                // there is no local verified proof to retire. Never treat
+                // another member's piece data as disposable on that basis.
+                val delivered=publishedIndices.mapNotNull{index->
+                    val entry=proof(c,digest,index);val row=read(entry)?:return@mapNotNull null
+                    require(row.getString("infoDigest")==digest&&row.getInt("index")==index&&row.getBoolean("pieceVerified")&&row.getBoolean("seedingStopped"))
+                    entry to row
                 }
-                // Compact original-identity history, no retained torrent
-                // payload. An unselected member has no delivered proof.
-                File(root(c),"proofs").listFiles().orEmpty().filter{it.name.startsWith(digest+"-")}.forEach{
-                    if(read(it)?.optBoolean("published")!=true)it.delete()
+                // Publish exact durable member evidence before deleting bytes.
+                delivered.forEach{(entry,row)->write(entry,row.put("published",true))}
+                delivered.forEach{(_,row)->
+                    val path=row.optString("nativePath",row.getString("path"));val original=File(directory,path)
+                    require(original.canonicalFile==original&&original.path.startsWith(directory.path+File.separator))
+                    if(original.isFile)require(original.delete()){"Unable to release published torrent original"}
                 }
-                if(removeDescriptor){descriptor(c,sha).delete();rawInfo(c,sha).delete()}
+                // Partial selection and alternative destinations can still
+                // need this exact descriptor, shared pieces and other proofs.
+                // Only a complete inventory can retire the remainder.
+                if(removeDescriptor){
+                    val full=descriptor(c,sha).takeIf{it.isFile}?.let{BencodedTorrentManifest.parse(TorrentDescriptorBudget.read(it))}
+                    val raw=rawInfo(c,sha).takeIf{it.isFile}?.let{BencodedTorrentManifest.parseNativeMagnetInfo(TorrentDescriptorBudget.read(it))}
+                    val manifest=full?:raw
+                    val complete=manifest!=null&&manifest.infoSha256==digest&&manifest.files.indices.all{i->
+                        val member=manifest.files[i];member.padding||member.size==0L||i in publishedIndices||
+                            publishedDigest(c,digest,i,member.path,member.size,member.piecesRoot)!=null
+                    }
+                    if(complete){
+                        if(directory.exists())require(directory.deleteRecursively())
+                        descriptor(c,sha).delete();rawInfo(c,sha).delete()
+                    }
+                }
             }
         }
     }

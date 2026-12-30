@@ -206,8 +206,8 @@ internal object NexusDownloadV11Migration {
      * authority before the ordinary agents begin, independently of the
      * potentially long catalogue migration. */
     fun repairSearchWatchAuthority(c:Context){
-        if(c.getSharedPreferences(PREFS,Context.MODE_PRIVATE).getInt("version",0)<VERSION)
-            NexusDownloadV11Store(c).use{store->
+        NexusDownloadV11Store(c).use{store->
+            if(c.getSharedPreferences(PREFS,Context.MODE_PRIVATE).getInt("version",0)<VERSION){
                 // Recover a missing provenance write only for the exact
                 // old watch identity retained on disk (interrupted v1–v3).
                 val unmarked=store.objectives().filter{it.id.startsWith("search:")&&it.action=="maintain"&&
@@ -226,6 +226,8 @@ internal object NexusDownloadV11Migration {
                 }
                 store.repairLegacySearchWatches()
             }
+            store.repairSubjectObjectives()
+        }
     }
     private fun recoverSearchWatches(c:Context,store:NexusDownloadV11Store){
         store.repairLegacySearchWatches()
@@ -325,7 +327,7 @@ internal object NexusDownloadV11Migration {
                     .put("legacyHistoryComplete",watch.exhausted)
                 if(store.migrationRecord("objective",key)==null){
                     store.putObjective(NexusDownloadV11Store.Objective(key,"Porn",watch.name,emptyList(),
-                        if(watch.history)"past+future" else "future","maintain",meta.toString(),watch.enabled&&(watch.live||watch.history)))
+                        if(watch.history)"past+future" else "future",NexusDownloadV11SubjectPolicy.MONITOR,meta.put("subjectKind","person").toString(),watch.enabled&&(watch.live||watch.history)))
                     store.rememberMigration("objective",key,meta.toString())
                 }
             }}

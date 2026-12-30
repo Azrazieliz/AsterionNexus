@@ -277,7 +277,7 @@ object ResourceDownloads {
                     target=target.resolve(location)
                 }else{
                     require(status in 200..299){"HTTP "+status}
-                    require(response.contentLengthLong<=8_388_608L){"Torrent descriptor exceeds 8 MB"}
+                    require(response.contentLengthLong<0||TorrentDescriptorBudget.allows(response.contentLengthLong)){"Insufficient working memory for torrent descriptor"}
                     return response.inputStream.use{input->
                         val block=ByteArray(16_384)
                         val output=java.io.ByteArrayOutputStream()
@@ -287,7 +287,7 @@ object ResourceDownloads {
                             }
                             val count=input.read(block)
                             if(count<0)break
-                            require(output.size()+count<=8_388_608){"Torrent descriptor exceeds 8 MB"}
+                            require(TorrentDescriptorBudget.allows(output.size().toLong()+count)){"Insufficient working memory for torrent descriptor"}
                             output.write(block,0,count)
                         }
                         output.toByteArray()

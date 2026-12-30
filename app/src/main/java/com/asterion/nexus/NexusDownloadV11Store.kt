@@ -805,7 +805,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
      * Each accepted page advances generation, not merely explicit reset. */
     fun recordPage(source:Source,scope:Scope,query:String?,page:Page,expectedGeneration:Long?=null,
                    objective:Objective?=null,objectiveWorkIds:Set<String> = emptySet()){
-        require(objectiveWorkIds.isEmpty()||objective!=null&&objective.action=="maintain")
+        require(objectiveWorkIds.isEmpty()||objective!=null&&NexusDownloadV11SubjectPolicy.maintainsSelectedBook(objective))
         require(objective==null||scope==Scope.OBJECTIVE&&objective.module==source.module)
         require(objectiveWorkIds.all{id->page.works.any{it.id==id}})
         val generation=expectedGeneration?:position(source.id,source.module,scope,query).generation
@@ -833,7 +833,11 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                 putSource(db,source)
         }
         val flags=json(source.metadata)
-        val automatic=objective==null&&scope!=Scope.SEARCH&&(!flags.optBoolean("transient")||scope==Scope.OBJECTIVE&&flags.optBoolean("autonomous"))
+        val monitoring=objective?.action==NexusDownloadV11SubjectPolicy.MONITOR
+        val monitoredReceiving=source.module !in setOf("Artworks","Cosplays","Games","Torrents")&&
+            (source.module in NexusDownloadV11Contract.modules||customModules().any{it.name==source.module&&it.policy in setOf("preference","storage-aware")})
+        val automatic=(objective==null||monitoring&&monitoredReceiving)&&scope!=Scope.SEARCH&&
+            (!flags.optBoolean("transient")||scope==Scope.OBJECTIVE&&flags.optBoolean("autonomous"))
         for(batch in page.works.chunked(32))tx{db->
             current(db)
             batch.forEach{
@@ -1079,7 +1083,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         }
     }
     private fun completeWork(w:Work):Boolean=w.completeInventory&&w.members.isNotEmpty()&&
-        w.kind.lowercase() !in setOf("preview","trailer","sample","thumbnail","excerpt","unknown","descriptor-pending")
+        w.kind.lowercase() !in setOf("preview","trailer","sample","thumbnail","excerpt","clip","unknown","descriptor-pending")
     /** Only adapter-established global identities, not arbitrary title or
      * source-local identifiers, support cross-website equivalence. */
     private fun canonicalWork(w:Work):String?{
@@ -1300,6 +1304,21 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             while(r.moveToNext())moduleOwned=Math.addExact(moduleOwned,r.n("bytes"))
         }
         return StorageEstimate(known,unknown,identity,owned,known-owned,moduleOwned,members,current.complete&&!unresolved)
+    }
+    /** Measured size of actual verified single-work packages, excluding
+     * unrelated Gallery bytes and avoiding duplicate resource accounting. */
+    fun observedAssetCost(sourceId:String,module:String):Pair<Long?,Int>{
+        val db=readableDatabase
+        val account=currentBrowser()
+        if(account.isBlank())return null to 0
+        val sizes=db.rawQuery("""SELECT SUM(bytes) AS amount FROM (
+            SELECT DISTINCT b.work_id,o.id,o.bytes FROM bindings b JOIN objects o ON o.id=b.object_id
+            JOIN works w ON w.id=b.work_id WHERE w.module=? AND o.valid=1 AND o.account=?
+            AND w.removed=0 AND w.inventory=1) GROUP BY work_id ORDER BY amount""",arrayOf(module,account)).use{r->
+                if(r.count==0)null else if(r.moveToPosition((r.count-1)/2))r.getLong(0) else null}
+        val works=db.rawQuery("SELECT COUNT(*) FROM works WHERE source_id=? AND module=? AND removed=0 AND auto_allowed=1",arrayOf(sourceId,module))
+            .use{r->if(r.moveToFirst())r.getInt(0)else 0}
+        return sizes to works
     }
     fun deferPendingDescriptor(workId:String,retryAt:Long)=tx{db->
         db.update("works",values("retry_at" to retryAt),"id=? AND kind='torrent' AND inventory=0",arrayOf(workId));Unit
@@ -1856,24 +1875,18 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             current.takeIf{w.completeInventory&&it.map(PublishedIdentity::member).toSet()==versions.keys}
                 ?.map{row->row.digest}?.distinct()?.singleOrNull()
         }
-        // A live artist-follow objective adds relevance to its actual
-        // credited recording only. The previous projection's following
-        // boolean cannot perpetuate a stopped or edited objective. Torrent
-        // receiving members participate individually, never by album proxy.
-        val followed=if(w.module=="Audio"||w.members.any{it.destinationModule=="Audio"})
-            objectives("Audio").filter{it.enabled&&it.action=="maintain"}else emptyList()
-        fun audioFollow(m:Member?):Boolean{
-            if((m?.destinationModule?:w.module)!="Audio"||followed.isEmpty())return false
-            val facts=NexusDownloadV11Preference.facets(m?.metadata?:w.metadata)
-            val actual=facts.filter{it.key in setOf("artist","creator","performer")}.map{it.value}
-            return followed.any{o->
-                val excluded=json(o.metadata).optJSONArray("exceptions")?.let{a->List(a.length()){a.optString(it)}}.orEmpty()
-                actual.any{name->(listOf(o.subject)+o.aliases).any{it.equals(name,true)}}&&
-                    facts.none{f->excluded.any{it.equals(f.value,true)}}
+        // A monitored subject increases relevance for an independently
+        // preference-assessed original, not for uncredited tags or an entire catalogue.
+        val receiving=(listOf(w.module)+w.members.mapNotNull{it.destinationModule}).distinct()
+        val monitored=receiving.associateWith{module->objectives(module).filter{
+            it.enabled&&it.action==NexusDownloadV11SubjectPolicy.MONITOR
+        }}
+        fun subjectRelevance(m:Member?):Boolean =
+            monitored[m?.destinationModule?:w.module].orEmpty().any{o->
+                NexusDownloadV11SubjectPolicy.matches(o,m?.name?:w.title,m?.metadata?:w.metadata)
             }
-        }
         val selected=discretionaryExploration(db,w)&&explorationChoiceCurrent(db,w,NexusPersonalUnderstanding.authorityState(app).getString("knowledgeAuthority"),currentBrowser())
-        return NexusDownloadV11Preference.projection(app,w,::typicalOriginalBytes,::audioFollow,selected){m->
+        return NexusDownloadV11Preference.projection(app,w,::typicalOriginalBytes,::subjectRelevance,selected){m->
             if(m==null)whole else byMember[m.id]?.map{it.digest}?.distinct()?.singleOrNull()
         }
     }
@@ -1976,7 +1989,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     }
     private fun linkObjective(db:SQLiteDatabase,workId:String,o:Objective,reference:Boolean=false){
         requireCurrentObjective(db,o)
-        require((o.action=="maintain"||reference&&o.action=="current-reference")&&o.module!="Games"||
+        require((NexusDownloadV11SubjectPolicy.maintainsSelectedBook(o)||reference&&o.action=="current-reference")&&o.module!="Games"||
             o.action==NexusControlDownloadAuthority.ACTION&&workId==NexusControlDownloadAuthority.workId(o.id)&&NexusControlDownloadAuthority.current(app,o))
         require(query(db,"SELECT module FROM works WHERE id=?",listOf(workId)){it.s("module")}.single()==o.module)
         val revision=objectiveRevision(o)
@@ -1995,7 +2008,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     }==true
     private fun hasActiveObjective(db:SQLiteDatabase,workId:String,referenceAllowed:Boolean=false)=query(db,
         """SELECT a.work_id FROM objective_works a JOIN objectives o ON o.id=a.objective_id
-            AND o.revision=a.objective_revision WHERE a.work_id=? AND o.enabled=1 AND (o.action IN ('maintain','control-exact') OR (?='yes' AND o.action='current-reference')) LIMIT 1""",
+            AND o.revision=a.objective_revision WHERE a.work_id=? AND o.enabled=1 AND ((o.action='control-exact' OR o.action='maintain' AND o.module='Books') OR (?='yes' AND o.action='current-reference')) LIMIT 1""",
         listOf(workId,if(referenceAllowed)"yes" else "no")){it.s("work_id")}.isNotEmpty()
     /** E03's existing native geometry input is an exact raster original,
      * not a package, catalogue preview or arbitrary remote URL. A current
@@ -2141,6 +2154,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         if(m.method=="torrent"&&m.destinationModule==null)return false
         val module=m.destinationModule?:w.module
         if(explicit||w.explicit)return true
+        if(w.module in setOf("Porn","Hentai")&&!completeWork(w))return false
         if(module=="Games")return w.module=="Games"&&maintained(db,w)
         return when(module){
             "Artworks"-> w.followed||w.required||json(w.metadata).optBoolean("platformRecommendation")
@@ -2216,7 +2230,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                     (w.auto_allowed=1 AND ${effectiveAutomaticMemberSql})
                     OR (COALESCE(m.destination,w.module)<>'Games' AND EXISTS(
                         SELECT 1 FROM objective_works a JOIN objectives o ON o.id=a.objective_id
-                        AND o.revision=a.objective_revision WHERE a.work_id=w.id AND o.enabled=1 AND o.action IN ('maintain','current-reference'))))))
+                        AND o.revision=a.objective_revision WHERE a.work_id=w.id AND o.enabled=1 AND (o.action='current-reference' OR o.action='maintain' AND o.module='Books'))))))
                 AND NOT EXISTS(SELECT 1 FROM removed_originals r WHERE
                     (r.sha=m.sha AND r.bytes=m.bytes) OR EXISTS(SELECT 1 FROM observed_originals a
                       WHERE a.work_id=m.work_id AND a.member_id=m.id AND a.version=m.version AND a.sha=r.sha AND a.bytes=r.bytes))
@@ -2275,7 +2289,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                             AND m.id=um.member_id AND m.version=um.version))))
             AND (w.explicit=1 OR w.auto_allowed=1 OR EXISTS(SELECT 1 FROM members m WHERE m.work_id=w.id AND m.active=1 AND m.explicit=1)
                 OR EXISTS(SELECT 1 FROM objective_works a JOIN objectives o ON o.id=a.objective_id
-                    AND o.revision=a.objective_revision WHERE a.work_id=w.id AND o.enabled=1 AND o.action='maintain'))
+                    AND o.revision=a.objective_revision WHERE a.work_id=w.id AND o.enabled=1 AND o.action='maintain' AND o.module='Books'))
             AND EXISTS(SELECT 1 FROM members m WHERE m.work_id=w.id AND m.active=1 AND m.removed=0)
             AND NOT EXISTS(SELECT 1 FROM members m WHERE m.work_id=w.id AND m.active=1 AND
                 (m.removed=1 OR NOT EXISTS(SELECT 1 FROM stages s WHERE s.work_id=m.work_id AND s.member_id=m.id
@@ -2678,7 +2692,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                         (w.auto_allowed=1 AND ${effectiveAutomaticMemberSql})
                         OR (COALESCE(m.destination,w.module)<>'Games' AND EXISTS(
                             SELECT 1 FROM objective_works a JOIN objectives o ON o.id=a.objective_id
-                            AND o.revision=a.objective_revision WHERE a.work_id=w.id AND o.enabled=1 AND o.action IN ('maintain','current-reference'))))))
+                            AND o.revision=a.objective_revision WHERE a.work_id=w.id AND o.enabled=1 AND (o.action='current-reference' OR o.action='maintain' AND o.module='Books'))))))
                     AND NOT EXISTS(SELECT 1 FROM removed_originals r WHERE
                         (r.sha=m.sha AND r.bytes=m.bytes) OR EXISTS(SELECT 1 FROM observed_originals a
                             WHERE a.work_id=m.work_id AND a.member_id=m.id AND a.version=m.version AND a.sha=r.sha AND a.bytes=r.bytes))
@@ -3681,7 +3695,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                     EXISTS(SELECT 1 FROM claims c WHERE c.work_id=b.work_id AND c.expires>?) OR
                     EXISTS(SELECT 1 FROM user_transfer_requests u WHERE u.work_id=b.work_id) OR
                     EXISTS(SELECT 1 FROM objective_works x JOIN objectives o ON o.id=x.objective_id AND o.revision=x.objective_revision
-                        WHERE x.work_id=b.work_id AND o.enabled=1 AND (o.action='current-reference' OR (?='1' AND o.action IN ('maintain','control-exact')))) OR
+                        WHERE x.work_id=b.work_id AND o.enabled=1 AND (o.action='current-reference' OR (?='1' AND (o.action='control-exact' OR o.action='maintain' AND o.module='Books')))) OR
                     (?='1' AND (w.explicit=1 OR m.explicit=1))) LIMIT 1""",
                 listOf(id.toString(),System.currentTimeMillis().toString(),if(suggested)"1"else "0",if(suggested)"1"else "0")){it.getInt(0)}.isNotEmpty()
             if(protected)return false
@@ -3713,7 +3727,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                     (w.auto_allowed=1 AND ${effectiveAutomaticMemberSql})
                     OR (COALESCE(m.destination,w.module)<>'Games' AND EXISTS(
                         SELECT 1 FROM objective_works a JOIN objectives o ON o.id=a.objective_id
-                        AND o.revision=a.objective_revision WHERE a.work_id=w.id AND o.enabled=1 AND (o.action='maintain' OR (?='yes' AND o.action='current-reference'))))))))
+                        AND o.revision=a.objective_revision WHERE a.work_id=w.id AND o.enabled=1 AND (o.action='maintain' AND o.module='Books' OR (?='yes' AND o.action='current-reference'))))))))
             LIMIT 1""",listOf(token,currentBrowser(),if(referenceAllowed)"yes"else "no")){it.getInt(0)}.isNotEmpty()
         if(unauthorized)db.delete("claims","token=?",arrayOf(token))
     }
@@ -3821,6 +3835,16 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             }
         }
     }
+    /** Revoke obsolete broad subject grants before agents start. Preserve
+     * historical observations and verified selections; objective CAS fences
+     * only claims that depended on the replaced authority. */
+    fun repairSubjectObjectives()=tx{db->
+        val candidates=query(db,"SELECT * FROM objectives WHERE action='maintain' AND module<>'Games'",emptyList(),::objective)
+        for(old in candidates){
+            val normalized=NexusDownloadV11SubjectPolicy.normalizedObjective(old)
+            if(normalized!=old)putObjective(db,normalized)
+        }
+    }
     fun putObjective(objective:Objective)=tx{db->
         require(objective.action!="current-reference"||!objective.enabled&&this.objective(db,objective.id)?.action=="current-reference")
         val prior=this.objective(db,objective.id)
@@ -3828,7 +3852,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             require(prior!=null&&prior.action==NexusControlDownloadAuthority.ACTION&&objective==prior.copy(enabled=false)){
                 "Signed Control download is an immutable one-off request; it may only be stopped"
             }
-        putObjective(db,objective)
+        putObjective(db,NexusDownloadV11SubjectPolicy.normalizedObjective(objective))
     }
     private fun putObjective(db:SQLiteDatabase,objective:Objective){
         require(objective.id.isNotBlank()&&objective.subject.isNotBlank()&&objective.module.isNotBlank())

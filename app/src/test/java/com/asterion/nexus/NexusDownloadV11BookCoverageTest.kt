@@ -144,4 +144,38 @@ class NexusDownloadV11BookCoverageTest{
         assertFalse(NexusDownloadV11Specialist.matchingOriginalReverse(origin,claim(true),selected))
     }
 
+    @Test fun independentlyIdentifiedEnglishEditionReusesOnlyMatchingSlots(){
+        fun independent(work:Work,original:Boolean):Work{
+            val m=JSONObject(work.metadata);val url=m.getString("workUrl")
+            m.remove("related")
+            m.put("bookIdentity",JSONObject().put("schema","nexus.selected-book-identity/1").put("workUrl",url)
+                .put("titles",JSONArray().put(if(original)"原題" else "Translated Title"))
+                .put("originalTitles",JSONArray().put("原題")).put("authors",JSONArray().put("Author One")))
+            m.put("publisherBookOrigin",JSONObject().put("schema","nexus.publisher-book-origin/1").put("workUrl",url)
+                .put("state",if(original)"publisher-original-nonenglish"else "translation-or-source-language-different")
+                .put("originalLanguage","ja").put("editionLanguage",if(original)"ja"else "en"))
+            return work.copy(metadata=m.toString())
+        }
+        val originalSource=Source("original",originalUrl,"Original","Books")
+        val englishSource=Source(NexusCorpusProtocol.digest("book-english-origin\u0000"+englishUrl),englishUrl,"English","Books")
+        val original=independent(written(true,listOf(1,2,3),originalSource.id),true)
+        val english=independent(written(false,listOf(1,3),englishSource.id),false)
+        val a=JSONObject(original.metadata);val b=JSONObject(english.metadata)
+        val claim=checkNotNull(NexusDownloadV11BookOrigin.independentClaim(a,b))
+        assertTrue(NexusDownloadV11Specialist.matchingEnglishVariant(a,claim,b))
+        val plan=checkNotNull(NexusDownloadV11BookCoverage.plan(original,english))
+        val composed=NexusDownloadV11BookCoverage.compose(original,originalSource,original,originalSource,english,englishSource,claim,plan)
+        assertEquals(listOf("e1","o2","e3"),composed.members.map{it.id})
+        NexusDownloadV11BookCoverage.requireCompleteComparison(composed)
+        assertEquals(originalSource.id,NexusDownloadV11BookCoverage.route(originalSource,composed,composed.members[1])?.source?.id)
+        assertEquals("independent-selected-work-original-title-author-language-edition",
+            JSONObject(composed.metadata).getJSONObject("originalChapterCoverage").getString("editionIdentityAuthority"))
+        assertNull(NexusDownloadV11BookOrigin.independentClaim(a,JSONObject(b.toString()).put("bookKind","web-novel")))
+        assertNull(NexusDownloadV11BookOrigin.independentClaim(a,JSONObject(b.toString()).apply{
+            getJSONObject("bookIdentity").put("authors",JSONArray().put("Namesake Author"))
+        }))
+        assertNull(NexusDownloadV11BookOrigin.independentClaim(a,JSONObject(b.toString()).put("related",
+            JSONArray().put(claim(false).put("url","https://different.example/title")))))
+        assertFalse(NexusDownloadV11Specialist.matchingEnglishVariant(a,JSONObject(claim.toString()).put("bookEdition","different"),b))
+    }
 }

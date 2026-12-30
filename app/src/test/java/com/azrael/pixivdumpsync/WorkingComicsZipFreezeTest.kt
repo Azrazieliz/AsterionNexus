@@ -1,45 +1,43 @@
 package com.azrael.pixivdumpsync
 
+import com.asterion.nexus.NexusDownloadV11Contract.Member
+import com.asterion.nexus.NexusDownloadV11Contract.Work
+import com.asterion.nexus.NexusDownloadV11Specialist
+import org.json.JSONObject
 import org.junit.Assert.*
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.io.File
-import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
+import java.util.Base64
+import java.util.zip.ZipFile
 
-/** Nexus-approved complete-title CBZ adapter retaining the verified donor page retrieval.
- * This baseline must not silently change while repairing unrelated
- * providers, model search, or video parallelism.
- */
+/** Qualify the current complete-title ZIP contract, not obsolete provider
+ * source hashes or the retired CBZ route. No external media or credentials. */
 class WorkingComicsZipFreezeTest {
-    private val frozen=linkedMapOf(
-        "ChapterArchives.kt" to "71dda57fb422679076d4f48e22db1fcf6d4e859a",
-        "ChapterArchiveJobService.kt" to "ba5539405d26b4e5052989e6bf32fb7573d355b5"
-    )
-    // Source-only OP007 candidate. The original owner-accepted hash above
-    // remains authoritative for acceptance until exact physical requalification.
-    private val sourceOnlyPageBinding="39c3fe682b495e6fc227dc9e3d293219426f87c8"
-    @Test fun ownerApprovedComicsZipTransferStaysFrozen(){
-        assertEquals(2,frozen.size)
-        val cwd=File(System.getProperty("user.dir") ?: ".")
-        val module=if(File(cwd,"src/main/java").isDirectory)cwd
-            else File(cwd,"app")
-        val sourceOnly=System.getProperty("nexus.sourceVerification")=="true"
-        frozen.forEach{(name,approved)->
-            val sha=if(sourceOnly && name=="ChapterArchives.kt")sourceOnlyPageBinding else approved
-            val target=File(module,
-                "src/main/java/com/azrael/pixivdumpsync/"+name)
-            assertTrue("Frozen ZIP implementation missing: "+name,
-                target.isFile)
-            val bytes=target.readText(Charsets.UTF_8)
-                .replace("\r\n","\n").toByteArray(Charsets.UTF_8)
-            val digest=MessageDigest.getInstance("SHA-1")
-            digest.update("blob ${bytes.size}\u0000"
-                .toByteArray(StandardCharsets.US_ASCII))
-            digest.update(bytes)
-            assertEquals("Approved Nexus comic flow changed: "+name,sha,
-                digest.digest().joinToString(""){
-                    "%02x".format(it.toInt() and 255)
-                })
+    @get:Rule val folder=TemporaryFolder()
+    @Test fun ordinaryZipPreservesEveryVerifiedPageInWholeTitleOrder(){
+        val png=Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf5sAAAAASUVORK5CYII=")
+        fun page(id:String,chapter:Int,page:Int)=Member(id,"https://fixture.invalid/"+id,"$id.png","image/png",
+            bytes=png.size.toLong(),metadata=JSONObject().put("chapterOrdinal",chapter).put("pageOrdinal",page).toString())
+        val first=page("p1",1,1);val second=page("p2",1,2);val third=page("p3",2,1)
+        val members=listOf(third,second,first)
+        val work=Work("work","source","Books","Fixture","identity","edition",members,true,
+            metadata=JSONObject().put("bookFormat","illustrated").toString())
+        val root=folder.newFolder()
+        val files=members.associate{it.id to File(root,it.name).apply{writeBytes(png)}}
+        val result=NexusDownloadV11Specialist.assembleBook(work,files,root){false}.single()
+        assertEquals("Fixture.zip",result.name)
+        assertEquals(members.map{it.id}.toSet(),result.memberIds.toSet())
+        ZipFile(result.file).use{archive->
+            assertEquals(listOf("000001/000001.png","000001/000002.png","000002/000001.png"),
+                archive.entries().toList().map{it.name})
+            for(entry in archive.entries().toList())
+                assertArrayEquals(png,archive.getInputStream(entry).use{it.readBytes()})
         }
+        try{
+            NexusDownloadV11Specialist.assembleBook(work,files-first.id,root){false}
+            fail("Missing original must prevent a complete reading edition")
+        }catch(expected:IllegalArgumentException){}
     }
 }

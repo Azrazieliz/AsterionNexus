@@ -451,14 +451,19 @@ internal object NexusDownloadV11Web : Adapter {
         // selects that resource, independently of child source fallbacks.
         if(known(parent))return parent
         val ranked=parent.children().filter{it.normalName()=="source"&&known(it)}
-        fun value(e:Element,key:String)=e.attr("data-$key").ifBlank{e.attr(key)}.toLongOrNull()?.takeIf{it>0}?:0L
-        fun pixels(e:Element):Long{
-            val w=value(e,"width").coerceAtMost(Int.MAX_VALUE.toLong())
-            val h=value(e,"height").coerceAtMost(Int.MAX_VALUE.toLong())
-            return w*h
+        if(parent.normalName()=="video"){
+            val renditions=ranked.map{e->
+                fun dimension(key:String)=e.attr("data-$key").ifBlank{e.attr(key)}.toIntOrNull()?.takeIf{it>0}
+                NexusVideoEditionPolicy.Rendition(dimension("width"),dimension("height"),
+                    e.attr("data-bitrate").ifBlank{e.attr("bitrate")}.toLongOrNull()?.takeIf{it>0},
+                    NexusVideoEditionPolicy.declaration(e.attr("data-censorship").ifBlank{e.attr("data-edition")}))
+            }
+            return NexusVideoEditionPolicy.choose(renditions)?.let{ranked[it]}
         }
-        return ranked.withIndex().maxWithOrNull(compareBy<IndexedValue<Element>>{pixels(it.value)}
-            .thenBy{value(it.value,"bitrate")}.thenBy{-it.index})?.value
+        // Audio encodings retain bitrate ordering. No video-specific
+        // edition rule or track grouping is applied to an audio element.
+        return ranked.withIndex().maxWithOrNull(compareBy<IndexedValue<Element>>{
+            it.value.attr("data-bitrate").ifBlank{it.value.attr("bitrate")}.toLongOrNull()?:0L}.thenBy{-it.index})?.value
     }
     private fun selectedMembers(doc:Document,source:Source,r:JSONObject,entities:List<JSONObject> = subjects(doc)):List<Candidate>{
         val declared=NexusDownloadV11AdaptiveBook.format(doc,entities)
@@ -481,7 +486,7 @@ internal object NexusDownloadV11Web : Adapter {
             val id=key?.trim()?.takeIf{it.isNotBlank()&&!it.any(Char::isISOControl)&&(!it.contains("://")||safe(it))}?:url.takeIf(::safe)?:return
             val item=Candidate(url,id,m,doc.location(),size?.takeIf{it>0},sha?.takeIf(extentPattern::matches)?.lowercase(),
                 name,role,lang,seconds,relativePath,volumeOrdinal,version,resourceIdentity,requiredRelativePath,
-                audioFacts=audioFacts?.takeIf{m.startsWith("audio/")&&it.optString("audioCreditScope")=="recording"}?.toString(),
+                audioFacts=audioFacts?.takeIf{m.startsWith("audio/")&&(it.optString("audioCreditScope")=="recording"||it.optString("audioKind")=="audiobook")}?.toString(),
                 languageAttested=languageAttested)
             // Distinct same-name media and cuts stay distinct. Ambiguous
             // alternative locators for the same publisher slot are retained
@@ -497,7 +502,7 @@ internal object NexusDownloadV11Web : Adapter {
                     val newLang=NexusDownloadV11BookLanguage.language(item.language).takeIf{item.languageAttested}
                     val conflict=existing.languageConflict||oldLang!=null&&newLang!=null&&oldLang!=newLang
                     result[existingKey]=existing.copy(
-                        audioFacts=if(existing.audioFacts!=null&&item.audioFacts!=null&&existing.audioFacts!=item.audioFacts)null else existing.audioFacts,
+                        audioFacts=if(existing.audioFacts!=null&&item.audioFacts!=null&&existing.audioFacts!=item.audioFacts)null else existing.audioFacts?:item.audioFacts,
                         language=if(conflict)null else if(oldLang==null&&newLang!=null)item.language else existing.language,
                         languageAttested=!conflict&&(oldLang!=null||newLang!=null),languageConflict=conflict)
                 }
@@ -522,7 +527,7 @@ internal object NexusDownloadV11Web : Adapter {
             // AudioObject may inherit the recording witness. Album-wide
             // metadata cannot be passed as a recording role.
             val current=when{
-                facts.optString("audioCreditScope")=="recording"->facts
+                facts.optString("audioKind")=="audiobook"||facts.optString("audioCreditScope")=="recording"->facts
                 "MusicAlbum" in declared||"MusicRecording" in declared->null
                 else->parentRecording
             }
@@ -594,12 +599,7 @@ internal object NexusDownloadV11Web : Adapter {
     internal fun selectedAttachmentGraphIncomplete(doc:Document):Boolean=selectedGraph(doc).incomplete
     private fun explicitKind(row:JSONObject?,doc:Document):String{
         val source=opt(row?:JSONObject(),"additionalType")?:doc.selectFirst("[data-work-kind]")?.attr("data-work-kind")
-        val declared=source?.substringAfterLast('/')?.lowercase(Locale.ROOT)
-        return when(declared){
-            "excerpt","clip","sample","preview","trailer"->declared
-            "original","full","complete","standalone","release","episode"->"original"
-            else->"unknown"
-        }
+        return NexusVideoEditionPolicy.workKind(source)
     }
     /** Preserve only explicitly stated recording/release identities and
      * attributed roles. An artist, band or album publisher never implies
@@ -609,6 +609,7 @@ internal object NexusDownloadV11Web : Adapter {
         val recording="MusicRecording" in kind
         val release="MusicAlbum" in kind
         val result=JSONObject()
+        if(kind.any{it in setOf("Audiobook","AudioBook")})return result.put("audioKind","audiobook")
         if(recording==release)return result
         val identity=if(recording)opt(row,"recordingId")?:opt(row,"isrcCode")?:opt(row,"identifier")
             else opt(row,"releaseId")?:opt(row,"identifier")
@@ -654,6 +655,7 @@ internal object NexusDownloadV11Web : Adapter {
             if(creditedNames.isNotEmpty())put("creditedNames",JSONArray(creditedNames))
             val naming=NexusAcquiredNaming.extract(first,doc.location())
             if(naming.length()>0)put("publisherNaming",naming)
+            if(types(first).any{it in setOf("Audiobook","AudioBook")})put("audioKind","audiobook")
             val audio=audioCreditFacts(first)
             audio.keys().forEach{field->put(field,audio.get(field))}
             cover?.let{put("cover",it)}
@@ -669,6 +671,7 @@ internal object NexusDownloadV11Web : Adapter {
                 put("publisherBookOrigin",authority)
                 authority.optString("originalLanguage").takeIf{it.isNotBlank()&&it!="null"}?.let{put("sourceLanguage",it)}
             }
+            NexusDownloadV11BookOrigin.identityEvidence(doc,selected)?.let{put("bookIdentity",it)}
             opt(first,"originalAudioLanguage")?.let{put("originalAudioLanguage",it)}
             opt(first,"datePublished")?.let{put("publishedAt",it)}
             opt(first,"dateModified")?.let{put("modifiedAt",it)}
@@ -723,7 +726,7 @@ internal object NexusDownloadV11Web : Adapter {
         c.label?.let{metadata.put("title",it)};c.role?.let{metadata.put("role",it)};c.language?.let{metadata.put("language",it)};c.duration?.let{metadata.put("durationSeconds",it)}
         if(source.module=="Audio")c.audioFacts?.let{raw->
             val facts=JSONObject(raw)
-            if(facts.optString("audioCreditScope")=="recording")facts.keys().forEach{field->metadata.put(field,facts.get(field))}
+            if(facts.optString("audioCreditScope")=="recording"||facts.optString("audioKind")=="audiobook")facts.keys().forEach{field->metadata.put(field,facts.get(field))}
         }
         val name=filename(c.label?.substringBeforeLast('.')?.takeIf{it.isNotBlank()}?:title,identity,extension(c.mime,c.locator))
         val relative=c.relativePath?.takeIf{path->source.module in setOf("Games","3D Assets")&&path.split('/').all{

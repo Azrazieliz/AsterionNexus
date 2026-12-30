@@ -983,7 +983,7 @@ class TorrentTransferService : Service() {
             throw InterruptedException("Torrent was discarded before native transfer")
         val descriptor = File(File(filesDir, "torrent-jobs"), "$id.torrent")
         require(descriptor.isFile) { "Torrent metadata missing" }
-        require(descriptor.length() in 33L..8_388_608L){"Invalid torrent descriptor size"}
+        require(descriptor.length()>=33L && TorrentDescriptorBudget.allows(descriptor.length())){"Invalid torrent descriptor size"}
         val descriptorBytes=descriptor.readBytes()
         val descriptorId=MessageDigest.getInstance("SHA-256")
             .digest(descriptorBytes).take(12).joinToString(""){"%02x".format(it)}

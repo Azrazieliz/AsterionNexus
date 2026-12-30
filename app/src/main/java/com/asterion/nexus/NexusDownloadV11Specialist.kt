@@ -80,7 +80,7 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             listOf(m.optString("workUrl"),m.optString("catalogueLocator"),m.optString("volumeSourceSelection")).filter(String::isNotBlank)
         }.toSet()
         val failed=processed.filter{(raw,converted)->raw.completeInventory&&
-            !(source.module=="Audio"&&metadata(raw.metadata).optString("audioKind",metadata(source.metadata).optString("audioKind")).equals("audiobook",true))&&
+            !(source.module=="Audio"&&audioBook(metadata(raw.metadata).optString("audioKind",metadata(source.metadata).optString("audioKind"))))&&
             (converted.isEmpty()||converted.any{!it.completeInventory})}.map{it.first}
         val resolved=NexusDownloadV11Web.acceptSpecialistCompletion(page.copy(works=works.distinctBy{it.id}),completed)
         return NexusDownloadV11Web.reopenSpecialistFailures(resolved,failed)
@@ -120,12 +120,53 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
                 JSONObject(row.toString()).put("sourceWorkIdentity",work.identity).put("sourceEdition",work.edition))
         }.distinctBy{it.module+"\n"+it.address}
     }
+    /** A related work can establish the reverse relationship even when
+     * the original publisher never linked to it. Require the candidate's
+     * actual selected work and typed reference to the exact original URL. */
+    internal fun reverseBookTarget(origin:Work,candidate:Work):RelatedTarget?{
+        if(origin.module!="Books"||candidate.module!="Books")return null
+        val base=metadata(origin.metadata).optString("workUrl")
+        val facts=metadata(candidate.metadata);val url=facts.optString("workUrl")
+        if(!GalleryListing.retainable(base)||!GalleryListing.retainable(url)||AdaptiveProviderUrl.sameSelection(url,base))return null
+        val identity=facts.optJSONObject("bookIdentity")?:return null
+        if(identity.optString("schema")!="nexus.selected-book-identity/1"||!AdaptiveProviderUrl.sameSelection(url,identity.optString("workUrl")))return null
+        val reverse=relatedTargets(candidate).filter{it.module=="Books"&&AdaptiveProviderUrl.sameSelection(base,it.address)}.singleOrNull()?:return null
+        val relation=when(reverse.relation){
+            "sequel"->"prequel";"prequel"->"sequel";"adaptation"->"adaptationOf"
+            "adaptationOf","isBasedOn"->"adaptation";"spinOff"->"spinOff";else->return null
+        }
+        val evidence=JSONObject().put("relation",relation).put("url",url).put("sourceWorkUrl",base)
+            .put("sourceWorkIdentity",origin.identity).put("sourceEdition",origin.edition)
+            .put("independentReverse",reverse.evidence).put("candidateIdentity",identity)
+        return RelatedTarget(relation,url,"Books",candidate.title,evidence)
+    }
+    fun discoverReverseBooks(context:Context,origin:Work,query:String,cursor:Long,stop:()->Boolean):Pair<List<RelatedTarget>,Long?>{
+        val page=com.azrael.pixivdumpsync.KeywordSources.generalWeb(context,query,cursor,"bing")
+        val found=linkedMapOf<String,RelatedTarget>()
+        for(hit in page.hits){
+            active(stop)
+            val url=com.azrael.pixivdumpsync.KeywordSources.generalPublisherUrl(hit.url)?.takeIf{GalleryListing.retainable(it)}?:continue
+            val source=Source(key("work-source\u0000Books\u0000"+url),url,hit.title.ifBlank{origin.title},"Books",
+                metadata=JSONObject().put("transient",true).put("oneOff",true).put("exactWorkUrl",url).put("workUrl",url).toString())
+            val raw=try{NexusDownloadV11Web.discover(context,source,Scope.OBJECTIVE,null,url,stop)}
+                catch(e:InterruptedIOException){throw e}
+                catch(e:java.util.concurrent.CancellationException){throw e}
+                catch(e:Exception){active(stop);continue}
+            val actual=raw.works.singleOrNull{AdaptiveProviderUrl.sameSelection(url,metadata(it.metadata).optString("workUrl"))}?:continue
+            val target=reverseBookTarget(origin,actual)?:continue
+            found[target.address]=target
+        }
+        return found.values.toList() to (page.nextFirst?:cursor.takeIf{page.incomplete})
+    }
     fun resolveRelated(context:Context,origin:Work,target:RelatedTarget,stop:()->Boolean):RelatedDiscovery=
         resolveRelated(context,origin,target,null,stop)
     fun resolveRelated(context:Context,origin:Work,target:RelatedTarget,cursor:String?,stop:()->Boolean):RelatedDiscovery{
+        val reverse=target.evidence.has("independentReverse")
         val actual=relatedTargets(origin).singleOrNull{
             it.address==target.address&&it.module==target.module&&it.relation==target.relation
-        }?:error("The exact source relationship is no longer available")
+        }?:target.takeIf{reverse&&it.module=="Books"&&it.evidence.optString("sourceWorkIdentity")==origin.identity&&
+            it.evidence.optString("sourceEdition")==origin.edition&&it.evidence.optString("sourceWorkUrl")==metadata(origin.metadata).optString("workUrl")}
+            ?:error("The exact source relationship is no longer available")
         active(stop)
         val evidence=p.copy(actual.evidence)
         val source=Source(key("work-source\u0000${actual.module}\u0000${actual.address}"),actual.address,actual.title,actual.module,
@@ -143,6 +184,9 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         val raw=NexusDownloadV11Web.discover(context,source,Scope.OBJECTIVE,cursor,actual.address,stop)
         val exact=raw.works.filter{candidate->
             AdaptiveProviderUrl.sameSelection(target.address,metadata(candidate.metadata).optString("workUrl"))
+        }.filter{candidate->
+            // Revalidate the actual selected work at acquisition time.
+            !reverse||reverseBookTarget(origin,candidate)?.let{it.relation==target.relation&&it.address==target.address}==true
         }.map{candidate->
             val bound=when(target.module){
                 "Books"->bookInventory(context,source,candidate,stop)
@@ -247,6 +291,7 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             !english(actual.optString("language"))||publicationKind(actual.optString("bookKind"))!=kind||
             actual.optString("bookEdition")!=origin.optString("bookEdition"))return false
         if(claim.optString("language").isNotBlank()&&!english(claim.optString("language")))return false
+        if(claim.optString("relation")=="independently-matched-translation")return NexusDownloadV11BookOrigin.independentClaim(origin,actual)?.let{NexusCorpusProtocol.same(it,claim)}==true
         val inverse=if(claim.optString("relation")=="workTranslation")"translationOfWork" else if(claim.optString("relation")=="translationOfWork")"workTranslation" else return false
         return translationRows(actual).any{row->row.optString("relation")==inverse&&row.optString("sourceWorkUrl")==variant&&
             AdaptiveProviderUrl.sameSelection(address,row.optString("url"))}
@@ -283,9 +328,6 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             .put("bookPublisherOriginAudit","publisher-original-english").toString())
         if(NexusDownloadV11BookOrigin.declaredEnglish(data)||NexusDownloadV11BookOrigin.previousEnglishObservation(c,data))
             return compareSelectedEnglish(c,source,origin,stop)
-        if(translationRows(data).isEmpty())return origin.copy(metadata=data
-            .put("bookPublisherOriginAudit",if(NexusDownloadV11BookLanguage.language(data.optString("language"))==null)
-                "source-language-unresolved" else "foreign-source-observed").toString())
         // A locally complete translated catalogue may omit source chapters.
         // Do not let it replace an unverified or incomplete original roster.
         if(!origin.completeInventory)return origin
@@ -318,6 +360,41 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             if(best==null||plan.donorIds.size>checkNotNull(best).second.second.donorIds.size)
                 best=(selected to variantSource) to (declared to plan)
             if(plan.originalUnits>0&&plan.englishUnits==plan.originalUnits)break
+        }
+        // A publisher need not declare an existing independent English
+        // edition. Query the public index and inspect actual candidate
+        // editions, then reuse only source-anchored chapter/page slots.
+        if(best?.second?.second?.let{it.originalUnits>0&&it.englishUnits==it.originalUnits}!=true){
+            val observed=HashSet<String>()
+            fun inspectEnglish(url:String,title:String):JSONObject?{
+                if(!GalleryListing.retainable(url)||AdaptiveProviderUrl.sameSelection(data.optString("workUrl"),url)||!observed.add(url))return null
+                active(stop)
+                val variantSource=Source(key("book-english-origin\u0000"+url),url,title.ifBlank{origin.title},"Books",
+                    metadata=JSONObject().put("transient",true).put("oneOff",true).put("workUrl",url).toString())
+                return try{
+                    val raw=NexusDownloadV11Web.discover(c,variantSource,Scope.OBJECTIVE,null,url,stop).works.singleOrNull{
+                        AdaptiveProviderUrl.sameSelection(metadata(it.metadata).optString("workUrl"),url)
+                    }?:return null
+                    val candidate=bookInventory(c,variantSource,raw,stop,false)
+                    val actual=metadata(candidate.metadata)
+                    val claim=NexusDownloadV11BookOrigin.independentClaim(data,actual)?:return null
+                    if(!candidate.completeInventory||candidate.members.isEmpty())return null
+                    val plan=NexusDownloadV11BookCoverage.plan(origin,candidate)?.takeIf{it.donorIds.isNotEmpty()||it.coverage.optBoolean("archiveComparisonRequired")}?:return null
+                    if(best==null||plan.donorIds.size>checkNotNull(best).second.second.donorIds.size)
+                        best=(candidate to variantSource) to (claim to plan)
+                    JSONObject().put("publisherUrl",url).put("independentEditionIdentity",claim)
+                        .put("observedEnglishMemberCount",candidate.members.size)
+                }catch(e:InterruptedIOException){throw e}
+                 catch(e:java.util.concurrent.CancellationException){throw e}
+                 catch(e:Exception){active(stop);null}
+            }
+            val search=NexusDownloadV11BookOrigin.search(c,origin,stop,englishTarget=true,inspect=::inspectEnglish)
+            search.optJSONArray("observedOriginalCandidates")?.let{rows->
+                for(i in 0 until rows.length()){
+                    if(best?.second?.second?.let{it.originalUnits>0&&it.englishUnits==it.originalUnits}==true)break
+                    inspectEnglish(rows.getJSONObject(i).optString("publisherUrl"),origin.title)
+                }
+            }
         }
         val chosen=best?:return origin.copy(metadata=data.put("bookPublisherOriginAudit",
             if(NexusDownloadV11BookLanguage.language(data.optString("language"))==null)"source-language-unresolved"else "foreign-source-observed").toString())
@@ -353,7 +430,9 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         val observed=HashSet<String>()
         fun admit(original:Work,originalSource:Source):JSONObject?{
             val meta=metadata(original.metadata);val url=meta.optString("workUrl")
-            val claim=translationRows(meta).filter{row->matchingEnglishVariant(meta,row,data)||matchingOriginalReverse(meta,row,data)}.singleOrNull()?:return null
+            val declared=translationRows(meta).filter{row->matchingEnglishVariant(meta,row,data)||matchingOriginalReverse(meta,row,data)}
+            if(declared.size>1)return null
+            val claim=declared.singleOrNull()?:NexusDownloadV11BookOrigin.independentClaim(meta,data)?:return null
             val reciprocal=matchingEnglishVariant(meta,claim,data)
             val reverse=matchingOriginalReverse(meta,claim,data)
             if(original.completeInventory){
@@ -379,10 +458,6 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
                 val raw=NexusDownloadV11Web.discover(c,originalSource,Scope.OBJECTIVE,null,url,stop).works.singleOrNull{
                     AdaptiveProviderUrl.sameSelection(metadata(it.metadata).optString("workUrl"),url)
                 }?:return null
-                val rawMeta=metadata(raw.metadata)
-                if(translationRows(rawMeta).none{claim->claim.optString("relation")=="workTranslation"&&
-                    claim.optString("sourceWorkUrl")==rawMeta.optString("workUrl")&&
-                    AdaptiveProviderUrl.sameSelection(data.optString("workUrl"),claim.optString("url"))})return null
                 val original=bookInventory(c,originalSource,raw,stop,false)
                 // Never accept a related title substituted by an adapter.
                 if(!AdaptiveProviderUrl.sameSelection(url,metadata(original.metadata).optString("workUrl")))return null
@@ -818,12 +893,13 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         }finally{stage.delete()}
     }
 
-    private fun recordings(source:Source,work:Work):List<Work>{
+    internal fun audioBook(raw:String)=raw.lowercase(Locale.ROOT).replace(Regex("[^a-z]"),"") in setOf("audiobook","audiobooks","spokenbook","spokenbooks")
+    internal fun recordings(source:Source,work:Work):List<Work>{
         val album=metadata(work.metadata)
         val tracks=work.members.filter(::supportedAudio)
+        if(audioBook(album.optString("audioKind",metadata(source.metadata).optString("audioKind"))))return emptyList()
         if(tracks.isEmpty())return listOf(work.copy(completeInventory=false))
-        if(album.optString("audioKind",metadata(source.metadata).optString("audioKind"))=="audiobook")return emptyList()
-        return tracks.map{track->
+        return tracks.filterNot{audioBook(metadata(it.metadata).optString("audioKind"))}.map{track->
             val info=metadata(track.metadata)
             val memberKey=info.optString("memberKey").takeIf{it.isNotBlank()}?:track.url
             val memberRecording=info.optString("recordingId").takeIf{it.isNotBlank()}
@@ -1567,7 +1643,7 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             }
         }finally{retriever.release()}
         val m=metadata(work.metadata).put("recordingReadback",observed).put("destinationCategory","audio")
-        require(m.optString("audioKind")!="audiobook")
+        require(!audioBook(m.optString("audioKind")))
         val artist=m.optString("artist").takeIf{it.isNotBlank()}?:observed.optString("artist").takeIf{it.isNotBlank()}
         val outputName=path(member.name).substringAfterLast('/')
         return Output(file,outputName,observed.optString("mime",member.mime),"Audio",listOf(member.id),

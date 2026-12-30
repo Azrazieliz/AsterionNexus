@@ -8,138 +8,97 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
-import kotlin.math.abs
+import android.provider.Settings
+import java.io.File
 
-/**
- * Safety admission before any native BitTorrent JNI initialization.
- * An owner-reported FULL DEVICE crash makes unbounded repeated native
- * attempts unacceptable. Existing descriptor/partial files are untouched.
- *
- * Torrent processing is deferred while battery, thermal or RAM conditions
- * cannot support a meaningful isolated native transfer. A suspected reboot
- * DURING a native request puts future JNI attempts on explicit safety hold.
- * This cannot diagnose the reboot cause; it records an attribution lead.
- */
+/** Persist per-process native lifetime markers. A reboot can suggest, but never
+ * establish, causation. Retry automatically with conservative single-process
+ * probation and increasing cooldown; ordinary same-boot process death resumes. */
 internal object TorrentSafetyGate {
-    private const val PREFS="torrent_native_safety_v1"
-    private fun prefs(c:Context)=c.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
-    private fun bootEpoch()=System.currentTimeMillis()-SystemClock.elapsedRealtime()
-    // Each isolated V11 process owns its own crash marker. A successful
-    // shutdown of one transfer must never clear another running transfer's
-    // interrupted-boot evidence.
-    private fun v11Markers(c:Context)=java.io.File(c.filesDir,"torrent-native-v11-incidents").also{it.mkdirs()}
-    private fun v11Marker(c:Context):java.io.File?{
-        val suffix=android.app.Application.getProcessName().substringAfter(':',"")
-        return if(suffix in setOf("torrent_v11a","torrent_v11b"))java.io.File(v11Markers(c),suffix+".running") else null
-    }
-    private fun interruptedV11(c:Context):List<java.io.File> = v11Markers(c).listFiles().orEmpty().filter{
-        it.name in setOf("torrent_v11a.running","torrent_v11b.running")&&
-            runCatching{abs(bootEpoch()-it.readText().trim().toLong())>120_000L}.getOrDefault(true)
-    }
     data class Admission(val allowed:Boolean,val reason:String="")
-
-    internal fun batterySafeForNative(level:Int?,scale:Int):Boolean =
-        level!=null && scale>0 && level in 0..scale &&
-            level.toLong()*100L >= scale.toLong()*30L
-
-    fun assess(c:Context):Admission {
-        val p=prefs(c)
-        val boot=bootEpoch()
-        val previous=p.getLong("last_boot_epoch_ms",0L)
-        if(interruptedV11(c).isNotEmpty()||previous!=0L && abs(boot-previous)>120_000L &&
-            p.getBoolean("native_request_running",false)){
-            p.edit().putBoolean("suspected_device_restart",true).apply()
-        }
-        if(p.getBoolean("suspected_device_restart",false))
-            return Admission(false,
-                "A device reboot occurred during a prior native torrent "+
-                "request. Native processing is suspended pending a reviewed "+
-                "incident; saved metadata and partial files are retained.")
-        val battery=c.registerReceiver(null,
-            IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        val percent=battery?.getIntExtra(
-            BatteryManager.EXTRA_LEVEL,-1)?.takeIf{it>=0}
-        val scale=battery?.getIntExtra(
-            BatteryManager.EXTRA_SCALE,-1)?:-1
-        // Native torrent JNI previously coincided with a whole-device reboot.
-        // Charging alone does not establish thermal or power stability.
-        // Keep the metadata and partials intact; defer any native attempt
-        // until the owner's battery is at least 30 percent.
-        if(!batterySafeForNative(percent,scale))
-            return Admission(false,
-                "Native torrent requires a verified battery level of at least "+
-                    "30% after a reported device reboot; charge and retry.")
-        if(Build.VERSION.SDK_INT>=29){
-            val power=c.getSystemService(PowerManager::class.java)
-            if(power!=null &&
-                power.currentThermalStatus>=
-                    PowerManager.THERMAL_STATUS_SEVERE)
-                return Admission(false,
-                    "Device thermal status is severe; torrent JNI deferred")
-        }
-        val am=c.getSystemService(ActivityManager::class.java)
-        val memory=ActivityManager.MemoryInfo()
+    private fun directory(c:Context)=File(c.filesDir,"torrent-native-v11-incidents").also{it.mkdirs()}
+    private fun marker(c:Context)=File(directory(c),android.app.Application.getProcessName().substringAfter(':',"main")+".running")
+    private var nativeLease:java.io.RandomAccessFile?=null
+    private var nativeLock:java.nio.channels.FileLock?=null
+    private fun leaseFile(marker:File)=File(marker.parentFile,marker.name+".lease")
+    private fun leased(marker:File):Boolean=java.io.RandomAccessFile(leaseFile(marker),"rw").use{file->
+        val lock=try{file.channel.tryLock()}catch(_:java.nio.channels.OverlappingFileLockException){null}
+        if(lock==null)true else {lock.release();false}
+    }
+    private fun boot(c:Context):String=runCatching{Settings.Global.getInt(c.contentResolver,Settings.Global.BOOT_COUNT).toString()}.getOrElse{
+        runCatching{File("/proc/sys/kernel/random/boot_id").readText().trim().also{require(it.isNotBlank())}}.getOrElse{"unknown"}
+    }
+    private fun atomic(file:File,text:String){
+        val a=android.util.AtomicFile(file);val out=a.startWrite()
+        try{out.write(text.toByteArray());a.finishWrite(out)}catch(t:Throwable){a.failWrite(out);throw t}
+    }
+    private fun <T> locked(c:Context,block:()->T):T=com.asterion.nexus.NexusPublicationLock.withObjectLock(c.filesDir,"torrent-safety","native-life",{Thread.currentThread().isInterrupted}){block()}
+    internal fun batterySafeForNative(low:Boolean,charging:Boolean)=!low||charging
+    internal fun recoveryDelayMs(incidents:Int):Long=60_000L*(1L shl incidents.coerceIn(0,10))
+    private fun resources(c:Context):Admission{
+        val battery=c.registerReceiver(null,IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val charging=(battery?.getIntExtra(BatteryManager.EXTRA_PLUGGED,0)?:0)!=0
+        val low=battery?.getBooleanExtra(BatteryManager.EXTRA_BATTERY_LOW,false)==true
+        if(!batterySafeForNative(low,charging))return Admission(false,"Android reports low battery; torrent will resume automatically")
+        if(Build.VERSION.SDK_INT>=29&&c.getSystemService(PowerManager::class.java)?.currentThermalStatus?.let{it>=PowerManager.THERMAL_STATUS_SEVERE}==true)
+            return Admission(false,"Device thermal status is severe; torrent deferred")
+        val am=c.getSystemService(ActivityManager::class.java);val memory=ActivityManager.MemoryInfo()
         am?.getMemoryInfo(memory)
-        if(am!=null && memory.lowMemory)
-            return Admission(false,
-                "Android reports low memory; native torrent processing deferred")
-        if(am!=null && memory.availMem<768L*1024*1024)
-            return Admission(false,
-                "Less than 768 MiB available RAM; native torrent deferred")
+        if(am!=null&&(memory.lowMemory||memory.availMem<=memory.threshold))return Admission(false,"Android reports memory pressure; torrent deferred")
         return Admission(true)
     }
-
-    /** Only a deliberate on-screen retry may acknowledge the previous
-     * suspected device restart. Background workers never clear this hold.
-     * Recheck battery, thermal state and available memory before rearming;
-     * a further interrupted native request will trip the hold again.
-     */
-    fun incidentHold(c:Context):Boolean {
-        assess(c) // persist an interrupted-boot observation if present
-        return prefs(c).getBoolean("suspected_device_restart",false)
-    }
-    @Synchronized fun ownerReviewedRetry(c:Context):Admission {
-        if(!incidentHold(c))return assess(c)
-        val p=prefs(c)
-        for(marker in interruptedV11(c))check(marker.delete()||!marker.exists()){"Cannot clear the reviewed torrent incident marker"}
-        check(p.edit()
-            .putBoolean("suspected_device_restart",false)
-            .putBoolean("native_request_running",false)
-            .putLong("last_boot_epoch_ms",bootEpoch())
-            .commit()){"Cannot persist torrent incident recovery"}
-        val admission=assess(c)
-        if(!admission.allowed)
-            p.edit().putBoolean("suspected_device_restart",true).commit()
-        return admission
-    }
-
-    @Synchronized fun begin(c:Context):Admission{
-        val admission=assess(c)
-        val marker=v11Marker(c)
-        if(marker!=null){
-            if(!admission.allowed)return admission
-            val atomic=android.util.AtomicFile(marker)
-            val out=atomic.startWrite()
-            try{out.write(bootEpoch().toString().toByteArray());atomic.finishWrite(out)}
-            catch(t:Throwable){atomic.failWrite(out);throw t}
-            return admission
+    private fun state(c:Context):Pair<Int,Long>{
+        val root=directory(c);val current=boot(c);val state=File(root,"recovery")
+        val saved=runCatching{state.readText().split('|')}.getOrDefault(emptyList())
+        var attempts=saved.getOrNull(1)?.toIntOrNull()?:0
+        var due=if(saved.firstOrNull()==current)saved.getOrNull(2)?.toLongOrNull()?:0L else 0L
+        val interrupted=root.listFiles().orEmpty().filter{it.name.endsWith(".running")}.filter{
+            val old=runCatching{it.readText().trim()}.getOrDefault("")
+            // Legacy epoch markers are migrated into the same cautious recovery.
+            current!="unknown"&&old!=current
         }
-        if(admission.allowed && !prefs(c).edit()
-            .putLong("last_boot_epoch_ms",bootEpoch())
-            .putBoolean("native_request_running",true).commit())
-            return Admission(false,"Unable to persist native incident marker; retry later")
-        return admission
+        val legacy=c.getSharedPreferences("torrent_native_safety_v1",Context.MODE_PRIVATE)
+        val oldEpoch=legacy.getLong("last_boot_epoch_ms",0L)
+        val legacyReboot=legacy.getBoolean("suspected_device_restart",false)||
+            (oldEpoch!=0L&&legacy.getBoolean("native_request_running",false)&&kotlin.math.abs(System.currentTimeMillis()-SystemClock.elapsedRealtime()-oldEpoch)>120_000L)
+        if(interrupted.isNotEmpty()||legacyReboot){
+            attempts=(attempts+1).coerceAtMost(30);due=SystemClock.elapsedRealtime()+recoveryDelayMs(attempts)
+            atomic(state,"$current|$attempts|$due")
+            interrupted.forEach{check(it.delete()||!it.exists())}
+            if(legacyReboot)check(legacy.edit().remove("suspected_device_restart").remove("native_request_running").remove("last_boot_epoch_ms").commit())
+        }else if(attempts>0&&saved.firstOrNull()!=current){
+            due=SystemClock.elapsedRealtime()+recoveryDelayMs(attempts)
+            atomic(state,"$current|$attempts|$due")
+        }
+        return attempts to due
     }
-    @Synchronized fun finished(c:Context){
-        // Call only after native shutdown returns. A reboot during JNI
-        // cleanup must still be observed as an interrupted native request.
-        v11Marker(c)?.let{marker->
-            check(marker.delete()||!marker.exists()){"Unable to persist native shutdown completion"}
-            return
+    private fun assessLocked(c:Context,begin:Boolean):Admission{
+        val (attempts,due)=state(c)
+        val resources=resources(c); if(!resources.allowed)return resources
+        if(attempts>0&&SystemClock.elapsedRealtime()<due)return Admission(false,"Automatic native torrent recovery is cooling down after an interrupted boot; saved work is retained")
+        if(attempts>0&&begin&&directory(c).listFiles().orEmpty().any{it.name.endsWith(".running")&&it!=marker(c)&&leased(it)})
+            return Admission(false,"Another isolated torrent lane is performing the automatic recovery trial")
+        if(begin){
+            if(nativeLease!=null)return Admission(false,"A native torrent operation is already active in this process")
+            val file=java.io.RandomAccessFile(leaseFile(marker(c)),"rw")
+            val lease=try{file.channel.tryLock()}catch(_:java.nio.channels.OverlappingFileLockException){null}
+            if(lease==null){file.close();return Admission(false,"Native torrent lane is still active")}
+            try{atomic(marker(c),boot(c));nativeLease=file;nativeLock=lease}
+            catch(t:Throwable){lease.release();file.close();throw t}
         }
-        check(prefs(c).edit()
-            .putBoolean("native_request_running",false).commit()){
-            "Unable to persist native shutdown completion"
-        }
+        return Admission(true)
+    }
+    fun assess(c:Context):Admission=locked(c){assessLocked(c,false)}
+    @Synchronized fun begin(c:Context):Admission=locked(c){assessLocked(c,true)}
+    /** Retained API for older callers, with no owner acknowledgement requirement. */
+    fun incidentHold(c:Context):Boolean=locked(c){state(c).first>0}
+    fun ownerReviewedRetry(c:Context):Admission=assess(c)
+    @Synchronized fun finished(c:Context)=locked(c){
+        val active=marker(c);check(active.delete()||!active.exists())
+        nativeLock?.release();nativeLock=null;nativeLease?.close();nativeLease=null
+        val recovery=File(directory(c),"recovery")
+        // A completed native shutdown is the end of probation, not proof of
+        // the reboot cause. Subsequent interruptions create a new incident.
+        if(recovery.exists())atomic(recovery,"${boot(c)}|0|0")
     }
 }

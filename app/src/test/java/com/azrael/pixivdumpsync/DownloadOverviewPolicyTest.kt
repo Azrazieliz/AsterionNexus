@@ -39,7 +39,7 @@ class DownloadOverviewPolicyTest {
         val rejected=NexusPublicationIssue.explain("Upload rejected by TeraBox (code -21) /private/file.ext")
         assertTrue(rejected.contains("-21"))
         assertFalse(rejected.contains("private"))
-        assertTrue(NexusPublicationIssue.explain("Renew TeraBox access for this destination").startsWith("Reconnect"))
+        assertTrue(NexusPublicationIssue.explain("Renew TeraBox access for this destination").contains("original destination is retained"))
         assertTrue(NexusPublicationIssue.explain("TeraBox chunk integrity mismatch").contains("original"))
         assertTrue(NexusPublicationIssue.explain("Insufficient temporary part space").contains("space"))
     }

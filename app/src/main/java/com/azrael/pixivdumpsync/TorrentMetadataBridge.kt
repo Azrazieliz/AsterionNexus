@@ -54,7 +54,7 @@ internal object TorrentMetadataBridge {
      */
     internal fun cachedDescriptorMatchesJob(
         bytes:ByteArray,jobId:String,infoHash:String):Boolean = runCatching {
-        bytes.size in 33..8_388_608 && idPattern.matches(jobId) &&
+        bytes.size>=33 && TorrentDescriptorBudget.allows(bytes.size.toLong()) && idPattern.matches(jobId) &&
             id(bytes)==jobId &&
             BencodedTorrentManifest.parse(bytes).infoHashHex.equals(
                 infoHash,ignoreCase=true)
@@ -136,7 +136,7 @@ internal object TorrentMetadataBridge {
                 connection.setRequestProperty("Accept","application/x-bittorrent")
                 connection.setRequestProperty("User-Agent","AsterionDownloader/1.3")
                 if(connection.responseCode!=200)continue
-                if(connection.contentLengthLong>8_388_608L)continue
+                if(connection.contentLengthLong>=0&&!TorrentDescriptorBudget.allows(connection.contentLengthLong))continue
                 val source=connection.inputStream
                 val input=if(connection.contentEncoding.equals("gzip",true))
                     java.util.zip.GZIPInputStream(source) else source
@@ -150,7 +150,7 @@ internal object TorrentMetadataBridge {
                             throw java.io.IOException("Metadata cache read timed out")
                         val count=stream.read(block)
                         if(count<0)break
-                        if(output.size()+count>8_388_608)
+                        if(!TorrentDescriptorBudget.allows(output.size().toLong()+count))
                             throw java.io.IOException("Metadata exceeds size limit")
                         output.write(block,0,count)
                     }
@@ -369,7 +369,7 @@ internal object TorrentMetadataBridge {
             }
             else->error("Unknown torrent metadata request")
         }
-        require(bytes.size in 33..8_388_608){"Invalid torrent descriptor size"}
+        require(bytes.size>=33 && TorrentDescriptorBudget.allows(bytes.size.toLong())){"Invalid torrent descriptor size"}
         // Pure JVM bounded validation precedes the libtorrent JNI parser,
         // including when metadata came from magnet peers rather than an
         // already-validated user-selected .torrent. Keep unsafe paths,
@@ -428,7 +428,7 @@ internal object TorrentMetadataBridge {
         require(list.length() in 1..20000){"Invalid torrent manifest"}
         val paths=(0 until list.length()).map{list.getJSONObject(it).getString("path")}
         val descriptor=File(root(a),"$hash.torrent")
-        require(descriptor.isFile && descriptor.length() in 33L..8_388_608L){
+        require(descriptor.isFile && descriptor.length()>=33L && TorrentDescriptorBudget.allows(descriptor.length())){
             "Original torrent descriptor missing or invalid"
         }
         val bytes=descriptor.readBytes()

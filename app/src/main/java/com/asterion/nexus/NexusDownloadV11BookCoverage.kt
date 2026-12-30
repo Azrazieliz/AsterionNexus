@@ -281,8 +281,16 @@ internal object NexusDownloadV11BookCoverage{
     /** Keep the selected title's established durable identity, including a
      * registered English source selected directly. Each represented source
      * work, publisher session and exact chapter roster remains independent. */
+    private fun identityBound(plan:Plan,claim:JSONObject):Plan{
+        if(claim.optString("relation")!="independently-matched-translation")return plan
+        val coverage=JSONObject(plan.coverage.toString())
+        coverage.put("editionIdentityAuthority","independent-selected-work-original-title-author-language-edition")
+        coverage.put("alignmentAuthority",coverage.optString("alignmentAuthority").replace("reciprocal-edition","independently-matched-edition"))
+        return plan.copy(coverage=coverage)
+    }
     fun compose(base:Work,baseSource:Source,origin:Work,originalSource:Source,english:Work,englishSource:Source,
-                declared:JSONObject,plan:Plan):Work{
+                declared:JSONObject,unboundPlan:Plan):Work{
+        val plan=identityBound(unboundPlan,declared)
         val originMeta=json(origin.metadata);val donorMeta=json(english.metadata)
         require(if(plan.coverage.optBoolean("originalSourceOnly"))
             NexusDownloadV11Specialist.matchingOriginalReverse(originMeta,declared,donorMeta)&&plan.donorIds.isEmpty()
@@ -335,7 +343,7 @@ internal object NexusDownloadV11BookCoverage{
                 originalSource.id==NexusCorpusProtocol.digest("book-original-origin\u0000"+originUrl)&&
                 AdaptiveProviderUrl.sameSelection(originalSource.url,originUrl))
         }
-        val proof=(if(sourceOnly)originalOnlyPlan(original,donor)else plan(original,donor))?:error("Original chapter alignment is no longer exact")
+        val proof=identityBound((if(sourceOnly)originalOnlyPlan(original,donor)else plan(original,donor))?:error("Original chapter alignment is no longer exact"),route.getJSONObject("declared"))
         require(proof.members==work.members&&NexusCorpusProtocol.same(proof.coverage,route.getJSONObject("coverage"))&&
             NexusCorpusProtocol.same(proof.coverage,current.getJSONObject("originalChapterCoverage")))
         return Opened(original,originalSource,donor,donorSource,selectedSource,proof.donorIds,

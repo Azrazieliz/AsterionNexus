@@ -92,7 +92,7 @@ internal data class TorrentRelease(
             val proof=read(c,id)
             if(confirmed!=null)check(proof.confirmation()==confirmed){"File choice changed. Review it again."}
             val descriptor=File(root(c),"$id.torrent")
-            check(descriptor.length() in 33L..8_388_608L)
+            check(descriptor.length()>=33L&&TorrentDescriptorBudget.allows(descriptor.length()))
             val bytes=descriptor.readBytes()
             check(proof.descriptor==digest(bytes)){"Original torrent descriptor changed"}
             val manifest=BencodedTorrentManifest.parse(bytes)
