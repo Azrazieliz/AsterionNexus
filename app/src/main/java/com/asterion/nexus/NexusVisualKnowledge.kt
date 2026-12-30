@@ -263,8 +263,7 @@ internal object NexusVisualKnowledge {
             if((projection.isDirectory||projection.mkdirs())&&projection.canonicalFile==projection){
                 val quota=runCatching{
                     val manager=checkNotNull(c.getSystemService(android.os.storage.StorageManager::class.java))
-                    checkNotNull(c.getSystemService(android.app.usage.StorageStatsManager::class.java))
-                        .getCacheQuotaBytes(manager.getUuidForPath(projection))
+                    manager.getCacheQuotaBytes(manager.getUuidForPath(projection))
                 }.getOrElse{NexusPhoneBudget.spendable(projection)}
                 val available=minOf(quota,NexusPhoneBudget.spendable(projection)).coerceAtLeast(0L)
                 if(available>0)options.put("projectionCache",JSONObject().put("directory",projection.path).put("maximumBytes",available))

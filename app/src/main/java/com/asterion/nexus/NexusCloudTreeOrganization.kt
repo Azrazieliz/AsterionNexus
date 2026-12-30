@@ -323,9 +323,28 @@ internal object NexusCloudTreeOrganization {
         if(upload!=null)NduCloudQueue(c).use{update(it)}else update(null)
         FgTeraboxSearchIndex(c,client,scope,null).use{it.noteMoved(scope,from,to)}
     }
-    @Synchronized fun perform(c:Context,pick:Pick,target:String,copy:Boolean,stop:AtomicBoolean):JSONObject{
+    @Synchronized fun perform(c:Context,pick:Pick,target:String,copy:Boolean,stop:AtomicBoolean,
+                              receiptId:String?=null,expectedDestinationId:Long?=null):JSONObject{
         val destination=parent(target);val scope=pick.scope
         require(targets(listOf(pick),destination,target.substringAfterLast('/')).single()==target)
+        // The bulk manifest issues this immutable per-item journal identity
+        // before any remote request. Process death can only reconcile it,
+        // never dispatch a second request for the same selected original.
+        receiptId?.let{id->
+            val file=journal(c,id)
+            if(file.baseFile.exists()||File(file.baseFile.path+".bak").exists()){
+                val existing=read(c,id)
+                check(existing.optString("kind").isEmpty()&&existing.getString("scope")==scope&&
+                    existing.getString("source")==pick.path&&existing.getString("target")==target&&
+                    existing.getBoolean("copy")==copy&&
+                    (expectedDestinationId==null||existing.getLong("destinationId")==expectedDestinationId))
+                val original=nodes(existing).single{it.relative.isEmpty()}
+                check(original.id==pick.id&&original.folder==pick.folder&&(pick.folder||
+                    original.bytes==pick.bytes&&(pick.modified<=0||original.modified==pick.modified)&&
+                        (pick.checksum==null||original.md5==pick.checksum))){"Bulk receipt does not match the selected original"}
+                return if(existing.getString("state") in setOf("REQUESTED","UNKNOWN"))reconcile(c,id,stop) else existing
+            }
+        }
         val client=FgTeraboxClient.forScope(c,scope)
         val selected=locate(c,client,scope,pick.path,stop)?:error("Selected item unavailable")
         check(selected.id==pick.id&&selected.folder==pick.folder&&(pick.folder||selected.bytes==pick.bytes)&&
@@ -334,6 +353,7 @@ internal object NexusCloudTreeOrganization {
         val root=before.single{it.relative.isEmpty()}
         check(pick.folder||pick.checksum==null||root.md5==pick.checksum){"Selected original checksum changed"}
         val destinationId=client.directoryIdentity(scope,destination)
+        check(expectedDestinationId==null||destinationId==expectedDestinationId){"Bulk destination folder changed"}
         return NexusPublicationLock.withFolderLocks(c.filesDir,scope,locks(pick.path,target,before),stop::get){
             active(stop,client,scope)
             val exclusive=ArrayList<com.openlocal.office.core.FgActiveOriginalUse.Lease>()
@@ -350,7 +370,7 @@ internal object NexusCloudTreeOrganization {
             check(client.directoryIdentity(scope,destination)==destinationId&&locate(c,client,scope,target,stop)==null){
                 "Destination changed or contains an existing item"
             }
-            val j=JSONObject().put("version",1).put("id",UUID.randomUUID().toString()).put("scope",scope)
+            val j=JSONObject().put("version",1).put("id",receiptId?:UUID.randomUUID().toString()).put("scope",scope)
                 .put("source",pick.path).put("target",target).put("destinationId",destinationId)
                 .put("sourceParentId",client.directoryIdentity(scope,parent(pick.path)))
                 .put("copy",copy).put("created",System.currentTimeMillis()).put("state","REQUESTED")
@@ -934,6 +954,64 @@ internal object NexusCloudTreeActions{
             when(val mode=options[which]){
                 "Delete"->if(items.any{it.folder})deleteTree(a,items,originals,changed) else deleteFiles(a,originals,changed)
                 else->destination(a,items,mode,changed)
+            }
+        }.setNegativeButton("Cancel",null).show()
+    }
+
+    /** Complete disk-backed leaf selection: one ordinary action decision,
+     * one streamed preflight, one confirmation, and a durable cursor over
+     * exact per-original operation receipts. */
+    fun showBulk(a:Activity,issued:NexusGalleryBulkSelection.Ref,
+                 updated:(NexusGalleryBulkSelection.Ref)->Unit,changed:()->Unit){
+        val context=a.applicationContext
+        fun execute(ref:NexusGalleryBulkSelection.Ref,confirm:Boolean){
+            running(a,ref.mode?:"Selected originals",{stop,progress->
+                val active=if(confirm)NexusGalleryBulkSelection.authorize(context,ref) else ref
+                NexusGalleryBulkSelection.execute(context,active,stop,progress)
+            },{result->
+                val latest=NexusGalleryBulkSelection.current(context,ref)
+                updated(latest)
+                if(result.state=="COMPLETE")changed()
+                AlertDialog.Builder(a).setTitle("${result.verified} / ${result.total} verified")
+                    .setMessage(result.note?:if(result.state=="COMPLETE")"Selected originals processed." else "Paused. Reopen File actions to continue the exact issued selection.")
+                    .setPositiveButton("Close",null).show()
+            },{})
+        }
+        fun review(mode:String,destination:String?){
+            running(a,"Review ${issued.count} selected originals",{stop,progress->
+                NexusGalleryBulkSelection.prepare(context,issued,mode,destination,stop,progress)
+            },{prepared->
+                updated(prepared)
+                val message=if(mode=="Delete")
+                    "Delete every one of the ${prepared.count} verified leaf originals in this frozen filtered inventory? Folders and excluded originals are unchanged."
+                else "$mode every one of the ${prepared.count} selected originals to "+literal(checkNotNull(destination))+
+                    ". Existing destination names will not be overwritten. Each original is independently verified."
+                fun cancel(){
+                    worker.submit{
+                        val editable=runCatching{NexusGalleryBulkSelection.cancelPreparation(context,prepared)}.getOrNull()
+                        if(editable!=null)a.runOnUiThread{if(active(a))updated(editable)}
+                    }
+                }
+                AlertDialog.Builder(a).setTitle("Confirm $mode").setMessage(message)
+                    .setOnCancelListener{cancel()}.setNegativeButton("Cancel"){_,_->cancel()}
+                    .setPositiveButton(mode){_,_->execute(prepared,true)}.show()
+            },{})
+        }
+        if(issued.state in setOf("AUTHORIZED","RUNNING","PAUSED")){
+            AlertDialog.Builder(a).setTitle("Resume ${issued.mode}")
+                .setMessage("${issued.verified} of ${issued.count} selected originals verified. Reconcile any issued receipt before continuing.")
+                .setNegativeButton("Cancel",null).setPositiveButton("Resume"){_,_->execute(issued,false)}.show()
+            return
+        }
+        if(issued.state=="COMPLETE"||issued.count<=0)return
+        val options=arrayOf("Copy","Move","Delete")
+        AlertDialog.Builder(a).setTitle("${issued.count} selected originals").setItems(options){_,which->
+            val mode=options[which]
+            if(mode=="Delete")review(mode,null)
+            else NexusMixedStorageActions.chooseCloudFolder(a,includeRoot=true){scope,folder,_->
+                if(scope!=issued.scope)AlertDialog.Builder(a).setMessage("Choose a folder in your connected storage.")
+                    .setPositiveButton("Close",null).show()
+                else review(mode,folder)
             }
         }.setNegativeButton("Cancel",null).show()
     }

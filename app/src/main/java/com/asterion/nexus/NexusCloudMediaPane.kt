@@ -643,6 +643,7 @@ internal fun NexusCloudMediaPane(
     // This notification only reopens local indexed windows; it never
     // starts a provider enumeration. Coalesce unrelated folder commits.
     var selectionHold by remember(directory,query,filterDraft){mutableStateOf(false)}
+    var bulkHold by remember(directory,query,filterDraft){mutableStateOf(false)}
     var selectAllWhenReady by remember(directory,query,filterDraft){mutableStateOf(false)}
     var selectionFreezePending by remember(directory,query,filterDraft){mutableStateOf(false)}
     var selectionFreezeJob by remember(directory,query,filterDraft){mutableStateOf<kotlinx.coroutines.Job?>(null)}
@@ -741,8 +742,8 @@ internal fun NexusCloudMediaPane(
         }
         appliedRenewals=currentRenewals
     }
-    LaunchedEffect(directory,busy,refreshAfterAction,gallerySelection,selectAllWhenReady){
-        if(gallerySelection==null&&!selectAllWhenReady&&refreshAfterAction&&!directory.busy){
+    LaunchedEffect(directory,busy,refreshAfterAction,gallerySelection,selectAllWhenReady,bulkHold){
+        if(gallerySelection==null&&!bulkHold&&!selectAllWhenReady&&refreshAfterAction&&!directory.busy){
             refreshAfterAction=false
             requestMore(refresh=true)
         }
@@ -761,7 +762,42 @@ internal fun NexusCloudMediaPane(
     }
     val selectionState=rememberFolderSelection(org.json.JSONArray(listOf("cloud",directoryKey,accountScope,query,viewFilter)).toString())
     var selectedKeys by selectionState
-    SideEffect{selectionHold=selectionState.active}
+    val bulkScope=activeAccount.ifBlank{selectedIds.singleOrNull().orEmpty()}
+    val bulkSelectionKey=NexusCorpusProtocol.digest(org.json.JSONArray(listOf(bulkScope,path,directoryKey,query)).toString())
+    var bulkId by rememberSaveable(bulkSelectionKey){mutableStateOf(NexusGalleryBulkSelection.pendingId(context,bulkScope,path)
+        ?:NexusGalleryBulkSelection.activeId(context,bulkSelectionKey))}
+    var bulkRef by remember(bulkSelectionKey){mutableStateOf<NexusGalleryBulkSelection.Ref?>(null)}
+    var bulkToggle by remember(bulkSelectionKey){mutableStateOf(false)}
+    val bulkRestoring=bulkId!=null&&bulkRef==null
+    val selectionActive=selectionState.active||bulkId!=null||bulkRef!=null
+    SideEffect{selectionHold=selectionActive;bulkHold=bulkId!=null||bulkRef!=null}
+    LaunchedEffect(bulkId,bulkSelectionKey){
+        val id=bulkId?:return@LaunchedEffect
+        if(bulkRef?.id==id)return@LaunchedEffect
+        val restored=runInterruptible(Dispatchers.IO){
+            NexusGalleryBulkSelection.resume(context,id,bulkScope,path,bulkSelectionKey)
+                ?:NexusGalleryBulkSelection.resumePending(context,id,bulkScope,path)
+        }
+        if(restored==null){
+            bulkId=null
+            android.widget.Toast.makeText(activity,"Saved bulk selection is unavailable; no operation was submitted.",android.widget.Toast.LENGTH_LONG).show()
+        }else if(restored.state=="COMPLETE"){
+            runInterruptible(Dispatchers.IO){NexusGalleryBulkSelection.clear(context,restored)}
+            bulkId=null;bulkRef=null;selectedKeys=emptyList();refreshAfterAction=true
+        }else bulkRef=restored
+    }
+    var restoredBulkProjection by remember(directory,bulkId){mutableStateOf(false)}
+    LaunchedEffect(bulkRef?.id,directory.busy,restoredBulkProjection){
+        val ref=bulkRef?:return@LaunchedEffect
+        if(directory.busy||restoredBulkProjection||ref.selectionKey!=bulkSelectionKey)return@LaunchedEffect
+        restoredBulkProjection=true
+        if(directory.indexed[ref.scope]?.snapshot!=ref.snapshot){
+            val first=try{runInterruptible(Dispatchers.IO){
+                NexusGalleryProjection.read(context,ref.scope,ref.folder,ref.snapshot,FgTeraboxClient.pageSize())
+            }}catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){null}
+            if(first!=null&&!directory.busy&&bulkRef?.id==ref.id)directory.replaceIndexed(ref.scope,listOf(first))
+        }
+    }
     var selectionQuery by rememberSaveable{mutableStateOf(query)}
     var selectionFilter by rememberSaveable{mutableStateOf(viewFilter)}
     // The directory's two mutable SnapshotStateLists keep their identity on
@@ -770,7 +806,12 @@ internal fun NexusCloudMediaPane(
     val loadedVersions=remember(folders,rows){
         NexusFolderSelectionPolicy.index(folders,rows){it.version}
     }
-    val selectedLookup=remember(selectedKeys){selectedKeys.toHashSet()}
+    val bulkVisible by produceState<Set<String>>(emptySet(),bulkRef,loadedVersions,bulkToggle){
+        val ref=bulkRef?:return@produceState
+        value=try{runInterruptible(Dispatchers.IO){NexusGalleryBulkSelection.selectedVisible(context,ref,loadedVersions.keys.toList())}}
+            catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){emptySet()}
+    }
+    val selectedLookup=if(bulkRef!=null)bulkVisible else remember(selectedKeys){selectedKeys.toHashSet()}
     val selectedItems=remember(selectedKeys,loadedVersions){selectedKeys.mapNotNull{loadedVersions[it]}}
     val selectedFiles=remember(selectedItems){selectedItems.filterNot{it.folder}}
     val allPagesLoaded=selectedIds.isNotEmpty()&&!busy&&!failed&&selectedIds.all{directory.next[it]==0}
@@ -806,22 +847,34 @@ internal fun NexusCloudMediaPane(
     val requestChrome=LocalNexusRequestChrome.current
     val visibleVersions=rememberUpdatedState(loadedVersions)
     fun sameRow(item:CloudMedia)=visibleVersions.value[item.version]==item
-    val rowControls=selectionState.allowsRowControls
+    val rowControls=!selectionActive
     // A cached child callback must not win a tap after the first long-press,
     // before Compose has replaced that row's browse-only controls.
-    fun canUseRowControls(item:CloudMedia)=selectionState.allowsRowControls&&sameRow(item)
+    fun canUseRowControls(item:CloudMedia)=!selectionActive&&sameRow(item)
     fun guardedRetry(item:CloudMedia,preview:HomePreview)=
         preview.copy(retry={if(canUseRowControls(item))preview.retry()})
     fun currentSelection(items:List<CloudMedia>)=
         selectionState.matches(items.map{it.version})&&items.all(::sameRow)
     fun toggle(item:CloudMedia){
-        if(selectionState.restoring||selectAllWhenReady||!sameRow(item))return
+        if(selectionState.restoring||bulkRestoring||selectAllWhenReady||!sameRow(item))return
         if(item.folder&&metadataFilter.active){
             android.widget.Toast.makeText(activity,"Clear the active filter to act on an entire folder.",android.widget.Toast.LENGTH_SHORT).show()
             return
         }
         handoff.cancel()
         requestChrome()
+        val bulk=bulkRef
+        if(bulk!=null){
+            if(bulkToggle||bulk.state!="SELECTED")return
+            bulkToggle=true
+            scope.launch{
+                try{bulkRef=runInterruptible(Dispatchers.IO){NexusGalleryBulkSelection.toggle(context,bulk,item.version)}}
+                catch(cancelled:CancellationException){throw cancelled}
+                catch(_:Exception){android.widget.Toast.makeText(activity,"Original is not part of the issued selection.",android.widget.Toast.LENGTH_SHORT).show()}
+                finally{bulkToggle=false}
+            }
+            return
+        }
         selectedKeys=if(item.version in selectedKeys)selectedKeys-item.version else selectedKeys+item.version
     }
     fun cancelFullSelection(){
@@ -834,7 +887,8 @@ internal fun NexusCloudMediaPane(
         selectAllWhenReady=true
         // Every continuation must belong to one immutable retained
         // inventory. Provider offsets alone may shift during a long scan.
-        if(directory.indexed[owner]?.snapshot!=null)return
+        if(!metadataFilter.active&&directory.indexed[owner]?.snapshot!=null)return
+        val priorCursor=directory.indexed[owner]?.snapshot
         selectionFreezePending=true
         selectionFreezeJob=scope.launch(start=kotlinx.coroutines.CoroutineStart.UNDISPATCHED){
             try{
@@ -842,15 +896,28 @@ internal fun NexusCloudMediaPane(
                     val client=clients.computeIfAbsent(owner){FgTeraboxClient.forScope(context,owner)}
                     com.openlocal.office.core.FgTeraboxSearchIndex(context,client,owner,null).use{index->
                         folderId?.let{index.requireCompatibleFolder(path,it)}
-                        val first=NexusGalleryProjection.page(context,index,owner,path,"",0,
-                            FgTeraboxClient.pageSize(),viewOrder,metadataFilter,shuffleSeed)
+                        val first=priorCursor?.let{NexusGalleryProjection.read(context,owner,path,it,FgTeraboxClient.pageSize())}
+                            ?:NexusGalleryProjection.page(context,index,owner,path,"",0,
+                                FgTeraboxClient.pageSize(),viewOrder,metadataFilter,shuffleSeed)
                             ?:throw java.io.IOException("Retained inventory is not ready")
                         check(first.snapshotCursor!=null)
                         folderId?.let{index.requireCompatibleFolder(path,it)}
                         first
                     }
                 }
-                if(selectAllWhenReady)directory.replaceIndexed(owner,listOf(first))
+                if(metadataFilter.active){
+                    val issued=runInterruptible(Dispatchers.IO){
+                        NexusGalleryBulkSelection.create(context,owner,path,bulkSelectionKey,checkNotNull(first.snapshotCursor),query)
+                    }
+                    if(selectAllWhenReady){
+                        try{NexusGalleryBulkSelection.activate(context,issued)}
+                        catch(error:Exception){runInterruptible(Dispatchers.IO){NexusGalleryBulkSelection.clear(context,issued)};throw error}
+                        directory.replaceIndexed(owner,listOf(first))
+                        bulkRef=issued;bulkId=issued.id
+                        selectedKeys=emptyList()
+                        selectAllWhenReady=false
+                    }else runInterruptible(Dispatchers.IO){NexusGalleryBulkSelection.clear(context,issued)}
+                }else if(selectAllWhenReady)directory.replaceIndexed(owner,listOf(first))
             }catch(cancelled:CancellationException){throw cancelled}
             catch(_:Exception){
                 if(selectAllWhenReady)android.widget.Toast.makeText(activity,
@@ -879,7 +946,7 @@ internal fun NexusCloudMediaPane(
         val loaded=directory.loadedPageCount(item.scope)
         handoff.prepare(scope){ticket->
             preparingQueue=ticket
-            fun current()=handoff.accepts(ticket)&&sameRow(item)&&!selectionState.active&&gallerySelection==null
+            fun current()=handoff.accepts(ticket)&&sameRow(item)&&!selectionActive&&gallerySelection==null
             try{
                 val pages=runInterruptible(listingDispatcher){
                     val client=clients.computeIfAbsent(item.scope){FgTeraboxClient.forScope(context,item.scope)}
@@ -911,7 +978,7 @@ internal fun NexusCloudMediaPane(
         }
     }
     fun open(item: CloudMedia,position:Long=-1L) {
-        when(NexusFolderSelectionPolicy.rowTap(selectionState.restoring,selectedKeys.isNotEmpty(),sameRow(item),item.folder)){
+        when(NexusFolderSelectionPolicy.rowTap(selectionState.restoring||bulkRestoring,selectionActive,sameRow(item),item.folder)){
             NexusFolderSelectionPolicy.RowTap.IGNORE->return
             NexusFolderSelectionPolicy.RowTap.TOGGLE->{toggle(item);return}
             NexusFolderSelectionPolicy.RowTap.OPEN_FOLDER->{navigate(item.path,item.scope,item.objectId.toLongOrNull());return}
@@ -924,7 +991,7 @@ internal fun NexusCloudMediaPane(
                 // Only an explicitly opened original is inspected; tile
                 // rendering continues using persistent local previews.
                 val ticket=handoff.begin()
-                fun current()=handoff.accepts(ticket)&&sameRow(item)&&!selectionState.active&&gallerySelection==null
+                fun current()=handoff.accepts(ticket)&&sameRow(item)&&!selectionActive&&gallerySelection==null
                 NexusCardOpen.openIfCard(activity,item.uri,item.name,Runnable{
                     if(current())openImageViewer(item)
                 },::current)
@@ -936,7 +1003,7 @@ internal fun NexusCloudMediaPane(
             handoff.prepare(scope){ticket->
                 preparingQueue=ticket
                 fun current()=handoff.accepts(ticket)&&sameRow(item)&&
-                    !selectionState.active&&gallerySelection==null
+                    !selectionActive&&gallerySelection==null
                 try{
                     val cursor=directory.playbackCursor(item,path,query,viewOrder,NexusFolderMetadataFilter(),folderId)
                     val (queue,index)=runInterruptible(Dispatchers.IO){
@@ -977,8 +1044,14 @@ internal fun NexusCloudMediaPane(
 
     // Back first cancels this preparation, even at the Library root
     // where it would otherwise only open the Sections popup.
-    BackHandler(enabled=preparingQueue!=null||selectionState.active){
-        if(preparingQueue!=null)cancelPlaylist() else {cancelFullSelection();selectedKeys=emptyList()}
+    fun clearBulkSelection(){
+        cancelFullSelection()
+        val prior=bulkRef
+        bulkId=null;bulkRef=null;selectedKeys=emptyList()
+        if(prior!=null)scope.launch{runInterruptible(Dispatchers.IO){NexusGalleryBulkSelection.clear(context,prior)}}
+    }
+    BackHandler(enabled=preparingQueue!=null||selectionActive){
+        if(preparingQueue!=null)cancelPlaylist() else if(bulkId!=null||bulkRef!=null)clearBulkSelection() else {cancelFullSelection();selectedKeys=emptyList()}
     }
 
     // Keep the directory/grid composed beneath the viewer, including scroll
@@ -1007,13 +1080,29 @@ internal fun NexusCloudMediaPane(
         // Keep a finger on the same row when a scroll hides the floating
         // controls. Media stays edge-to-edge. Account/retry buttons must
         // remain reachable independently of the overlay's visibility.
-        val canFloat=!selectionState.active&&accounts.isNotEmpty()
+        val canFloat=!selectionActive&&accounts.isNotEmpty()
         val folderTools=canFloat&&LocalNexusChromeVisible.current
         val hasQueueAction=failedQueue!=null||preparingQueue!=null
         val statusInset=if(!canFloat||hasQueueAction)0.dp else if(failed)152.dp else 104.dp
         Box(Modifier.fillMaxSize()){
         Column(Modifier.fillMaxSize().padding(top=if(canFloat&&hasQueueAction)64.dp else 0.dp)){
-            if(selectionState.restoring){
+            if(bulkRestoring){
+                NexusSelectionBar(bulkId.orEmpty(),"Restoring exact bulk selection…",
+                    Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),null,emptyList(),onClear=::clearBulkSelection)
+            }else if(bulkRef!=null){
+                val ref=checkNotNull(bulkRef)
+                val running=ref.state in setOf("AUTHORIZED","RUNNING","PAUSED")
+                NexusSelectionBar(ref.id,if(running)"${ref.verified} of ${ref.count} verified" else "${ref.count} selected originals",
+                    Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),
+                    primary=NexusSelectionAction(if(running)"Resume ${ref.mode}" else "File actions",!bulkToggle&&ref.count>0){
+                        NexusCloudTreeActions.showBulk(activity,ref,updated={latest->
+                            if(bulkRef?.id==latest.id)bulkRef=latest
+                        },changed={
+                            if(bulkRef?.id==ref.id)clearBulkSelection()
+                            refreshAfterAction=true
+                        })
+                    },options=emptyList(),onClear=::clearBulkSelection)
+            }else if(selectionState.restoring){
                 NexusSelectionBar(selectionState.menuKey,"Restoring selection…",
                     Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),null,emptyList()){
                     selectedKeys=emptyList()
@@ -1074,7 +1163,7 @@ internal fun NexusCloudMediaPane(
                         "The selected file changed. Refresh and choose it again.",
                         Modifier.weight(1f),fontSize=12.sp,color=NexusVisual.text)
                     if(same)TextButton(onClick={
-                        if(sameRow(item)&&!selectionState.active)open(item,position)
+                        if(sameRow(item)&&!selectionActive)open(item,position)
                     }){Text("Retry")}
                     else TextButton(enabled=!busy,onClick={failedQueue=null;requestMore(refresh=true)}){Text("Refresh")}
                     TextButton(onClick={failedQueue=null}){Text("Dismiss")}
@@ -1258,7 +1347,7 @@ internal fun NexusCloudMediaPane(
                 var last by remember{mutableIntStateOf(-1)}
                 LaunchedEffect(last,rows.size,hasMore,busy){prefetch(last,rows.size,6)}
                 NexusTwoColumnVideoGrid(rows,Modifier.weight(1f),keyOf={it.version},onVisible={last=it},
-                    autoplayEnabled=previewEnabled&&!selectionState.active,
+                    autoplayEnabled=previewEnabled&&!selectionActive,
                     anchorScope=anchorContext+":video-grid",entriesComplete=allPagesLoaded,restoreCanPage=hasMore&&!busy,onMissingAnchor=::more,
                     footer={if(busy)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
                         Spacer(Modifier.height(64.dp))}){item,active->
@@ -1282,7 +1371,7 @@ internal fun NexusCloudMediaPane(
                     anchorScope=anchorContext+":artwork-grid",entriesComplete=allPagesLoaded,
                     restoreCanPage=hasMore&&!busy,onMissingAnchor={requestMore()},
                     animationCandidate={NexusAnimatedTile.isGif(it.mime,it.name)},
-                    allowAnimation=gallerySelection==null&&!selectionState.active){item,cellSize,onRatio->
+                    allowAnimation=gallerySelection==null&&!selectionActive){item,cellSize,onRatio->
                         val book=NexusFolderPolicy.visible("Books",item.path,item.mime,false)
                         val optionalPreview=NexusMediaPreviews.optionalVisual(item.name)||item.mime.startsWith("audio/")
                         val visual=book||item.mime.startsWith("image/")||item.mime.startsWith("video/")||optionalPreview
@@ -1326,7 +1415,7 @@ internal fun NexusCloudMediaPane(
                 }
                 VerticalPager(state = pager, modifier = Modifier.weight(1f).fillMaxWidth(), key = { rows[it].version }) { index ->
                     val item = rows[index]
-                    val active = NexusInlinePreviewAllowed(previewEnabled) && !restoring && !selectionState.active &&
+                    val active = NexusInlinePreviewAllowed(previewEnabled) && !restoring && !selectionActive &&
                         !pager.isScrollInProgress && index == pager.settledPage
                     val state=cloudPreviewState(item,previewDispatcher,book=false)
                     NexusVideoPage(item.name,item.uri,guardedRetry(item,state),
@@ -1595,7 +1684,7 @@ private fun cloudPreviewState(
     allowOriginal:Boolean=true
 ): HomePreview {
     val context = LocalContext.current
-    val restored=NexusPreviewRestoration.version(item.uri)+":"+NexusMediaPreviews.modelEpoch(item.path)
+    val restored=NexusPreviewRestoration.version(item.uri).toString()+":"+NexusMediaPreviews.modelEpoch(item.path)
     val warm=remember(item.version,book,restored){
         NexusMediaPreviews.cachedCloud(context,item.scope,item.path,item.size,item.modified,item.objectId,book,item.checksum)
     }

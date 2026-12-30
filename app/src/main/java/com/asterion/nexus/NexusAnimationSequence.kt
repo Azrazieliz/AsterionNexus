@@ -867,7 +867,7 @@ internal object NexusAnimationSequence {
                 NexusPhoneBudget.ready(c,signal)
                 NexusAnimationDraft.save(base,key,take.shots[draft.index],codec,animation,proof,binding,
                     sha(checkNotNull(identity)),unseen){signal.throwIfCanceled()}
-                return@read
+                return@readAnimation
             }
             val encodedHash=MessageDigest.getInstance("SHA-256")
             val extent=animation.length()

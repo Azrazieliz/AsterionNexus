@@ -200,7 +200,8 @@ internal object NexusDownloadV11LargeCatalogue {
                 val stack=ArrayList<Frame>();val tail=StringBuilder()
                 fun observeNext(raw:String?){
                     val candidate=exact(address,raw)
-                    if(candidate==null||next!=null&&!AdaptiveProviderUrl.sameSelection(next,candidate))conflicting=true
+                    val previous=next
+                    if(candidate==null||previous!=null&&!AdaptiveProviderUrl.sameSelection(previous,candidate))conflicting=true
                     else next=candidate
                 }
                 val handler=object:DefaultHandler2(){

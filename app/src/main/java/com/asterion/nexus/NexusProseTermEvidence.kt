@@ -151,7 +151,7 @@ internal object NexusProseTermEvidence {
                     var below=IntArray(nextWords.size+1)
                     var row=IntArray(nextWords.size+1)
                     for(i in firstWords.indices.reversed()){
-                        if(i%64==0)active()
+                        if(i%64==0)active(stop)
                         var best=0
                         for(j in nextWords.indices.reversed()){
                             row[j]=if(firstWords[i].value==nextWords[j].value)below[j+1]+1 else 0

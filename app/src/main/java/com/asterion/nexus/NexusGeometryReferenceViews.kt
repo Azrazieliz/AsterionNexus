@@ -304,7 +304,7 @@ internal object NexusGeometryReferenceViews {
         // diverse selection. Canonical=true below only reserves the first
         // caller view in the coverage algorithm; its source receipt is
         // explicitly NOT canonical identity authority.
-        val referenceSet=p.digest(JSONArray(originals.map{it.json()}))
+        val referenceSet=p.digest(p.canonical(JSONArray(originals.map{it.json()})))
         val overflow=originals.size>shape.views
         val bank=if(overflow)NexusGeometryViewCoverage<JSONObject>(shape.views,shape.width,shape.height,1,signal::throwIfCanceled)else null
         val extra=ExtraViews(c,producer,shape,overflow&&authoredReferenceSource==null,signal)

@@ -1,5 +1,13 @@
 package com.asterion.nexus
 
+import com.asterion.nexus.NexusDownloadV11Contract.Source
+import com.asterion.nexus.NexusDownloadV11Contract.Work
+import com.asterion.nexus.NexusDownloadV11Contract.Member
+import com.asterion.nexus.NexusDownloadV11Contract.Page
+import com.asterion.nexus.NexusDownloadV11Contract.Output
+import com.asterion.nexus.NexusDownloadV11Contract.Scope
+import com.asterion.nexus.NexusDownloadV11Contract.Adapter
+import com.asterion.nexus.NexusDownloadV11Contract.Receipt
 import android.app.job.JobInfo
 import android.app.job.JobParameters
 import android.app.job.JobScheduler
@@ -28,15 +36,6 @@ import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipFile
-
-private typealias Source = NexusDownloadV11Contract.Source
-private typealias Work = NexusDownloadV11Contract.Work
-private typealias Member = NexusDownloadV11Contract.Member
-private typealias Page = NexusDownloadV11Contract.Page
-private typealias Output = NexusDownloadV11Contract.Output
-private typealias Scope = NexusDownloadV11Contract.Scope
-private typealias Adapter = NexusDownloadV11Contract.Adapter
-private typealias Receipt = NexusDownloadV11Contract.Receipt
 
 /** One ordinary acquisition implementation. The Android wake starts independent
  * module agents; it does not dispatch work. Each agent owns its own two byte

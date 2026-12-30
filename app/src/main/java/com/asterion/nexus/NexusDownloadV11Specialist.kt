@@ -1,6 +1,12 @@
 package com.asterion.nexus
 
 import android.content.Context
+import com.asterion.nexus.NexusDownloadV11Contract.Source
+import com.asterion.nexus.NexusDownloadV11Contract.Work
+import com.asterion.nexus.NexusDownloadV11Contract.Member
+import com.asterion.nexus.NexusDownloadV11Contract.Output
+import com.asterion.nexus.NexusDownloadV11Contract.Page
+import com.asterion.nexus.NexusDownloadV11Contract.Scope
 import com.azrael.pixivdumpsync.ChapterScraper
 import com.azrael.pixivdumpsync.BookEntryPolicy
 import com.azrael.galleryflow.AdaptiveProviderUrl
@@ -27,12 +33,6 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
-private typealias Source = NexusDownloadV11Contract.Source
-private typealias Work = NexusDownloadV11Contract.Work
-private typealias Member = NexusDownloadV11Contract.Member
-private typealias Output = NexusDownloadV11Contract.Output
-private typealias Page = NexusDownloadV11Contract.Page
-private typealias Scope = NexusDownloadV11Contract.Scope
 
 
 /** Specialized construction methods, not separate acquisition engines.

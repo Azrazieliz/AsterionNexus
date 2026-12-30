@@ -69,9 +69,9 @@ internal object NexusKnowledgeAutonomy {
             }
         }
     private fun original(c:Context,s:NexusCharacterNeeds.Source):Uri?{
-        if(s.account==null)return Uri.parse(s.uri).takeUnless{it.authority==FgTeraboxDocumentsProvider.AUTHORITY}
-        if(!NduSettings.hasAccount(c,s.account))return null
-        return FgTeraboxDocumentsProvider.uriForAccountVersion(s.account,checkNotNull(s.path),s.size,
+        val account=s.account?:return Uri.parse(s.uri).takeUnless{it.authority==FgTeraboxDocumentsProvider.AUTHORITY}
+        if(!NduSettings.hasAccount(c,account))return null
+        return FgTeraboxDocumentsProvider.uriForAccountVersion(account,checkNotNull(s.path),s.size,
             checkNotNull(s.fileId),s.modified,checkNotNull(s.md5))
     }
     private fun existing(c:Context,s:NexusCharacterNeeds.Source,signal:CancellationSignal):JSONObject?=

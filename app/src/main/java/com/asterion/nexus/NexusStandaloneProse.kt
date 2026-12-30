@@ -749,7 +749,7 @@ internal object NexusStandaloneProse {
                         }
                     }
                 }
-                if(!seenBody||count==0||paragraphCount==0||paragraph>=0||block>=0||tables.isNotEmpty()||names.isNotEmpty())
+                if(!seenBody||count==0||paragraphCount==0L||paragraph>=0||block>=0||tables.isNotEmpty()||names.isNotEmpty())
                     incomplete("Word reading body is incomplete")
             }
             if(zip.getEntry("word/styles.xml")!=null){

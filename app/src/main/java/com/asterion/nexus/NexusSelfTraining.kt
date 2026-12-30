@@ -193,7 +193,7 @@ internal object NexusSelfTraining {
             row.put("population",it);record(c,row,"preparing","Independent native animated originals and rest-only tests retained",s)
         }
         val originals=population.getJSONArray("items")
-        val populationIdentity=p.digest(JSONArray((0 until originals.length()).map{originals.getJSONObject(it).getString("sha256")}.sorted()))
+        val populationIdentity=p.digest(p.canonical(JSONArray((0 until originals.length()).map{originals.getJSONObject(it).getString("sha256")}.sorted())))
         val incumbent=row.optJSONObject("parent")
         val parentId=row.optString("comparisonJob").takeIf{it.isNotBlank()}?:run{
             val activeHead=NexusIntegratedExecutables.acceptedCorpusHead(c,profile)

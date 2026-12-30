@@ -117,7 +117,7 @@ internal object NexusDownloadV11WrittenChapter {
                     // The typed body sometimes excludes its exact displayed
                     // chapter heading. Only that literal, not an arbitrary
                     // heading or any prose, may be excluded in this witness.
-                    if(omitTitle!=null&&!sawPayload&&!omittedTitle&&node.matches(headings)&&node.text().trim()==omitTitle){
+                    if(omitTitle!=null&&!sawPayload&&!omittedTitle&&node.`is`(headings)&&node.text().trim()==omitTitle){
                         omittedTitle=true;continue
                     }
                     val boundary=node.normalName() in proseBlocks
@@ -217,7 +217,7 @@ internal object NexusDownloadV11WrittenChapter {
             if(!current.hasNext()){stack.removeLast();continue}
             when(val node=current.next()){
                 is TextNode->if(node.wholeText.any{!it.isWhitespace()&&!Character.isSpaceChar(it)})return true
-                is Element->if(!node.matches(headings))stack.addLast(node.childNodes().iterator())
+                is Element->if(!node.`is`(headings))stack.addLast(node.childNodes().iterator())
             }
         }
         return false
@@ -225,7 +225,7 @@ internal object NexusDownloadV11WrittenChapter {
     private fun sanitizedVisible(root:Element,stop:()->Boolean):Element?{
         val candidate=root.clone().apply{select(excluded).remove()}
         val hidden=candidate.select("[data-nexus-reader-hidden]")
-        if(hidden.any{textWitness(it,stop).scalars>0L||it.matches("img,$unsupported")||it.select("img,$unsupported").isNotEmpty()})return null
+        if(hidden.any{textWitness(it,stop).scalars>0L||it.`is`("img,$unsupported")||it.select("img,$unsupported").isNotEmpty()})return null
         hidden.remove()
         return candidate
     }

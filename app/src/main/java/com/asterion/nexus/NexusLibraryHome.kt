@@ -1231,7 +1231,7 @@ private fun HomeCloudMediaTile(entry:FgTeraboxSearchIndex.HomeMedia,onRead:(Uri,
             else->FgTeraboxClient.mime(entry.path)
         }
     }
-    val restored=NexusPreviewRestoration.version(uri)+":"+NexusMediaPreviews.modelEpoch(entry.path)
+    val restored=NexusPreviewRestoration.version(uri).toString()+":"+NexusMediaPreviews.modelEpoch(entry.path)
     val warm=remember(homeMediaKey(entry),entry.checksum,restored){
         NexusMediaPreviews.cachedCloud(context,entry.scope,entry.path,entry.size,entry.modified,
             entry.objectId,entry.kind in setOf("book","comic","pdf"),entry.checksum)

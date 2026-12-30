@@ -13,6 +13,7 @@ import androidx.compose.ui.unit.dp
 import com.ailm.android.runtime.PersonalRating
 import com.ailm.android.runtime.StandaloneRuntime
 import com.ailm.android.runtime.FusionSmartCollections
+import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.FgTeraboxSearchIndex
 import org.json.JSONArray
 import org.json.JSONObject
@@ -249,7 +250,7 @@ internal object NexusGalleryProjection {
         prune(c)
         val coreRevision=if(filter.active||order.startsWith("Rating"))StandaloneRuntime.nexusSmartCollections(c).viewStamp() else ""
         val preferenceRevision=if(order.startsWith("Rating"))NexusPersonalUnderstanding.revision(c) else 0L
-        val signature=JSONArray(listOf(scope,path,frontier.generation,frontier.revision,order,filter.encode(),seed,coreRevision,preferenceRevision,if(order.startsWith("Rating"))NexusFileDetails.ratingRevision.intValue else 0)).toString()
+        val signature=JSONArray(listOf("provider-listing-rank-v1",scope,path,frontier.generation,frontier.revision,order,filter.encode(),seed,coreRevision,preferenceRevision,if(order.startsWith("Rating"))NexusFileDetails.ratingRevision.intValue else 0)).toString()
         if(!series)snapshots[signature]?.let{cached->if(file(c,cached).isFile)return cached}
         val id=UUID.randomUUID().toString();val target=file(c,id)
         try{
@@ -259,6 +260,7 @@ internal object NexusGalleryProjection {
                 db.execSQL("INSERT INTO binding VALUES(?,?,?,?,?,?,?,?,?)",arrayOf(scope,path,frontier.generation,frontier.revision,order,if(frontier.complete)1 else 0,knowledgeRevision,filter.encode(),filename))
                 if(series)db.execSQL("CREATE TABLE membership(path TEXT NOT NULL,series TEXT NOT NULL,series_name TEXT NOT NULL,character TEXT NOT NULL,character_name TEXT NOT NULL,series_fold TEXT NOT NULL,character_fold TEXT NOT NULL,PRIMARY KEY(path,series,character))")
                 val filenameQuery=NexusCloudFilenameQuery(filename)
+                val ancestorOrder=android.util.LruCache<String,String>(512)
                 if(filter.sameSubject)StandaloneRuntime.nexusPrepareGallerySubjectFacts(c)
                 var edge=""
                 do{
@@ -301,7 +303,13 @@ internal object NexusGalleryProjection {
                                 }
                             }
                             val score=if(!folder&&order.startsWith("Rating"))rating(c,row,artwork)else null
-                            val sort=when(order){"Random"->shuffle(seed,row.objectId.takeIf{it.toLongOrNull()?.let{n->n>0L}==true}?:row.path);"Name A–Z","Name Z–A"->naturalKey(row.name);else->row.path}
+                            val sort=when(order){
+                                "Random"->shuffle(seed,row.objectId.takeIf{it.toLongOrNull()?.let{n->n>0L}==true}?:row.path)
+                                "Name A–Z","Name Z–A"->naturalKey(row.name)
+                                "Folder order"->(ancestorOrder.get(row.parent)?:index.galleryAncestorOrder(path,row.parent,frontier.generation,frontier.revision).also{ancestorOrder.put(row.parent,it)})+
+                                    FgTeraboxSearchIndex.listingOrderComponent(row.listingRank,row.name)
+                                else->row.path
+                            }
                             db.execSQL("INSERT INTO rows VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",arrayOf(row.path,row.name,row.kind,row.size,row.modified,row.objectId,row.parent,row.page,row.checksum,if(folder)1 else 0,sort,score))
                         }
                         db.setTransactionSuccessful()
@@ -310,6 +318,7 @@ internal object NexusGalleryProjection {
                 }while(edge.isNotEmpty())
                 // Immutable contiguous ordinal index, calculated once by SQLite's disk-backed sort.
                 val orderBy=when(order){
+                    "Folder order"->"sort ASC,path"
                     "Name Z–A"->"folder DESC,sort DESC,name DESC,path"
                     "Rating high–low"->"folder DESC,rating IS NULL,rating DESC,path"
                     "Rating low–high"->"folder DESC,rating IS NULL,rating ASC,path"

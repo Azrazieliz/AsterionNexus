@@ -557,15 +557,15 @@ internal object NexusWritingSequence {
             require(p.hex(digest.digest())==row.getString("literalSha256")){"A protected earlier section changed"}
             return out
         }
-        fun sourceRegion(row:JSONObject,start:Int,capacity:Int):NexusWritingLearnedRecall.Region{
+        fun sourceRegion(row:JSONObject,start:Int,capacity:Int):NexusWritingLearnedRecall.Companion.Region{
             val extent=row.getLong("bytes")
             require(start>=0&&start.toLong()<extent&&capacity>=4&&extent<=Int.MAX_VALUE)
             val length=minOf(extent-start,capacity.toLong()+4).toInt()
             val bytes=rangeBytes(row,start,length)
             val local=NexusWritingLearnedRecall.region(bytes,0,capacity)
-            return NexusWritingLearnedRecall.Region(start,Math.addExact(start,local.end),local.text)
+            return NexusWritingLearnedRecall.Companion.Region(start,Math.addExact(start,local.end),local.text)
         }
-        fun exactFocus(row:JSONObject,focus:NexusWritingLearnedRecall.Focus):String{
+        fun exactFocus(row:JSONObject,focus:NexusWritingLearnedRecall.Companion.Focus):String{
             val bytes=rangeBytes(row,focus.start,focus.end-focus.start)
             val literal=String(bytes,Charsets.UTF_8)
             require(p.utf8(literal).contentEquals(bytes)&&p.digest(literal)==focus.sha&&!focus.blank&&!literal.isBlank())
@@ -577,14 +577,14 @@ internal object NexusWritingSequence {
             val free=vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())
             var remaining=minOf(max,free/24)
             val automatic=signed==null&&plan.creative!=null&&plan.earlier.isEmpty()
-            val focused=mutableMapOf<Int,NexusWritingLearnedRecall.Focus>()
+            val focused=mutableMapOf<Int,NexusWritingLearnedRecall.Companion.Focus>()
             val ranged=mutableSetOf<Int>()
             val rangePolicy=learnedRecallPolicy==NexusWritingLearnedRecall.RANGED_POLICY
             // Within this exact continuation, a proved source aperture can
             // serve selection, frozen roster and live request. The native
             // descriptor still independently verifies full source custody.
             val verifiedRanges=HashMap<Triple<String,Int,Int>,String>()
-            fun checkedFocus(row:JSONObject,focus:NexusWritingLearnedRecall.Focus):String{
+            fun checkedFocus(row:JSONObject,focus:NexusWritingLearnedRecall.Companion.Focus):String{
                 val key=Triple(row.getString("literalSha256"),focus.start,focus.end)
                 val cached=verifiedRanges[key]
                 if(cached!=null){require(p.digest(cached)==focus.sha&&!focus.blank&&!cached.isBlank());return cached}
@@ -620,7 +620,7 @@ internal object NexusWritingSequence {
                             candidates.map{(number,row)->source(number,row)},free/16,trajectoryAware=narrativeTrajectories,perspectiveAware=narrativeAgenda in setOf("character-information-access/6","open-relational-recall/7"),relationalAware=narrativeAgenda=="open-relational-recall/7").filterKeys{it in eligible}
                     }else emptyMap()
                     val learned=if(learnedRecallPolicy==NexusWritingLearnedRecall.SPAN_POLICY||rangePolicy){
-                        val reader:((NexusWritingMemory.Passage,Int,Int)->NexusWritingLearnedRecall.Region)?=if(rangePolicy)
+                        val reader:((NexusWritingMemory.Passage,Int,Int)->NexusWritingLearnedRecall.Companion.Region)?=if(rangePolicy)
                             {candidate,start,capacity->sourceRegion(resolved(candidate.section),start,capacity).also{region->
                                 verifiedRanges[Triple(candidate.sha,region.start,region.end)]=region.text
                             }} else null
@@ -658,7 +658,7 @@ internal object NexusWritingSequence {
                             require(number in 2 until index&&(restored.isEmpty()||number>restored.last()))
                             val actual=resolved(number);require(actual.getString("literalSha256")==pin.getString("sha256")&&actual.getLong("bytes")==pin.getLong("bytes"))
                             if(learnedRecallPolicy==NexusWritingLearnedRecall.SPAN_POLICY||rangePolicy)pin.optJSONObject("focus")?.let{
-                                val focus=NexusWritingLearnedRecall.Focus.read(it)
+                                val focus=NexusWritingLearnedRecall.Companion.Focus.read(it)
                                 if(pin.optBoolean("ranged")){
                                     require(rangePolicy);checkedFocus(actual,focus);ranged+=number
                                 }else focus.verify(literal(actual))
@@ -722,7 +722,7 @@ internal object NexusWritingSequence {
                 }else if(automatic)observed.optInt("startByte",original.size-n)else original.size-n
                 require(start in 0..original.size-n)
                 input.optJSONObject("focus")?.let{f->
-                    val focus=NexusWritingLearnedRecall.Focus.read(f)
+                    val focus=NexusWritingLearnedRecall.Companion.Focus.read(f)
                     require(start<focus.end&&start+n>focus.start){"The acquired earlier focus was not carried."}
                 }
                 hash.update(original,start,n)

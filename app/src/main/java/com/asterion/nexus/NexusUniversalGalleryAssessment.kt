@@ -117,7 +117,7 @@ internal object NexusUniversalGalleryAssessment {
     private const val EXACT="scope=? AND path=? AND id=? AND bytes=? AND modified=? AND checksum=?"
     private fun retry(db:SQLiteDatabase,t:Task,note:String){
         val delay=(60_000L shl t.attempt.coerceAtMost(10)).coerceAtMost(24*60*60_000L)
-        db.execSQL("UPDATE pending SET attempt=attempt+1,retry_at=?,note=? WHERE $EXACT",arrayOf<Any>(System.currentTimeMillis()+delay,note)+where(t))
+        db.execSQL("UPDATE pending SET attempt=attempt+1,retry_at=?,note=? WHERE $EXACT",arrayOf<Any>(System.currentTimeMillis()+delay,note,*where(t)))
     }
     /** Existing genuine labels can become applicable after descriptor or
      * destination correction, with no new rating event. Wake only on changes
@@ -174,7 +174,7 @@ internal object NexusUniversalGalleryAssessment {
                         val d=domain(c,t)
                         val examples=genuine.exactCohorts[d.lowercase(Locale.ROOT)]?:0L
                         if(!explicit&&examples==0L){
-                            db.execSQL("UPDATE pending SET waiting_revision=?,note='Awaiting genuine owner evidence' WHERE $EXACT",arrayOf<Any>(assessmentEpoch)+where(t))
+                            db.execSQL("UPDATE pending SET waiting_revision=?,note='Awaiting genuine owner evidence' WHERE $EXACT",arrayOf<Any>(assessmentEpoch,*where(t)))
                             progress=true;continue
                         }
                         // Exact streamed SHA+MD5+extent verification uses the

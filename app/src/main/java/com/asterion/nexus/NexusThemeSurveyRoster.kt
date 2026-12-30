@@ -78,6 +78,7 @@ internal class NexusThemeSurveyRoster private constructor(
         const val TRANSPORT="asterion.theme-survey-roster/1"
         fun open(c:Context,pin:NexusPrivateReviewSource.Binding,admission:NexusNativeTaskOptions.Admission,
                  originals:JSONArray,surveys:JSONArray,signal:CancellationSignal):NexusThemeSurveyRoster{
+            val p=NexusCorpusProtocol
             require(originals.length()>=3&&surveys.length()>=3)
             val parent=checkNotNull((if(pin.kind=="knowledge")NexusKnowledgeFiles.file(c,pin)else NexusIntegratedExecutables.file(c,pin)).parentFile)
             val root=File(parent,"held-theme-survey");require(root.canonicalFile==root&&(root.isDirectory||root.mkdir()))

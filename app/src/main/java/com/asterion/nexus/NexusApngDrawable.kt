@@ -122,8 +122,11 @@ internal class NexusApngDrawable private constructor(
     @Volatile private var closed=false
     private var running=false;private var loading=false
     private var nextAt=0L;private var waiting=0L
+    private var pending:Bitmap?=null
+    private var pendingIndex=0
+    private var pendingFinish=false
     private var failure=false
-    private val tick=Runnable{advance()}
+    private val tick=Runnable{present()}
     init{
         val area=NexusDecodeBudget.pixels(true,false)
         val factor=maxOf(1.0,model.width.toDouble()/max(1,viewport.width),
@@ -205,14 +208,43 @@ internal class NexusApngDrawable private constructor(
     override fun setAlpha(value:Int){drawPaint.alpha=value;invalidateSelf()}
     override fun setColorFilter(value:ColorFilter?){drawPaint.colorFilter=value;invalidateSelf()}
     override fun isRunning()=running
-    private fun schedule(ms:Long){if(running&&!closed){waiting=ms;nextAt=SystemClock.uptimeMillis()+ms;main.removeCallbacks(tick);main.postDelayed(tick,ms)}}
-    override fun start(){if(closed||running||failure||(model.plays>0&&completed>=model.plays))return;running=true;if(!loading)schedule(waiting)}
-    override fun stop(){if(!running)return;running=false;waiting=max(0L,nextAt-SystemClock.uptimeMillis());main.removeCallbacks(tick)}
-    private fun advance(){
-        if(closed||!running||loading)return
+    /** Decode ahead while the displayed frame's publisher delay elapses.
+     * Slow devices may present a late frame, but do not add every decode
+     * duration to a normally sustainable frame clock or skip an original. */
+    private fun arm(){
+        if(!running||closed)return
+        if(pending!=null||pendingFinish){
+            main.removeCallbacks(tick)
+            main.postDelayed(tick,max(0L,nextAt-SystemClock.uptimeMillis()))
+        }else if(!loading)prefetch()
+    }
+    override fun start(){
+        if(closed||running||failure||(model.plays>0&&completed>=model.plays))return
+        running=true;nextAt=SystemClock.uptimeMillis()+waiting;arm()
+    }
+    override fun stop(){
+        if(!running)return
+        running=false;waiting=max(0L,nextAt-SystemClock.uptimeMillis());main.removeCallbacks(tick)
+    }
+    private fun present(){
+        if(closed||!running)return
+        if(pendingFinish){pendingFinish=false;completed++;running=false;return}
+        val frame=pending?:return
+        val selected=pendingIndex
+        pending=null
+        current?.recycle();current=frame;index=selected;if(selected==0)completed++
+        invalidateSelf()
+        waiting=delay(model.frames[selected]);nextAt=SystemClock.uptimeMillis()+waiting
+        arm()
+    }
+    private fun prefetch(){
+        if(closed||loading||pending!=null||pendingFinish)return
         var next=index+1
         val reset=next>=model.frames.size
-        if(reset){completed++;if(model.plays>0&&completed>=model.plays){running=false;return};next=0}
+        if(reset){
+            if(model.plays>0&&completed+1>=model.plays){pendingFinish=true;arm();return}
+            next=0
+        }
         val selected=next;loading=true
         work.execute{
             try{
@@ -220,8 +252,7 @@ internal class NexusApngDrawable private constructor(
                 main.post{
                     loading=false
                     if(closed){frame.recycle();return@post}
-                    current?.recycle();current=frame;index=selected;invalidateSelf()
-                    waiting=delay(model.frames[selected]);if(running)schedule(waiting)
+                    pending=frame;pendingIndex=selected;arm()
                 }
             }catch(_:Exception){main.post{loading=false;running=false;failure=true;invalidateSelf()}}
             catch(_:OutOfMemoryError){main.post{loading=false;running=false;failure=true;invalidateSelf()}}
@@ -229,7 +260,7 @@ internal class NexusApngDrawable private constructor(
     }
     override fun close(){
         if(closed)return;closed=true;main.removeCallbacks(tick)
-        main.post{running=false;current?.recycle();current=null}
+        main.post{running=false;current?.recycle();current=null;pending?.recycle();pending=null}
         work.execute{try{previous?.recycle();canvasBitmap.recycle()}finally{source.close()}}
         work.shutdown()
     }

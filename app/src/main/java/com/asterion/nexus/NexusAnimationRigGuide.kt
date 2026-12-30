@@ -41,7 +41,7 @@ internal object NexusAnimationRigGuide {
             .apply{modelAnchor?.let{put("actualModelAnchorSha256",NexusAnimationSequence.sha(it.rgba));put("actualModelOpeningRegistration",p.digest(it.registration))}}
         if(authoredClock)identity.put("targetDirectionClock",clockWire(checkNotNull(targetDirections))).put("sampledDirectionClock",clockWire(directions))
             .put("contextCapacity",cap).put("fullAuthoredLoop",loop).put("visibilityGuidance",visibilityGuidance)
-        if(phaseSources.isNotEmpty())identity.put("phaseSourceContext",p.digest(NexusMotionPhaseCooperation.context(phaseSources)))
+        if(phaseSources.isNotEmpty())identity.put("phaseSourceContext",p.digest(p.canonical(NexusMotionPhaseCooperation.context(phaseSources))))
         if(characterAnchors.length()>0)identity.put("characterAppearanceSources",JSONArray((0 until characterAnchors.length()).map{JSONObject(characterAnchors.getJSONObject(it).toString()).apply{remove("rgba")}}))
         val id=p.digest(identity);val folder=store.directory(store.base(c,pin),"rig-guidance");val file=File(folder,id);require(file.canonicalFile==file)
         if(file.isFile){val row=JSONObject(file.readText());require(row.getString("identity")==id&&p.digest(row.getJSONObject("request"))==id&&row.getString("receipt")==p.digest(JSONObject(row.toString()).apply{remove("receipt")}));

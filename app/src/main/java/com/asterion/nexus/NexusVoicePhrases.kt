@@ -279,7 +279,7 @@ internal object NexusVoicePhrases {
         val naturalJoins=originalJoins?.takeUnless{previousJoinRetained}
         if(naturalJoins!=null)identity.put("automaticPhraseJoinPolicy",NexusVoiceAutoJoins.POLICY)
             .put("automaticPhraseSourceDigest",p.digest(checkNotNull(originalSpeechScript)))
-            .put("automaticPhraseJoinDigest",p.digest(JSONArray(naturalJoins.continued)))
+            .put("automaticPhraseJoinDigest",p.digest(p.canonical(JSONArray(naturalJoins.continued))))
         val exactPause:((Int,Long)->Long)?=originalSinging?.let{it::pause}?:naturalJoins?.let{it::pause}
         val pausePolicy="asterion.voice-observed-pause-conditioning/1"
         val priorPause=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-phrases/${p.digest(identity)}")

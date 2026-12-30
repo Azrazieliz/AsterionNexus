@@ -104,7 +104,8 @@ internal class NexusUgoiraDrawable private constructor(
     private var failed=false
     @Volatile private var closed=false
     private var remaining=frames.first().delay;private var target=0L
-    private val tick=Runnable{advance()}
+    private var pending:Bitmap?=null;private var pendingIndex=0
+    private val tick=Runnable{present()}
     init{current=decode(0)}
     private fun decode(at:Int):Bitmap{
         authorized()
@@ -139,6 +140,31 @@ internal class NexusUgoiraDrawable private constructor(
             return scaled
         }finally{temporary.delete()}
     }
+    /** The replacement gate consumes every exact nested frame member
+     * through the same provider-independent archive as ordinary playback.
+     * The constructor already reopened the first actual native image;
+     * complete CRC-checked extent plus publisher roster closes the rest. */
+    internal fun verifyCompletePublisherMembers(stop:()->Boolean){
+        val block=ByteArray(128*1024)
+        for(frame in frames){
+            if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Ugoira proof paused")
+            authorized()
+            val entry=checkNotNull(zip.getEntry(frame.name))
+            var bytes=0L;val prefix=ByteArray(512);var used=0
+            zip.verifiedMember(entry).use{input->
+                while(true){
+                    if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Ugoira proof paused")
+                    val n=input.read(block);if(n<0)break
+                    if(n>0){
+                        bytes=Math.addExact(bytes,n.toLong())
+                        if(used<prefix.size){val m=minOf(n,prefix.size-used);block.copyInto(prefix,used,0,m);used+=m}
+                    }
+                }
+            }
+            check(bytes==entry.size&&com.azrael.galleryflow.OriginalPayloadVerifier.detectedMime(prefix.copyOf(used),bytes)?.startsWith("image/")==true){"Invalid retained Ugoira frame"}
+        }
+        authorized()
+    }
     fun firstFrame():Bitmap=checkNotNull(current?.copy(Bitmap.Config.ARGB_8888,false))
     override fun draw(canvas:Canvas){
         current?.let{if(!it.isRecycled)canvas.drawBitmap(it,null,bounds,paint)}
@@ -151,19 +177,31 @@ internal class NexusUgoiraDrawable private constructor(
     override fun setAlpha(value:Int){paint.alpha=value;invalidateSelf()}
     override fun setColorFilter(value:ColorFilter?){paint.colorFilter=value;invalidateSelf()}
     override fun isRunning()=running
-    private fun schedule(){if(!running||closed)return;target=SystemClock.uptimeMillis()+remaining;main.removeCallbacks(tick);main.postDelayed(tick,remaining)}
-    override fun start(){if(closed||running||failed)return;running=true;if(!loading)schedule()}
+    private fun arm(){
+        if(!running||closed)return
+        if(pending!=null){main.removeCallbacks(tick);main.postDelayed(tick,max(0L,target-SystemClock.uptimeMillis()))}
+        else if(!loading)prefetch()
+    }
+    override fun start(){
+        if(closed||running||failed)return
+        running=true;target=SystemClock.uptimeMillis()+remaining;arm()
+    }
     override fun stop(){if(!running)return;running=false;remaining=max(0L,target-SystemClock.uptimeMillis());main.removeCallbacks(tick)}
-    private fun advance(){
-        if(closed||!running||loading)return
+    private fun present(){
+        if(closed||!running)return
+        val frame=pending?:return
+        pending=null;current?.recycle();current=frame;position=pendingIndex;invalidateSelf()
+        remaining=frames[position].delay;target=SystemClock.uptimeMillis()+remaining;arm()
+    }
+    private fun prefetch(){
+        if(closed||loading||pending!=null)return
         val next=(position+1)%frames.size;loading=true
         worker.execute{
             try{
                 val frame=decode(next)
                 main.post{
                     loading=false;if(closed){frame.recycle();return@post}
-                    current?.recycle();current=frame;position=next;invalidateSelf()
-                    remaining=frames[next].delay;if(running)schedule()
+                    pending=frame;pendingIndex=next;arm()
                 }
             }catch(_:Exception){main.post{loading=false;running=false;failed=true;invalidateSelf()}}
             catch(_:OutOfMemoryError){main.post{loading=false;running=false;failed=true;invalidateSelf()}}
@@ -172,9 +210,9 @@ internal class NexusUgoiraDrawable private constructor(
     private fun release(){try{zip.close()}finally{try{pipe.close()}finally{try{innerLease.close()}finally{indexFile.delete()}}}}
     override fun close(){
         if(closed)return;closed=true;main.removeCallbacks(tick)
-        if(!loading){val old=current;current=null;main.post{old?.recycle()};worker.shutdown();release()}
+        if(!loading){val old=current;val queued=pending;current=null;pending=null;main.post{old?.recycle();queued?.recycle()};worker.shutdown();release()}
         else{
-            main.post{running=false;current?.recycle();current=null}
+            main.post{running=false;current?.recycle();current=null;pending?.recycle();pending=null}
             worker.execute{release()};worker.shutdown()
         }
     }

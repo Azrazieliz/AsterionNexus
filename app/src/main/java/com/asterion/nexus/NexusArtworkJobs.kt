@@ -335,7 +335,7 @@ class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){
             production.use{NexusIntegratedExecutables.learningLease(c,pin.profile){
                 NexusProgressiveCanvas.run(c,pin,q.optString("originalBrief").takeIf{it.isNotBlank()} ?: if(pin.profile=="E02")"Original realistic photograph" else "Original anime illustration",width,height,q.getString("seed"),knowledge,null,null,signal,
                     approved=frame,project=if(privateReview==null)project else null,artwork=plan,
-                    subjectLocalizerDigest=q.optString("subjectLocalizerDigest").takeIf(p.sha::matches),subordinateStylePin=q.optJSONObject("subordinateStylePin"),
+                    subjectLocalizerDigest=q.optString("subjectLocalizerDigest").takeIf(NexusCorpusProtocol.sha::matches),subordinateStylePin=q.optJSONObject("subordinateStylePin"),
                     originalInitiative=initiative,originalSelection=q.optString("originalSelection").takeIf{it.isNotBlank()},onTechnicalFailure=initiative?.let{{evidence:JSONObject->NexusArtworkJobs.technicalFailure(c,id,generation,evidence)}},
                     onSaved=if(privateReview==null)({saved=it})else null,privateReview=privateReview,
                     onPrivateSaved=if(privateReview!=null)({privateSaved=it})else null){message->

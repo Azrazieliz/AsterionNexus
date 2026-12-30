@@ -4,7 +4,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusWritingLearnedRecallTest {
-    private fun vector(a:Double,b:Double)=NexusWritingLearnedRecall.Vector(doubleArrayOf(a,b),doubleArrayOf(0.0,0.0))
+    private fun vector(a:Double,b:Double)=NexusWritingLearnedRecall.Companion.Vector(doubleArrayOf(a,b),doubleArrayOf(0.0,0.0))
     @Test fun acquiredContrastCanRecallWordingWithNoLexicalOverlap(){
         val query=vector(1.0,0.0)
         val ranked=NexusWritingLearnedRecall.rank(query,mapOf(2 to vector(1.0,0.0),3 to vector(0.0,1.0),4 to vector(-1.0,0.0)))
@@ -31,9 +31,9 @@ class NexusWritingLearnedRecallTest {
         }
         assertEquals(text,rebuilt.toString())
         val exact="手紙を隠した。";val start=NexusCorpusProtocol.utf8(text.substringBefore(exact)).size
-        val anchor=NexusWritingLearnedRecall.Focus(start,start+NexusCorpusProtocol.utf8(exact).size,NexusCorpusProtocol.digest(exact))
+        val anchor=NexusWritingLearnedRecall.Companion.Focus(start,start+NexusCorpusProtocol.utf8(exact).size,NexusCorpusProtocol.digest(exact))
         anchor.verify(text)
-        val noise=NexusWritingLearnedRecall.Focus(0,3,NexusCorpusProtocol.digest("The"))
+        val noise=NexusWritingLearnedRecall.Companion.Focus(0,3,NexusCorpusProtocol.digest("The"))
         val result=NexusWritingLearnedRecall.rankRegions(listOf(vector(1.0,0.0)),
             mapOf(2 to listOf(noise to vector(-1.0,0.0),anchor to vector(1.0,0.0)),
                   3 to listOf(noise to vector(0.0,1.0)),4 to listOf(noise to vector(-1.0,0.0))))

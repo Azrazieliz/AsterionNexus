@@ -3,6 +3,7 @@ package com.asterion.nexus
 import android.content.Context
 import android.os.CancellationSignal
 import org.asterion.runtime.NativePackage
+import org.asterion.runtime.NexusCorpusClient
 import org.json.JSONArray
 import org.json.JSONObject
 

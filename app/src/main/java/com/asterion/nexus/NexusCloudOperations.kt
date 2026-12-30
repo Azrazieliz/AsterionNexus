@@ -397,12 +397,21 @@ object NexusCloudOperations {
     }
     /** Exact cloud delete is independent of moves and never uses an
      * automatic cleanup, duplicate deletion, or different provider account. */
-    @Synchronized fun deleteSelected(context:Context,uri:Uri,expected:Remote):Move{
+    @Synchronized fun deleteSelected(context:Context,uri:Uri,expected:Remote,issuedReceipt:String?=null):Move{
         val selection=com.openlocal.office.core.FgTeraboxDocumentsProvider.revisionForUri(uri)
             ?:error("Reopen the versioned cloud folder before deleting")
         val file=com.openlocal.office.core.FgTeraboxDocumentsProvider.scopedFile(uri)
         check(file.scope==expected.account&&file.path==expected.path&&file.size==expected.bytes&&
             selection.objectId==expected.fsId&&expected.md5.isNotEmpty()){"Exact selected cloud revision required"}
+        issuedReceipt?.let{id->
+            val file=journal(context,id)
+            if(file.baseFile.exists()||File(file.baseFile.path+".bak").exists()){
+                val existing=load(context,id)
+                check(existing.kind=="DELETE"&&existing.original==expected&&existing.target==expected.path&&
+                    existing.selectedModified==selection.modified){"Bulk deletion receipt does not match the selected original"}
+                return if(existing.state in setOf("REQUESTED","UNKNOWN"))reconcile(context,id) else existing
+            }
+        }
         return NexusPublicationLock.withFolderLocks(context.filesDir,expected.account,listOf(parent(expected.path)),{Thread.currentThread().isInterrupted}){
             val exclusive=com.openlocal.office.core.FgActiveOriginalUse.tryDelete(context,expected.account,expected.path,expected.fsId)
                 ?:error("Close the opened original before deleting")
@@ -411,7 +420,8 @@ object NexusCloudOperations {
             val client=FgTeraboxClient.forScope(context,expected.account)
             val actual=inspect(client,expected.account,expected.path,selection)
             check(expected==actual){"Selected source changed"}
-            var entry=persist(context,Move(UUID.randomUUID().toString(),expected,expected.path,"REQUESTED",System.currentTimeMillis(),"",kind="DELETE"))
+            var entry=persist(context,Move(issuedReceipt?:UUID.randomUUID().toString(),expected,expected.path,"REQUESTED",System.currentTimeMillis(),"",kind="DELETE",
+                selectedModified=selection.modified))
             try{
                 client.deleteSelectedCloud(expected.account,selection,expected.md5)
                 entry=persist(context,entry.copy(deleteAccepted=true,updated=System.currentTimeMillis()))

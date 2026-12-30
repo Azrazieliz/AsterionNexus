@@ -177,7 +177,7 @@ internal object NexusAnimationGeneralRig {
         val visibility=if(selected.isEmpty())generated?.getJSONObject("law")?.optJSONObject("visibilityBank")?.let{NexusAnimationVisibilityBank.resolve(c,pin,it,signal)}else null
         val request=JSONObject().put("schema","nexus.e04-general-rig-request/1").put("producer",pin.sha).put("revision",pin.revision)
             .put("source",source.sha).put("sourceId",source.id).put("project",project).put("frames",frames).put("fps",fps).put("loop",loop)
-            .put("rules",p.digest(rules)).put("knowledge",JSONArray(knowledge.map{it.getString("sha256")})).put("generated",generated!=null)
+            .put("rules",p.digest(p.canonical(rules))).put("knowledge",JSONArray(knowledge.map{it.getString("sha256")})).put("generated",generated!=null)
         if(source is E04ModelSource.Original)request.put("ownerOriginalModel",source.item.json())
         if(responsive.isNotEmpty())request.put("responsive",JSONArray(responsive.map(NexusResponsiveMotion::pin)))
         direct?.let{request.put("directMotionDigest",p.digest(it))}

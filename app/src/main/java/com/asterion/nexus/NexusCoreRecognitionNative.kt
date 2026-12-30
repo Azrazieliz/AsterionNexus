@@ -285,8 +285,7 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
         if(projection.isDirectory||projection.mkdirs()){
             val quota=runCatching{
                 val manager=checkNotNull(c.getSystemService(android.os.storage.StorageManager::class.java))
-                checkNotNull(c.getSystemService(android.app.usage.StorageStatsManager::class.java))
-                    .getCacheQuotaBytes(manager.getUuidForPath(projection))
+                manager.getCacheQuotaBytes(manager.getUuidForPath(projection))
             }.getOrElse{NexusPhoneBudget.spendable(projection)}
             val available=minOf(quota,NexusPhoneBudget.spendable(projection)).coerceAtLeast(0L)
             if(available>0&&projection.canonicalFile==projection)options.put("projectionCache",

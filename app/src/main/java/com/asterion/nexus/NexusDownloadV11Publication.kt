@@ -2,6 +2,7 @@ package com.asterion.nexus
 
 import android.content.Context
 import android.util.AtomicFile
+import com.azrael.pixivdumpsync.NduBoundUpload
 import com.azrael.pixivdumpsync.NduRemoteReceipt
 import com.azrael.pixivdumpsync.NduSettings
 import com.openlocal.office.core.FgPermanentStorage

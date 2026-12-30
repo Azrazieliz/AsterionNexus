@@ -634,7 +634,7 @@ private fun sourceHealthLine(status:DownloadSourceCoverage?):String?{
                         scope.launch{
                             try{
                                 val resolved=runInterruptible(Dispatchers.IO){
-                                    NexusDownloadV11Runtime.resolveTorrent(app,work){Thread.currentThread().isInterrupted}
+                                    NexusDownloadV11Runtime.resolveTorrent(app,work,stop={Thread.currentThread().isInterrupted})
                                 }
                                 val exact=resolved.singleOrNull{it.completeInventory&&it.members.isNotEmpty()}
                                 if(exact!=null)selectedWork=exact

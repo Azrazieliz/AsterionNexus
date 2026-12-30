@@ -51,7 +51,7 @@ internal object NexusDownloadV11Rendered {
     })
     internal fun scrollEnd(doc:Document):Boolean=!explicitMore(doc)&&doc.select("[data-has-more]").any{e->
         e.closest(SCROLL_EXCLUDED)==null&&e.attr("data-has-more").lowercase() in setOf("false","0")&&
-            (e.matches("main,[role=main],.pagination,.pager,[data-pagination],[data-infinite-scroll]")||e.closest(".pagination,.pager,[data-pagination]")!=null)
+            (e.`is`("main,[role=main],.pagination,.pager,[data-pagination],[data-infinite-scroll]")||e.closest(".pagination,.pager,[data-pagination]")!=null)
     }
     /** Only a unique physically scrollable ancestor of positive catalogue
      * continuation markers is eligible. A normal document remains the
