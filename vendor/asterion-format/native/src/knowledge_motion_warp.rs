@@ -181,7 +181,7 @@ pub(super) fn retime_directional(source:Surface<'_>,w:usize,h:usize,t:usize,m:&M
     retime_with_adaptive(source,w,h,t,m,gain,directions,None,b)
 }
 pub(super) fn retime_with_adaptive(mut source:Surface<'_>,w:usize,h:usize,t:usize,m:&Motion,gain:f64,directions:Option<&[directional::Desired]>,
-    adaptive:Option<&adaptive_retime::Clock<'_>>,b:&mut Budget<'_>)->Result<Value>{
+    adaptive:Option<&dyn adaptive_retime::DesiredClock>,b:&mut Budget<'_>)->Result<Value>{
     let axis=usize::min(i32::MAX as usize-8,usize::MAX/4);
     if w==0||h==0||w>axis||h>axis||t<3{return Err("E_SHAPE: Motion frame geometry".into())}
     let pixels=w.checked_mul(h).ok_or("E_LIMIT: Motion frame")?;

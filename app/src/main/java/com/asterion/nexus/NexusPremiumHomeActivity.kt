@@ -2415,9 +2415,15 @@ internal object NexusContentThumbnail {
         com.openlocal.office.core.FgDerivedPreviewCache.identity(
             if(retainedPin)"registry-retained-audio-signal-v1" else "registry-content-audio-signal-v1",
             item.accountKey,item.sha256,item.mime,if(retainedPin)item.locationId.toString() else "")
-    internal fun localReady(c:android.content.Context,item:NexusRegistry.Item):Boolean=
-        com.openlocal.office.core.FgDerivedPreviewCache.hasVerifiedDurable(c,identity(item))||
-            item.mime.startsWith("audio/")&&com.openlocal.office.core.FgDerivedPreviewCache.hasVerifiedDurable(c,signalIdentity(item))
+    internal fun localReady(c:android.content.Context,item:NexusRegistry.Item):Boolean{
+        val key=identity(item)
+        if(com.openlocal.office.core.FgDerivedPreviewCache.hasVerifiedDurable(c,key)){
+            if(!item.mime.startsWith("video/"))return true
+            if(com.openlocal.office.core.FgDerivedPreviewCache.loadValidated(c,key,null,false){
+                    com.openlocal.office.core.FgRounderVideoPreviews.usableFrame(it)}!=null)return true
+        }
+        return item.mime.startsWith("audio/")&&com.openlocal.office.core.FgDerivedPreviewCache.hasVerifiedDurable(c,signalIdentity(item))
+    }
     private fun cachedSignal(c:android.content.Context,item:NexusRegistry.Item,retainedPin:Boolean=false):Bitmap?=
         if(item.mime.startsWith("audio/"))com.openlocal.office.core.FgDerivedPreviewCache.loadCached(c,signalIdentity(item,retainedPin)) else null
 
@@ -2556,8 +2562,11 @@ internal object NexusContentThumbnail {
             if(item.sourceKind=="cloud-verified"&&!retainedPin)return loadSharedCloud(context,item,regenerate,cachedOnly)
             if(cachedOnly){
                 if(item.sourceKind=="cloud-verified"&&!com.openlocal.office.core.FgTeraboxClient.scopeActive(context,item.accountKey))return null
-                return com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,identity(item))
-                    ?:cachedSignal(context,item)
+                val cached=if(item.mime.startsWith("video/"))
+                    com.openlocal.office.core.FgDerivedPreviewCache.loadValidated(context,identity(item),null,false){
+                        com.openlocal.office.core.FgRounderVideoPreviews.usableFrame(it)}
+                    else com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,identity(item))
+                return cached?:cachedSignal(context,item)
             }
             // Authorization must precede even a decoded memory hit.
             val uri=NexusLibraryProvider.uriForCollection(context,item.sha256,item.locationId,retainedPin)
@@ -2622,6 +2631,9 @@ internal object NexusContentThumbnail {
                 else identity(item)
             val preview=try{
                 if(regenerate)com.openlocal.office.core.FgDerivedPreviewCache.regenerate(context,key,generator)
+                else if(item.mime.startsWith("video/"))
+                    com.openlocal.office.core.FgDerivedPreviewCache.loadValidated(context,key,generator,false){
+                        com.openlocal.office.core.FgRounderVideoPreviews.usableFrame(it)}
                 else {
                     com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,key)
                         ?: (if(item.mime.startsWith("audio/"))cachedSignal(context,item,retainedPin)else null)

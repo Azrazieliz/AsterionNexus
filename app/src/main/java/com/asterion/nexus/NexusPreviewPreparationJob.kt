@@ -204,6 +204,47 @@ internal object NexusPreviewPreparation {
         linkedEpoch.value=linkedEpoch.value+1
         request(c,1000L)
     }
+    /** A visible exact current source whose formerly prepared WebP is
+     * absent/corrupt must enter the same background retry queue. This is a
+     * cache-only repair notification, not a visible original fetch, and it
+     * never resets an existing retry delay or stale catalogue observation. */
+    fun visibleMissing(c:Context,scope:String,path:String,size:Long,modified:Long,id:String,checksum:String?){
+        if(size<=0||modified<=0||!id.matches(Regex("[1-9][0-9]*"))||
+            !FgTeraboxClient.retainedScopeActive(c,scope))return
+        val queued=Db(c).use database@{h->
+            val db=h.writableDatabase
+            val ready=db.rawQuery("SELECT j.generation,j.revision,j.path,j.catalogue,r.revision FROM jobs j JOIN preview_results r ON r.scope=j.scope AND r.folder=j.folder AND r.epoch=j.catalogue||':'||j.generation WHERE j.scope=? AND j.folder='/' AND j.enabled=1 AND r.path=? AND r.ready=1",
+                arrayOf(scope,path)).use{row->
+                if(row.moveToFirst())Job(scope,"/",row.getInt(0),row.getLong(1),row.getString(2),row.getString(3)) to row.getLong(4)else null
+            }?:return@database false
+            val (job,revision)=ready
+            val cloud=FgTeraboxClient.forScope(c,scope)
+            FgTeraboxSearchIndex(c,cloud,scope,null).use catalogue@{index->
+                if(index.previewFrontier().generation!=job.generation||index.corpusCatalogueIdentity()!=job.catalogue)return@catalogue false
+                val item=index.previewExact(job.generation,path)?:return@catalogue false
+                val m=item.media
+                if(item.revision!=revision||m.size!=size||m.modified!=modified||m.objectId!=id||
+                    checksum!=null&&m.checksum!=checksum)return@catalogue false
+                val selected=source(item)?:return@catalogue false
+                // Check durable state again: another worker may have already
+                // published its exact pixels between the observed miss and
+                // this notification.
+                if(selected.hasDurable(c))return@catalogue false
+                db.beginTransactionNonExclusive()
+                try{
+                    val current=db.rawQuery("SELECT 1 FROM preview_results r JOIN jobs j ON r.scope=j.scope AND r.folder=j.folder AND r.epoch=j.catalogue||':'||j.generation WHERE r.scope=? AND r.folder='/' AND r.path=? AND r.epoch=? AND r.revision=? AND r.ready=1 AND j.enabled=1",
+                        arrayOf(scope,path,job.epoch,revision.toString())).use{it.moveToFirst()}
+                    if(!current)return@catalogue false
+                    db.execSQL("INSERT OR IGNORE INTO retries(scope,folder,path,revision,attempt,retry_at,reason) VALUES(?,'/',?,?,0,0,'prepared preview cache missing')",arrayOf(scope,path,revision))
+                    outcome(db,job,path,revision,false)
+                    db.execSQL("UPDATE jobs SET next_at=0,state='previews awaiting retry' WHERE scope=? AND folder='/' AND state IN ('indexed previews prepared','waiting for catalogue','previews awaiting retry')",arrayOf(scope))
+                    db.setTransactionSuccessful()
+                    true
+                }finally{db.endTransaction()}
+            }
+        }
+        if(queued)request(c,1000L)
+    }
     @Synchronized fun beginActivation():Boolean{
         if(running){followup=true;return false}
         running=true
@@ -291,8 +332,24 @@ internal object NexusPreviewPreparation {
         }
         return rows.size==32
     }
+    private fun retryDelay(attempt:Int)=minOf(24*60*60_000L,60_000L*(1L shl attempt.coerceIn(0,10)))
+    private fun paused(stop:()->Boolean)=stop()||Thread.currentThread().isInterrupted
+    /** Persist unfinished work BEFORE entering the producer. If Android
+     * interrupts or kills a worker mid-decode, the live frontier can move
+     * forward and the pending original returns through the due retry lane.
+     * A claim is never counted as a completed preview. */
+    private fun claim(db:SQLiteDatabase,j:Job,item:FgTeraboxSearchIndex.PreviewItem,attempt:Int,advance:Boolean){
+        db.beginTransactionNonExclusive()
+        try{
+            db.execSQL("INSERT OR REPLACE INTO retries(scope,folder,path,revision,attempt,retry_at,reason) VALUES(?,?,?,?,?,?,'preview attempt interrupted unless completed')",
+                arrayOf(j.scope,j.folder,item.media.path,item.revision,minOf(30,attempt+1),System.currentTimeMillis()+retryDelay(attempt)))
+            outcome(db,j,item.media.path,item.revision,false)
+            if(advance)db.execSQL("UPDATE jobs SET revision=?,path=? WHERE scope=? AND folder=?",arrayOf(item.revision,item.media.path,j.scope,j.folder))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
     private fun failure(db:SQLiteDatabase,j:Job,item:FgTeraboxSearchIndex.PreviewItem,attempt:Int,e:Exception){
-        val wait=minOf(24*60*60_000L,60_000L*(1L shl attempt.coerceIn(0,10)))
+        val wait=retryDelay(attempt)
         val provider=(e as? FgProviderRateGate.RateLimitedException)?.retryAtMs?:0L
         db.execSQL("INSERT OR REPLACE INTO retries(scope,folder,path,revision,attempt,retry_at,reason) VALUES(?,?,?,?,?,?,?)",arrayOf(j.scope,j.folder,item.media.path,item.revision,minOf(30,attempt+1),maxOf(System.currentTimeMillis()+wait,provider),e.javaClass.simpleName))
         outcome(db,j,item.media.path,item.revision,false)
@@ -398,7 +455,7 @@ internal object NexusPreviewPreparation {
         val registry=NexusRegistry(c)
         val deadline=SystemClock.elapsedRealtime()+10_000L
         fun retry(item:NexusRegistry.Item,attempt:Int,error:Exception){
-            val wait=minOf(24*60*60_000L,60_000L*(1L shl attempt.coerceIn(0,10)))
+            val wait=retryDelay(attempt)
             val provider=(error as? FgProviderRateGate.RateLimitedException)?.retryAtMs?:0L
             db.execSQL("INSERT OR REPLACE INTO registry_retries VALUES(?,?,?,?)",arrayOf(
                 item.locationId,item.sha256,minOf(30,attempt+1),maxOf(System.currentTimeMillis()+wait,provider)))
@@ -418,13 +475,24 @@ internal object NexusPreviewPreparation {
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
         }
-        fun prepare(item:NexusRegistry.Item,attempt:Int){
+        fun prepare(item:NexusRegistry.Item,attempt:Int,frontier:String?=null){
+            require(frontier==null||frontier in setOf("registry_frontier","registry_added_preview_frontier"))
             val due=db.rawQuery("SELECT sha,retry_at FROM registry_retries WHERE location=?",arrayOf(item.locationId.toString())).use{
                 if(it.moveToFirst())it.getString(0) to it.getLong(1)else null
             }
             if(due!=null&&due.first==item.sha256&&due.second>System.currentTimeMillis())return
             try{
                 if(!ready(item)){
+                    // Durable interrupted-attempt recovery, independent of
+                    // job stop callbacks or a later cache publication.
+                    db.beginTransactionNonExclusive()
+                    try{
+                        db.execSQL("INSERT OR REPLACE INTO registry_retries VALUES(?,?,?,?)",arrayOf(
+                            item.locationId,item.sha256,minOf(30,attempt+1),System.currentTimeMillis()+retryDelay(attempt)))
+                        registryOutcome(db,item,false)
+                        if(frontier!=null)db.execSQL("UPDATE "+frontier+" SET cursor=? WHERE id=1",arrayOf(item.locationId))
+                        db.setTransactionSuccessful()
+                    }finally{db.endTransaction()}
                     if(item.sourceKind=="cloud-verified"&&(!online||!FgTeraboxClient.scopeActive(c,item.accountKey)))
                         throw IOException("Cloud source unavailable")
                     val cover=NexusContentThumbnail.loadChecked(c,item)
@@ -433,7 +501,12 @@ internal object NexusPreviewPreparation {
                 }
                 record(item,true,null,attempt)
             }catch(e:InterruptedException){throw e}
-            catch(e:InterruptedIOException){throw e}
+            catch(e:InterruptedIOException){
+                // SocketTimeoutException is also InterruptedIOException;
+                // only actual job/thread cancellation exits the lane.
+                if(paused(stop))throw e
+                record(item,false,e,attempt)
+            }
             catch(e:Exception){record(item,false,e,attempt)}
         }
         fun inspectHistorical(item:NexusRegistry.Item,frontier:String="registry_coverage_gap"){
@@ -489,7 +562,7 @@ internal object NexusPreviewPreparation {
                     for(item in page.items){
                         if(stop()||Thread.currentThread().isInterrupted)return false
                         if(SystemClock.elapsedRealtime()>=deadline)return true
-                        prepare(item,0)
+                        prepare(item,0,"registry_added_preview_frontier")
                         db.execSQL("UPDATE registry_added_preview_frontier SET cursor=? WHERE id=1",arrayOf(item.locationId))
                     }
                     db.execSQL("UPDATE registry_added_preview_frontier SET cursor=? WHERE id=1",arrayOf(page.cursor))
@@ -528,7 +601,7 @@ internal object NexusPreviewPreparation {
                         if(stop()||Thread.currentThread().isInterrupted)return false
                         if(SystemClock.elapsedRealtime()>=deadline)return true
                         // A crash between prepare and frontier update reuses the cache.
-                        prepare(item,0)
+                        prepare(item,0,"registry_frontier")
                         db.execSQL("UPDATE registry_frontier SET cursor=? WHERE id=1",arrayOf(item.locationId))
                     }
                     db.execSQL("UPDATE registry_frontier SET cursor=? WHERE id=1",arrayOf(page.cursor))
@@ -641,6 +714,7 @@ internal object NexusPreviewPreparation {
                         val attempt=if(item.revision==retry.revision)retry.attempt else 0
                         if(item.revision!=retry.revision)db.execSQL("UPDATE retries SET revision=?,attempt=0 WHERE scope=? AND folder=? AND path=?",
                             arrayOf(item.revision,j.scope,j.folder,retry.path))
+                        claim(db,j,item,attempt,false)
                         try{
                             val prepared=prepare(c,cloud,index,j,item)
                             checkActive(db,j,stop)
@@ -650,9 +724,9 @@ internal object NexusPreviewPreparation {
                                 outcome(db,j,prepared.media.path,prepared.revision,true)
                                 db.setTransactionSuccessful()
                             }finally{db.endTransaction()}
-                        }catch(e:InterruptedIOException){throw e}
-                        catch(e:InterruptedException){throw e}
+                        }catch(e:InterruptedException){throw e}
                         catch(e:Exception){
+                            if(e is InterruptedIOException&&paused(stop))throw e
                             db.beginTransactionNonExclusive()
                             try{failure(db,j,item,attempt,e);db.setTransactionSuccessful()}finally{db.endTransaction()}
                             if(e is FgProviderRateGate.RateLimitedException||e is FgDerivedPreviewCache.StoragePressure)throw e
@@ -678,14 +752,18 @@ internal object NexusPreviewPreparation {
                             }finally{db.endTransaction()}
                             continue
                         }
+                        val attempt=pending?.takeIf{it.first==item.revision}?.third?:0
+                        claim(db,j,item,attempt,true)
                         try{prepared=prepare(c,cloud,index,j,item)}
-                        catch(e:InterruptedIOException){throw e}
                         catch(e:InterruptedException){throw e}
-                        catch(e:Exception){error=e}
+                        catch(e:Exception){
+                            if(e is InterruptedIOException&&paused(stop))throw e
+                            error=e
+                        }
                         checkActive(db,j,stop)
                         db.beginTransactionNonExclusive()
                         try{
-                            if(error!=null)failure(db,j,item,pending?.takeIf{it.first==item.revision}?.third?:0,error)
+                            if(error!=null)failure(db,j,item,attempt,error)
                             else{
                                 val exact=checkNotNull(prepared)
                                 db.execSQL("DELETE FROM retries WHERE scope=? AND folder=? AND path=?",arrayOf(j.scope,j.folder,item.media.path))

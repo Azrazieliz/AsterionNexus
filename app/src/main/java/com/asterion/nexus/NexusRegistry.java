@@ -25,7 +25,7 @@ public final class NexusRegistry {
     public static boolean cloudOutputKind(String kind){return CLOUD_OUTPUTS.contains(kind);}
 
     private static final class Database extends SQLiteOpenHelper {
-        Database(Context app){super(app,DB_NAME,null,30);setWriteAheadLoggingEnabled(true);}
+        Database(Context app){super(app,DB_NAME,null,31);setWriteAheadLoggingEnabled(true);}
         @Override public void onConfigure(SQLiteDatabase db){
             super.onConfigure(db);db.setForeignKeyConstraintsEnabled(true);
             db.setCustomScalarFunction("nexus_fold_name",FgFilenameSearch::fold);
@@ -38,7 +38,7 @@ public final class NexusRegistry {
             }
             if(!db.isReadOnly()&&!sourceLinks)db.execSQL("CREATE TABLE IF NOT EXISTS acquisition_sources(source_key TEXT NOT NULL CHECK(length(source_key)=64),location_id INTEGER NOT NULL REFERENCES locations(id) ON DELETE CASCADE,sha256 TEXT NOT NULL CHECK(length(sha256)=64),PRIMARY KEY(source_key,location_id))");
             if(!db.isReadOnly())db.execSQL("CREATE TABLE IF NOT EXISTS cloud_object_ratings(account TEXT NOT NULL,fs_id INTEGER NOT NULL,bytes INTEGER NOT NULL,modified INTEGER NOT NULL,md5 TEXT NOT NULL,score INTEGER NOT NULL CHECK(score BETWEEN -101 AND 100),updated_at INTEGER NOT NULL,PRIMARY KEY(account,fs_id,bytes,modified,md5))");
-            if(!db.isReadOnly()){createPreferenceEvidence(db);createCloudRatingPolicyDirty(db);}
+            if(!db.isReadOnly()){createPreferenceEvidence(db);createCloudRatingPolicyDirty(db);createShaRatingPolicyDirty(db);}
             if(!db.isReadOnly()&&!NexusCollectionRevision.installed(db)){
                 db.beginTransactionNonExclusive();
                 try{
@@ -82,7 +82,7 @@ public final class NexusRegistry {
             db.execSQL("CREATE INDEX idx_nexus_library_names ON locations(display_name COLLATE NOCASE)");
             db.execSQL("CREATE INDEX idx_nexus_library_sources ON locations(source_kind,account_key)");
             db.execSQL("CREATE TABLE jobs(job_key TEXT PRIMARY KEY,stage TEXT NOT NULL,received INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,error_code TEXT)");
-            createFileRatings(db);createRemoteLocations(db);createCollections(db);createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);createCloudProgress(db);createOrganizationReview(db);createCleanupAttempts(db);createGalleryRoutes(db);createDeviceProgress(db);createDeviceContentProofs(db);createPreferenceEvidence(db);createPdfSourceReceipts(db);NexusRelationRevision.install(db);NexusRegistryInventoryRevision.install(db);NexusCorpusProofRevision.install(db);createRecognitionReviews(db);createCloudRatingPolicyDirty(db);
+            createFileRatings(db);createRemoteLocations(db);createCollections(db);createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);createCloudProgress(db);createOrganizationReview(db);createCleanupAttempts(db);createGalleryRoutes(db);createDeviceProgress(db);createDeviceContentProofs(db);createPreferenceEvidence(db);createPdfSourceReceipts(db);NexusRelationRevision.install(db);NexusRegistryInventoryRevision.install(db);NexusCorpusProofRevision.install(db);createRecognitionReviews(db);createCloudRatingPolicyDirty(db);createShaRatingPolicyDirty(db);
         }
         private void createRecognitionReviews(SQLiteDatabase db){
             // Owner observations only, never a new taxonomy, canonical
@@ -206,9 +206,10 @@ public final class NexusRegistry {
             db.execSQL("CREATE TABLE IF NOT EXISTS local_evictions(sha256 TEXT PRIMARY KEY REFERENCES originals(sha256),account TEXT NOT NULL,fs_id INTEGER NOT NULL,remote_md5 TEXT NOT NULL,bytes INTEGER NOT NULL,verified_at INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('PREPARED','EVICTED')))");
         }
         @Override public void onUpgrade(SQLiteDatabase db,int old,int current){
-            if(old<1||current!=30||old>=current)throw new IllegalStateException("Unsupported Nexus registry migration");
-            if(old==29){createCloudRatingPolicyDirty(db);return;}
-            if(old==28){resetObsoleteRatings(db);createCloudRatingPolicyDirty(db);return;}
+            if(old<1||current!=31||old>=current)throw new IllegalStateException("Unsupported Nexus registry migration");
+            if(old==30){createShaRatingPolicyDirty(db);return;}
+            if(old==29){createCloudRatingPolicyDirty(db);createShaRatingPolicyDirty(db);return;}
+            if(old==28){resetObsoleteRatings(db);createCloudRatingPolicyDirty(db);createShaRatingPolicyDirty(db);return;}
             if(old==1)createFileRatings(db);
             if(old<3)createRemoteLocations(db);
             else db.execSQL("CREATE INDEX IF NOT EXISTS idx_content_relation_source ON content_relations(source_sha,output_sha)");
@@ -226,7 +227,7 @@ public final class NexusRegistry {
                 "JOIN publication_staging s ON s.sha256=l.sha256 WHERE l.source_kind IN ("+CLOUD_OUTPUT_SQL+") "+
                 "AND NOT EXISTS(SELECT 1 FROM local_evictions e WHERE e.sha256=l.sha256 AND e.state='EVICTED')");
             resetObsoleteRatings(db);
-            createCloudRatingPolicyDirty(db);
+            createCloudRatingPolicyDirty(db);createShaRatingPolicyDirty(db);
         }
         /** One versioned, transactional reset: no old label is reinterpreted
          * as a signed appreciation. Preserve exact originals, memberships,
@@ -294,6 +295,33 @@ public final class NexusRegistry {
             db.execSQL("CREATE TRIGGER IF NOT EXISTS cloud_rating_policy_proof_update AFTER UPDATE OF sha256,bytes,md5,verified_at ON remote_content_proofs "+
                 "WHEN OLD.sha256 IS NOT NEW.sha256 OR OLD.bytes IS NOT NEW.bytes OR OLD.md5 IS NOT NEW.md5 OR (OLD.verified_at=0 AND NEW.verified_at>0) "+
                 "BEGIN "+affected+" END");
+        }
+        /** Exact SHA forecast and whole-work rating changes enter policy
+         * discovery in the same transaction as the genuine source change.
+         * A crash after projection commit must not strand a newly low
+         * suggestion until a global calibration/threshold sweep. */
+        private void createShaRatingPolicyDirty(SQLiteDatabase db){
+            db.execSQL("CREATE TABLE IF NOT EXISTS sha_rating_policy_dirty(sequence INTEGER PRIMARY KEY AUTOINCREMENT,sha TEXT NOT NULL UNIQUE CHECK(length(sha)=64),retry_after INTEGER NOT NULL DEFAULT 0)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS sha_rating_policy_due ON sha_rating_policy_dirty(retry_after,sequence)");
+            String forecastSame="p.domain IS NEW.domain AND p.descriptor IS NEW.descriptor AND p.dependency_revision IS NEW.dependency_revision AND p.score IS NEW.score AND p.estimate_json IS NEW.estimate_json";
+            String changed="OLD.domain IS NOT NEW.domain OR OLD.descriptor IS NOT NEW.descriptor OR OLD.dependency_revision IS NOT NEW.dependency_revision OR OLD.score IS NOT NEW.score OR OLD.estimate_json IS NOT NEW.estimate_json";
+            String queueNew="DELETE FROM sha_rating_policy_dirty WHERE sha=NEW.sha; INSERT INTO sha_rating_policy_dirty(sha) VALUES(NEW.sha);";
+            // INSERT OR REPLACE is used by ordinary projection. Compare the
+            // predecessor before SQLite's replacement, not in AFTER INSERT.
+            db.execSQL("CREATE TRIGGER IF NOT EXISTS sha_rating_policy_forecast_insert BEFORE INSERT ON preference_library_candidates "+
+                "WHEN NEW.score BETWEEN -100 AND 99 AND NOT EXISTS(SELECT 1 FROM preference_library_candidates p WHERE p.sha=NEW.sha AND "+forecastSame+") BEGIN "+queueNew+" END");
+            db.execSQL("CREATE TRIGGER IF NOT EXISTS sha_rating_policy_forecast_update AFTER UPDATE ON preference_library_candidates "+
+                "WHEN NEW.score BETWEEN -100 AND 99 AND ("+changed+") BEGIN "+queueNew+" END");
+            // The ordinary direct SHA-rating ingress has the same commit /
+            // enqueue boundary. A clear can reveal a previously low forecast.
+            for(String table:new String[]{"file_ratings","preference_rating_clock"}){
+                String time=table.equals("file_ratings")?"updated_at":"observed_at";
+                String queue="DELETE FROM sha_rating_policy_dirty WHERE sha=NEW.sha256; INSERT INTO sha_rating_policy_dirty(sha) VALUES(NEW.sha256);";
+                db.execSQL("CREATE TRIGGER IF NOT EXISTS sha_rating_policy_"+table+"_insert BEFORE INSERT ON "+table+
+                    " WHEN NOT EXISTS(SELECT 1 FROM "+table+" p WHERE p.sha256=NEW.sha256 AND p.score IS NEW.score AND p."+time+" IS NEW."+time+") BEGIN "+queue+" END");
+                db.execSQL("CREATE TRIGGER IF NOT EXISTS sha_rating_policy_"+table+"_update AFTER UPDATE ON "+table+
+                    " WHEN OLD.score IS NOT NEW.score OR OLD."+time+" IS NOT NEW."+time+" BEGIN "+queue+" END");
+            }
         }
         private void createPdfSourceReceipts(SQLiteDatabase db){
             // A converted edition does not invent a registered local copy
@@ -4562,6 +4590,33 @@ public final class NexusRegistry {
         Database helper=new Database(app);
         try(Cursor c=helper.getReadableDatabase().rawQuery("SELECT MIN(retry_after) FROM cloud_rating_policy_dirty",null)){
             return c.moveToFirst()&&!c.isNull(0)?c.getLong(0):null;
+        }finally{helper.close();}
+    }
+
+    public static final class ShaRatingPolicyDirty{
+        public final long sequence;
+        public final String sha;
+        ShaRatingPolicyDirty(Cursor c){sequence=c.getLong(0);sha=c.getString(1);}
+    }
+    public List<ShaRatingPolicyDirty> dueShaRatingPolicyDirty(long now,int limit){
+        if(now<0||limit<=0)throw new IllegalArgumentException("Invalid SHA rating policy page");
+        Database helper=new Database(app);List<ShaRatingPolicyDirty> rows=new ArrayList<>();
+        try(Cursor c=helper.getReadableDatabase().rawQuery("SELECT sequence,sha FROM sha_rating_policy_dirty WHERE retry_after<=? ORDER BY retry_after,sequence LIMIT ?",new String[]{Long.toString(now),Integer.toString(limit)})){
+            while(c.moveToNext())rows.add(new ShaRatingPolicyDirty(c));return rows;
+        }finally{helper.close();}
+    }
+    public boolean ackShaRatingPolicyDirty(long sequence){
+        if(sequence<=0)throw new IllegalArgumentException("Invalid SHA rating policy sequence");
+        Database helper=new Database(app);
+        try{return helper.getWritableDatabase().delete("sha_rating_policy_dirty","sequence=?",new String[]{Long.toString(sequence)})==1;}
+        finally{helper.close();}
+    }
+    public boolean deferShaRatingPolicyDirty(long sequence,long retryAfter){
+        if(sequence<=0||retryAfter<0)throw new IllegalArgumentException("Invalid SHA rating policy retry");
+        Database helper=new Database(app);
+        try{
+            ContentValues values=new ContentValues();values.put("retry_after",retryAfter);
+            return helper.getWritableDatabase().update("sha_rating_policy_dirty",values,"sequence=?",new String[]{Long.toString(sequence)})==1;
         }finally{helper.close();}
     }
 

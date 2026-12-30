@@ -55,7 +55,17 @@ internal data class NexusCloudPreviewSource(
     fun hasDurable(c:Context,includeLinked:Boolean=true):Boolean{
         if(!FgTeraboxClient.retainedScopeActive(c,scope)||
             (textPage||linkedModel)&&modified<=0||textPage&&checksum==null)return false
-        return keys(if(includeLinked)linked(c)else null).any{FgDerivedPreviewCache.hasVerifiedDurable(c,it)}
+        return keys(if(includeLinked)linked(c)else null).any{identity->
+            if(!FgDerivedPreviewCache.hasVerifiedDurable(c,identity))false
+            else if(kind=="visible"&&FgRounderVideoPreviews.isVideo(path)){
+                // A syntactically intact old WebP can still contain a black/
+                // rejected poster. Use the same real frame predicate as the
+                // original producer; invalid derived pixels cannot close
+                // pending coverage merely because their hash is intact.
+                FgDerivedPreviewCache.loadValidated(c,identity,null,false){valid(it)}!=null&&
+                    FgDerivedPreviewCache.hasVerifiedDurable(c,identity)
+            }else true
+        }
     }
     fun durable(c:Context):Bitmap?{
         if(!FgTeraboxClient.retainedScopeActive(c,scope)||

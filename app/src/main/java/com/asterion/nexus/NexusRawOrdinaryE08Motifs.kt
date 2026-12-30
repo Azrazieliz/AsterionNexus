@@ -65,6 +65,22 @@ internal object NexusRawOrdinaryE08Motifs {
         db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_raw_contrast_retry(scope TEXT NOT NULL,basis TEXT NOT NULL,
             image INTEGER NOT NULL,due INTEGER NOT NULL,PRIMARY KEY(scope,basis,image)) WITHOUT ROWID""")
         db.execSQL("CREATE INDEX IF NOT EXISTS nx_e08_raw_contrast_retry_due ON nx_e08_raw_contrast_retry(scope,basis,due,image)")
+        // A newly independently qualified raw motif can learn from the
+        // already acquired earlier source projections. No full-original
+        // replay, and no one-time source frontier that permanently misses
+        // knowledge created later.
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_raw_mode_contrast_work(scope TEXT NOT NULL,basis TEXT NOT NULL,id TEXT NOT NULL,
+            after_image INTEGER NOT NULL DEFAULT 0,ceiling INTEGER NOT NULL DEFAULT -1,due INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(scope,basis,id)) WITHOUT ROWID""")
+        db.execSQL("CREATE INDEX IF NOT EXISTS nx_e08_raw_mode_contrast_due ON nx_e08_raw_mode_contrast_work(scope,basis,due,id)")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_raw_mode_seed(scope TEXT NOT NULL,basis TEXT NOT NULL,
+            after_id TEXT NOT NULL DEFAULT '',complete INTEGER NOT NULL DEFAULT 0,turn INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(scope,basis)) WITHOUT ROWID""")
+        db.execSQL("""CREATE TRIGGER IF NOT EXISTS nx_e08_raw_new_mode_contrast AFTER UPDATE OF held ON nx_e08_raw_motif
+            WHEN OLD.held IS NULL AND NEW.held IS NOT NULL BEGIN
+            INSERT OR IGNORE INTO nx_e08_raw_mode_contrast_work(scope,basis,id,due) VALUES(NEW.scope,NEW.basis,NEW.id,CAST(strftime('%s','now') AS INTEGER)*1000); END""")
+        db.execSQL("CREATE INDEX IF NOT EXISTS nx_e08_raw_motif_partition_image ON nx_e08_raw_motif_source_band(scope,basis,partition,image)")
+
         // No source labels are copied or guessed. Current exact source
         // publisher and explicit owner evidence are resolved on use.
     }
@@ -352,6 +368,89 @@ internal object NexusRawOrdinaryE08Motifs {
         if(retry==null)db.execSQL("INSERT OR REPLACE INTO nx_e08_raw_contrast_frontier VALUES(?,?,?)",arrayOf(scope,b.key,next))
         return true
     }
+    private fun seedOlderModes(db:SQLiteDatabase,scope:String,basis:String):Boolean{
+        db.execSQL("INSERT OR IGNORE INTO nx_e08_raw_mode_seed(scope,basis) VALUES(?,?)",arrayOf(scope,basis))
+        val state=db.rawQuery("SELECT after_id,complete FROM nx_e08_raw_mode_seed WHERE scope=? AND basis=?",arrayOf(scope,basis))
+            .use{r->check(r.moveToFirst());r.getString(0) to (r.getInt(1)!=0)}
+        if(state.second)return false
+        val ids=db.rawQuery("""SELECT id FROM nx_e08_raw_motif WHERE scope=? AND basis=? AND held IS NOT NULL AND id>?
+            ORDER BY id LIMIT 16""",arrayOf(scope,basis,state.first)).use{r->buildList{while(r.moveToNext())add(r.getString(0))}}
+        db.beginTransactionNonExclusive();try{
+            for(id in ids)db.execSQL("INSERT OR IGNORE INTO nx_e08_raw_mode_contrast_work(scope,basis,id,due) VALUES(?,?,?,?)",arrayOf(scope,basis,id,System.currentTimeMillis()))
+            db.execSQL("UPDATE nx_e08_raw_mode_seed SET after_id=?,complete=? WHERE scope=? AND basis=?",
+                arrayOf(ids.lastOrNull()?:state.first,if(ids.size<16)1 else 0,scope,basis))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        return true
+    }
+    private data class ModeBackfill(val id:String,val after:Int,val high:Int)
+    private fun modeContrastBackfill(c:Context,db:SQLiteDatabase,scope:String,b:Basis,signal:CancellationSignal):Boolean{
+        val seeded=seedOlderModes(db,scope,b.key)
+        val work=db.rawQuery("""SELECT id,after_image,ceiling FROM nx_e08_raw_mode_contrast_work
+            WHERE scope=? AND basis=? AND due<=? ORDER BY due,id LIMIT 1""",
+            arrayOf(scope,b.key,System.currentTimeMillis().toString())).use{r->
+            if(r.moveToFirst())ModeBackfill(r.getString(0),r.getInt(1),r.getInt(2))else null}?:return seeded
+        val m=mode(db,scope,b.key,work.id)
+        fun retire(){db.delete("nx_e08_raw_mode_contrast_work","scope=? AND basis=? AND id=?",arrayOf(scope,b.key,work.id))}
+        if(m==null||m.held==null){retire();return true}
+        if(!liveMode(c,db,scope,b.key,m,true,signal)){
+            db.execSQL("UPDATE nx_e08_raw_mode_contrast_work SET due=? WHERE scope=? AND basis=? AND id=?",
+                arrayOf(System.currentTimeMillis()+30L*60_000L,scope,b.key,work.id));return seeded
+        }
+        val high=if(work.high>=0)work.high else db.rawQuery("""SELECT COALESCE(MAX(image),0) FROM nx_e08_raw_motif_projection
+            WHERE scope=? AND basis=? AND done=1""",arrayOf(scope,b.key)).use{r->r.moveToFirst();r.getInt(0)}
+        if(work.high<0)db.execSQL("UPDATE nx_e08_raw_mode_contrast_work SET ceiling=? WHERE scope=? AND basis=? AND id=?",
+            arrayOf(high,scope,b.key,work.id))
+        val near=java.util.TreeSet<Int>()
+        val keys=common.bands(m.model.getString("direction"))
+        // Exact union of indexed related projections, one work page at a
+        // time. Every prior related source up to the frozen frontier can be
+        // reached, rather than permanently selecting eight per hash bucket.
+        for(partition in listOf("held","study"))for((band,bucket) in keys){
+            signal.throwIfCanceled()
+            db.rawQuery("""SELECT image FROM nx_e08_raw_motif_source_band WHERE scope=? AND basis=? AND partition=?
+                AND band=? AND bucket=? AND image>? AND image<=? ORDER BY image LIMIT 8""",
+                arrayOf(scope,b.key,partition,band.toString(),bucket.toString(),work.after.toString(),high.toString()),signal)
+                .use{r->while(r.moveToNext()){near.add(r.getInt(0));if(near.size>8)near.pollLast()}}
+        }
+        val controls=linkedSetOf<Int>()
+        // A deterministic distributed comparison sample per locality page,
+        // not a claimed census of all negative examples. Independent held
+        // and study evidence use current actual partitions.
+        if(high>0){
+            val pivot=(p.digest("raw-mode-contrast:"+work.id+":"+work.after).substring(0,8).toLong(16)%high.toLong()+1L).toInt()
+            for(partition in listOf("held","study")){
+                val sampled=linkedSetOf<Int>()
+                for((op,edge) in listOf(">=" to pivot,"<" to pivot)){
+                    if(sampled.size>=3)break
+                    db.rawQuery("""SELECT DISTINCT image FROM nx_e08_raw_motif_source_band
+                        WHERE scope=? AND basis=? AND partition=? AND image $op ? AND image<=? ORDER BY image LIMIT ?""",
+                        arrayOf(scope,b.key,partition,edge.toString(),high.toString(),(3-sampled.size).toString()),signal)
+                        .use{r->while(r.moveToNext())sampled.add(r.getInt(0))}
+                }
+                controls.addAll(sampled)
+            }
+        }
+        try{
+            NexusPhoneBudget.exclusive(c,signal){
+                for(id in (near+controls).distinct()){
+                    signal.throwIfCanceled()
+                    val source=projection(db,scope,b.key,id)?.takeIf{it.done}?:continue
+                    if(!independent(source.pin,m)||!permitted(c,setOf(source.sample.sha),signal))continue
+                    if(db.rawQuery("SELECT 1 FROM nx_e08_raw_contrast WHERE scope=? AND basis=? AND id=? AND image=? AND pin_digest=?",
+                            arrayOf(scope,b.key,m.id,id.toString(),p.digest(source.pin))).use{it.moveToFirst()})continue
+                    if(!liveMode(c,db,scope,b.key,m,true,signal))throw IllegalStateException("Exact contrast mode changed")
+                    val observed=observe(c,b,source.wire(),source.pin.getString("partition"),listOf(m),signal)
+                    retainContrast(c,db,scope,b,source,listOf(m),observed,signal)
+                }
+            }
+            if(near.size<8)retire() else db.execSQL("UPDATE nx_e08_raw_mode_contrast_work SET after_image=?,due=? WHERE scope=? AND basis=? AND id=?",
+                arrayOf(near.last(),System.currentTimeMillis(),scope,b.key,work.id))
+        }catch(cancel:OperationCanceledException){throw cancel}
+        catch(_:Exception){signal.throwIfCanceled();db.execSQL("UPDATE nx_e08_raw_mode_contrast_work SET due=? WHERE scope=? AND basis=? AND id=?",
+            arrayOf(System.currentTimeMillis()+30L*60_000L,scope,b.key,work.id))}
+        return true
+    }
     /** Actual whole-source metadata, not local subject labels. Owner
      * evidence is a current explicitly resolved sole subject plus its exact
      * native association; absent tags/ownership never become a judgement. */
@@ -424,8 +523,16 @@ internal object NexusRawOrdinaryE08Motifs {
         val b=select(c,db,scope)?:return@use false
         val recovered=recoverRoster(c,db,scope)
         seed(db,scope,b)
+        db.execSQL("INSERT OR IGNORE INTO nx_e08_raw_mode_seed(scope,basis) VALUES(?,?)",arrayOf(scope,b.key))
+        val turn=db.rawQuery("SELECT turn FROM nx_e08_raw_mode_seed WHERE scope=? AND basis=?",arrayOf(scope,b.key))
+            .use{r->check(r.moveToFirst());r.getInt(0)}
+        // Do not starve earlier-source backfill behind millions of fresh
+        // samples, or starve those samples behind mature motifs.
+        db.execSQL("UPDATE nx_e08_raw_mode_seed SET turn=? WHERE scope=? AND basis=?",arrayOf(1-turn,scope,b.key))
+        if(turn==1&&modeContrastBackfill(c,db,scope,b,signal))return@use true
         val image=db.rawQuery("SELECT image FROM nx_e08_raw_motif_pending WHERE scope=? AND basis=? AND due<=? ORDER BY due,image LIMIT 1",
-            arrayOf(scope,b.key,System.currentTimeMillis().toString())).use{if(it.moveToFirst())it.getInt(0)else null}?:return@use (try{contrastBackfill(c,db,scope,b,signal)}catch(cancel:OperationCanceledException){throw cancel}
+            arrayOf(scope,b.key,System.currentTimeMillis().toString())).use{if(it.moveToFirst())it.getInt(0)else null}?:return@use (try{if(turn!=1&&modeContrastBackfill(c,db,scope,b,signal))true else contrastBackfill(c,db,scope,b,signal)}
+            catch(cancel:OperationCanceledException){throw cancel}
             catch(_:Exception){signal.throwIfCanceled();false})||recovered
         fun finish(){
             db.execSQL("DELETE FROM nx_e08_raw_motif_pending WHERE scope=? AND basis=? AND image=?",arrayOf(scope,b.key,image))

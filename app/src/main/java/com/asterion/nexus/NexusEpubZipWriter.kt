@@ -16,12 +16,16 @@ import java.util.zip.ZipEntry
  * A complete independent output member readback is still compulsory.
  */
 internal class NexusEpubZipWriter(private val work:File,private val source:String,private val revision:String,
-                                  private val total:Int,private val parts:Int,private val stop:()->Boolean):Closeable{
-    private val schema="nexus.epub-paged-assembly/1"
-    val file=File(work,"edition.epub.assembling")
-    private val directoryFile=File(work,"edition.epub.directory.assembling")
-    private val proofFile=File(work,"edition.epub.source-proof.assembling")
-    private val journal=AtomicFile(File(work,"epub-assembly.json"))
+                                  private val total:Int,private val parts:Int,private val stop:()->Boolean,
+                                  private val generated:Boolean):Closeable{
+    constructor(work:File,source:String,revision:String,total:Int,parts:Int,stop:()->Boolean):
+        this(work,source,revision,total,parts,stop,false)
+    private val schema=if(generated)"nexus.generated-zip-paged-assembly/1" else "nexus.epub-paged-assembly/1"
+    private val prefix=if(generated)"generated.edition" else "edition.epub"
+    val file=File(work,prefix+".assembling")
+    private val directoryFile=File(work,prefix+".directory.assembling")
+    private val proofFile=File(work,prefix+".source-proof.assembling")
+    private val journal=AtomicFile(File(work,if(generated)"generated-zip-assembly.json"else "epub-assembly.json"))
     private var main:RandomAccessFile?=null
     private var directory:RandomAccessFile?=null
     private var proof:RandomAccessFile?=null
@@ -32,9 +36,11 @@ internal class NexusEpubZipWriter(private val work:File,private val source:Strin
     var completed=false;private set
     private var savedEntries=0L
     private var savedBytes=0L
+    private var centralOffset=-1L
+    private var directoryCopied=0L
     val hasFirst get()=entries>0L
     init{
-        require(total>0&&parts>0&&parts<=total)
+        require(total>0&&parts>0&&parts<=total&&(!generated||parts==total))
         val retained=readJournal()
         try{
             main=RandomAccessFile(file,"rw");directory=RandomAccessFile(directoryFile,"rw");proof=RandomAccessFile(proofFile,"rw")
@@ -49,6 +55,7 @@ internal class NexusEpubZipWriter(private val work:File,private val source:Strin
             p.setLength(state?.getLong("proofBytes")?:0);p.seek(p.length())
             if(state!=null){
                 cursor=state.getInt("cursor");entries=state.getLong("entries");chain=state.getString("chain");completed=state.getBoolean("complete")
+                centralOffset=state.optLong("centralOffset",-1L);directoryCopied=state.optLong("directoryCopied",0L)
             }
             savedEntries=entries;savedBytes=m.length()
         }catch(error:Throwable){close();throw error}
@@ -62,10 +69,19 @@ internal class NexusEpubZipWriter(private val work:File,private val source:Strin
             val row=JSONObject(String(bytes,0,n,Charsets.UTF_8))
             val at=row.getInt("cursor");val count=row.getLong("entries");val complete=row.getBoolean("complete")
             val m=row.getLong("archiveBytes");val d=row.getLong("directoryBytes");val p=row.getLong("proofBytes")
+            val central=row.optLong("centralOffset",-1L);val copied=row.optLong("directoryCopied",0L)
             require(row.getString("schema")==schema&&row.getString("source")==source&&row.getString("revision")==revision&&
                 row.getInt("total")==total&&row.getInt("parts")==parts&&at in 0..total&&count in 1L..total.toLong()&&
-                count in at.toLong()..at.toLong()+1L&&row.getString("chain").matches(Regex("[0-9a-f]{64}"))&&m>0&&d>0&&p>=0&&
+                (if(generated)count==at.toLong() else count in at.toLong()..at.toLong()+1L)&&
+                row.getString("chain").matches(Regex("[0-9a-f]{64}"))&&m>0&&d>0&&p>=0&&
                 (!complete||at==total&&count==total.toLong()))
+            if(generated){
+                require(copied in 0..d)
+                if(central>=0){
+                    require(at==total&&count==total.toLong()&&central>0&&m>=Math.addExact(central,copied)&&
+                        (if(complete)copied==d&&m>Math.addExact(central,copied) else m==Math.addExact(central,copied)))
+                }else require(!complete&&copied==0L)
+            }else require(central==-1L&&copied==0L)
             row
         }
     }catch(e:InterruptedIOException){throw e}catch(e:Exception){null}
@@ -131,7 +147,7 @@ internal class NexusEpubZipWriter(private val work:File,private val source:Strin
         entries=Math.addExact(entries,1)
     }
     fun first(){
-        require(!hasFirst&&cursor==0)
+        require(!generated&&!hasFirst&&cursor==0)
         val bytes="application/epub+zip".toByteArray(Charsets.US_ASCII)
         member("mimetype",ZipEntry.STORED,bytes.size.toLong(),bytes.size.toLong(),null){it.write(bytes)}
         checkpoint(true)
@@ -142,21 +158,47 @@ internal class NexusEpubZipWriter(private val work:File,private val source:Strin
     }
     private fun nextChain(previous:String,row:String)=NexusLorePolicy.digest(previous+"\n"+row)
     fun source(entry:NexusZipExtraction.PagedEntry,sha:String,copy:(OutputStream)->Unit){
-        require(entry.ordinal()==cursor&&entry.originalPath()!="mimetype")
+        require(!generated&&entry.ordinal()==cursor&&entry.originalPath()!="mimetype")
         member(entry.originalPath(),entry.method(),entry.length(),entry.packed(),entry.crc(),copy)
         val row=record(entry,sha)
         append(checkNotNull(proof),(row+"\n").toByteArray(Charsets.UTF_8));chain=nextChain(chain,row)
         advance()
     }
     fun translated(entry:NexusZipExtraction.PagedEntry,length:Long,copy:(OutputStream)->Unit){
-        require(entry.ordinal()==cursor&&entry.originalPath()!="mimetype")
+        require(!generated&&entry.ordinal()==cursor&&entry.originalPath()!="mimetype")
         // Store only newly translated markup; existing compressed media
         // payload stays compression-identical to the verified source.
         member(entry.originalPath(),ZipEntry.STORED,length,length,null,copy)
         advance()
     }
     fun skipMimetype(entry:NexusZipExtraction.PagedEntry){
-        require(hasFirst&&entry.ordinal()==cursor&&entry.originalPath()=="mimetype")
+        require(!generated&&hasFirst&&entry.ordinal()==cursor&&entry.originalPath()=="mimetype")
+        advance()
+    }
+    /** Generated EPUB/ZIP member from an exact sealed source or output
+     * receipt. Unlike source mode the caller supplies every member, including
+     * EPUB's first STORED mimetype. The plan revision must commit to the
+     * entire ordered roster before opening this writer. No partial member
+     * can advance cursor or its checkpointed proof chain. */
+    fun generated(index:Int,name:String,length:Long,sha:String,copy:(OutputStream)->Unit){
+        require(generated&&index==cursor&&index in 0 until total&&!completed&&centralOffset<0&&length>=0&&
+            sha.matches(Regex("[0-9a-f]{64}"))&&name.isNotEmpty()&&
+            !name.startsWith("/")&&!name.contains('\\')&&!name.contains('\u0000')&&
+            name.split('/').all{it.isNotEmpty()&&it!="."&&it!=".."})
+        val digest=MessageDigest.getInstance("SHA-256")
+        member(name,ZipEntry.STORED,length,length,null){target->
+            val checked=object:OutputStream(){
+                override fun write(value:Int)=write(byteArrayOf(value.toByte()),0,1)
+                override fun write(bytes:ByteArray,off:Int,n:Int){
+                    target.write(bytes,off,n);digest.update(bytes,off,n)
+                }
+            }
+            copy(checked)
+            if(digest.digest().joinToString(""){"%02x".format(it.toInt()and 255)}!=sha)
+                throw IOException("Generated archive member differs from its sealed digest")
+        }
+        val row=index.toString()+"\t"+length+"\t"+sha+"\t"+name
+        append(checkNotNull(proof),(row+"\n").toByteArray(Charsets.UTF_8));chain=nextChain(chain,row)
         advance()
     }
     private fun advance(){
@@ -170,7 +212,9 @@ internal class NexusEpubZipWriter(private val work:File,private val source:Strin
         val row=JSONObject().put("schema",schema).put("source",source).put("revision",revision)
             .put("total",total).put("parts",parts).put("cursor",cursor).put("entries",entries)
             .put("archiveBytes",m.length()).put("directoryBytes",d.length()).put("proofBytes",p.length())
-            .put("chain",chain).put("complete",completed)
+            .put("chain",chain).put("complete",completed).apply{
+                if(generated){put("centralOffset",centralOffset);put("directoryCopied",directoryCopied)}
+            }
         val stream=journal.startWrite()
         try{stream.write(row.toString().toByteArray(Charsets.UTF_8));journal.finishWrite(stream)}
         catch(e:Throwable){journal.failWrite(stream);throw e}
@@ -182,9 +226,20 @@ internal class NexusEpubZipWriter(private val work:File,private val source:Strin
         require(cursor==total&&entries==total.toLong())
         checkpoint(true)
         val m=checkNotNull(main);val d=checkNotNull(directory)
-        val offset=m.filePointer;val directoryBytes=d.length();d.seek(0)
+        val directoryBytes=d.length()
+        if(generated&&centralOffset<0){centralOffset=m.filePointer;directoryCopied=0;checkpoint(true)}
+        val offset=if(generated)centralOffset else m.filePointer
+        if(generated)check(m.filePointer==Math.addExact(offset,directoryCopied))
+        d.seek(if(generated)directoryCopied else 0)
         val block=ByteArray(65536)
-        while(true){active();val n=d.read(block);if(n<0)break;if(n==0)throw EOFException("EPUB directory made no progress");append(m,block,0,n)}
+        while(true){
+            active();val n=d.read(block);if(n<0)break;if(n==0)throw EOFException("Archive directory made no progress");append(m,block,0,n)
+            if(generated){
+                directoryCopied=Math.addExact(directoryCopied,n.toLong())
+                if(m.length()-savedBytes>=32L*1024*1024)checkpoint(true)
+            }
+        }
+        if(generated){check(directoryCopied==directoryBytes);checkpoint(true)}
         if(entries>=65535||offset>=u32||directoryBytes>=u32){
             val end=m.filePointer
             append(m,header(56){
@@ -222,10 +277,27 @@ internal class NexusEpubZipWriter(private val work:File,private val source:Strin
         fun finish(){check(input.read()==-1&&chain==expected){"EPUB source proof chain changed"}}
         override fun close(){input.close()}
     }
-    fun proofs():SourceProofs{check(completed);return SourceProofs(proofFile.bufferedReader(Charsets.UTF_8),chain)}
+    fun proofs():SourceProofs{check(completed&&!generated);return SourceProofs(proofFile.bufferedReader(Charsets.UTF_8),chain)}
+    /** Verify the exact recovered generated member ledger against the
+     * already committed external plan. Output bytes still require independent
+     * archive/Reader reopening by the caller. */
+    class GeneratedProofs(private val input:BufferedReader,private val expected:String):Closeable{
+        private var chain="0".repeat(64)
+        fun member(index:Int,name:String,length:Long,sha:String){
+            val row=index.toString()+"\t"+length+"\t"+sha+"\t"+name
+            val chars=CharArray(row.length+1);var at=0
+            while(at<chars.size){val n=input.read(chars,at,chars.size-at);if(n<=0)throw EOFException("Generated member proof missing");at+=n}
+            check(String(chars)==row+"\n"){"Generated member proof changed"}
+            chain=NexusLorePolicy.digest(chain+"\n"+row)
+        }
+        fun finish(){check(input.read()==-1&&chain==expected){"Generated member proof chain changed"}}
+        override fun close(){input.close()}
+    }
+    fun generatedProofs():GeneratedProofs{check(completed&&generated);return GeneratedProofs(proofFile.bufferedReader(Charsets.UTF_8),chain)}
     fun promote(destination:File):File{
         check(completed);active();close()
-        require(destination.parentFile==work&&destination.name in setOf("edition.epub","english.epub"))
+        require(destination.parentFile==work&&(if(generated)destination.name.endsWith(".epub")||destination.name.endsWith(".zip")
+            else destination.name in setOf("edition.epub","english.epub")))
         if(destination.exists()&&!destination.delete()||!file.renameTo(destination))throw IOException("Cannot retain independently verified EPUB")
         journal.delete();directoryFile.delete();proofFile.delete()
         return destination

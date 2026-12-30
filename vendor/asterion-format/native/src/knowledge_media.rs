@@ -539,6 +539,7 @@ fn bilinear(x:f64,y:f64,w:usize,h:usize,value:impl Fn(usize)->f64)->f64{
 
 #[path="knowledge_motion_warp.rs"]mod warp;
 #[path="knowledge_motion_adaptive_retime.rs"]mod adaptive_retime;
+pub(crate) use adaptive_retime::DesiredClock;
 #[path="knowledge_motion_directional.rs"]mod directional;
 
 // Coalesce evidence before retiming. Sequential warps would change the
@@ -619,7 +620,7 @@ pub(crate) fn scene_motion(rows:&[&Value],b:&mut Budget<'_>)->Result<(u32,Vec<[f
 }
 
 #[path="knowledge_motion_window.rs"]mod window;
-pub(crate) use window::{animation_plate,retime_window_with_policy,retime_window_with_loader,retime_regional_pages,retime_regional_adaptive_pages,finite_adaptive_extent,motion_window_bounds};
+pub(crate) use window::{animation_plate,retime_window_with_policy,retime_window_with_loader,retime_regional_pages,retime_regional_adaptive_pages,cyclic_adaptive_clock,finite_adaptive_extent,motion_window_bounds};
 
 pub(crate) fn animation(mut tensor:Value,models:&Value,b:&mut Budget<'_>)->Result<Value>{
     if models.is_null(){return Ok(tensor)}

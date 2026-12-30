@@ -3,7 +3,7 @@
 //! hypothesis. The recipient's own visible pixels and reciprocal checks
 //! decide its motion, never the donor's identity or an invented dense field.
 use super::*;
-type XY=[f64;2];
+pub(crate) type XY=[f64;2];
 
 pub(super) struct Clock<'a>{bank:&'a RasterAnchors,first:u64,num:u64,den:u64,cyclic:bool,interval_start:usize,interval_total:usize}
 impl<'a> Clock<'a>{
@@ -75,6 +75,48 @@ impl<'a> Clock<'a>{
         Ok(Some((rest,rows)))
     }
 }
+pub(crate) trait DesiredClock{
+    fn candidates(&self)->Result<usize>;
+    fn desired(&self,index:usize,frames:usize,b:&mut Budget<'_>)->Result<Option<(XY,Vec<XY>)>>;
+    fn witness(&self)->Value;
+}
+impl DesiredClock for Clock<'_>{
+    fn candidates(&self)->Result<usize>{Clock::candidates(self)}
+    fn desired(&self,index:usize,frames:usize,b:&mut Budget<'_>)->Result<Option<(XY,Vec<XY>)>>{Clock::desired(self,index,frames,b)}
+    fn witness(&self)->Value{json!({"firstProjectFrame":self.first,"sourceIntervalNumerator":self.num,"sourceIntervalDenominator":self.den,
+        "verifiedPeriodicPaths":self.cyclic})}
+}
+pub(crate) struct CyclicPagedClock<'a>{
+    first:u64,num:u64,den:u64,count:u64,paths:usize,extent:[i32;2],
+    origin:&'a dyn Fn(usize,&mut Budget<'_>)->Result<[i32;2]>,
+    control:&'a dyn Fn(usize,usize,&mut Budget<'_>)->Result<[i64;2]>,
+}
+impl<'a> CyclicPagedClock<'a>{
+    pub(super) fn new(first:u64,num:u64,den:u64,count:u64,paths:usize,extent:[i32;2],
+        origin:&'a dyn Fn(usize,&mut Budget<'_>)->Result<[i32;2]>,
+        control:&'a dyn Fn(usize,usize,&mut Budget<'_>)->Result<[i64;2]>)->Result<Self>{
+        if num==0||den==0||count<3||paths==0||extent.iter().any(|n|*n<=0){return Err("E_CLOCK: exact paged cyclic source".into())}
+        Ok(Self{first,num,den,count,paths,extent,origin,control})
+    }
+}
+impl DesiredClock for CyclicPagedClock<'_>{
+    fn candidates(&self)->Result<usize>{Ok(self.paths)}
+    fn desired(&self,index:usize,frames:usize,b:&mut Budget<'_>)->Result<Option<(XY,Vec<XY>)>>{
+        if frames<2{return Ok(None)}
+        let origin=(self.origin)(index,b)?;
+        let sample=|tick:u64,b:&mut Budget<'_>|->Result<XY>{
+            let cell=usize::try_from(tick/self.den%self.count)?;let frac=(tick%self.den)as f64/self.den as f64;
+            let a=(self.control)(index,cell,b)?;let z=(self.control)(index,cell+1,b)?;
+            Ok(std::array::from_fn(|axis|(origin[axis]as f64+
+                ((1.-frac)*a[axis]as f64+frac*z[axis]as f64)*0.5)/self.extent[axis]as f64))
+        };
+        let tick=|i:usize|self.first.checked_add(i as u64).and_then(|n|n.checked_mul(self.num)).ok_or("E_LIMIT: exact adaptive Motion original clock");
+        let rest=sample(tick(0)?,b)?;let mut prior=rest;let mut rows=Vec::new();rows.try_reserve_exact(frames-1)?;
+        for i in 1..frames{b.charge(32,0)?;let point=sample(tick(i)?,b)?;rows.push(sub(point,prior));prior=point;}
+        Ok(Some((rest,rows)))
+    }
+    fn witness(&self)->Value{json!({"firstProjectFrame":self.first,"sourceIntervalNumerator":self.num,"sourceIntervalDenominator":self.den,"verifiedPeriodicPaths":true})}
+}
 fn sub(a:XY,z:XY)->XY{[a[0]-z[0],a[1]-z[1]]}
 fn length(v:XY)->f64{v[0].hypot(v[1])}
 fn loss(a:XY,z:XY)->f64{
@@ -113,7 +155,7 @@ fn partition_support(traces:&[Trace],group:usize)->bool{
     false
 }
 fn optional(e:&dyn std::error::Error)->bool{["E_BUDGET","E_RESOURCE","E_LIMIT"].iter().any(|p|e.to_string().starts_with(p))}
-pub(super) fn align(clock:&Clock<'_>,source:&warp::Surface<'_>,w:usize,h:usize,t:usize,
+pub(super) fn align(clock:&dyn DesiredClock,source:&warp::Surface<'_>,w:usize,h:usize,t:usize,
     baseline:&[f64],gain:f64,available:u64,b:&mut Budget<'_>)->Result<Option<Alignment>>{
     let candidates=clock.candidates()?;if candidates==0{return Ok(None);}
     let pixels=w.checked_mul(h).ok_or("E_LIMIT: adaptive target raster")?;let plane=pixels.checked_mul(t).ok_or("E_LIMIT: adaptive target clock")?;
@@ -159,8 +201,7 @@ pub(super) fn align(clock:&Clock<'_>,source:&warp::Surface<'_>,w:usize,h:usize,t
     let resident=(traces.len()as u64).checked_mul(t as u64).and_then(|v|v.checked_mul(192))
         .and_then(|v|v.checked_add(traces.len()as u64*9*128)).ok_or("E_LIMIT: adaptive recipient bank and local hint workspace")?;
     let bank=(0..t-1).map(|i|traces.iter().map(|trace|trace.observed[i]).collect::<Vec<_>>()).collect::<Vec<_>>();
-    let mut proof=json!({"schema":"asterion.e04-adaptive-original-local-alignment/1","sourceClock":{
-        "firstProjectFrame":clock.first,"sourceIntervalNumerator":clock.num,"sourceIntervalDenominator":clock.den,"verifiedPeriodicPaths":clock.cyclic},
+    let mut proof=json!({"schema":"asterion.e04-adaptive-original-local-alignment/1","sourceClock":clock.witness(),
         "attemptedSourceLocations":attempted,"unsupportedOrIncompleteLocations":unsupported,"duplicateRecipientOpeningLocations":duplicates,
         "completeActualRecipientTracks":traces.len(),"admittedRecipientRegistrationHints":traces.len()*(t-1),
         "actualRecipientReciprocalPixels":true,"recipientCoordinateAssociationOnly":true,"semanticIdentityEstablished":false,

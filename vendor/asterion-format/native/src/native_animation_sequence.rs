@@ -90,6 +90,77 @@ fn regional_energy(track:&RegionalTrack)->f64{
     libm::sqrt(energy/n as f64)
 }
 
+struct CyclicMaterialReader{
+    source:super::PackageSnapshot,resource:Value,plan:Option<super::ResourceReadPlan>,
+    bytes:u64,path_bytes:u64,count:u64,paths:usize,extent:[i32;2],page:Vec<u8>,start:u64,
+    scan:Option<Sha256>,held:u64,_memory:super::memory::Reservation,
+}
+impl CyclicMaterialReader{
+    fn raw<const N:usize>(&mut self,at:u64,b:&mut Budget<'_>)->Result<[u8;N]>{
+        if at.checked_add(N as u64).is_none_or(|n|n>self.bytes){return Err("E_RANGE: cyclic material source record".into())}
+        let mut output=[0u8;N];let mut done=0usize;
+        while done<N{
+            let pos=at+done as u64;let first=pos/(1<<20)*(1<<20);
+            if first!=self.start{
+                b.check()?;let end=first+(self.bytes-first).min(1<<20);
+                self.page=match self.plan.as_ref(){Some(plan)=>plan.read(first,end,b),None=>super::read_resource(&self.source,&self.resource,first,end,b)}?;
+                if self.page.len()as u64!=end-first{return Err("E_INTEGRITY: exact cyclic material page".into())}
+                if let Some(hash)=self.scan.as_mut(){hash.update(&self.page);}
+                self.start=first;
+            }
+            let offset=(pos-first)as usize;let n=(N-done).min(self.page.len()-offset);
+            output[done..done+n].copy_from_slice(&self.page[offset..offset+n]);done+=n;
+        }
+        Ok(output)
+    }
+    fn base(&self,path:usize)->Result<u64>{
+        if path>=self.paths{return Err("E_RANGE: cyclic material path".into())}
+        (path as u64).checked_mul(self.path_bytes).ok_or_else(||"E_LIMIT: cyclic material path offset".into())
+    }
+    fn header(&mut self,path:usize,b:&mut Budget<'_>)->Result<[u8;88]>{self.raw(self.base(path)?,b)}
+    fn origin(&mut self,path:usize,b:&mut Budget<'_>)->Result<[i32;2]>{
+        let h=self.raw::<8>(self.base(path)?,b)?;Ok([i32::from_le_bytes(h[..4].try_into()?),i32::from_le_bytes(h[4..].try_into()?)])
+    }
+    fn sample(&mut self,path:usize,frame:usize,b:&mut Budget<'_>)->Result<([i64;2],f64)>{
+        if frame as u64>self.count{return Err("E_RANGE: cyclic source control".into())}
+        let at=self.base(path)?.checked_add(88).and_then(|n|n.checked_add((frame as u64).checked_mul(24)?)).ok_or("E_LIMIT: cyclic control offset")?;
+        let row=self.raw::<24>(at,b)?;
+        Ok(([i64::from_le_bytes(row[..8].try_into()?),i64::from_le_bytes(row[8..16].try_into()?)],f64::from_le_bytes(row[16..].try_into()?)))
+    }
+    fn verify(&mut self,expected:&str,b:&mut Budget<'_>)->Result<()>{
+        self.scan=Some(Sha256::new());self.start=u64::MAX;
+        let mut origins=std::collections::BTreeSet::new();
+        let count=usize::try_from(self.count)?;
+        for path in 0..self.paths{
+            b.check()?;let header=self.header(path,b)?;
+            let origin=[i32::from_le_bytes(header[..4].try_into()?),i32::from_le_bytes(header[4..8].try_into()?)];
+            let displacement=[f64::from_le_bytes(header[72..80].try_into()?),f64::from_le_bytes(header[80..88].try_into()?)];
+            if !origins.insert(origin)||header[8..40]!=header[40..72]||displacement.iter().any(|n|!n.is_finite()||n.abs()>0.25){
+                return Err("E_INTEGRITY: exact cyclic opening anchor and material seam".into())
+            }
+            let mut previous=[0i64;2];
+            for i in 0..=count{
+                b.charge(1,0)?;let (point,margin)=self.sample(path,i,b)?;
+                if (i==0||i==count)&&point!=[0,0]||i<count&&(!margin.is_finite()||margin<=0.)||i==count&&margin.to_bits()!=0{
+                    return Err("E_INTEGRITY: complete cyclic material control and reciprocal margin".into())
+                }
+                for axis in 0..2{
+                    let pos=(origin[axis]as i64).checked_mul(2).and_then(|n|n.checked_add(point[axis])).ok_or("E_LIMIT: cyclic original coordinate")?;
+                    if pos<0||pos>=2*self.extent[axis]as i64||
+                        i>0&&point[axis].checked_sub(previous[axis]).is_none_or(|n|n.unsigned_abs()>self.extent[axis]as u64/2)||
+                        i==1&&(displacement[axis]*2.*self.extent[axis]as f64-point[axis]as f64).abs()>1e-8{
+                        return Err("E_INTEGRITY: exact cyclic material source path".into())
+                    }
+                }
+                previous=point;
+            }
+        }
+        if format!("{:x}",self.scan.take().ok_or("E_INTEGRITY: cyclic material source hash")?.finalize())!=expected{
+            return Err("E_INTEGRITY: complete signed cyclic material source".into())
+        }
+        Ok(())
+    }
+}
 impl NativeSession{
     pub(crate) fn retained_rig_cycle_law(&self,q:&Value,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<(Vec<u8>,Value)>{
         let memory=self.available_memory()?.min(b.limits.memory_bytes);
@@ -527,6 +598,47 @@ impl NativeSession{
         bank.validate_finite_window()?;
         Ok(Some((start,bank,reservations,held)))
     }
+    fn open_animation_cyclic(&self,source:super::PackageSnapshot,binding:&Value,b:&mut Budget<'_>)->Result<CyclicMaterialReader>{
+        let pin=&binding["cyclicAdaptivePaths"];
+        let count=pin["intervals"].as_u64().filter(|n|*n>=3).ok_or("E_TYPE: cyclic original interval count")?;
+        let paths=usize::try_from(pin["paths"].as_u64().filter(|n|*n>0).ok_or("E_TYPE: cyclic material path count")?)?;
+        let path_bytes=count.checked_add(1).and_then(|n|n.checked_mul(24)).and_then(|n|n.checked_add(88)).ok_or("E_LIMIT: cyclic path bytes")?;
+        let bytes=path_bytes.checked_mul(paths as u64).ok_or("E_LIMIT: cyclic material resource extent")?;
+        let extent:[i32;2]=serde::Deserialize::deserialize(&pin["extent"])?;
+        if binding["cycle"]!=true||pin["schema"]!="asterion.motion-cyclic-material-paths/1"||pin["intervals"]!=binding["intervals"]||
+            pin["headerBytes"]!=88||pin["controlBytes"]!=24||pin["pathBytes"]!=path_bytes||pin["bytes"]!=bytes||extent.iter().any(|n|*n<=0){
+            return Err("E_INTEGRITY: exact signed cyclic material descriptor".into())
+        }
+        if let Some(v)=pin["periodicValidation"].as_object(){
+            let held=v.get("heldoutPaths").and_then(Value::as_u64).filter(|n|*n<=paths as u64).ok_or("E_TYPE: cyclic heldout path count")?;
+            let old=v.get("baselineSquaredError").and_then(Value::as_f64).filter(|n|n.is_finite()&&*n>=0.).ok_or("E_TYPE: cyclic heldout error")?;
+            let new=v.get("adaptiveSquaredError").and_then(Value::as_f64).filter(|n|n.is_finite()&&*n>=0.).ok_or("E_TYPE: cyclic heldout error")?;
+            if v.get("accepted").and_then(Value::as_bool).is_none_or(|accepted|accepted&&(held<3||new>=old)){
+                return Err("E_INTEGRITY: cyclic heldout source verification".into())
+            }
+        }
+        let record=source.record("objects",operative::field(pin,"resource")?,b)?.ok_or("E_INCOMPLETE: cyclic material resource")?;
+        let resource=&record["payload"];
+        if record["type"]!="native:resource"||resource["size"]!=bytes||resource["sha256"]!=pin["sha256"]||resource["mime"]!="application/octet-stream"{
+            return Err("E_INTEGRITY: exact signed cyclic material resource".into())
+        }
+        let plan=super::ResourceReadPlan::compile(&source,resource,b)?;
+        let held=crate::native_program::value_bytes(resource,b.limits.memory_bytes,0)?
+            .checked_add(plan.as_ref().map(super::ResourceReadPlan::memory).transpose()?.unwrap_or(0))
+            .and_then(|n|n.checked_add(2<<20)).ok_or("E_LIMIT: cyclic material reader workspace")?;
+        let hold=self.reserve_external(held)?;
+        let key=crate::operative::digest("asterion.e04-cyclic-material-custody/1",&json!({"namespace":source.namespace(),"revision":source.revision(),"pin":pin}))?;
+        let mut reader=CyclicMaterialReader{source,resource:resource.clone(),plan,bytes,path_bytes,count,paths,extent,page:vec![],start:u64::MAX,
+            scan:None,held,_memory:hold};
+        if self.e04_verified_cyclic_motion.borrow().as_deref()!=Some(key.as_str()){
+            let origins=(paths as u64).checked_mul(128).ok_or("E_LIMIT: cyclic opening origin verification")?;
+            let _held=self.reserve_external(origins)?;
+            let cap=b.limits.memory_bytes.checked_sub(held).and_then(|n|n.checked_sub(origins)).ok_or("E_RESOURCE_EXHAUSTED: cyclic material source verification")?;
+            b.with_memory_cap(cap,|b|reader.verify(operative::field(pin,"sha256")?,b))?;
+            self.e04_verified_cyclic_motion.replace(Some(key));
+        }
+        Ok(reader)
+    }
     fn animation_regional_pages(&self,rows:&[&Value],rgba:&mut [u8],w:usize,h:usize,clock:&Value,adaptive_policy:bool,b:&mut Budget<'_>)->Result<Value>{
         if rows.is_empty(){return Err("E_INCOMPLETE: Motion sources".into())}
         let mut owners=std::collections::BTreeSet::new();
@@ -587,13 +699,26 @@ impl NativeSession{
         if cache.key!=key||cache.prefix.len()!=pages{return Err("E_INTEGRITY: exact regional Motion phase custody".into())}
         if readers.len()==1{
             let room=reader_room.checked_sub(prefix_bytes).ok_or("E_RESOURCE_EXHAUSTED: regional Motion source page")?;
-            let adaptive=if adaptive_policy&&rows[0]["motionNativeLaw"]["adaptive"]==true{
+            let binding=&rows[0]["motionNativeLaw"];
+            if adaptive_policy&&binding["cyclicAdaptivePaths"].is_object(){
+                let stride=w.checked_mul(h).and_then(|n|n.checked_mul(4)).filter(|n|*n>0).ok_or("E_LIMIT: Motion frame extent")?;
+                let source=super::PackageSnapshot::new(readers[0].source.reader.clone());
+                let bank=b.with_memory_cap(room,|b|self.open_animation_cyclic(source,binding,b))?;
+                let available=room.checked_sub(bank.held).ok_or("E_RESOURCE_EXHAUSTED: cyclic source reader")?;
+                let bank=std::cell::RefCell::new(bank);
+                let origin=|path,b:&mut Budget<'_>|bank.borrow_mut().origin(path,b);
+                let control=|path,frame,b:&mut Budget<'_>|bank.borrow_mut().sample(path,frame,b).map(|v|v.0);
+                let cyclic=crate::knowledge_media::cyclic_adaptive_clock(binding,clock,rgba.len()/stride,&origin,&control)?;
+                return b.with_memory_cap(available,|b|crate::knowledge_media::retime_regional_adaptive_pages(rgba,w,h,&pin,clock,b,None,
+                    cyclic.as_ref().map(|c|c as &dyn crate::knowledge_media::DesiredClock),|i,b|readers[0].interval(i,b)))
+            }
+            let adaptive=if adaptive_policy&&binding["adaptive"]==true{
                 let stride=w.checked_mul(h).and_then(|n|n.checked_mul(4)).filter(|n|*n>0).ok_or("E_LIMIT: Motion frame extent")?;
                 b.with_memory_cap(room,|b|self.animation_finite_adaptive(&readers[0].source,&rows[0]["motionNativeLaw"],clock,rgba.len()/stride,b))?
             }else{None};
             let available=room.checked_sub(adaptive.as_ref().map_or(0,|row|row.3)).ok_or("E_RESOURCE_EXHAUSTED: selected adaptive source window")?;
             return b.with_memory_cap(available,|b|crate::knowledge_media::retime_regional_adaptive_pages(rgba,w,h,&pin,clock,b,
-                adaptive.as_ref().map(|row|(row.0,&row.1)),|i,b|readers[0].interval(i,b)))
+                adaptive.as_ref().map(|row|(row.0,&row.1)),None,|i,b|readers[0].interval(i,b)))
         }
         // Cache only the currently intersecting merged page. A lower film
         // rate may intersect many original intervals; each still contributes
@@ -1424,7 +1549,8 @@ impl NativeSession{
                 .filter(|r|r["model"]["kind"]=="Motion").collect::<Vec<_>>();
             let direction=if !motion.is_empty()&&motion.iter().all(|r|r["motionNativeLaw"]["regionalIntervals"].is_object())&&
                 (!adaptive_policy||motion.iter().all(|r|r["motionNativeLaw"]["adaptive"]==false)||
-                    motion.len()==1&&motion[0]["motionNativeLaw"]["cycle"]==false&&motion[0]["motionNativeLaw"]["finiteAdaptiveIndex"].is_object()){
+                    motion.len()==1&&(motion[0]["motionNativeLaw"]["cycle"]==false&&motion[0]["motionNativeLaw"]["finiteAdaptiveIndex"].is_object()||
+                        motion[0]["motionNativeLaw"]["cycle"]==true&&motion[0]["motionNativeLaw"]["cyclicAdaptivePaths"].is_object())){
                 self.animation_regional_pages(&motion,&mut rgba[start*stride..(start+visible)*stride],w,h,clock,adaptive_policy,b)?
             }else{crate::knowledge_media::retime_window_with_loader(&mut rgba[start*stride..(start+visible)*stride],
                 w,h,&q["knowledge"],clock,adaptive_policy,b,|row,b|self.animation_motion_law(row,b))?};

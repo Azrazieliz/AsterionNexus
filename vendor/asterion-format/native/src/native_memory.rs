@@ -63,6 +63,9 @@ impl Tally{
         if let Some(cache)=session.e04_verified_regional_motion.try_borrow().map_err(|_|"E_INTERNAL: regional Motion phase accounting")?.as_ref(){
             self.add(cache.bytes()?)?;
         }
+        if let Some(key)=session.e04_verified_cyclic_motion.try_borrow().map_err(|_|"E_INTERNAL: cyclic Motion custody accounting")?.as_ref(){
+            self.add(key.capacity()as u64)?;
+        }
         self.tree(session.dependency_paths.len(),256)?;
         for(key,path)in &session.dependency_paths{self.add(key.capacity()as u64)?;self.add(path.capacity()as u64)?;}
         self.add((session.incoming.capacity()as u64).checked_mul(std::mem::size_of::<tempfile::TempDir>()as u64).ok_or("E_LIMIT: incoming directory metadata")?)?;

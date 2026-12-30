@@ -313,7 +313,9 @@ internal object NexusLibraryPreferenceProjection {
                         val threshold=com.ailm.android.runtime.PersonalRatingReviewThreshold.read(c)
                         val manual=com.ailm.android.runtime.CorePreferenceEvidence.port?.ownerJudgement(sha)?.score
                         if((manual?:estimate?.rating)?.let{it<threshold}==true)
-                            NexusAutomaticRatingDeletion.enqueue(c,sha)
+                            // Registry captured the actual changed forecast
+                            // transactionally. Only wake the consumer here.
+                            NexusAutomaticRatingDeletion.nudge(c)
                     }
                 }catch(error:Exception){
                     Log.w("NexusPreferenceEvidence","Nonvisual suggestion projection retained for retry",error)

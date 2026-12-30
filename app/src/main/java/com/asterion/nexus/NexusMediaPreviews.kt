@@ -161,9 +161,12 @@ internal object NexusMediaPreviews {
                 ?: if(checksum!=null||cacheKind(file.path,book)!="visible")null else com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,
                     com.openlocal.office.core.FgDerivedPreviewCache.cloudIdentity(file.scope,file.path,
                         selected.objectId,selected.size,selected.modified,"server-only"))
-            image?.takeIf{FgTeraboxClient.scopeActive(context,file.scope)&&
+            val valid=image?.takeIf{FgTeraboxClient.scopeActive(context,file.scope)&&
                 (!com.openlocal.office.core.FgRounderVideoPreviews.isVideo(file.path)||
                     com.openlocal.office.core.FgRounderVideoPreviews.usableFrame(it))}
+            if(valid==null)runCatching{NexusPreviewPreparation.visibleMissing(context,file.scope,file.path,
+                selected.size,selected.modified,selected.objectId,checksum)}
+            valid
         }catch(interrupted:java.io.InterruptedIOException){throw interrupted}
         catch(_:Exception){null}
     }

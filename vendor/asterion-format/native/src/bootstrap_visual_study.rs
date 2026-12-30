@@ -720,6 +720,71 @@ fn motion_interval_resource(em:&mut Emitter<'_>,law:&Value,b:&mut Budget<'_>)->R
         "stride":STRIDE,"intervals":tracks.len(),"pageIntervals":1024,"fps":law["fps"],"cycle":law["cycle"]==true,
         "correspondence":law["correspondence"],"coupling":law["coupling"]}),roots))
 }
+// Closed adaptive material paths are path-major exact binary records,
+// not a resampled animation. Keep complete half-pixel controls, reciprocal
+// margins, source opening anchor and the exact equal endpoint patch hashes.
+fn motion_cyclic_path_resource(em:&mut Emitter<'_>,law:&Value,b:&mut Budget<'_>)->Result<Option<(Value,BTreeSet<String>)>>{
+    if law["cycle"]!=true{return Ok(None)}
+    let bank=&law["adaptiveRasterAnchors"];
+    let Some(paths)=bank["periodicPaths"].as_array().filter(|v|!v.is_empty())else{return Ok(None)};
+    let intervals=bank["intervals"].as_array().ok_or("E_TYPE: cyclic adaptive source intervals")?;
+    let count=intervals.len();let first=intervals.first().ok_or("E_INTEGRITY: cyclic opening interval")?["anchors"].as_array()
+        .ok_or("E_TYPE: cyclic opening anchors")?;
+    let extent:[i32;2]=serde::Deserialize::deserialize(&bank["extent"])?;
+    if count<3||extent.iter().any(|n|*n<=0){return Err("E_INTEGRITY: cyclic source extent".into())}
+    let path_bytes=(count as u64).checked_add(1).and_then(|n|n.checked_mul(24)).and_then(|n|n.checked_add(88)).ok_or("E_LIMIT: cyclic Motion path extent")?;
+    let bytes=path_bytes.checked_mul(paths.len()as u64).ok_or("E_LIMIT: cyclic Motion source extent")?;
+    let mut roots=BTreeSet::new();let mut chunks=Vec::new();let mut hash=Sha256::new();let mut page=Vec::with_capacity(1<<20);
+    let mut emit=|mut data:&[u8],b:&mut Budget<'_>|->Result<()>{
+        hash.update(data);
+        while !data.is_empty(){let n=data.len().min((1<<20)-page.len());page.extend_from_slice(&data[..n]);data=&data[n..];
+            if page.len()==1<<20{let chunk=em.chunk(&page,b)?;roots.insert(nonempty(&chunk,"chunk")?.to_owned());chunks.push(chunk);page.clear();}}
+        Ok(())
+    };
+    let hex=|v:&Value|->Result<[u8;32]>{
+        let s=v.as_str().filter(|s|s.len()==64&&s.bytes().all(|n|n.is_ascii_hexdigit())).ok_or("E_TYPE: exact cyclic patch digest")?;
+        let mut result=[0u8;32];for i in 0..32{result[i]=u8::from_str_radix(&s[2*i..2*i+2],16)?;}Ok(result)
+    };
+    for path in paths{
+        b.check()?;
+        let origin:[i32;2]=serde::Deserialize::deserialize(&path["originPixels"])?;
+        let opening=first.iter().find(|a|a["originPixels"]==path["originPixels"]).ok_or("E_INTEGRITY: exact cyclic opening anchor")?;
+        let displacement:[f64;2]=serde::Deserialize::deserialize(&opening["displacement"])?;
+        let controls=path["controlsHalfPixels"].as_array().filter(|a|a.len()==count+1).ok_or("E_INTEGRITY: complete cyclic controls")?;
+        let margins=path["reciprocalMargins"].as_array().filter(|a|a.len()==count).ok_or("E_INTEGRITY: complete cyclic margins")?;
+        let a=hex(&path["openingPatchSha256"])?;let z=hex(&path["closingPatchSha256"])?;
+        if a!=z{return Err("E_INTEGRITY: exact cyclic material seam".into())}
+        let mut header=[0u8;88];for axis in 0..2{
+            header[axis*4..axis*4+4].copy_from_slice(&origin[axis].to_le_bytes());
+            header[72+axis*8..80+axis*8].copy_from_slice(&displacement[axis].to_le_bytes());
+        }
+        header[8..40].copy_from_slice(&a);header[40..72].copy_from_slice(&z);emit(&header,b)?;
+        let mut previous=[0i64;2];
+        for (i,control) in controls.iter().enumerate(){
+            b.charge(1,0)?;let point:[i64;2]=serde::Deserialize::deserialize(control)?;
+            if (i==0||i==count)&&point!=[0,0]{return Err("E_INTEGRITY: cyclic material endpoint".into())}
+            for axis in 0..2{
+                let location=(origin[axis]as i64).checked_mul(2).and_then(|n|n.checked_add(point[axis])).ok_or("E_LIMIT: cyclic material coordinate")?;
+                if location<0||location>=2*extent[axis]as i64||
+                    i>0&&point[axis].checked_sub(previous[axis]).is_none_or(|n|n.unsigned_abs()>extent[axis]as u64/2)||
+                    i==1&&(displacement[axis]*2.*extent[axis]as f64-point[axis]as f64).abs()>1e-8{
+                    return Err("E_INTEGRITY: measured cyclic material control".into())
+                }
+            }
+            let margin=if i<count{margins[i].as_f64().filter(|v|v.is_finite()&&*v>0.).ok_or("E_INTEGRITY: actual reciprocal path margin")?}else{0.};
+            let mut row=[0u8;24];row[..8].copy_from_slice(&point[0].to_le_bytes());row[8..16].copy_from_slice(&point[1].to_le_bytes());
+            row[16..].copy_from_slice(&margin.to_le_bytes());emit(&row,b)?;previous=point;
+        }
+    }
+    drop(emit);
+    if !page.is_empty(){let chunk=em.chunk(&page,b)?;roots.insert(nonempty(&chunk,"chunk")?.to_owned());chunks.push(chunk);}
+    let sha=format!("{:x}",hash.finalize());
+    let resource=em.object("motion-exact-cyclic-material-paths","native:resource",json!({"chunks":chunks,"size":bytes,
+        "mime":"application/octet-stream","sha256":sha}),b)?;
+    Ok(Some((json!({"schema":"asterion.motion-cyclic-material-paths/1","resource":resource,"bytes":bytes,"sha256":sha,
+        "extent":extent,"intervals":count,"paths":paths.len(),"pathBytes":path_bytes,"headerBytes":88,"controlBytes":24,
+        "periodicValidation":bank["periodicValidation"]}),roots)))
+}
 fn motion_report_summary(report:&Value,receipt:&Value)->Result<Value>{
     let motion=&report["motion"];let phase=motion["phase"].as_array().ok_or("E_INTEGRITY: exact Motion phase roster")?;
     let mut summary=json!({"motionReport":receipt,"motion":{"clockHz":motion["clockHz"],"phaseFrames":phase.len(),
@@ -2085,7 +2150,11 @@ impl NativeSession{
             let model=&rule["fields"]["model"]["value"];
             let (mut pin,mut roots)=motion_report_resource(&mut em,model,true,b)?;
             let (intervals,regional_roots)=motion_interval_resource(&mut em,model,b)?;
-            pin["regionalIntervals"]=intervals;roots.extend(regional_roots);Some((pin,roots))
+            pin["regionalIntervals"]=intervals;roots.extend(regional_roots);
+            if let Some((cyclic,cyclic_roots))=motion_cyclic_path_resource(&mut em,model,b)?{
+                pin["cyclicAdaptivePaths"]=cyclic;roots.extend(cyclic_roots);
+            }
+            Some((pin,roots))
         }else{None};
         let report_pin=report_resource.as_ref().map(|(pin,_)|pin);
         let summary=report_pin.map(|pin|motion_report_summary(&report,pin)).transpose()?;

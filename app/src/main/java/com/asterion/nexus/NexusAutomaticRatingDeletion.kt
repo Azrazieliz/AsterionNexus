@@ -76,12 +76,15 @@ internal object NexusAutomaticRatingDeletion {
     @JvmStatic fun sourceProofAvailable(c:Context,sha:String){
         if(!hash.matches(sha))return
         val threshold=PersonalRatingReviewThreshold.read(c)
+        if(potential(c,sha,threshold))enqueue(c,sha)
+    }
+    private fun potential(c:Context,sha:String,threshold:Int):Boolean{
         val low=NexusRegistry(c).retainedResultIndex().use{h->h.readableDatabase.rawQuery("""SELECT 1 FROM (
             SELECT sha FROM preference_library_candidates WHERE sha=? AND score BETWEEN -100 AND ?
             UNION SELECT sha256 FROM preference_rating_clock WHERE sha256=? AND score BETWEEN -100 AND ?
             UNION SELECT sha256 FROM file_ratings WHERE sha256=? AND score BETWEEN -100 AND ?) LIMIT 1""",
             arrayOf(sha,(threshold-1).toString(),sha,(threshold-1).toString(),sha,(threshold-1).toString())).use{it.moveToFirst()}}
-        if(low||com.ailm.android.runtime.StandaloneRuntime.coreRatingPolicyPotential(c,sha,threshold))enqueue(c,sha)
+        return low||com.ailm.android.runtime.StandaloneRuntime.coreRatingPolicyPotential(c,sha,threshold)
     }
     @JvmStatic fun enqueue(c:Context,sha:String){
         if(!hash.matches(sha))return
@@ -180,7 +183,7 @@ internal object NexusAutomaticRatingDeletion {
         if(accounts.isEmpty())return false
         val scopes=accounts.mapTo(linkedSetOf()){it.scope}
         val threshold=PersonalRatingReviewThreshold.read(c)
-        val basis="$threshold:"+NexusPersonalUnderstanding.PREDICTION_GENERATION+":exact-cloud-dirty-alias-calibration/4:"+scopes.sorted().joinToString(",")
+        val basis="$threshold:"+NexusPersonalUnderstanding.PREDICTION_GENERATION+":exact-cloud-sha-dirty-alias-calibration/5:"+scopes.sorted().joinToString(",")
         var changed=false
         for(account in accounts){
             if(stop())return changed
@@ -209,6 +212,18 @@ internal object NexusAutomaticRatingDeletion {
             // Registry replay after a crash is idempotent; a newer event
             // cannot be acknowledged by an older worker.
             val registry=NexusRegistry(c)
+            for(event in registry.dueShaRatingPolicyDirty(System.currentTimeMillis(),64)){
+                signal.throwIfCanceled();if(stop())return changed
+                try{
+                    if(hash.matches(event.sha)&&potential(c,event.sha,threshold))
+                        db.execSQL("INSERT OR REPLACE INTO pending(sha,retry_after) VALUES(?,0)",arrayOf(event.sha))
+                    registry.ackShaRatingPolicyDirty(event.sequence)
+                    changed=true
+                }catch(cancel:android.os.OperationCanceledException){throw cancel}
+                catch(_:Exception){
+                    signal.throwIfCanceled();registry.deferShaRatingPolicyDirty(event.sequence,retryAt(0))
+                }
+            }
             for(event in registry.dueCloudRatingPolicyDirty(System.currentTimeMillis(),64)){
                 signal.throwIfCanceled();if(stop())return changed
                 try{

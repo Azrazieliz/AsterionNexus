@@ -184,12 +184,26 @@ pub(crate) fn retime_window_with_loader(rgba:&mut [u8],w:usize,h:usize,models:&V
     let (num,den)=source_ratio(&law,&c)?;
     let adaptive=if adaptive_policy&&clock["schema"]=="e04.film-motion/1"{adaptive_retime::Clock::new(&law,c.first,num,den)?}else{None};
     b.with_memory_cap(available,|b|warp::retime_with_adaptive(warp::Surface::Packed(rgba),w,h,n,&local,gain,
-        (clock["schema"]=="e04.film-motion/1").then_some(direction.as_slice()),adaptive.as_ref(),b))
+        (clock["schema"]=="e04.film-motion/1").then_some(direction.as_slice()),adaptive.as_ref().map(|c|c as &dyn adaptive_retime::DesiredClock),b))
 }
 
 // Exact interval roster touched by the unchanged finite adaptive source
 // clock. A boundary exactly at the next frame does not consume that frame's
 // outgoing interval.
+pub(crate) fn cyclic_adaptive_clock<'a>(pin:&Value,clock:&Value,n:usize,
+    origin:&'a dyn Fn(usize,&mut Budget<'_>)->Result<[i32;2]>,
+    control:&'a dyn Fn(usize,usize,&mut Budget<'_>)->Result<[i64;2]>)->Result<Option<adaptive_retime::CyclicPagedClock<'a>>>{
+    if n<=2{return Ok(None)}
+    let c=Clock::parse(clock,n)?;
+    let count=pin["intervals"].as_u64().filter(|v|*v>=3).ok_or("E_CLOCK: cyclic Motion source length")?;
+    if pin["cycle"]!=true{return Err("E_SCOPE: exact cyclic material paths".into())}
+    let paths=&pin["cyclicAdaptivePaths"];
+    let fps=pin["fps"].as_u64().filter(|v|(1..=240).contains(v)).ok_or("E_CLOCK: Motion frame rate")? as u32;
+    let (num,den)=source_ratio_fields(count,fps,Some(true),&c)?;
+    Ok(Some(adaptive_retime::CyclicPagedClock::new(c.first,num,den,count,
+        usize::try_from(paths["paths"].as_u64().ok_or("E_TYPE: cyclic material path count")?)?,
+        serde::Deserialize::deserialize(&paths["extent"])?,origin,control)?))
+}
 pub(crate) fn finite_adaptive_extent(pin:&Value,clock:&Value,n:usize)->Result<Option<(usize,usize)>>{
     if n<=2{return Ok(None)}
     let c=Clock::parse(clock,n)?;
@@ -203,10 +217,10 @@ pub(crate) fn finite_adaptive_extent(pin:&Value,clock:&Value,n:usize)->Result<Op
 }
 pub(crate) fn retime_regional_pages(rgba:&mut [u8],w:usize,h:usize,pin:&Value,clock:&Value,b:&mut Budget<'_>,
     interval:impl FnMut(usize,&mut Budget<'_>)->Result<(f64,[Option<[f64;2]>;16])>)->Result<Value>{
-    retime_regional_adaptive_pages(rgba,w,h,pin,clock,b,None,interval)
+    retime_regional_adaptive_pages(rgba,w,h,pin,clock,b,None,None,interval)
 }
 pub(crate) fn retime_regional_adaptive_pages(rgba:&mut [u8],w:usize,h:usize,pin:&Value,clock:&Value,b:&mut Budget<'_>,
-    adaptive:Option<(usize,&RasterAnchors)>,
+    adaptive:Option<(usize,&RasterAnchors)>,cyclic:Option<&dyn adaptive_retime::DesiredClock>,
     interval:impl FnMut(usize,&mut Budget<'_>)->Result<(f64,[Option<[f64;2]>;16])>)->Result<Value>{
     let stride=w.checked_mul(h).filter(|n|*n>0).and_then(|n|n.checked_mul(4)).ok_or("E_LIMIT: Motion stride")?;
     if rgba.len()%stride!=0{return Err("E_SHAPE: incomplete Motion frame".into())}
@@ -231,7 +245,7 @@ pub(crate) fn retime_regional_adaptive_pages(rgba:&mut [u8],w:usize,h:usize,pin:
         Some(adaptive_retime::Clock::finite_window(bank,c.first,num,den,start,count)?)
     }else{None};
     b.with_memory_cap(available,|b|warp::retime_with_adaptive(warp::Surface::Packed(rgba),w,h,n,&local,1.,
-        (clock["schema"]=="e04.film-motion/1").then_some(direction.as_slice()),clock_window.as_ref(),b))
+        (clock["schema"]=="e04.film-motion/1").then_some(direction.as_slice()),clock_window.as_ref().map(|c|c as &dyn adaptive_retime::DesiredClock).or(cyclic),b))
 }
 
 #[cfg(test)]
