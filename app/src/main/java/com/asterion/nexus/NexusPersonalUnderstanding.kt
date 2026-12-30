@@ -2128,10 +2128,36 @@ internal object NexusPersonalUnderstanding {
                 add(NexusPreferenceEvidenceSampling.RatedOriginal(q.getString(0),cohort,q.getInt(2),q.getString(3),q.getLong(4)))
             }}
         }
-    private fun alternateTerms(db:SQLiteDatabase,domain:String,f:Facet):List<String> =
-        db.rawQuery("""SELECT term FROM knowledge_terms WHERE domain=? AND family=? AND term<>?
-            ORDER BY revision DESC,term LIMIT 4""",arrayOf(domain,family(f),term(f))).use{q->
-            buildList{while(q.moveToNext())add(q.getString(0))}
+    /** Alternative values are discovered from actual owner-rated originals,
+     * not the most recently introduced four taxonomy labels. A label with no
+     * independent contextual evidence must never consume the fitting budget. */
+    private fun ratedFamilyBucket(db:SQLiteDatabase,domain:String,f:Facet,w:Work,limit:Int,
+                                  admit:(Example)->Boolean={true}):List<NexusPreferenceEvidenceSampling.RatedOriginal> =
+        db.rawQuery("""SELECT w.id,w.cohort,e.score,e.id,e.stamp,w.descriptor,k.term FROM knowledge_terms k
+            JOIN facts x ON x.domain=k.domain AND x.term=k.term JOIN works w ON w.id=x.work
+            JOIN events e ON e.work=w.id AND e.kind='rating' AND e.active=1 AND e.score IS NOT NULL
+            WHERE k.domain=? AND k.family=? AND k.term<>? AND w.cohort<>? AND w.id<>?
+            ORDER BY e.stamp DESC,w.cohort,w.id,e.id,k.term""",
+            arrayOf(domain,family(f),term(f),w.cohort,workKey(w))).use{q->
+            val cohorts=hashSetOf<String>();val terms=hashSetOf<String>()
+            val first=mutableListOf<NexusPreferenceEvidenceSampling.RatedOriginal>()
+            val repeats=mutableListOf<NexusPreferenceEvidenceSampling.RatedOriginal>()
+            while(first.size<limit&&q.moveToNext()){
+                val descriptor=work(JSONObject(q.getString(5)));val cohort=q.getString(1);val observedTerm=q.getString(6)
+                val actual=observedValue(descriptor,f)?:continue
+                if(descriptor.identity==w.identity||descriptor.cohort!=cohort||cohort in cohorts||
+                    !contextApplies(descriptor.context,w.context)||actual==f.value||observedTerm!=term(f.copy(value=actual)))continue
+                if(!admit(Example(descriptor,q.getInt(2),q.getString(3),q.getLong(4))))continue
+                val novel=observedTerm !in terms
+                if(!novel&&repeats.size>=limit)continue
+                val row=NexusPreferenceEvidenceSampling.RatedOriginal(q.getString(0),cohort,q.getInt(2),q.getString(3),q.getLong(4))
+                cohorts+=cohort
+                if(novel){terms+=observedTerm;first+=row}else repeats+=row
+            }
+            // At most a measured-size numerical population, with different
+            // eligible values admitted before repeated values. No permanent
+            // taxonomy prefix or global alphabetical choice.
+            first+repeats.take((limit-first.size).coerceAtLeast(0))
         }
     private fun samples(db:SQLiteDatabase,w:Work,buckets:List<List<NexusPreferenceEvidenceSampling.RatedOriginal>>,
         contrast:List<List<NexusPreferenceEvidenceSampling.RatedOriginal>>,budget:Int):List<Example> =
@@ -2141,8 +2167,7 @@ internal object NexusPersonalUnderstanding {
         }
     private fun examples(db:SQLiteDatabase,w:Work):List<Example> {
         val bucket=keys(w).distinct().map{ratedBucket(db,w.domain,it,w,64)}
-        val contrast=contrastFacets(w).flatMap{alternateTerms(db,w.domain,it)}.distinct()
-            .map{ratedBucket(db,w.domain,it,w,24)}
+        val contrast=contrastFacets(w).map{ratedFamilyBucket(db,w.domain,it,w,48)}
         return samples(db,w,bucket,contrast,96)
     }
     private fun crossMediaExamples(db:SQLiteDatabase,w:Work):List<Example> {
@@ -2151,7 +2176,7 @@ internal object NexusPersonalUnderstanding {
         if(axes.isEmpty())return emptyList()
         return (visualDomains-w.domain).sorted().flatMap{domain->
             val same=axes.map{ratedBucket(db,domain,term(it),w,16)}
-            val alternatives=axes.flatMap{alternateTerms(db,domain,it)}.distinct().map{ratedBucket(db,domain,it,w,16)}
+            val alternatives=axes.map{ratedFamilyBucket(db,domain,it,w,32)}
             samples(db,w,same,alternatives,32)
         }.distinctBy{it.event}
     }
@@ -2381,8 +2406,7 @@ internal object NexusPersonalUnderstanding {
         val axes=explorationFacets(query)
         if(axes.size<2||axes.none(::explorationTreatment))return@read null
         val main=keys(query).distinct().map{ratedBucket(db,query.domain,it,query,64)}
-        val alternatives=axes.flatMap{alternateTerms(db,query.domain,it)}.distinct()
-            .map{ratedBucket(db,query.domain,it,query,24)}
+        val alternatives=axes.map{ratedFamilyBucket(db,query.domain,it,query,48)}
         Transfer.explorationContrast(query,samples(db,query,main,alternatives,96))
     }
     fun predict(c:Context,work:Work):Estimate? {
@@ -2824,13 +2848,13 @@ internal object NexusPersonalUnderstanding {
     private const val CHARACTER_ATTRIBUTION="reviewed-character-attribution/1"
     private fun characterDepictionStudy(db:SQLiteDatabase,d:String,ctx:Map<String,String>,f:Facet):JSONObject? {
         if(!NexusCharacterDepictionContrast.identity(f)||d !in visualDomains||f.key!="character")return null
-        val rows=db.rawQuery("""SELECT e.id,e.score,MAX(e.stamp),w.descriptor FROM facts z JOIN works w ON z.work=w.id
+        val rows=db.rawQuery("""SELECT e.id,e.score,e.stamp,w.descriptor FROM facts z JOIN works w ON z.work=w.id
             JOIN events e ON w.id=e.work AND e.kind='rating' AND e.active=1 AND e.score IS NOT NULL AND e.stamp>0
             WHERE z.domain=? AND z.term=? AND EXISTS(SELECT 1 FROM events proof WHERE proof.work=w.id AND proof.kind='reviewed-subject-proof' AND proof.active=1)
-            GROUP BY w.cohort ORDER BY MAX(e.stamp) DESC,w.cohort LIMIT 96""",arrayOf(d,term(f))).use{q->buildList{while(q.moveToNext()){
-            val w=work(JSONObject(q.getString(3)));if(!contextApplies(w.context,ctx))continue
+            ORDER BY e.stamp DESC,w.cohort,w.id,e.id""",arrayOf(d,term(f))).use{q->val seen=hashSetOf<String>();buildList{while(size<96&&q.moveToNext()){
+            val w=work(JSONObject(q.getString(3)));if(w.cohort in seen||!contextApplies(w.context,ctx))continue
             val subject=reviewedSubject(db,w)?:continue
-            if(subject.character==f.value)add(NexusCharacterDepictionContrast.Observation(w,subject,q.getString(0),q.getInt(1),q.getLong(2)))
+            if(subject.character==f.value&&seen.add(w.cohort))add(NexusCharacterDepictionContrast.Observation(w,subject,q.getString(0),q.getInt(1),q.getLong(2)))
         }}}
         return NexusCharacterDepictionContrast.study(rows)
     }
@@ -2890,11 +2914,13 @@ internal object NexusPersonalUnderstanding {
                     .put("contextualAlternatives",details).put("scopeKind",CHARACTER_ATTRIBUTION)
             }
             val statementHistory=statements(db,d,k,ctx)
-            val activeStatements=statementHistory.filter{it.active}
+            val activeStatements=statementHistory.filter{it.active}.groupBy{it.scope}.values.flatMap{sameScope->
+                val latest=sameScope.maxOf{it.stamp};sameScope.filter{it.stamp==latest}
+            }
             val maximal=activeStatements.filter{candidate->activeStatements.none{other->
                 other.scope.size>candidate.scope.size&&contextApplies(candidate.scope,other.scope)
             }}
-            if(maximal.map{it.score}.distinct().size>1&&maximal.map{it.scope}.distinct().size>1)
+            if(maximal.map{it.score}.distinct().size>1)
                 return annotate(facetJson(f).put("strength",JSONObject.NULL).put("confidence",0.0).put("kind","unresolved-owner-scope-conflict")
                     .put("context",JSONObject(ctx)).put("support",0).put("contradiction",maximal.size)
                     .put("evidenceReferences",JSONArray(maximal.map{it.id}.take(12)))
@@ -3022,32 +3048,39 @@ internal object NexusPersonalUnderstanding {
     }
     private fun contrast(db:SQLiteDatabase,domain:String,f:Facet,ctx:Map<String,String>,
                          question:Boolean=false,includeAddressed:Boolean=false):List<Contrast>{
-        val rows=db.rawQuery("""SELECT e.id,MAX(e.stamp),e.score,w.descriptor FROM facts z JOIN works w ON z.work=w.id
+        val comparisons=mutableListOf<Pair<String,Contrast>>()
+        val matchedAnchors=hashSetOf<String>()
+        db.rawQuery("""SELECT e.id,e.stamp,e.score,w.descriptor FROM facts z JOIN works w ON z.work=w.id
             JOIN events e ON w.id=e.work AND e.kind='rating' AND e.active=1 AND e.score IS NOT NULL
             WHERE z.domain=? AND z.term=? ${if(question)"AND substr(w.id,1,4)='sha:' AND length(w.id)=68"else ""}
-            GROUP BY w.cohort ORDER BY MAX(e.stamp) DESC,w.cohort LIMIT 16""",arrayOf(domain,term(f))).use{q->
-            buildList{while(q.moveToNext()){
-                val w=work(JSONObject(q.getString(3)))
-                if(contextApplies(w.context,ctx)&&observedValue(w,f)==f.value&&(!question||comparableOriginal(w)))
-                    add(Triple(w,q.getInt(2),q.getString(0) to q.getLong(1)))
-            }}
-        }
-        val comparisons=mutableListOf<Pair<String,Contrast>>()
-        for((w,score,receipt) in rows){
-            val related=w.facets.filter{it!=f&&it.key!=f.key}
-            if(related.isEmpty())continue
-            val alternatives=examples(db,w.copy(facets=related,representations=emptyList()))
-            val matched=alternatives.filter{other->
-                observedValue(other.work,f)?.let{it!=f.value}==true&&contextApplies(other.work.context,ctx)&&
-                    (f.key!="character"||!NexusCharacterDepictionContrast.identity(f)||strictSubjectComparison(db,w,other.work,f))&&
-                    (!question||comparableOriginal(other.work))&&
-                    related.intersect(other.work.facets.toSet()).size>=max(1,related.size*2/3)
-            }.sortedWith(compareByDescending<Example>{other->related.intersect(other.work.facets.toSet()).size}.thenBy{it.event})
-                .firstOrNull{other->!question||includeAddressed||
-                    !pairAddressed(db,domain,f,ctx,w,other,receipt.first,max(receipt.second,other.observedAt))}?:continue
-            comparisons+=w.cohort to Contrast((score-matched.score).toDouble(),listOf(receipt.first,matched.event),max(receipt.second,matched.observedAt),
-                related.intersect(matched.work.facets.toSet()).toList(),min(receipt.second,matched.observedAt),setOf(w.cohort,matched.work.cohort),receipt.second,matched.observedAt,
-                if(NexusCharacterDepictionContrast.identity(f)&&domain in visualDomains)subjectCondition(w)else null)
+            ORDER BY e.stamp DESC,w.cohort,w.id,e.id""",arrayOf(domain,term(f))).use{anchors->
+            while(comparisons.size<16&&anchors.moveToNext()){
+                val w=work(JSONObject(anchors.getString(3)));val score=anchors.getInt(2)
+                val receipt=anchors.getString(0) to anchors.getLong(1)
+                if(w.cohort in matchedAnchors||!contextApplies(w.context,ctx)||observedValue(w,f)!=f.value||
+                    question&&!comparableOriginal(w))continue
+                val related=w.facets.filter{it!=f&&it.key!=f.key}
+                if(related.isEmpty())continue
+                // Explicitly retrieve the other value of this very axis and
+                // admit only actual matched circumstances before a model or
+                // question sample is filled. Unrelated near-neighbors, a
+                // same-value work and already answered calibration do not
+                // hide earlier independent pairs.
+                val bucket=ratedFamilyBucket(db,domain,f,w,32){other->
+                    val v=other.work
+                    v.cohort !in matchedAnchors&&contextApplies(v.context,ctx)&&
+                        (f.key!="character"||!NexusCharacterDepictionContrast.identity(f)||strictSubjectComparison(db,w,v,f))&&
+                        (!question||comparableOriginal(v))&&
+                        related.intersect(v.facets.toSet()).size>=max(1,related.size*2/3)&&
+                        (!question||includeAddressed||!pairAddressed(db,domain,f,ctx,w,other,receipt.first,max(receipt.second,other.observedAt)))
+                }
+                val matched=bucket.mapNotNull{row->last(db,row.id)?.let{Example(it,row.score,row.event,row.stamp)}}
+                    .maxWithOrNull(compareBy<Example>{related.intersect(it.work.facets.toSet()).size}.thenByDescending{it.event})?:continue
+                matchedAnchors+=w.cohort;matchedAnchors+=matched.work.cohort
+                comparisons+=w.cohort to Contrast((score-matched.score).toDouble(),listOf(receipt.first,matched.event),max(receipt.second,matched.observedAt),
+                    related.intersect(matched.work.facets.toSet()).toList(),min(receipt.second,matched.observedAt),setOf(w.cohort,matched.work.cohort),receipt.second,matched.observedAt,
+                    if(NexusCharacterDepictionContrast.identity(f)&&domain in visualDomains)subjectCondition(w)else null)
+            }
         }
         return comparisons.distinctBy{it.first}.map{it.second}.distinctBy{it.refs.sorted()}
     }

@@ -17,7 +17,7 @@ import java.util.Locale
  * novel-specific adapters. Learn only actual title-scoped chapter links,
  * never synthesize an endpoint, visitor session or chapter count. */
 internal object NexusDownloadV11AdaptiveBook {
-    private const val regions="#chapters,#chapter-list,.chapter-list,.chapters-list,.novel-chapters,[data-chapter-list],[itemprop=tableOfContents]"
+    private const val regions="#chapters,#chapter-list,.chapter-list,.chapters-list,.novel-chapters,.comic-chapters,[data-chapter-list],[itemprop=tableOfContents]"
     private const val excluded="[hidden],aside,.related,.related-posts,.recommendations,.recommended,.ads,.ad,.advertisement,.carousel"
     private val bookTypes=setOf("Book","Novel","Manuscript")
     private val comicTypes=setOf("ComicStory","ComicIssue","GraphicNovel")
@@ -39,7 +39,7 @@ internal object NexusDownloadV11AdaptiveBook {
     }
     private fun active(stop:()->Boolean){if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Written inventory paused")}
     private fun hasDeclaredChapter(entities:List<JSONObject>)=entities.any{entity->
-        types(entity).any{it in bookTypes}&&rows(entity.opt("hasPart")).any{row->"Chapter" in types(row)}
+        types(entity).any{it in bookTypes||it in comicTypes}&&rows(entity.opt("hasPart")).any{row->"Chapter" in types(row)}
     }
     fun hasRoster(document:Document,entities:List<JSONObject>):Boolean=
         hasDeclaredChapter(entities)||document.select(regions).any{it.closest(excluded)==null&&it.select("a[href]").any{a->
@@ -66,7 +66,7 @@ internal object NexusDownloadV11AdaptiveBook {
     /** Exact structured Chapter records or numbered links inside an actual
      * chapter roster. A related item's "Chapter 1" in a sidebar is never
      * admitted. Distinct chapter numbers/identities must agree. */
-    internal fun window(doc:Document,title:String,entities:List<JSONObject>):Window{
+    internal fun window(doc:Document,title:String,entities:List<JSONObject>, illustrated:Boolean=false):Window{
         require(AdaptiveProviderUrl.sameSelection(doc.location(),title)||AdaptiveProviderEngine.paginationSibling(title,doc.location()))
         val found=linkedMapOf<String,Chapter>()
         fun add(url:String?,number:Double?,caption:String?,revision:String?){
@@ -81,7 +81,8 @@ internal object NexusDownloadV11AdaptiveBook {
             }
             if(previous==null||previous.revision==null&&revision!=null)found[key(exact)]=chapter
         }
-        val selected=entities.filter{entity->types(entity).any{it in bookTypes}}
+        val acceptedTypes=if(illustrated)comicTypes else bookTypes
+        val selected=entities.filter{entity->types(entity).any{it in acceptedTypes}}
         for(entity in selected)for(row in rows(entity.opt("hasPart")).filter{"Chapter" in types(it)}){
             val caption=text(row,"name")?:text(row,"headline")
             add(text(row,"url")?:text(row,"@id"),text(row,"position")?.toDoubleOrNull()
@@ -122,11 +123,14 @@ internal object NexusDownloadV11AdaptiveBook {
      * page. Completed censuses are short-lived snapshots, not permanent end
      * claims; ordinary release passes obtain a new current inventory. */
     fun inventory(c:Context,source:NexusDownloadV11Contract.Source,work:NexusDownloadV11Contract.Work,
-                  title:String,language:String,stop:()->Boolean):List<NexusDownloadV11Contract.Member>{
+                  title:String,language:String,stop:()->Boolean):List<NexusDownloadV11Contract.Member> =
+        inventory(c,source,work,title,language,stop,false)
+    fun inventory(c:Context,source:NexusDownloadV11Contract.Source,work:NexusDownloadV11Contract.Work,
+                  title:String,language:String,stop:()->Boolean,illustrated:Boolean):List<NexusDownloadV11Contract.Member>{
         require(source.module=="Books"&&AdaptiveProviderUrl.samePublisher(source.url,title)&&GalleryListing.retainable(title))
         val root=File(c.noBackupFilesDir,"nexus-written-inventories").canonicalFile
         require(root.isDirectory||root.mkdirs()||root.isDirectory)
-        val binding=NexusCorpusProtocol.digest(source.id+"\n"+source.url+"\n"+source.metadata+"\n"+work.id+"\n"+work.edition+"\n"+title)
+        val binding=NexusCorpusProtocol.digest(source.id+"\n"+source.url+"\n"+source.metadata+"\n"+work.id+"\n"+work.edition+"\n"+title+(if(illustrated)"\nillustrated-title" else ""))
         val atomic=AtomicFile(File(root,binding+".json"))
         return NexusPublicationLock.withObjectLock(c.filesDir,"v11-written-index",binding,{stop()}){
             val saved=read(atomic)?.takeIf{it.optString("binding")==binding&&
@@ -143,7 +147,7 @@ internal object NexusDownloadV11AdaptiveBook {
                 require(AdaptiveProviderUrl.sameSelection(title,next)||AdaptiveProviderEngine.paginationSibling(title,next))
                 require(key(next) !in visited)
                 val doc=NexusDownloadV11Web.writtenPage(c,source,next,stop){d->hasRoster(d,NexusDownloadV11Web.subjects(d))}
-                val incoming=window(doc,title,NexusDownloadV11Web.subjects(doc))
+                val incoming=window(doc,title,NexusDownloadV11Web.subjects(doc),illustrated)
                 require(incoming.chapters.isNotEmpty()){"Publisher chapter window remains unresolved"}
                 if(incoming.expected!=null&&expected!=null&&incoming.expected!=expected||
                     incoming.editionRevision!=null&&revision!=null&&incoming.editionRevision!=revision){
@@ -194,7 +198,8 @@ internal object NexusDownloadV11AdaptiveBook {
                 NexusDownloadV11Contract.Member(stable,ch.url,"chapter-"+stable.take(24)+".epub","application/epub+zip",
                     method="novel-chapter",metadata=JSONObject().put("seriesUrl",title).put("chapterOrdinal",i+1)
                         .put("language",tag).put("number",ch.number).put("chapterTitle",ch.title).put("role","written-chapter")
-                        .put("chapterReader","adaptive-v1").apply{ch.revision?.let{put("sourceRevision",it)}}.toString())
+                        .put("chapterReader","adaptive-v1").apply{ch.revision?.let{put("sourceRevision",it)}
+                        if(illustrated)revision?.let{put("titleRevision",it)}}.toString())
             }
         }
     }

@@ -256,6 +256,16 @@ internal object NexusDownloadV11Web : Adapter {
     internal fun writtenPage(c:Context,source:Source,address:String,stop:()->Boolean,
                              ready:(Document)->Boolean)=page(c,source,address,stop,ready)
     internal fun writtenContinuation(doc:Document,source:Source)=observedContinuation(doc,source,false)
+    /** An illustrated reader roster needs actual publisher HTML containing
+     * exact page identities, not the generic rendered catalogue projection. */
+    internal fun illustratedChapter(c:Context,source:Source,address:String,stop:()->Boolean):Document{
+        active(stop)
+        require(samePublisher(source.url,address)&&safe(address)&&!SiteSession.explicitlyDisconnected(c,source.url))
+        return transport(c,source,stop).page(address).also{doc->
+            require(AdaptiveProviderUrl.sameSelection(address,doc.location())){"Publisher returned another illustrated chapter"}
+            active(stop)
+        }
+    }
     internal fun fullWrittenChapter(c:Context,source:Source,address:String,stop:()->Boolean,allowPage:Boolean=false):Document{
         active(stop)
         require(samePublisher(source.url,address)&&safe(address)&&!SiteSession.explicitlyDisconnected(c,source.url))
@@ -734,10 +744,12 @@ internal object NexusDownloadV11Web : Adapter {
         // not an image/album. Do not retry a media extractor on its TOC
         // or declare completeness from a cover. The specialist resolves
         // its exact chapter census through the same shared transport.
-        if(observedBook&&(data.optString("bookFormat")=="written"||meta(source).optString("bookFormat")=="written")&&
-            selectedMembers(first,source,r,entities).none{it.mime in setOf("application/epub+zip","application/zip","application/pdf","text/plain")})
+        val readerFormat=data.optString("bookFormat").ifBlank{meta(source).optString("bookFormat")}
+        if(observedBook&&readerFormat in setOf("written","illustrated")&&
+            selectedMembers(first,source,r,entities).none{it.mime in setOf("application/epub+zip","application/zip","application/vnd.comicbook+zip","application/pdf","text/plain")||
+                it.mime in NexusDownloadV11WrittenProse.mimes})
             return Work(id,source.id,source.module,title,source.id+":"+declared,edition,emptyList(),false,
-                data.put("bookFormat","written").put("inventoryState","chapter-roster-observed").toString(),"written")
+                data.put("bookFormat",readerFormat).put("inventoryState","chapter-roster-observed").toString(),readerFormat)
         val observed=linkedMapOf<String,Candidate>();val visited=hashSetOf<String>();val locators=hashSetOf<String>()
         val pageMembership=hashSetOf<String>()
         var current:Document?=first

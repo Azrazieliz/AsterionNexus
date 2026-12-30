@@ -376,7 +376,10 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             metadata=m.put("inventoryPending","Publisher book classification and complete title inventory remain unresolved").toString())
         val stable=stableBookTitle(normalized,source,address,mode)
         return try{
-            val entries=if(mode=="illustrated")comic(c,stable,address,stop) else if(NovelEpubParser.supportedSeries(address))novel(c,stable,address,m.optString("language",site.optString("language")),stop)
+            val entries=if(mode=="illustrated"){
+                if(BookEntryPolicy.series(address))comic(c,stable,address,stop)
+                else NexusDownloadV11AdaptiveIllustrated.inventory(c,source,stable,address,m.optString("language",site.optString("language")),stop)
+            } else if(NovelEpubParser.supportedSeries(address))novel(c,stable,address,m.optString("language",site.optString("language")),stop)
                 else NexusDownloadV11AdaptiveBook.inventory(c,source,stable,address,m.optString("language",site.optString("language")),stop)
             val facts=metadata(stable.metadata).put("bookFormat",mode).put("bookKind",publicationKind).put("seriesUrl",address)
                 .put("inventorySource","exact-publisher-title")
