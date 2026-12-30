@@ -360,6 +360,10 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
             if(indexed==null)throw new IOException("Indexed preview revision unavailable");
             size=indexed.size;modified=indexed.modified;id=indexed.objectId;md5=indexed.checksum;
         }
+        if(md5==null&&!FgTextPagePreview.supported(cloud)){
+            FgTeraboxSearchIndex.PreviewMetadata current=FgTeraboxSearchIndex.cachedPreviewMetadata(getContext(),scope,cloud,size);
+            if(current!=null&&current.modified==modified&&current.objectId.equals(id)&&current.size==size)md5=current.checksum;
+        }
         if(FgTextPagePreview.supported(cloud)){
             FgTeraboxSearchIndex.PreviewMetadata current=FgTeraboxSearchIndex.cachedPreviewMetadata(getContext(),scope,cloud,size);
             boolean matching=current!=null&&current.modified==modified&&current.objectId.equals(id);
@@ -376,7 +380,7 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
         String linked=renderedModelThumbnail(cloud)?FgModelPreviewDependencies.cached(getContext(),scope,cloud,id,size,modified,md5):null;
         InputStream source=linked==null?null:FgDerivedPreviewCache.openCached(getContext(),linked);
         if(source==null)source=FgDerivedPreviewCache.openCached(getContext(),prepared);
-        if(source==null&&!FgTextPagePreview.supported(cloud)&&!legacy.equals(prepared))source=FgDerivedPreviewCache.openCached(getContext(),legacy);
+        if(source==null&&md5==null&&!FgTextPagePreview.supported(cloud)&&!legacy.equals(prepared))source=FgDerivedPreviewCache.openCached(getContext(),legacy);
         if(source==null&&FgTextPagePreview.supported(cloud))source=FgDerivedPreviewCache.openCached(getContext(),FgDerivedPreviewCache.cloudPreparedIdentity(scope,cloud,id,size,modified,FgTextPagePreview.KIND,md5));
         if(source==null)throw new IOException("Persistent preview not prepared yet");
         try(InputStream retained=source){

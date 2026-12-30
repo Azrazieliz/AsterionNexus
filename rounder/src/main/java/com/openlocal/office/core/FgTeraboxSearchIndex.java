@@ -1899,6 +1899,28 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         }
         cloud.requireScope(scope);return result;
     }
+    /** Target only the already processed portion of a previous preview
+     * frontier. A new producer-proof migration must neither reset that
+     * frontier nor visit later live deltas ahead of the ordinary worker. */
+    public java.util.List<PreviewItem> previewProofGapPage(String folder,int gen,long afterRevision,String afterPath,
+            long throughRevision,String throughPath,int limit)throws java.io.IOException{
+        String scope=connectedScope();cloud.requireScope(scope);
+        if(previewFrontier().generation!=gen)throw new java.io.IOException("Catalogue generation changed");
+        String prefix=folder.equals("/")?"/":folder+"/",upper=folder.equals("/")?"0":folder+"0";
+        java.util.ArrayList<PreviewItem> result=new java.util.ArrayList<>();
+        try(Cursor rows=getReadableDatabase().rawQuery(PREVIEW_ROWS+
+            " AND length(checksum)=32 AND checksum NOT GLOB '*[^0-9a-f]*' "+
+            "AND (intake_revision>? OR (intake_revision=? AND path>?)) "+
+            "AND (intake_revision<? OR (intake_revision=? AND path<=?)) "+
+            "AND path>=? AND path<? ORDER BY intake_revision,path COLLATE BINARY LIMIT ?",
+            new String[]{scope,Integer.toString(gen),Long.toString(afterRevision),Long.toString(afterRevision),afterPath,
+                Long.toString(throughRevision),Long.toString(throughRevision),throughPath,prefix,upper,Integer.toString(Math.max(1,Math.min(128,limit)))})){
+            while(rows.moveToNext())result.add(new PreviewItem(scope,rows));
+        }
+        cloud.requireScope(scope);
+        if(previewFrontier().generation!=gen)throw new java.io.IOException("Catalogue generation changed");
+        return result;
+    }
     /** All-modality metadata deltas for registered custody relocation. The
      * consumer holds a separate cursor, never opens an original and joins
      * only previously certified account/object identities. Suspect rows

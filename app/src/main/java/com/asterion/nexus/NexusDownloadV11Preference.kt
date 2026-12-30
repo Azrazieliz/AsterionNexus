@@ -114,7 +114,7 @@ internal object NexusDownloadV11Preference {
         val actual=if(reusable)metadata.optInt("personalRating",-101).takeIf{it in -100..100}else Understanding.ownerRating(c,d)
         val estimate=if(actual!=null)null else if(reusable)storedEstimate(metadata)else Understanding.predict(c,d)
         val adjustment=estimate?.takeIf{it.family!=null&&it.familiarSubject!=null}?.let{
-            runCatching{NexusPreferencePredictionJournal.attenuation(c,d.domain,it,calibrationRevision(d.domain))}.getOrNull()
+            runCatching{NexusPreferencePredictionJournal.attenuation(c,d.domain,it,calibrationRevision(d.domain),d)}.getOrNull()
         }
         // Calibration changes only the uncertainty of the prior estimate.
         // An unchanged model input reuses the actual original forecast and

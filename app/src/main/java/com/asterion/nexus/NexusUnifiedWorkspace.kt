@@ -3105,7 +3105,8 @@ private fun NexusCloudContentTile(
     val uri=entry.uri
     val warm=remember(revisionKey,book){
         entry.path?.takeIf{cloud!=null}?.let{
-            NexusMediaPreviews.cachedCloud(ctx,accountScope,it,entry.size,entry.modified,entry.objectId,book)
+            NexusMediaPreviews.cachedCloud(ctx,accountScope,it,entry.size,entry.modified,entry.objectId,book,
+                uri?.let{selected->runCatching{com.openlocal.office.core.FgTeraboxDocumentsProvider.revisionForUri(selected)?.md5}.getOrNull()})
         }
     }
     val state=if(!entry.folder&&visual&&uri!=null){

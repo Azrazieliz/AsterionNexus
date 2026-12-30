@@ -337,12 +337,13 @@ import kotlinx.coroutines.runInterruptible
                 val account=cloudScopes[row.source.collection]
                 val warm=remember(account,row.source.inventory,e.ordinal){
                     if(account==null||row.source.kind!="terabox"||e.fsId<=0||kind !in setOf("Image","Video","Book")&&!NexusMediaPreviews.optionalVisual(title)&&!e.mime.startsWith("audio/"))null
-                    else NexusMediaPreviews.cachedCloud(c,account,e.path,e.bytes,modified,e.fsId.toString(),book)
+                    else NexusMediaPreviews.cachedCloud(c,account,e.path,e.bytes,modified,e.fsId.toString(),book,e.md5)
                 }
                 val modelEpoch=NexusMediaPreviews.modelEpoch(title)
                 val modelPreview by key(account,row.source.inventory,e.ordinal,modelEpoch){produceState<Bitmap?>(null,account,row.source.inventory,e.ordinal,modelEpoch){
                     if(account!=null&&row.source.kind=="terabox"&&e.fsId>0&&(NexusFilamentPreview.supports(title)||NexusTextPagePreview.supports(title))){
-                        val uri=com.openlocal.office.core.FgTeraboxDocumentsProvider.uriForAccount(account,e.path,e.bytes)
+                        val uri=com.openlocal.office.core.FgTeraboxDocumentsProvider.uriForAccountVersion(account,e.path,e.bytes,e.fsId.toString(),modified,
+                            com.openlocal.office.core.FgCloudRevision.checksum(e.md5))
                         value=runInterruptible(Dispatchers.IO){
                             NexusMediaPreviews.cachedCloudDisk(c,uri,size=e.bytes,modified=modified,objectId=e.fsId.toString())
                         }

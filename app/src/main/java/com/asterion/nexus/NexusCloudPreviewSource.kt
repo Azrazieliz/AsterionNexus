@@ -41,7 +41,10 @@ internal data class NexusCloudPreviewSource(
     private fun keys(link:String?)=buildList{
         link?.let{add(it)}
         add(key)
-        if(!textPage&&modified>0)add(oldKey)
+        // A clock-only payload did not retain the original checksum.
+        // Once a checksum is known, it cannot certify that content merely
+        // because the provider reused its identity/clock/extent.
+        if(!textPage&&modified>0&&checksum==null)add(oldKey)
         textKey?.let{add(it)}
     }.distinct()
     fun hasDurable(c:Context,includeLinked:Boolean=true):Boolean{

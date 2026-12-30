@@ -103,15 +103,16 @@ internal object NexusMediaPreviews {
         if(size<0||modified<=0||objectId.isBlank()||objectId=="0")return null
         return try{
             if(!FgTeraboxClient.scopeActive(context,scope))return null
-            if(NexusTextPagePreview.supports(path)&&checksum?.matches(Regex("[0-9a-f]{32}"))!=true)return null
+            val known=com.openlocal.office.core.FgCloudRevision.checksum(checksum)
+            if(NexusTextPagePreview.supports(path)&&known==null)return null
             val identity=com.openlocal.office.core.FgDerivedPreviewCache.cloudIdentity(
                 scope,path,objectId,size,modified,cacheKind(path,book))
             val prepared=com.openlocal.office.core.FgDerivedPreviewCache.cloudPreparedIdentity(scope,path,objectId,size,modified,
-                cacheKind(path,book),checksum)
+                cacheKind(path,book),known)
             val image=com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,prepared)
-                ?: (if(NexusTextPagePreview.supports(path))null else com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,identity))
-                ?: (if(NexusTextPagePreview.supports(path))com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,com.openlocal.office.core.FgDerivedPreviewCache.cloudPreparedIdentity(scope,path,objectId,size,modified,com.openlocal.office.core.FgTextPagePreview.KIND,checksum))else null)
-                ?: if(cacheKind(path,book)!="visible")null else com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,
+                ?: (if(known!=null||NexusTextPagePreview.supports(path))null else com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,identity))
+                ?: (if(NexusTextPagePreview.supports(path))com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,com.openlocal.office.core.FgDerivedPreviewCache.cloudPreparedIdentity(scope,path,objectId,size,modified,com.openlocal.office.core.FgTextPagePreview.KIND,known))else null)
+                ?: if(known!=null||cacheKind(path,book)!="visible")null else com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,
                     com.openlocal.office.core.FgDerivedPreviewCache.cloudIdentity(scope,path,objectId,size,modified,"server-only"))
             if(!FgTeraboxClient.scopeActive(context,scope))return null
             image?.takeIf{!com.openlocal.office.core.FgRounderVideoPreviews.isVideo(path)||
@@ -147,9 +148,9 @@ internal object NexusMediaPreviews {
             val linked=if(NexusFilamentPreview.supports(file.path))com.openlocal.office.core.FgModelPreviewDependencies.cached(context,file.scope,file.path,selected.objectId,selected.size,selected.modified,exact?.md5?:indexed?.checksum)else null
             val image=linked?.let{token->com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,token)?.takeIf{com.openlocal.office.core.FgModelPreviewDependencies.cached(context,file.scope,file.path,selected.objectId,selected.size,selected.modified,exact?.md5?:indexed?.checksum)==token}}
                 ?: com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,identity)
-                ?: (if(textPage)null else com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,cache))
+                ?: (if(textPage||checksum!=null)null else com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,cache))
                 ?: (if(NexusTextPagePreview.supports(file.path))com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,com.openlocal.office.core.FgDerivedPreviewCache.cloudPreparedIdentity(file.scope,file.path,selected.objectId,selected.size,selected.modified,com.openlocal.office.core.FgTextPagePreview.KIND,checksum))else null)
-                ?: if(cacheKind(file.path,book)!="visible")null else com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,
+                ?: if(checksum!=null||cacheKind(file.path,book)!="visible")null else com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,
                     com.openlocal.office.core.FgDerivedPreviewCache.cloudIdentity(file.scope,file.path,
                         selected.objectId,selected.size,selected.modified,"server-only"))
             image?.takeIf{FgTeraboxClient.scopeActive(context,file.scope)&&
@@ -269,9 +270,10 @@ internal object NexusMediaPreviews {
             val scope = cloud.metadataScope()
             cloud.requireScope(scope)
             val path = FgTeraboxDocumentsProvider.cloudPath(uri)
-            val selected=NexusCloudPreviewKey.select(path,FgTeraboxDocumentsProvider.revisionForUri(uri),
+            val exact=FgTeraboxDocumentsProvider.revisionForUri(uri)
+            val selected=NexusCloudPreviewKey.select(path,exact,
                 FgTeraboxDocumentsProvider.sizeHint(uri),size,modified,objectId)
-            val indexed=if(selected.size<0||selected.modified<=0||selected.objectId.isEmpty())
+            val indexed=if(exact?.md5==null||selected.size<0||selected.modified<=0||selected.objectId.isEmpty())
                 com.openlocal.office.core.FgTeraboxSearchIndex.cachedPreviewMetadata(context,cloud,path,selected.size)
                 else null
             val compatible=indexed?.takeIf{selected.accepts(it.size,it.modified,it.objectId)}
@@ -280,7 +282,15 @@ internal object NexusMediaPreviews {
             val actualSize=if(selected.size>=0)selected.size else compatible?.size?:-1L
             // The common service checks both memory and persistent derived
             // pixels BEFORE opening even a small provider thumbnail.
-            val bitmap = FgRounderOriginalPreviews(context,cloud).loadPreview(path,actualSize,revision,id,parent?:compatible?.parent,if(page>0)page else compatible?.page?:-1,allowOriginal)
+            val checksum=exact?.md5?:compatible?.checksum
+            val bitmap = if(checksum!=null&&revision>0&&id.isNotEmpty()&&actualSize>=0){
+                // The exact selected original may only use its checksum-
+                // qualified prepared pixels. An unauthenticated quick
+                // publisher tile cannot stand in for that revision.
+                cachedCloudDisk(context,uri,false,actualSize,revision,id)
+                    ?:if(allowOriginal)FgRounderOriginalPreviews(context,cloud).prepareOriginalPreview(path,actualSize,revision,id,checksum)
+                    else throw java.io.IOException("Exact preview not prepared yet")
+            }else FgRounderOriginalPreviews(context,cloud).loadPreview(path,actualSize,revision,id,parent?:compatible?.parent,if(page>0)page else compatible?.page?:-1,allowOriginal)
             cloud.requireScope(scope)
             return bitmap
         }

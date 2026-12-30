@@ -65,7 +65,7 @@ internal object NexusPreferenceConsultation {
             val committed=assessment.owner?.let{CorePreferenceEvidence.OwnerJudgement(it.score,it.observedAt)}
             check(port.ownerJudgement(sha)==committed){"PREFERENCE_REVISION_CONFLICT"}
             observed[sha]=committed
-            val adjustment=assessment.estimate?.let{NexusPreferencePredictionJournal.attenuation(c,scope.domain,it,calibrationRevision)}
+            val adjustment=assessment.estimate?.let{NexusPreferencePredictionJournal.attenuation(c,scope.domain,it,calibrationRevision,work?.copy(context=scope.context))}
             row(sha,assessment,adjustment)
         }
         // Recognition, registry and calibration can update independently of

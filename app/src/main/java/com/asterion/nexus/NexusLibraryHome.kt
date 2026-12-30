@@ -1232,11 +1232,11 @@ private fun HomeCloudMediaTile(entry:FgTeraboxSearchIndex.HomeMedia,onRead:(Uri,
         }
     }
     val restored=NexusPreviewRestoration.version(uri)+":"+NexusMediaPreviews.modelEpoch(entry.path)
-    val warm=remember(homeMediaKey(entry),restored){
+    val warm=remember(homeMediaKey(entry),entry.checksum,restored){
         NexusMediaPreviews.cachedCloud(context,entry.scope,entry.path,entry.size,entry.modified,
             entry.objectId,entry.kind in setOf("book","comic","pdf"),entry.checksum)
     }
-    val state=homePreview(homeMediaKey(entry)+":$restored",warm){publish,onFailure->
+    val state=homePreview(homeMediaKey(entry)+":checksum:"+entry.checksum+":$restored",warm){publish,onFailure->
         if(entry.kind in setOf("book","comic","pdf")){
             if(warm==null)NexusMediaPreviews.awaitPrepared(context,uri,true,entry.size,entry.modified,entry.objectId,publish)
         }else NexusMediaPreviews.observePreview(context,uri,homeMediaKey(entry),entry.size,entry.modified,
@@ -1389,7 +1389,8 @@ private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,e
     val modified=revision?.get(3)?.toLongOrNull()?:0L
     val objectId=revision?.get(1).orEmpty()
     val warm=remember(entry.identity(),uri){
-        cloudFile?.let{NexusMediaPreviews.cachedCloud(context,it.scope,it.path,it.size,modified,objectId,!video)}
+        cloudFile?.let{NexusMediaPreviews.cachedCloud(context,it.scope,it.path,it.size,modified,objectId,!video,
+            runCatching{FgTeraboxDocumentsProvider.revisionForUri(uri)?.md5}.getOrNull())}
     }
     val state=homePreview(entry.identity()+":"+uri,warm){publish,onFailure->
         if(cloudFile!=null&&video){

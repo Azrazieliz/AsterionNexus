@@ -44,14 +44,22 @@ internal object NexusPreviewPreparation {
     }
     private var running=false
     private var followup=false
-    private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-preview-preparation-v1.db",null,8){
+    private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-preview-preparation-v1.db",null,9){
         override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
         override fun onCreate(db:SQLiteDatabase){
-            db.execSQL("CREATE TABLE jobs(scope TEXT NOT NULL,folder TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,generation INTEGER NOT NULL DEFAULT 0,revision INTEGER NOT NULL DEFAULT -1,path TEXT NOT NULL DEFAULT '',ready INTEGER NOT NULL DEFAULT 0,visited INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'queued',next_at INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(scope,folder))")
+            db.execSQL("CREATE TABLE jobs(scope TEXT NOT NULL,folder TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,generation INTEGER NOT NULL DEFAULT 0,catalogue TEXT NOT NULL DEFAULT '',revision INTEGER NOT NULL DEFAULT -1,path TEXT NOT NULL DEFAULT '',ready INTEGER NOT NULL DEFAULT 0,visited INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'queued',next_at INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(scope,folder))")
             db.execSQL("CREATE TABLE retries(scope TEXT NOT NULL,folder TEXT NOT NULL,path TEXT NOT NULL,revision INTEGER NOT NULL,attempt INTEGER NOT NULL,retry_at INTEGER NOT NULL,reason TEXT NOT NULL,PRIMARY KEY(scope,folder,path),FOREIGN KEY(scope,folder) REFERENCES jobs(scope,folder) ON DELETE CASCADE)")
             db.execSQL("CREATE INDEX retry_due ON retries(scope,folder,retry_at,path)")
             createRegistryTables(db)
             createRegistryAddedFrontier(db,false)
+            createProofGap(db,false)
+        }
+        private fun createProofGap(db:SQLiteDatabase,legacy:Boolean){
+            db.execSQL("CREATE TABLE IF NOT EXISTS preview_proof_gap(scope TEXT NOT NULL,folder TEXT NOT NULL,generation INTEGER NOT NULL,through_revision INTEGER NOT NULL,through_path TEXT NOT NULL,revision INTEGER NOT NULL DEFAULT -1,path TEXT NOT NULL DEFAULT '',PRIMARY KEY(scope,folder),FOREIGN KEY(scope,folder) REFERENCES jobs(scope,folder) ON DELETE CASCADE)")
+            if(legacy){
+                db.execSQL("INSERT OR IGNORE INTO preview_proof_gap(scope,folder,generation,through_revision,through_path) SELECT scope,folder,generation,revision,path FROM jobs WHERE generation>0 AND revision>=0")
+                db.execSQL("UPDATE jobs SET next_at=0 WHERE state IN ('indexed previews prepared','waiting for catalogue','previews awaiting retry') AND EXISTS(SELECT 1 FROM preview_proof_gap g WHERE g.scope=jobs.scope AND g.folder=jobs.folder)")
+            }
         }
         private fun createRegistryAddedFrontier(db:SQLiteDatabase,legacy:Boolean){
             db.execSQL("CREATE TABLE IF NOT EXISTS registry_added_preview_frontier(id INTEGER PRIMARY KEY CHECK(id=1),cursor INTEGER NOT NULL,ceiling INTEGER NOT NULL,next_lane INTEGER NOT NULL DEFAULT 0)")
@@ -90,9 +98,13 @@ internal object NexusPreviewPreparation {
                 db.execSQL("UPDATE registry_frontier SET cursor=0 WHERE id=1")
             }
             if(old<8)createRegistryAddedFrontier(db,true)
+            if(old<9){
+                db.execSQL("ALTER TABLE jobs ADD COLUMN catalogue TEXT NOT NULL DEFAULT ''")
+                createProofGap(db,true)
+            }
         }
     }
-    private data class Job(val scope:String,val folder:String,val generation:Int,val revision:Long,val path:String)
+    private data class Job(val scope:String,val folder:String,val generation:Int,val revision:Long,val path:String,val catalogue:String)
     private data class Retry(val path:String,val revision:Long,val attempt:Int)
     data class Status(val enabled:Boolean,val ready:Long,val visited:Long,val pending:Long,val state:String)
     fun status(c:Context,scopes:List<String>,folder:String):List<Status> = Db(c).use{h->
@@ -191,8 +203,7 @@ internal object NexusPreviewPreparation {
         val provider=(e as? FgProviderRateGate.RateLimitedException)?.retryAtMs?:0L
         db.execSQL("INSERT OR REPLACE INTO retries(scope,folder,path,revision,attempt,retry_at,reason) VALUES(?,?,?,?,?,?,?)",arrayOf(j.scope,j.folder,item.media.path,item.revision,attempt+1,maxOf(System.currentTimeMillis()+wait,provider),e.javaClass.simpleName))
     }
-    private fun prepare(c:Context,client:FgTeraboxClient,index:FgTeraboxSearchIndex,j:Job,item:FgTeraboxSearchIndex.PreviewItem,
-                        enrich:Boolean=true):Boolean{
+    private fun source(item:FgTeraboxSearchIndex.PreviewItem):NexusCloudPreviewSource?{
         val m=item.media
         val mime=FgTeraboxClient.mime(m.name)
         val audio=m.kind=="audio"
@@ -205,14 +216,53 @@ internal object NexusPreviewPreparation {
         val book=m.kind in setOf("book","comic","pdf")||
             (m.name.endsWith(".zip",true)||m.name.endsWith(".rar",true)||m.name.endsWith(".cbr",true))&&
             NexusFolderPolicy.visible("Books",m.path,mime,false)
-        if(m.kind!="image"&&m.kind!="video"&&!book&&!audio&&!embedded&&!mesh&&!renderedModel&&!textPage)return false
+        if(m.kind!="image"&&m.kind!="video"&&!book&&!audio&&!embedded&&!mesh&&!renderedModel&&!textPage)return null
+        val checksum=m.checksum?.takeIf{it.matches(Regex("[0-9a-f]{32}"))}
+        return NexusCloudPreviewSource(m.scope,m.path,m.name,m.size,m.modified,m.objectId,checksum,book)
+    }
+    private data class Gap(val generation:Int,val throughRevision:Long,val throughPath:String,val revision:Long,val path:String)
+    /** Existing weak pixels stay on disk. Only an actual formerly durable
+     * clock-only original representation missing the new strong identity
+     * is nominated, never an arbitrary unprepared terminal item. Cursor
+     * and retry admission commit together, and old backoff is preserved. */
+    private fun proofGapSlice(c:Context,db:SQLiteDatabase,index:FgTeraboxSearchIndex,j:Job,deadline:Long,stop:()->Boolean):Boolean{
+        val gap=db.rawQuery("SELECT generation,through_revision,through_path,revision,path FROM preview_proof_gap WHERE scope=? AND folder=?",
+            arrayOf(j.scope,j.folder)).use{r->if(r.moveToFirst())Gap(r.getInt(0),r.getLong(1),r.getString(2),r.getLong(3),r.getString(4))else null}?:return false
+        fun finished(){db.execSQL("DELETE FROM preview_proof_gap WHERE scope=? AND folder=?",arrayOf(j.scope,j.folder))}
+        // A changed generation already has its ordinary complete coverage
+        // cursor. Do not replay an obsolete metadata identity.
+        if(gap.generation!=j.generation){finished();return false}
+        val rows=index.previewProofGapPage(j.folder,j.generation,gap.revision,gap.path,gap.throughRevision,gap.throughPath,32)
+        if(rows.isEmpty()){finished();return false}
+        val sliceDeadline=minOf(deadline,SystemClock.elapsedRealtime()+3_000L)
+        for(item in rows){
+            checkActive(db,j,stop)
+            if(SystemClock.elapsedRealtime()>=sliceDeadline)return true
+            val s=source(item)
+            val needs=s!=null&&s.checksum!=null&&s.modified>0&&
+                !s.hasDurable(c)&&FgDerivedPreviewCache.hasVerifiedDurable(c,s.oldKey)
+            db.beginTransactionNonExclusive()
+            try{
+                if(needs)db.execSQL("INSERT OR IGNORE INTO retries(scope,folder,path,revision,attempt,retry_at,reason) VALUES(?,?,?,?,0,0,'legacy preview requires exact content proof')",
+                    arrayOf(j.scope,j.folder,item.media.path,item.revision))
+                db.execSQL("UPDATE preview_proof_gap SET revision=?,path=? WHERE scope=? AND folder=?",
+                    arrayOf(item.revision,item.media.path,j.scope,j.folder))
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
+        if(rows.size<32){finished();return false}
+        return true
+    }
+    private fun prepare(c:Context,client:FgTeraboxClient,index:FgTeraboxSearchIndex,j:Job,item:FgTeraboxSearchIndex.PreviewItem,
+                        enrich:Boolean=true):Boolean{
+        val m=item.media
+        val source=source(item)?:return false
         if(m.modified<=0||m.objectId=="0"||m.objectId.isBlank())throw IOException("Exact provider revision not yet observed")
         client.requireScope(j.scope)
         val current=index.previewExact(j.generation,m.path)
         if(current==null||current.revision!=item.revision||current.media.objectId!=m.objectId)
             throw IOException("Preview revision changed before preparation")
-        val checksum=m.checksum?.takeIf{it.matches(Regex("[0-9a-f]{32}"))}
-        val source=NexusCloudPreviewSource(j.scope,m.path,m.name,m.size,m.modified,m.objectId,checksum,book)
+        val checksum=source.checksum
         val linked=source.linked(c)
         val linkedReady=linked!=null&&FgDerivedPreviewCache.hasVerifiedDurable(c,linked)&&
             index.rebindModelPreview(m.path,m.objectId,m.size,m.modified,checksum,linked)
@@ -346,8 +396,8 @@ internal object NexusPreviewPreparation {
             return@use registryMore
         }
         val deadline=SystemClock.elapsedRealtime()+25_000L
-        val jobs=db.rawQuery("SELECT scope,folder,generation,revision,path FROM jobs WHERE enabled=1 AND next_at<=? ORDER BY next_at,scope,folder LIMIT 16",arrayOf(System.currentTimeMillis().toString())).use{rows->
-            buildList{while(rows.moveToNext())add(Job(rows.getString(0),rows.getString(1),rows.getInt(2),rows.getLong(3),rows.getString(4)))}
+        val jobs=db.rawQuery("SELECT scope,folder,generation,revision,path,catalogue FROM jobs WHERE enabled=1 AND next_at<=? ORDER BY next_at,scope,folder LIMIT 16",arrayOf(System.currentTimeMillis().toString())).use{rows->
+            buildList{while(rows.moveToNext())add(Job(rows.getString(0),rows.getString(1),rows.getInt(2),rows.getLong(3),rows.getString(4),rows.getString(5)))}
         }
         var more=registryMore
         for(saved in jobs){
@@ -362,20 +412,31 @@ internal object NexusPreviewPreparation {
                         state(db,saved,"waiting for catalogue",System.currentTimeMillis()+60_000L)
                         return@indexUse
                     }
-                    val j=if(saved.generation!=frontier.generation){
+                    val catalogue=index.corpusCatalogueIdentity()
+                    val replaced=saved.catalogue.isNotEmpty()&&saved.catalogue!=catalogue
+                    val j=if(saved.generation!=frontier.generation||replaced){
                         // Only an actual catalogue identity change starts a
                         // new metadata cursor; existing WebPs are reused.
                         db.beginTransactionNonExclusive()
                         try{
-                            db.execSQL("UPDATE jobs SET generation=?,revision=-1,path='' WHERE scope=? AND folder=?",arrayOf(frontier.generation,saved.scope,saved.folder))
+                            db.execSQL("UPDATE jobs SET generation=?,catalogue=?,revision=-1,path='' WHERE scope=? AND folder=?",arrayOf(frontier.generation,catalogue,saved.scope,saved.folder))
+                            db.execSQL("DELETE FROM preview_proof_gap WHERE scope=? AND folder=?",arrayOf(saved.scope,saved.folder))
                             // Keep exact retry locations. Their current
                             // revision is rebound below rather than losing
                             // an already acknowledged linked invalidation.
                             db.setTransactionSuccessful()
                         }finally{db.endTransaction()}
-                        saved.copy(generation=frontier.generation,revision=-1,path="")
+                        saved.copy(generation=frontier.generation,revision=-1,path="",catalogue=catalogue)
+                    }else if(saved.catalogue.isEmpty()){
+                        // Legacy cursor did not identify the catalogue
+                        // database. Bind the first retained authority once;
+                        // a later replacement cannot alias generation IDs.
+                        db.execSQL("UPDATE jobs SET catalogue=? WHERE scope=? AND folder=?",arrayOf(catalogue,saved.scope,saved.folder))
+                        saved.copy(catalogue=catalogue)
                     }else saved
                     state(db,j,"preparing",0)
+                    val gapMore=proofGapSlice(c,db,index,j,deadline,stop)
+                    if(gapMore)more=true
                     val dirty=index.dirtyModelPreviews()
                     if(dirty.size==16)more=true
                     for(event in dirty){
@@ -440,7 +501,7 @@ internal object NexusPreviewPreparation {
                         }finally{db.endTransaction()}
                         error?.let{if(it is FgProviderRateGate.RateLimitedException||it is FgDerivedPreviewCache.StoragePressure)throw it}
                     }
-                    if(rows.isNotEmpty()){more=true;state(db,j,"preparing",0)}
+                    if(rows.isNotEmpty()||gapMore){more=true;state(db,j,"preparing",0)}
                     else{
                         val retries=db.rawQuery("SELECT COUNT(*),COALESCE(MIN(retry_at),0) FROM retries WHERE scope=? AND folder=?",arrayOf(j.scope,j.folder)).use{it.moveToFirst();it.getLong(0) to it.getLong(1)}
                         val now=System.currentTimeMillis()

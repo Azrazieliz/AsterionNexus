@@ -176,7 +176,7 @@ internal object NexusPreferenceEvidence {
         val estimate=NexusLibraryPreferenceProjection.estimate(c,work)?:return "Suggested rating: unknown"
         check(stillCurrent()){"Selected original changed"}
         NexusPreferencePredictionJournal.remember(c,work,estimate)
-        val adjustment=NexusPreferencePredictionJournal.attenuation(c,work.domain,estimate)
+        val adjustment=NexusPreferencePredictionJournal.attenuation(c,work.domain,estimate,work=work)
         val confidence=estimate.confidence*(adjustment?.factor?:1.0)
         val label=if(estimate.family==NexusPersonalUnderstanding.PROVISIONAL_FAMILY)"provisional cross-cohort confidence"
             else if(adjustment==null)"model confidence" else "calibrated confidence · ${adjustment.cohorts} independent prior outcomes"
@@ -193,7 +193,7 @@ internal object NexusPreferenceEvidence {
                 val estimate=NexusPersonalUnderstanding.predict(c,actual)?:return null
                 val provisional=estimate.family==NexusPersonalUnderstanding.PROVISIONAL_FAMILY
                 if(estimate.confidence>=0.5||display&&provisional)NexusPreferencePredictionJournal.remember(c,actual,estimate)
-                val calibration=NexusPreferencePredictionJournal.attenuation(c,actual.domain,estimate)
+                val calibration=NexusPreferencePredictionJournal.attenuation(c,actual.domain,estimate,work=actual)
                 return CorePreferenceEvidence.Prediction(estimate.rating,estimate.confidence,estimate.support,
                     estimate.revision,estimate.confidence*(calibration?.factor?:1.0),calibration?.cohorts,provisional)
             }

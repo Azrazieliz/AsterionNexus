@@ -40,18 +40,22 @@ internal object NexusBookCovers{
         val file=FgTeraboxDocumentsProvider.scopedFile(uri)
         val client=FgTeraboxClient.forScope(context,file.scope)
         client.requireScope(file.scope)
-        val revision=FgCloudRevision.canonicalMillis(modified)
-        val id=objectId.takeUnless{it.isBlank()||it=="0"}.orEmpty()
-        val indexed=if(revision<=0||id.isEmpty())FgTeraboxSearchIndex.cachedPreviewMetadata(context,client,file.path,size)else null
-        val match=indexed?.takeIf{revision<=0||it.modified==revision}
-        val actualRevision=if(revision>0)revision else match?.modified?:0L
-        val actualId=id.ifEmpty{match?.objectId.orEmpty()}
-        val length=if(size>=0)size else file.size
-        val checksum=FgTeraboxDocumentsProvider.revisionForUri(uri)?.md5
+        val selected=FgTeraboxDocumentsProvider.revisionForUri(uri)
+        val requested=NexusCloudPreviewKey.select(file.path,selected,file.size,size,modified,objectId)
+        val indexed=if(selected?.md5==null||requested.modified<=0||requested.objectId.isEmpty())
+            FgTeraboxSearchIndex.cachedPreviewMetadata(context,client,file.path,requested.size)else null
+        val match=indexed?.takeIf{requested.accepts(it.size,it.modified,it.objectId)}
+        val actualRevision=if(requested.modified>0)requested.modified else match?.modified?:0L
+        val actualId=requested.objectId.ifEmpty{match?.objectId.orEmpty()}
+        val length=if(requested.size>=0)requested.size else match?.size?:file.size
+        val checksum=selected?.md5?:match?.checksum
         val key=FgDerivedPreviewCache.cloudPreparedIdentity(file.scope,file.path,actualId,length,actualRevision,"book-cover",checksum)
         val generator=FgDerivedPreviewCache.Generator{
             val pin=com.openlocal.office.core.FgCloudPreviewRevision.observe(client,file.scope,file.path,actualId,length,actualRevision,checksum)
-            val image=NexusRarBook.scopedCloudCover(context,uri).use(::raster)
+            val exact=if(checksum!=null&&actualRevision>0&&actualId.isNotBlank()&&length>=0)
+                FgTeraboxDocumentsProvider.uriForAccountSelection(file.scope,FgCloudRevision.Selection(file.path,actualId.toLong(),length,actualRevision,checksum))
+                else uri
+            val image=NexusRarBook.scopedCloudCover(context,exact).use(::raster)
             try{
                 pin.verify(client)
                 FgDerivedPreviewCache.Produced(image,pin.durable())

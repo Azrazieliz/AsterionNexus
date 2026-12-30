@@ -51,12 +51,12 @@ internal object NexusVideoFrameAutomation {
             fun from(row:JSONObject)=Member(row.getString("path"),row.getLong("id"),row.getLong("bytes"),row.getLong("modified"),row.getString("md5"))
         }
     }
-    private class Store(c:Context):SQLiteOpenHelper(c,"nexus_e08_video_frame_automation.sqlite",null,7){
+    private class Store(c:Context):SQLiteOpenHelper(c,"nexus_e08_video_frame_automation.sqlite",null,8){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE frontier(account TEXT PRIMARY KEY,generation INTEGER NOT NULL,revision INTEGER NOT NULL,path TEXT NOT NULL,policy TEXT NOT NULL,producer TEXT NOT NULL)")
             db.execSQL("CREATE TABLE work(account TEXT NOT NULL,fs_id INTEGER NOT NULL,member TEXT NOT NULL,source_key TEXT NOT NULL,producer TEXT NOT NULL,state TEXT NOT NULL,retry INTEGER NOT NULL DEFAULT 0,evidence TEXT,PRIMARY KEY(account,fs_id))")
             db.execSQL("CREATE INDEX work_ready ON work(account,producer,state,retry,fs_id)")
-            studySchema(db);calibrationSchema(db);physicalSchema(db);junkStudySchema(db);junkSuggestionSchema(db);junkProfileSchema(db)
+            studySchema(db);calibrationSchema(db);physicalSchema(db);junkStudySchema(db);junkSuggestionSchema(db);junkProfileSchema(db);appearanceSchema(db)
         }
         private fun studySchema(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE sample(study TEXT NOT NULL,ordinal INTEGER NOT NULL,pts REAL NOT NULL,evidence TEXT NOT NULL,PRIMARY KEY(study,ordinal))")
@@ -215,7 +215,7 @@ internal object NexusVideoFrameAutomation {
             db.execSQL("DELETE FROM video_junk_suggestion")
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            require(oldVersion in 1..6&&newVersion==7)
+            require(oldVersion in 1..7&&newVersion==8)
             if(oldVersion==1){
                 studySchema(db)
                 // V1 completed sets are anchors for deeper study, not discarded.
@@ -225,7 +225,115 @@ internal object NexusVideoFrameAutomation {
             if(oldVersion<4)physicalSchema(db)
             if(oldVersion<5)junkStudySchema(db)
             if(oldVersion<6)junkSuggestionSchema(db)
-            junkProfileSchema(db)
+            if(oldVersion<7)junkProfileSchema(db)
+            appearanceSchema(db)
+        }
+        private fun appearanceSchema(db:SQLiteDatabase){
+            db.execSQL("""CREATE TABLE video_appearance(study TEXT PRIMARY KEY,account TEXT NOT NULL,fs_id INTEGER NOT NULL,
+                producer TEXT NOT NULL,member TEXT NOT NULL,original_sha TEXT NOT NULL,body TEXT NOT NULL,
+                complete INTEGER NOT NULL,retry INTEGER NOT NULL DEFAULT 0)""")
+            db.execSQL("CREATE INDEX video_appearance_current ON video_appearance(account,producer,fs_id,member)")
+            db.execSQL("CREATE TABLE video_appearance_seen(study TEXT NOT NULL,ordinal INTEGER NOT NULL,PRIMARY KEY(study,ordinal)) WITHOUT ROWID")
+            db.execSQL("CREATE TABLE video_appearance_band(study TEXT NOT NULL,band INTEGER NOT NULL,cell INTEGER NOT NULL,PRIMARY KEY(study,band)) WITHOUT ROWID")
+            db.execSQL("CREATE INDEX video_appearance_band_cell ON video_appearance_band(band,cell,study)")
+            db.execSQL("CREATE TABLE video_context_cursor(study TEXT NOT NULL,lane TEXT NOT NULL,cursor TEXT NOT NULL,PRIMARY KEY(study,lane)) WITHOUT ROWID")
+        }
+        private fun appearance(db:SQLiteDatabase,study:String):NexusVideoAppearanceContext.Accumulator?=
+            db.rawQuery("SELECT body FROM video_appearance WHERE study=?",arrayOf(study)).use{
+                if(it.moveToFirst())NexusVideoAppearanceContext.decode(JSONObject(it.getString(0)))else null
+            }
+        fun appearance(account:String,member:Member,producer:String)=appearance(readableDatabase,studyKey(account,member,producer))
+        /** Each genuine frame contributes once, even with adaptive out-of-order
+         * ordinals. Older studies migrate by bounded pages without decoding
+         * original media or re-running the observer. */
+        fun advanceAppearance(account:String,member:Member,producer:String,summary:JSONObject,limit:Int=64,active:()->Boolean):Boolean{
+            if(!active())throw InterruptedIOException("Video context observation paused")
+            val identity=summary.getJSONObject("identity")
+            val sha=identity.getString("originalSha256")
+            check(p.sha.matches(sha)&&identity.getString("account")==account&&identity.getString("producer")==producer&&
+                p.same(identity.getJSONObject("source"),member.json()))
+            val study=studyKey(account,member,producer);val db=writableDatabase
+            db.beginTransaction()
+            try{
+                var aggregate=appearance(db,study)?:NexusVideoAppearanceContext.empty()
+                val page=db.rawQuery("""SELECT s.ordinal,s.evidence FROM sample s WHERE s.study=? AND NOT EXISTS
+                    (SELECT 1 FROM video_appearance_seen a WHERE a.study=s.study AND a.ordinal=s.ordinal)
+                    ORDER BY s.ordinal LIMIT ?""",arrayOf(study,limit.toString())).use{r->
+                    buildList{while(r.moveToNext())add(r.getLong(0) to JSONObject(r.getString(1)))}
+                }
+                for((ordinal,frame) in page){
+                    if(!active())throw InterruptedIOException("Video context observation paused")
+                    val witness=frame.getJSONObject("frameWitness")
+                    check(witness.getLong("ordinal")==ordinal&&witness.getString("originalSha256")==sha&&
+                        witness.getString("frameClockDigest")==identity.getString("frameClockDigest")&&
+                        witness.getInt("track")==identity.getInt("track")&&witness.getLong("originalBytes")==member.bytes)
+                    aggregate=aggregate.add(frame,active)
+                    db.execSQL("INSERT INTO video_appearance_seen VALUES(?,?)",arrayOf(study,ordinal))
+                }
+                val observed=summary.optLong("observedFrameCount",-1)
+                check(observed>=aggregate.count)
+                val complete=observed==aggregate.count
+                check(complete||page.isNotEmpty()){"Observed compact frame roster not yet available"}
+                val row=ContentValues().apply{put("study",study);put("account",account);put("fs_id",member.id)
+                    put("producer",producer);put("member",member.json().toString());put("original_sha",sha)
+                    put("body",aggregate.wire().toString());put("complete",if(complete)1 else 0);put("retry",0)}
+                check(db.insertWithOnConflict("video_appearance",null,row,SQLiteDatabase.CONFLICT_REPLACE)>=0)
+                // Index only the actually observed population, never an
+                // invented representation of missing intervals.
+                db.delete("video_appearance_band","study=?",arrayOf(study))
+                if(aggregate.count>=3)for((band,cell) in NexusVideoAppearanceContext.bands(aggregate.descriptor()).withIndex())
+                    db.execSQL("INSERT INTO video_appearance_band VALUES(?,?,?)",arrayOf(study,band,cell))
+                if(!active())throw InterruptedIOException("Video context observation paused")
+                db.setTransactionSuccessful()
+                return complete
+            }finally{db.endTransaction()}
+        }
+        /** Old exact source studies remain available; a bounded current
+         * backfill quantum does not postpone ordinary sampling. */
+        fun nextAppearance(account:String,producer:String):Pair<Member,JSONObject>?=readableDatabase.rawQuery(
+            """SELECT w.member,w.evidence FROM work w LEFT JOIN video_appearance a ON a.account=w.account AND a.fs_id=w.fs_id
+                AND a.producer=w.producer AND a.member=w.member WHERE w.account=? AND w.producer=? AND w.state IN ('observed','partial')
+                AND w.evidence IS NOT NULL AND (a.study IS NULL OR (a.complete=0 AND a.retry<=?))
+                ORDER BY w.fs_id LIMIT 1""",arrayOf(account,producer,System.currentTimeMillis().toString())).use{
+                if(it.moveToFirst())Member.from(JSONObject(it.getString(0))) to JSONObject(it.getString(1))else null
+            }
+        fun deferAppearance(account:String,member:Member,producer:String,summary:JSONObject){
+            val study=studyKey(account,member,producer);val db=writableDatabase
+            val sha=summary.getJSONObject("identity").getString("originalSha256")
+            db.execSQL("""INSERT OR IGNORE INTO video_appearance(study,account,fs_id,producer,member,original_sha,body,complete,retry)
+                VALUES(?,?,?,?,?,?,?,0,?)""",arrayOf(study,account,member.id,producer,member.json().toString(),sha,
+                NexusVideoAppearanceContext.empty().wire().toString(),System.currentTimeMillis()+15*60_000L))
+            db.execSQL("UPDATE video_appearance SET complete=0,retry=? WHERE study=?",arrayOf(System.currentTimeMillis()+15*60_000L,study))
+        }
+        fun appearanceRetry(account:String,producer:String):Long?=readableDatabase.rawQuery(
+            """SELECT MIN(a.retry) FROM video_appearance a JOIN work w ON w.account=a.account AND w.fs_id=a.fs_id
+                AND w.producer=a.producer AND w.member=a.member WHERE a.account=? AND a.producer=? AND a.complete=0
+                AND a.retry>0 AND w.state IN ('observed','partial')""",arrayOf(account,producer)).use{
+                if(it.moveToFirst()&&!it.isNull(0))it.getLong(0)else null
+            }
+        fun contextCursor(account:String,member:Member,producer:String,lane:String,seed:String):String=readableDatabase.rawQuery(
+            "SELECT cursor FROM video_context_cursor WHERE study=? AND lane=?",arrayOf(studyKey(account,member,producer),lane)).use{
+                if(it.moveToFirst())it.getString(0)else seed
+            }
+        fun checkpointContextCursor(account:String,member:Member,producer:String,lane:String,cursor:String){
+            writableDatabase.execSQL("INSERT OR REPLACE INTO video_context_cursor VALUES(?,?,?)",
+                arrayOf(studyKey(account,member,producer),lane,cursor))
+        }
+        data class ContextCohort(val cohort:Cohort,val appearance:NexusVideoAppearanceContext.Accumulator)
+        fun contextPage(account:String,producer:String,bands:List<Int>,after:String,limit:Int):List<ContextCohort>{
+            if(bands.isEmpty())return emptyList()
+            val values=bands.joinToString(","){"(?,?)"}
+            val args=bands.flatMapIndexed{i,v->listOf(i.toString(),v.toString())}+listOf(after,account,producer,limit.toString())
+            return readableDatabase.rawQuery("""WITH query(band,cell) AS (VALUES $values)
+                SELECT m.study,m.member,m.original_sha,m.moments,a.body FROM query q JOIN video_appearance_band b
+                ON b.band=q.band AND b.cell=q.cell AND b.study>? JOIN video_appearance a ON a.study=b.study
+                JOIN temporal_moments m ON m.study=a.study AND m.original_sha=a.original_sha
+                JOIN work w ON w.account=a.account AND w.fs_id=a.fs_id AND w.producer=a.producer AND w.member=a.member
+                WHERE a.account=? AND a.producer=? AND w.state IN ('observed','partial')
+                GROUP BY a.study ORDER BY a.study LIMIT ?""",args.toTypedArray()).use{r->
+                buildList{while(r.moveToNext())add(ContextCohort(Cohort(r.getString(0),Member.from(JSONObject(r.getString(1))),
+                    r.getString(2),JSONObject(r.getString(3))),NexusVideoAppearanceContext.decode(JSONObject(r.getString(4)))))}
+            }
         }
         fun memberForReview(account:String,id:Long,producer:String):Member?=readableDatabase.rawQuery(
             "SELECT member FROM work WHERE account=? AND fs_id=? AND producer=? AND state IN ('observed','partial')",
@@ -327,6 +435,7 @@ internal object NexusVideoFrameAutomation {
             val left=adjacent(db,study,n,true);val right=adjacent(db,study,n,false)
             val row=ContentValues().apply{put("study",study);put("ordinal",n);put("pts",pts(value));put("evidence",value.toString())}
             check(db.insertOrThrow("sample",null,row)!=-1L);accumulatePhysical(db,study,value)
+            db.execSQL("UPDATE video_appearance SET complete=0,retry=0 WHERE study=?",arrayOf(study))
             if(left!=null)gap(db,study,left,value,model)
             if(right!=null)gap(db,study,value,right,model)
         }
@@ -502,6 +611,9 @@ internal object NexusVideoFrameAutomation {
             val key=studyKey(account,member,producer)
             db.delete("sample","study=?",arrayOf(key));db.delete("gap","study=?",arrayOf(key));db.delete("temporal_moments","study=?",arrayOf(key));db.delete("temporal_lesson","study=?",arrayOf(key))
             db.delete("physical_frame_aggregate","study=?",arrayOf(key));db.delete("physical_frame_raster","study=?",arrayOf(key))
+            db.delete("video_appearance","study=?",arrayOf(key));db.delete("video_appearance_seen","study=?",arrayOf(key))
+            db.delete("video_appearance_band","study=?",arrayOf(key))
+            db.delete("video_context_cursor","study=?",arrayOf(key))
             db.delete("video_junk_suggestion","account=? AND fs_id=?",arrayOf(account,member.id.toString()))
             db.delete("video_junk_profile_dirty","account=? AND fs_id=?",arrayOf(account,member.id.toString()))
             invalidateJunkStudyIfLabelled(db,account,member.id)
@@ -767,41 +879,104 @@ internal object NexusVideoFrameAutomation {
                     // target original, with one time/work quantum rather than
                     // a permanent population-size ceiling. No original media
                     // is acquired or re-decoded for fitting.
-                    val population=JSONArray();val sourceMembers=mutableListOf<Member>();val seen=hashSetOf(sha)
-                    val basis=JSONArray()
-                    val admittedPopulationBytes=admission.resources.getLong("memory_bytes")/64
-                    var populationBytes=0L
-                    val fitStart=android.os.SystemClock.elapsedRealtime()
-                    var cursor=sha;var wrapped=false
-                    while(active()&&android.os.SystemClock.elapsedRealtime()-fitStart<2_000L){
-                        val page=store.calibrationPage(account,observer.key,cursor,64)
-                        if(page.isEmpty()){
-                            if(wrapped)break
-                            wrapped=true;cursor="";continue
+                    fun fitPopulation():Pair<JSONObject?,List<Member>>{
+                        val population=JSONArray();val sourceMembers=mutableListOf<Member>();val seen=hashSetOf(sha)
+                        val basis=JSONArray()
+                        val admittedPopulationBytes=admission.resources.getLong("memory_bytes")/64
+                        var populationBytes=0L
+                        val fitStart=android.os.SystemClock.elapsedRealtime()
+                        // Locality complements, never replaces, the ordinary
+                        // diverse held-source population. Rank candidate donors
+                        // by the actual pooled native frame representation and
+                        // observed dispersion; reserve half of the fit budget
+                        // for independent global exploration.
+                        val targetAppearance=runCatching{store.appearance(account,member,observer.key)?.takeIf{it.count>=3}}.getOrNull()
+                        if(targetAppearance!=null)try{
+                            val descriptor=targetAppearance.descriptor()
+                            val bands=NexusVideoAppearanceContext.bands(descriptor)
+                            val shortlist=java.util.PriorityQueue<Pair<Double,Store.Cohort>>(
+                                compareByDescending<Pair<Double,Store.Cohort>>{it.first}.thenByDescending{it.second.study})
+                            val localStart=store.contextCursor(account,member,observer.key,"local",sha)
+                            var localCursor=localStart;var localWrapped=false
+                            while(active()&&android.os.SystemClock.elapsedRealtime()-fitStart<700L){
+                                val page=store.contextPage(account,observer.key,bands,localCursor,32)
+                                if(page.isEmpty()){
+                                    if(localWrapped)break
+                                    localWrapped=true;localCursor="";continue
+                                }
+                                var localStop=false
+                                for(candidate in page){
+                                    val row=candidate.cohort
+                                    if(localWrapped&&row.study>=localStart){localStop=true;break}
+                                    if(!active()||android.os.SystemClock.elapsedRealtime()-fitStart>=700L){localStop=true;break}
+                                    localCursor=row.study
+                                    if(row.sha==sha||candidate.appearance.dimension!=targetAppearance.dimension||candidate.appearance.count<3)continue
+                                    val score=NexusVideoAppearanceContext.distance(descriptor,candidate.appearance.descriptor())
+                                    shortlist.add(score to row)
+                                    // This is a working fit shortlist, not a
+                                    // population cap. Keyset discovery rotates
+                                    // around each target and global donors remain.
+                                    if(shortlist.size>64)shortlist.poll()
+                                }
+                                if(localStop)break
+                            }
+                            if(active())store.checkpointContextCursor(account,member,observer.key,"local",localCursor)
+                            val localBudget=admittedPopulationBytes/2
+                            for((_,row) in shortlist.sortedWith(compareBy<Pair<Double,Store.Cohort>>{it.first}.thenBy{it.second.study})){
+                                if(!active()||android.os.SystemClock.elapsedRealtime()-fitStart>=1_000L)break
+                                if(row.sha in seen||!cohortCurrent(row.member))continue
+                                val bytes=p.utf8(row.moments.toString()).size.toLong()
+                                if(bytes>localBudget-populationBytes)continue
+                                populationBytes+=bytes;seen.add(row.sha);population.put(row.moments);sourceMembers.add(row.member)
+                                basis.put(JSONObject().put("sourceSha256",row.sha).put("study",row.study).put("momentsSha256",p.digest(row.moments))
+                                    .put("acquisitionContext","observed-native-appearance-neighbor"))
+                            }
+                        }catch(failure:Exception){
+                            if(!active()||failure is OperationCanceledException||failure is InterruptedException)throw failure
+                            // Optional locality must not prevent the already
+                            // established diverse exact-source fit.
                         }
-                        var stop=false
-                        for(row in page){
-                            if(wrapped&&row.study>=sha){stop=true;break}
-                            cursor=row.study
-                            if(!active()||android.os.SystemClock.elapsedRealtime()-fitStart>=2_000L){stop=true;break}
-                            if(row.sha in seen||!cohortCurrent(row.member))continue
-                            val bytes=p.utf8(row.moments.toString()).size.toLong()
-                            if(bytes>admittedPopulationBytes-populationBytes){stop=true;break}
-                            populationBytes+=bytes
-                            seen.add(row.sha);population.put(row.moments);sourceMembers.add(row.member)
-                            basis.put(JSONObject().put("sourceSha256",row.sha).put("study",row.study).put("momentsSha256",p.digest(row.moments)))
+                        val globalStart=store.contextCursor(account,member,observer.key,"global",sha)
+                        var cursor=globalStart;var wrapped=false
+                        while(active()&&android.os.SystemClock.elapsedRealtime()-fitStart<2_000L){
+                            val page=store.calibrationPage(account,observer.key,cursor,64)
+                            if(page.isEmpty()){
+                                if(wrapped)break
+                                wrapped=true;cursor="";continue
+                            }
+                            var stop=false
+                            for(row in page){
+                                if(wrapped&&row.study>=globalStart){stop=true;break}
+                                if(!active()||android.os.SystemClock.elapsedRealtime()-fitStart>=2_000L){stop=true;break}
+                                cursor=row.study
+                                if(row.sha in seen||!cohortCurrent(row.member))continue
+                                val bytes=p.utf8(row.moments.toString()).size.toLong()
+                                if(bytes>admittedPopulationBytes-populationBytes){stop=true;break}
+                                populationBytes+=bytes
+                                seen.add(row.sha);population.put(row.moments);sourceMembers.add(row.member)
+                                basis.put(JSONObject().put("sourceSha256",row.sha).put("study",row.study).put("momentsSha256",p.digest(row.moments)))
+                            }
+                            if(stop)break
                         }
-                        if(stop)break
+                        if(active())store.checkpointContextCursor(account,member,observer.key,"global",cursor)
+                        var model=if(population.length()<4)null else try{
+                            residual("temporalResidualFit",JSONObject().put("targetOriginalSha256",sha).put("sources",population))
+                                .takeIf{it.getString("schema")=="asterion.e08-temporal-residual-fit/1"&&it.getString("edition")==observer.key&&
+                                    !it.getBoolean("semanticCalibration")&&!it.getBoolean("nearAliasIndependenceEstablished")&&!it.getBoolean("canonicalWrite")&&
+                                    it.getBoolean("acceptedForSampling")&&it.getString("targetOriginalSha256")==sha}
+                                ?.put("exactObservedSourceBasisSha256",p.digest(basis.toString()))
+                                ?.put("exactObservedSourceBasisCount",basis.length())
+                                ?.put("appearanceConditionedDonors",targetAppearance!=null&&
+                                    (0 until basis.length()).any{basis.getJSONObject(it).has("acquisitionContext")})
+                                ?.put("semanticSimilarityAccepted",false)
+                        }catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();null}
+                        if(model!=null&&!allCohortCurrent(sourceMembers))model=null
+                        return model to sourceMembers.toList()
                     }
-                    var model=if(population.length()<4)null else try{
-                        residual("temporalResidualFit",JSONObject().put("targetOriginalSha256",sha).put("sources",population))
-                            .takeIf{it.getString("schema")=="asterion.e08-temporal-residual-fit/1"&&it.getString("edition")==observer.key&&
-                                !it.getBoolean("semanticCalibration")&&!it.getBoolean("nearAliasIndependenceEstablished")&&!it.getBoolean("canonicalWrite")&&
-                                it.getBoolean("acceptedForSampling")&&it.getString("targetOriginalSha256")==sha}
-                            ?.put("exactObservedSourceBasisSha256",p.digest(basis.toString()))
-                            ?.put("exactObservedSourceBasisCount",basis.length())
-                    }catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();null}
-                    if(model!=null&&!allCohortCurrent(sourceMembers))model=null
+                    val initialFit=fitPopulation()
+                    var model=initialFit.first
+                    var sourceMembers=initialFit.second
+                    var contextFitAttempted=runCatching{store.appearance(account,member,observer.key)?.count?.let{it>=3}==true}.getOrDefault(true)
                     store.prepareStudy(account,member,observer.key,identity,prior,model)
                     val start=android.os.SystemClock.elapsedRealtime()
                     var progressed=false
@@ -847,7 +1022,27 @@ internal object NexusVideoFrameAutomation {
                             model=null
                             store.prepareStudy(account,member,observer.key,identity,store.previous(account,member,observer.key),null)
                         }
-                        store.recordSample(account,member,observer.key,identity,sample,moments,exactModel)
+                        val updated=store.recordSample(account,member,observer.key,identity,sample,moments,exactModel)
+                        try{store.advanceAppearance(account,member,observer.key,updated,active=active)}
+                        catch(failure:Exception){
+                            if(!active()||failure is OperationCanceledException||failure is InterruptedException)throw failure
+                            runCatching{store.deferAppearance(account,member,observer.key,updated)}
+                        }
+                        // A new short source can acquire an initial genuine
+                        // context within this same session. If the initial
+                        // diverse fit failed, offer one locality-assisted
+                        // held-source fit instead of waiting for a future
+                        // resume. Never replace an accepted fit merely
+                        // because a different donor set is available.
+                        if(active()&&model==null&&!contextFitAttempted&&
+                            runCatching{store.appearance(account,member,observer.key)?.count?.let{it>=3}==true}.getOrDefault(false)){
+                            contextFitAttempted=true
+                            val repaired=fitPopulation()
+                            if(repaired.first!=null){
+                                model=repaired.first;sourceMembers=repaired.second
+                                store.prepareStudy(account,member,observer.key,identity,updated,model)
+                            }
+                        }
                         progressed=true
                     }
                     // Measure the actual single audio track only while the
@@ -1183,6 +1378,19 @@ internal object NexusVideoFrameAutomation {
                         FgTeraboxSearchIndex(c,provider,account,null).use{index->
                             val frontier=index.artworkIntakeFrontier()
                             if(frontier.generation<=0)return@use
+                            store.nextAppearance(account,observer.key)?.let{(member,summary)->
+                                try{
+                                    if(active()&&allowed(member,excluded(account))&&index.duplicateMemberCurrent(frontier.generation,
+                                        member.path,member.id,member.bytes,member.modified,member.md5)){
+                                        store.advanceAppearance(account,member,observer.key,summary,active=::active)
+                                        if(store.nextAppearance(account,observer.key)!=null)more=true
+                                    }else store.deferAppearance(account,member,observer.key,summary)
+                                }catch(failure:Exception){
+                                    if(!active()||failure is OperationCanceledException||failure is InterruptedException)throw failure
+                                    store.deferAppearance(account,member,observer.key,summary)
+                                }
+                            }
+                            store.appearanceRetry(account,observer.key)?.let{retry(it)}
                             store.dueLesson(account,observer.key,System.currentTimeMillis())?.let{lesson->
                                 fun lessonCurrent()=active()&&allowed(lesson.member,excluded(account))&&
                                     index.duplicateMemberCurrent(frontier.generation,lesson.member.path,lesson.member.id,lesson.member.bytes,lesson.member.modified,lesson.member.md5)

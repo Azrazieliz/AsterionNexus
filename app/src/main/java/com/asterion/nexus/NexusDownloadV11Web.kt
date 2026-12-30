@@ -133,7 +133,7 @@ internal object NexusDownloadV11Web : Adapter {
     }
     private fun observedContinuation(doc:Document,source:Source,catalogue:Boolean,
                                      pagination:NexusDownloadV11CataloguePagination?=null):AdaptiveProviderEngine.Continuation{
-        val declared=if(catalogue&&pagination!=null)explicitlyObservedNext(doc)else null
+        val declared=if(pagination!=null)explicitlyObservedNext(doc)else null
         val sibling:(String,String)->Boolean={here,target->
             if(pagination==null)AdaptiveProviderEngine.paginationSibling(here,target)
             else pagination.knownSuccessor(here,target)||
@@ -163,6 +163,30 @@ internal object NexusDownloadV11Web : Adapter {
         // Do not discard any positively observed original or card while
         // resolving a browser-generated next control.
         return if(!improved.blocked&&improved.address!=null)rendered else doc
+    }
+    private fun memberContinuation(doc:Document,source:Source,r:JSONObject,pagination:NexusDownloadV11CataloguePagination):AdaptiveProviderEngine.Continuation{
+        val actual=observedContinuation(doc,source,false,pagination)
+        val selector=opt(r,"memberNextSelector")?:return actual
+        val controls=doc.select(selector).filter{it.closest("[hidden],[disabled],[aria-disabled=true],.disabled")==null}
+        val links=controls.map{stable(doc.location(),it.attr("href"))}
+        if(links.isEmpty())return actual
+        val address=links.distinct().singleOrNull()?:return AdaptiveProviderEngine.Continuation(blocked=true)
+        val explicit=explicitlyObservedNext(doc)
+        val admissible=pagination.knownSuccessor(doc.location(),address)||
+            explicit!=null&&AdaptiveProviderUrl.sameSelection(explicit,address)&&pagination.observedKey(doc.location(),address)!=null
+        if(!admissible||actual.explicitEnd||actual.address!=null&&!AdaptiveProviderUrl.sameSelection(actual.address,address))
+            return AdaptiveProviderEngine.Continuation(blocked=true)
+        val declaredLinks=doc.select("a[rel~=next],link[rel~=next],[data-next-url]").filter{
+            it.closest(excludedSelector+",[hidden],[disabled],[aria-disabled=true],.disabled")==null
+        }.flatMap{control->listOf(control.attr("href"),control.attr("data-next-url")).filter(String::isNotBlank)}+
+            typedNextDeclarations(doc)
+        if(declaredLinks.any{raw->stable(doc.location(),raw)?.let{AdaptiveProviderUrl.sameSelection(it,address)}!=true}||
+            actual.blocked&&explicit!=null&&!AdaptiveProviderUrl.sameSelection(explicit,address))
+            return AdaptiveProviderEngine.Continuation(blocked=true)
+        // The entry's actual positive selector remains useful, but cannot
+        // invent a custom cursor, override a disagreeing Next, or turn a
+        // missing selector into a terminal inventory.
+        return AdaptiveProviderEngine.Continuation(address)
     }
     private fun tagged(row:JSONObject,key:String):String?=opt(row,key)?:objects(row.opt(key)).firstNotNullOfOrNull{opt(it,"name")}
     private fun duration(row:JSONObject):Double?=opt(row,"duration")?.let{raw->
@@ -719,7 +743,8 @@ internal object NexusDownloadV11Web : Adapter {
             if(live!=null)firstObserved=live
         }
         val observedBook=source.module=="Books"&&NexusDownloadV11AdaptiveBook.hasRoster(firstObserved,subjects(firstObserved))
-        val first=if(!observedBook&&opt(r,"memberNextSelector")==null)improvePagination(context,source,firstObserved,r,false,stop) else firstObserved
+        var memberPagination=NexusDownloadV11CataloguePagination(firstObserved.location(),null)
+        val first=if(!observedBook&&opt(r,"memberNextSelector")==null)improvePagination(context,source,firstObserved,r,false,stop,memberPagination) else firstObserved
         val entities=subjects(first)
         val data=info(first,entities)
         if(source.module=="Books")NexusDownloadV11AdaptiveBook.format(first,entities)?.let{data.put("bookFormat",it)}
@@ -752,14 +777,31 @@ internal object NexusDownloadV11Web : Adapter {
                 data.put("bookFormat",readerFormat).put("inventoryState","chapter-roster-observed").toString(),readerFormat)
         val observed=linkedMapOf<String,Candidate>();val visited=hashSetOf<String>();val locators=hashSetOf<String>()
         val pageMembership=hashSetOf<String>()
+        val firstRows=selectedMembers(first,source,r)
+        val witness=NexusDownloadV11WorkPages.root(first,entities)
+        val frontier=NexusDownloadV11WorkPages.firstRows(firstRows)?.let{firstDigest->
+            witness?.let{authority->
+                val binding=digest(source.module+"\n"+source.id+"\n"+source.url+"\n"+source.metadata+"\n"+declared+"\n"+
+                    authority.identifier+"\n"+authority.version+"\n"+r.toString()+"\n"+firstDigest)
+                NexusDownloadV11WorkPages(context,binding,first.location(),authority,stop)
+            }
+        }
         var current:Document?=first
+        var memberAddress:String?=first.location()
         var blocked=false;var unresolvedBlob=false
-        while(current!=null){
+        while(memberAddress!=null){
             active(stop)
-            val doc=checkNotNull(current)
-            if(!visited.add(doc.location())){blocked=true;break}
-            val actual=selectedMembers(doc,source,r)
-            if(NexusDownloadV11BrowserBlob.unresolved(doc)){blocked=true;unresolvedBlob=true}
+            val address=checkNotNull(memberAddress)
+            if(!memberPagination.admitsCurrent(address)||!visited.add(address)){blocked=true;break}
+            val cached=if(current==null)frontier?.read(address)else null
+            val doc=if(cached!=null)null else current?:try{
+                val observedPage=page(context,source,address,stop){candidate->selectedMembers(candidate,source,r).isNotEmpty()}
+                if(opt(r,"memberNextSelector")==null)improvePagination(context,source,observedPage,r,false,stop,memberPagination)
+                else observedPage
+            }catch(e:Exception){active(stop);blocked=true;break}
+            if(doc!=null&&!AdaptiveProviderUrl.sameSelection(address,doc.location())){blocked=true;break}
+            val actual=cached?.rows?:if(doc===first)firstRows else selectedMembers(checkNotNull(doc),source,r)
+            if(doc!=null&&NexusDownloadV11BrowserBlob.unresolved(doc)){blocked=true;unresolvedBlob=true}
             val signature=digest(actual.joinToString("\n"){it.key})
             if(actual.isEmpty()||!pageMembership.add(signature)){blocked=true;break}
             for(item in actual){
@@ -785,21 +827,20 @@ internal object NexusDownloadV11Web : Adapter {
                     observed.putIfAbsent(key,item.copy(key=key))
                 }
             }
-            val next=opt(r,"memberNextSelector")?.let{selector->
-                val links=doc.select(selector).mapNotNull{stable(doc.location(),it.attr("href"))}.distinct()
-                if(links.size>1)AdaptiveProviderEngine.Continuation(blocked=true)
-                else AdaptiveProviderEngine.Continuation(links.singleOrNull())
-            }?:observedContinuation(doc,source,false)
+            val next=if(cached!=null)AdaptiveProviderEngine.Continuation(cached.next,explicitEnd=cached.explicitEnd)
+                else memberContinuation(checkNotNull(doc),source,r,memberPagination)
             if(next.blocked){blocked=true;break}
-            current=next.address?.let{address->
-                if(!safe(address)||!samePublisher(source.url,address)||!AdaptiveProviderEngine.paginationSibling(first.location(),address)){
-                    blocked=true;null
-                }else try{
-                    val observedPage=page(context,source,address,stop){doc->selectedMembers(doc,source,r).isNotEmpty()}
-                    if(opt(r,"memberNextSelector")==null)improvePagination(context,source,observedPage,r,false,stop)else observedPage
-                }
-                catch(e:Exception){active(stop);blocked=true;null}
+            val target=next.address
+            val opaque=target?.let{memberPagination.observedKey(address,it)}
+            val scoped=target==null||safe(target)&&samePublisher(source.url,target)&&
+                (memberPagination.knownSuccessor(address,target)||opaque!=null)&&target !in visited
+            if(!scoped||cached!=null&&cached.cursorKey!=opaque){blocked=true;break}
+            if(doc!=null&&doc!==first&&!unresolvedBlob){
+                frontier?.write(doc,actual,target,opaque,next.explicitEnd,subjects(doc))
             }
+            if(opaque!=null&&memberPagination.retainedKey==null)
+                memberPagination=NexusDownloadV11CataloguePagination(first.location(),opaque)
+            current=null;memberAddress=target
         }
         var adaptiveAuthority=false
         if(observed.isEmpty()){
@@ -849,6 +890,8 @@ internal object NexusDownloadV11Web : Adapter {
             else workMember(source,id,title,c,index)
         }
         data.put("declaredRosterComplete",complete).put("membershipDigest",digest(members.joinToString("\n"){it.id}))
+        if(complete)frontier?.release(visited.filter{!AdaptiveProviderUrl.sameSelection(first.location(),it)})
+        memberPagination.retainedKey?.let{data.put("publisherMemberCursorKey",it)}
         if(source.module=="Books"&&complete&&visited.size==1&&!adaptiveAuthority){
             // Exact selected typed Book/volume declares the whole actual
             // attachment roster. A generic page label or site language

@@ -732,9 +732,15 @@ public final class FgMediaPlayer implements AutoCloseable {
                 if(closed||revision==null||!FgRounderVideoPreviews.isVideo(file.path))return;
                 var cloud=FgTeraboxClient.forScope(app,file.scope);
                 cloud.requireScope(file.scope);
-                for(String quality:new String[]{"visible","server-only"}){
-                    String key=FgDerivedPreviewCache.cloudIdentity(file.scope,file.path,
-                        Long.toString(revision.objectId),file.size,revision.modified,quality);
+                String checksum=revision.md5;
+                if(checksum==null){
+                    var indexed=FgTeraboxSearchIndex.cachedPreviewMetadata(app,file.scope,file.path,revision.size);
+                    if(indexed!=null&&indexed.modified==revision.modified&&indexed.objectId.equals(Long.toString(revision.objectId)))
+                        checksum=indexed.checksum;
+                }
+                for(String quality:checksum==null?new String[]{"visible","server-only"}:new String[]{"visible"}){
+                    String key=FgDerivedPreviewCache.cloudPreparedIdentity(file.scope,file.path,
+                        Long.toString(revision.objectId),file.size,revision.modified,quality,checksum);
                     android.graphics.Bitmap image=FgDerivedPreviewCache.loadValidated(app,key,null,
                         "server-only".equals(quality),FgRounderVideoPreviews::usableFrame);
                     cloud.requireScope(file.scope);

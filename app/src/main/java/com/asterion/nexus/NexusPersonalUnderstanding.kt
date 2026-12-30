@@ -21,7 +21,7 @@ internal object NexusPersonalUnderstanding {
     // Not an owner evidence revision. A new qualifying implementation
     // changes derivative estimates even if the owner has not judged another
     // original; ordinary caches must recognize that change independently.
-    const val PREDICTION_GENERATION="preference-model-signed-owner-rating-v1"
+    const val PREDICTION_GENERATION="preference-model-signed-context-cohort-v2"
     const val PROVISIONAL_FAMILY="native-small-cohort-provisional"
     data class Facet(val role:String,val key:String,val value:String)
     data class Representation(val space:String,val revision:String,val sourceSha256:String,
@@ -1083,7 +1083,7 @@ internal object NexusPersonalUnderstanding {
                 .put("sourceReceipt","verified-library-descriptor:$sourceSha:"+sha(workJson(w).toString())).put("consumptionCorroboration","owner-testimony-only")
                 .put("receivedAt",received)
             if(base!=null)payload.put("forecastReceipt",JSONObject().put("at",received).put("revision",base.revision)
-                .put("family",base.family).put("predicted",base.rating).put("confidence",base.confidence))
+                .put("family",base.family).put("generation",PREDICTION_GENERATION).put("predicted",base.rating).put("confidence",base.confidence))
             submit(c,eventId,observedAt,"consumption-purpose",slot,d,id,null,payload,expectedRevision,expectedAuthority=authority){current,r,effective->
                 if(effective){val prior=last(current,id);val next=merge(current,w,r,observedAt,replace=prior==null||prior.domain=="library")
                     changed(current,next,r,false);readTermChanged(current,next.domain,"consumption-calibration",r)}
@@ -1169,10 +1169,10 @@ internal object NexusPersonalUnderstanding {
         val ctx=canonicalContext(context)
         val sources=read(c){db->
             verifyAuthority(db,authority);check(revision(db)==expectedRevision){"PREFERENCE_REVISION_CONFLICT"}
-            db.rawQuery("""SELECT w.descriptor,r.score,r.id,MAX(r.stamp) FROM events r JOIN works w ON w.id=r.work
+            db.rawQuery("""SELECT w.descriptor,r.score,r.id,r.stamp FROM events r JOIN works w ON w.id=r.work
                 WHERE w.domain='books' AND r.kind='rating' AND r.active=1 AND r.score IS NOT NULL AND substr(w.id,1,4)='sha:'
                     AND EXISTS(SELECT 1 FROM events v WHERE v.work=w.id AND v.active=1 AND v.kind='representation')
-                GROUP BY w.cohort ORDER BY MAX(r.stamp) DESC,w.cohort LIMIT 96""",null).use{q->buildList{while(q.moveToNext()){
+                ORDER BY r.stamp DESC,w.cohort,w.id,r.id""",null).use{q->val admitted=hashSetOf<Triple<String,String,String>>();buildList{while(size<96&&q.moveToNext()){
                 checkpoint()
                 val w=work(JSONObject(q.getString(0)));if(!contextApplies(w.context,ctx))continue
                 for(v in w.representations.filter{it.space.startsWith(NexusLiteraryRepresentation.PREFIX)}){
@@ -1184,7 +1184,7 @@ internal object NexusPersonalUnderstanding {
                                 proof.getString("revision")==v.revision&&proof.getString("receipt")==v.receipt&&proof.getString("vectorDigest")==sha(JSONArray(v.values).toString())}
                         }
                     }?:continue
-                    add(NexusWritingPreferenceDirections.Source(w.cohort,q.getString(2),vectorEvent,v.receipt,v.space,v.revision,v.values,q.getInt(1)))
+                    if(size<96&&admitted.add(Triple(w.cohort,v.space,v.revision)))add(NexusWritingPreferenceDirections.Source(w.cohort,q.getString(2),vectorEvent,v.receipt,v.space,v.revision,v.values,q.getInt(1)))
                 }
             }}}
         }
@@ -2370,14 +2370,14 @@ internal object NexusPersonalUnderstanding {
         // Baseline must predate the first genuine later owner rating; a
         // revised/cleared/retracted rating cannot be reconstructed as a
         // successful blind result. One independent cohort per observation.
-        val trials=db.rawQuery("""SELECT e.id,e.payload,r.id,r.score,MAX(r.stamp),x.cohort FROM events e JOIN works x ON x.id=e.work
+        val trials=db.rawQuery("""SELECT e.id,e.payload,r.id,r.score,r.stamp,x.cohort FROM events e JOIN works x ON x.id=e.work
             JOIN events r ON r.work=e.work AND r.kind='rating' AND r.active=1 AND r.score IS NOT NULL AND r.revision>e.revision AND r.stamp>e.stamp
             WHERE e.kind='consumption-purpose' AND e.active=1 AND e.domain=? AND x.domain=? AND x.cohort<>? AND e.work<>? AND e.slot LIKE ?
                 AND NOT EXISTS(SELECT 1 FROM events past WHERE past.work=e.work AND past.kind='rating' AND past.id<>r.id)
-            GROUP BY x.cohort ORDER BY MAX(r.stamp) DESC,e.id LIMIT 256""",arrayOf(w.domain,w.domain,w.cohort,id,"consumption-purpose:%:"+sha(JSONObject(report.scope).toString()))).use{q->buildList{while(q.moveToNext()){
+            ORDER BY r.stamp DESC,x.cohort,e.id,r.id""",arrayOf(w.domain,w.domain,w.cohort,id,"consumption-purpose:%:"+sha(JSONObject(report.scope).toString()))).use{q->val seen=hashSetOf<String>();buildList{while(size<256&&q.moveToNext()){
                 val p=JSONObject(q.getString(1));val receipt=p.optJSONObject("forecastReceipt")?:continue
-                if(p.getString("purpose")!=NexusConsumptionPreference.APPRECIATION||p.getJSONObject("context").toString()!=JSONObject(report.scope).toString()||
-                    receipt.getLong("at")>=q.getLong(4))continue
+                if(receipt.optString("generation")!=PREDICTION_GENERATION||p.getString("purpose")!=NexusConsumptionPreference.APPRECIATION||p.getJSONObject("context").toString()!=JSONObject(report.scope).toString()||
+                    receipt.getLong("at")>=q.getLong(4)||!seen.add(q.getString(5)))continue
                 add(NexusConsumptionPreference.Trial(q.getString(5),q.getString(0),q.getString(2),receipt.getString("family"),receipt.getDouble("confidence"),receipt.getInt("predicted"),q.getInt(3)))
             }}}
         return ConsumptionStudy(report,trials)
