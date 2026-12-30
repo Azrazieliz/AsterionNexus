@@ -73,6 +73,7 @@ public final class FgMediaPlayer implements AutoCloseable {
     private boolean video;
     private volatile File transientMediaFile;
     private final boolean teraboxDirect;
+    private FgActiveOriginalUse.Lease activeCloudUse;
     private final boolean nexusOriginal;
     private final Runnable onExit;
     // Persistent player mode survives switching to the next video.
@@ -799,6 +800,12 @@ public final class FgMediaPlayer implements AutoCloseable {
 
     private void playTeraboxRanges(long position,boolean shouldPlay){
         try{
+            if(activeCloudUse==null){
+                Uri current=FgTeraboxDocumentsProvider.currentExactReadUri(activity,original);
+                var file=FgTeraboxDocumentsProvider.scopedFile(current);
+                var revision=FgTeraboxDocumentsProvider.revisionForUri(current);
+                activeCloudUse=FgActiveOriginalUse.read(activity,file.scope,file.path,revision==null?0L:revision.objectId);
+            }
             beginFrameWait(position,true);
             Log.i("FG_MEDIA","TERABOX_DIRECT_RANGE_PLAY");
             player.setMediaSource(cloudMediaSource(activity,original),position);
@@ -1147,6 +1154,7 @@ public final class FgMediaPlayer implements AutoCloseable {
         if(playbackTracks!=null)playbackTracks.close();
         try{player.stop();}catch(RuntimeException ignored){}
         try{player.release();}catch(RuntimeException ignored){}
+        if(activeCloudUse!=null){activeCloudUse.close();activeCloudUse=null;}
         io.shutdownNow();
         File scratch=transientMediaFile;
         transientMediaFile=null;

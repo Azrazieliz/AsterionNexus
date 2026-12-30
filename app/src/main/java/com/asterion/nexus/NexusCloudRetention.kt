@@ -355,7 +355,10 @@ object NexusCloudRetention{
         val lease=NexusProcessingScratch.obtain(context,stop){active();reserve(item.length)}
         val temp=lease.file
         var admitted=false
+        var activeUse:com.openlocal.office.core.FgActiveOriginalUse.Lease?=null
         try {
+            val backing=selectedBacking(registry,item)
+            if(backing!=null)activeUse=com.openlocal.office.core.FgActiveOriginalUse.read(context,backing.account,backing.path,backing.fsId)
             val opened=ParcelFileDescriptor.AutoCloseInputStream(openProcessingDescriptor(context,item))
             opened.use{input->
                 temp.outputStream().use{output->
@@ -383,8 +386,8 @@ object NexusCloudRetention{
             check(NexusOriginalStore.matches(temp,item.length,item.sha256){active()}){"Temporary original hash mismatch"}
             active()
             admitted=true
-            return ProcessingFile(temp,lease)
-        }finally{if(!admitted)lease.close()}
+            return ProcessingFile(temp,Closeable{try{lease.close()}finally{activeUse?.close()}})
+        }finally{if(!admitted){try{lease.close()}finally{activeUse?.close()}}}
     }
 
     /** A generic ZIP may hold models or games. Automatic comic OCR is

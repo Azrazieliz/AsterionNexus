@@ -442,6 +442,9 @@ object NexusCloudOperations {
                     else->existing
                 }
             }
+            val exclusive=com.openlocal.office.core.FgActiveOriginalUse.tryDelete(context,expected.account,expected.path,expected.fsId)
+                ?:error("Original is actively open or in production; automatic removal deferred")
+            exclusive.use{
             check(!NexusCloudTreeOrganization.conflicts(context,expected.account,listOf(expected.path))){ "Reconcile the affected cloud operation first" }
             check(allowed()){"Current rating or automation changed"}
             val client=FgTeraboxClient.forScope(context,expected.account)
@@ -458,7 +461,17 @@ object NexusCloudOperations {
                 entry=persist(context,entry.copy(deleteAccepted=true,updated=System.currentTimeMillis()))
                 reconcileDeletion(context,entry)
             }catch(e:Exception){state(context,entry,"UNKNOWN",e.javaClass.simpleName)}
+            }
         }
+    }
+    /** A pending direct-rating retry may stop only on this exact acknowledged
+     * completed policy revision. Unconfirmed/external absence is never this. */
+    internal fun confirmedRatingDeparture(context:Context,account:String,objectId:Long,bytes:Long,md5:String,modified:Long):Boolean{
+        require(objectId>0&&bytes>0&&modified>0&&md5.matches(Regex("[0-9a-f]{32}")))
+        return NexusCloudMoveReceiptIndex.objects(root(context),account,setOf(objectId)){accept->allReceipts(context,accept)}
+            .asSequence().map{load(context,it.id)}.any{it.kind=="DELETE"&&it.automatic&&it.deleteAccepted&&
+                it.ratingProof!=null&&it.state=="DELETED"&&it.selectedModified==modified&&
+                it.original.account==account&&it.original.fsId==objectId&&it.original.bytes==bytes&&it.original.md5==md5}
     }
     internal fun recoverRatingDeletes(context:Context,account:String,stop:()->Boolean):Boolean{
         val rows=NexusCloudMoveReceiptIndex.pending(root(context),account,setOf("PREPARED","REQUESTED","UNKNOWN")){accept->allReceipts(context,accept)}

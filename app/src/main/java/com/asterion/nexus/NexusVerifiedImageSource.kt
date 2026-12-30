@@ -9,7 +9,7 @@ import java.io.InterruptedIOException
 /** Bind bytes to the owner's selected object, never to a path or a digest
  * alias. No preview, registry write, re-pin or permission upgrade here. */
 internal class NexusVerifiedImageSource(
-    context: Context,
+    private val context: Context,
     private val client: FgTeraboxClient,
     private val selected: NexusViewerOriginalPin.Bound
 ) {
@@ -63,24 +63,29 @@ internal class NexusVerifiedImageSource(
             }
         }
         active()
-        val raw = when {
+        val use=com.openlocal.office.core.FgActiveOriginalUse.read(context,scope,revision.path,revision.objectId)
+        val raw = try{when {
             local != null -> registry.original(local).inputStream()
             byParts -> NexusImageRead.ranges(revision.size, ::active) { position, count ->
                 client.readOriginalVerificationRange(revision, position, count)
             }
             whole -> client.openCompleteVerificationStream(revision.path, revision)
             else -> client.openVerificationStream(revision.path, revision.size, revision)
-        }
+        }}catch(failure:Throwable){use.close();throw failure}
         try {
-            return NexusImageRead.checked(raw, revision.size, selected.md5, row?.sha256, ::active, {
+            val checked=NexusImageRead.checked(raw, revision.size, selected.md5, row?.sha256, ::active, {
                 confirm()
                 confirmReceipt()
                 if(local==null&&selected.hasChecksum)verifiedRemoteEof?.invoke()
             },verifiedSha=verifiedRemoteSha?.takeIf{local==null&&selected.hasChecksum}) { error ->
                 if (analysis) com.ailm.android.runtime.ArtworkOriginalIntegrityException(error) else error
             }
+            return object:java.io.FilterInputStream(checked){
+                override fun close(){try{super.close()}finally{use.close()}}
+            }
         } catch (failure: Throwable) {
             try { raw.close() } catch (cleanup: Throwable) { failure.addSuppressed(cleanup) }
+            finally{use.close()}
             throw failure
         }
     }

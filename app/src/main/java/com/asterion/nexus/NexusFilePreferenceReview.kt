@@ -30,7 +30,9 @@ internal object NexusFilePreferenceReview {
     data class Source(val sha:String?,val uri:Uri,val mime:String,val name:String,val account:String?=null,
                       val cloud: FgCloudRevision.Selection?=null,val location:Long?=null)
     data class Row(val key:String,val source:Source,val score:Int,val manual:Boolean,val confidence:Double?,val witness:String)
-    data class Page(val rows:List<Row>,val next:String?,val scanned:Int)
+    data class Page(val rows:List<Row>,val next:String?,val scanned:Int,val awaitingSources:List<String> = emptyList(),val awaitingCloud:List<CloudWait> = emptyList())
+    data class CloudWait(val account:String,val id:Long,val bytes:Long,val modified:Long,val md5:String)
+    data class AutomaticCandidate(val row:Row?,val awaiting:Boolean)
     private val shaPattern=Regex("[0-9a-f]{64}")
     private fun nonCore(c:Context,s:Source):Boolean =
         !s.mime.startsWith("image/") || s.sha==null || runCatching{
@@ -75,6 +77,7 @@ internal object NexusFilePreferenceReview {
                 if(selected!=null)return selected
             }
         }
+        if(automatic)return null
         db.rawQuery("""SELECT l.id FROM locations l JOIN originals o ON o.sha256=l.sha256
             WHERE l.sha256=? AND l.source_kind<>'cloud-verified'
               AND NOT EXISTS(SELECT 1 FROM publication_staging p WHERE p.sha256=l.sha256)
@@ -136,15 +139,41 @@ internal object NexusFilePreferenceReview {
     }
     private fun visible(row:Row,db:SQLiteDatabase)=db.rawQuery("SELECT 1 FROM dismissals WHERE k=? AND witness=?",
         arrayOf(row.key,row.witness)).use{!it.moveToFirst()}
+    private fun awaitingCloudProof(c:Context,registry:NexusRegistry,db:SQLiteDatabase,sha:String,scopes:Set<String>,threshold:Int):Boolean{
+        val decisions=registry.selectedRatingDecisions(sha,null,0L,0L,0L,null).map{PersonalRating.Decision(it.score,it.observedAt)}.toMutableList()
+        CorePreferenceEvidence.port?.ownerJudgement(sha)?.let{decisions+=PersonalRating.Decision(it.score?:PersonalRating.UNRATED,it.observedAt)}
+        val latest=decisions.maxOfOrNull{it.observedAt}
+        val scores=decisions.filter{it.observedAt==latest}.map{it.score}.distinct()
+        if(scores.size>1)return false
+        val score=scores.singleOrNull()?.takeIf(PersonalRating::isScore)
+        if(score!=null&&score>=threshold)return false
+        if(score==null&&!db.rawQuery("SELECT 1 FROM preference_library_candidates WHERE sha=? AND score BETWEEN -100 AND ?",
+                arrayOf(sha,(threshold-1).toString())).use{it.moveToFirst()})return false
+        return db.rawQuery("""SELECT r.account,r.pinned FROM remote_locations r JOIN remote_content_proofs p
+            ON p.account=r.account AND p.fs_id=r.fs_id AND p.sha256=r.sha256 AND p.bytes=r.bytes AND p.md5=r.remote_md5
+            WHERE r.sha256=?""",arrayOf(sha)).use{q->
+            var found=false
+            while(q.moveToNext())if(q.getString(0) in scopes&&q.getInt(1)==0){found=true;break}
+            found
+        }
+    }
     fun page(c:Context,scopes:Set<String>,threshold:Int,after:String?,signal:CancellationSignal,automatic:Boolean=false):Page{
         require(PersonalRating.isScore(threshold))
-        val registry=NexusRegistry(c);val rows=mutableListOf<Row>();var scanned=0
+        val registry=NexusRegistry(c);val rows=mutableListOf<Row>();val awaiting=mutableListOf<String>();val cloudWait=mutableListOf<CloudWait>();var scanned=0
         Decisions(c).use{dismissed->registry.retainedResultIndex().use{h->
             val db=h.readableDatabase;val d=dismissed.readableDatabase
             fun add(source:Source?){
                 if(source==null)return
                 val row=try{assess(c,registry,source,threshold)}catch(cancel:android.os.OperationCanceledException){throw cancel}
-                    catch(_:Exception){signal.throwIfCanceled();null}?:return
+                    catch(_:Exception){
+                        signal.throwIfCanceled()
+                        if(automatic)source.sha?.let{awaiting+=it}?:source.cloud?.let{cloud->
+                            source.account?.let{account->cloud.md5?.takeIf{it.matches(Regex("[0-9a-f]{32}"))}?.let{md5->
+                                cloudWait+=CloudWait(account,cloud.objectId,cloud.size,cloud.modified,md5)
+                            }}
+                        }
+                        null
+                    }?:return
                 if(visible(row,d)&&rows.none{it.key==row.key})rows+=row
             }
             if(after==null||after.startsWith("s:")){
@@ -160,13 +189,17 @@ internal object NexusFilePreferenceReview {
                     buildList{while(q.moveToNext())add(q.getString(0))}}
                 for((index,sha) in keys.withIndex()){
                     signal.throwIfCanceled();scanned++
-                    if(shaPattern.matches(sha))add(sourceForSha(c,registry,db,sha,scopes,signal,automatic))
-                    if(rows.size>=12)return Page(rows,if(index+1<keys.size||keys.size==64)"s:$sha"else "c:0",scanned)
+                    if(shaPattern.matches(sha)){
+                        val source=sourceForSha(c,registry,db,sha,scopes,signal,automatic)
+                        if(automatic&&source==null&&awaitingCloudProof(c,registry,db,sha,scopes,threshold))awaiting+=sha
+                        else add(source)
+                    }
+                    if(rows.size>=12)return Page(rows,if(index+1<keys.size||keys.size==64)"s:$sha"else "c:0",scanned,awaiting,cloudWait)
                 }
-                if(keys.size==64)return Page(rows,"s:"+keys.last(),scanned)
+                if(keys.size==64)return Page(rows,"s:"+keys.last(),scanned,awaiting,cloudWait)
                 // Do not add another full scan window to an already long
                 // page. Empty partial pages retain their exact next cursor.
-                if(keys.isNotEmpty())return Page(rows,"c:0",scanned)
+                if(keys.isNotEmpty())return Page(rows,"c:0",scanned,awaiting,cloudWait)
             }
             // An explicit cloud-object rating can precede its independent SHA
             // proof. It is still a genuine rating of the exact revision.
@@ -189,22 +222,46 @@ internal object NexusFilePreferenceReview {
                         UNION SELECT sha256 FROM preference_rating_clock WHERE sha256=? AND score BETWEEN -100 AND ?
                         UNION SELECT sha256 FROM file_ratings WHERE sha256=? AND score BETWEEN -100 AND ?) LIMIT 1""",
                         arrayOf(exactSha,(threshold-1).toString(),exactSha,(threshold-1).toString(),exactSha,(threshold-1).toString())).use{it.moveToFirst()}
-                    if(!inShaPhase||exactSha!=null&&source!=null&&sourceForSha(c,registry,db,exactSha,scopes,signal)?.uri!=source.uri)add(source)
-                    if(rows.size>=12)return Page(rows,"c:$last",scanned)
+                    if(automatic&&source==null&&q.getString(5).matches(Regex("[0-9a-f]{32}"))&&
+                        !NexusCloudOperations.confirmedRatingDeparture(c,account,q.getLong(2),q.getLong(3),q.getString(5),q.getLong(4)))
+                        cloudWait+=CloudWait(account,q.getLong(2),q.getLong(3),q.getLong(4),q.getString(5))
+                    else if(!inShaPhase||exactSha!=null&&source!=null&&sourceForSha(c,registry,db,exactSha,scopes,signal,automatic)?.uri!=source.uri)add(source)
+                    if(rows.size>=12)return Page(rows,"c:$last",scanned,awaiting,cloudWait)
                 }
-                return Page(rows,if(seen==64)"c:$last"else null,scanned)
+                return Page(rows,if(seen==64)"c:$last"else null,scanned,awaiting,cloudWait)
             }
         }}
     }
     /** Same exact common decision resolver as ordinary Review. The
      * background route cannot reuse a stale display-only suggestion or
      * a dismissed exact decision. */
-    fun automaticCandidate(c:Context,sha:String,scopes:Set<String>,threshold:Int,signal:CancellationSignal):Row?{
+    fun automaticCandidate(c:Context,sha:String,scopes:Set<String>,threshold:Int,signal:CancellationSignal):AutomaticCandidate{
         require(shaPattern.matches(sha)&&PersonalRating.isScore(threshold))
         val registry=NexusRegistry(c)
-        val source=registry.retainedResultIndex().use{h->sourceForSha(c,registry,h.readableDatabase,sha,scopes,signal,automatic=true)}?:return null
-        val row=assess(c,registry,source,threshold)?:return null
-        return Decisions(c).use{h->row.takeIf{visible(row,h.readableDatabase)}}
+        val source=registry.retainedResultIndex().use{h->
+            sourceForSha(c,registry,h.readableDatabase,sha,scopes,signal,automatic=true)?:return AutomaticCandidate(null,
+                awaitingCloudProof(c,registry,h.readableDatabase,sha,scopes,threshold))
+        }
+        val row=assess(c,registry,source,threshold)?:return AutomaticCandidate(null,false)
+        return AutomaticCandidate(Decisions(c).use{h->row.takeIf{visible(row,h.readableDatabase)}},false)
+    }
+    fun automaticCloudCandidate(c:Context,work:CloudWait,scopes:Set<String>,threshold:Int):AutomaticCandidate{
+        if(work.account !in scopes)return AutomaticCandidate(null,true)
+        if(!work.md5.matches(Regex("[0-9a-f]{32}")))return AutomaticCandidate(null,false)
+        val registry=NexusRegistry(c)
+        val retained=registry.remote(work.account,work.id)?.takeIf{it.length==work.bytes&&it.md5==work.md5&&registry.hasVerifiedCloudLocation(it)}
+        val source=cloudSource(c,work.account,work.id,work.bytes,work.md5,work.modified,retained?.sha256,
+            liveFallback=true,knownPath=retained?.path)
+        if(source==null){
+            if(NexusCloudOperations.confirmedRatingDeparture(c,work.account,work.id,work.bytes,work.md5,work.modified))
+                return AutomaticCandidate(null,false)
+            val recorded=registry.selectedRatingDecisions(retained?.sha256,work.account,work.id,work.bytes,work.modified,work.md5)
+            val latest=recorded.maxOfOrNull{it.observedAt}
+            val scores=recorded.filter{it.observedAt==latest}.map{it.score}.distinct()
+            return AutomaticCandidate(null,scores.singleOrNull()?.let{PersonalRating.isScore(it)&&it<threshold}==true)
+        }
+        val row=assess(c,registry,source,threshold)?:return AutomaticCandidate(null,false)
+        return AutomaticCandidate(Decisions(c).use{h->row.takeIf{visible(row,h.readableDatabase)}},false)
     }
     fun checked(c:Context,row:Row,threshold:Int,scopes:Set<String>,signal:CancellationSignal,live:Boolean,respectDismissal:Boolean=false):Source{
         val registry=NexusRegistry(c)

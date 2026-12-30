@@ -262,6 +262,11 @@ public final class FgAudioSignalPreview {
             Wav w=wave(source);if(w==null)return null;signal=decodeWave(source,w);
         }else if(ascii(magic,0,4).equals("fLaC")){
             if(!flac(source))return null;signal=decodeAudio(source,java.util.Set.of("audio/flac"));
+        }else if(ascii(magic,0,3).equals("ID3")||(magic[0]&255)==255&&(magic[1]&224)==224){
+            FgCoverFreeMp3.Roster roster=FgCoverFreeMp3.inspect(source);
+            if(roster==null)return null;
+            signal=decodeAudio(source,java.util.Set.of("audio/mpeg"));
+            if(signal.rate!=roster.rate||signal.channels!=roster.channels||!roster.complete(source))return null;
         }else if(ascii(read(source,0,8),4,4).equals("ftyp")){
             if(!FgCoverFreeIsoAudio.absent(source))return null;
             signal=decodeAudio(source,java.util.Set.of("audio/mp4a-latm","audio/alac","audio/opus","audio/flac","audio/ac3","audio/eac3","audio/raw"));

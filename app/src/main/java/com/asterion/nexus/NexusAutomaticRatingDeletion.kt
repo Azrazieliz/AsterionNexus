@@ -15,18 +15,42 @@ import org.json.JSONObject
  * The destructive operation is still the exact provider-selected object
  * and retains its separate recoverable policy receipt. */
 internal object NexusAutomaticRatingDeletion {
-    private class Store(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-low-rating-automation.db",null,1){
+    private class Store(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-low-rating-automation.db",null,2){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("""CREATE TABLE pending(sequence INTEGER PRIMARY KEY AUTOINCREMENT,sha TEXT NOT NULL UNIQUE,
-                retry_after INTEGER NOT NULL DEFAULT 0)""")
+                retry_after INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0)""")
             db.execSQL("CREATE INDEX pending_rating_due ON pending(retry_after,sequence)")
+            createCloudLedger(db)
             db.execSQL("""CREATE TABLE frontier(slot INTEGER PRIMARY KEY CHECK(slot=1),basis TEXT NOT NULL,
                 after_key TEXT,complete INTEGER NOT NULL,cloud_clock INTEGER NOT NULL,cloud_after TEXT,cloud_complete INTEGER NOT NULL,cloud_checked INTEGER NOT NULL)""")
             db.execSQL("INSERT INTO frontier VALUES(1,'',NULL,0,-1,NULL,0,0)")
         }
-        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("Unsupported low-rating work ledger")
+        private fun createCloudLedger(db:SQLiteDatabase){
+            db.execSQL("""CREATE TABLE pending_cloud(sequence INTEGER PRIMARY KEY AUTOINCREMENT,account TEXT NOT NULL,
+                object_id INTEGER NOT NULL,bytes INTEGER NOT NULL,modified INTEGER NOT NULL,md5 TEXT NOT NULL,
+                retry_after INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(account,object_id,bytes,modified,md5))""")
+            db.execSQL("CREATE INDEX pending_cloud_due ON pending_cloud(retry_after,sequence)")
+        }
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
+            check(oldVersion==1&&newVersion==2)
+            db.execSQL("ALTER TABLE pending ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
+            createCloudLedger(db)
+        }
     }
-    private data class Candidate(val sequence:Long,val sha:String)
+    private data class Candidate(val sequence:Long,val sha:String,val attempts:Int)
+    private data class CloudCandidate(val sequence:Long,val work:NexusFilePreferenceReview.CloudWait,val attempts:Int)
+    private fun retryAt(attempts:Int):Long=System.currentTimeMillis()+minOf(24L*60*60*1000,
+        (30L*60*1000) shl attempts.coerceIn(0,6))
+    private fun defer(db:SQLiteDatabase,table:String,sequence:Long,attempts:Int){
+        check(table=="pending"||table=="pending_cloud")
+        db.execSQL("UPDATE $table SET retry_after=?,attempts=? WHERE sequence=?",
+            arrayOf(retryAt(attempts),minOf(attempts+1,7),sequence))
+    }
+    private fun retainCloud(db:SQLiteDatabase,work:NexusFilePreferenceReview.CloudWait,whenDue:Long){
+        db.execSQL("""INSERT OR IGNORE INTO pending_cloud(account,object_id,bytes,modified,md5,retry_after)
+            VALUES(?,?,?,?,?,?)""",arrayOf(work.account,work.id,work.bytes,work.modified,work.md5,whenDue))
+    }
     private data class Frontier(val basis:String,val after:String?,val complete:Boolean,val cloudClock:Long,
                                 val cloudAfter:String?,val cloudComplete:Boolean,val cloudChecked:Long)
     private val hash=Regex("[0-9a-f]{64}")
@@ -94,25 +118,49 @@ internal object NexusAutomaticRatingDeletion {
             if(f.cloudClock!=cloudClock||f.cloudComplete&&System.currentTimeMillis()-f.cloudChecked>=24L*60*60*1000){
                 db.execSQL("UPDATE frontier SET cloud_clock=?,cloud_after=NULL,cloud_complete=0 WHERE slot=1",arrayOf(cloudClock))
             }
-            val pending=db.rawQuery("SELECT sequence,sha FROM pending WHERE retry_after<=? ORDER BY sequence LIMIT 6",
-                arrayOf(System.currentTimeMillis().toString())).use{q->buildList{while(q.moveToNext())add(Candidate(q.getLong(0),q.getString(1)))}}
+            val pending=db.rawQuery("SELECT sequence,sha,attempts FROM pending WHERE retry_after<=? ORDER BY sequence LIMIT 6",
+                arrayOf(System.currentTimeMillis().toString())).use{q->buildList{while(q.moveToNext())add(Candidate(q.getLong(0),q.getString(1),q.getInt(2)))}}
             for(work in pending){
                 signal.throwIfCanceled();if(stop())return changed
                 try{
-                    val row=NexusFilePreferenceReview.automaticCandidate(c,work.sha,scopes,threshold,signal)
+                    val assessment=NexusFilePreferenceReview.automaticCandidate(c,work.sha,scopes,threshold,signal)
+                    val row=assessment.row
                     if(row==null||row.source.cloud==null){
-                        db.delete("pending","sequence=?",arrayOf(work.sequence.toString()));changed=true;continue
+                        if(assessment.awaiting)defer(db,"pending",work.sequence,work.attempts)
+                        else{db.delete("pending","sequence=?",arrayOf(work.sequence.toString()));changed=true}
+                        continue
                     }
                     val completed=runCandidate(c,row,threshold,scopes,signal,stop)
                     // There may be another actual proof of the same original
                     // in this account, so reselect only after current departure.
-                    db.execSQL("UPDATE pending SET retry_after=? WHERE sequence=?",arrayOf(System.currentTimeMillis()+(if(completed)2000L else 30L*60*1000),work.sequence))
+                    if(completed)db.execSQL("UPDATE pending SET retry_after=?,attempts=0 WHERE sequence=?",
+                        arrayOf(System.currentTimeMillis()+2000L,work.sequence))
+                    else defer(db,"pending",work.sequence,work.attempts)
                     changed=changed||completed
                 }catch(cancel:android.os.OperationCanceledException){throw cancel}
                 catch(e:Exception){
                     signal.throwIfCanceled()
-                    db.execSQL("UPDATE pending SET retry_after=? WHERE sequence=?",arrayOf(System.currentTimeMillis()+30L*60*1000,work.sequence))
+                    defer(db,"pending",work.sequence,work.attempts)
                 }
+            }
+            // The direct exact cloud-rating ledger is independent of SHA
+            // registration, retains failed metadata checks, and is bounded
+            // only per worker activation. Unknown dispatch is not replayed.
+            val cloudPending=db.rawQuery("""SELECT sequence,account,object_id,bytes,modified,md5,attempts
+                FROM pending_cloud WHERE retry_after<=? ORDER BY sequence LIMIT 6""",
+                arrayOf(System.currentTimeMillis().toString())).use{q->buildList{while(q.moveToNext())
+                add(CloudCandidate(q.getLong(0),NexusFilePreferenceReview.CloudWait(q.getString(1),q.getLong(2),q.getLong(3),
+                    q.getLong(4),q.getString(5)),q.getInt(6)))}}
+            for(p in cloudPending){
+                signal.throwIfCanceled();if(stop())return changed
+                try{
+                    val assessment=NexusFilePreferenceReview.automaticCloudCandidate(c,p.work,scopes,threshold)
+                    val row=assessment.row
+                    if(row!=null&&runCandidate(c,row,threshold,scopes,signal,stop)||row==null&&!assessment.awaiting){
+                        db.delete("pending_cloud","sequence=?",arrayOf(p.sequence.toString()));changed=true
+                    }else defer(db,"pending_cloud",p.sequence,p.attempts)
+                }catch(cancel:android.os.OperationCanceledException){throw cancel}
+                catch(_:Exception){signal.throwIfCanceled();defer(db,"pending_cloud",p.sequence,p.attempts)}
             }
             // Historical and direct pre-SHA owner-rated objects have separate
             // durable indexed frontiers. New exact evidence enters pending
@@ -123,6 +171,9 @@ internal object NexusAutomaticRatingDeletion {
                 val historical=!state.complete
                 val after=if(historical)state.after else state.cloudAfter?:"c:0"
                 val page=NexusFilePreferenceReview.page(c,scopes,threshold,after,signal,automatic=true)
+                for(sha in page.awaitingSources)db.execSQL("INSERT OR IGNORE INTO pending(sha,retry_after) VALUES(?,?)",
+                    arrayOf(sha,retryAt(0)))
+                for(work in page.awaitingCloud)retainCloud(db,work,retryAt(0))
                 for(row in page.rows){
                     signal.throwIfCanceled();if(stop())return changed
                     if(row.source.cloud==null)continue
@@ -134,6 +185,10 @@ internal object NexusAutomaticRatingDeletion {
                         // stays independently due without rescanning the roster.
                         db.execSQL("INSERT OR IGNORE INTO pending(sha,retry_after) VALUES(?,?)",arrayOf(row.source.sha,
                             System.currentTimeMillis()+(if(success)2000L else 30L*60*1000)))
+                    }else if(!success){
+                        val cloud=checkNotNull(row.source.cloud)
+                        retainCloud(db,NexusFilePreferenceReview.CloudWait(checkNotNull(row.source.account),cloud.objectId,
+                            cloud.size,cloud.modified,checkNotNull(cloud.md5)),retryAt(0))
                     }
                     changed=changed||success
                 }

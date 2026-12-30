@@ -155,6 +155,7 @@ internal object NexusNonvisualMediaObservation {
     fun observe(c:Context,provider:FgTeraboxClient,account:String,pin:FgCloudRevision.Selection,
                 kind:String,extension:String,stop:()->Boolean):Observation{
         require(supported(kind,extension)&&pin.md5!=null&&pin.size>0)
+        com.openlocal.office.core.FgActiveOriginalUse.read(c,account,pin.path,pin.objectId).use{
         live(provider,account,pin,stop)
         Store(c).use{store->
             store.read(account,pin)?.let{return withTextEvidence(c,account,pin,retainFullProof(c,account,pin,it.body,null))}
@@ -220,6 +221,7 @@ internal object NexusNonvisualMediaObservation {
             val retained=retainFullProof(c,account,pin,facts,observedAt)
             store.write(account,pin,retained)
             return withTextEvidence(c,account,pin,retained)
+        }
         }
     }
 

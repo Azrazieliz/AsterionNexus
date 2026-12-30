@@ -952,6 +952,9 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
             }
             if(size<0)throw new IOException("TeraBox did not supply a valid file length");
             final long fileSize=size;
+            final FgActiveOriginalUse.Lease activeUse=FgActiveOriginalUse.read(getContext(),openedScope,cloudPath,revision==null?0L:revision.objectId);
+            boolean handedOff=false;
+            try{
             if(revision!=null&&FgSafPackageSelection.packageName(cloudPath)){
                 // The client is shared per account: do not inherit an older
                 // cached link on a fresh package open at the same path.
@@ -1048,11 +1051,11 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
                         }
                         @Override public synchronized void onRelease(){
                             block=null;
-                            if(range!=null)range.close();
-                            slot.release();
+                            try{if(range!=null)range.close();}
+                            finally{try{slot.release();}finally{activeUse.close();}}
                         }
                     },slot.handler());
-                opened=true;
+                opened=true;handedOff=true;
                 return descriptor;
             }finally{
                 if(!opened){
@@ -1060,6 +1063,7 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
                     slot.release();
                 }
             }
+            }finally{if(!handedOff)activeUse.close();}
         } catch (Exception ex) { throw unavailable(ex); }
     }
     private static java.io.FileNotFoundException unavailable(Exception exception) {

@@ -223,6 +223,8 @@ object NexusCloudIdentity{
         check(selected.hasChecksum){"Cloud checksum unavailable"}
         val remote=NexusCloudOperations.Remote(file.scope,revision.objectId,file.path,revision.size,selected.md5)
         check(expected==null||expected==remote){"Selected cloud file changed; reopen its details"}
+        val activeUse=com.openlocal.office.core.FgActiveOriginalUse.read(context,remote.account,remote.path,remote.fsId)
+        try{
         val key="nexus-cloud-identity:"+remote.account+":"+remote.fsId
         val registry=NexusRegistry(context)
         registry.job(key,"QUEUED",0,null)
@@ -276,5 +278,6 @@ object NexusCloudIdentity{
             catch(logging:Exception){if(logging!==e)e.addSuppressed(logging)}
             throw e
         }
+        }finally{activeUse.close()}
     }
 }

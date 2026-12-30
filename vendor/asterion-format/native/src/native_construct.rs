@@ -383,7 +383,7 @@ fn construct_variant(q:&Value,path:&Path,cancel:&AtomicBool,key:&SigningKey,budg
                 let body=&q["records"]["objects"][program]["payload"]["body"]["fields"];
                 if name=="character.observations"{
                     let data=&body["observations"]["value"];
-                    let input=data["originals"].as_array().filter(|v|(3..=16).contains(&v.len()))
+                    let input=data["originals"].as_array().filter(|v|v.len()>=3)
                         .ok_or("E_INCOMPLETE: Character evidence")?;
                     if body["observations"]["op"]!="const"||data["schema"]!="asterion.character-regions/1"||
                         data["previousRevision"]!=q["expectedRevision"]||input[0]["resource"]!=resource||

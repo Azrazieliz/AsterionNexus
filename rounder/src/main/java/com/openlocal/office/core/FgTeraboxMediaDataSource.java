@@ -25,6 +25,7 @@ public final class FgTeraboxMediaDataSource implements DataSource {
     private String cloudPath;
     private long remaining=C.LENGTH_UNSET;
     private InputStream stream;
+    private FgActiveOriginalUse.Lease activeUse;
     private boolean closed;
     private FgCloudRevision.Selection revision;
     private long position;
@@ -51,7 +52,8 @@ public final class FgTeraboxMediaDataSource implements DataSource {
         try{
             // Media3 may reopen the SAME DataSource after seeking. close()
             // releases only the current response, not the entire instance.
-            if(stream!=null){stream.close();stream=null;}
+            try{if(stream!=null)stream.close();}
+            finally{stream=null;if(activeUse!=null){activeUse.close();activeUse=null;}}
             closed=false;segmented=false;block=null;blockStart=-1;
             Uri current=FgTeraboxDocumentsProvider.currentExactReadUri(app,contentUri);
             cloudPath=FgTeraboxDocumentsProvider.cloudPath(current);
@@ -70,6 +72,7 @@ public final class FgTeraboxMediaDataSource implements DataSource {
             }
             if(remaining==0)return 0;
             revision=FgTeraboxDocumentsProvider.revisionForUri(current);
+            activeUse=FgActiveOriginalUse.read(app,openedScope,cloudPath,revision==null?0L:revision.objectId);
             try{stream=cloud.openRangeStream(cloudPath,position,length,revision);}
             catch(IOException rejected){if(!recoverable(rejected))throw rejected;enterSegments();}
             cloud.requireScope(openedScope);
@@ -77,6 +80,7 @@ public final class FgTeraboxMediaDataSource implements DataSource {
         }catch(Exception e){
             if(stream!=null)try{stream.close();}catch(IOException ignored){}
             stream=null;remaining=C.LENGTH_UNSET;closed=true;
+            if(activeUse!=null){activeUse.close();activeUse=null;}
             throw new IOException("Cannot open TeraBox media",e);
         }
     }
@@ -125,6 +129,7 @@ public final class FgTeraboxMediaDataSource implements DataSource {
     @Override public void addTransferListener(TransferListener listener){}
     @Override public void close()throws IOException{
         closed=true;block=null;blockStart=-1;
-        if(stream!=null){try{stream.close();}finally{stream=null;}}
+        try{if(stream!=null)stream.close();}
+        finally{stream=null;if(activeUse!=null){activeUse.close();activeUse=null;}}
     }
 }

@@ -63,12 +63,12 @@ internal object NexusFb2ProseProjection {
         source.inputStream().use{parser.parse(InputSource(it))}
     }
     private abstract class Passive:DefaultHandler2(){
-        override fun startDTD(name:String?,publicId:String?,systemId:String?)=throw SAXException("FictionBook DTD prohibited")
+        override fun startDTD(name:String?,publicId:String?,systemId:String?):Unit=throw SAXException("FictionBook DTD prohibited")
         override fun resolveEntity(publicId:String?,systemId:String?):InputSource=throw SAXException("FictionBook external entity prohibited")
         override fun resolveEntity(name:String?,publicId:String?,baseURI:String?,systemId:String?):InputSource=throw SAXException("FictionBook external entity prohibited")
-        override fun skippedEntity(name:String?)=throw SAXException("Unresolved FictionBook entity")
-        override fun error(e:org.xml.sax.SAXParseException)=throw e
-        override fun fatalError(e:org.xml.sax.SAXParseException)=throw e
+        override fun skippedEntity(name:String?):Unit=throw SAXException("Unresolved FictionBook entity")
+        override fun error(e:org.xml.sax.SAXParseException):Unit=throw e
+        override fun fatalError(e:org.xml.sax.SAXParseException):Unit=throw e
     }
     private val tags=mapOf("section" to "section","title" to "header","p" to "p","subtitle" to "h3",
         "epigraph" to "blockquote","cite" to "blockquote","poem" to "div","stanza" to "div","v" to "p",
@@ -76,11 +76,47 @@ internal object NexusFb2ProseProjection {
         "emphasis" to "em","strong" to "strong","strikethrough" to "s","sub" to "sub","sup" to "sup","code" to "code",
         "a" to "a","style" to "span","empty-line" to "br")
     private val paragraphs=setOf("p","v","subtitle","text-author","td","th","date")
-    private fun mimeExtension(mime:String)=when(mime){"image/jpeg"->"jpg";"image/png"->"png";"image/webp"->"webp";"image/bmp"->"bmp"
+    private fun mimeExtension(mime:String)=when(mime){"image/jpeg"->"jpg";"image/png"->"png";"image/webp"->"webp";"image/bmp"->"bmp";"image/gif"->"gif"
         else->fail("FictionBook embedded image requires a supported complete static raster edition")}
     /** Do not certify an unexamined animation's first frame as its whole
      * reading image. Check the exact length-framed PNG/WebP chunk roster. */
     private fun staticRaster(file:File,mime:String,stop:()->Boolean){
+        if(mime=="image/gif"){
+            DataInputStream(BufferedInputStream(file.inputStream())).use{input->
+                fun discard(n:Int){
+                    var left=n
+                    while(left>0){active(stop);val got=input.skipBytes(left);if(got<=0){input.readUnsignedByte();left--}else left-=got}
+                }
+                fun blocks(){while(true){active(stop);val count=input.readUnsignedByte();if(count==0)return;discard(count)}}
+                val header=ByteArray(6);input.readFully(header)
+                if(String(header,Charsets.US_ASCII) !in setOf("GIF87a","GIF89a"))fail("Invalid FictionBook GIF header")
+                val screen=ByteArray(7);input.readFully(screen)
+                val packed=screen[4].toInt()and 255
+                if(packed and 128!=0)discard(3*(1 shl ((packed and 7)+1)))
+                var frames=0
+                while(true){
+                    active(stop)
+                    when(input.readUnsignedByte()){
+                        0x2c->{
+                            frames=Math.incrementExact(frames)
+                            if(frames>1)fail("Animated FictionBook GIF needs complete frame lettering verification")
+                            val frame=ByteArray(9);input.readFully(frame)
+                            val flags=frame[8].toInt()and 255
+                            if(flags and 128!=0)discard(3*(1 shl ((flags and 7)+1)))
+                            if(input.readUnsignedByte() !in 2..8)fail("Invalid FictionBook GIF image coding")
+                            blocks()
+                        }
+                        0x21->{
+                            if(input.readUnsignedByte()==0x01)fail("FictionBook GIF contains independently unresolved visible text extension")
+                            blocks()
+                        }
+                        0x3b->{if(frames!=1||input.read()!=-1)fail("Incomplete FictionBook GIF frame roster");break}
+                        else->fail("Unsupported FictionBook GIF block")
+                    }
+                }
+            }
+            return
+        }
         if(mime!="image/png"&&mime!="image/webp")return
         DataInputStream(BufferedInputStream(file.inputStream())).use{input->
             val png=mime=="image/png";val head=if(png)8 else 12
@@ -147,6 +183,10 @@ internal object NexusFb2ProseProjection {
                     var paragraphDepth=-1
                     parse(source,object:Passive(){
                         private fun scoped()=bodyDepth>=0||coverDepth>=0||annotationDepth>=0
+                        private fun identity(a:Attributes,attrs:MutableMap<String,String>){
+                            a.getValue("id")?.let{if(it.isBlank()||!ids.add(it))fail("Ambiguous FictionBook reading identity");attrs["id"]=it}
+                            a.getValue(XML,"lang")?.let{attrs["xml:lang"]=it}
+                        }
                         override fun startElement(uri:String,local:String,q:String,a:Attributes){
                             active(stop);val depth=stack.size+1
                             if(depth==1){if(uri!=NS||local!="FictionBook")fail("Not exact FictionBook 2 XML");stack.add(Frame(local,null));return}
@@ -158,15 +198,17 @@ internal object NexusFb2ProseProjection {
                                 bodyDepth=depth;bodies=Math.incrementExact(bodies)
                                 val attrs=linkedMapOf("class" to "fb2-reading-body")
                                 a.getValue("name")?.let{attrs["data-fb2-name"]=it}
-                                a.getValue(XML,"lang")?.let{attrs["xml:lang"]=it}
+                                identity(a,attrs)
                                 open("section",attrs);stack.add(Frame(local,"section"));return
                             }
                             if(bodyDepth<0&&uri==NS&&local=="coverpage"){
                                 if(scoped())fail("Nested FictionBook cover")
-                                coverDepth=depth;open("section",mapOf("class" to "fb2-cover"));stack.add(Frame(local,"section"));return
+                                coverDepth=depth;val attrs=linkedMapOf("class" to "fb2-cover");identity(a,attrs)
+                                open("section",attrs);stack.add(Frame(local,"section"));return
                             }
                             if(!scoped()&&uri==NS&&local=="annotation"&&stack.lastOrNull()?.local=="title-info"){
-                                annotationDepth=depth;open("section",mapOf("class" to "fb2-annotation"));stack.add(Frame(local,"section"));return
+                                annotationDepth=depth;val attrs=linkedMapOf("class" to "fb2-annotation");identity(a,attrs)
+                                open("section",attrs);stack.add(Frame(local,"section"));return
                             }
                             if(!scoped()){
                                 val key=local.takeIf{uri==NS&&stack.lastOrNull()?.local=="title-info"&&local in setOf("book-title","lang")}
@@ -183,14 +225,13 @@ internal object NexusFb2ProseProjection {
                                 val path="EPUB/images/fb2-"+asset.ordinal+"."+mimeExtension(asset.mime)
                                 if(assets.putIfAbsent(path,asset.file)==null){staticRaster(asset.file,asset.mime,stop)}
                                 val attrs=linkedMapOf("src" to path.removePrefix("EPUB/"),"alt" to (a.getValue("alt")?:""))
-                                a.getValue("title")?.let{attrs["title"]=it};a.getValue(XML,"lang")?.let{attrs["xml:lang"]=it}
+                                a.getValue("title")?.let{attrs["title"]=it};identity(a,attrs)
                                 open("img",attrs);close("img");stack.add(Frame(local,null));return
                             }
                             if(coverDepth>=0)fail("Unsupported FictionBook cover reading structure")
                             val tag=tags[local]?:fail("Unsupported FictionBook reading element "+local)
                             val attrs=linkedMapOf("class" to "fb2-"+local)
-                            a.getValue("id")?.let{if(it.isBlank()||!ids.add(it))fail("Ambiguous FictionBook reading identity");attrs["id"]=it}
-                            a.getValue(XML,"lang")?.let{attrs["xml:lang"]=it}
+                            identity(a,attrs)
                             a.getValue("title")?.let{attrs["title"]=it}
                             a.getValue("style")?.let{attrs["data-fb2-style"]=it}
                             if(local=="style")a.getValue("name")?.let{attrs["data-fb2-style-name"]=it}
@@ -292,7 +333,7 @@ internal object NexusFb2ProseProjection {
             fail("Independently reopened FictionBook text, structure or image occurrence differs from native source")
         for((path,file)in assets){
             active(stop)
-            val mime=when(path.substringAfterLast('.')){"jpg"->"image/jpeg";"png"->"image/png";"webp"->"image/webp";"bmp"->"image/bmp";else->fail("Unsupported FictionBook image")}
+            val mime=when(path.substringAfterLast('.')){"jpg"->"image/jpeg";"png"->"image/png";"webp"->"image/webp";"bmp"->"image/bmp";"gif"->"image/gif";else->fail("Unsupported FictionBook image")}
             val proof=NexusBookEnglishStaging.verifyStandaloneImage(c,file,mime,language,stop)
             imageProofs.put(JSONObject().put("path",path).put("bytes",file.length()).put("sha256",file.inputStream().use{NexusTranslationCheckpoint.sha(it,stop)}).put("visual",proof))
         }
