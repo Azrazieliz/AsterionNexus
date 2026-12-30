@@ -25,7 +25,7 @@ data class NexusCloudPlaybackCursor(
             folder.none{it=='\\'||it.isISOControl()}&&folder.split('/').none{it=="."||it==".."})
         require(kind=="video"||kind=="audio")
         require(folderId==null||folderId>0&&folder!="/")
-        require(page in 2..100000&&generation>=0)
+        require(page>=2&&generation>=0&&(generation>0||page<=100000))
         if(generation>0){
             require(boundary.isEmpty())
             if(directoryOrder.isEmpty())require(NexusFolderPolicy.directChild(folder,after))
@@ -50,8 +50,11 @@ data class NexusCloudPlaybackCursor(
         .put("foldedFilenameQuery",foldedFilenameQuery).toString()
     private fun nextPage(more:Boolean,after:String,boundary:String):NexusCloudPlaybackCursor?{
         if(!more)return null
-        if(page==100000)throw IOException("Folder enumeration exceeded the provider page range")
-        return copy(page=page+1,after=after,boundary=boundary,checksumBoundary=true)
+        if(generation==0&&page==100000)throw IOException("Folder enumeration exceeded the provider page range")
+        // The retained directory is keyset-driven, independently of the
+        // live provider's page API. Its page number is only a progress marker.
+        return copy(page=if(generation>0&&page==Int.MAX_VALUE)page else Math.addExact(page,1),
+            after=after,boundary=boundary,checksumBoundary=true)
     }
     fun read(context:Context):Page{
         if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Folder continuation cancelled")

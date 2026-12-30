@@ -272,12 +272,11 @@ internal fun NexusLibraryHome(
                             android.widget.Toast.makeText(activity,
                                 "Playing this original. Its earlier queue is unavailable.",
                                 android.widget.Toast.LENGTH_SHORT).show()
-                        val entries=queue?.items()?.toMutableList()
-                        val index=queue?.index()?:0
-                        entries?.set(index,original)
                         val opened=awaitPlaybackDispatch{finished->
-                            NexusFileOpen.openPlaybackQueue(activity,entries?:listOf(original),
-                                index,entry.position(),queue?.continuation(),{canOpen(ticket)},finished)
+                            if(queue!=null)NexusFileOpen.openHistorySnapshot(activity,queue,original,
+                                entry.position(),{canOpen(ticket)},finished)
+                            else NexusFileOpen.openPlaybackQueue(activity,listOf(original),
+                                0,entry.position(),null,{canOpen(ticket)},finished)
                         }
                         if(!opened&&canOpen(ticket))
                             resumeFailure="Could not open this playlist. Check available storage and try again."

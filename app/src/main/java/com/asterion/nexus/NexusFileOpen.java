@@ -170,6 +170,49 @@ public final class NexusFileOpen {
             .putExtra("queue_anchor_witness",NexusQueueParcel.witness(selected))
             .putExtra("playback_queue_token",token));
     }
+    /** A verified history lookup already selected the exact saved row.
+     * Carry only its token/witness and position. Recreating that entire
+     * catalogue in a Java List would defeat the paged queue representation. */
+    static void openHistorySnapshot(Activity activity,NexusPlaybackQueueStore.Snapshot queue,PlaybackItem selected,long positionMs,
+                                    java.util.function.BooleanSupplier stillCurrent,java.util.function.Consumer<Boolean> dispatched){
+        if(queue==null||queue.token()==null||queue.index()<0||queue.index()>=queue.items().size()
+            ||!NexusPlaybackQueueStore.valid(selected)){
+            if(dispatched!=null)dispatched.accept(false);return;
+        }
+        int index=queue.index();
+        PlaybackItem prior=queue.items().get(index);
+        // The history reader verified the same exact location. Preserve the
+        // original's current admitted identity/title/MIME when a legacy row
+        // contains weaker metadata. Stream just this corrected immutable
+        // roster on the background writer; never copy it into heap.
+        if(!prior.uri().equals(selected.uri())){if(dispatched!=null)dispatched.accept(false);return;}
+        Object request=new Object();
+        synchronized(opening){opening.put(activity,request);}
+        java.util.function.Consumer<String> dispatch=token->{
+            boolean launched=false;
+            try{
+                synchronized(opening){
+                    if(opening.get(activity)!=request)return;
+                    opening.remove(activity);
+                }
+                if(token==null||activity.isFinishing()||activity.isDestroyed()||!stillCurrent.getAsBoolean())return;
+                if(activity instanceof androidx.lifecycle.LifecycleOwner owner&&
+                    !owner.getLifecycle().getCurrentState().isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED))return;
+                activity.startActivity(new Intent(activity,NexusRounderPlaybackActivity.class)
+                    .putExtra("nexus_position_ms",positionMs)
+                    .putExtra("queue_anchor_witness",NexusQueueParcel.witness(selected))
+                    .putExtra("playback_queue_token",token)
+                    .putExtra("playback_queue_anchor_index",index));
+                launched=true;
+            }finally{if(dispatched!=null)dispatched.accept(launched);}
+        };
+        if(prior.equals(selected)){dispatch.accept(queue.token());return;}
+        List<PlaybackItem> corrected=new java.util.AbstractList<>(){
+            @Override public int size(){return queue.items().size();}
+            @Override public PlaybackItem get(int n){return n==index?selected:queue.items().get(n);}
+        };
+        NexusPlaybackQueueStore.persist(activity.getApplicationContext(),corrected,index,queue.continuation(),dispatch);
+    }
     static void openPlaybackQueue(Activity activity,List<PlaybackItem> files,int index,long positionMs,
                                   NexusCloudPlaybackCursor continuation,java.util.function.BooleanSupplier stillCurrent) {
         openPlaybackQueue(activity,files,index,positionMs,continuation,stillCurrent,null);

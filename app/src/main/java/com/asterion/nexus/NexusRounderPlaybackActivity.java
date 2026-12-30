@@ -22,7 +22,6 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
-import java.util.HashSet;
 
 public final class NexusRounderPlaybackActivity extends Activity {
     private static final java.util.concurrent.atomic.AtomicInteger ACTIVE_EDITION_PLAYERS=new java.util.concurrent.atomic.AtomicInteger();
@@ -94,7 +93,7 @@ public final class NexusRounderPlaybackActivity extends Activity {
             NexusPlaybackQueueStore.Snapshot loaded;
             try{
                 loaded=single==null?
-                    NexusPlaybackQueueStore.readByWitness(app,recordedToken,witness):
+                    NexusPlaybackQueueStore.readByWitness(app,recordedToken,witness,intent.getIntExtra("playback_queue_anchor_index",-1)):
                     NexusPlaybackQueueStore.read(app,recordedToken,single);
             }catch(RuntimeException unavailable){
                 // Even a failure resolving the private snapshot directory
@@ -114,8 +113,13 @@ public final class NexusRounderPlaybackActivity extends Activity {
                 }
                 if(recordedToken!=null&&snapshot==null&&single!=null)
                     Toast.makeText(this,"The full folder queue is unavailable. Only nearby items can be reopened.",Toast.LENGTH_LONG).show();
-                NexusFileOpen.PlaybackItem expected=single!=null?single:snapshot.items().get(snapshot.index());
-                restoreQueue(intent,expected,pending,recordedToken,snapshot);
+                try{
+                    NexusFileOpen.PlaybackItem expected=single!=null?single:snapshot.items().get(snapshot.index());
+                    restoreQueue(intent,expected,pending,recordedToken,snapshot);
+                }
+                catch(RuntimeException unavailable){
+                    Toast.makeText(this,"Playback metadata is unavailable. Return to its folder and retry.",Toast.LENGTH_LONG).show();finish();
+                }
             });
         });
     }
@@ -143,10 +147,8 @@ public final class NexusRounderPlaybackActivity extends Activity {
             String identity=state.getString("queue_identity");
             String savedUri=state.getString("queue_uri");
             if(currentWitness==null&&identity!=null&&savedUri!=null){
-                for(int i=0;i<queue.size();i++)if(identity.equals(queue.get(i).identity())&&
-                    savedUri.equals(queue.get(i).uri().toString())){
-                    index=i;restored=true;break;
-                }
+                int retained=NexusPlaybackQueueLedger.find(queue,savedUri,identity);
+                if(retained>=0){index=retained;restored=true;}
                 // Cache pressure may evict an extended queue between process
                 // death and recreation. Never apply its offset to another file.
                 if(!restored){
@@ -203,7 +205,12 @@ public final class NexusRounderPlaybackActivity extends Activity {
 
     private void open(long start) { open(start,true,null); }
     private void open(long start,boolean initiallyPlaying,String restoredRevision) {
-        final NexusFileOpen.PlaybackItem item=queue.get(index);
+        final NexusFileOpen.PlaybackItem item;
+        try{item=queue.get(index);}
+        catch(RuntimeException unavailable){
+            Toast.makeText(this,"Playback queue metadata is unavailable. Return to its folder and retry.",Toast.LENGTH_LONG).show();
+            finish();return;
+        }
         final int request=++openingGeneration;
         unavailableGeneration=-1;
         final long startedAt=android.os.SystemClock.elapsedRealtime();
@@ -384,6 +391,7 @@ public final class NexusRounderPlaybackActivity extends Activity {
         if(cursor==null)return;
         final List<NexusFileOpen.PlaybackItem> original=queue;
         final int anchor=anchorIndex,request=++pageGeneration;
+        final String priorToken=queueToken;
         final android.content.Context app=getApplicationContext();
         pageDialog=new AlertDialog.Builder(this).setTitle(shuffle?"Finding media in this folder":"Loading next media")
             .setMessage("Reading folder metadata only. Originals are not downloaded.")
@@ -392,33 +400,32 @@ public final class NexusRounderPlaybackActivity extends Activity {
         pageDialog.show();
         pageWork=queueIO.submit(()->{
             try{
-                ArrayList<NexusFileOpen.PlaybackItem> extended=new ArrayList<>(original);
-                HashSet<String> seen=new HashSet<>();
-                for(NexusFileOpen.PlaybackItem entry:original)seen.add(NexusCloudPlaybackCursor.pathKey(entry.uri()));
-                NexusCloudPlaybackCursor next=cursor;
+                // New metadata is committed page-by-page to the same
+                // immutable prefix. A process interruption never requires
+                // rewriting or re-enumerating all listed originals.
+                String workToken=priorToken;
+                if(workToken==null||!NexusPlaybackQueueLedger.isPaged(original))
+                    workToken=NexusPlaybackQueueStore.writeSnapshot(app,original,anchor,cursor);
+                NexusPlaybackQueueStore.Snapshot state=NexusPlaybackQueueStore.current(app,workToken);
                 int pages=0;
-                while(next!=null&&(shuffle||extended.size()==original.size())){
+                while(state.continuation()!=null&&(shuffle||state.items().size()==original.size())){
                     if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException();
-                    NexusCloudPlaybackCursor.Page loaded=next.read(app);
-                    for(NexusFileOpen.PlaybackItem entry:loaded.getItems()){
-                        if(!seen.add(NexusCloudPlaybackCursor.pathKey(entry.uri())))
-                            throw new java.io.IOException("Folder listing changed; reopen the folder to preserve playback order");
-                        extended.add(entry);
-                    }
-                    next=loaded.getNext();
-                    final int count=++pages,media=extended.size();
+                    NexusCloudPlaybackCursor before=state.continuation();
+                    NexusCloudPlaybackCursor.Page loaded=before.read(app);
+                    state=NexusPlaybackQueueStore.extend(app,workToken,state.items().size(),before,loaded);
+                    final int count=++pages,media=state.items().size();
                     if(count==1||count%4==0)handler.post(()->{
                         if(request==pageGeneration&&pageDialog!=null)
                             pageDialog.setMessage(count+" additional metadata pages · "+media+" media files");
                     });
-                    // A finite cancellable chunk keeps a pathological catalogue
-                    // from monopolizing a worker. Persist the exact next cursor.
+                    // This is a cancellable work chunk, not a roster limit.
+                    // Every page already has an independently durable tail.
                     if(pages>=128)break;
                 }
                 if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException();
-                final List<NexusFileOpen.PlaybackItem> saved=List.copyOf(extended);
-                final NexusCloudPlaybackCursor tail=next;
-                final String token=NexusPlaybackQueueStore.writeSnapshot(app,saved,anchor,tail);
+                final List<NexusFileOpen.PlaybackItem> saved=state.items();
+                final NexusCloudPlaybackCursor tail=state.continuation();
+                final String token=workToken;
                 handler.post(()->{
                     if(request!=pageGeneration||isDestroyed()||isFinishing())return;
                     finishPages();
