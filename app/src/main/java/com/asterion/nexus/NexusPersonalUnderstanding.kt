@@ -1350,6 +1350,14 @@ internal object NexusPersonalUnderstanding {
             }
         };r
     }
+    /** Read the exact persisted dependency frontier without reconstructing
+     * or mutating source observations inside another component's transaction. */
+    fun dependencyRevisionForTerms(c:Context,domain:String,terms:Set<String>):Long=read(c){db->
+        var latest=0L
+        for(term in terms)db.rawQuery("SELECT revision FROM changed WHERE domain=? AND term=?",arrayOf(norm(domain),term)).use{r->
+            if(r.moveToFirst())latest=max(latest,r.getLong(0))}
+        latest
+    }
     fun changedDependencies(c:Context,domain:String,sinceRevision:Long,afterTerm:String="",limit:Int=200,throughRevision:Long=Long.MAX_VALUE):List<String> =read(c){db->
         require(throughRevision>=sinceRevision)
         db.rawQuery("SELECT term FROM changed WHERE domain=? AND revision>? AND revision<=? AND term>? ORDER BY term LIMIT ?",

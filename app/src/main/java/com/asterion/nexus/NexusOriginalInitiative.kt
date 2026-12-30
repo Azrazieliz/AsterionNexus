@@ -2391,6 +2391,7 @@ internal object NexusOriginalInitiative {
         val rigCycle=w.optJSONObject("projectRigCycle")
         require(rigCycle==null||rig!=null&&dialogue==null&&donorProof==null&&screen==null)
         val rigCycleRow=rigCycle?.let{retainedRigCycle(c,w,signal)}
+        val finiteClock=rigCycle?.let(::finiteRigClock)
         val job=when(profile){
             "E01","E02"->NexusArtworkJobs.forOriginal(c,project,profile,id)?.getString("id")
                 ?:NexusArtworkJobs.enqueue(c,binding(c,w,"producer"),knowledge,1536,2048,id,project,NexusArtworkPlan(themeVersion=composition?.getString("version")),signal,
@@ -2398,10 +2399,11 @@ internal object NexusOriginalInitiative {
             "E03"->NexusGeometryJobs.enqueue(c,project,knowledge,signal,instruction=brief,originals=reference,originalInitiative=id,originalProducer=selected,authoredReferenceSource=authoredSource)
             "E04"->NexusAnimationStudioJobs.enqueue(c,project,if(rig!=null)NexusAnimationStudioPlan.Mode.RIG else if(screen!=null)NexusAnimationStudioPlan.Mode.REFERENCE else NexusAnimationStudioPlan.Mode.PLANNED,brief,
                     rigCycleRow?.let{listOf(it)}?:screenRow?.let{listOf(it)}?:knowledge.filterNot{NexusResponsiveMotion.accepts(it)||dialogue!=null&&NexusSignedRigMotion.accepts(it)||donor!=null&&it.optString("profile")=="K06"},reference,
-                    dialogue?.let{NexusOriginalAnimationDialogue.seconds(it,24)}?:donorSeconds?:8,donorFps?:24,false,NexusAnimationStudioPlan.Format.VIDEO,
+                    dialogue?.let{NexusOriginalAnimationDialogue.seconds(it,24)}?:donorSeconds?:finiteClock?.first?:8,donorFps?:finiteClock?.second?:24,false,NexusAnimationStudioPlan.Format.VIDEO,
                     dialogue?.let{listOf(E04Sound.read(it.getJSONObject("sound")))}?:emptyList(),signal,
                     rigModel=rig,motionSource=donor,motionClip=donorProof?.getInt("ordinal"),originalInitiative=id,originalProducer=selected,authoredReferenceSource=authoredSource,
-                    authoredRigSource=w.optJSONObject("projectRigSource")?.let(p::digest),authoredScreenSource=screen,authoredDialogueClock=dialogue,authoredRigDonor=donorProof)
+                    authoredRigSource=w.optJSONObject("projectRigSource")?.let(p::digest),authoredScreenSource=screen,authoredDialogueClock=dialogue,authoredRigDonor=donorProof,
+                    authoredFiniteRigMotion=rigCycle?.takeIf{finiteClock!=null})
             else->error("Unknown original profile")
         }
         // Reattach a previously admitted exact job after interruption; never
@@ -3455,10 +3457,25 @@ internal object NexusOriginalInitiative {
     }
     private fun rigCycleDirection(source:JSONObject,cycle:JSONObject):String{
         require(cycle.getString("targetRig")==p.digest(source))
-        return "Animate the new retained editable 3D model with the project's exact measured reusable local joint Motion. Preserve source phase and compatible receiver bind charts; do not infer contact, scale motion or physical capture.\nEarlier original scene direction:\n"+source.getString("brief")
+        val direction=if(finiteRigClock(cycle)!=null)
+            "Animate the new retained editable 3D model with the project's exact measured finite reusable local joint Motion. Preserve the entire original action clock and compatible receiver bind charts without looping or extrapolation; do not infer contact, scale motion or physical capture."
+        else "Animate the new retained editable 3D model with the project's exact measured reusable local joint Motion. Preserve source phase and compatible receiver bind charts; do not infer contact, scale motion or physical capture."
+        return direction+"\nEarlier original scene direction:\n"+source.getString("brief")
     }
-    private fun periodicRigLaw(c:Context,row:JSONObject,signal:CancellationSignal):JSONObject{
-        val pin=NexusKnowledgeFiles.requireStudySelection(c,row);require(row.optBoolean("observedPeriodicRigCycle"))
+    /** Preserve every source frame. The integral seconds value is just the
+     * Studio's duration envelope; its finite-source proof carries the exact
+     * presentation extent independently of that display/input convention. */
+    private fun finiteRigClock(proof:JSONObject):Pair<Int,Int>?{
+        if(proof.getString("schema")=="nexus.project-observed-rig-cycle/1")return null
+        require(proof.getString("schema")=="nexus.project-observed-finite-rig-motion/1")
+        val frames=proof.getInt("sourceFrames");val fps=proof.getInt("sourceFps")
+        require(fps in 1..65535&&frames>=2)
+        return Math.toIntExact((frames.toLong()+fps-1)/fps) to fps
+    }
+    private fun measuredRigLaw(c:Context,row:JSONObject,signal:CancellationSignal):JSONObject{
+        val pin=NexusKnowledgeFiles.requireStudySelection(c,row)
+        val finite=row.optBoolean("observedFiniteRigMotion")
+        require(finite!=row.optBoolean("observedPeriodicRigCycle"))
         return NexusVisualKnowledge.read(c,pin,signal){native->
             val closure=JSONObject(native.request("""{"method":"verifyClosure","semanticTables":true}"""));val report=closure.getJSONObject("report")
             require(closure.getBoolean("complete")&&report.getString("signedManifestChunk")==row.getString("manifestChunk")&&
@@ -3467,17 +3484,18 @@ internal object NexusOriginalInitiative {
             val manifest=JSONObject(native.request(JSONObject().put("method","nativeQuery").put("operation","manifestMetadata")
                 .put("namespace",pin.namespace).put("revision",pin.revision).put("manifestChunk",row.getString("manifestChunk")).toString()))
             require(manifest.getBoolean("complete"))
-            checkNotNull(NexusSignedRigMotion.periodicLaw(native,pin.namespace,pin.revision,manifest.getJSONObject("exports")))
+            val exports=manifest.getJSONObject("exports")
+            checkNotNull(if(finite)NexusSignedRigMotion.finiteLaw(native,pin.namespace,pin.revision,exports) else NexusSignedRigMotion.periodicLaw(native,pin.namespace,pin.revision,exports))
         }
     }
-    /** Select one exact project cycle only if its independently established
+    /** Select one exact project Motion only if its measured retained
      * source rig differs and actual destination has compatible named charts.
      * Native E04 still verifies every receiver binding and sampled output. */
     private fun selectProjectRigCycle(c:Context,w:JSONObject,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):JSONObject?{
         val target=w.getJSONObject("projectRigSource");val project=target.getString("project")
         val model=projectRigOriginal(c,w,signal)
         val candidates=NexusVisualKnowledge.list(c,"E04",signal,responsiveRig=true)
-            .filter{it.optString("project")==project&&it.optBoolean("observedPeriodicRigCycle")&&NexusMotionAvailability.current(it)}
+            .filter{it.optString("project")==project&&(it.optBoolean("observedPeriodicRigCycle")!=it.optBoolean("observedFiniteRigMotion"))&&NexusMotionAvailability.current(it)}
         if(candidates.isEmpty())return null
         val inspection=NexusAnimationGeneralRig.inspectRetained(c,pin,model,signal)
         val exact=ArrayList<JSONObject>()
@@ -3486,29 +3504,43 @@ internal object NexusOriginalInitiative {
             try{
                 val source=row.getJSONObject("autonomousStudy").getJSONObject("observedRigCycle")
                 if(source.getString("modelSha256")==model.sha)continue
-                val law=periodicRigLaw(c,row,signal);require(law.getString("sourceSha256")==source.getString("clipSha256"))
+                val law=measuredRigLaw(c,row,signal);require(law.getString("sourceSha256")==source.getString("clipSha256"))
+                val finite=row.optBoolean("observedFiniteRigMotion")
+                if(finite){
+                    require(source.getJSONObject("nativeObservation").getString("state")=="observed-finite-local-motion")
+                    require(law.getInt("sourceFrames")==source.getJSONObject("nativeObservation").getInt("frames")&&
+                        law.getInt("sourceFps")==source.getJSONObject("nativeObservation").getInt("fps"))
+                }
                 val tracks=law.getJSONArray("tracks")
                 for(i in 0 until tracks.length())NexusSignedRigMotion.bind(tracks.getJSONObject(i).getJSONObject("domain"),inspection.getJSONArray("directJointContexts"))
                 val selected=NexusKnowledgeFiles.requireStudySelection(c,row)
-                exact.add(JSONObject().put("schema","nexus.project-observed-rig-cycle/1").put("project",project)
+                val proof=JSONObject().put("schema",if(finite)"nexus.project-observed-finite-rig-motion/1" else "nexus.project-observed-rig-cycle/1").put("project",project)
                     .put("targetRig",p.digest(target)).put("targetModel",model.sha).put("motion",NexusResponsiveMotion.pin(row))
                     .put("uri",NexusPrivateReviewSource.uri(c,selected).toString()).put("sourceObservationSha256",p.digest(source))
-                    .put("lawSha256",p.digest(law)).put("sourceClipSha256",law.getString("sourceSha256")))
+                    .put("lawSha256",p.digest(law)).put("sourceClipSha256",law.getString("sourceSha256"))
+                if(finite)proof.put("sourceFrames",law.getInt("sourceFrames")).put("sourceFps",law.getInt("sourceFps"))
+                finiteRigClock(proof)
+                exact.add(proof)
             }catch(e:OperationCanceledException){throw e}catch(_:Exception){signal.throwIfCanceled()}
         }
         return exact.singleOrNull()
     }
     private fun retainedRigCycle(c:Context,w:JSONObject,signal:CancellationSignal):JSONObject{
         val proof=w.getJSONObject("projectRigCycle");val target=w.getJSONObject("projectRigSource")
-        require(proof.getString("schema")=="nexus.project-observed-rig-cycle/1"&&proof.getString("project")==target.getString("project")&&
+        val finite=finiteRigClock(proof)!=null
+        require(proof.getString("project")==target.getString("project")&&
             proof.getString("targetRig")==p.digest(target)&&proof.getString("targetModel")==target.getJSONObject("output").getString("sha")&&
             !w.has("projectRigDonor"))
         val pin=NexusPrivateReviewSource.parse(c,Uri.parse(proof.getString("uri")))
         val row=NexusKnowledgeFiles.metadata(c,pin)
         require(NexusKnowledgeFiles.requireStudySelection(c,row)==pin&&row.optString("project")==proof.getString("project")&&
-            row.optBoolean("observedPeriodicRigCycle")&&p.same(NexusResponsiveMotion.pin(row),proof.getJSONObject("motion")))
+            row.optBoolean("observedFiniteRigMotion")==finite&&row.optBoolean("observedPeriodicRigCycle")!=finite&&
+            p.same(NexusResponsiveMotion.pin(row),proof.getJSONObject("motion")))
         val source=row.getJSONObject("autonomousStudy").getJSONObject("observedRigCycle")
-        val law=periodicRigLaw(c,row,signal)
+        val law=measuredRigLaw(c,row,signal)
+        if(finite)require(law.getInt("sourceFrames")==proof.getInt("sourceFrames")&&law.getInt("sourceFps")==proof.getInt("sourceFps")&&
+            source.getJSONObject("nativeObservation").let{it.getString("state")=="observed-finite-local-motion"&&
+                it.getInt("frames")==proof.getInt("sourceFrames")&&it.getInt("fps")==proof.getInt("sourceFps")})
         require(source.getString("modelSha256")!=proof.getString("targetModel")&&p.digest(source)==proof.getString("sourceObservationSha256")&&
             p.digest(law)==proof.getString("lawSha256")&&law.getString("sourceSha256")==proof.getString("sourceClipSha256"))
         return row
@@ -3518,10 +3550,20 @@ internal object NexusOriginalInitiative {
         val ref=refs.getJSONObject(0)
         require(ref.getString("uri")==proof.getString("uri")&&ref.getString("manifest")==proof.getJSONObject("motion").getString("manifestChunk")&&
             !request.has("authoredRigDonor"))
+        finiteRigClock(proof)?.let{(seconds,fps)->
+            val pending=request.getJSONObject("pendingRig")
+            require(pending.getInt("seconds")==seconds&&pending.getInt("fps")==fps&&!pending.getBoolean("loop"))
+            val retained=request.optJSONObject("authoredFiniteRigMotion")
+            if(retained!=null)
+                require(p.same(retained,proof)&&pending.getInt("exactFrames")==proof.getInt("sourceFrames"))
+            else require(!pending.has("exactFrames")&&seconds.toLong()*fps==proof.getInt("sourceFrames").toLong())
+        }
     }
     private fun rigCycleRendered(proof:JSONObject,sequence:NexusAnimationResult):Boolean=runCatching{
         val shots=sequence.record.getJSONArray("shotEvidence")
-        shots.length()>0&&(0 until shots.length()).all{i->
+        val finiteClock=finiteRigClock(proof)
+        val matchesClock=finiteClock==null||sequence.record.getInt("frames")==proof.getInt("sourceFrames")&&sequence.record.getInt("fps")==proof.getInt("sourceFps")
+        matchesClock&&shots.length()>0&&(0 until shots.length()).all{i->
             val native=shots.getJSONObject(i).getJSONObject("generalRig").getJSONObject("native").getJSONObject("witness").getJSONObject("motion")
             val pins=native.getJSONArray("sourcePins")
             native.getString("schema")==NexusSignedRigMotion.SCHEMA&&native.getBoolean("actualReceiverBindingVerified")&&

@@ -14,6 +14,7 @@ object CorePreferenceEvidence {
          * without entering the discard-candidate projection. */
         fun predictionDisplay(work:Work):Prediction?=prediction(work)
         fun projection(work:Work):Projection
+        fun projectionCurrent(projection:Projection):Boolean=true
         fun changed(domain:String,since:Long,after:String,limit:Int):List<String>
         fun changedThrough(domain:String,since:Long,through:Long,after:String,limit:Int):List<String> = changed(domain,since,after,limit)
         fun revision():Long
@@ -26,7 +27,7 @@ object CorePreferenceEvidence {
     }
     data class Prediction(val score:Int,val confidence:Double,val examples:Int,val revision:Long,
         val displayedConfidence:Double=confidence,val calibrationCohorts:Int?=null,val provisional:Boolean=false)
-    data class Projection(val domain:String,val terms:Set<String>,val prediction:Prediction?)
+    data class Projection(val domain:String,val terms:Set<String>,val prediction:Prediction?,val dependencyRevision:Long=-1)
     data class OwnerJudgement(val score:Int?,val observedAt:Long)
     /** The new typed-axis dependency includes predecessor indexes that
      * only retained exact facet terms. Range is the canonical JSON prefix,
@@ -57,6 +58,16 @@ object CorePreferenceEvidence {
         db.execSQL("CREATE TABLE IF NOT EXISTS core_preference_candidate_terms(image_id INTEGER NOT NULL,domain TEXT NOT NULL,term TEXT NOT NULL,PRIMARY KEY(image_id,domain,term))")
         db.execSQL("CREATE INDEX IF NOT EXISTS core_pref_candidate_dependency ON core_preference_candidate_terms(domain,term,image_id)")
         db.execSQL("CREATE TABLE IF NOT EXISTS core_preference_recompute(image_id INTEGER PRIMARY KEY,retry_after INTEGER NOT NULL DEFAULT 0)")
+        val hasToken=db.rawQuery("PRAGMA table_info(core_preference_recompute)",null).use{r->var found=false;while(r.moveToNext())if(r.getString(1)=="token")found=true;found}
+        if(!hasToken)db.execSQL("ALTER TABLE core_preference_recompute ADD COLUMN token INTEGER NOT NULL DEFAULT 0")
+        // One durable per-image sequence, retained across completion/deletion
+        // of a derived candidate. Upsert + trigger are one atomic mutation;
+        // a stale compute cannot consume a newer request with an equal id.
+        db.execSQL("CREATE TABLE IF NOT EXISTS core_preference_requests(image_id INTEGER PRIMARY KEY,token INTEGER NOT NULL CHECK(token>0))")
+        for(op in listOf("INSERT","UPDATE"))db.execSQL("""CREATE TRIGGER IF NOT EXISTS core_pref_request_${op.lowercase()} AFTER $op ON core_preference_requests
+            BEGIN INSERT INTO core_preference_recompute(image_id,token,retry_after) VALUES(NEW.image_id,NEW.token,0)
+            ON CONFLICT(image_id) DO UPDATE SET token=excluded.token,retry_after=0; END""")
+        db.execSQL("CREATE TABLE IF NOT EXISTS core_preference_recompute_cursor(singleton INTEGER PRIMARY KEY CHECK(singleton=1),last_id INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE IF NOT EXISTS core_preference_candidate_cursor(singleton INTEGER PRIMARY KEY CHECK(singleton=1),last_id INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE IF NOT EXISTS core_preference_model_refresh(singleton INTEGER PRIMARY KEY CHECK(singleton=1),generation TEXT NOT NULL,last_image INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE IF NOT EXISTS core_preference_dependency_cursor(domain TEXT PRIMARY KEY,completed INTEGER NOT NULL,target INTEGER NOT NULL,after_term TEXT NOT NULL)")
@@ -79,15 +90,17 @@ object CorePreferenceEvidence {
             // created but before both old replacement triggers were retired.
             for(name in listOf("core_pref_character_identity_${op.lowercase()}","core_pref_series_identity_${op.lowercase()}")){
                 val old=db.rawQuery("SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?",arrayOf(name)).use{r->if(r.moveToFirst())r.getString(0)else null}
-                if(old!=null&&!old.contains("SET pending=1"))db.execSQL("DROP TRIGGER IF EXISTS $name")
+                if(old!=null&&(!old.contains("SET pending=1")||!old.contains("ON CONFLICT(kind,entity) DO NOTHING")))db.execSQL("DROP TRIGGER IF EXISTS $name")
             }
             db.execSQL("""CREATE TRIGGER IF NOT EXISTS core_pref_character_identity_${op.lowercase()} AFTER $op ON fusion_characters
                 WHEN EXISTS(SELECT 1 FROM fusion_image_subjects s WHERE s.resolved_character_id=$row.character_id)$charChange
-                BEGIN INSERT OR IGNORE INTO core_preference_identity_fanout(kind,entity) VALUES('character',$row.character_id);
+                BEGIN INSERT INTO core_preference_identity_fanout(kind,entity) VALUES('character',$row.character_id)
+                  ON CONFLICT(kind,entity) DO NOTHING;
                   UPDATE core_preference_identity_fanout SET pending=1 WHERE kind='character' AND entity=$row.character_id AND last_image>0; END""")
             db.execSQL("""CREATE TRIGGER IF NOT EXISTS core_pref_series_identity_${op.lowercase()} AFTER $op ON fusion_series
                 WHEN EXISTS(SELECT 1 FROM fusion_characters c JOIN fusion_image_subjects s ON s.resolved_character_id=c.character_id WHERE c.primary_series_code=$row.series_code)$seriesChange
-                BEGIN INSERT OR IGNORE INTO core_preference_identity_fanout(kind,entity) VALUES('series',$row.series_code);
+                BEGIN INSERT INTO core_preference_identity_fanout(kind,entity) VALUES('series',$row.series_code)
+                  ON CONFLICT(kind,entity) DO NOTHING;
                   UPDATE core_preference_identity_fanout SET pending=1 WHERE kind='series' AND entity=$row.series_code AND last_image>0; END""")
         }
         for(table in listOf("core_preference_events","core_preference_dirty","core_preference_recompute")){
@@ -101,8 +114,11 @@ object CorePreferenceEvidence {
         for(table in listOf("fusion_image_canonical_tags","fusion_image_subjects","fusion_image_fingerprints")) {
             for(op in listOf("INSERT","UPDATE","DELETE")){
                 val row=if(op=="DELETE")"OLD" else "NEW"
-                db.execSQL("""CREATE TRIGGER IF NOT EXISTS core_pref_candidate_${table}_${op.lowercase()} AFTER $op ON $table
-                    BEGIN INSERT OR IGNORE INTO core_preference_recompute(image_id) VALUES($row.image_id); END""")
+                val candidateName="core_pref_candidate_${table}_${op.lowercase()}"
+                retireLegacyCandidateTrigger(db,candidateName)
+                db.execSQL("""CREATE TRIGGER IF NOT EXISTS $candidateName AFTER $op ON $table
+                    BEGIN INSERT INTO core_preference_requests(image_id,token) VALUES($row.image_id,1)
+                    ON CONFLICT(image_id) DO UPDATE SET token=token+1; END""")
                 db.execSQL("""CREATE TRIGGER IF NOT EXISTS core_pref_${table}_${op.lowercase()} AFTER $op ON $table
                     WHEN EXISTS(SELECT 1 FROM fusion_image_profiles p WHERE p.image_id=$row.image_id AND
                         (replace(replace(replace(replace(p.metadata_json,' ',''),char(9),''),char(10),''),char(13),'') LIKE '%"precision_overall_set":true%' OR p.metadata_json LIKE '%"precision_overall_updated_at_ms"%' OR p.metadata_json LIKE '%"rating_dimensions_updated_at_ms"%'))
@@ -111,23 +127,36 @@ object CorePreferenceEvidence {
                     END""")
             }
         }
+        retireLegacyCandidateTrigger(db,"core_pref_candidate_automation_update")
         db.execSQL("""CREATE TRIGGER IF NOT EXISTS core_pref_candidate_automation_update AFTER UPDATE OF state,pipeline_complete,needs_review,source_modified_at_ms ON fusion_automation_state
             WHEN OLD.state IS NOT NEW.state OR OLD.pipeline_complete IS NOT NEW.pipeline_complete OR OLD.needs_review IS NOT NEW.needs_review OR OLD.source_modified_at_ms IS NOT NEW.source_modified_at_ms
-            BEGIN INSERT OR IGNORE INTO core_preference_recompute(image_id) VALUES(NEW.image_id); END""")
+            BEGIN INSERT INTO core_preference_requests(image_id,token) VALUES(NEW.image_id,1)
+            ON CONFLICT(image_id) DO UPDATE SET token=token+1; END""")
+        retireLegacyCandidateTrigger(db,"core_pref_candidate_automation_insert")
         db.execSQL("""CREATE TRIGGER IF NOT EXISTS core_pref_candidate_automation_insert AFTER INSERT ON fusion_automation_state
-            BEGIN INSERT OR IGNORE INTO core_preference_recompute(image_id) VALUES(NEW.image_id); END""")
+            BEGIN INSERT INTO core_preference_requests(image_id,token) VALUES(NEW.image_id,1)
+            ON CONFLICT(image_id) DO UPDATE SET token=token+1; END""")
+        retireLegacyCandidateTrigger(db,"core_pref_candidate_image_update")
         db.execSQL("""CREATE TRIGGER IF NOT EXISTS core_pref_candidate_image_update AFTER UPDATE OF active,uri,size_bytes,modified_at_ms ON images
             WHEN OLD.active IS NOT NEW.active OR OLD.uri IS NOT NEW.uri OR OLD.size_bytes IS NOT NEW.size_bytes OR OLD.modified_at_ms IS NOT NEW.modified_at_ms
-            BEGIN INSERT OR IGNORE INTO core_preference_recompute(image_id) VALUES(NEW.image_id); END""")
+            BEGIN INSERT INTO core_preference_requests(image_id,token) VALUES(NEW.image_id,1)
+            ON CONFLICT(image_id) DO UPDATE SET token=token+1; END""")
         db.execSQL("""CREATE TRIGGER IF NOT EXISTS core_pref_candidate_image_delete AFTER DELETE ON images
             BEGIN DELETE FROM core_preference_candidates WHERE image_id=OLD.image_id;
                 DELETE FROM core_preference_candidate_terms WHERE image_id=OLD.image_id;
                 DELETE FROM core_preference_recompute WHERE image_id=OLD.image_id;
             END""")
     }
+    private fun retireLegacyCandidateTrigger(db:SQLiteDatabase,name:String){
+        val previous=db.rawQuery("SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?",arrayOf(name)).use{r->if(r.moveToFirst())r.getString(0)else null}
+        if(previous!=null&&!previous.contains("core_preference_requests"))db.execSQL("DROP TRIGGER IF EXISTS $name")
+    }
+    internal fun queueCandidate(db:SQLiteDatabase,image:Int){
+        db.execSQL("INSERT INTO core_preference_requests(image_id,token) VALUES(?,1) ON CONFLICT(image_id) DO UPDATE SET token=token+1",arrayOf(image))
+    }
     internal fun dirty(db:SQLiteDatabase,image:Int){
         db.execSQL("INSERT OR REPLACE INTO core_preference_dirty(image_id,observed_at) VALUES(?,?)",arrayOf(image,System.currentTimeMillis()))
-        db.execSQL("INSERT OR IGNORE INTO core_preference_recompute(image_id) VALUES(?)",arrayOf(image))
+        queueCandidate(db,image)
     }
     internal fun capture(db:SQLiteDatabase,image:Int,sha:String?,score:Int,time:Long,dimension:String?=null){
         dirty(db,image)

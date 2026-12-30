@@ -223,6 +223,30 @@ internal object NexusDownloadV11MediaReplacement {
                     if(step==NexusDownloadV11RetirementRecovery.Step.INSPECT_EXACT_OLD){j.put("state","held").put("reason","Ambiguous retained playback/track selection or related original");save(c,module,key,j)}
                     return@withFolderLocks
                 }
+                // Only the strict equal-size full-sample proofs establish
+                // that the prior still preview is the successor's exact
+                // source-derived projection. A high-resolution improvement
+                // needs its own preview, never the old lower-detail pixels.
+                val exactRaster=j.optBoolean("raster")&&j.optString("method") in
+                    setOf("png-identical-pixels-smaller-storage","png-webp-exact-opaque-lossless-smaller-storage/1")&&
+                    j.optInt("priorWidth")>0&&j.optInt("priorWidth")==j.optInt("nextWidth")&&
+                    j.optInt("priorHeight")>0&&j.optInt("priorHeight")==j.optInt("nextHeight")&&
+                    j.optString("metadataProof").matches(Regex("[0-9a-f]{64}"))&&next.bytes<old.bytes
+                if(exactRaster){
+                    val newer=newPin.qualifiedRevision()
+                    val oldSource=NexusCloudPreviewSource(old.account,revision.path,revision.path.substringAfterLast('/'),
+                        old.bytes,revision.modified,old.remoteId.toString(),old.checksum,false)
+                    val newSource=NexusCloudPreviewSource(next.account,newer.path,newer.path.substringAfterLast('/'),
+                        next.bytes,newer.modified,next.remoteId.toString(),next.checksum,false)
+                    if(oldSource.kind=="original-still"&&newSource.kind==oldSource.kind){
+                        try{
+                            if(com.openlocal.office.core.FgDerivedPreviewCache.copyVerifiedDurable(c,oldSource.key,newSource.key))
+                                j.put("exactPriorPreviewPreserved",true)
+                        }catch(e:InterruptedIOException){throw e}
+                        catch(e:InterruptedException){Thread.currentThread().interrupt();throw InterruptedIOException("Preview preservation paused")}
+                        catch(_:Exception){/* Regular independent preview producer remains available. */}
+                    }
+                }
                 active(stop);if(NexusRounderPlaybackActivity.editionPlayerActive()||!store.canRetireMediaPredecessor(work,member,old,next))return@withFolderLocks
                 recovery.request(j,old,revision);save(c,module,key,j)
                 if(!store.markMediaRetirementStarted(work,member,old,next))return@withFolderLocks

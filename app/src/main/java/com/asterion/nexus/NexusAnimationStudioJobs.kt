@@ -39,8 +39,14 @@ internal object NexusAnimationStudioJobs {
             .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true).build()).build()
         WorkManager.getInstance(c).enqueueUniqueWork(name(id,generation),ExistingWorkPolicy.KEEP,request).result.get(30,TimeUnit.SECONDS)
     }
+    internal fun finiteRigFrames(proof:JSONObject,seconds:Int,fps:Int):Int{
+        require(proof.getString("schema")=="nexus.project-observed-finite-rig-motion/1"&&fps in 1..65535&&fps==proof.getInt("sourceFps"))
+        val frames=proof.getInt("sourceFrames")
+        require(frames>=2&&seconds==Math.toIntExact((frames.toLong()+fps-1)/fps))
+        return frames
+    }
     @Synchronized fun enqueue(c:Context,project:String?,mode:NexusAnimationStudioPlan.Mode,plan:String,knowledge:List<JSONObject>,references:List<E04Original>,seconds:Int,fps:Int,loop:Boolean,
-                              format:NexusAnimationStudioPlan.Format,sounds:List<E04Sound>,signal:CancellationSignal,rigModel:NexusIntegratedResults.Saved?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null,originalModel:E04OriginalModel?=null,motionSource:E04OriginalModel?=null,motionClip:Int?=null,originalInitiative:String?=null,originalProducer:NexusPrivateReviewSource.Binding?=null,authoredReferenceSource:String?=null,authoredRigSource:String?=null,authoredScreenSource:JSONObject?=null,authoredDialogueClock:JSONObject?=null,authoredRigDonor:JSONObject?=null):String{
+                              format:NexusAnimationStudioPlan.Format,sounds:List<E04Sound>,signal:CancellationSignal,rigModel:NexusIntegratedResults.Saved?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null,originalModel:E04OriginalModel?=null,motionSource:E04OriginalModel?=null,motionClip:Int?=null,originalInitiative:String?=null,originalProducer:NexusPrivateReviewSource.Binding?=null,authoredReferenceSource:String?=null,authoredRigSource:String?=null,authoredScreenSource:JSONObject?=null,authoredDialogueClock:JSONObject?=null,authoredRigDonor:JSONObject?=null,authoredFiniteRigMotion:JSONObject?=null):String{
         require((originalInitiative==null)==(originalProducer==null))
         authoredDialogueClock?.let{clock->
             NexusOriginalAnimationDialogue.validate(clock)
@@ -52,6 +58,15 @@ internal object NexusAnimationStudioJobs {
         if(authoredReferenceSource!=null)require(p.sha.matches(authoredReferenceSource)&&originalInitiative!=null&&references.size==1)
         if(authoredRigSource!=null)require(p.sha.matches(authoredRigSource)&&originalInitiative!=null&&
             mode==NexusAnimationStudioPlan.Mode.RIG&&rigModel!=null&&originalModel==null&&(motionSource==null||authoredRigDonor!=null)&&references.isEmpty()&&authoredReferenceSource==null)
+        authoredFiniteRigMotion?.let{proof->
+            val frames=finiteRigFrames(proof,seconds,fps)
+            require(authoredRigSource==proof.getString("targetRig")&&rigModel?.sha==proof.getString("targetModel")&&
+                project==proof.getString("project")&&mode==NexusAnimationStudioPlan.Mode.RIG&&format==NexusAnimationStudioPlan.Format.VIDEO&&
+                originalInitiative!=null&&originalModel==null&&motionSource==null&&motionClip==null&&
+                authoredScreenSource==null&&authoredDialogueClock==null&&authoredRigDonor==null&&references.isEmpty()&&sounds.isEmpty()&&!loop&&
+                frames>=2&&knowledge.size==1&&knowledge.single().optBoolean("observedFiniteRigMotion")&&
+                p.same(NexusResponsiveMotion.pin(knowledge.single()),proof.getJSONObject("motion")))
+        }
         authoredRigDonor?.let{proof->
             require(proof.getString("schema")==NexusProjectRigDonor.SCHEMA&&authoredRigSource==proof.getString("targetRig")&&
                 rigModel?.sha==proof.getString("targetModel")&&motionSource?.sha==proof.getString("clipSha256")&&motionSource?.bytes==proof.getLong("clipBytes")&&
@@ -73,6 +88,17 @@ internal object NexusAnimationStudioJobs {
                 require(q.optJSONObject("authoredScreenSource")?.let(p::digest)==authoredScreenSource?.let(p::digest)&&
                     q.optJSONObject("authoredDialogueClock")?.let(p::digest)==authoredDialogueClock?.let(p::digest))
                 require(q.optJSONObject("authoredRigDonor")?.let(p::digest)==authoredRigDonor?.let(p::digest))
+                val previousFinite=q.optJSONObject("authoredFiniteRigMotion")
+                if(authoredFiniteRigMotion!=null&&previousFinite==null){
+                    // Already queued integral-clock actions predate the
+                    // explicit finite request field. Preserve their exact job
+                    // only when the original duration and signed pin agree.
+                    val pending=q.getJSONObject("pendingRig");val refs=q.getJSONArray("knowledge")
+                    require(!pending.has("exactFrames")&&pending.getInt("seconds")==seconds&&pending.getInt("fps")==fps&&!pending.getBoolean("loop")&&
+                        seconds.toLong()*fps==finiteRigFrames(authoredFiniteRigMotion,seconds,fps).toLong()&&refs.length()==1&&
+                        refs.getJSONObject(0).getString("uri")==authoredFiniteRigMotion.getString("uri")&&
+                        refs.getJSONObject(0).getString("manifest")==authoredFiniteRigMotion.getJSONObject("motion").getString("manifestChunk"))
+                }else require(previousFinite?.let(p::digest)==authoredFiniteRigMotion?.let(p::digest))
                 if(authoredRigSource!=null){val pending=q.getJSONObject("pendingRig");require(pending.getString("modelSha256")==checkNotNull(rigModel).sha&&pending.getString("model")==NexusIntegratedResults.uri(c,rigModel).toString())}
                 return id
             }
@@ -107,6 +133,11 @@ internal object NexusAnimationStudioJobs {
         authoredScreenSource?.let{q.put("authoredScreenSource",it)}
         authoredDialogueClock?.let{q.put("authoredDialogueClock",it)}
         authoredRigDonor?.let{q.put("authoredRigDonor",it)}
+        authoredFiniteRigMotion?.let{proof->
+            require(chosen.length()==1&&chosen.getJSONObject(0).getString("uri")==proof.getString("uri")&&
+                chosen.getJSONObject(0).getString("manifest")==proof.getJSONObject("motion").getString("manifestChunk"))
+            q.put("authoredFiniteRigMotion",proof)
+        }
         if(mode==NexusAnimationStudioPlan.Mode.RIG){
             // Do not generate any motion synchronously in Create. Bind the
             // exact selected rig and authored request before durable worker
@@ -118,6 +149,7 @@ internal object NexusAnimationStudioJobs {
                 .put("sounds",JSONArray(sounds.map{it.json()})).put("steps",steps).put("resolution",detail?.let{JSONArray(listOf(it.first,it.second))})
             if(originalModel!=null)pending.put("ownerOriginalModel",originalModel.json()) else pending.put("model",NexusIntegratedResults.uri(c,checkNotNull(rigModel)).toString())
             motionSource?.let{pending.put("motionSource",it.json()).put("motionClip",motionClip)}
+            authoredFiniteRigMotion?.let{pending.put("exactFrames",finiteRigFrames(it,seconds,fps))}
             q.put("pendingRig",pending)
         }else{
             val take=NexusAnimationStudioPlan.build(project,mode,if(authoredScreenSource!=null)"" else plan,knowledge,references,seconds,fps,loop,sounds,null,layout.getInt("contextCapacity"),steps,detail,
@@ -215,7 +247,17 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 require(model.sha==request.getString("modelSha256"))
                 val selected=exactKnowledge();val refs=request.getJSONArray("references").let{a->List(a.length()){E04Original.read(a.getJSONObject(it))}}
                 val audio=request.getJSONArray("sounds").let{a->List(a.length()){E04Sound.read(a.getJSONObject(it))}}
-                val seconds=request.getInt("seconds");val fps=request.getInt("fps");val total=Math.multiplyExact(seconds,fps);val loop=request.getBoolean("loop")
+                val seconds=request.getInt("seconds");val fps=request.getInt("fps");val loop=request.getBoolean("loop")
+                val finite=q.optJSONObject("authoredFiniteRigMotion")
+                val total=if(finite!=null){
+                    val frames=NexusAnimationStudioJobs.finiteRigFrames(finite,seconds,fps)
+                    val refs=q.getJSONArray("knowledge")
+                    require(request.getInt("exactFrames")==frames&&!loop&&donor==null&&original==null&&model.sha==finite.getString("targetModel")&&
+                        q.getString("authoredRigSource")==finite.getString("targetRig")&&q.getString("project")==finite.getString("project")&&
+                        selected.size==1&&selected.single().optBoolean("observedFiniteRigMotion")&&NexusCorpusProtocol.same(NexusResponsiveMotion.pin(selected.single()),finite.getJSONObject("motion"))&&
+                        refs.length()==1&&refs.getJSONObject(0).getString("uri")==finite.getString("uri")&&refs.getJSONObject(0).getString("manifest")==finite.getJSONObject("motion").getString("manifestChunk"))
+                    frames
+                }else{require(!request.has("exactFrames"));Math.multiplyExact(seconds,fps)}
                 val plan=request.getString("plan");val project=q.getString("project");val steps=request.optInt("steps").takeIf{request.has("steps")}
                 val detail=request.optJSONArray("resolution")?.let{it.getInt(0) to it.getInt(1)}
                 val layout=NexusVisualKnowledge.read(c,pin,signal){native->JSONObject(native.request(JSONObject().put("method","nativeAnimationSequence")
@@ -262,11 +304,16 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
                     if(legacy&&selected.none(NexusSignedRigMotion::accepts))NexusAnimationRigMotion.construct(c,checkNotNull(retained),project,selected,total,fps,loop,signal,guide?.law)
                     else NexusAnimationGeneralRig.prepare(c,pin,model,project,selected,guide?.law,total,fps,loop,signal)
                 }
-                val prepared=NexusAnimationStudioPlan.build(project,NexusAnimationStudioPlan.Mode.RIG,if(donor==null)plan else "Animate the selected original 3D motion clip.",selected,refs,seconds,fps,loop,audio,surface,layout.getInt("contextCapacity"),steps,detail,guide?.id,rigAuthoredClock=exactClock)
+                val prepared=NexusAnimationStudioPlan.build(project,NexusAnimationStudioPlan.Mode.RIG,if(donor==null)plan else "Animate the selected original 3D motion clip.",selected,refs,seconds,fps,loop,audio,surface,layout.getInt("contextCapacity"),steps,detail,guide?.id,rigAuthoredClock=exactClock,exactFiniteRigFrames=if(finite!=null)total else null)
                 val result=NexusAnimationTakes.save(base,prepared);signal.throwIfCanceled()
                 require(NexusAnimationStudioJobs.retainPreparedTake(c,id,generation,result)){"The Animation job no longer owns this preparation"};result
             }
             val take=NexusAnimationTakes.read(base,key);require(take.project==q.getString("project")&&take.studioBrief!=null)
+            q.optJSONObject("authoredFiniteRigMotion")?.let{proof->
+                val pending=q.getJSONObject("pendingRig")
+                val frames=NexusAnimationStudioJobs.finiteRigFrames(proof,pending.getInt("seconds"),pending.getInt("fps"))
+                require(take.check()==frames&&take.fps==proof.getInt("sourceFps")&&!take.studioLoop&&pending.getInt("exactFrames")==frames)
+            }
             fun exact(){require(exactKnowledge().map{it.getString("sha256")}==take.knowledge)}
             progress("Opening exact Animation take and Knowledge")
             if(!NexusAnimationTakes.published(base,key)){

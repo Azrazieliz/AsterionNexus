@@ -3,6 +3,8 @@ package com.asterion.nexus
 import android.content.Context
 import com.azrael.pixivdumpsync.AppPower
 import com.openlocal.office.core.FgRounderSources
+import com.openlocal.office.core.FgCloudRevision
+import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.FgTeraboxSearchIndex
 import java.util.Locale
@@ -209,15 +211,19 @@ object NexusAutomaticOrganization {
                     if(!canProceed())continue
                     // Legacy opt-ins retain their path scope. New grants also
                     // pin the exact folder object, not just its reusable path.
-                    if(ticket.isNotEmpty()){
-                        val sourceId=settings.getLong(base+":source_id",0)
-                        if(sourceId<=0||settings.getString(base+":source_path","")!=root||
-                            client.directoryIdentity(account,root)!=sourceId){
+                    val grantedRootId=if(ticket.isNotEmpty())settings.getLong(base+":source_id",0) else null
+                    if(grantedRootId!=null){
+                        if(grantedRootId<=0||settings.getString(base+":source_path","")!=root||
+                            client.directoryIdentity(account,root)!=grantedRootId){
                             failures.add("Source folder changed · verify it in Manage sources")
                             deferred++
                             check(settings.edit().putBoolean(base+":pass_done",true).commit())
                             continue
                         }
+                    }
+                    val folderIdentity=client.directoryIdentity(account,folder)
+                    check(folder!=root||grantedRootId==null||folderIdentity==grantedRootId){
+                        "Granted source folder changed during selection"
                     }
                     val epoch=client.directoryObservationEpoch(account,folder)
                     val rows=client.listPage(folder,page)
@@ -262,7 +268,7 @@ object NexusAutomaticOrganization {
                         val ext=name.substringAfterLast('.',"").lowercase(Locale.ROOT)
                         val kind=FgRounderSources.classify(name)
                         val fsId=entry.id
-                        val bytes=item.optLong("size",-1)
+                        val bytes=FgCloudRevision.number(item,"size",-1L)
                         fun needsReview(reason:String,folder:String=""){
                             review++
                             registry.noteOrganizationReview(account,path,fsId,bytes,reason,folder)
@@ -293,12 +299,26 @@ object NexusAutomaticOrganization {
                             }
                             if(current.fsId in blocked){needsReview("Previous move needs reconciliation",route.destination);continue}
                             if(current.md5.isEmpty()){needsReview("Original checksum unavailable",route.destination);continue}
-                            // Only use the existing accepted destination. Missing
-                            // paths are reported, not silently guessed or created.
-                            try{NexusPublicationFolders.requireExisting(client,account,route.destination)}
-                            catch(e:Exception){needsReview("Existing destination unavailable",route.destination);continue}
+                            // Pin all source revisions, not only the formats with
+                            // native structural probes. A rename/move must consume
+                            // the exact object whose earlier evidence was examined.
+                            val sourceDetails=client.selectedFileMetadata(path)
+                            val listedModified=FgCloudRevision.number(item,"server_mtime",-1L)
+                            val actualModified=FgCloudRevision.number(sourceDetails,"server_mtime",-1L)
+                            val modified=if(listedModified>0)listedModified else actualModified
+                            if(modified<=0L){
+                                needsReview("Exact source revision unavailable",route.destination);continue
+                            }
+                            val sourcePin=FgCloudRevision.Selection(path,current.fsId,current.bytes,modified,current.md5)
+                            sourcePin.requireDetails(sourceDetails)
+                            // Only use the existing accepted destination. Bind its
+                            // provider object, not merely its reusable path.
+                            val destinationId=try{
+                                if(route.destination=="/")client.directoryIdentity(account,"/")
+                                else NexusPublicationFolders.requireIdentity(client,account,route.destination).second
+                            }catch(e:Exception){needsReview("Existing destination unavailable",route.destination);continue}
                             client.requireScope(account)
-                            if(stop()||!settings.getBoolean(base+":enabled",false)){completed=false;break}
+                            if(!canProceed()){completed=false;break}
                             // Nonvisual originals can duplicate an existing destination
                             // just as artwork can. Reuse only independently verified
                             // complete SHA proofs and recheck the exact survivor live.
@@ -323,16 +343,8 @@ object NexusAutomaticOrganization {
                             // silently routed as the wrong type. The exact
                             // revision is cached, not the original. Tags do
                             // not authorize a new name or creator identity.
-                            var observedPin:com.openlocal.office.core.FgCloudRevision.Selection?=null
                             if(NexusNonvisualMediaObservation.supported(kind,ext)){
-                                val listedModified=com.openlocal.office.core.FgCloudRevision.number(item,"server_mtime",-1L)
-                                val modified=if(listedModified>0)listedModified else
-                                    com.openlocal.office.core.FgCloudRevision.number(client.selectedFileMetadata(path),"server_mtime",-1L)
-                                if(modified<=0){
-                                    needsReview("Exact container revision unavailable",route.destination);continue
-                                }
-                                val pin=com.openlocal.office.core.FgCloudRevision.Selection(path,current.fsId,current.bytes,modified,current.md5)
-                                val facts=try{NexusNonvisualMediaObservation.observe(c,client,account,pin,kind,ext){!canProceed()}}
+                                val facts=try{NexusNonvisualMediaObservation.observe(c,client,account,sourcePin,kind,ext){!canProceed()}}
                                 catch(failure:Exception){
                                     if(!canProceed()){completed=false;break}
                                     needsReview("Native container evidence unavailable; original preserved",route.destination);continue
@@ -340,11 +352,10 @@ object NexusAutomaticOrganization {
                                 if(!facts.agrees(kind,ext)){
                                     needsReview("Actual native container does not establish the proposed file type",route.destination);continue
                                 }
-                                observedPin=pin
                             }
                             var outputName=name
                             if(identityAsset){
-                                val uri=com.openlocal.office.core.FgTeraboxDocumentsProvider.uriForAccount(account,path,current.bytes)
+                                val uri=FgTeraboxDocumentsProvider.uriForAccountSelection(account,sourcePin)
                                 val sha=NexusCloudIdentity.known(c,uri)
                                 val identity=sha?.let{NexusCanonicalNaming.known(c,it)}
                                 if(identity==null||(kind=="image"&&identity.kind!="cosplay")||
@@ -354,15 +365,39 @@ object NexusAutomaticOrganization {
                                 NexusCanonicalNaming.independentlyNamed(c,uri,name,identity)
                                 outputName=NexusCanonicalNaming.cloudCandidate(c,client,current,route.destination,identity){!canProceed()}
                             }
-                            if(stop()||!settings.getBoolean(base+":enabled",false)){completed=false;break}
-                            fun authorized()=canProceed()&&client.directoryObservationEpoch(account,folder)==admittedEpoch&&
+                            if(!canProceed()){completed=false;break}
+                            fun routeCurrent()=canProceed()&&client.directoryObservationEpoch(account,folder)==admittedEpoch&&
                                 sources.root(id)==root&&sources.route(path)?.let{it.source==id&&it.destination==route.destination}==true
-                            // The retained observation cannot license a move
-                            // after the exact source metadata changed.
-                            observedPin?.requireDetails(client.selectedFileMetadata(path))
+                            // The checked-move callback also runs immediately
+                            // before provider dispatch. A changed source version
+                            // or swapped source folder invalidates the old listing.
+                            fun authorized():Boolean{
+                                if(!routeCurrent())return false
+                                return runCatching{
+                                    check(client.directoryIdentity(account,folder)==folderIdentity)
+                                    if(folder!=root&&grantedRootId!=null)
+                                        check(client.directoryIdentity(account,root)==grantedRootId)
+                                    sourcePin.requireDetails(client.selectedFileMetadata(path))
+                                    routeCurrent()
+                                }.getOrDefault(false)
+                            }
+                            if(!authorized()){
+                                needsReview("Exact source changed before organization",route.destination)
+                                if(canProceed())changed=true
+                                completed=false;break
+                            }
                             val receipt=NexusCloudOperations.move(c,current,route.destination,outputName,true,
-                                recoverAutomatically=true,canProceed=::authorized)
-                            if(receipt.state=="CANCELLED"){completed=false;break}
+                                recoverAutomatically=true,expectedDestinationId=destinationId,canProceed=::authorized)
+                            if(receipt.state=="CANCELLED"){
+                                // No dispatch took place. A changed parent or
+                                // source revision still invalidates old offsets.
+                                if(!canProceed()){completed=false;break}
+                                if(!authorized()){
+                                    changed=true;completed=false;break
+                                }
+                                needsReview("Move authorization changed before dispatch",route.destination)
+                                continue
+                            }
                             if(receipt.state=="MOVED"){
                                 registry.resolveOrganizationReview(account,path,fsId);moved++;changed=true
                                 admittedEpoch=client.directoryObservationEpoch(account,folder)
@@ -372,8 +407,17 @@ object NexusAutomaticOrganization {
                                 // starving unrelated originals. A modified
                                 // or unprovable directory still invalidates
                                 // the entire remainder of the old listing.
-                                completed=false
-                                if(!runCatching{authorized()}.getOrDefault(false))break
+                                if(!authorized()){
+                                    // Offsets are untrusted when an uncertain
+                                    // move may have removed this entry. Restart
+                                    // discovery; its receipt owns reconciliation.
+                                    if(canProceed())changed=true
+                                    completed=false;break
+                                }
+                                // The exact object is still in the same unchanged
+                                // listing; its pending journal prevents dispatch
+                                // again. Advance past it and let independent
+                                // recovery handle the unresolved outcome.
                             }
                         }catch(e:Exception){
                             if(!canProceed()){completed=false;break}

@@ -145,9 +145,14 @@ internal object NexusAnimationStudioPlan {
     }.map{it.id}
     private fun soundMatch(clock:JSONObject,sounds:List<E04Sound>)=sounds==listOf(E04Sound.read(clock.getJSONObject("sound")))
     fun build(project:String?,mode:Mode,plan:String,knowledge:List<JSONObject>,references:List<E04Original>,seconds:Int,fps:Int,loop:Boolean,
-              sounds:List<E04Sound> = emptyList(),surface:E04Surface?=null,contextCapacity:Int?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null,rigGuidance:String?=null,automaticTransport:Boolean=false,rigAuthoredClock:Boolean=false,authoredDialogueClock:JSONObject?=null):E04Take{
+              sounds:List<E04Sound> = emptyList(),surface:E04Surface?=null,contextCapacity:Int?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null,rigGuidance:String?=null,automaticTransport:Boolean=false,rigAuthoredClock:Boolean=false,authoredDialogueClock:JSONObject?=null,exactFiniteRigFrames:Int?=null):E04Take{
         require(seconds>0&&fps in 1..65535)
-        val total=if(authoredDialogueClock==null)Math.multiplyExact(seconds,fps)else{
+        val total=if(exactFiniteRigFrames!=null){
+            require(authoredDialogueClock==null&&mode==Mode.RIG&&surface?.generalRigClip!=null&&!loop&&references.isEmpty()&&sounds.isEmpty()&&
+                knowledge.size==1&&knowledge.single().optBoolean("observedFiniteRigMotion")&&exactFiniteRigFrames>=2&&
+                seconds==Math.toIntExact((exactFiniteRigFrames.toLong()+fps-1)/fps))
+            exactFiniteRigFrames
+        }else if(authoredDialogueClock==null)Math.multiplyExact(seconds,fps)else{
             val clock=authoredDialogueClock
             require(mode==Mode.PLANNED&&!loop&&surface==null&&references.isEmpty()&&project==clock.getString("project")&&
                 plan==NexusOriginalAnimationDialogue.direction(clock)&&soundMatch(clock,sounds)&&seconds==NexusOriginalAnimationDialogue.seconds(clock,fps))
@@ -158,7 +163,13 @@ internal object NexusAnimationStudioPlan {
         require((mode==Mode.RIG)==(surface!=null));require(mode!=Mode.REFERENCE||references.isNotEmpty()){ "Choose at least one illustration to animate" }
         val authoredMotion=mode==Mode.REFERENCE&&knowledge.any(NexusResponsiveMotion::accepts)
         if(authoredMotion)require(references.size==1&&knowledge.all(NexusResponsiveMotion::accepts)&&plan.isBlank()&&steps==null){"For direct authored screen Motion, choose one original illustration and its Motion files. Use a learned animation for additional scene generation."}
-        val clock=if(authoredDialogueClock==null)authoredClock(mode,plan,knowledge,references,total,loop,if(authoredMotion)null else contextCapacity,mode==Mode.RIG&&surface?.generalRigClip!=null,rigAuthoredClock)else{
+        // This motion already supplies every actual pose. The owner's full
+        // direction remains the take's editable studioBrief, but allocating
+        // frames to learned text chunks would change the original action's
+        // clock. Render the continuous signed source as one actual shot.
+        val clock=if(exactFiniteRigFrames!=null)AuthoredClock(plan,"",listOf("Apply the selected measured local joint motion."),
+            listOf(ArrayList<E04Original>()),listOf(total),false)
+        else if(authoredDialogueClock==null)authoredClock(mode,plan,knowledge,references,total,loop,if(authoredMotion)null else contextCapacity,mode==Mode.RIG&&surface?.generalRigClip!=null,rigAuthoredClock)else{
             val labels=knowledge.joinToString("; "){it.optString("title").ifBlank{it.getString("profile")}}
             val full=if(labels.isBlank())""else " Selected Knowledge: $labels."
             val cap=contextCapacity?.let{it-2};val direction=if(cap==null||full.toByteArray(Charsets.UTF_8).size<cap/3)full else ""

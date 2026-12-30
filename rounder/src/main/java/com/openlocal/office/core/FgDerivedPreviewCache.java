@@ -406,6 +406,54 @@ public final class FgDerivedPreviewCache {
         catch(Exception unavailable){/* The legacy entry remains readable. */}
         return old;
     }
+    /** Caller has independently proved that the exact two originals have
+     * identical visible pixels and metadata. Preserve the already verified
+     * derived WebP for the successor without moving or evicting the prior
+     * preview, opening either original, or introducing another lossy encode.
+     * The new identity is durable only after exact derivative-byte readback. */
+    public static boolean copyVerifiedDurable(Context context,String source,String target)throws Exception{
+        String from=key(source),to=key(target);
+        if(from.equals(to))return hasVerifiedDurable(context,source);
+        int a=shard(from),b=shard(to),first=Math.min(a,b),second=Math.max(a,b);
+        Locked<Boolean> action=()->{
+            File sourceDir=directory(context,a),targetDir=directory(context,b);
+            File bucket=webpDirectory(targetDir,to);
+            Entry already=find(context,bucket,to,".webp");
+            if(already!=null&&already.expires==0)return true;
+            Entry old=find(context,webpDirectory(sourceDir,from),from,".webp");
+            if(old==null||old.expires!=0)return false;
+            long bytes=old.file.length();
+            if(targetDir.getUsableSpace()<Math.addExact(freeReserve(targetDir),bytes))throw new StoragePressure();
+            if(!bucket.isDirectory()&&!bucket.mkdirs()&&!bucket.isDirectory())throw new IOException("Persistent preview directory unavailable");
+            File partial=File.createTempFile(to+".",".part",bucket);
+            try{
+                String digest=checksum(old.file);
+                try(FileInputStream in=new FileInputStream(old.file);FileOutputStream out=new FileOutputStream(partial)){
+                    byte[] buffer=new byte[64*1024];long total=0;
+                    for(int count;(count=in.read(buffer))!=-1;){
+                        if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Preview cancelled");
+                        if(count<=0)throw new IOException("Incomplete derived preview copy");
+                        out.write(buffer,0,count);total=Math.addExact(total,count);
+                        if(total>bytes)throw new IOException("Derived preview extent changed");
+                    }
+                    if(total!=bytes)throw new IOException("Derived preview extent changed");
+                    out.getFD().sync();
+                }
+                if(partial.length()!=bytes||!digest.equals(checksum(partial)))throw new IOException("Derived preview readback mismatch");
+                File destination=new File(bucket,to+".0."+digest+".webp");
+                reservePayload(context,targetDir,bytes,null);
+                if(!partial.renameTo(destination))throw new IOException("Derived preview atomic commit failed");
+                Entry verified=verifyEntry(destination,".webp");
+                if(verified==null)return false;
+                rememberName(context,bucket,to,".webp",verified);
+                writes.incrementAndGet();encodedBytes.addAndGet(bytes);
+                return true;
+            }finally{if(partial.exists())partial.delete();}
+        };
+        return underFileLock(locks[first],new File(directory(context,first),"cache.lock"),
+            ()->first==second?action.run():underFileLock(locks[second],new File(directory(context,second),"cache.lock"),action));
+    }
+
     private static <T> T readExisting(Context context,File directory,String key,String alias,Reader<T> reader)throws Exception{
         long started=android.os.SystemClock.elapsedRealtime();
         Entry entry=findOrMigrate(context,directory,key);

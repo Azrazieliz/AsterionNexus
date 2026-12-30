@@ -8184,7 +8184,7 @@ object StandaloneRuntime {
                 else db.rawQuery("""SELECT DISTINCT image_id FROM core_preference_candidate_terms
                     WHERE domain=? AND (term=? OR (term>=? AND term<?)) AND image_id>? ORDER BY image_id LIMIT 256""",
                     arrayOf(fanout.domain,fanout.term,range.first,range.second,fanout.after.toString())).use{r->buildList{while(r.moveToNext())add(r.getInt(0))}}
-                for(image in affected)db.execSQL("INSERT OR IGNORE INTO core_preference_recompute(image_id) VALUES(?)",arrayOf(image))
+                for(image in affected)CorePreferenceEvidence.queueCandidate(db,image)
                 if(affected.size<256){
                     val pending=db.rawQuery("SELECT pending_revision FROM core_preference_fanout WHERE domain=? AND term=? AND revision=?",
                         arrayOf(fanout.domain,fanout.term,fanout.revision.toString())).use{r->if(r.moveToFirst())r.getLong(0)else 0L}
@@ -8213,7 +8213,7 @@ object StandaloneRuntime {
                         WHERE c.primary_series_code=? AND s.image_id>? ORDER BY s.image_id LIMIT 128""",arrayOf(identity.entity,identity.after.toString())).use{r->buildList{while(r.moveToNext())add(r.getInt(0))}}
                     else->emptyList()
                 }
-                for(image in affected)db.execSQL("INSERT OR IGNORE INTO core_preference_recompute(image_id) VALUES(?)",arrayOf(image))
+                for(image in affected)CorePreferenceEvidence.queueCandidate(db,image)
                 if(affected.size<128){
                     val pending=db.rawQuery("SELECT pending FROM core_preference_identity_fanout WHERE revision=?",arrayOf(identity.revision.toString())).use{r->r.moveToFirst()&&r.getInt(0)!=0}
                     if(db.delete("core_preference_identity_fanout","revision=?",arrayOf(identity.revision.toString()))==1&&pending){
@@ -8238,7 +8238,7 @@ object StandaloneRuntime {
                 val after=if(state.first==generation)state.second else 0L
                 if(after>=0){
                     val rows=db.rawQuery("SELECT image_id FROM core_preference_candidates WHERE image_id>? ORDER BY image_id LIMIT 24",arrayOf(after.toString())).use{r->buildList{while(r.moveToNext())add(r.getInt(0))}}
-                    for(image in rows)db.execSQL("INSERT OR IGNORE INTO core_preference_recompute(image_id) VALUES(?)",arrayOf(image))
+                    for(image in rows)CorePreferenceEvidence.queueCandidate(db,image)
                     db.execSQL("INSERT OR REPLACE INTO core_preference_model_refresh VALUES(1,?,?)",arrayOf(generation,rows.lastOrNull()?.toLong()?:-1L))
                     progress=true
                 }
@@ -8253,21 +8253,26 @@ object StandaloneRuntime {
             }
             db.beginTransactionNonExclusive()
             try {
-                for(image in rows)db.execSQL("INSERT OR IGNORE INTO core_preference_recompute(image_id) VALUES(?)",arrayOf(image))
+                for(image in rows)CorePreferenceEvidence.queueCandidate(db,image)
                 db.execSQL("INSERT OR REPLACE INTO core_preference_candidate_cursor(singleton,last_id) VALUES(1,?)",arrayOf(rows.lastOrNull()?.toLong()?:-1L))
                 db.setTransactionSuccessful();progress=true
             }finally{db.endTransaction()}
         }
-        val pending=db.rawQuery("SELECT image_id FROM core_preference_recompute WHERE retry_after<=? ORDER BY image_id LIMIT 24",arrayOf(System.currentTimeMillis().toString())).use{r->
-            buildList{while(r.moveToNext())add(r.getInt(0))}
-        }
-        for(image in pending){
+        val candidateCursor=db.rawQuery("SELECT last_id FROM core_preference_recompute_cursor WHERE singleton=1",null).use{r->if(r.moveToFirst())r.getInt(0)else 0}
+        fun candidatePage(after:Int)=db.rawQuery("SELECT image_id,token FROM core_preference_recompute WHERE retry_after<=? AND image_id>? ORDER BY image_id LIMIT 24",
+            arrayOf(System.currentTimeMillis().toString(),after.toString())).use{r->buildList{while(r.moveToNext())add(r.getInt(0) to r.getLong(1))}}
+        val tail=candidatePage(candidateCursor)
+        val pending=if(tail.isNotEmpty()||candidateCursor==0)tail else candidatePage(0)
+        for((image,token) in pending){
             if(stop())return progress
+            // Advance a fair durable queue cursor even when this exact source
+            // is currently changing or its producer needs to retry.
+            db.execSQL("INSERT OR REPLACE INTO core_preference_recompute_cursor(singleton,last_id) VALUES(1,?)",arrayOf(image))
             val uri=db.rawQuery("SELECT uri FROM images WHERE image_id=? AND active=1",arrayOf(image.toString())).use{if(it.moveToFirst())it.getString(0) else null}
             val work=uri?.let{preferenceWork(db,image,it)}
             val projection=try{work?.let(port::projection)}catch(error:Exception){
                 Log.w("CorePreferenceEvidence","Candidate projection retained for retry",error)
-                db.execSQL("UPDATE core_preference_recompute SET retry_after=? WHERE image_id=?",arrayOf(System.currentTimeMillis()+60000,image))
+                db.execSQL("UPDATE core_preference_recompute SET retry_after=? WHERE image_id=? AND token=?",arrayOf(System.currentTimeMillis()+60000,image,token))
                 continue
             }
             // Preserve the established absolute personal learner while the
@@ -8278,7 +8283,10 @@ object StandaloneRuntime {
             db.beginTransactionNonExclusive()
             try {
                 val again=uri?.let{preferenceWork(db,image,it)}
-                if(again!=work){db.setTransactionSuccessful();continue}
+                val currentToken=db.rawQuery("SELECT token FROM core_preference_recompute WHERE image_id=?",arrayOf(image.toString())).use{r->
+                    if(r.moveToFirst())r.getLong(0)else null}
+                if(again!=work||currentToken!=token||projection!=null&&!port.projectionCurrent(projection)||
+                    work!=null&&port.ownerJudgement(work.sha)!=manual){db.setTransactionSuccessful();continue}
                 db.delete("core_preference_candidate_terms","image_id=?",arrayOf(image.toString()))
                 if(work!=null&&projection!=null){
                     val p=projection.prediction?.takeIf{!it.provisional&&it.confidence>=0.5}
@@ -8287,7 +8295,7 @@ object StandaloneRuntime {
                     for(term in projection.terms)db.execSQL("INSERT OR IGNORE INTO core_preference_candidate_terms(image_id,domain,term) VALUES(?,?,?)",
                         arrayOf(image,projection.domain,term))
                 }else db.delete("core_preference_candidates","image_id=?",arrayOf(image.toString()))
-                db.delete("core_preference_recompute","image_id=?",arrayOf(image.toString()))
+                db.delete("core_preference_recompute","image_id=? AND token=?",arrayOf(image.toString(),token.toString()))
                 db.setTransactionSuccessful();progress=true
             }finally{db.endTransaction()}
         }

@@ -198,14 +198,19 @@ internal object NexusPreferenceEvidence {
                     estimate.revision,estimate.confidence*(calibration?.factor?:1.0),calibration?.cohorts,provisional)
             }
             override fun projection(work:CorePreferenceEvidence.Work):CorePreferenceEvidence.Projection{
-                val actual=reconcile(c,descriptorObservation(c,work.sha,work))
+                val actual=reconcile(c,descriptorObservation(c,work.sha,work));val domain=actual.domain.lowercase(java.util.Locale.ROOT)
+                val terms=NexusPersonalUnderstanding.dependencyTerms(c,actual)
+                val before=NexusPersonalUnderstanding.dependencyRevisionForTerms(c,domain,terms)
                 val prediction=NexusPersonalUnderstanding.predict(c,actual)?.let{
                     CorePreferenceEvidence.Prediction(it.rating,it.confidence,it.support,it.revision,
                         provisional=it.family==NexusPersonalUnderstanding.PROVISIONAL_FAMILY)
                 }
-                return CorePreferenceEvidence.Projection(actual.domain.lowercase(java.util.Locale.ROOT),
-                    NexusPersonalUnderstanding.dependencyTerms(c,actual),prediction)
+                check(NexusPersonalUnderstanding.dependencyTerms(c,actual)==terms&&
+                    NexusPersonalUnderstanding.dependencyRevisionForTerms(c,domain,terms)==before){"Personal projection changed during prediction"}
+                return CorePreferenceEvidence.Projection(domain,terms,prediction,before)
             }
+            override fun projectionCurrent(projection:CorePreferenceEvidence.Projection):Boolean=
+                projection.dependencyRevision>=0&&NexusPersonalUnderstanding.dependencyRevisionForTerms(c,projection.domain,projection.terms)==projection.dependencyRevision
             override fun changed(domain:String,since:Long,after:String,limit:Int)=
                 NexusPersonalUnderstanding.changedDependencies(c,domain,since,after,limit)
             override fun changedThrough(domain:String,since:Long,through:Long,after:String,limit:Int)=
