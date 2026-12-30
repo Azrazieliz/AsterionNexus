@@ -384,6 +384,9 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
         if(source==null&&FgTextPagePreview.supported(cloud))source=FgDerivedPreviewCache.openCached(getContext(),FgDerivedPreviewCache.cloudPreparedIdentity(scope,cloud,id,size,modified,FgTextPagePreview.KIND,md5));
         if(source==null&&kind.equals("audio-cover")&&md5!=null)source=FgDerivedPreviewCache.openCached(getContext(),
             FgDerivedPreviewCache.cloudPreparedIdentity(scope,cloud,id,size,modified,FgAudioSignalPreview.KIND,md5));
+        if(source==null&&md5!=null&&cloud.toLowerCase(java.util.Locale.ROOT).endsWith(".glb"))
+            source=FgDerivedPreviewCache.openCached(getContext(),FgDerivedPreviewCache.cloudPreparedIdentity(
+                scope,cloud,id,size,modified,"static-glb-geometry-v1",md5));
         if(source==null)throw new IOException("Persistent preview not prepared yet");
         try(InputStream retained=source){
             if(!(retained instanceof FileInputStream))throw new IOException("Preview is not file backed");

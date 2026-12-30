@@ -1,9 +1,14 @@
 package com.azrael.pixivdumpsync
 
 import android.content.Context
-import org.json.JSONArray
-import org.json.JSONObject
+import android.util.JsonReader
+import android.util.JsonToken
+import android.util.JsonWriter
+import com.asterion.nexus.NexusPhoneBudget
 import java.io.File
+import java.io.FilterOutputStream
+import java.io.IOException
+import java.io.OutputStreamWriter
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
@@ -18,18 +23,38 @@ internal class NovelRoutedChapters(context:Context,private val source:String,pri
 
     fun read(chapter:NovelChapter):NovelText? {
         val file=receipt(chapter.url)
-        if(!file.isFile||file.length() !in 1..LIMIT)return null
-        return runCatching{
-            val value=JSONObject(file.readText())
-            check(value.getString("source")==source&&value.getString("selection")==selection&&
-                value.getString("chapter")==chapter.url&&value.getDouble("number")==chapter.number&&
-                NovelEpubParser.chapterAddress(source,chapter.url)&&
-                NovelEpubParser.sameReaderPage(java.net.URI(chapter.url).toASCIIString(),value.getString("received")))
-            val list=value.getJSONArray("paragraphs")
-            val paragraphs=(0 until list.length()).map{list.getString(it)}
-            check(paragraphs.sumOf{it.length}>=80)
+        if(!file.isFile||file.length()<=0L)return null
+        // Memory pressure cannot turn an already exact retained chapter
+        // into a reason to download the same original again.
+        NovelChapterTransport.admitParsing(file.length())
+        return try{
+            var actualSource:String?=null;var actualSelection:String?=null
+            var actualChapter:String?=null;var received:String?=null;var number:Double?=null
+            val paragraphs=mutableListOf<String>();val seen=hashSetOf<String>()
+            JsonReader(file.inputStream().bufferedReader(Charsets.UTF_8)).use{reader->
+                reader.isLenient=false;reader.beginObject()
+                while(reader.hasNext()){
+                    val name=reader.nextName();require(seen.add(name))
+                    when(name){
+                        "source"->actualSource=reader.nextString()
+                        "selection"->actualSelection=reader.nextString()
+                        "chapter"->actualChapter=reader.nextString()
+                        "received"->received=reader.nextString()
+                        "number"->number=reader.nextDouble()
+                        "paragraphs"->{reader.beginArray();while(reader.hasNext()){
+                            require(reader.peek()==JsonToken.STRING);paragraphs+=reader.nextString()
+                        };reader.endArray()}
+                        else->throw IOException("Unrecognized private chapter receipt")
+                    }
+                }
+                reader.endObject();require(reader.peek()==JsonToken.END_DOCUMENT)
+            }
+            check(actualSource==source&&actualSelection==selection&&actualChapter==chapter.url&&number==chapter.number&&
+                NovelEpubParser.chapterAddress(source,chapter.url)&&received!=null&&
+                NovelEpubParser.sameReaderPage(java.net.URI(chapter.url).toASCIIString(),checkNotNull(received)))
+            check(paragraphs.any(String::isNotBlank))
             NovelText(chapter.title,paragraphs)
-        }.getOrNull()
+        }catch(e:Exception){null}
     }
 
     fun keep(chapter:NovelChapter,received:String,text:NovelText,active:()->Unit){
@@ -38,15 +63,22 @@ internal class NovelRoutedChapters(context:Context,private val source:String,pri
         val target=receipt(chapter.url)
         val staging=File(directory,target.name+".part")
         try{
-            val record=JSONObject().apply{
-                put("source",source);put("selection",selection)
-                put("chapter",chapter.url);put("number",chapter.number);put("received",received)
-                put("paragraphs",JSONArray(text.paragraphs))
-            }.toString().toByteArray(Charsets.UTF_8)
-            check(record.size.toLong() in 1..LIMIT){"Chapter text is too large to retain safely"}
-            staging.outputStream().use{output->
-                output.write(record)
-                output.fd.sync()
+            staging.outputStream().use{raw->
+                val guarded=object:FilterOutputStream(raw){
+                    override fun write(bytes:ByteArray,offset:Int,length:Int){
+                        active()
+                        if(NexusPhoneBudget.spendable(directory)<length)throw IOException("Insufficient temporary text storage")
+                        out.write(bytes,offset,length)
+                    }
+                    override fun write(value:Int){write(byteArrayOf(value.toByte()),0,1)}
+                }
+                JsonWriter(OutputStreamWriter(guarded.buffered(),Charsets.UTF_8)).use{writer->
+                    writer.beginObject().name("source").value(source).name("selection").value(selection)
+                        .name("chapter").value(chapter.url).name("number").value(chapter.number)
+                        .name("received").value(received).name("paragraphs").beginArray()
+                    for(paragraph in text.paragraphs){active();writer.value(paragraph)}
+                    writer.endArray().endObject();writer.flush();raw.fd.sync()
+                }
             }
             active()
             Files.move(staging.toPath(),target.toPath(),StandardCopyOption.ATOMIC_MOVE,
@@ -57,9 +89,6 @@ internal class NovelRoutedChapters(context:Context,private val source:String,pri
     private fun receipt(address:String)=File(directory,digest(address,16)+".json")
 
     companion object{
-        // Bound the locale-encoded text projection independently of the
-        // existing HTML body limit. JSON can escape controls and Unicode.
-        private const val LIMIT=2L*NovelChapterTransport.BODY_LIMIT
         private val selectionId=Regex("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
         private val chapterFile=Regex("[0-9a-f]{32}\\.json")
         private fun digest(raw:String,length:Int):String=MessageDigest.getInstance("SHA-256")
@@ -71,7 +100,7 @@ internal class NovelRoutedChapters(context:Context,private val source:String,pri
         }
         fun count(context:Context,source:String,selection:String?):Int=
             path(context,source,selection)?.listFiles()?.count{
-                it.isFile&&it.length() in 1..LIMIT&&chapterFile.matches(it.name)
+                it.isFile&&it.length()>0L&&chapterFile.matches(it.name)
             }?:0
     }
 }

@@ -388,8 +388,10 @@ pub(crate) fn from_written_loaded(b:&mut Budget<'_>,load:&mut impl crate::knowle
     let count=load.count();
     let mut signatures=Map::new();let mut facts=Vec::new();let mut rules=Vec::new();let mut held=0;
     for i in 0..count{
-        load.scan(i,b,&mut |root,offset,line,b|{
+        load.scan(i,b,&mut |root,offset,line,boundary,b|{
             b.charge(line.len()as u64+1,0)?;
+            if boundary.kind!=crate::knowledge_relations::WrittenKind::TypedDirective{return Ok(())}
+            if !boundary.line_end{return Err("E_INVARIANT: incomplete semantic declaration".into())}
             if let Some(serialized)=line.trim().strip_prefix("@semantic "){
                 let declaration:Value=serde_json::from_str(serialized)?;
                 for(name,types)in declaration["signatures"].as_object().ok_or("E_TYPE: authored semantic signatures")?{
@@ -399,9 +401,9 @@ pub(crate) fn from_written_loaded(b:&mut Budget<'_>,load:&mut impl crate::knowle
                 for(key,destination)in [("facts",&mut facts),("rules",&mut rules)]{
                     if let Some(items)=declaration[key].as_array(){for(index,row)in items.iter().enumerate(){
                         if !row.is_object(){return Err("E_TYPE: written semantic declaration record".into());}
-                        let mut record=row.clone();record["id"]=json!(format!("{root}:{offset}:{key}:{index}"));
+                        let mut record=row.clone();record["id"]=json!(format!("{root}:{}:{key}:{index}",boundary.line_start));
                         record["origin"]=json!(if record["origin"]=="hypothesis"{"hypothesis"}else{"source-assertion"});
-                        record["sources"]=json!([root,format!("{root}:utf8-bytes:{offset}:{}",offset.checked_add(line.len()as u64).ok_or("E_LIMIT: written semantic span")?)]);
+                        record["sources"]=json!([root,format!("{root}:utf8-bytes:{}:{}",boundary.line_start,offset.checked_add(line.len()as u64).ok_or("E_LIMIT: written semantic span")?)]);
                         account(&record,&mut held,b)?;destination.push(record);
                     }}else if !declaration[key].is_null(){return Err("E_TYPE: written semantic facts or rules".into());}
                 }

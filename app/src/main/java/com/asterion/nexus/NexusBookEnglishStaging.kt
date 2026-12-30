@@ -39,7 +39,7 @@ internal object NexusBookEnglishStaging {
     private val p=NexusCorpusProtocol
     private val epub="application/epub+zip"
     private val zipMime="application/zip"
-    private val supported=setOf("ja","ko")
+    private val supported=setOf("ja","ko","zh")
 
     private fun active(stop:()->Boolean){if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("English edition preparation paused")}
     private fun ready(c:Context,stop:()->Boolean){
@@ -91,7 +91,6 @@ internal object NexusBookEnglishStaging {
         if(observed!=null&&declared!=null&&declared!="en"&&declared!=observed)
             throw Incomplete("Observed source script conflicts with the declared passage language")
         val actual=observed?:if(declared=="en"&&edition in supported)edition else declared
-        if(actual=="zh")throw Incomplete("Chinese translation remains deferred; seek a compatible English edition")
         if(actual !in supported)throw Incomplete("A readable original-language passage has no verified supported source language")
         return checkNotNull(actual)
     }
@@ -177,6 +176,8 @@ internal object NexusBookEnglishStaging {
         val languages=linkedSetOf<String>()
         fun reset(){prior=null;earlier=emptyList();priorLanguage=null}
         private fun engine(lang:String):NexusMarianEngine{
+            if(lang=="zh"&&!NexusMarianEngine.optionalChineseCandidate(c))
+                throw Incomplete("Chinese translation awaits the verified optional offline model; seek an existing English edition")
             if(engineLanguage==lang)return checkNotNull(engine)
             engine?.close();engine=null;engineLanguage=null
             ready(c,stop)

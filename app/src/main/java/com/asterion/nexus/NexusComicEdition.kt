@@ -167,7 +167,7 @@ internal object NexusComicEdition {
             // neighboring aligned columns/lines conservatively, then check
             // the entire expanded region (including inter-line gaps).
             val localGroups=mutableListOf<MutableList<Line>>()
-            fun vertical(line:Line)=language=="ja"&&line.box.height()>line.box.width()*1.5
+            fun vertical(line:Line)=language in setOf("ja","zh")&&line.box.height()>line.box.width()*1.5
             fun adjacent(a:Line,b:Line):Boolean{
                 if(vertical(a)!=vertical(b))return false
                 val p=a.box;val q=b.box
@@ -221,15 +221,27 @@ internal object NexusComicEdition {
                     .put("rect",rect(line.box)).put("source",line.text)}))
             fun readingLines(d:Dialogue):List<Line>{
                 val lines=d.lines
-                val verticalOrder=if(d.safe!=null)language=="ja"&&lines.count{it.box.height()>it.box.width()*1.5}*2>=lines.size
+                val verticalOrder=if(d.safe!=null)language in setOf("ja","zh")&&lines.count{it.box.height()>it.box.width()*1.5}*2>=lines.size
                     else lines.all(::vertical)
                 return if(verticalOrder)lines.sortedWith(compareByDescending<Line>{it.box.centerX()}.thenBy{it.box.top})
                     else lines.sortedWith(compareBy<Line>{it.box.top}.thenBy{it.box.left})
             }
-            fun literal(d:Dialogue)=readingLines(d).joinToString(if(language=="ja")"" else " "){it.text}
+            fun literal(d:Dialogue)=readingLines(d).joinToString(if(language in setOf("ja","zh"))"" else " "){it.text}
+            // Multiple Chinese vertical columns need an independently
+            // observed in-bubble reading direction. An owner panel-order
+            // choice does not certify the order of its internal lines.
+            fun chineseLinesUnresolved(d:Dialogue):Boolean{
+                if(language!="zh"||d.lines.size<=1)return false
+                if(d.lines.any(::vertical))return true
+                val ordered=d.lines.sortedBy{it.box.top}
+                return ordered.zipWithNext().any{(a,b)->
+                    a.box.bottom>b.box.top||minOf(a.box.right,b.box.right)<=maxOf(a.box.left,b.box.left)
+                }
+            }
+            val ambiguousLines=byKey.filterValues(::chineseLinesUnresolved).keys
             val sources=schedule.keys.associateWith{literal(byKey.getValue(it))}
             val layoutRanks=completeLayout.keys.withIndex().associate{it.value to it.index}
-            fun adjacent(a:String,b:String)=schedule.confirmed&&(untouched.isEmpty()||
+            fun adjacent(a:String,b:String)=schedule.confirmed&&a !in ambiguousLines&&b !in ambiguousLines&&(untouched.isEmpty()||
                 completeLayout.confirmed&&layoutRanks.getValue(b)==layoutRanks.getValue(a)+1)
             var preceding:NexusProseContext.Prior?=null
             for((ordinal,dialogueKey) in schedule.keys.withIndex()){
@@ -245,6 +257,11 @@ internal object NexusComicEdition {
                 fun accepted(source:String,english:String){if(schedule.confirmed)
                     preceding=NexusProseContext.Prior(dialogueKey,source,english)}
                 val (safe,lines)=byKey.getValue(dialogueKey)
+                if(dialogueKey in ambiguousLines){
+                    for(line in lines)unresolved.put(evidence(line).put("dialogue_key",dialogueKey)
+                        .put("reason","Chinese in-bubble reading line direction is unresolved"))
+                    continue
+                }
                 if(safe!=null){
                     fun reject(reason:String){for(line in lines)unresolved.put(evidence(line).put("dialogue_key",dialogueKey).put("reason",reason))}
                     if(groups.keys.any{it!=safe.box&&Rect.intersects(it,safe.box)}){reject("Overlapping bubble geometry");continue}

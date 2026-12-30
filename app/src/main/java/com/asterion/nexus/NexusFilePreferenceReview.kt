@@ -281,15 +281,23 @@ internal object NexusFilePreferenceReview {
                     if(accountCursor !in scopes||q.getInt(6)!=0){
                         awaiting=true;continue
                     }
-                    val item=registry.findSourceIdentity("cloud-verified",accountCursor,"terabox:$accountCursor:$idCursor")?:continue
-                    if(item.sha256!=sha||item.length!=bytes)continue
-                    val source=cloudSource(c,accountCursor,idCursor,bytes,md5,sha=sha,mime=q.getString(5),
-                        liveFallback=true,knownPath=q.getString(2))
-                    if(source==null){awaiting=true;continue}
-                    val row=assess(c,registry,source,threshold)
-                    if(row!=null&&visible(row,dismissed.readableDatabase)){
-                        val revision=checkNotNull(source.cloud)
-                        targets+=CloudWait(accountCursor,idCursor,bytes,revision.modified,md5)
+                    try{
+                        val item=registry.findSourceIdentity("cloud-verified",accountCursor,"terabox:$accountCursor:$idCursor")
+                        if(item==null||item.sha256!=sha||item.length!=bytes){awaiting=true;continue}
+                        val source=cloudSource(c,accountCursor,idCursor,bytes,md5,sha=sha,mime=q.getString(5),
+                            liveFallback=true,knownPath=q.getString(2))
+                        if(source==null){awaiting=true;continue}
+                        val row=assess(c,registry,source,threshold)
+                        if(row!=null&&visible(row,dismissed.readableDatabase)){
+                            val revision=checkNotNull(source.cloud)
+                            targets+=CloudWait(accountCursor,idCursor,bytes,revision.modified,md5)
+                        }
+                    }catch(cancel:android.os.OperationCanceledException){throw cancel}
+                    catch(_:Exception){
+                        signal.throwIfCanceled()
+                        // One unavailable exact alias remains pending while
+                        // independently resolved neighbors continue.
+                        awaiting=true
                     }
                 }
             }

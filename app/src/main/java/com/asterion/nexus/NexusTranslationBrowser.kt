@@ -241,7 +241,7 @@ internal object NexusTranslationBrowser {
                                     "wording_review"->"English wording needed"
                                     "language_review"->"Confirm language"
                                     "draft_verified"->NexusTranslationQueue.reviewLabel(hit.decision)
-                                    "deferred_language"->"Chinese · index only"
+                                    "deferred_language"->"Chinese · optional offline model unavailable"
                                     "waiting_remote"->"Waiting for original"
                                     "blocked_engine"->"Translator unavailable"
                                     "blocked_layout"->"Unsupported layout"

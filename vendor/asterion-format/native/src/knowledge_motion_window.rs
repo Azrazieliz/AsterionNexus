@@ -75,21 +75,29 @@ fn slice(m:&Motion,c:&Clock,n:usize,b:&mut Budget<'_>)->Result<Option<Motion>>{
     Ok(slice_direction(m,c,n,b)?.map(|(m,_)|m))
 }
 fn source_ratio(m:&Motion,c:&Clock)->Result<(u64,u64)>{
-    let count=m.tracks.len()as u64;
-    let (num,den)=if m.cycle==Some(true)&&c.closed{
+    source_ratio_fields(m.tracks.len()as u64,m.fps,m.cycle,c)
+}
+fn source_ratio_fields(count:u64,fps:u32,cycle:Option<bool>,c:&Clock)->Result<(u64,u64)>{
+    let (num,den)=if cycle==Some(true)&&c.closed{
         // A closed authored film uses whole observed cycles. Round the
         // exact rational number of repeats rather than accumulating float
         // phase across cuts, and never alter a non-cyclic authored action.
-        let scaled=(c.frames-1).checked_mul(m.fps as u64).ok_or("E_LIMIT: closed Motion repeat clock")?;
+        let scaled=(c.frames-1).checked_mul(fps as u64).ok_or("E_LIMIT: closed Motion repeat clock")?;
         let divisor=c.fps.checked_mul(count).ok_or("E_LIMIT: closed Motion repeat clock")?;
         let repeats=scaled.checked_add(divisor/2).ok_or("E_LIMIT: closed Motion repeat clock")?/divisor;
         (count.checked_mul(repeats.max(1)).ok_or("E_LIMIT: closed Motion source interval count")?,c.frames-1)
-    }else if m.cycle==Some(true){(m.fps as u64,c.fps)}else{(count,c.frames-1)};
+    }else if cycle==Some(true){(fps as u64,c.fps)}else{(count,c.frames-1)};
     Ok((num,den))
 }
 fn slice_direction(m:&Motion,c:&Clock,n:usize,b:&mut Budget<'_>)->Result<Option<(Motion,Vec<directional::Desired>)>>{
-    let count=m.tracks.len()as u64;
-    let (num,den)=source_ratio(m,c)?;
+    slice_intervals(m.tracks.len(),m.fps,m.cycle,m.correspondence,m.coupling.clone(),c,n,b,|i,_|
+        Ok((m.phase[i+1]-m.phase[i],m.tracks[i].as_slice().try_into()?)))
+}
+fn slice_intervals(count:usize,fps:u32,cycle:Option<bool>,correspondence:Option<u8>,coupling:Option<Vec<coupled::Relation>>,
+                   c:&Clock,n:usize,b:&mut Budget<'_>,mut interval:impl FnMut(usize,&mut Budget<'_>)->Result<(f64,[Option<[f64;2]>;16])>)
+                   ->Result<Option<(Motion,Vec<directional::Desired>)>>{
+    let count=count as u64;
+    let (num,den)=source_ratio_fields(count,fps,cycle,c)?;
     let mut phase=Vec::new();phase.try_reserve_exact(n)?;phase.push(0.);
     let mut tracks=Vec::new();tracks.try_reserve_exact(n-1)?;let mut direction=Vec::new();direction.try_reserve_exact(n-1)?;
     let mut total=0.;
@@ -102,15 +110,16 @@ fn slice_direction(m:&Motion,c:&Clock,n:usize,b:&mut Budget<'_>)->Result<Option<
         while cursor<hi{
             b.charge(1024,0)?;
             let cell=cursor/den;
-            if m.cycle!=Some(true)&&cell>=count{return Err("E_TIMING: finite Motion overflow".into())}
+            if cycle!=Some(true)&&cell>=count{return Err("E_TIMING: finite Motion overflow".into())}
             let index=(cell%count)as usize;
             let edge=hi.min((cell+1)*den);
             let overlap=(edge-cursor)as f64/den as f64;
-            total+=overlap*(m.phase[index+1]-m.phase[index]);
+            let (delta,track)=interval(index,b)?;
+            total+=overlap*delta;
             // A clock uses travel, not net displacement. Opposed motions
             // within a project frame can have zero net delta but nonzero
             // activity. Partial unsupported intervals remain unknown.
-            for ((slot,vector),delta) in activity.iter_mut().zip(&mut directed).zip(&m.tracks[index]){
+            for ((slot,vector),delta) in activity.iter_mut().zip(&mut directed).zip(&track){
                 *slot=match (*slot,*delta){
                     (Some([s,_]),Some([x,y]))=>Some([s+overlap*libm::sqrt(x*x+y*y),0.]),
                     _=>None,
@@ -125,7 +134,7 @@ fn slice_direction(m:&Motion,c:&Clock,n:usize,b:&mut Budget<'_>)->Result<Option<
     if !total.is_finite(){return Err("E_NUMERIC: Motion timeline".into())}
     for t in &mut phase{*t/=total;}
     // This transient clock never leaves the renderer or becomes a study.
-    Ok(Some((Motion{kind:"Motion".into(),fps:m.fps,tracks,phase,correspondence:m.correspondence,cycle:None,coupling:m.coupling.clone(),adaptive_anchors:None},direction)))
+    Ok(Some((Motion{kind:"Motion".into(),fps,tracks,phase,correspondence,cycle:None,coupling,adaptive_anchors:None},direction)))
 }
 
 #[cfg(test)]
@@ -176,6 +185,30 @@ pub(crate) fn retime_window_with_loader(rgba:&mut [u8],w:usize,h:usize,models:&V
     let adaptive=if adaptive_policy&&clock["schema"]=="e04.film-motion/1"{adaptive_retime::Clock::new(&law,c.first,num,den)?}else{None};
     b.with_memory_cap(available,|b|warp::retime_with_adaptive(warp::Surface::Packed(rgba),w,h,n,&local,gain,
         (clock["schema"]=="e04.film-motion/1").then_some(direction.as_slice()),adaptive.as_ref(),b))
+}
+
+pub(crate) fn retime_regional_pages(rgba:&mut [u8],w:usize,h:usize,pin:&Value,clock:&Value,b:&mut Budget<'_>,
+    interval:impl FnMut(usize,&mut Budget<'_>)->Result<(f64,[Option<[f64;2]>;16])>)->Result<Value>{
+    let stride=w.checked_mul(h).filter(|n|*n>0).and_then(|n|n.checked_mul(4)).ok_or("E_LIMIT: Motion stride")?;
+    if rgba.len()%stride!=0{return Err("E_SHAPE: incomplete Motion frame".into())}
+    let n=rgba.len()/stride;let c=Clock::parse(clock,n)?;
+    let count=usize::try_from(pin["intervals"].as_u64().filter(|n|*n>=3).ok_or("E_RANGE: complete Motion interval roster")?)?;
+    let fps=pin["fps"].as_u64().filter(|n|(1..=240).contains(n)).ok_or("E_CLOCK: observed Motion frame rate")? as u32;
+    let cycle=pin["cycle"].as_bool().ok_or("E_TYPE: exact Motion cyclic policy")?.then_some(true);
+    let correspondence=pin["correspondence"].as_u64().and_then(|n|u8::try_from(n).ok());
+    if correspondence!=Some(2){return Err("E_SCOPE: original-raster Motion pages required".into())}
+    let coupling:Option<Vec<coupled::Relation>>=serde::Deserialize::deserialize(&pin["coupling"])?;
+    if coupling.as_ref().is_some_and(|rows|!coupled::valid(rows)){return Err("E_TYPE: exact Motion coupling".into())}
+    if n<=2{return Ok(Value::Null)}
+    let held=(n as u64).checked_mul(1024).and_then(|n|n.checked_add((1<<20)+65536)).ok_or("E_LIMIT: emitted Motion clock")?;
+    let available=b.limits.memory_bytes.checked_sub(held).ok_or("E_RESOURCE_EXHAUSTED: regional Motion clock")?;
+    b.charge((rgba.len()as u64).checked_mul(112).ok_or("E_LIMIT: Motion pixels")?,0)?;
+    let Some((local,direction))=slice_intervals(count,fps,cycle,correspondence,coupling,&c,n,b,interval)?else{
+        for f in 1..n{b.check()?;let k=f*stride;rgba.copy_within(0..stride,k);}
+        return Ok(Value::Null)
+    };
+    b.with_memory_cap(available,|b|warp::retime_with_adaptive(warp::Surface::Packed(rgba),w,h,n,&local,1.,
+        (clock["schema"]=="e04.film-motion/1").then_some(direction.as_slice()),None,b))
 }
 
 #[cfg(test)]

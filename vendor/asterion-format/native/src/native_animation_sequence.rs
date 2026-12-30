@@ -14,6 +14,82 @@ use sha2::{Digest as _, Sha256};
 #[path="native_animation_general_rig.rs"]mod general_rig;
 #[path="native_authored_screen_motion.rs"]mod authored_screen;
 
+const REGIONAL_RECORD:u64=280;
+const REGIONAL_PAGE_INTERVALS:usize=1024;
+const REGIONAL_PAGE:u64=REGIONAL_RECORD*REGIONAL_PAGE_INTERVALS as u64;
+type RegionalTrack=[Option<[f64;2]>;16];
+
+// Holds one physical page per selected source, never an entire trajectory.
+// Each retained reader already belongs to the exact preserved native session.
+struct RegionalLawReader{
+    source:super::PackageSnapshot,resource:Value,plan:Option<super::ResourceReadPlan>,pin:Value,key:String,
+    bytes:u64,page:Vec<u8>,start:u64,held_bytes:u64,_memory:super::memory::Reservation,
+}
+impl RegionalLawReader{
+    fn load(&mut self,index:usize,b:&mut Budget<'_>)->Result<&[u8]>{
+        let at=u64::try_from(index)?.checked_mul(REGIONAL_RECORD).filter(|v|*v<self.bytes).ok_or("E_RANGE: observed Motion interval")?;
+        let first=at/REGIONAL_PAGE*REGIONAL_PAGE;
+        if first!=self.start{
+            self.page.clear();
+            let end=first+(self.bytes-first).min(REGIONAL_PAGE);
+            self.page=match self.plan.as_ref(){Some(plan)=>plan.read(first,end,b),None=>super::read_resource(&self.source,&self.resource,first,end,b)}?;
+            if self.page.len()as u64!=end-first{return Err("E_INTEGRITY: complete Motion interval page".into())}
+            self.start=first;
+        }
+        Ok(&self.page)
+    }
+    fn interval(&mut self,index:usize,b:&mut Budget<'_>)->Result<(f64,RegionalTrack)>{
+        self.load(index,b)?;
+        let i=usize::try_from(u64::try_from(index)?.checked_mul(REGIONAL_RECORD).ok_or("E_LIMIT: Motion interval offset")?-self.start)?;
+        let data=self.page.get(i..i+REGIONAL_RECORD as usize).ok_or("E_INTEGRITY: exact Motion interval record")?;
+        let phase=f64::from_le_bytes(data[..8].try_into()?);
+        if !phase.is_finite()||phase<0.||phase>1.{return Err("E_RANGE: signed Motion phase".into())}
+        let mut track=[None;16];
+        for (slot,cell) in track.iter_mut().zip(data[8..].chunks_exact(17)){
+            match cell[0]{
+                0 if cell[1..].iter().all(|v|*v==0)=>{},
+                1=>{let a=f64::from_le_bytes(cell[1..9].try_into()?);let z=f64::from_le_bytes(cell[9..17].try_into()?);
+                    if !a.is_finite()||!z.is_finite()||a.abs()>0.25||z.abs()>0.25{return Err("E_RANGE: regional Motion sample".into())}
+                    *slot=Some([a,z]);},
+                _=>return Err("E_INTEGRITY: unknown Motion interval evidence".into())
+            }
+        }
+        if track.iter().all(Option::is_none){return Err("E_INTEGRITY: empty retained Motion sample".into())}
+        Ok((phase,track))
+    }
+}
+
+// For more than one source the old compose() rebuilds cumulative phase from
+// the exact union of regional vectors. Keep the same ordered floating sum,
+// but only retain a cumulative prefix at each physical page boundary.
+pub(super) struct RegionalCustody{key:String,total:f64,prefix:Vec<f64>}
+impl RegionalCustody{
+    pub(super) fn bytes(&self)->Result<u64>{
+        (self.prefix.capacity()as u64).checked_mul(8).and_then(|v|v.checked_add(self.key.capacity()as u64+128))
+            .ok_or_else(||"E_LIMIT: retained Motion regional phase index".into())
+    }
+}
+fn union_interval(readers:&mut [RegionalLawReader],i:usize,b:&mut Budget<'_>)->Result<RegionalTrack>{
+    let mut union=[None;16];
+    for reader in readers{
+        b.charge(32,0)?;
+        let (_,source)=reader.interval(i,b)?;
+        for (k,(dst,src)) in union.iter_mut().zip(source).enumerate(){
+            match (*dst,src){
+                (Some(a),Some(z)) if a!=z=>return Err(format!("E_CONFLICT: Motion disagrees at interval {}, row {}, column {}. Choose matching movement or separate regions.",i+1,k/4+1,k%4+1).into()),
+                (None,Some(_))=>*dst=src,
+                _=>{},
+            }
+        }
+    }
+    Ok(union)
+}
+fn regional_energy(track:&RegionalTrack)->f64{
+    let mut energy=0.;let mut n=0;
+    for [x,y] in track.iter().flatten(){energy+=x*x+y*y;n+=1;}
+    libm::sqrt(energy/n as f64)
+}
+
 impl NativeSession{
     pub(crate) fn retained_rig_cycle_law(&self,q:&Value,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<(Vec<u8>,Value)>{
         let memory=self.available_memory()?.min(b.limits.memory_bytes);
@@ -338,6 +414,132 @@ impl NativeSession{
         }
         model.check_signed_descriptor(binding)?;
         Ok(model)
+    }
+    fn open_animation_regional(&self,row:&Value,b:&mut Budget<'_>)->Result<RegionalLawReader>{
+        let binding=&row["motionNativeLaw"];let regional=&binding["regionalIntervals"];
+        let namespace=operative::field(row,"namespace")?;let revision=operative::field(row,"revision")?;
+        let reader=self.source_at(namespace,revision)?;
+        if row["profile"]!="K06"||row["strength"]!=1.0||reader.authority()!=AuthorityState::Authorized||
+            reader.manifest().manifest.profile!=Some(Profile::Knowledge(6))||!reader.manifest().manifest.dependencies.is_empty()||
+            row["manifestChunk"]!=reader.manifest().chunk_digest()?.to_string()||
+            reader.preserved_sha256().map(|id|id.to_string()).as_deref()!=row["sha256"].as_str(){
+            return Err("E_PERMISSION: exact authorized retained regional Motion source".into())
+        }
+        let source=super::PackageSnapshot::new(reader);
+        let root=source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: K06 profile")?;
+        let profile=source.record("objects",&root.object.to_string(),b)?.ok_or("E_INCOMPLETE: K06 profile")?;
+        if profile["payload"]["data"]["visualStudy"]["motionNativeLaw"]!=*binding||binding["schema"]!="asterion.motion-native-law/1"||
+            regional["schema"]!="asterion.motion-regional-intervals/1"||regional["stride"]!=280||regional["pageIntervals"]!=1024||
+            regional["intervals"]!=binding["intervals"]||regional["fps"]!=binding["fps"]||regional["cycle"]!=binding["cycle"]{
+            return Err("E_INTEGRITY: complete signed regional Motion law".into())
+        }
+        let id=operative::field(regional,"resource")?;
+        let record=source.record("objects",id,b)?.ok_or("E_INCOMPLETE: Motion interval resource")?;
+        let resource=&record["payload"];let count=regional["intervals"].as_u64().filter(|n|*n>=3).ok_or("E_TYPE: Motion interval count")?;
+        let bytes=count.checked_mul(280).ok_or("E_LIMIT: Motion interval extent")?;
+        if record["type"]!="native:resource"||resource["size"]!=bytes||regional["bytes"]!=bytes||
+            resource["sha256"]!=regional["sha256"]||resource["mime"]!="application/octet-stream"{
+            return Err("E_INTEGRITY: regional Motion resource extent".into())
+        }
+        let plan=super::ResourceReadPlan::compile(&source,resource,b)?;
+        let plan_bytes=plan.as_ref().map(super::ResourceReadPlan::memory).transpose()?.unwrap_or(0);
+        let retained=crate::native_program::value_bytes(resource,b.limits.memory_bytes,0)?
+            .checked_add(crate::native_program::value_bytes(regional,b.limits.memory_bytes,0)?)
+            .and_then(|n|n.checked_add(plan_bytes)).and_then(|n|n.checked_add(2*REGIONAL_PAGE+1024))
+            .ok_or("E_LIMIT: regional Motion reader workspace")?;
+        let hold=self.reserve_external(retained)?;
+        let key=crate::operative::digest("asterion.e04-regional-law-custody/1",&json!({
+            "namespace":namespace,"revision":revision,"sha256":row["sha256"],"manifestChunk":row["manifestChunk"],"regional":regional}))?;
+        Ok(RegionalLawReader{source,resource:resource.clone(),plan,pin:regional.clone(),key,bytes,page:vec![],start:u64::MAX,held_bytes:retained,_memory:hold})
+    }
+    fn animation_regional_pages(&self,rows:&[&Value],rgba:&mut [u8],w:usize,h:usize,clock:&Value,b:&mut Budget<'_>)->Result<Value>{
+        if rows.is_empty(){return Err("E_INCOMPLETE: Motion sources".into())}
+        let mut owners=std::collections::BTreeSet::new();
+        let mut readers=Vec::new();readers.try_reserve_exact(rows.len())?;
+        let limit=b.limits.memory_bytes;
+        let page_memory=(rows.len()as u64).checked_mul(2*REGIONAL_PAGE+1024).ok_or("E_LIMIT: regional source pages")?;
+        if page_memory>limit{return Err("E_RESOURCE_EXHAUSTED: regional source pages".into())}
+        for row in rows{
+            if !owners.insert(operative::field(row,"namespace")?){return Err("E_CONFLICT: duplicate pinned K06 Motion source".into())}
+            readers.push(self.open_animation_regional(row,b)?);
+        }
+        let reader_memory=readers.iter().try_fold(0u64,|total,r|total.checked_add(r.held_bytes).ok_or("E_LIMIT: regional reader storage"))?;
+        let reader_room=b.limits.memory_bytes.checked_sub(reader_memory).ok_or("E_RESOURCE_EXHAUSTED: all regional Motion readers")?;
+        let mut pin=readers[0].pin.clone();
+        for reader in &readers[1..]{
+            if ["fps","intervals","cycle","correspondence"].into_iter().any(|k|reader.pin[k]!=pin[k]){
+                return Err("E_CONFLICT: Motion studies need matching evidence versions, rates, frame counts, loop policy and transfer strength".into())
+            }
+        }
+        if readers.len()>1{pin["coupling"]=Value::Null;} // Same compose(): distinct captures cannot establish shared coupling.
+        let count=usize::try_from(pin["intervals"].as_u64().ok_or("E_TYPE: regional Motion interval count")?)?;
+        let key=crate::operative::digest("asterion.e04-regional-source-union/1",&json!(readers.iter().map(|r|r.key.as_str()).collect::<Vec<_>>()))?;
+        let pages=count.div_ceil(REGIONAL_PAGE_INTERVALS);
+        let prefix_bytes=(pages as u64).checked_mul(8).ok_or("E_LIMIT: Motion phase index")?;
+        if self.e04_verified_regional_motion.borrow().as_ref().is_none_or(|cache|cache.key!=key){
+            // Every page is authenticated once within the same merge scan.
+            // A conflict anywhere invalidates the whole composition, even
+            // if that source interval is not visible in this output window.
+            let _prefix=self.reserve_external(prefix_bytes.checked_add(1024).ok_or("E_LIMIT: Motion prefix index")?)?;
+            let mut hashes=readers.iter().map(|_|Sha256::new()).collect::<Vec<_>>();
+            let mut prefix=Vec::new();prefix.try_reserve_exact(pages)?;
+            let mut distance=0.;
+            let scan_room=reader_room.checked_sub(prefix_bytes).ok_or("E_RESOURCE_EXHAUSTED: regional Motion phase scan")?;
+            b.with_memory_cap(scan_room,|b|{
+                for i in 0..count{
+                    if i%REGIONAL_PAGE_INTERVALS==0{
+                        b.check()?;prefix.push(distance);
+                        for (hash,reader) in hashes.iter_mut().zip(&mut readers){hash.update(reader.load(i,b)?);}
+                    }
+                    if readers.len()>1{distance+=regional_energy(&union_interval(&mut readers,i,b)?);}
+                }
+                Ok(())
+            })?;
+            for (hash,reader) in hashes.into_iter().zip(&readers){
+                if format!("{:x}",hash.finalize())!=operative::field(&reader.pin,"sha256")?{
+                    return Err("E_INTEGRITY: complete signed regional Motion digest".into())
+                }
+            }
+            if readers.len()>1&&(!distance.is_finite()||distance<=0.){
+                return Err("E_INCONCLUSIVE: no shared motion timing".into())
+            }
+            self.e04_verified_regional_motion.replace(Some(RegionalCustody{key:key.clone(),total:distance,prefix}));
+        }
+        // Every retained prefix value is reproduced from original signed
+        // controls in exactly the historical accumulation order. Derive
+        // normalized adjacent phase differences only after the global sum.
+        let cache=self.e04_verified_regional_motion.borrow();let cache=cache.as_ref().ok_or("E_INTEGRITY: retained regional Motion phase custody")?;
+        if cache.key!=key||cache.prefix.len()!=pages{return Err("E_INTEGRITY: exact regional Motion phase custody".into())}
+        if readers.len()==1{
+            let room=reader_room.checked_sub(prefix_bytes).ok_or("E_RESOURCE_EXHAUSTED: regional Motion source page")?;
+            return b.with_memory_cap(room,|b|crate::knowledge_media::retime_regional_pages(rgba,w,h,&pin,clock,b,|i,b|readers[0].interval(i,b)))
+        }
+        // Cache only the currently intersecting merged page. A lower film
+        // rate may intersect many original intervals; each still contributes
+        // exact overlap and net vectors, without sample-count clipping.
+        let merged_bytes=(REGIONAL_PAGE_INTERVALS as u64).checked_mul(std::mem::size_of::<(f64,RegionalTrack)>()as u64)
+            .ok_or("E_LIMIT: merged Motion page")?;
+        let _merged=self.reserve_external(merged_bytes)?;
+        let remaining=reader_room.checked_sub(merged_bytes).and_then(|n|n.checked_sub(prefix_bytes))
+            .ok_or("E_RESOURCE_EXHAUSTED: merged regional Motion pages")?;
+        let mut merged=Vec::new();merged.try_reserve_exact(REGIONAL_PAGE_INTERVALS)?;
+        let mut start=usize::MAX;
+        b.with_memory_cap(remaining,|b|crate::knowledge_media::retime_regional_pages(rgba,w,h,&pin,clock,b,|i,b|{
+            let page=i/REGIONAL_PAGE_INTERVALS;
+            let first=page*REGIONAL_PAGE_INTERVALS;
+            if first!=start{
+                merged.clear();
+                let mut distance=*cache.prefix.get(page).ok_or("E_INTEGRITY: Motion phase page prefix")?;
+                let end=count.min(first.saturating_add(REGIONAL_PAGE_INTERVALS));
+                for index in first..end{
+                    let track=union_interval(&mut readers,index,b)?;
+                    let before=distance/cache.total;distance+=regional_energy(&track);
+                    merged.push((distance/cache.total-before,track));
+                }
+                start=first;
+            }
+            merged.get(i-first).copied().ok_or_else(||"E_INTEGRITY: complete merged regional Motion interval".into())
+        }))
     }
     pub(super) fn animation_sequence(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         if q.get("motionAdaptiveRetimePolicy").is_some()&&
@@ -1137,8 +1339,13 @@ impl NativeSession{
                 Some(value)if value=="reciprocal-anchor-clock/1"&&clock["schema"]=="e04.film-motion/1"=>true,
                 _=>return Err("E_CLOCK: exact adaptive original film retiming policy required".into()),
             };
-            let direction=crate::knowledge_media::retime_window_with_loader(&mut rgba[start*stride..(start+visible)*stride],
-                w,h,&q["knowledge"],clock,adaptive_policy,b,|row,b|self.animation_motion_law(row,b))?;
+            let motion=q["knowledge"].as_array().ok_or("E_TYPE: actual Motion roster")?.iter()
+                .filter(|r|r["model"]["kind"]=="Motion").collect::<Vec<_>>();
+            let direction=if !motion.is_empty()&&motion.iter().all(|r|r["motionNativeLaw"]["regionalIntervals"].is_object()&&
+                (!adaptive_policy||r["motionNativeLaw"]["adaptive"]==false)){
+                self.animation_regional_pages(&motion,&mut rgba[start*stride..(start+visible)*stride],w,h,clock,b)?
+            }else{crate::knowledge_media::retime_window_with_loader(&mut rgba[start*stride..(start+visible)*stride],
+                w,h,&q["knowledge"],clock,adaptive_policy,b,|row,b|self.animation_motion_law(row,b))?};
             if adaptive_policy{result["motionAdaptiveRetimePolicy"]=json!("reciprocal-anchor-clock/1");}
             if direction["schema"]=="asterion.e04-retiming-witnesses/1"{
                 if !direction["directional"].is_null(){result["directionalMotionAlignment"]=direction["directional"].clone();}

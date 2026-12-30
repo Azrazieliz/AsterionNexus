@@ -205,7 +205,7 @@ internal class NexusProseReviewDialog(private val activity: Activity, private va
                 note("Review only the translated text. Layout, illustrations, untranslated quotations and OCR still need separate checks.")
                 history.take(12).forEach { e ->
                     val date = DateFormat.getDateTimeInstance(DateFormat.MEDIUM,DateFormat.SHORT).format(Date(e.created))
-                    val language = if (e.language=="ja") "Japanese" else "Korean"
+                    val language = when(e.language){"ja"->"Japanese";"zh"->"Chinese";else->"Korean"}
                     val state=if(e.approved)"Wording accepted" else if(e.currentDraft)"Current draft" else "Earlier draft"
                     button("$state · $language · "+e.total+" passages\n"+date) {
                         runWorker({
@@ -261,7 +261,7 @@ internal class NexusProseReviewDialog(private val activity: Activity, private va
                     .setMessage(prior.original+"\n\n"+prior.english).setPositiveButton("Close",null).show()
             }
         }
-        note(if(source.language=="ja")"Japanese" else "Korean",true)
+        note(when(source.language){"ja"->"Japanese";"zh"->"Chinese";else->"Korean"},true)
         note(issue.original)
         if(request.required.isNotEmpty())note("Required wording: "+request.required.joinToString(" · "))
         note(if(issue.suggestion.isBlank())"English" else "English · rejected wording, edit before continuing",true)
@@ -416,7 +416,7 @@ internal class NexusProseReviewDialog(private val activity: Activity, private va
         val p=page.passage
         clear{if(trail==null)editions() else concordance(page,trail)}
         note(page.books.original.displayName,true)
-        val language = if (e.language=="ja") "Japanese" else "Korean"
+        val language = when(e.language){"ja"->"Japanese";"zh"->"Chinese";else->"Korean"}
         val scope = if (e.mime=="application/pdf") " · Reflowed EPUB, not a replacement PDF" else ""
         note("$language → English$scope\n"+page.reviewed+" of "+e.total+" passages reviewed")
         panel.addView(ProgressBar(activity,null,android.R.attr.progressBarStyleHorizontal).apply{

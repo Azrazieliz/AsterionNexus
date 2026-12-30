@@ -11,13 +11,66 @@ import java.util.*;
  * guessing the shape. Embedded materials are retained but not rendered. */
 final class NexusGlb {
     private final JSONObject root;
-    private final ByteBuffer data;
-    private final int bufferLength;
+    private final Binary data;
+    private final long bufferLength;
+    private final boolean geometryOnly;
+    @FunctionalInterface interface RangeReader {byte[] read(long offset,int count)throws Exception;}
+    private interface Binary {
+        long limit();
+        int value(long offset,int width)throws IOException;
+        default float coordinate(long offset)throws IOException{return Float.intBitsToFloat(value(offset,4));}
+    }
+    private static final class BufferBinary implements Binary {
+        private final ByteBuffer buffer;
+        BufferBinary(ByteBuffer buffer){this.buffer=buffer;}
+        public long limit(){return buffer.limit();}
+        public int value(long offset,int width){
+            int at=Math.toIntExact(offset);
+            return width==1?buffer.get(at)&255:width==2?buffer.getShort(at)&65535:buffer.getInt(at);
+        }
+    }
+    /** Small access-order windows; only positions/index bytes actually
+     * consumed by the static scene are fetched, never unrelated BIN data.
+     * Resource limits on the retained geometry remain measured separately. */
+    private static final class RangeBinary implements Binary {
+        private static final int PAGE=256*1024;
+        private final RangeReader reader;
+        private final long offset,length;
+        private final LinkedHashMap<Long,byte[]> pages=new LinkedHashMap<>(16,.75f,true);
+        RangeBinary(RangeReader reader,long offset,long length){this.reader=reader;this.offset=offset;this.length=length;}
+        public long limit(){return length;}
+        private int octet(long at)throws IOException{
+            if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("GLB preview cancelled");
+            require(at>=0&&at<length,"GLB binary range invalid");
+            long page=at/PAGE*PAGE;
+            byte[] bytes=pages.get(page);
+            if(bytes==null){
+                int count=(int)Math.min(PAGE,length-page);
+                bytes=exact(reader,offset+page,count);
+                if(pages.size()>=16)pages.remove(pages.keySet().iterator().next());
+                pages.put(page,bytes);
+            }
+            return bytes[(int)(at-page)]&255;
+        }
+        public int value(long at,int width)throws IOException{
+            int result=0;
+            for(int i=0;i<width;i++)result|=octet(at+i)<<(8*i);
+            return result;
+        }
+    }
+    private static byte[] exact(RangeReader reader,long offset,int count)throws IOException{
+        try{
+            if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("GLB preview cancelled");
+            byte[] bytes=reader.read(offset,count);
+            require(bytes!=null&&bytes.length==count,"Incomplete GLB source range");
+            return bytes;
+        }catch(IOException failure){throw failure;}catch(Exception failure){throw new IOException("GLB source range unavailable",failure);}
+    }
     private final NexusMesh.Builder builder=new NexusMesh.Builder();
     private final HashSet<Integer> visited=new HashSet<>();
     private record PendingNode(int id,double[] parent){}
-    private NexusGlb(JSONObject root,ByteBuffer data)throws Exception{
-        this.root=root;this.data=data;
+    private NexusGlb(JSONObject root,Binary data,boolean geometryOnly)throws Exception{
+        this.root=root;this.data=data;this.geometryOnly=geometryOnly;
         require("2.0".equals(root.getJSONObject("asset").getString("version")),"Unsupported glTF version");
         require(root.optJSONArray("extensionsRequired")==null||root.getJSONArray("extensionsRequired").length()==0,"Required glTF extension unsupported");
         require(root.optJSONArray("animations")==null||root.getJSONArray("animations").length()==0,"Animated glTF requires animation renderer");
@@ -25,9 +78,11 @@ final class NexusGlb {
         require(buffers.length()==1,"GLB requires one embedded buffer");
         JSONObject buffer=buffers.getJSONObject(0);
         require(!buffer.has("uri"),"External glTF buffers unavailable");
-        bufferLength=buffer.getInt("byteLength");
+        bufferLength=buffer.getLong("byteLength");
         require(bufferLength>0&&bufferLength<=data.limit()&&data.limit()-bufferLength<=3,"Invalid GLB buffer length");
         builder.materials=root.optJSONArray("materials")!=null||root.optJSONArray("textures")!=null;
+        if(geometryOnly)require(!builder.materials&&!root.has("images")&&!root.has("skins")&&
+            !root.has("extensions")&&!root.has("extensionsUsed"),"Static geometry preview requires an unmaterialized ordinary GLB");
     }
     private static void require(boolean valid,String message)throws IOException{if(!valid)throw new IOException(message);}
     static NexusMesh open(byte[] bytes)throws IOException{
@@ -53,8 +108,34 @@ final class NexusGlb {
                 }else throw new IOException("Unknown GLB chunk");
             }
             require(json!=null&&bin!=null,"Missing GLB geometry");
-            return new NexusGlb(json,bin).scene();
+            return new NexusGlb(json,new BufferBinary(bin),false).scene();
         }catch(IOException e){throw e;}catch(Exception e){throw new IOException("Invalid GLB: "+e.getClass().getSimpleName(),e);}
+    }
+    /** Exact static self-contained GLB subset. Chunk extent/header and
+     * metadata are complete; the binary is used only through its validated
+     * geometry accessors. This is a preview, not full original certification. */
+    static NexusMesh openStaticRanges(long size,RangeReader reader)throws IOException{
+        try{
+            require(size>=28&&size<=0xffffffffL,"GLB container extent invalid");
+            ByteBuffer head=ByteBuffer.wrap(exact(reader,0,20)).order(ByteOrder.LITTLE_ENDIAN);
+            require(head.getInt()==0x46546c67&&head.getInt()==2&&Integer.toUnsignedLong(head.getInt())==size,"Invalid GLB header");
+            long metadata=Integer.toUnsignedLong(head.getInt());
+            require(head.getInt()==0x4e4f534a&&metadata>0&&metadata%4==0&&metadata<=size-28&&
+                metadata<=NexusGltfWorkspace.heapRoom()/6&&metadata<=Integer.MAX_VALUE-16L,"GLB metadata workspace exceeded");
+            byte[] jsonBytes=new byte[(int)metadata];
+            int at=0;
+            while(at<jsonBytes.length){
+                int n=Math.min(256*1024,jsonBytes.length-at);
+                System.arraycopy(exact(reader,20L+at,n),0,jsonBytes,at,n);at+=n;
+            }
+            String jsonText=StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(jsonBytes)).toString();
+            JSONObject json=new JSONObject(jsonText);
+            ByteBuffer bin=ByteBuffer.wrap(exact(reader,20L+metadata,8)).order(ByteOrder.LITTLE_ENDIAN);
+            long length=Integer.toUnsignedLong(bin.getInt());
+            require(bin.getInt()==0x004e4942&&length>0&&length%4==0&&28L+metadata+length==size,"Invalid exact GLB binary extent");
+            return new NexusGlb(json,new RangeBinary(reader,28L+metadata,length),true).scene();
+        }catch(IOException failure){throw failure;}catch(Exception failure){throw new IOException("Static GLB geometry unavailable",failure);}
     }
     private JSONObject get(String array,int id)throws Exception{
         JSONArray list=root.getJSONArray(array);
@@ -125,7 +206,8 @@ final class NexusGlb {
         }
     }
     private final class Accessor{
-        final int count,start,stride,type;
+        final int count,stride,type;
+        final long start;
         Accessor(int id,boolean position)throws Exception{
             JSONObject a=get("accessors",id);
             require(!a.has("sparse")&&!a.optBoolean("normalized",false),"Sparse/normalized accessor unsupported");
@@ -140,23 +222,23 @@ final class NexusGlb {
             }
             JSONObject view=get("bufferViews",a.getInt("bufferView"));
             require(view.getInt("buffer")==0&&!view.has("extensions"),"External/compressed buffer unsupported");
-            int offset=view.optInt("byteOffset",0),length=view.getInt("byteLength"),relative=a.optInt("byteOffset",0);
+            long offset=view.optLong("byteOffset",0),length=view.getLong("byteLength"),relative=a.optLong("byteOffset",0);
             stride=view.optInt("byteStride",width);
             int component=position?4:width;
             require(count>0&&offset>=0&&length>0&&relative>=0&&stride>=width&&stride<=252&&stride%component==0&&
-                (offset+(long)relative)%component==0&&offset+(long)length<=bufferLength&&
-                relative+(long)(count-1)*stride+width<=length,"Accessor exceeds buffer bounds");
+                offset<=bufferLength&&length<=bufferLength-offset&&relative<=length&&
+                (offset+relative)%component==0&&(long)(count-1)*stride+width<=length-relative,"Accessor exceeds buffer bounds");
             start=offset+relative;
         }
         int index(int i)throws IOException{
             require(i>=0&&i<count,"Index outside accessor");
-            int at=start+i*stride;
-            long v=type==5121?data.get(at)&255:type==5123?data.getShort(at)&65535:Integer.toUnsignedLong(data.getInt(at));
+            long at=start+(long)i*stride;
+            long v=type==5121?data.value(at,1):type==5123?data.value(at,2):Integer.toUnsignedLong(data.value(at,4));
             require(v<=Integer.MAX_VALUE,"Index overflow");return (int)v;
         }
         float[] position(int i,double[] m)throws IOException{
             require(i>=0&&i<count,"Vertex index outside accessor");
-            int at=start+i*stride;double x=data.getFloat(at),y=data.getFloat(at+4),z=data.getFloat(at+8);
+            long at=start+(long)i*stride;double x=data.coordinate(at),y=data.coordinate(at+4),z=data.coordinate(at+8);
             float[] out=new float[3];
             for(int k=0;k<3;k++){
                 double v=m[k]*x+m[k+4]*y+m[k+8]*z+m[k+12];
@@ -169,6 +251,14 @@ final class NexusGlb {
         require(p.optInt("mode",4)==4&&!p.has("targets")&&!p.has("extensions"),"Only static triangle primitives supported");
         JSONObject attrs=p.getJSONObject("attributes");
         require(!attrs.has("JOINTS_0")&&!attrs.has("WEIGHTS_0"),"Skin attributes unsupported");
+        if(geometryOnly){
+            require(!p.has("material"),"Authored material preview requires renderer");
+            for(Iterator<String> it=attrs.keys();it.hasNext();){
+                String attr=it.next();
+                require(attr.equals("POSITION")||attr.equals("NORMAL")||attr.equals("TANGENT")||
+                    attr.startsWith("TEXCOORD_"),"Authored vertex color or deformation requires renderer");
+            }
+        }
         Accessor positions=new Accessor(attrs.getInt("POSITION"),true);
         Accessor indices=p.has("indices")?new Accessor(p.getInt("indices"),false):null;
         int count=indices==null?positions.count:indices.count;

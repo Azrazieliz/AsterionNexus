@@ -105,7 +105,7 @@ class NexusTranslationQueue(context:Context){
         private const val WINDOW_MS=180_000L
         internal const val RESUME_CURSOR="""sha=? AND mime=? AND language=? AND next=? AND model=?
             AND source_location=? AND state='queued' AND run_token IS NULL
-            AND language IN ('ja','ko') AND next>0 AND next<=total"""
+            AND language IN ('ja','ko','zh') AND next>0 AND next<=total"""
         /** The technical draft receipt never implies a positive judgment.
          * Use the last volume event (withdrawals included), not a past
          * acceptance, another revision, or one reviewed region. Alias j is
@@ -167,7 +167,7 @@ class NexusTranslationQueue(context:Context){
                 arrayOf(sha,expected.language,expected.generation.toString(),location.toString(),
                     expected.location.toString()))==1
         }
-        internal fun canCancel(job:CursorState):Boolean=job.language in setOf("ja","ko") &&
+        internal fun canCancel(job:CursorState):Boolean=job.language in setOf("ja","ko","zh") &&
             job.state in setOf("queued","running","paused","waiting_remote","blocked_engine","failed","wording_review","blocked_layout")
 
         /** The owner ends this request, not the book, technical checkpoints
@@ -196,7 +196,7 @@ class NexusTranslationQueue(context:Context){
                 return changed
             }finally{db.endTransaction()}
         }
-        internal fun canRetry(job:CursorState):Boolean=job.lease==null && job.language in setOf("ja","ko") &&
+        internal fun canRetry(job:CursorState):Boolean=job.lease==null && job.language in setOf("ja","ko","zh") &&
             job.state in setOf("blocked_engine","failed","paused","waiting_remote","blocked_layout")
 
         /** Retry the job the owner reviewed, not a newer pause or failure.
@@ -276,7 +276,7 @@ class NexusTranslationQueue(context:Context){
         val evidence=NexusEpubLanguage.choose(raw,scripts.language,scripts.mixed)
         val language=evidence.language
         val state=when{
-            language=="zh"->"deferred_language"
+            language=="zh"&&!NexusMarianEngine.optionalChineseCandidate(app)->"deferred_language"
             language==null->"language_review"
             !supportsEdition(mime)->"blocked_layout"
             else->"queued"
@@ -289,10 +289,10 @@ class NexusTranslationQueue(context:Context){
                 put("declared_languages",raw.toString());put("language_authority",evidence.authority)
                 put("state",state);put("updated",System.currentTimeMillis());putNull("error")
                 if(state=="blocked_layout")put("error","A layout-preserving native edition adapter is not yet validated")
-                if(state=="deferred_language")put("error","Chinese translation deferred. Private indexing is separate.")
+                if(state=="deferred_language")put("error","Chinese translation awaits the verified optional offline model. Private indexing is separate.")
                 if(state=="language_review")put("error",if(evidence.authority=="conflicting-source-evidence")
                     "Declared source language and script evidence are conflicting; confirm the original language"
-                    else "Source language ambiguous; confirm Japanese, Korean or deferred Chinese")
+                    else "Source language ambiguous; confirm Japanese, Korean or Chinese")
             }
             val db=helper.writableDatabase
             db.beginTransactionNonExclusive()
@@ -320,8 +320,48 @@ class NexusTranslationQueue(context:Context){
     /** Recover only already admitted work after app/OS process restart.
      * User-paused, cancelled, and review-held jobs remain held. */
     fun resumePersisted(){
+        reconcileOptionalChinese()
         rearmLocalSources()
         if(hasPending())schedule()
+    }
+    private fun supportedQueueLanguages()=if(NexusMarianEngine.optionalChineseCandidate(app))"('ja','ko','zh')" else "('ja','ko')"
+    /** Positive selected source authority only. Never resurrect the historical
+     * Han-only inference, owner pauses/cancellations, or prior verified work.
+     * Missing optional artifacts retain exact cursors and a deferred state. */
+    private fun reconcileOptionalChinese(){
+        DB(app).use{helper->
+            val db=helper.writableDatabase
+            if(!NexusMarianEngine.optionalChineseCandidate(app)){
+                db.execSQL("UPDATE jobs SET state='deferred_language',error='Chinese translation awaits the verified optional offline model',run_token=NULL "+
+                    "WHERE language='zh' AND state IN ('queued','running')")
+                return
+            }
+            var after=""
+            while(true){
+                val rows=db.rawQuery("""SELECT sha,mime,language_authority,declared_languages,source_location FROM jobs
+                    WHERE language='zh' AND state='deferred_language' AND sha>? ORDER BY sha LIMIT 256""",arrayOf(after)).use{r->
+                    buildList{while(r.moveToNext())add(arrayOf(r.getString(0),r.getString(1),r.getString(2),r.getString(3),r.getLong(4).toString()))}
+                }
+                if(rows.isEmpty())break
+                for(row in rows){
+                    after=row[0]
+                    val authority=row[2]
+                    val proved=authority=="owner"||authority=="source-metadata"&&runCatching{
+                        NexusEpubLanguage.choose(org.json.JSONArray(row[3]),null).language=="zh"
+                    }.getOrDefault(false)
+                    if(!proved)continue
+                    val location=row[4].toLongOrNull()?:continue
+                    if(location<=0||registry.findLocation(location,row[0])?.mime!=row[1])continue
+                    val supported=supportsEdition(row[1])
+                    db.update("jobs",ContentValues().apply{
+                        put("state",if(supported)"queued"else "blocked_layout")
+                        if(supported)putNull("error")else put("error","Native edition adapter unavailable")
+                        putNull("run_token")
+                    },"sha=? AND language='zh' AND state='deferred_language' AND source_location=? AND language_authority=?",
+                        arrayOf(row[0],location.toString(),authority))
+                }
+            }
+        }
     }
 
     /** Called after an explicitly selected original becomes locally
@@ -339,7 +379,7 @@ class NexusTranslationQueue(context:Context){
                 val filter=if(onlySha==null)"sha>?" else "sha=? AND sha>?"
                 val arguments=if(onlySha==null)arrayOf(after)else arrayOf(onlySha,after)
                 val page=db.rawQuery("SELECT sha,source_location,mime FROM jobs WHERE state='waiting_remote' "+
-                    "AND language IN ('ja','ko') AND $filter ORDER BY sha LIMIT 256",arguments).use{rows->
+                    "AND language IN "+supportedQueueLanguages()+" AND $filter ORDER BY sha LIMIT 256",arguments).use{rows->
                     buildList{while(rows.moveToNext())add(Triple(rows.getString(0),rows.getLong(1),rows.getString(2)))}
                 }
                 if(page.isEmpty())break
@@ -397,7 +437,7 @@ class NexusTranslationQueue(context:Context){
             if(!c.moveToFirst())return "Awaiting private text index / CJK language evidence"
                 if(c.getString(0)=="cancelled")return "Translation cancelled. Your original and earlier editions are unchanged."
             if(c.getString(0)=="wording_review")return "Your wording is needed. "+c.getString(3)
-            if(c.getString(5)=="zh"&&c.getString(0)!="draft_verified")return "Chinese translation deferred.\n"+
+            if(c.getString(5)=="zh"&&c.getString(0)=="deferred_language")return "Chinese translation awaits the verified optional offline model.\n"+
                 runCatching{NexusBookIndex(app).status(sha)}.getOrDefault("Private index status unavailable.")
             if(c.getString(0)=="draft_verified" && !c.isNull(4)){
                 val decision=c.getString(6)
@@ -445,7 +485,7 @@ class NexusTranslationQueue(context:Context){
                 }
                 require(existing?.state !in setOf("running","queued")){"Pause the active translation before changing language"}
                 val state=when{
-                    language=="zh"->"deferred_language"
+                    language=="zh"&&!NexusMarianEngine.optionalChineseCandidate(app)->"deferred_language"
                     !supportsEdition(item.mime)->"blocked_layout"
                     else->"queued"
                 }
@@ -454,7 +494,7 @@ class NexusTranslationQueue(context:Context){
                     put("language_authority","owner");put("state",state)
                     put("updated",System.currentTimeMillis());putNull("run_token")
                     put("error",when(state){
-                        "deferred_language"->"Chinese translation deferred. Private indexing is separate."
+                        "deferred_language"->"Chinese translation awaits the verified optional offline model. Private indexing is separate."
                         "blocked_layout"->"Native edition adapter unavailable"
                         else->null
                     })
@@ -469,9 +509,10 @@ class NexusTranslationQueue(context:Context){
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
         }finally{helper.close()}
-        if(language!="zh")schedule()
+        if(language!="zh"||NexusMarianEngine.optionalChineseCandidate(app))schedule()
     }
     internal fun retry(sha:String,location:Long,expected:CursorState){
+        check(expected.language!="zh"||NexusMarianEngine.optionalChineseCandidate(app)){"Verified optional Chinese translator unavailable"}
         val item=checkNotNull(registry.findLocation(location,sha)){"Restore the selected original first."}
         check(!derived(item) && supportsEdition(item.mime) && !registry.hasTranslationSource(sha)){"Choose a supported original book."}
         DB(app).use{h->
@@ -608,7 +649,7 @@ class NexusTranslationQueue(context:Context){
                 put("state","queued");put("next",0);put("total",0);putNull("model");putNull("output")
                 putNull("error");putNull("run_token");put("updated",System.currentTimeMillis())
                 put("source_location",location)
-            },"sha=? AND language IN ('ja','ko') AND state NOT IN ('running','queued','paused','cancelled') "+
+            },"sha=? AND language IN "+supportedQueueLanguages()+" AND state NOT IN ('running','queued','paused','cancelled') "+
                 "AND (source_location IS NULL OR source_location=?)",arrayOf(sha,location.toString()))==1
         }
         if(changed)schedule()
@@ -619,7 +660,7 @@ class NexusTranslationQueue(context:Context){
         DB(app).use{cancelCurrent(it.writableDatabase,sha,location,mime,expected)}
     private fun hasPending():Boolean{
         val helper=DB(app)
-        try{val db=helper.readableDatabase;return db.rawQuery("SELECT 1 FROM jobs WHERE language IN ('ja','ko') AND state IN ('queued','running') LIMIT 1",null).use{it.moveToFirst()}||
+        try{val db=helper.readableDatabase;return db.rawQuery("SELECT 1 FROM jobs WHERE language IN "+supportedQueueLanguages()+" AND state IN ('queued','running') LIMIT 1",null).use{it.moveToFirst()}||
             NexusTranslationReadingReadiness.pending(db)}
         finally{helper.close()}
     }
@@ -629,9 +670,6 @@ class NexusTranslationQueue(context:Context){
             val db=helper.writableDatabase
             db.beginTransaction()
             try{
-                // Never rewrite every deferred title on every translated part.
-                db.execSQL("UPDATE jobs SET state='deferred_language',error='Chinese translation deferred',run_token=NULL "+
-                    "WHERE language='zh' AND state IN ('queued','running')")
                 val token=java.util.UUID.randomUUID().toString()
                 fun select(where:String,args:Array<String>?):Work?=db.rawQuery(
                     "SELECT sha,mime,language,next,model,source_location FROM jobs WHERE $where",args).use{c->
@@ -644,9 +682,9 @@ class NexusTranslationQueue(context:Context){
                 // loses that preference immediately, under the same lock.
                 val job=preferred?.let{w->
                     val model=w.model?:return@let null
-                    if(w.location<=0)return@let null
+                    if(w.location<=0||w.language=="zh"&&!NexusMarianEngine.optionalChineseCandidate(app))return@let null
                     select(RESUME_CURSOR,arrayOf(w.sha,w.mime,w.language,w.next.toString(),model,w.location.toString()))
-                }?:select("language IN ('ja','ko') AND state IN ('queued','running') ORDER BY updated ASC,rowid ASC LIMIT 1",null)
+                }?:select("language IN "+supportedQueueLanguages()+" AND state IN ('queued','running') ORDER BY updated ASC,rowid ASC LIMIT 1",null)
                 if(job!=null){
                     check(db.update("jobs",ContentValues().apply{put("state","running");put("run_token",token);put("updated",System.currentTimeMillis())},
                         "sha=? AND state IN ('queued','running')",arrayOf(job.sha))==1){"Translation claim changed"}
@@ -1224,6 +1262,7 @@ class NexusTranslationQueue(context:Context){
         if(stop.get())return false
         if(!runLock.tryLock())return true
         try{
+            reconcileOptionalChinese()
             rearmLocalSources()
             // Same cooperative scheduling window as private book indexing.
             // Never interrupt a publication just because this deadline passed.

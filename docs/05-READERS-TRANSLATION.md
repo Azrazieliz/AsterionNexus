@@ -20,7 +20,7 @@ The historical `ASTERION_NEXUS_INTERNAL_TRANSLATION_CONTRACT_2026-11-11.md` is p
 - Eligible supported inputs include EPUB, PDF, CBZ, CBR, ZIP books/comics and TXT; other document formats only after a specific real adapter passes its acceptance. Do not degrade mixed-script/vertical writing/furigana/dialogue handling silently.
 - The user selected **independent derived output items with optional links**; maintain original and translated edition as separate content items. Link by stable related-edition ID if useful, but no forced aggregate card behavior.
 
-Chinese source items retain their originals and private text index, with a visible deferred-language state. Existing checkpoints and independent editions are preserved. No Chinese model is required for the current release.
+Chinese source items retain their originals and private text index, with a visible deferred-language state whenever the optional offline candidate is absent or unvalidated. The existing pinned preparation path, `scripts/prepare_nexus_m2m100.py` (Xenova/m2m100_418M revision `6540b5e5f5d78a277bc7de2b566362a61b772103`), is an optional source-level registration; only a packaged manifest with the actual reference smoke result, exact artifact hashes and matching native tokenizer/graph may execute. JA/KO builds do not require this artifact. Positive source metadata or explicit owner Chinese selection is still required for Han-only originals. Chinese page order must agree across plausible directions, or be individually resolved with exact source evidence. Existing checkpoints and independent editions are preserved. No Chinese model installation, device qualification or production quality follows merely from this source registration.
 
 ## Native translation execution pipeline
 

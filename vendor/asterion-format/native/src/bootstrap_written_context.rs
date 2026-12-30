@@ -50,14 +50,29 @@ impl Survey{
         let mut measured=0u64;let mut decisive=0u64;let mut windows=0u64;
         let mut first=None;let mut last=[0u64;2];
         let mut digest=Sha256::new();digest.update(b"asterion.observed-context-utf8-ranges/1");
-        let scan=source.scan(index,b,&mut |_,offset,line,b|{
+        // Preserve the exact same model-input windows regardless of
+        // source fragment boundaries. Do not pick a new window boundary
+        // merely because the reader's buffer ended. One suffix plus the
+        // incoming bounded fragment is sufficient; source offsets remain
+        // absolute, and a directive contributes no prose vote.
+        let mut pending=String::new();let mut pending_offset=0u64;
+        let scan=source.scan(index,b,&mut |_,offset,line,boundary,b|{
             b.charge(line.len()as u64+1,0)?;
-            if line.trim().is_empty()||line.trim_start().starts_with('@'){return Ok(())}
+            if boundary.kind.directive(){
+                if !pending.trim().is_empty(){return Err("E_INVARIANT: exact prose/directive boundary".into())}
+                pending.clear();return Ok(())
+            }
+            if pending.is_empty(){pending_offset=offset;}
+            else if pending_offset.checked_add(pending.len()as u64)!=Some(offset){
+                return Err("E_INTEGRITY: noncontiguous written context fragments".into())
+            }
+            pending.try_reserve(line.len())?;pending.push_str(line);
             let mut at=0;
-            while at<line.len(){
-                let bytes=window(&line[at..],limit)?;
-                let range=[offset.checked_add(at as u64).ok_or("E_LIMIT: context offset")?,offset.checked_add(at as u64).and_then(|n|n.checked_add(bytes as u64)).ok_or("E_LIMIT: context extent")?];
-                let part=&line[at..at+bytes];at+=bytes;
+            while at<pending.len()&&(boundary.line_end||pending.len()-at>limit){
+                let bytes=window(&pending[at..],limit)?;
+                let range=[pending_offset.checked_add(at as u64).ok_or("E_LIMIT: context offset")?,
+                    pending_offset.checked_add(at as u64).and_then(|n|n.checked_add(bytes as u64)).ok_or("E_LIMIT: context extent")?];
+                let part=&pending[at..at+bytes];at+=bytes;
                 b.charge(bytes as u64*4+256,0)?;
                 if part.trim().is_empty(){continue}
                 let feature=encode(part,b)?;
@@ -78,8 +93,11 @@ impl Survey{
                 digest.update(part.as_bytes());
                 first.get_or_insert(range);last=range;windows+=1;measured+=bytes as u64;
             }
+            if at>0{pending.drain(..at);pending_offset=pending_offset.checked_add(at as u64).ok_or("E_LIMIT: context offset")?;}
+            if boundary.line_end&&!pending.is_empty(){return Err("E_INVARIANT: incomplete context line".into())}
             Ok(())
         })?;
+        if !pending.is_empty(){return Err("E_INVARIANT: incomplete written context source".into())}
         self.documents+=1;self.windows+=windows;self.bytes+=measured;self.excluded+=scan.bytes-measured;
         let Some(first)=first else{self.empty+=1;return Ok(None)};
         ranked.clear();
@@ -108,6 +126,24 @@ mod tests{
     use super::*;
     fn image(root:&str,v:Vec<f64>)->Study{
         Study{raw:vec![],pixels:vec![],root:root.into(),feature:v,alignment:0.}
+    }
+    #[test]
+    fn native_context_windows_do_not_change_at_fragment_boundaries()->Result<()>{
+        let images=vec![image("left",vec![1.,0.]),image("right",vec![0.,1.])];
+        let cancel=AtomicBool::new(false);
+        let text=format!("{}\n@notes {}\nFinal witness.", "雪𐐀 alpha beta ".repeat(9000),"x ".repeat(40000));
+        let request=json!({"sha256":format!("{:x}",Sha256::digest(text.as_bytes())),"text":text});
+        let run=|memory_bytes|->Result<(Option<Value>,Vec<String>)>{
+            let mut b=Budget::new(operative::Limits{memory_bytes,work:50_000_000,..Default::default()},&cancel);
+            let mut survey=Survey::default();let mut observed=Vec::new();
+            let link=survey.compare(&request,&images,513,&mut b,|part,_|{
+                observed.push(hash(part.as_bytes()));Ok(vec![1.,0.])
+            })?;
+            Ok((link,observed))
+        };
+        let a=run(1<<20)?;let z=run(8<<20)?;
+        assert_eq!(a,z);assert!(a.0.is_some()&&a.1.len()>100);
+        Ok(())
     }
     #[test]
     fn later_text_and_partial_utf8_boundaries_matter_but_directives_do_not()->Result<()>{

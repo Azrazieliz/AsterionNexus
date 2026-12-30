@@ -75,7 +75,7 @@ internal object NexusComicReviewPolicy{
      * abstentions. Legacy receipts without language retain their old order.
      * This is review navigation; it does not certify semantic panel order. */
     fun ordered(entries:List<Entry>,language:String):List<Entry>{
-        if(language!="ja" && language!="ko")return entries
+        if(language !in setOf("ja","ko","zh"))return entries
         val sorted=entries.filter{it.bounds!=null}.sortedBy{it.bounds!!.top}
         val out=ArrayList<Entry>(entries.size)
         var first=0

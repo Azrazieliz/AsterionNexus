@@ -26,6 +26,7 @@ import java.util.concurrent.atomic.AtomicReference
  * self-contained models and exact selected packages retain their original key. */
 internal object NexusFilamentPreview{
     const val KIND="filament-rest-preview-v1"
+    const val STATIC_GEOMETRY_KIND="static-glb-geometry-v1"
     private val lane=Semaphore(1,true)
     fun supports(name:String)=listOf(".glb",".gltf",".pmx",".pmd",
         ".glb.zip",".gltf.zip",".pmx.zip",".pmd.zip").any{name.endsWith(it,true)}
@@ -177,6 +178,30 @@ internal object NexusFilamentPreview{
             }
         }
         FgDerivedPreviewCache.loadCached(c,key)?.let{return it}
+        if(name.endsWith(".glb",true)){
+            val geometryKey=FgDerivedPreviewCache.cloudPreparedIdentity(scope,path,id,size,modified,STATIC_GEOMETRY_KIND,md5)
+            FgDerivedPreviewCache.loadCached(c,geometryKey)?.let{return it}
+            // For a source that cannot reside in the current admitted full
+            // renderer/bridge workspace, avoid fetching its whole BIN and
+            // trying the same impossible allocation on every wake. Only the
+            // strict unmaterialized static scene subset can use actual
+            // geometry rendering. Other models stay pending.
+            val budget=NexusGltfWorkspace.direct(c)
+            if(size>budget.sourceBytes||size>NexusGltfWorkspace.bridgeBytes(c)){
+                return FgDerivedPreviewCache.load(c,geometryKey){
+                    client.requireScope(scope);selection.requireDetails(client.selectedFileMetadata(path))
+                    val mesh=NexusGlb.openStaticRanges(size){offset,count->
+                        client.readOriginalVerificationRange(selection,offset,count)
+                    }
+                    val pixels=NexusMeshPreview.raster(mesh)
+                    try{
+                        selection.requireDetails(client.selectedFileMetadata(path))
+                        client.requireScope(scope)
+                        FgDerivedPreviewCache.Produced(pixels,true)
+                    }catch(changed:Exception){pixels.recycle();throw changed}
+                }
+            }
+        }
         client.requireScope(scope);selection.requireDetails(client.selectedFileMetadata(path))
         var pins:List<FgCloudRevision.Selection>?=null
         val image=extract(c,uri,name){pins=it}?:return null

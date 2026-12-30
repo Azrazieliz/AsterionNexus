@@ -34,7 +34,7 @@ internal object NexusComicDialogueHistory {
     fun record(db:SQLiteDatabase,source:String,draft:String,revision:String,sourceLocation:Long,draftLocation:Long,
                page:Int,language:String,original:List<String>,chosen:List<String>?){
         require(db.inTransaction() && sourceLocation>0 && draftLocation>0 && page>=0)
-        require(language=="ja" || language=="ko")
+        require(language in setOf("ja","ko","zh"))
         require(original.size>=2 && NexusComicDialogue.validKeys(original))
         require(chosen==null || chosen.size==original.size && chosen.toSet()==original.toSet())
         val scope=arrayOf(source,draft,revision,language)

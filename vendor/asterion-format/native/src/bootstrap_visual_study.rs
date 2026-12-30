@@ -79,15 +79,14 @@ fn written_input(q:&Value,creator:&std::path::Path,b:&mut Budget<'_>)->Result<(V
     if sources.is_empty(){return Err("E_TYPE: empty held written source study".into())}
     Ok((hydrated,sources))
 }
-// The staged source may exceed the live native memory grant. Read only
-// complete UTF-8 lines, never the entire document. The longest genuinely
-// indivisible typed declaration/prose line still needs a live workspace;
-// the total document length is constrained only by physical read/work.
+// The same exact source scanner is used for inline and staged studies.
+// Long ordinary prose uses bounded UTF-8 fragments, never a line-sized
+// allocation. Only an indivisible typed declaration may require more room.
 struct FileWritten<'a>{sources:&'a [&'a WrittenSource]}
 impl crate::knowledge_relations::WrittenReader for FileWritten<'_>{
     fn count(&self)->usize{self.sources.len()}
-    fn scan(&mut self,i:usize,b:&mut Budget<'_>,visit:&mut dyn FnMut(&str,u64,&str,&mut Budget<'_>)->Result<()>)->Result<crate::knowledge_relations::WrittenScan>{
-        use std::io::{BufRead,BufReader};
+    fn scan(&mut self,i:usize,b:&mut Budget<'_>,visit:&mut crate::knowledge_relations::WrittenVisitor<'_>)->Result<crate::knowledge_relations::WrittenScan>{
+        use std::io::BufReader;
         let source=self.sources.get(i).ok_or("E_SCOPE: exact written source ordinal")?;
         let bytes=source.descriptor["bytes"].as_u64().filter(|v|*v>0).ok_or("E_TYPE: exact written source extent")?;
         let sha=nonempty(&source.descriptor,"sha256")?;
@@ -97,35 +96,16 @@ impl crate::knowledge_relations::WrittenReader for FileWritten<'_>{
         let file=std::fs::File::open(&source.path)?;let before=file.metadata()?;
         if before.len()!=bytes{return Err("E_INTEGRITY: held written source extent".into())}
         let capacity=65536usize.min(usize::try_from(b.limits.memory_bytes/32)?.max(1));
-        let mut reader=BufReader::with_capacity(capacity,file);let mut hash=Sha256::new();
-        let mut line=Vec::new();let mut consumed=0u64;let mut start=0u64;let mut nonblank=false;
-        loop{
-            b.check()?;
-            let block=reader.fill_buf()?;
-            if block.is_empty(){break}
-            let end=block.iter().position(|ch|*ch==b'\n').map_or(block.len(),|n|n+1);
-            let newline=block[end-1]==b'\n';
-            if (line.len() as u64).checked_add(end as u64).is_none_or(|n|n>b.limits.memory_bytes/8){
-                return Err("E_RESOURCE_EXHAUSTED: one complete written line workspace".into())
-            }
-            consumed=consumed.checked_add(end as u64).filter(|n|*n<=bytes).ok_or("E_INTEGRITY: held source byte coverage")?;
-            b.charge(end as u64*8,end as u64)?;hash.update(&block[..end]);
-            line.try_reserve(end)?;line.extend_from_slice(&block[..end]);reader.consume(end);
-            if newline{
-                let text=std::str::from_utf8(&line)?;nonblank|=!text.trim().is_empty();
-                visit(sha,start,text,b)?;start=consumed;line.clear();
-            }
-        }
-        if !line.is_empty(){
-            let text=std::str::from_utf8(&line)?;nonblank|=!text.trim().is_empty();
-            visit(sha,start,text,b)?;start=consumed;
-        }
+        let mut reader=BufReader::with_capacity(capacity,file);
+        let scan=crate::knowledge_relations::scan_stream(&mut reader,sha,bytes,true,b,visit)?;
         let after=reader.get_ref().metadata()?;
-        if !nonblank||consumed!=bytes||start!=bytes||after.len()!=bytes||before.modified()?!=after.modified()?||
-            format!("{:x}",hash.finalize())!=sha{return Err("E_INTEGRITY: complete exact written source scan".into())}
-        Ok(crate::knowledge_relations::WrittenScan{root:sha.to_owned(),bytes})
+        if after.len()!=bytes||before.modified()?!=after.modified()?{
+            return Err("E_INTEGRITY: complete exact written source changed".into())
+        }
+        Ok(scan)
     }
 }
+
 fn written_output(em:&mut Emitter<'_>,sources:&[WrittenSource],role:&str,evidence:&mut BTreeSet<String>,b:&mut Budget<'_>)->Result<Value>{
     let mut rows=Vec::new();
     for source in sources.iter().filter(|s|s.role==role){
@@ -648,6 +628,43 @@ fn motion_report_resource(em:&mut Emitter<'_>,report:&Value,law:bool,b:&mut Budg
         pin["cycle"]=json!(report["cycle"]==true);pin["adaptive"]=json!(report.get("adaptiveRasterAnchors").is_some());
     }else{pin["driverRanges"]=json!(index);}
     Ok((pin,roots))
+}
+// Fixed-width binary records permit an emitted E04 window to read only
+// the original temporal intervals it actually intersects. They preserve
+// the same f64 phase subtraction and reciprocal regional controls used by
+// the historical typed law. Unknown observations remain explicit.
+fn motion_interval_resource(em:&mut Emitter<'_>,law:&Value,b:&mut Budget<'_>)->Result<(Value,BTreeSet<String>)>{
+    let tracks=law["tracks"].as_array().ok_or("E_TYPE: Motion intervals")?;
+    let phase=law["phase"].as_array().ok_or("E_TYPE: Motion phase")?;
+    if tracks.len()<3||phase.len()!=tracks.len()+1||phase.first().and_then(Value::as_f64)!=Some(0.)||
+        phase.last().and_then(Value::as_f64)!=Some(1.){return Err("E_INTEGRITY: complete Motion clock".into())}
+    let mut chunks=Vec::new();let mut roots=BTreeSet::new();let mut hash=Sha256::new();
+    const STRIDE:usize=280;const PAGE:usize=1024*STRIDE;
+    let mut buffer=Vec::with_capacity(PAGE);
+    for (i,track) in tracks.iter().enumerate(){
+        b.charge(128,0)?;
+        let delta=phase[i+1].as_f64().ok_or("E_TYPE: Motion phase")?-phase[i].as_f64().ok_or("E_TYPE: Motion phase")?;
+        if !delta.is_finite()||delta<0.||delta>1.{return Err("E_RANGE: Motion phase".into())}
+        buffer.extend_from_slice(&delta.to_le_bytes());
+        let cells=track.as_array().filter(|cells|cells.len()==16&&cells.iter().any(|v|!v.is_null())).ok_or("E_TYPE: Motion regional intervals")?;
+        for cell in cells{
+            if cell.is_null(){buffer.extend_from_slice(&[0;17]);continue}
+            let v=cell.as_array().filter(|a|a.len()==2).ok_or("E_SHAPE: Motion regional control")?;
+            buffer.push(1);
+            for x in v{let n=x.as_f64().filter(|n|n.is_finite()&&n.abs()<=0.25).ok_or("E_RANGE: Motion regional control")?;
+                buffer.extend_from_slice(&n.to_le_bytes());}
+        }
+        if buffer.len()==PAGE{
+            hash.update(&buffer);let chunk=em.chunk(&buffer,b)?;roots.insert(nonempty(&chunk,"chunk")?.to_owned());chunks.push(chunk);buffer.clear();
+        }
+    }
+    if !buffer.is_empty(){hash.update(&buffer);let chunk=em.chunk(&buffer,b)?;roots.insert(nonempty(&chunk,"chunk")?.to_owned());chunks.push(chunk);}
+    let bytes=(tracks.len()as u64).checked_mul(STRIDE as u64).ok_or("E_LIMIT: Motion interval bytes")?;
+    let sha=format!("{:x}",hash.finalize());
+    let resource=em.object("motion-regional-intervals","native:resource",json!({"chunks":chunks,"size":bytes,"mime":"application/octet-stream","sha256":sha}),b)?;
+    Ok((json!({"schema":"asterion.motion-regional-intervals/1","resource":resource,"bytes":bytes,"sha256":sha,
+        "stride":STRIDE,"intervals":tracks.len(),"pageIntervals":1024,"fps":law["fps"],"cycle":law["cycle"]==true,
+        "correspondence":law["correspondence"],"coupling":law["coupling"]}),roots))
 }
 fn motion_report_summary(report:&Value,receipt:&Value)->Result<Value>{
     let motion=&report["motion"];let phase=motion["phase"].as_array().ok_or("E_INTEGRITY: exact Motion phase roster")?;
@@ -2010,7 +2027,12 @@ impl NativeSession{
             em.mechanism(name,program,"native.program",contract,true,b)?;
         }
         let report_resource=if motion_stage.is_some(){Some(motion_report_resource(&mut em,&report,false,b)?)}else{None};
-        let native_law=if motion_stage.is_some(){Some(motion_report_resource(&mut em,&rule["fields"]["model"]["value"],true,b)?)}else{None};
+        let native_law=if motion_stage.is_some(){
+            let model=&rule["fields"]["model"]["value"];
+            let (mut pin,mut roots)=motion_report_resource(&mut em,model,true,b)?;
+            let (intervals,regional_roots)=motion_interval_resource(&mut em,model,b)?;
+            pin["regionalIntervals"]=intervals;roots.extend(regional_roots);Some((pin,roots))
+        }else{None};
         let report_pin=report_resource.as_ref().map(|(pin,_)|pin);
         let summary=report_pin.map(|pin|motion_report_summary(&report,pin)).transpose()?;
         let evidence=if character{

@@ -164,7 +164,7 @@ internal object NexusComicReviewDialog{
                 val entries=NexusComicReviewPolicy.entries(proof)
                 val scope=if(report==null)null else NexusComicAcceptance.Scope(
                     draft,original.locationId,item.locationId,report,checkNotNull(indexRow),language,ranged?.chain?:sequence.finish(),entries,
-                    measured && language in setOf("ja","ko") && orderStatus in setOf("suggested","owner") &&
+                    measured && language in setOf("ja","ko","zh") && orderStatus in setOf("suggested","owner") &&
                         (entries.isNotEmpty() || pixels?.optLong("changed_pixels",-1L)==0L))
                 files.recheck(registry,original,item)
                 return Page(source,draft,revision,page,proof.getInt("width"),proof.getInt("height"),
@@ -532,7 +532,7 @@ internal object NexusComicReviewDialog{
             action("Compare full page and review edition"){
                 if(unchanged()){wholePage=true;render();scroll.scrollTo(0,0)}
             }
-            if(e.dialogueKey!=null && p.order.size>=2 && p.language in setOf("ja","ko")){
+            if(e.dialogueKey!=null && p.order.size>=2 && p.language in setOf("ja","ko","zh")){
                 action("Review or correct page order"){
                     if(unchanged()){
                         position=p.order.indexOf(e.dialogueKey)

@@ -49,6 +49,8 @@ internal data class NexusCloudPreviewSource(
         if(!textPage&&modified>0&&checksum==null)add(oldKey)
         textKey?.let{add(it)}
         audioSignalKey?.let{add(it)}
+        if(path.endsWith(".glb",true)&&checksum!=null)add(FgDerivedPreviewCache.cloudPreparedIdentity(
+            scope,path,objectId,size,modified,NexusFilamentPreview.STATIC_GEOMETRY_KIND,checksum))
     }.distinct()
     fun hasDurable(c:Context,includeLinked:Boolean=true):Boolean{
         if(!FgTeraboxClient.retainedScopeActive(c,scope)||

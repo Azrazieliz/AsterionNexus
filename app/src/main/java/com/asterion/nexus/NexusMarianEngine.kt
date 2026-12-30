@@ -417,13 +417,44 @@ internal class NexusMarianEngine private constructor(
     companion object{
         private val files=listOf("encoder.onnx","decoder.onnx","source.spm","target.spm","vocab.json","config.json")
         private val revisions=mapOf("ja" to "1a906cfaaf7c8f4193f67f5885c082aa6dbd9d16",
-            "ko" to "d9fa1ac6008242100fecb4fff9b0a5917a1be81f")
+            "ko" to "d9fa1ac6008242100fecb4fff9b0a5917a1be81f",
+            // Existing independently prepared optional M2M100 candidate.
+            // This pin is NOT evidence that its artifacts are installed.
+            "zh" to "6540b5e5f5d78a277bc7de2b566362a61b772103")
         internal fun expectedIdentity(language:String):String?{
             val revision=revisions[language]?:return null
             val multilingual=language=="zh"
             val precision=if(language=="ko")"fp32" else "int8"
             val policy=if(multilingual)"beam4-m2m100-v1" else "beam4-v1"
             return (if(multilingual)"m2m100-" else "marian-")+language+"-"+revision+"-"+policy+"-"+precision
+        }
+        private fun descriptor(context:Context,language:String):JSONObject{
+            val revision=revisions[language]?:error("Unsupported source language")
+            val multilingual=language=="zh"
+            val precision=if(language=="ko")"fp32" else "int8"
+            val policy=if(multilingual)"beam4-m2m100-v1" else "beam4-v1"
+            val base="translation-models/"+language
+            val manifest=context.assets.open(base+"/manifest.json").bufferedReader(Charsets.UTF_8).use{JSONObject(it.readText())}
+            check(manifest.getString("revision")==revision&&manifest.getString("language")==language&&manifest.getBoolean("reference_smoke_passed")&&manifest.optString("decode_policy")==policy&&manifest.optString("precision")==precision){"Unvalidated model bundle"}
+            if(multilingual)check(manifest.optString("repo")=="Xenova/m2m100_418M"&&manifest.optString("license")=="MIT"&&
+                manifest.has("quality_certified")){"Unexpected optional Chinese model provenance"}
+            val hashes=manifest.getJSONObject("sha256")
+            check(files.all{hashes.optString(it).matches(Regex("[a-f0-9]{64}"))}){"Incomplete model artifact digest roster"}
+            return manifest
+        }
+        @Volatile private var chineseCandidate:Boolean?=null
+        /** APK assets are immutable for the lifetime of this process. This
+         * is only a candidate admission hint; open() still checks every
+         * actual artifact digest and native graph before translation. */
+        internal fun optionalChineseCandidate(context:Context):Boolean{
+            chineseCandidate?.let{return it}
+            return synchronized(this){
+                chineseCandidate?:runCatching{
+                    descriptor(context,"zh")
+                    val names=context.assets.list("translation-models/zh")?.toSet().orEmpty()
+                    files.all{it in names}
+                }.getOrDefault(false).also{chineseCandidate=it}
+            }
         }
         private fun active(stop:()->Boolean){
             if(Thread.currentThread().isInterrupted || stop())throw InterruptedException("Translation paused")
@@ -449,8 +480,8 @@ internal class NexusMarianEngine private constructor(
             val multilingual=language=="zh"
             val precision=if(language=="ko")"fp32" else "int8"
             val policy=if(multilingual)"beam4-m2m100-v1" else "beam4-v1"
-            val manifest=context.assets.open(base+"/manifest.json").bufferedReader(Charsets.UTF_8).use{JSONObject(it.readText())}
-            check(manifest.getString("revision")==revision&&manifest.getString("language")==language&&manifest.getBoolean("reference_smoke_passed")&&manifest.optString("decode_policy")==policy&&manifest.optString("precision")==precision){"Unvalidated model bundle"}
+            if(multilingual)check(optionalChineseCandidate(context)){"Verified optional Chinese translator is not packaged"}
+            val manifest=descriptor(context,language)
             val hashes=manifest.getJSONObject("sha256")
             val directory=File(context.noBackupFilesDir,"translation-models/"+revision+"-"+precision).apply{check(isDirectory||mkdirs()||isDirectory)}
             for(name in files){
@@ -494,7 +525,8 @@ internal class NexusMarianEngine private constructor(
             val targetPrefix=listOf(start)+(if(multilingual)ids("nexus_target_prefix") else emptyList())
             val suppressed=if(multilingual)ids("nexus_suppressed_ids").toSet()+unknown else setOf(start,unknown)
             if(multilingual){
-                check(manifest.optString("repo")=="Xenova/m2m100_418M"&&config.optString("model_type")=="m2m_100")
+                check(manifest.optString("repo")=="Xenova/m2m100_418M"&&config.optString("model_type")=="m2m_100"&&
+                    config.optString("nexus_architecture")=="m2m100"&&config.getLong("nexus_decoder_start")==start)
                 check(sourcePrefix==listOf(vocabulary.getValue("__zh__"))&&targetPrefix==listOf(start,vocabulary.getValue("__en__")))
                 check(eos !in suppressed&&suppressed.contains(unknown)&&suppressed.contains(config.getLong("nexus_pad")))
             }

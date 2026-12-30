@@ -185,7 +185,12 @@ internal object NexusAutomaticRatingDeletion {
                     db.setTransactionSuccessful()
                 }finally{db.endTransaction()}
             }
-            changed=advanceCalibration(c,db,threshold,signal)||changed
+            try{changed=advanceCalibration(c,db,threshold,signal)||changed}
+            catch(cancel:android.os.OperationCanceledException){throw cancel}
+            catch(failure:Exception){
+                signal.throwIfCanceled()
+                android.util.Log.w("NexusRatingPolicy","Calibration source deferred; independent exact owner decisions continue",failure)
+            }
             // Transfer transactionally captured exact Registry changes to
             // the local retry ledger before acknowledging their sequence.
             // Registry replay after a crash is idempotent; a newer event
@@ -193,18 +198,26 @@ internal object NexusAutomaticRatingDeletion {
             val registry=NexusRegistry(c)
             for(event in registry.dueCloudRatingPolicyDirty(System.currentTimeMillis(),64)){
                 signal.throwIfCanceled();if(stop())return changed
-                if(event.md5.matches(Regex("[0-9a-f]{32}"))){
-                    // Independently queue the exact Core binding, if any,
-                    // before consuming its Registry event. Generic resolution
-                    // retains the non-Core path but cannot bypass Core Keep.
-                    com.ailm.android.runtime.StandaloneRuntime.enqueueCoreRatingPolicyCloud(c,event.account,event.fsId,event.bytes,event.modified,event.md5)
-                    db.execSQL("""INSERT OR REPLACE INTO pending_cloud(account,object_id,bytes,modified,md5,retry_after)
-                        VALUES(?,?,?,?,?,0)""",arrayOf(event.account,event.fsId,event.bytes,event.modified,event.md5))
+                try{
+                    if(event.md5.matches(Regex("[0-9a-f]{32}"))){
+                        // Independently queue the exact Core binding, if any,
+                        // before consuming its Registry event. Generic resolution
+                        // retains the non-Core path but cannot bypass Core Keep.
+                        com.ailm.android.runtime.StandaloneRuntime.enqueueCoreRatingPolicyCloud(c,event.account,event.fsId,event.bytes,event.modified,event.md5)
+                        db.execSQL("""INSERT OR REPLACE INTO pending_cloud(account,object_id,bytes,modified,md5,retry_after)
+                            VALUES(?,?,?,?,?,0)""",arrayOf(event.account,event.fsId,event.bytes,event.modified,event.md5))
+                    }
+                    registry.ackCloudRatingPolicyDirty(event.sequence)
+                    changed=true
+                }catch(cancel:android.os.OperationCanceledException){throw cancel}
+                catch(_:Exception){
+                    signal.throwIfCanceled();registry.deferCloudRatingPolicyDirty(event.sequence,retryAt(0))
                 }
-                registry.ackCloudRatingPolicyDirty(event.sequence)
-                changed=true
             }
-            for(event in com.ailm.android.runtime.StandaloneRuntime.dueCoreRatingPolicyAliases(c,threshold,64)){
+            val coreEvents=try{com.ailm.android.runtime.StandaloneRuntime.dueCoreRatingPolicyAliases(c,threshold,64)}
+                catch(cancel:android.os.OperationCanceledException){throw cancel}
+                catch(_:Exception){signal.throwIfCanceled();emptyList()}
+            for(event in coreEvents){
                 signal.throwIfCanceled();if(stop())return changed
                 if(event.potential&&hash.matches(event.sha))db.execSQL("INSERT OR REPLACE INTO pending(sha,retry_after) VALUES(?,0)",arrayOf(event.sha))
                 com.ailm.android.runtime.StandaloneRuntime.ackCoreRatingPolicyAlias(c,event.sequence)

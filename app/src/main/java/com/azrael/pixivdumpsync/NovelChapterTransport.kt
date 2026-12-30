@@ -9,8 +9,10 @@ import com.azrael.galleryflow.SiteSession
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.InputStream
+import java.io.RandomAccessFile
+import com.asterion.nexus.NexusPhoneBudget
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
@@ -112,28 +114,53 @@ internal class NovelChapterTransport(
             }
             if(encodings.any{!it.trim().equals("identity",true)})
                 throw IOException("The publisher didn’t return a complete chapter on the saved route; retry this novel.")
-            if(lengths.isNotEmpty())
-                check((lengths.single().trim().toLongOrNull()?:-1L) in 1L..BODY_LIMIT.toLong()){
-                    "The publisher’s chapter extent is invalid or too large; no chapter was saved."
-                }
-            val bytes=connection.inputStream.use{input->
-                val sink=ByteArrayOutputStream()
-                val buffer=ByteArray(32768)
-                while(true){
-                    requireActive()
-                    val n=input.read(buffer)
-                    if(n<0)break
-                    check(n>0&&n<=BODY_LIMIT-sink.size()){
-                        "The publisher’s chapter is incomplete or too large; no chapter was saved."
-                    }
-                    sink.write(buffer,0,n)
-                }
-                sink.toByteArray()
+            val declared=lengths.singleOrNull()?.trim()?.let{it.toLongOrNull()?.takeIf{n->n>0L}
+                ?:throw IOException("The publisher declared an invalid chapter extent")}
+            val directory=File(app.cacheDir,"native-chapter-transport").canonicalFile
+            require(directory.isDirectory||directory.mkdirs()||directory.isDirectory)
+            // The actual DOM still needs Java objects. Admit its current
+            // working set dynamically; the source itself is streamed,
+            // with no historic 6 MB response or aggregate text ceiling.
+            if(declared!=null){
+                admitParsing(declared)
+                if(NexusPhoneBudget.spendable(directory)<declared)throw IOException("Insufficient temporary chapter storage")
             }
-            unchanged()
-            check(DiscoveryPageBody.complete(status,null,lengths.singleOrNull(),encodings.singleOrNull(),
-                bytes.size,BODY_LIMIT)){"Incomplete publisher chapter; previous progress was kept."}
-            val document=ByteArrayInputStream(bytes).use{Jsoup.parse(it,type.charset()?.name(),target)}
+            cleanupSpools(directory)
+            val spool=File.createTempFile("reader-"+android.os.Process.myPid()+"-",".part",directory)
+            val document=try{
+                RandomAccessFile(spool,"rw").use{lease->
+                    lease.channel.lock().use{
+                        var count=0L
+                        connection.inputStream.use{input->
+                            val buffer=ByteArray(64*1024)
+                            while(true){
+                                requireActive();val n=input.read(buffer);if(n<0)break
+                                require(n>0&&declared?.let{n.toLong()<=it-count}!=false){"Publisher returned excess chapter bytes"}
+                                count=Math.addExact(count,n.toLong())
+                                admitParsing(count)
+                                if(NexusPhoneBudget.spendable(directory)<n)throw IOException("Insufficient temporary chapter storage")
+                                lease.write(buffer,0,n)
+                            }
+                        }
+                        lease.fd.sync()
+                        unchanged()
+                        require(count>0L&&lease.length()==count&&(declared==null||declared==count)){
+                            "Incomplete publisher chapter; previous progress was kept."
+                        }
+                        admitParsing(count);lease.seek(0)
+                        val input=object:InputStream(){
+                            override fun read():Int{requireActive();return lease.read()}
+                            override fun read(bytes:ByteArray,offset:Int,length:Int):Int{
+                                requireActive();return lease.read(bytes,offset,length)
+                            }
+                        }
+                        // Jsoup reads its actual private source through the
+                        // same leased descriptor. No second descriptor can
+                        // release a process-level filesystem lock.
+                        input.buffered().use{Jsoup.parse(it,type.charset()?.name(),target)}
+                    }
+                }
+            }finally{spool.delete()}
             if(WebDiscovery.accessChallenge(document)||document.title().contains("Access denied",true)||
                 document.title().contains("403 Forbidden",true))throw IOException(ACCESS)
             requireActive()
@@ -148,7 +175,27 @@ internal class NovelChapterTransport(
         connection.headerFields.entries.filter{name.equals(it.key,true)}.flatMap{it.value}
 
     companion object{
-        internal const val BODY_LIMIT=6_000_000
+        private val cleaned=java.util.concurrent.atomic.AtomicBoolean(false)
+        private fun cleanupSpools(directory:File){
+            if(!cleaned.compareAndSet(false,true))return
+            val now=System.currentTimeMillis()
+            directory.listFiles()?.filter{it.isFile&&it.name.startsWith("reader-")&&it.name.endsWith(".part")&&
+                now-it.lastModified()>5L*60*1000L}?.forEach{file->
+                // Process death releases this exact temporary source
+                // lease. Never remove another current transfer's spool.
+                runCatching{RandomAccessFile(file,"rw").use{handle->handle.channel.tryLock()?.use{file.delete()}}}
+            }
+        }
+        internal fun availableHeap():Long=Runtime.getRuntime().let{runtime->
+            (runtime.maxMemory()-runtime.totalMemory()+runtime.freeMemory()).coerceAtLeast(0L)
+        }
+        internal fun admitParsing(bytes:Long){
+            // HTML DOM/node + decoded text overhead is charged against the
+            // actually available heap. There is no fixed file-size policy;
+            // a temporarily unavailable working set defers rather than
+            // returning a truncated document.
+            if(bytes<=0L||bytes>availableHeap()/16L)throw IOException("Chapter requires more currently available parsing memory")
+        }
         private val REDIRECTS=setOf(301,302,303,307,308)
         private const val ACCESS="The publisher blocked this EPUB download. Check website access on the saved route, then retry."
     }

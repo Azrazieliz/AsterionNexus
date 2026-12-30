@@ -70,9 +70,19 @@ internal object NexusComicDialogue {
     private data class Cut(val x:Boolean,val at:Int,val gap:Int,val observed:Boolean,val balance:Int)
     fun plan(blocks:List<Block>,language:String,stop:()->Boolean,
              divider:(Boolean,Int,Int,Int,Int)->Boolean):Plan {
-        require(language=="ja" || language=="ko")
+        require(language in setOf("ja","ko","zh"))
+        if(language!="zh")return directional(blocks,language=="ja",stop,divider)
+        // Chinese can use either horizontal reading direction in page
+        // geometry, including vertical traditional editions. A language
+        // declaration alone is not an observed panel reading direction.
+        val left=directional(blocks,false,stop,divider)
+        val right=directional(blocks,true,stop,divider)
+        return if(left.keys==right.keys&&left.confirmed&&right.confirmed)left
+        else left.copy(ambiguous=maxOf(1,left.ambiguous,right.ambiguous))
+    }
+    private fun directional(blocks:List<Block>,rtl:Boolean,stop:()->Boolean,
+                            divider:(Boolean,Int,Int,Int,Int)->Boolean):Plan{
         require(blocks.size<=10000 && blocks.distinctBy{it.key}.size==blocks.size)
-        val rtl=language=="ja"
         val output=ArrayList<String>(blocks.size)
         var gutters=0
         var ambiguous=0

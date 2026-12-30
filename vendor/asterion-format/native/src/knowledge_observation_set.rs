@@ -82,25 +82,44 @@ pub(super) fn index(brief:&str,b:&mut Budget<'_>,load:&mut impl WrittenReader)->
     let mut held=(count as u64).checked_mul(768).ok_or("E_LIMIT: observation root count")?;
     for i in 0..count{
         let mut words=BTreeSet::new();let mut fallback=BTreeSet::new();let mut scratch=0u64;
-        let scan=load.scan(i,b,&mut |_,_,line,b|{
-            b.charge((line.len()as u64).checked_mul(128).ok_or("E_LIMIT: lexical scan work")?,0)?;
-            let directive=line.trim_start().starts_with('@');
+        // Preserve an alphanumeric token across physical UTF-8 fragments.
+        // Oversize tokens remain one excluded token until a real separator;
+        // never turn their suffix into a new observation.
+        let mut token=String::new();let mut oversized=false;
+        let mut record=|term:&str,directive:bool,b:&mut Budget<'_>|->Result<()>{
             if directive&&!words.is_empty(){return Ok(())}
-            for token in line.split(|c:char|!c.is_alphanumeric()).filter(|s|(2..=48).contains(&s.len())){
-                b.check()?;let term=token.to_lowercase();if term.len()>48{continue}
-                if !directive&&words.is_empty()&&!fallback.is_empty(){
-                    fallback.clear();scratch=0;
+            if !(2..=48).contains(&term.len()){return Ok(())}
+            let term=term.to_lowercase();if term.len()>48{return Ok(())}
+            if !directive&&words.is_empty()&&!fallback.is_empty(){fallback.clear();scratch=0;}
+            let destination=if directive{&mut fallback}else{&mut words};
+            if destination.contains(&term){return Ok(())}
+            scratch=scratch.checked_add(384+term.len()as u64).ok_or("E_LIMIT: lexical scratch")?;
+            if held.checked_add(scratch).is_none_or(|n|n>b.limits.memory_bytes/8){
+                return Err("E_RESOURCE_EXHAUSTED: distinct lexical frontier".into())
+            }
+            b.check()?;destination.insert(term);Ok(())
+        };
+        let scan=load.scan(i,b,&mut |_,_,fragment,boundary,b|{
+            b.charge((fragment.len()as u64).checked_mul(128).ok_or("E_LIMIT: lexical scan work")?,0)?;
+            let directive=boundary.kind.directive();
+            for ch in fragment.chars(){
+                if ch.is_alphanumeric(){
+                    if !oversized{
+                        if token.len()+ch.len_utf8()>48{token.clear();oversized=true;}
+                        else{token.push(ch);}
+                    }
+                }else{
+                    if !oversized&&!token.is_empty(){record(&token,directive,b)?;}
+                    token.clear();oversized=false;
                 }
-                let destination=if directive{&mut fallback}else{&mut words};
-                if destination.contains(&term){continue}
-                scratch=scratch.checked_add(384+term.len()as u64).ok_or("E_LIMIT: lexical scratch")?;
-                if held.checked_add(scratch).is_none_or(|n|n>b.limits.memory_bytes/8){
-                    return Err("E_RESOURCE_EXHAUSTED: distinct lexical frontier".into())
-                }
-                destination.insert(term);
+            }
+            if boundary.line_end{
+                if !oversized&&!token.is_empty(){record(&token,directive,b)?;}
+                token.clear();oversized=false;
             }
             Ok(())
         })?;
+        drop(record);
         let root=scan.root;
         let mut fingerprint=Sha256::new();
         let fallback=if words.is_empty(){Some(fallback)}else{None};

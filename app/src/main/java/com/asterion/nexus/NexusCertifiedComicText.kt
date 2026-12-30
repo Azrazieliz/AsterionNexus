@@ -129,7 +129,7 @@ internal object NexusCertifiedComicText {
         }else{
             // Historical reports/unchanged English pages without an exact
             // retained source schedule have only a geometry proposal.
-            val plan=NexusComicDialogue.plan(groups.map{it.box},if(language=="ja")"ja" else "ko",stop){_,_,_,_,_->false}
+            val plan=NexusComicDialogue.plan(groups.map{it.box},if(language in setOf("ja","ko","zh"))checkNotNull(language)else "ko",stop){_,_,_,_,_->false}
             if(!plan.confirmed&&!(ownerOrder=="owner"&&groups.size==entries.size))return null
             val translatedOrder=retainedOrder.iterator()
             val found=plan.keys.map{key->if(checkNotNull(byKey[key]).replaced)checkNotNull(byKey[translatedOrder.next()])else checkNotNull(byKey[key])}

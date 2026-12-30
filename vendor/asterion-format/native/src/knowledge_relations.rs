@@ -9,30 +9,105 @@ use sha2::{Digest,Sha256};
 #[path="knowledge_observation_set.rs"]mod observations;
 #[path="knowledge_scene_language.rs"]mod scene_language;
 use observations::Mask;
-/// Exact document reader. The visitor always receives complete UTF-8 lines
-/// (including their original terminator) with absolute byte offsets. A
-/// successful scan certifies the complete original before its results may
-/// become source evidence. Text and physical-file routes use identical
-/// lexical, scene, semantic and contextual mechanisms.
+/// An exact independently authenticated original is observed through
+/// contiguous UTF-8 fragments. A processing fragment is not a new line,
+/// sentence, declaration or independent source. Directives may only be
+/// interpreted from a complete logical record; ordinary prose is streamed.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) enum WrittenKind{Leading,Prose,Directive,TypedDirective}
+impl WrittenKind{
+    pub(crate) fn directive(self)->bool{matches!(self,Self::Directive|Self::TypedDirective)}
+}
+#[derive(Clone,Copy,Debug)]
+pub(crate) struct WrittenBoundary{
+    pub(crate) line_start:u64,pub(crate) line_end:bool,pub(crate) kind:WrittenKind,
+}
 pub(crate) struct WrittenScan{pub(crate) root:String,pub(crate) bytes:u64}
+pub(crate) type WrittenVisitor<'a> = dyn FnMut(&str,u64,&str,WrittenBoundary,&mut Budget<'_>)->Result<()> + 'a;
 pub(crate) trait WrittenReader{
     fn count(&self)->usize;
-    fn scan(&mut self,i:usize,b:&mut Budget<'_>,visit:&mut dyn FnMut(&str,u64,&str,&mut Budget<'_>)->Result<()>)->Result<WrittenScan>;
+    fn scan(&mut self,i:usize,b:&mut Budget<'_>,visit:&mut WrittenVisitor<'_>)->Result<WrittenScan>;
+}
+/// Shared exact scanner. Ordinary fragments use a bounded processing
+/// window. A typed declaration is kept together under the real live
+/// memory grant; it is never split into invented partial propositions.
+pub(crate) fn scan_stream(input:&mut impl std::io::BufRead,sha:&str,bytes:u64,physical:bool,b:&mut Budget<'_>,
+                          visit:&mut WrittenVisitor<'_>)->Result<WrittenScan>{
+    let window=65536usize.min(usize::try_from(b.limits.memory_bytes/32)?);
+    if window<16{return Err("E_RESOURCE_EXHAUSTED: written UTF-8 processing workspace".into())}
+    let declaration=usize::try_from(b.limits.memory_bytes/8)?;
+    let mut full=Sha256::new();let mut buffer=Vec::<u8>::new();
+    let mut consumed=0u64;let mut emitted=0u64;let mut line_start=0u64;
+    let mut kind=WrittenKind::Leading;let mut nonblank=false;
+    let mut emit=|buffer:&mut Vec<u8>,end:bool,kind:&mut WrittenKind,emitted:&mut u64,
+                  line_start:u64,nonblank:&mut bool,b:&mut Budget<'_>|->Result<()>{
+        let mut valid=match std::str::from_utf8(buffer){
+            Ok(_)=>buffer.len(),
+            Err(e) if !end&&e.error_len().is_none()=>e.valid_up_to(),
+            Err(e)=>return Err(e.into()),
+        };
+        if *kind==WrittenKind::Leading{
+            let text=std::str::from_utf8(&buffer[..valid])?;
+            if let Some((at,ch))=text.char_indices().find(|(_,c)|!c.is_whitespace()){
+                if ch=='@'{
+                    let prefix=&text[at..];
+                    let typed=prefix.starts_with("@scene ")||prefix.starts_with("@semantic ");
+                    let undecided=!end&&!typed&&["@scene ","@semantic "].iter().any(|p|p.starts_with(prefix));
+                    if undecided{
+                        // Emit only already known leading whitespace while
+                        // retaining the short undecided directive prefix.
+                        if at==0{return Err("E_INVARIANT: incomplete written directive lookahead".into())}
+                        valid=at;
+                    }else{
+                        *nonblank=true;*kind=if typed{WrittenKind::TypedDirective}else{WrittenKind::Directive};
+                    }
+                }else{*nonblank=true;*kind=WrittenKind::Prose;}
+            }
+        }
+        if *kind==WrittenKind::TypedDirective&&!end{return Ok(())}
+        let text=std::str::from_utf8(&buffer[..valid])?;
+        if !text.is_empty()||end{
+            visit(sha,*emitted,text,WrittenBoundary{line_start,line_end:end,kind:*kind},b)?;
+            *emitted=emitted.checked_add(valid as u64).ok_or("E_LIMIT: exact written fragment extent")?;
+        }
+        buffer.drain(..valid);
+        if end&&buffer.capacity()>window.saturating_mul(2){buffer.shrink_to(window);}
+        Ok(())
+    };
+    loop{
+        b.check()?;
+        let chunk=input.fill_buf()?;if chunk.is_empty(){break}
+        let bound=if kind==WrittenKind::TypedDirective{declaration}else{window};
+        let room=bound.checked_sub(buffer.len()).filter(|n|*n>0)
+            .ok_or("E_RESOURCE_EXHAUSTED: one indivisible written declaration")?;
+        let available=room.min(chunk.len());
+        let n=chunk[..available].iter().position(|c|*c==b'\n').map_or(available,|i|i+1);
+        let newline=chunk[n-1]==b'\n';
+        consumed=consumed.checked_add(n as u64).filter(|n|*n<=bytes).ok_or("E_INTEGRITY: written source coverage")?;
+        b.charge(n as u64*8,if physical{n as u64}else{0})?;full.update(&chunk[..n]);buffer.try_reserve(n)?;buffer.extend_from_slice(&chunk[..n]);input.consume(n);
+        if newline{
+            emit(&mut buffer,true,&mut kind,&mut emitted,line_start,&mut nonblank,b)?;
+            line_start=emitted;kind=WrittenKind::Leading;
+        }else if buffer.len()>=bound{
+            emit(&mut buffer,false,&mut kind,&mut emitted,line_start,&mut nonblank,b)?;
+        }
+    }
+    if !buffer.is_empty()||emitted>line_start{
+        emit(&mut buffer,true,&mut kind,&mut emitted,line_start,&mut nonblank,b)?;
+    }
+    if !nonblank||consumed!=bytes||emitted!=bytes||!buffer.is_empty()||format!("{:x}",full.finalize())!=sha{
+        return Err("E_INTEGRITY: complete exact written source scan".into())
+    }
+    Ok(WrittenScan{root:sha.to_owned(),bytes})
 }
 pub(crate) struct InlineWritten<'a>(pub(crate) &'a [Value]);
 impl WrittenReader for InlineWritten<'_>{
     fn count(&self)->usize{self.0.len()}
-    fn scan(&mut self,i:usize,b:&mut Budget<'_>,visit:&mut dyn FnMut(&str,u64,&str,&mut Budget<'_>)->Result<()>)->Result<WrittenScan>{
+    fn scan(&mut self,i:usize,b:&mut Budget<'_>,visit:&mut WrittenVisitor<'_>)->Result<WrittenScan>{
         let row=self.0.get(i).ok_or("E_SCOPE: written source ordinal")?;
         let text=row["text"].as_str().filter(|s|!s.trim().is_empty()).ok_or("E_TYPE: exact written original")?;
         let sha=crate::operative::field(row,"sha256")?;
-        let mut offset=0u64;let mut full=Sha256::new();
-        for line in text.split_inclusive('\n'){
-            b.check()?;full.update(line.as_bytes());visit(sha,offset,line,b)?;
-            offset=offset.checked_add(line.len()as u64).ok_or("E_LIMIT: exact written offset")?;
-        }
-        if format!("{:x}",full.finalize())!=sha{return Err("E_INTEGRITY: exact written original changed".into())}
-        Ok(WrittenScan{root:sha.to_owned(),bytes:offset})
+        scan_stream(&mut std::io::Cursor::new(text.as_bytes()),sha,text.len()as u64,false,b,visit)
     }
 }
 
@@ -367,6 +442,35 @@ impl Guidance{
 fn spatial(originals:&[Value],b:&mut Budget<'_>)->Result<Value>{
     spatial_loaded(b,&mut InlineWritten(originals))
 }
+/// The conservative caption recognizer admits short simple sentences,
+/// not arbitrary suffixes of a long sentence. Carry only the exact
+/// still-eligible sentence and its pending whitespace over processing
+/// fragments; once too large for the existing grammar, abstain until a
+/// real sentence terminator. Never synthesize a new punctuation boundary.
+#[derive(Default)]
+struct CaptionStream{literal:String,white:String,white_bytes:usize,too_long:bool}
+impl CaptionStream{
+    fn finish(&mut self,question_or_exclamation:bool)->Option<(scene_language::Relation,bool)>{
+        let observed=if !self.too_long&&!question_or_exclamation{scene_language::caption(&self.literal)}else{None};
+        self.literal.clear();self.white.clear();self.white_bytes=0;self.too_long=false;observed
+    }
+    fn push(&mut self,ch:char)->Option<(scene_language::Relation,bool)>{
+        if matches!(ch,'.'|'!'|'?'){return self.finish(ch!='.')}
+        if self.too_long{return None}
+        if ch.is_whitespace(){
+            if !self.literal.is_empty(){
+                self.white_bytes=self.white_bytes.saturating_add(ch.len_utf8()).min(201);
+                if self.white_bytes<=200{self.white.push(ch);}
+            }
+            return None
+        }
+        if self.literal.len()+self.white_bytes+ch.len_utf8()>200{
+            self.too_long=true;self.literal.clear();self.white.clear();return None
+        }
+        self.literal.push_str(&self.white);self.white.clear();self.white_bytes=0;
+        self.literal.push(ch);None
+    }
+}
 fn spatial_loaded(b:&mut Budget<'_>,load:&mut impl WrittenReader)->Result<Value>{
     let count=load.count();
     type Edge=scene_language::Relation;
@@ -386,9 +490,12 @@ fn spatial_loaded(b:&mut Budget<'_>,load:&mut impl WrittenReader)->Result<Value>
         Ok(())
     };
     for i in 0..count{
-        load.scan(i,b,&mut |_,_,line,b|{
-            let line=line.trim();
-            if let Some(line)=line.strip_prefix("@scene "){
+        let mut caption=CaptionStream::default();
+        load.scan(i,b,&mut |_,_,line,boundary,b|{
+            if boundary.kind==WrittenKind::TypedDirective&&!boundary.line_end{return Err("E_INVARIANT: incomplete spatial declaration".into())}
+            if boundary.kind.directive(){
+                if boundary.kind==WrittenKind::TypedDirective{
+                if let Some(line)=line.trim().strip_prefix("@scene "){
                 let fields=line.split_whitespace().take(4).collect::<Vec<_>>();
                 if fields.len()!=3||!matches!(fields[1],"above"|"left"|"touch"|"inside"|"larger"|"focus")||
                     [fields[0],fields[2]].iter().any(|w|w.len()>32||
@@ -399,12 +506,15 @@ fn spatial_loaded(b:&mut Budget<'_>,load:&mut impl WrittenReader)->Result<Value>
                 if a==z{return Err("E_TYPE: identical spatial endpoints".into());}
                 if fields[1]=="touch"&&a>z{std::mem::swap(&mut a,&mut z);}
                 remember(i,(a,fields[1].into(),z),false,b)?;
-            }else if !line.starts_with('@'){
-                for sentence in line.split_inclusive(['.','!','?']){
-                    b.charge((sentence.len()as u64).saturating_mul(16).saturating_add(32),0)?;
-                    if let Some((edge,negative))=scene_language::caption(sentence){
-                        remember(i,edge,negative,b)?;
-                    }
+                }}
+                let _=caption.finish(true);
+            }else{
+                b.charge((line.len()as u64).saturating_mul(16).saturating_add(32),0)?;
+                for ch in line.chars(){
+                    if let Some((edge,negative))=caption.push(ch){remember(i,edge,negative,b)?;}
+                }
+                if boundary.line_end{
+                    if let Some((edge,negative))=caption.finish(false){remember(i,edge,negative,b)?;}
                 }
             }
             Ok(())
@@ -429,6 +539,59 @@ fn spatial_loaded(b:&mut Budget<'_>,load:&mut impl WrittenReader)->Result<Value>
 mod population_tests{
     use super::*;
     use std::sync::atomic::AtomicBool;
+    #[test]
+    fn fragments_preserve_long_logical_lines_utf8_and_indivisible_directive_offsets()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{memory_bytes:1<<16,work:50_000_000,..Default::default()},&cancel);
+        let first="星𐐀 alpha ".repeat(120000);
+        // A directive beginning after a fragment's long leading whitespace
+        // retains its logical-line origin, while ordinary prose remains
+        // bounded and an unknown @ remark needs no declaration allocation.
+        let prefix=" ".repeat(2046);
+        let typed=format!("{prefix}@semantic {{\"signatures\":{{}}}}\n");
+        let generic=format!("@notes {}\n","ignored ".repeat(10000));
+        let text=format!("{first}\n{typed}{generic}tail");
+        let sha=format!("{:x}",Sha256::digest(text.as_bytes()));
+        let mut joined=Vec::new();let mut declarations=Vec::new();let mut ends=0;let mut largest=0;
+        let scan=scan_stream(&mut std::io::BufReader::with_capacity(113,std::io::Cursor::new(text.as_bytes())),
+            &sha,text.len()as u64,true,&mut b,&mut |_,offset,fragment,edge,_|{
+                assert_eq!(offset,joined.len()as u64);
+                joined.extend_from_slice(fragment.as_bytes());
+                if edge.kind==WrittenKind::TypedDirective{
+                    assert!(edge.line_end&&fragment.trim().starts_with("@semantic "));
+                    declarations.push(edge.line_start);
+                }else{largest=largest.max(fragment.len());}
+                if edge.line_end{ends+=1;}Ok(())
+            })?;
+        assert_eq!(scan.bytes,text.len()as u64);assert_eq!(joined,text.as_bytes());
+        assert_eq!(ends,4);assert_eq!(declarations,vec![first.len()as u64+1]);assert!(largest<=2048);
+        Ok(())
+    }
+    #[test]
+    fn exact_lexical_tokens_cross_fragments_without_suffix_invention()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{memory_bytes:1<<16,work:50_000_000,..Default::default()},&cancel);
+        let texts=[
+            format!("{}boundaryword {} alpha"," ".repeat(2043),"x".repeat(4099)),
+            format!("{}boundaryword {} beta"," ".repeat(2046),"x".repeat(4099)),
+            "unrelated gamma".to_owned(),
+        ];
+        let rows=texts.map(|text|json!({"sha256":format!("{:x}",Sha256::digest(text.as_bytes())),"text":text}));
+        let (_,words,_)=observations::index("boundaryword",&mut b,&mut InlineWritten(&rows))?;
+        assert_eq!(words,vec![("boundaryword".into(),vec![0,1])]);Ok(())
+    }
+    #[test]
+    fn spatial_caption_cannot_be_invented_at_a_physical_fragment_boundary()->Result<()>{
+        let mut state=CaptionStream::default();let mut observed=Vec::new();
+        let long=format!("{} The false is above the target. The lantern is above the arch. Another question?", "long ".repeat(50000));
+        for part in long.as_bytes().chunks(37){
+            let text=std::str::from_utf8(part)?;
+            for ch in text.chars(){if let Some(value)=state.push(ch){observed.push(value);}}
+        }
+        if let Some(value)=state.finish(false){observed.push(value);}
+        assert_eq!(observed,vec![(("lantern".into(),"above".into(),"arch".into()),false)]);
+        Ok(())
+    }
     #[test]
     fn ordinary_captions_vote_for_geometry_and_withhold_negated_relations()->Result<()>{
         let cancel=AtomicBool::new(false);

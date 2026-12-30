@@ -114,6 +114,8 @@ internal object NexusMediaPreviews {
                 ?: (if(NexusTextPagePreview.supports(path))com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,com.openlocal.office.core.FgDerivedPreviewCache.cloudPreparedIdentity(scope,path,objectId,size,modified,com.openlocal.office.core.FgTextPagePreview.KIND,known))else null)
                 ?: (if(cacheKind(path,book)=="audio-cover"&&known!=null)com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,
                     com.openlocal.office.core.FgDerivedPreviewCache.cloudPreparedIdentity(scope,path,objectId,size,modified,com.openlocal.office.core.FgAudioSignalPreview.KIND,known))else null)
+                ?: (if(path.endsWith(".glb",true)&&known!=null)com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,
+                    com.openlocal.office.core.FgDerivedPreviewCache.cloudPreparedIdentity(scope,path,objectId,size,modified,NexusFilamentPreview.STATIC_GEOMETRY_KIND,known))else null)
                 ?: if(known!=null||cacheKind(path,book)!="visible")null else com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,
                     com.openlocal.office.core.FgDerivedPreviewCache.cloudIdentity(scope,path,objectId,size,modified,"server-only"))
             if(!FgTeraboxClient.scopeActive(context,scope))return null
@@ -154,6 +156,8 @@ internal object NexusMediaPreviews {
                 ?: (if(NexusTextPagePreview.supports(file.path))com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,com.openlocal.office.core.FgDerivedPreviewCache.cloudPreparedIdentity(file.scope,file.path,selected.objectId,selected.size,selected.modified,com.openlocal.office.core.FgTextPagePreview.KIND,checksum))else null)
                 ?: (if(cacheKind(file.path,book)=="audio-cover"&&checksum!=null)com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,
                     com.openlocal.office.core.FgDerivedPreviewCache.cloudPreparedIdentity(file.scope,file.path,selected.objectId,selected.size,selected.modified,com.openlocal.office.core.FgAudioSignalPreview.KIND,checksum))else null)
+                ?: (if(file.path.endsWith(".glb",true)&&checksum!=null)com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,
+                    com.openlocal.office.core.FgDerivedPreviewCache.cloudPreparedIdentity(file.scope,file.path,selected.objectId,selected.size,selected.modified,NexusFilamentPreview.STATIC_GEOMETRY_KIND,checksum))else null)
                 ?: if(checksum!=null||cacheKind(file.path,book)!="visible")null else com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,
                     com.openlocal.office.core.FgDerivedPreviewCache.cloudIdentity(file.scope,file.path,
                         selected.objectId,selected.size,selected.modified,"server-only"))

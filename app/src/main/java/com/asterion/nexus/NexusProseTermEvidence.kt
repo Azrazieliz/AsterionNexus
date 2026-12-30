@@ -55,7 +55,7 @@ internal object NexusProseTermEvidence {
      * different target wording for an identical source is retained to oppose
      * an otherwise misleading recurrence. */
     fun observe(db:SQLiteDatabase,run:String,language:String,source:String,target:String,origin:String,stop:()->Boolean){
-        active(stop);require(db.inTransaction()&&language in setOf("ja","ko"))
+        active(stop);require(db.inTransaction()&&language in setOf("ja","ko","zh"))
         require(origin in setOf("native-complete","owner-wording","approved-exact-term","retained-complete"))
         val anchors=sourceAnchors(source);val targetWords=words(target)
         if(anchors.isEmpty()||targetWords.isEmpty())return

@@ -563,10 +563,14 @@ tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(requir
 val requireTranslationReleaseModels = tasks.register("requireTranslationReleaseModels") {
     doLast {
         val root = file("src/main/assets/translation-models")
-        val revisions = mapOf(
+        val revisions = linkedMapOf(
             "ja" to "1a906cfaaf7c8f4193f67f5885c082aa6dbd9d16",
             "ko" to "d9fa1ac6008242100fecb4fff9b0a5917a1be81f"
         )
+        // Existing JA/KO release remains independent of the optional
+        // Chinese candidate; if actually packaged, it must pass the same
+        // pinned artifact and reference-smoke gate.
+        if(root.resolve("zh").exists())revisions["zh"]="6540b5e5f5d78a277bc7de2b566362a61b772103"
         for ((language, revision) in revisions) {
             val model = root.resolve(language)
             val manifest = model.resolve("manifest.json")
@@ -574,6 +578,10 @@ val requireTranslationReleaseModels = tasks.register("requireTranslationReleaseM
             val descriptor = manifest.readText()
             require(descriptor.contains(revision) && descriptor.contains("\"reference_smoke_passed\": true")) {
                 "Translation model validation missing: $language"
+            }
+            if(language=="zh")require(descriptor.contains("\"repo\": \"Xenova/m2m100_418M\"")&&
+                descriptor.contains("\"decode_policy\": \"beam4-m2m100-v1\"")&&descriptor.contains("\"precision\": \"int8\"")){
+                "Optional Chinese model provenance missing"
             }
             for (name in listOf("encoder.onnx","decoder.onnx","source.spm","target.spm","vocab.json","config.json")) {
                 val asset = model.resolve(name)

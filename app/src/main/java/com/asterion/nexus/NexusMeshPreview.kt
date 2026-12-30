@@ -57,7 +57,7 @@ internal object NexusMeshPreview {
      * normalized coordinates, default pitch/yaw and two-sided diffuse
      * lighting as NexusMeshActivity are used, without an Activity or shared
      * EGL lifecycle. No triangle sampling or partial rendering. */
-    private fun raster(mesh:NexusMesh):Bitmap{
+    internal fun raster(mesh:NexusMesh):Bitmap{
         // The costly case is a dense overlapping mesh. Adapt the preview
         // resolution to face count, retaining every actual triangle.
         // Ordinary low-poly models keep the full thumbnail resolution.

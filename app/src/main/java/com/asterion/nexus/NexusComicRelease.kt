@@ -27,7 +27,7 @@ internal object NexusComicRelease {
         JOIN comic_acceptance c ON c.source_sha=t.source_sha AND c.draft_sha=t.draft
             AND c.revision=t.revision AND c.source_location=t.source_location
             AND c.draft_location=t.draft_location
-        WHERE t.draft=? AND j.language IN ('ja','ko') AND j.run_token IS NULL
+        WHERE t.draft=? AND j.language IN ('ja','ko','zh') AND j.run_token IS NULL
             AND c.page=-1 AND c.kind='accepted' AND c.letters>0
             AND c.id=(SELECT MAX(id) FROM comic_acceptance WHERE draft_sha=t.draft)
             AND (${NexusTranslationQueue.REVIEW_DECISION})='lettering' LIMIT 2"""
