@@ -4,6 +4,10 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import android.media.MediaExtractor
 import com.azrael.galleryflow.OriginalPayloadVerifier
+import com.azrael.galleryflow.GalleryRangePolicy
+import com.azrael.galleryflow.GalleryV11RangePin
+import com.azrael.galleryflow.GalleryV11RangePolicy
+import com.azrael.galleryflow.MediaKind
 import com.azrael.pixivdumpsync.PixivApi
 import com.azrael.pixivdumpsync.SessionStore
 import com.azrael.pixivdumpsync.XOriginalPhotoSelection
@@ -14,6 +18,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InterruptedIOException
+import java.io.RandomAccessFile
 import java.net.URI
 import java.net.URLEncoder
 import java.security.MessageDigest
@@ -878,77 +883,225 @@ internal object NexusDownloadV11Artworks:NexusDownloadV11Contract.Adapter {
         val allowed=if(providerPixiv) ::pixivCdn else ::xCdn
         var address=urlAddress(member.url,allowed).toString()
         val origin=if(providerPixiv)pixivOrigin else xOrigin
-        val route=NetworkRoute.bindAcquisition(context,origin,address)
         val part=File(destination.parentFile,destination.name+".part")
         val sidecar=File(destination.parentFile,destination.name+".http-resume")
+        val received=File(destination.parentFile,destination.name+".http-received")
         destination.parentFile?.mkdirs()
-        require(part.canonicalFile==part.absoluteFile&&sidecar.canonicalFile==sidecar.absoluteFile)
-        val saved=runCatching{JSONObject(sidecar.readText())}.getOrNull()
-        val etag=saved?.optString("etag")?.takeIf{it.isNotBlank()&&!it.startsWith("W/")&&saved.optString("url")==member.url&&part.isFile}
-        var offset=if(etag==null)0L else part.length()
-        val knownTotal=saved?.optLong("total",-1L)?:-1L
-        if(knownTotal>0&&part.length()==knownTotal&&offset==knownTotal){
-            validate(part,member.mime,stop)
-            member.sha256?.let{require(fileDigest(part,stop)==it)}
-            if(member.method=="pixiv-ugoira")validateAnimation(part,JSONObject(member.metadata).getJSONArray("frames"),stop)
-            java.nio.file.Files.move(part.toPath(),destination.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-            sidecar.delete();return destination
+        require(listOf(destination,part,sidecar,received).all{it.canonicalFile==it.absoluteFile})
+        val binding=digest(JSONObject().put("source",source.id).put("work",work.id).put("edition",work.edition)
+            .put("member",member.id).put("url",member.url).put("method",member.method).put("metadata",member.metadata)
+            .put("mime",member.mime).put("bytes",member.bytes?:JSONObject.NULL).put("sha256",member.sha256?:JSONObject.NULL)
+            .put("account",if(providerPixiv)JSONObject(work.metadata).getString("account")else JSONObject.NULL).toString())
+        val declaredSha=GalleryV11RangePolicy.digest(member.sha256)
+        val declaredBytes=member.bytes?.takeIf{it>0}
+        val wholeSha=declaredSha?.takeIf{declaredBytes!=null}
+        fun read(file:File)=runCatching{JSONObject(android.util.AtomicFile(file).readFully().toString(Charsets.UTF_8))}.getOrNull()
+        fun write(file:File,row:JSONObject){
+            val atomic=android.util.AtomicFile(file);val out=atomic.startWrite()
+            try{out.write(row.toString().toByteArray(Charsets.UTF_8));atomic.finishWrite(out)}
+            catch(e:Throwable){atomic.failWrite(out);throw e}
         }
-        var tries=0
+        fun writePin(pin:GalleryV11RangePin,sha:String){
+            write(sidecar,JSONObject().put("schema","nexus-artwork-range/2").put("binding",binding)
+                .put("offset",pin.offset).put("total",pin.total).put("urlHash",pin.urlHash)
+                .put("etag",pin.etag?:JSONObject.NULL).put("wholeSha256",pin.wholeSha256?:JSONObject.NULL).put("sha256",sha))
+        }
+        fun readPrefix(file:File,extent:Long):MessageDigest{
+            require(extent>=0&&extent<=file.length())
+            val md=MessageDigest.getInstance("SHA-256")
+            file.inputStream().buffered().use{input->
+                val buffer=ByteArray(256*1024);var remaining=extent
+                while(remaining>0){
+                    active(stop);val n=input.read(buffer,0,minOf(buffer.size.toLong(),remaining).toInt())
+                    if(n<=0)throw IOException("Artwork prefix changed during verification")
+                    md.update(buffer,0,n);remaining-=n
+                }
+            }
+            return md
+        }
+        fun cloneHash(md:MessageDigest):String?=runCatching{p.hex((md.clone() as MessageDigest).digest())}.getOrNull()
+        fun currentOwner(){
+            active(stop)
+            if(providerPixiv)require(owner(context)==JSONObject(work.metadata).getString("account")){"Pixiv account changed; acquisition retained pending"}
+        }
+        fun verified(file:File,sha:String):File{
+            require(file.isFile&&file.length()>0)
+            member.bytes?.let{require(it==file.length()){"Artwork original differs from selected extent"}}
+            if(member.sha256!=null&&!member.sha256.equals(sha,true)){
+                // The provider's declared complete digest is authoritative.
+                // Only disposable private transfer bytes may be discarded.
+                if(file==part){
+                    android.util.AtomicFile(sidecar).delete();android.util.AtomicFile(received).delete();part.delete()
+                }
+                throw IOException("Artwork original differs from selected checksum")
+            }
+            validate(file,member.mime,stop)
+            if(member.method=="pixiv-ugoira")validateAnimation(file,JSONObject(member.metadata).getJSONArray("frames"),stop)
+            currentOwner()
+            if(file==part){
+                require(!destination.exists()){"Existing destination is not a writable transfer stage"}
+                // Receipt survives rename and later runtime staging. A crash
+                // after HTTP EOF or after this move never repeats delivery.
+                write(received,JSONObject().put("binding",binding).put("bytes",part.length()).put("sha256",sha))
+                java.nio.file.Files.move(part.toPath(),destination.toPath())
+            }
+            android.util.AtomicFile(sidecar).delete()
+            return destination
+        }
+        // Completed body/move receipt binds the exact acquisition and SHA.
+        // Old size-only receipts never become complete originals by assertion.
+        val completed=read(received)
+        val complete=if(destination.isFile)destination else part.takeIf{it.isFile}
+        if(complete!=null){
+            val receiptSha=completed?.takeIf{it.optString("binding")==binding&&it.optLong("bytes")==complete.length()}
+                ?.optString("sha256")?.let(GalleryV11RangePolicy::digest)
+            val exact=wholeSha?.takeIf{declaredBytes==complete.length()}
+            if(receiptSha!=null||exact!=null){
+                val sha=fileDigest(complete,stop)
+                if(exact!=null&&sha==exact||exact==null&&receiptSha!=null&&sha==receiptSha)return verified(complete,sha)
+            }
+            if(complete==destination)throw IOException("Existing artwork destination lacks exact completion evidence")
+        }
+        android.util.AtomicFile(received).delete()
+        val route=NetworkRoute.bindAcquisition(context,origin,address)
+        val saved=read(sidecar)
+        var rolling:MessageDigest?=null
+        var prefixSeal:String?=null
+        var pin=saved?.takeIf{part.isFile&&it.optString("schema")=="nexus-artwork-range/2"&&it.optString("binding")==binding&&
+            it.optLong("offset") in 1L..part.length()}?.let{row->
+            val tag=row.optString("etag").takeUnless{row.isNull("etag")||it.isBlank()}
+            val sha=GalleryV11RangePolicy.digest(row.optString("wholeSha256").takeUnless{row.isNull("wholeSha256")})
+            val retained=GalleryV11RangePin(row.optLong("offset"),row.optLong("total"),tag,row.optString("urlHash"),sha)
+            if(!GalleryV11RangePolicy.valid(retained)||retained.offset<=0||
+                (declaredBytes!=null&&retained.total!=declaredBytes)||(sha!=null&&sha!=wholeSha))null
+            else{
+                val md=readPrefix(part,retained.offset)
+                val cloned=cloneHash(md)
+                val observed=cloned?:p.hex(md.digest())
+                if(observed!=row.optString("sha256"))null else{
+                    rolling=if(cloned!=null)md else readPrefix(part,retained.offset)
+                    prefixSeal=observed
+                    RandomAccessFile(part,"rw").use{out->out.setLength(retained.offset);out.fd.sync()}
+                    retained
+                }
+            }
+        }
+        // Each independently authorized range progresses as its own HTTP
+        // request. The redirect bound is per request, not a file-size cap.
+        var redirects=0
+        var restarted=false
         while(true){
-            active(stop);route.requireSameRoute(address)
-            if(providerPixiv)require(owner(context)==JSONObject(work.metadata).getString("account"))
+            currentOwner();route.requireSameRoute(address)
+            val requested=GalleryV11RangePolicy.atTarget(pin,address)
             val connection=route.open(address)
             try{
                 connection.instanceFollowRedirects=false;connection.connectTimeout=15000;connection.readTimeout=30000
                 connection.setRequestProperty("Referer",JSONObject(work.metadata).getString("url"))
                 connection.setRequestProperty("User-Agent","Asterion Nexus")
                 connection.setRequestProperty("Accept-Encoding","identity")
-                if(offset>0){connection.setRequestProperty("Range","bytes=$offset-");connection.setRequestProperty("If-Range",etag)}
-                val status=connection.responseCode;active(stop)
+                if(requested!=null){
+                    connection.setRequestProperty("Range","bytes=${requested.offset}-")
+                    requested.etag?.let{connection.setRequestProperty("If-Range",it)}
+                }
+                val status=connection.responseCode;currentOwner()
                 if(status in 300..399){
-                    require(++tries<=8){"Original media redirect loop"}
+                    require(++redirects<=8){"Original media redirect loop"}
                     address=urlAddress(URI(address).resolve(connection.getHeaderField("Location")?:throw IOException("Missing media redirect")).toString(),allowed).toString()
                     continue
                 }
-                if(status==416&&offset>0){
-                    offset=0;sidecar.delete();continue
+                val range=connection.getHeaderField("Content-Range")
+                val encoding=connection.getHeaderField("Content-Encoding")
+                require(GalleryRangePolicy.identityEncoding(encoding)){"Artwork original response is not identity encoded"}
+                val length=connection.getHeaderFieldLong("Content-Length",-1L)
+                val tag=connection.getHeaderField("ETag")
+                val window=requested?.let{GalleryV11RangePolicy.window(it,status,tag,address,range,length,encoding)}
+                if(requested!=null&&!restarted&&(status==416||status==206&&window==null)){
+                    restarted=true;pin=null;rolling=null;prefixSeal=null
+                    android.util.AtomicFile(sidecar).delete()
+                    continue
                 }
-                if(status!=200&&status!=206)throw IOException("Artwork original HTTP $status")
-                var responseTotal:Long?=null
-                if(status==206){
-                    val match=Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+)").matchEntire(connection.getHeaderField("Content-Range").orEmpty())
-                        ?:throw IOException("Original partial extent unavailable")
-                    val start=match.groupValues[1].toLong();val end=match.groupValues[2].toLong();val total=match.groupValues[3].toLong()
-                    if(start!=offset||end!=total-1||connection.getHeaderField("ETag")!=etag){
-                        offset=0;sidecar.delete();continue
+                if(status!=200&&window==null)throw IOException("Artwork original HTTP $status or unproved range")
+                val append=window!=null
+                if(status==200&&range!=null)throw IOException("Full artwork unexpectedly carries a partial range")
+                val total=if(append)checkNotNull(requested).total else declaredBytes?:length.takeIf{it>0}
+                if(total!=null&&length>=0&&status==200)require(length==total)
+                val begin=window?.begin?:0L
+                val end=window?.endExclusive?:total
+                val validator=if(append)requested else total?.let{extent->
+                    val strong=tag?.takeIf(GalleryRangePolicy::strong)
+                    val exact=wholeSha?.takeIf{declaredBytes==extent}
+                    GalleryV11RangePin(0L,extent,strong,GalleryRangePolicy.hash(address),exact).takeIf{
+                        GalleryV11RangePolicy.valid(it)&&(exact!=null||length==extent)
                     }
-                    responseTotal=total;member.bytes?.let{require(it==total)}
-                }else{offset=0}
-                val expected=connection.getHeaderFieldLong("Content-Length",-1L)
-                val actualEtag=connection.getHeaderField("ETag")
-                if(!actualEtag.isNullOrBlank()&&!actualEtag.startsWith("W/")){
-                    sidecar.writeText(JSONObject().put("url",member.url).put("etag",actualEtag)
-                        .put("total",responseTotal?:expected).toString())
-                }else sidecar.delete()
-                var written=0L
-                connection.inputStream.use{input->FileOutputStream(part,offset>0).use{output->
-                    val buffer=ByteArray(131072)
-                    while(true){active(stop);route.checkCurrent()
-                        if(providerPixiv)require(owner(context)==JSONObject(work.metadata).getString("account"))
-                        val n=input.read(buffer);if(n<0)break;if(n==0)continue
-                        if(NexusPhoneBudget.spendable(part.parentFile?:error("Missing temporary folder"))<n)throw IOException("Insufficient private staging space")
-                        output.write(buffer,0,n);written=Math.addExact(written,n.toLong())
-                        if(expected>=0&&written>expected)throw IOException("Original exceeded declared extent")
-                    };output.fd.sync()
-                }}
-                require(expected<0||written==expected){"Original download is incomplete"}
-                member.bytes?.let{require(part.length()==it)}
-                member.sha256?.let{require(fileDigest(part,stop)==it)}
-                validate(part,member.mime,stop)
-                if(member.method=="pixiv-ugoira")validateAnimation(part,JSONObject(member.metadata).getJSONArray("frames"),stop)
-                java.nio.file.Files.move(part.toPath(),destination.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-                sidecar.delete();return destination
+                }
+                if(total!=null)GalleryRangePolicy.requireSpace(part.parentFile!!.usableSpace,total-begin,if(append)0L else part.length())
+                connection.inputStream.buffered().use{input->
+                    if(!append){
+                        // A server ignoring Range must prove a real
+                        // replacement before discarding old staged bytes.
+                        val kind=when{
+                            member.mime.startsWith("image/")->MediaKind.IMAGE
+                            member.mime.startsWith("video/")->MediaKind.VIDEO
+                            member.mime=="application/zip"->MediaKind.ARCHIVE
+                            else->throw IOException("Unsupported direct artwork original format")
+                        }
+                        GalleryRangePolicy.replacementPrefix(input,total?:-1L,kind,null){currentOwner();route.checkCurrent()}
+                        android.util.AtomicFile(sidecar).delete()
+                    }
+                    RandomAccessFile(part,"rw").use{out->
+                        if(!append)out.setLength(0)
+                        out.seek(begin)
+                        val running=if(append)checkNotNull(rolling)else MessageDigest.getInstance("SHA-256")
+                        val initialSeal=if(append)checkNotNull(prefixSeal)else null
+                        var bytes=begin;var sealed=begin;var checkpointedSha=initialSeal;var malformed=false
+                        fun checkpoint(completeWindow:Boolean=false){
+                            val v=validator?:return
+                            if(bytes<=sealed||bytes>=v.total)return
+                            val hash=cloneHash(running)?:if(completeWindow){
+                                out.fd.sync();p.hex(readPrefix(part,bytes).digest())
+                            }else return
+                            out.fd.sync();writePin(v.copy(offset=bytes),hash);sealed=bytes;checkpointedSha=hash
+                        }
+                        fun reject(message:String):Nothing{
+                            malformed=true
+                            if(append){
+                                out.setLength(begin);out.fd.sync()
+                                writePin(checkNotNull(requested),checkNotNull(initialSeal))
+                            }else android.util.AtomicFile(sidecar).delete()
+                            throw IOException(message)
+                        }
+                        try{
+                            val buffer=ByteArray(256*1024)
+                            while(true){
+                                currentOwner();route.checkCurrent()
+                                val n=input.read(buffer);if(n<0)break;if(n==0)continue
+                                if(NexusPhoneBudget.spendable(part.parentFile?:error("Missing temporary folder"))<n)
+                                    throw IOException("Insufficient private staging space")
+                                val next=Math.addExact(bytes,n.toLong())
+                                if(end!=null&&next>end)reject("Artwork exceeds its proven HTTP interval")
+                                out.write(buffer,0,n);running.update(buffer,0,n);bytes=next
+                                if(bytes-sealed>=8L*1024*1024)checkpoint()
+                            }
+                            out.fd.sync()
+                            if(bytes<=begin||end!=null&&bytes!=end)reject("Artwork ended before its proven HTTP interval")
+                            if(total!=null&&bytes<total){
+                                require(append&&validator!=null)
+                                checkpoint(completeWindow=true)
+                                require(sealed==bytes){"Bounded artwork range could not be sealed"}
+                                pin=checkNotNull(validator).copy(offset=bytes);rolling=running;prefixSeal=checkNotNull(checkpointedSha)
+                                redirects=0
+                            }else{
+                                val sha=p.hex(running.digest());sealed=bytes
+                                write(received,JSONObject().put("binding",binding).put("bytes",bytes).put("sha256",sha))
+                                currentOwner();route.checkCurrent()
+                                return verified(part,sha)
+                            }
+                        }catch(e:java.net.ProtocolException){
+                            if(!stop()&&!Thread.currentThread().isInterrupted)reject("Artwork violated its proven HTTP interval")
+                            throw e
+                        }finally{if(!malformed)checkpoint()}
+                    }
+                }
             }finally{connection.disconnect()}
         }
     }

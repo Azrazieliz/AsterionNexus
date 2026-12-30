@@ -105,7 +105,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private boolean indexedPlain,indexedDocument;
     private long indexedPlainLocation;
     private NexusRegistry.RemoteLocation indexedPlainRemote;
-    private final java.util.concurrent.atomic.AtomicReference<NexusSpreadsheetStream> spreadsheet=new java.util.concurrent.atomic.AtomicReference<>();
+    private final java.util.concurrent.atomic.AtomicReference<NexusSpreadsheetReading> spreadsheet=new java.util.concurrent.atomic.AtomicReference<>();
     private final java.util.concurrent.atomic.AtomicReference<NexusZipBrowser> zipBrowser=new java.util.concurrent.atomic.AtomicReference<>();
      private int layoutMode=0;
     private volatile int renderGeneration=0;
@@ -228,6 +228,10 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         else if("application/vnd.openxmlformats-officedocument.wordprocessingml.document".equals(type)
                 ||path.endsWith(".docx"))mode=3;
         else if("application/epub+zip".equals(type))mode=0;
+        // Old exact ODS FTS hits address the existing native text
+        // projection rather than grid page ordinals. Keep that contract
+        // while ordinary ODS opening now uses the actual worksheet cells.
+        else if(NexusSpreadsheet.ods(type,title)&&getIntent().hasExtra("nexus_private_text_query"))mode=4;
         else if(NexusSpreadsheet.supported(type,title))mode=7;
         else if(NexusFileOpen.zipReader(type))mode=2;
         else if("text/plain".equals(type)||NexusOfficeDocuments.readable(type,title))mode=4;
@@ -1022,13 +1026,34 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             } else if(mode==7){
                 String title=getIntent().getStringExtra("title");
                 boolean csv="text/csv".equals(getIntent().getType())||(title!=null&&title.toLowerCase(java.util.Locale.ROOT).endsWith(".csv"));
+                boolean ods=NexusSpreadsheet.ods(NexusFileOpen.resolveMime(getIntent().getType(),title),title);
                 long expected=selectedDocumentLength();
-                NexusSpreadsheetStream opened=csv?NexusSpreadsheetStream.csv(this,selectedDocumentStream(),expected):
-                    NexusSpreadsheetStream.workbook(this,selectedDocumentDescriptor(),expected,this::selectedDocumentStream);
-                if(readerClosed||Thread.currentThread().isInterrupted()){opened.close();return;}
-                NexusSpreadsheetStream old=spreadsheet.getAndSet(opened);if(old!=null)old.close();
-                if(readerClosed||Thread.currentThread().isInterrupted()){closeSpreadsheet();return;}
-                verifyOriginalRevision();verifyPageScope();count=opened.count();
+                NexusSpreadsheetReading opened=null;
+                try{
+                    opened=ods?NexusOdsGrid.open(this,selectedDocumentDescriptor(),expected,this::selectedDocumentStream):
+                        csv?NexusSpreadsheetStream.csv(this,selectedDocumentStream(),expected):
+                        NexusSpreadsheetStream.workbook(this,selectedDocumentDescriptor(),expected,this::selectedDocumentStream);
+                }catch(NexusOdsGrid.UnsupportedLayout unsupported){
+                    // A specialized ODF layout not represented by the
+                    // coordinate reader retains its previous passive text
+                    // route. Integrity or resource failures do not fallback.
+                    NexusOfficeTextStream passive=NexusOfficeTextStream.open(this,selectedDocumentDescriptor(),expected,this::selectedDocumentStream,"ods");
+                    if(readerClosed||Thread.currentThread().isInterrupted()){passive.close();return;}
+                    NexusOfficeTextStream prior=officeTextFlow.getAndSet(passive);if(prior!=null)prior.close();
+                    if(readerClosed||Thread.currentThread().isInterrupted()){closeOfficeText();return;}
+                    mode=4;indexedPlain=false;indexedDocument=false;indexedPlainLocation=0;indexedPlainRemote=null;
+                    plainText=null;count=passive.count();
+                }
+                if(opened!=null){
+                    if(readerClosed||Thread.currentThread().isInterrupted()){opened.close();return;}
+                    NexusSpreadsheetReading old=spreadsheet.getAndSet(opened);if(old!=null)old.close();
+                    if(readerClosed||Thread.currentThread().isInterrupted()){closeSpreadsheet();return;}
+                    // Do not reapply old ODS text offsets to unrelated grid
+                    // page coordinates or overwrite the existing text position.
+                    if(ods)sourceKey=NexusOriginalStore.sourceKey("ods-grid/1:"+sourceKey);
+                    count=opened.count();
+                }
+                verifyOriginalRevision();verifyPageScope();
             } else if(mode==4){
                 indexedPlain=false;indexedDocument=false;indexedPlainLocation=0;indexedPlainRemote=null;
                 final int memoryLimit=24*1024*1024;
@@ -1444,9 +1469,9 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     }
     private void closeZip(){NexusZipBrowser opened=zipBrowser.getAndSet(null);if(opened!=null)try{opened.close();}catch(IOException ignored){}}
     private void closeOfficeText(){NexusOfficeTextStream opened=officeTextFlow.getAndSet(null);if(opened!=null)try{opened.close();}catch(IOException ignored){}}
-    private String spreadsheetLabel(int index){NexusSpreadsheetStream opened=spreadsheet.get();return opened==null?"":opened.label(index);}
+    private String spreadsheetLabel(int index){NexusSpreadsheetReading opened=spreadsheet.get();return opened==null?"":opened.label(index);}
     private void closeSpreadsheet(){
-        NexusSpreadsheetStream opened=spreadsheet.getAndSet(null);if(opened!=null)try{opened.close();}catch(IOException ignored){}
+        NexusSpreadsheetReading opened=spreadsheet.getAndSet(null);if(opened!=null)try{opened.close();}catch(IOException ignored){}
     }
     private void closeWord(){
         WordFlow opened=wordFlow.getAndSet(null);
@@ -1704,10 +1729,10 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         return writing==null?null:writing.identity();
     }
 
-    /** Worker-only; resolve this exact local receipt, never search or acquire an original. */
+    /** Worker-only; exact generated receipt and custody facts, no original read. */
     private NexusGeneratedWritingBinding observeGeneratedWriting(){
         try{
-            return NexusIntegratedResults.INSTANCE.resolve(getApplicationContext(),source).getFirst().writingReaderBinding();
+            return NexusGeneratedCloudResult.metadata(getApplicationContext(),source).writingReaderBinding();
         }catch(Exception unavailable){return null;}
     }
 
@@ -1979,8 +2004,9 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     listing.append("</body></html>");
                     showHtml(listing.toString(),"https://fg-assets.invalid/",index,generation);
                 } else if(mode==7){
-                    NexusSpreadsheetStream opened=spreadsheet.get();if(opened==null)throw new IOException("Spreadsheet is closed");
-                    showHtml(opened.html(index),"https://fg-assets.invalid/",index,generation);
+                    NexusSpreadsheetReading opened=spreadsheet.get();if(opened==null)throw new IOException("Spreadsheet is closed");
+                    String html=opened.html(index);verifyOriginalRevision();verifyPageScope();
+                    showHtml(html,"https://fg-assets.invalid/",index,generation);
                 } else if(mode==4){
                     String page;NexusOfficeTextStream office=officeTextFlow.get();
                     if(office!=null){page=office.page(index);verifyOriginalRevision();verifyPageScope();}

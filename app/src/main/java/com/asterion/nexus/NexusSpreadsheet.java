@@ -12,6 +12,7 @@ import org.xml.sax.helpers.DefaultHandler;
 /** Read-only spreadsheet adapter. Actual cells, coordinates and workbook
  * relationship order are preserved. No macros, formulas or external links run. */
 public final class NexusSpreadsheet {
+    public static final String ODS="application/vnd.oasis.opendocument.spreadsheet";
     public static final String XLSX="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     private static final int MAX_XML=16*1024*1024, MAX_TOTAL=64*1024*1024, MAX_CELLS=200000;
     private static final int ROW_BLOCK=48,COL_BLOCK=24;
@@ -35,8 +36,9 @@ public final class NexusSpreadsheet {
     private NexusSpreadsheet(){}
     public static boolean supported(String mime,String name){
         String n=name==null?"":name.toLowerCase(Locale.ROOT);
-        return XLSX.equals(mime)||"text/csv".equals(mime)||n.endsWith(".xlsx")||n.endsWith(".csv");
+        return XLSX.equals(mime)||"text/csv".equals(mime)||n.endsWith(".xlsx")||n.endsWith(".csv")||ods(mime,name);
     }
+    public static boolean ods(String mime,String name){return ODS.equals(mime)||(name!=null&&name.toLowerCase(Locale.ROOT).endsWith(".ods"));}
     public static NexusSpreadsheet open(byte[] data,boolean csv)throws Exception{
         if(data==null||data.length==0||data.length>24*1024*1024)throw new IOException("Spreadsheet size limit");
         NexusSpreadsheet result=new NexusSpreadsheet();

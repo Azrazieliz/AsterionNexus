@@ -129,10 +129,15 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                     try{
                         val (uri,director)=runInterruptible(Dispatchers.IO){
                             val exact=NexusIntegratedResults.uri(applicationContext,file)
-                            val (current,source)=NexusIntegratedResults.resolve(applicationContext,exact)
+                            val current=NexusGeneratedCloudResult.metadata(applicationContext,exact)
                             require(current==file)
-                            NexusGeneratedAudioPlayback.openUri(applicationContext,current) to
-                                NexusDirectorResultOpen.resolve(applicationContext,file,source)
+                            // Director opens native editable state, not an
+                            // interchangeable remotely saved APNG poster.
+                            val director=if(file.profile=="E04")
+                                NexusDirectorResultOpen.resolve(applicationContext,file,
+                                    NexusIntegratedResults.localFile(applicationContext,current))
+                            else null
+                            NexusGeneratedAudioPlayback.openUri(applicationContext,current) to director
                         }
                         if(!canOpenRetained())return@launch
                         if(director!=null){
@@ -184,12 +189,12 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                                 val uri=android.net.Uri.Builder().scheme("content")
                                     .authority(packageName+".generated-content")
                                     .appendPath(profile).appendPath(id).appendPath(asset).build()
-                                NexusResultIndex.media(NexusIntegratedResults.resolve(applicationContext,uri).first)
+                                NexusResultIndex.media(NexusGeneratedCloudResult.metadata(applicationContext,uri))
                             }
                             require(ref.key==focused&&ref.sha==intent.getStringExtra("result.sha")&&
                                 ref.revision==intent.getStringExtra("result.revision")&&ref.project==selectedProject)
-                            NexusResultIndex.Page(listOf(NexusResultIndex.resolve(applicationContext,ref)),null,false)
-                        }else NexusResultIndex.page(applicationContext,filter,after,if(viewingKnowledge)8 else 16)
+                            NexusResultIndex.Page(listOf(NexusResultIndex.resolve(applicationContext,ref,readOnlyResults=true)),null,false)
+                        }else NexusResultIndex.page(applicationContext,filter,after,if(viewingKnowledge)8 else 16,readOnlyResults=true)
                         var partial=found.incomplete
                         val knowledge=if(viewingKnowledge)found.items.mapNotNull{item->
                             if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException()

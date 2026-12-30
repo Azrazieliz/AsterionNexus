@@ -24,7 +24,7 @@ import java.util.zip.ZipEntry;
  * Every XML member used by the projection is streamed to its full CRC and
  * length; CSV is parsed strictly through EOF. Cells/pages live on private
  * temporary SQLite storage, not in Java collections. */
-public final class NexusSpreadsheetStream implements Closeable {
+public final class NexusSpreadsheetStream implements NexusSpreadsheetReading {
     private static final int ROW_BLOCK=24,COL_BLOCK=12;
     private static final long XLSX_ROWS=1_048_576L,XLSX_COLS=16_384L;
     private static final String REL="http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -404,65 +404,27 @@ public final class NexusSpreadsheetStream implements Closeable {
         if(expected>=0&&census.size!=expected)throw new EOFException("Selected CSV length changed");
     }
     public synchronized int count(){return count;}
-    private record Page(int sheet,String name,long firstRow,long firstCol,long lastRow,long lastCol){}
-    private Page page(int index)throws IOException{
+    private NexusSpreadsheetGrid.Page page(int index)throws IOException{
         if(closed||index<0||index>=count)throw new IOException("Spreadsheet page unavailable");
         try(Cursor c=db.rawQuery("SELECT p.s,sheet.name,p.r0,p.r1,p.c0,p.c1 FROM page p JOIN sheet ON sheet.s=p.s WHERE p.id=?",new String[]{Integer.toString(index+1)})){
             if(!c.moveToFirst())throw new IOException("Spreadsheet page missing");
-            return new Page(c.getInt(0),c.getString(1),c.getLong(2),c.getLong(4),c.getLong(3),c.getLong(5));
+            return new NexusSpreadsheetGrid.Page(c.getInt(0),c.getString(1),c.getLong(2),c.getLong(4),c.getLong(3),c.getLong(5));
         }
     }
-    private static String column(long n){StringBuilder s=new StringBuilder();while(n>0){n--;s.append((char)('A'+n%26));n/=26;}return s.reverse().toString();}
-    private static String label(Page p){return p.name+" · "+column(p.firstCol)+p.firstRow+":"+column(p.lastCol)+p.lastRow;}
-    public synchronized String label(int index){try{return label(page(index));}catch(IOException e){return "Worksheet";}}
-    private static String escape(String text){return text.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;");}
-    public synchronized String html(int index)throws IOException{
-        Page p=page(index);StringBuilder h=new StringBuilder("<html><meta name='viewport' content='width=device-width, initial-scale=1'><style>body{background:#16191e;color:#f2f4f6;font:14px sans-serif;margin:8px}table{border-collapse:collapse}th,td{border:1px solid #444b56;padding:7px;min-width:76px;max-width:320px;white-space:pre-wrap;overflow-wrap:anywhere;vertical-align:top}th{background:#282d35;color:#cdd3dd;min-width:34px}small{display:block;color:#9da8b8;margin-top:3px}</style><h3>");
-        h.append(escape(label(p))).append("</h3><p>Read-only · stored values; formulas are not executed.</p><table><tr><th></th>");
-        for(long col=p.firstCol;col<=p.lastCol;col++)h.append("<th>").append(column(col)).append("</th>");h.append("</tr>");
-        try(Cursor cur=db.rawQuery("SELECT r,c,txt,f FROM cell WHERE s=? AND r BETWEEN ? AND ? AND c BETWEEN ? AND ? ORDER BY r,c",new String[]{Integer.toString(p.sheet),Long.toString(p.firstRow),Long.toString(p.lastRow),Long.toString(p.firstCol),Long.toString(p.lastCol)})){
-            boolean has=cur.moveToFirst();for(long row=p.firstRow;row<=p.lastRow;row++){
-                active();h.append("<tr><th>").append(row).append("</th>");for(long col=p.firstCol;col<=p.lastCol;col++){
-                    h.append("<td>");if(has&&cur.getLong(0)==row&&cur.getLong(1)==col){h.append(escape(cur.getString(2)));String formula=cur.getString(3);if(!formula.isEmpty())h.append("<small>Formula: =").append(escape(formula)).append("</small>");has=cur.moveToNext();}h.append("</td>");
-                }h.append("</tr>");
-            }if(has)throw new IOException("Spreadsheet page coverage differs");
-        }
-        return h.append("</table></html>").toString();
-    }
-    /** Raster of the actual top-left visible portion of the first ordinary
-     * reading page. Fixed viewport dimensions do not restrict source rows,
-     * columns, cells or projection size. No formula execution or new value. */
-    public synchronized android.graphics.Bitmap firstPreview()throws IOException{
-        Page p=page(0);final int width=720,height=960,margin=28,top=88,rowHeight=43,colWidth=150,rowHead=58;
-        final int rows=(height-top-margin)/rowHeight-1,cols=(width-margin*2-rowHead)/colWidth;
-        long lastRow=Math.min(p.lastRow,p.firstRow+rows-1),lastCol=Math.min(p.lastCol,p.firstCol+cols-1);
-        android.graphics.Bitmap bitmap=android.graphics.Bitmap.createBitmap(width,height,android.graphics.Bitmap.Config.ARGB_8888);
-        android.graphics.Canvas canvas=new android.graphics.Canvas(bitmap);canvas.drawColor(android.graphics.Color.rgb(249,249,245));
-        android.text.TextPaint ink=new android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG);
-        ink.setTextSize(20);ink.setColor(android.graphics.Color.rgb(38,45,54));
-        android.graphics.Paint grid=new android.graphics.Paint();grid.setColor(android.graphics.Color.rgb(177,185,194));
-        canvas.drawText("SPREADSHEET · STORED CELLS",margin,36,ink);
-        canvas.drawText(android.text.TextUtils.ellipsize(p.name,ink,width-2*margin,android.text.TextUtils.TruncateAt.END).toString(),margin,64,ink);
-        int right=margin+rowHead+(int)(lastCol-p.firstCol+1)*colWidth,bottom=top+(int)(lastRow-p.firstRow+2)*rowHeight;
-        for(int y=top;y<=bottom;y+=rowHeight)canvas.drawLine(margin,y,right,y,grid);
-        canvas.drawLine(margin,top,margin,bottom,grid);
-        for(int x=margin+rowHead;x<=right;x+=colWidth)canvas.drawLine(x,top,x,bottom,grid);
-        for(long col=p.firstCol;col<=lastCol;col++)canvas.drawText(column(col),margin+rowHead+(col-p.firstCol)*colWidth+6,top+29,ink);
-        for(long row=p.firstRow;row<=lastRow;row++)canvas.drawText(android.text.TextUtils.ellipsize(Long.toString(row),ink,rowHead-9,android.text.TextUtils.TruncateAt.END).toString(),margin+4,top+(row-p.firstRow+1)*rowHeight+29,ink);
-        boolean actual=false;
-        try(Cursor cur=db.rawQuery("SELECT r,c,txt,f FROM cell WHERE s=? AND r BETWEEN ? AND ? AND c BETWEEN ? AND ? ORDER BY r,c",new String[]{Integer.toString(p.sheet),Long.toString(p.firstRow),Long.toString(lastRow),Long.toString(p.firstCol),Long.toString(lastCol)})){
+    private List<NexusSpreadsheetGrid.Cell> window(NexusSpreadsheetGrid.Page p)throws IOException{
+        ArrayList<NexusSpreadsheetGrid.Cell> result=new ArrayList<>();
+        try(Cursor cur=db.rawQuery("SELECT r,c,txt,f FROM cell WHERE s=? AND r BETWEEN ? AND ? AND c BETWEEN ? AND ? ORDER BY r,c",
+            new String[]{Integer.toString(p.sheet()),Long.toString(p.firstRow()),Long.toString(p.lastRow()),Long.toString(p.firstCol()),Long.toString(p.lastCol())})){
             while(cur.moveToNext()){
-                active();String value=cur.getString(2),formula=cur.getString(3);
-                if(value.isEmpty()&&!formula.isEmpty())value="="+formula;
-                if(value.isBlank())continue;actual=true;
-                String visible=value.replace('\n',' ').replace('\r',' ');
-                visible=android.text.TextUtils.ellipsize(visible,ink,colWidth-12,android.text.TextUtils.TruncateAt.END).toString();
-                float x=margin+rowHead+(cur.getLong(1)-p.firstCol)*colWidth+6,y=top+(cur.getLong(0)-p.firstRow+1)*rowHeight+29;
-                canvas.drawText(visible,x,y,ink);
+                active();String formula=cur.getString(3);
+                result.add(new NexusSpreadsheetGrid.Cell(cur.getLong(0),cur.getLong(1),cur.getString(2),formula.isEmpty()?"":"="+formula));
             }
-        }catch(Exception e){bitmap.recycle();throw e;}
-        if(!actual){bitmap.recycle();return null;}return bitmap;
+        }
+        return result;
     }
+    @Override public synchronized String label(int index){try{return NexusSpreadsheetGrid.label(page(index));}catch(IOException e){return "Worksheet";}}
+    @Override public synchronized String html(int index)throws IOException{return NexusSpreadsheetGrid.html(page(index),this::window);}
+    @Override public synchronized android.graphics.Bitmap firstPreview()throws IOException{return NexusSpreadsheetGrid.firstPreview(page(0),this::window);}
     @Override public synchronized void close()throws IOException{
         if(closed)return;closed=true;sharedCache.evictAll();try{if(transaction){db.endTransaction();transaction=false;}cells.close();blocks.close();strings.close();sheets.close();pages.close();db.close();}
         finally{scratch.close();}

@@ -204,7 +204,7 @@ internal object NexusResultIndex {
         }
     }
 
-    fun resolve(c:Context,ref:Ref):Item {
+    fun resolve(c:Context,ref:Ref,readOnlyResults:Boolean=false):Item {
         if(ref.knowledge){
             val row=NexusKnowledgeFiles.resolve(c,ref.id,ref.asset)
             require(knowledge(row)==ref)
@@ -213,7 +213,7 @@ internal object NexusResultIndex {
         }
         val uri=Uri.Builder().scheme("content").authority(c.packageName+".generated-content")
             .appendPath(ref.profile).appendPath(ref.id).appendPath(ref.asset).build()
-        val file=NexusIntegratedResults.resolve(c,uri).first
+        val file=if(readOnlyResults)NexusGeneratedCloudResult.metadata(c,uri) else NexusIntegratedResults.resolve(c,uri).first
         require(media(file)==ref)
         return Item(ref,file)
     }
@@ -235,7 +235,7 @@ internal object NexusResultIndex {
 
     /** Keyset order plus an ordinal fence. Later publications, including
      * those after a wall-clock change, cannot reorder an in-progress page. */
-    fun page(c:Context,filter:Filter,after:Cursor?=null,limit:Int=16):Page=open(c){db->
+    fun page(c:Context,filter:Filter,after:Cursor?=null,limit:Int=16,readOnlyResults:Boolean=false):Page=open(c){db->
         require(limit in 1..64)
         var incomplete=!reconcile(c,db)
         val ceiling=after?.ceiling?:db.compileStatement("SELECT coalesce(max(ordinal),0) FROM result_locators")
@@ -302,7 +302,7 @@ internal object NexusResultIndex {
                 last=ref
                 boundaryCursor=Cursor(ceiling,ref.created,ref.key,newer)
                 val resolved=try{
-                    val item=resolve(c,ref)
+                    val item=resolve(c,ref,readOnlyResults)
                     if(ref.knowledge&&ref.profile=="K01"&&filter.query.isNotBlank()){
                         val actual=NexusKnowledgeFiles.resolve(c,ref.id,ref.sha)
                         val terms=ref.search+" "+NexusCharacterReceipt.terms(actual)

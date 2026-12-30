@@ -13,8 +13,9 @@ import java.security.MessageDigest
 /** Read acquisition for generated-content descriptor consumers. A metadata
  * row is not a byte proof. The verified descriptor owns the read lifetime;
  * callers either close it here or explicitly transfer ownership to the
- * framework. No pathname is lent out, no cloud rehydration is attempted, and
- * no currently authoritative generated result is ever deleted here. */
+ * framework. No pathname is lent out, and no authoritative generated
+ * result is ever deleted or restored here. A missing local file may open
+ * only through the independent exact remote-delivery descriptor route. */
 internal class NexusGeneratedResultLease private constructor(
     val saved:NexusIntegratedResults.Saved,
     private var descriptor:ParcelFileDescriptor?
@@ -41,6 +42,8 @@ internal class NexusGeneratedResultLease private constructor(
             }
             active()
             require(NexusGeneratedAudioPlayback.metadata(c,requested)==saved){"Generated result receipt changed"}
+            if(NexusGeneratedCloudResult.missingLocal(c,saved))
+                return NexusGeneratedResultLease(saved,NexusGeneratedCloudResult.open(c,requested,saved,signal))
             val file=NexusIntegratedResults.localFile(c,saved)
             // Refuse a replacement symlink or a FIFO between metadata
             // selection and descriptor acquisition. The actual held inode is

@@ -1455,8 +1455,15 @@ internal object NexusIntegratedResults {
     /** A local pathname is not a byte-acquisition lease. Existing native
      * consumers still require it; descriptor consumers use the separately
      * verified acquisition below instead. Metadata may outlive local bytes. */
-    internal fun localFile(c:Context,saved:Saved):File{
+    internal fun expectedLocalPath(c:Context,saved:Saved):File{
         require(metadata(c,uri(c,saved))==saved){"The generated content receipt changed"}
+        // The immutable receipt has validated its directory. Do not follow
+        // the last path component: lstat must distinguish a missing output
+        // from a broken symlink or any other invalid local master.
+        return File(File(root(c),saved.id),saved.file)
+    }
+    internal fun localFile(c:Context,saved:Saved):File{
+        expectedLocalPath(c,saved)
         return selectedLocalFile(c,saved)
     }
     private fun selectedLocalFile(c:Context,saved:Saved):File{

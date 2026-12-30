@@ -61,6 +61,16 @@ internal object NexusTextPagePreview{
                 }
             }
             kind=="xlsx"->NexusSpreadsheetStream.workbook(c,c.contentResolver.openFileDescriptor(uri,"r"),length){input()}.use{return it.firstPreview()}
+            kind=="ods"->{
+                try{
+                    NexusOdsGrid.open(c,c.contentResolver.openFileDescriptor(uri,"r"),length){input()}.use{return it.firstPreview()}
+                }catch(_:NexusOdsGrid.UnsupportedLayout){
+                    NexusOfficeTextStream.open(c,c.contentResolver.openFileDescriptor(uri,"r"),length,{input()},"ods").use{
+                        val first=it.firstSourceText()
+                        return if(first<0)null else FgTextPagePreview.render(it.page(0),first)
+                    }
+                }
+            }
             NexusOfficeTextStream.supported(kind)->{
                 NexusOfficeTextStream.open(c,c.contentResolver.openFileDescriptor(uri,"r"),length,{input()},kind).use{
                     val first=it.firstSourceText()
