@@ -370,7 +370,7 @@ internal object NexusDeviceOrganization {
      * Ratings, collections, other locations and immutable catalogue records are untouched. */
     @Synchronized fun deleteSelected(c:Context,tree:Uri,parent:String,picks:List<Pick>,cancel:AtomicBoolean):Int{
         access(c,tree);checkpoint(cancel)
-        require(picks.isNotEmpty()&&picks.size<=256&&picks.map{it.id}.distinct().size==picks.size)
+        require(picks.isNotEmpty()&&picks.map{it.id}.distinct().size==picks.size)
         val admitted=picks.map{pick->
             val doc=exact(c,tree,parent,pick)
             check(canDelete(doc)){
@@ -497,15 +497,15 @@ internal object NexusDeviceOrganizationActions{
             }
         }
     }
-    fun showDocument(a:Activity,tree:Uri,document:Uri,changed:()->Unit){
+    fun showDocument(a:Activity,tree:Uri,document:Uri,changed:()->Unit,allowSpecialistActions:Boolean=false){
         task(a,"Locate original",{_->
             val epoch=checkNotNull(NexusSourceRegistry(a).connections()[tree]){"Reconnect the selected folder."}
             val (parent,pick)=NexusDeviceOrganization.locate(a,tree,document)
             NexusDeviceOrganization.RetainedDocument(tree,parent,pick,epoch)
-        }){selected->show(a,selected.tree,selected.parent,listOf(selected.pick),expectedEpoch=selected.epoch,changed=changed)}
+        }){selected->show(a,selected.tree,selected.parent,listOf(selected.pick),expectedEpoch=selected.epoch,changed=changed,allowSpecialistActions=allowSpecialistActions)}
     }
     fun show(a:Activity,tree:Uri,parent:String,picks:List<NexusDeviceOrganization.Pick>,
-             expectedEpoch:String?=null,refresh:()->Unit={},changed:()->Unit){
+             expectedEpoch:String?=null,refresh:()->Unit={},allowSpecialistActions:Boolean=false,changed:()->Unit){
         if(picks.isEmpty())return
         // Every offered action reflects a live exact document and the
         // existing provider/grant capabilities. The mutation path still
@@ -525,12 +525,12 @@ internal object NexusDeviceOrganizationActions{
             }
             val edits=buildList{
                 if(writable){
-                    if(docs.size==1&&docs.single().flags and Document.FLAG_SUPPORTS_RENAME!=0)add("Rename")
+                    if(allowSpecialistActions&&docs.size==1&&docs.single().flags and Document.FLAG_SUPPORTS_RENAME!=0)add("Rename")
                     if(docs.all{it.flags and Document.FLAG_SUPPORTS_MOVE!=0})add("Move to folder")
-                    if(docs.size<=256&&docs.all(NexusDeviceOrganization::canDelete))add("Delete selected originals")
+                    if(docs.all(NexusDeviceOrganization::canDelete))add("Delete selected originals")
                 }
             }
-            val options=(edits+listOf("Copy to folder","Copy to cloud")).toTypedArray()
+            val options=(edits+listOf("Copy to folder")+(if(allowSpecialistActions)listOf("Copy to cloud")else emptyList())).toTypedArray()
             val name=if(picks.size==1)NexusDeviceRootLabel.literal(picks.single().name) else picks.size.toString()+" selected"
             val hint=when{
                 !writable->"\nCopy only · enable organization access in the connected device folder"
@@ -538,7 +538,7 @@ internal object NexusDeviceOrganizationActions{
                 else->""
             }
             AlertDialog.Builder(a).setTitle(name+hint).setItems(options){_,which->
-                if(options[which]=="Rename"){
+                if(allowSpecialistActions&&options[which]=="Rename"){
                     val pick=picks.single();val name=EditText(a).apply{setSingleLine();setText(pick.name)}
                     AlertDialog.Builder(a).setTitle("Rename selected original").setView(name).setNegativeButton("Cancel",null)
                         .setPositiveButton("Rename"){_,_->

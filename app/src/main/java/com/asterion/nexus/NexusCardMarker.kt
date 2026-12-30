@@ -120,6 +120,27 @@ internal object NexusCardMarker {
         }
         if(uri.authority==c.packageName+".library"){
             val item=NexusLibraryProvider.selectedOriginal(c,uri)
+            // A registered cloud URI is not necessarily seekable and must
+            // not force a full private spool just to read card offsets.
+            // Rebind explicit opens to the authenticated exact object's
+            // original range route; never escape a retained-local selection
+            // or send remote probes for ordinary Gallery tile rendering.
+            if(!automatic&&item.sourceKind=="cloud-verified"&&!NexusLibraryProvider.retainedPin(c,uri)){
+                val remote=NexusRegistry(c).exactVerifiedCloudLocation(item)
+                    ?:throw IOException("Verified character location unavailable")
+                val client=FgTeraboxClient.forScope(c,remote.account)
+                val details=NexusCloudOperations.exactFileDetails(client,remote.account,remote.path)
+                val bound=NexusViewerOriginalPin().bind(remote.account,remote.path,remote.length,null,details)
+                bound.requireRetained(remote.account,remote.path,remote.fsId,remote.length,remote.md5)
+                val exact=FgTeraboxDocumentsProvider.uriForAccountVersion(remote.account,remote.path,remote.length,
+                    remote.fsId.toString(),bound.revision.modified,remote.md5)
+                val selected=inspect(c,exact,listing,false,NexusCloudOperations.Remote(remote.account,remote.fsId,
+                    remote.path,remote.length,remote.md5))
+                val current=NexusLibraryProvider.selectedOriginal(c,uri)
+                check(current.locationId==item.locationId&&current.sha256==item.sha256&&current.length==item.length&&
+                    current.accountKey==item.accountKey){"Selected card location changed"}
+                return selected
+            }
             val key="library:"+item.locationId+":"+item.sha256+":"+NexusLibraryProvider.retainedPin(c,uri)
             if(automatic){
                 // A provider-backed registration must never silently stage its

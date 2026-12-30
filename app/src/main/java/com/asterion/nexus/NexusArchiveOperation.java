@@ -80,6 +80,47 @@ public final class NexusArchiveOperation {
             }
         });
     }
+    /** Native Gallery opening for ordinary RAR/7z/archive inventory. This
+     * only retains the admitted directory metadata; the exact temporary
+     * original is released after scanning, and there is no extraction,
+     * installation, publication or member registration action. */
+    static void inspectOnly(Activity activity,Uri uri,String name,String mime){
+        Context app=activity.getApplicationContext();
+        AtomicBoolean cancelled=new AtomicBoolean();
+        AlertDialog loading=new AlertDialog.Builder(activity).setTitle(name)
+            .setMessage("Reading archive contents…")
+            .setNegativeButton("Cancel",(d,w)->{cancelled.set(true);activity.finish();}).create();
+        loading.setOnCancelListener(d->{cancelled.set(true);activity.finish();});loading.show();
+        WORK.execute(()->{
+            Closeable retained=null;
+            try{
+                NexusArchiveSession.Plan plan;
+                try(NexusArchiveSource.Lease input=NexusArchiveSource.open(app,uri,name,mime,cancelled);
+                    NexusArchiveSession session=NexusArchiveSession.openPaged(app,input.getFile(),cancelled::get)){
+                    input.verifyCurrent(cancelled);
+                    plan=session.plan;retained=plan.retain();
+                }
+                Closeable lease=retained;
+                activity.runOnUiThread(()->{
+                    if(activity.isFinishing()||activity.isDestroyed()||cancelled.get()){close(lease);return;}
+                    loading.dismiss();
+                    try{NexusArchiveInspection.readOnly(activity,name,plan,WORK,
+                        ()->NexusFileDetails.showRating(activity,uri,mime,name),()->{close(lease);activity.finish();});}
+                    catch(RuntimeException failure){close(lease);finishArchiveError(activity,name,failure);}
+                });
+            }catch(Exception failure){
+                close(retained);
+                activity.runOnUiThread(()->{
+                    if(activity.isFinishing()||activity.isDestroyed()||cancelled.get())return;
+                    loading.dismiss();finishArchiveError(activity,name,failure);
+                });
+            }
+        });
+    }
+    private static void finishArchiveError(Activity activity,String title,Exception failure){
+        new AlertDialog.Builder(activity).setTitle(title).setMessage("Archive could not be opened: "+failure.getMessage())
+            .setPositiveButton("Close",(d,w)->activity.finish()).setOnCancelListener(d->activity.finish()).show();
+    }
     private static void close(Closeable lease){if(lease!=null)try{lease.close();}catch(IOException ignored){}}
     private static void begin(Activity activity,NexusRegistry.Item original){
         Context app=activity.getApplicationContext();

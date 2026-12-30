@@ -107,7 +107,7 @@ private class CloudDirectory(val physicalKey:String) {
     val next = mutableStateMapOf<String, Int>()
     val errors = mutableStateMapOf<String, Int>()
     val refreshErrors = mutableStateMapOf<String, Int>()
-    data class IndexedCursor(val generation:Int,val after:String?,val revision:Long)
+    data class IndexedCursor(val generation:Int,val after:String?,val revision:Long,val snapshot:String?)
     val indexed = mutableMapOf<String,IndexedCursor>()
     fun hasPage(account:String,page:Int)=pages.containsKey(account to page)
     fun firstProviderBoundary(account:String)=providerBoundaries[account to 1]
@@ -178,7 +178,7 @@ private class CloudDirectory(val physicalKey:String) {
                 row.kind=="folder",row.objectId,row.checksum)
         }
         updateRecords(account,page,records,retained.nextAfter!=null,refresh)
-        indexed[account]=IndexedCursor(retained.generation,retained.nextAfter,retained.directoryRevision)
+        indexed[account]=IndexedCursor(retained.generation,retained.nextAfter,retained.directoryRevision,retained.snapshotCursor)
     }
 
     /** A cold reopen or local catalogue revision change never replaces an
@@ -197,7 +197,7 @@ private class CloudDirectory(val physicalKey:String) {
             }
         }
         val last=replacement.last()
-        indexed[account]=IndexedCursor(last.generation,last.nextAfter,last.directoryRevision)
+        indexed[account]=IndexedCursor(last.generation,last.nextAfter,last.directoryRevision,last.snapshotCursor)
         next[account]=if(last.nextAfter==null)0 else replacement.size+1
         present.clear();folders.clear();files.clear()
         pages.values.forEach(::append)
@@ -247,8 +247,15 @@ internal fun NexusCloudMediaPane(
 ) {
     val context = LocalContext.current
     val activity = context as Activity
-    val access=rememberNexusCloudAccess(controls=false,active=previewEnabled)?.snapshot?:return
+    val cloudAccess=rememberNexusCloudAccess(controls=false,active=previewEnabled)?:return
+    val access=cloudAccess.snapshot?:return
     val accounts=access.accounts
+    var connectOpen by rememberSaveable{mutableStateOf(false)}
+    val connectionScope=rememberCoroutineScope()
+    if(connectOpen)FilesystemConnection(dismiss={connectOpen=false},connected={
+        connectOpen=false
+        connectionScope.launch{cloudAccess.refresh()}
+    })
     val preferences = remember(context) { context.getSharedPreferences("nexus_folder_views", Context.MODE_PRIVATE) }
     val folderKey = "folder:$accountScope"
     val ownerKey = "scope:$accountScope"
@@ -303,6 +310,8 @@ internal fun NexusCloudMediaPane(
         physical+listOf(viewOrder,filterDraft,shuffleSeed.toString())).toString()
     // Keep separate scroll anchors for each sort/filter. Presentation and
     // verified preview identities belong to the folder, not to its ordering.
+    var gallerySelection by rememberSaveable(directoryKey){mutableStateOf<String?>(null)}
+    var gallerySnapshot by rememberSaveable(directoryKey){mutableStateOf<String?>(null)}
     var coverView by rememberSaveable(physicalKey){mutableStateOf<Boolean?>(null)}
     var videoFeed by rememberSaveable(physicalKey){mutableStateOf(false)}
     var retainedLayout by remember(physicalKey){mutableStateOf<NexusFolderPolicy.PhysicalLayout?>(null)}
@@ -311,8 +320,12 @@ internal fun NexusCloudMediaPane(
     fun retainedPage(index:com.openlocal.office.core.FgTeraboxSearchIndex,after:String,generation:Int):
             com.openlocal.office.core.FgTeraboxSearchIndex.RetainedDirectoryPage? {
         folderId?.let{index.requireCompatibleFolder(path,it)}
-        return (if(defaultView)index.retainedDirectoryView(path,after,FgTeraboxClient.pageSize(),generation,"Folder order","",null,null)
-            else NexusGalleryProjection.page(context,index,activeAccount.ifBlank{selectedIds.singleOrNull().orEmpty()},path,after,generation,
+        val frozen=if(after.isNotEmpty()&&NexusGalleryProjection.isCursor(after))after else
+            if(after.isEmpty()&&gallerySelection!=null)gallerySnapshot else null
+        val owner=activeAccount.ifBlank{selectedIds.singleOrNull().orEmpty()}
+        return (if(frozen!=null)NexusGalleryProjection.read(context,owner,path,frozen,FgTeraboxClient.pageSize())
+            else if(defaultView)index.retainedDirectoryView(path,after,FgTeraboxClient.pageSize(),generation,"Folder order","",null,null)
+            else NexusGalleryProjection.page(context,index,owner,path,after,generation,
                 FgTeraboxClient.pageSize(),viewOrder,metadataFilter,shuffleSeed)).also{
             folderId?.let{id->index.requireCompatibleFolder(path,id)}
         }
@@ -563,7 +576,7 @@ internal fun NexusCloudMediaPane(
                                         // A first page can be supplied by the actual provider.
                                         // A later keyset can never be interpreted as an offset.
                                         if(Thread.currentThread().isInterrupted)throw error
-                                        if(savedCursor!=null)throw error
+                                        if(savedCursor!=null||gallerySelection!=null&&gallerySnapshot!=null)throw error
                                         client.requireScope(id)
                                         null
                                     }
@@ -624,7 +637,6 @@ internal fun NexusCloudMediaPane(
         }
     }
 
-    var gallerySelection by rememberSaveable{mutableStateOf<String?>(null)}
     LaunchedEffect(directory) { loadPages(initial = true) }
 
     // Apply positively committed library deltas to an already open folder.
@@ -665,7 +677,7 @@ internal fun NexusCloudMediaPane(
     val indexedOrder=selectedIds.size==1&&selectedIds.all{it in directory.indexed}
     val orderReady=indexedOrder||selectedIds.isNotEmpty()&&selectedIds.all{directory.next[it]==0}&&
         directory.errors.isEmpty()&&directory.refreshErrors.isEmpty()
-    val anchorContext=org.json.JSONArray(if(defaultView)listOf(query,"All")else listOf(query,viewOrder,filterDraft,shuffleSeed.toString())).toString()
+    val anchorContext="gallery-persistent:"+org.json.JSONArray(listOf(directoryKey,query,viewOrder,filterDraft,shuffleSeed.toString())).toString()
     fun ordered(items:List<CloudMedia>)=items // Indexed projection stores the exact whole-inventory order.
     // Reorder only after metadata, visibility or user order changes. Scrolling
     // and completed thumbnail decodes must not re-sort the whole window.
@@ -771,7 +783,7 @@ internal fun NexusCloudMediaPane(
     }
     LaunchedEffect(query,viewFilter){
         if(selectionQuery!=query||selectionFilter!=viewFilter){
-            selectedKeys=emptyList();gallerySelection=null;selectionQuery=query;selectionFilter=viewFilter
+            selectedKeys=emptyList();gallerySelection=null;gallerySnapshot=null;selectionQuery=query;selectionFilter=viewFilter
         }
     }
     // A changed listing is not approval to act on a smaller subset.
@@ -801,6 +813,49 @@ internal fun NexusCloudMediaPane(
         if(handoff.accepts(ticket))handoff.cancel()
     }
     DisposableEffect(directoryKey,query){onDispose{handoff.cancel()}}
+    fun openImageViewer(item:CloudMedia){
+        val retained=directory.indexed[item.scope]
+        if(retained==null||retained.snapshot!=null){
+            gallerySnapshot=retained?.snapshot;gallerySelection=galleryWitness(item.version);return
+        }
+        // Default folder order is normally a fast retained SQLite keyset.
+        // At the actual viewer handoff, freeze that metadata sequence once
+        // so recreation cannot silently replace it with a later inventory.
+        // The entire operation is local metadata, never an original read.
+        val loaded=directory.loadedPageCount(item.scope)
+        handoff.prepare(scope){ticket->
+            preparingQueue=ticket
+            fun current()=handoff.accepts(ticket)&&sameRow(item)&&!selectionState.active&&gallerySelection==null
+            try{
+                val pages=runInterruptible(listingDispatcher){
+                    val client=clients.computeIfAbsent(item.scope){FgTeraboxClient.forScope(context,item.scope)}
+                    com.openlocal.office.core.FgTeraboxSearchIndex(context,client,item.scope,null).use{index->
+                        folderId?.let{index.requireCompatibleFolder(path,it)}
+                        val first=NexusGalleryProjection.page(context,index,item.scope,path,"",retained.generation,
+                            FgTeraboxClient.pageSize(),viewOrder,metadataFilter,shuffleSeed)
+                            ?:throw java.io.IOException("Retained Gallery unavailable")
+                        val result=mutableListOf(first)
+                        fun containsOriginal()=result.any{page->page.rows.any{row->
+                            row.path==item.path&&row.objectId==item.objectId&&row.size==item.size&&
+                                row.modified==item.modified&&row.checksum==item.checksum
+                        }}
+                        while((result.size<loaded||!containsOriginal())&&result.last().nextAfter!=null){
+                            result+=NexusGalleryProjection.read(context,item.scope,path,checkNotNull(result.last().nextAfter),FgTeraboxClient.pageSize())
+                        }
+                        check(containsOriginal()){"Selected original changed while preparing Gallery"}
+                        result
+                    }
+                }
+                if(current()){
+                    directory.replaceIndexed(item.scope,pages)
+                    gallerySnapshot=checkNotNull(pages.first().snapshotCursor)
+                    gallerySelection=galleryWitness(item.version)
+                }
+            }catch(cancel:CancellationException){throw cancel}
+            catch(_:Exception){if(current())failedQueue=item to -1L}
+            finally{if(preparingQueue===ticket)preparingQueue=null}
+        }
+    }
     fun open(item: CloudMedia,position:Long=-1L) {
         when(NexusFolderSelectionPolicy.rowTap(selectionState.restoring,selectedKeys.isNotEmpty(),sameRow(item),item.folder)){
             NexusFolderSelectionPolicy.RowTap.IGNORE->return
@@ -817,9 +872,9 @@ internal fun NexusCloudMediaPane(
                 val ticket=handoff.begin()
                 fun current()=handoff.accepts(ticket)&&sameRow(item)&&!selectionState.active&&gallerySelection==null
                 NexusCardOpen.openIfCard(activity,item.uri,item.name,Runnable{
-                    if(current())gallerySelection=galleryWitness(item.version)
+                    if(current())openImageViewer(item)
                 },::current)
-            }else gallerySelection=galleryWitness(item.version)
+            }else openImageViewer(item)
         }else if(item.mime.startsWith("video/")||item.mime.startsWith("audio/")){
             // Freeze the ordered rows and the matching page cursor together,
             // then perform potentially thousands of URI conversions off UI.
@@ -884,7 +939,7 @@ internal fun NexusCloudMediaPane(
                 cloudChanged={cloudChanged()})}
         }
         NexusGalleryDialog(images,chosen,hasMore,busy,failed,
-            onMore=::more,onRetry={requestMore(refresh=true)},onClose={gallerySelection=null},
+            onMore=::more,onRetry={requestMore(refresh=true)},onClose={gallerySelection=null;gallerySnapshot=null},
             pageProgress=directory.next.toMap(),preview={entry->
                 sources[entry.key]?.let{cloudPreview(it,previewDispatcher,book=false,allowOriginal=false)}
             })
@@ -926,7 +981,10 @@ internal fun NexusCloudMediaPane(
                     }
                 }
                 val primary=when{
-                    !browse.available->NexusSelectionAction("Open files",run=onManageSources)
+                    !browse.available->NexusSelectionAction("Return to Gallery"){
+                        selectedKeys=emptyList()
+                        if(accountScope.isEmpty())navigate("/","")else onAccount("")
+                    }
                     exact&&selectedFiles.size==1&&selectedKeys.size==1->
                         NexusSelectionAction("File actions"){
                             if(currentSelection(selectedFiles))details(selectedFiles.single())
@@ -970,7 +1028,7 @@ internal fun NexusCloudMediaPane(
             }
             if(preparingQueue!=null)Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),
                 verticalAlignment=Alignment.CenterVertically){
-                Text("Preparing playlist…",Modifier.weight(1f),fontSize=12.sp,color=NexusVisual.muted)
+                Text("Preparing media view…",Modifier.weight(1f),fontSize=12.sp,color=NexusVisual.muted)
                 TextButton(onClick=::cancelPlaylist){Text("Cancel")}
             }
             if(selected.isNotEmpty() && (path=="/" || failed)){
@@ -988,7 +1046,10 @@ internal fun NexusCloudMediaPane(
                         Text(if(busy)"Retrying…" else "Retry")
                     }
                     val denied=selected.filter{sessions.disconnected(it.scope)}
-                    if(denied.isNotEmpty())BrowseReconnectAction(denied,enabled=!busy){_,_->}
+                    if(denied.isNotEmpty())BrowseReconnectAction(denied,enabled=!busy){_,_->
+                        connectionScope.launch{cloudAccess.refresh()}
+                        requestMore(refresh=true)
+                    }
 
                     if(failed&&folderHasContent)Text(affected.mapNotNull{directory.failures[it.scope]}.distinct().joinToString(" "),
                         modifier=Modifier.fillMaxWidth(),color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall)
@@ -996,7 +1057,7 @@ internal fun NexusCloudMediaPane(
             }
             if (!compact&&folders.isNotEmpty() && rows.isNotEmpty()) {
                 val rail = rememberLazyListState()
-                NexusRestoreListAnchor(rail,folders.map{it.version},anchorContext,allPagesLoaded,hasMore&&!busy,::more)
+                NexusRestoreListAnchor(rail,folders.map{it.version},anchorContext+":folders-rail",allPagesLoaded,hasMore&&!busy,::more)
                 val last by remember { derivedStateOf { rail.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 } }
                 LaunchedEffect(last, folders.size, hasMore, busy) {
                     prefetch(last, folders.size, 3)
@@ -1017,7 +1078,7 @@ internal fun NexusCloudMediaPane(
             if(compact&&(folders.isNotEmpty()||rows.isNotEmpty())){
                 val list=rememberLazyListState()
                 val files=folders+rows
-                NexusRestoreListAnchor(list,files.map{it.version},anchorContext,allPagesLoaded,hasMore&&!busy,::more)
+                NexusRestoreListAnchor(list,files.map{it.version},anchorContext+":files-list",allPagesLoaded,hasMore&&!busy,::more)
                 val last by remember{derivedStateOf{list.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
                 LaunchedEffect(last,files.size,hasMore,busy){prefetch(last,files.size,8)}
                 LazyColumn(state=list,modifier=Modifier.weight(1f).fillMaxWidth(),
@@ -1042,7 +1103,7 @@ internal fun NexusCloudMediaPane(
                 }
             }else if (bookLayout&&bookShelf.isNotEmpty()) {
                 val pager = rememberPagerState(pageCount = { bookShelf.size })
-                NexusRestorePagerAnchor(pager,bookShelf.map{it.version},anchorContext,allPagesLoaded,hasMore&&!busy,::more)
+                NexusRestorePagerAnchor(pager,bookShelf.map{it.version},anchorContext+":book-shelf",allPagesLoaded,hasMore&&!busy,::more)
                 LaunchedEffect(pager.settledPage, bookShelf.size, hasMore, busy) {
                     prefetch(pager.settledPage,bookShelf.size,3)
                 }
@@ -1071,7 +1132,7 @@ internal fun NexusCloudMediaPane(
                 }
             } else if (rows.isEmpty() && folders.isNotEmpty()) {
                 val grid = rememberLazyGridState()
-                NexusRestoreGridAnchor(grid,folders.map{it.version},anchorContext,allPagesLoaded,hasMore&&!busy,::more)
+                NexusRestoreGridAnchor(grid,folders.map{it.version},anchorContext+":folder-banners",allPagesLoaded,hasMore&&!busy,::more)
                 val last by remember { derivedStateOf { grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 } }
                 LaunchedEffect(last, folders.size, hasMore, busy) {
                     prefetch(last, folders.size, 4)
@@ -1090,17 +1151,16 @@ internal fun NexusCloudMediaPane(
             } else if (rows.isEmpty()) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     when {
+                        accounts.isEmpty() -> TextButton(onClick={connectOpen=true}) { Text("Connect") }
                         !browse.available -> Column(horizontalAlignment=Alignment.CenterHorizontally){
                             Text("This folder is unavailable",color=NexusVisual.muted)
-                            TextButton(onClick=onManageSources){Text("Open files")}
                             TextButton(onClick={
                                 if(accountScope.isEmpty())navigate("/","")else onAccount("")
-                            }){Text("Return to Library")}
+                            }){Text("Return to Gallery")}
                         }
-                        accounts.isEmpty() -> TextButton(onClick = onManageSources) { Text("Connect") }
                         selected.isEmpty() -> Column(horizontalAlignment=Alignment.CenterHorizontally){
                             Text("The original storage location is unavailable",color=NexusVisual.muted)
-                            TextButton(onClick=onManageSources){Text("Open files")}
+                            TextButton(onClick={if(accountScope.isEmpty())navigate("/","") else onAccount("")}){Text("Return to Gallery")}
                         }
                         busy || !failed && directory.next.isEmpty() -> CircularProgressIndicator(color = NexusVisual.silver)
                         failed -> Column(horizontalAlignment=Alignment.CenterHorizontally){
@@ -1119,7 +1179,7 @@ internal fun NexusCloudMediaPane(
                 }
             } else if (bookEligible&&!bookLayout) {
                 val grid=rememberLazyGridState()
-                NexusRestoreGridAnchor(grid,rows.map{it.version},anchorContext,allPagesLoaded,hasMore&&!busy,::more)
+                NexusRestoreGridAnchor(grid,rows.map{it.version},anchorContext+":mixed-grid",allPagesLoaded,hasMore&&!busy,::more)
                 val last by remember{derivedStateOf{grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
                 LaunchedEffect(last,rows.size,hasMore,busy){prefetch(last,rows.size,6)}
                 LazyVerticalGrid(columns=GridCells.Fixed(2),state=grid,modifier=Modifier.weight(1f),
@@ -1145,7 +1205,7 @@ internal fun NexusCloudMediaPane(
                 LaunchedEffect(last,rows.size,hasMore,busy){prefetch(last,rows.size,6)}
                 NexusTwoColumnVideoGrid(rows,Modifier.weight(1f),keyOf={it.version},onVisible={last=it},
                     autoplayEnabled=previewEnabled&&!selectionState.active,
-                    anchorScope=anchorContext,entriesComplete=allPagesLoaded,restoreCanPage=hasMore&&!busy,onMissingAnchor=::more,
+                    anchorScope=anchorContext+":video-grid",entriesComplete=allPagesLoaded,restoreCanPage=hasMore&&!busy,onMissingAnchor=::more,
                     footer={if(busy)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
                         Spacer(Modifier.height(64.dp))}){item,active->
                     NexusCloudVideoTile(item.name,item.uri,item.version,item.size,item.modified,
@@ -1165,7 +1225,7 @@ internal fun NexusCloudMediaPane(
                             else->3.8f
                         }
                     },onVisible={last=it},contentPadding=PaddingValues(bottom=4.dp),
-                    anchorScope=anchorContext,entriesComplete=allPagesLoaded,
+                    anchorScope=anchorContext+":artwork-grid",entriesComplete=allPagesLoaded,
                     restoreCanPage=hasMore&&!busy,onMissingAnchor={requestMore()},
                     animationCandidate={NexusAnimatedTile.isGif(it.mime,it.name)},
                     allowAnimation=gallerySelection==null&&!selectionState.active){item,cellSize,onRatio->
@@ -1206,7 +1266,7 @@ internal fun NexusCloudMediaPane(
                 }
             } else if (videoShelf) {
                 val pager = rememberPagerState(pageCount = { rows.size })
-                val restoring=NexusRestorePagerAnchor(pager,rows.map{it.version},anchorContext,allPagesLoaded,hasMore&&!busy,::more)
+                val restoring=NexusRestorePagerAnchor(pager,rows.map{it.version},anchorContext+":video-feed",allPagesLoaded,hasMore&&!busy,::more)
                 LaunchedEffect(pager.settledPage, rows.size, hasMore, busy) {
                     prefetch(pager.settledPage, rows.size, 3)
                 }
@@ -1296,6 +1356,43 @@ internal fun NexusCloudMediaPane(
     }
 }
 
+private data class FolderBanner(val bitmap:Bitmap,val alignment:Alignment,val scale:ContentScale)
+
+private fun subjectAwareBanner(context:Context,item:CloudMedia,bitmap:Bitmap):FolderBanner {
+    val fallback=FolderBanner(bitmap,folderBannerAlignment(bitmap),ContentScale.Crop)
+    val checksum=item.checksum?.takeIf{it.matches(Regex("[a-f0-9]{32}"))}?:return fallback
+    val id=item.objectId.toLongOrNull()?.takeIf{it>0}?:return fallback
+    if(!item.mime.startsWith("image/"))return fallback
+    val regions=try{
+        val exact=NexusCloudIdentity.boundArtwork(context,item.uri,
+            NexusCloudOperations.Remote(item.scope,id,item.path,item.size,checksum))?:return fallback
+        com.ailm.android.runtime.StandaloneRuntime.nexusGalleryBannerSubjectBounds(context,exact.imageId,exact.uri,
+            item.size,item.modified,checksum)
+    }catch(cancelled:java.io.InterruptedIOException){throw cancelled}
+    catch(_:Exception){return fallback}
+    val aspect=bitmap.width.toDouble()/bitmap.height
+    val subjects=regions.filter{kotlin.math.abs(it.sourceAspect/aspect-1)<.02}
+    if(subjects.isEmpty())return fallback
+    val ratio=3.2
+    val vertical=aspect<ratio
+    val visible=if(vertical)aspect/ratio else ratio/aspect
+    if(visible>=.999)return FolderBanner(bitmap,Alignment.Center,ContentScale.Crop)
+    fun start(r:com.ailm.android.runtime.NexusGallerySubjectBounds.Bounds)=if(vertical)r.top else r.left
+    fun end(r:com.ailm.android.runtime.NexusGallerySubjectBounds.Bounds)=if(vertical)r.bottom else r.right
+    val candidates=(subjects.flatMap{r->listOf(start(r),end(r)-visible,(start(r)+end(r)-visible)/2)}+listOf(0.0,1-visible))
+        .map{it.coerceIn(0.0,1-visible)}
+    fun coverage(r:com.ailm.android.runtime.NexusGallerySubjectBounds.Bounds,offset:Double)=
+        ((minOf(end(r),offset+visible)-maxOf(start(r),offset)).coerceAtLeast(0.0)/(end(r)-start(r)))
+    val best=candidates.maxByOrNull{offset->subjects.sumOf{r->coverage(r,offset)*kotlin.math.sqrt(r.prominence)}}?:return fallback
+    // A wide crop cannot preserve every distant subject. In that case show
+    // the actual full preview on the charcoal banner rather than severing
+    // an important subject, or synthesizing missing artwork.
+    if(subjects.any{coverage(it,best)<.65})return FolderBanner(bitmap,Alignment.Center,ContentScale.Fit)
+    val bias=(2*best/(1-visible)-1).toFloat().coerceIn(-1f,1f)
+    return FolderBanner(bitmap,if(vertical)androidx.compose.ui.BiasAlignment(0f,bias)
+        else androidx.compose.ui.BiasAlignment(bias,0f),ContentScale.Crop)
+}
+
 @Composable
 private fun folderPreview(
     folder:CloudMedia,
@@ -1305,7 +1402,7 @@ private fun folderPreview(
     samples:LruCache<String,CloudMedia>,
     allowNetwork:Boolean=false,
     onlyWarm:Boolean=false
-):Bitmap?{
+):FolderBanner?{
     val context=LocalContext.current.applicationContext
     val week by produceState(System.currentTimeMillis()/604800000L){
         while(true){kotlinx.coroutines.delay(60_000);value=System.currentTimeMillis()/604800000L}
@@ -1314,7 +1411,7 @@ private fun folderPreview(
     val identity=remember(folder.scope,folder.objectId,folder.path){
         NexusCorpusProtocol.digest(folder.scope+":"+folder.objectId+":"+folder.path)
     }
-    val banner by produceState<Bitmap?>(null,folder.version,week,samples){
+    val banner by produceState<FolderBanner?>(null,folder.version,week,samples){
         // A bounded scan is a working window, not a limit on eligible folder
         // content. Preserve its cursor across retries; use current indexed
         // revision instead of trusting a stale sampled object's old URI.
@@ -1339,7 +1436,7 @@ private fun folderPreview(
                         if(cached!=null){
                             samples.put(identity,item)
                             prefs.edit().putString(identity+":path",row.path).putLong(identity+":week",week).apply()
-                            return@runInterruptible cached
+                            return@runInterruptible subjectAwareBanner(context,item,cached)
                         }
                     }
                     after=batch.last().path
@@ -1359,14 +1456,13 @@ private fun folderPreview(
 
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
-private fun FolderTile(item: CloudMedia, account: String?, modifier: Modifier, preview:Bitmap?,
+private fun FolderTile(item: CloudMedia, account: String?, modifier: Modifier, preview:FolderBanner?,
                        selected:Boolean=false,onSelect:(()->Unit)?=null,onOpen: () -> Unit) {
     Surface(modifier=modifier.combinedClickable(onClick=onOpen,onLongClick=onSelect),color=if(selected)NexusVisual.raisedPanel else NexusVisual.panel,
         shape=RoundedCornerShape(12.dp),border=BorderStroke(.6.dp,NexusVisual.border)){
         Box(Modifier.fillMaxWidth().aspectRatio(3.2f).background(NexusVisual.raisedPanel)){
             if(preview!=null){
-                val focal=remember(preview){folderBannerAlignment(preview)}
-                Image(preview.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop,alignment=focal)
+                Image(preview.bitmap.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale=preview.scale,alignment=preview.alignment)
             }
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(
                 Color.Transparent,Color.Black.copy(alpha=.20f),Color.Black.copy(alpha=.85f)))))

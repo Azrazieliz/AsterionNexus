@@ -52,8 +52,11 @@ public class FederatedSqlHarness {
     BufferedReader in=new BufferedReader(new InputStreamReader(System.in));String line;
     while((line=in.readLine())!=null){
       String[] p=line.split("\t",-1);for(int i=1;i<p.length;i++)p[i]=decode(p[i]);
-      if(p[0].equals("migration") || p[0].equals("boundary-schema")){
-        SQLiteDatabase db=new SQLiteDatabase();if(p[0].equals("migration"))new FederatedSqlHarness().addV5(db);else NexusPlainBoundary.install(db);
+      if(p[0].equals("migration") || p[0].equals("boundary-schema") || p[0].equals("native-schema")){
+        SQLiteDatabase db=new SQLiteDatabase();
+        if(p[0].equals("migration"))new FederatedSqlHarness().addV5(db);
+        else if(p[0].equals("native-schema"))NexusDocumentTextIndex.install(db);
+        else NexusPlainBoundary.install(db);
         System.out.println(String.join("\t",db.statements.stream().map(FederatedSqlHarness::encode).toArray(String[]::new)));continue;
       }
       Long minimum=p[4].isEmpty()?null:Long.valueOf(p[4]),maximum=p[5].isEmpty()?null:Long.valueOf(p[5]);
@@ -72,7 +75,11 @@ class FederatedSqlTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         registry=(APP / "NexusRegistry.java").read_text()
-        start=registry.index("        String needle=FgFilenameSearch.needle(query);")
+        # Creator now has an independent keyset query using the same
+        # matching predicate. Extract the actual ordinary offset search,
+        # not its earlier Creator viewport.
+        registry_method=registry.index("private List<Item> searchPage(String query,long offset,int limit,String category,boolean deviceOnly,String order,")
+        start=registry.index("        String needle=FgFilenameSearch.needle(query);",registry_method)
         end=registry.index("        ArrayList<Item> found=",start)
         sqlstart=registry.index('"SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length "',end)
         sqlend=registry.index(",\n            arguments.toArray",sqlstart)
@@ -105,8 +112,17 @@ class FederatedSqlTest(unittest.TestCase):
         install=boundary[boundary.index('    static void install('):boundary.index('    private static final String LINK=')]
         link=boundary[boundary.index('    private static final String LINK='):boundary.index('    /** Update either neighbor')]
         union=boundary[boundary.index('    static String union('):boundary.index('    private static String fold(')]
+        # Native projected documents and spreadsheet coordinates now gate
+        # ordinary indexed hits. Extract their real additive schema methods
+        # rather than providing empty or permissive substitutes.
+        spreadsheet=(APP/"NexusSpreadsheetTextIndex.java").read_text()
+        grid_install=spreadsheet[spreadsheet.index("    static void install("):spreadsheet.index("    record Cell(")]
+        document=(APP/"NexusDocumentTextIndex.java").read_text()
+        document_install=document[document.index("    static void install("):document.index("    record Binding(")]
         code=code.replace("/* BOOK_QUERY_HELPERS */",
             book[helpers_start:helpers_end]+book[passage_start:passage_end]+
+            "static final class NexusSpreadsheetTextIndex {\n"+grid_install+"}\n"+
+            "static final class NexusDocumentTextIndex {\n"+document_install+"}\n"+
             "static final class NexusPlainBoundary {\n"+limit+install+link+union+"}\n")
         cls.temp=tempfile.TemporaryDirectory(); harness=pathlib.Path(cls.temp.name)/"FederatedSqlHarness.java";harness.write_text(code)
         compiler=["javac"] if shutil.which("javac") else ["java","com.sun.tools.javac.Main"]
@@ -140,7 +156,7 @@ class FederatedSqlTest(unittest.TestCase):
           CREATE TABLE objects(scope TEXT,generation INTEGER,path TEXT,name TEXT,needle TEXT,kind TEXT,folder INTEGER,size INTEGER,modified INTEGER,parent TEXT,listing_page INTEGER,preview_missing INTEGER,fs_id INTEGER,checksum TEXT);
           CREATE TABLE preview_marks(scope TEXT,path TEXT,marked INTEGER);
           CREATE TABLE books(sha TEXT PRIMARY KEY,title TEXT,updated INTEGER,mime TEXT,chapter_count INTEGER,source_location INTEGER);
-          CREATE TABLE chapters(rowid INTEGER PRIMARY KEY,sha TEXT,chapter INTEGER,title TEXT,cjk_ready INTEGER,cjk_full INTEGER,declared_title INTEGER);
+          CREATE TABLE chapters(rowid INTEGER PRIMARY KEY,sha TEXT,chapter INTEGER,title TEXT,cjk_ready INTEGER,cjk_full INTEGER,declared_title INTEGER,source_method TEXT NOT NULL DEFAULT 'legacy_text');
           CREATE VIRTUAL TABLE book_text USING fts4(chapter_id,title,body,tokenize=unicode61);
           CREATE VIRTUAL TABLE book_cjk USING fts4(terms,tokenize=unicode61);
           ATTACH ':memory:' AS registry;
@@ -148,6 +164,7 @@ class FederatedSqlTest(unittest.TestCase):
           CREATE TABLE registry.locations(id INTEGER PRIMARY KEY,sha256 TEXT,display_name TEXT);
         """)
         for sql in self.query("boundary-schema"):db.execute(sql)
+        for sql in self.query("native-schema"):db.execute(sql)
         self.samples=[]
         for i in range(317):
             sha=f"{i:064x}"; name=["Same needle","same needle","Z needle","100%_needle","Α needle","α needle"][i%6]
@@ -158,7 +175,7 @@ class FederatedSqlTest(unittest.TestCase):
             db.execute("INSERT INTO registry.originals VALUES(?,?,?)",(sha,size,"text/plain"))
             db.execute("INSERT INTO registry.locations VALUES(?,?,?)",(i+1,sha,name))
             db.execute("INSERT INTO books VALUES(?,?,?,?,?,?)",(sha,"Outdated title",i,"text/plain",1,i+1))
-            db.execute("INSERT INTO chapters VALUES(?,?,?,?,0,0,NULL)",(i+1,sha,0,"Chapter"))
+            db.execute("INSERT INTO chapters(rowid,sha,chapter,title,cjk_ready,cjk_full,declared_title) VALUES(?,?,?,?,0,0,NULL)",(i+1,sha,0,"Chapter"))
             db.execute("INSERT INTO book_text(docid,chapter_id,title,body) VALUES(?,?,?,?)",(i+1,i+1,"Chapter","needle 日本髪"))
             db.execute("INSERT INTO files VALUES('fixture',1,?,?,?,?,?,?,?,?,?)",(f"{i:019}",name,name.lower(),"text/plain","document",0,[-1,0,7,10000000000][i%4],modified,"Folder"))
             db.execute("INSERT INTO objects VALUES('fixture',1,?,?,?,'document',0,?,?,'/',1,0,?,?)",(f"/{i}",name,name.lower(),size,modified,i+1,f"{i:032x}"))
@@ -300,6 +317,28 @@ class FederatedSqlTest(unittest.TestCase):
             self.assertEqual(stamp[1]+1,db.execute("SELECT revision FROM book_search_revision").fetchone()[0])
             db.rollback();self.assertEqual(stamp,db.execute("SELECT epoch,revision FROM book_search_revision").fetchone())
             self.assertEqual(before,db.execute("SELECT count(*) FROM book_text WHERE book_text MATCH 'needle'").fetchone()[0])
+
+    def test_native_projection_requires_exact_ready_source_and_grid_coordinate(self):
+        with self.population() as db:
+            sha=self.samples[1][1]
+            db.execute("UPDATE chapters SET source_method='native_projection_v1' WHERE rowid=2")
+            db.execute("UPDATE book_text SET body='unique native projection witness' WHERE docid=2")
+            db.execute("INSERT INTO registry.locations VALUES(?,?,?)",(990,sha,"Alternate copy.txt"))
+            def result(name=""):
+                sql,*args=self.query("book",phrase="unique native projection witness",name=name)
+                return [(r[0],r[5]) for r in db.execute(sql,args)]
+            self.assertEqual([],result())
+            db.execute("INSERT INTO native_document_index(sha,location,scope,profile,ready) VALUES(?,2,'owner','native_projection_v1:grid_xlsx',0)",(sha,))
+            self.assertEqual([],result())
+            db.execute("UPDATE native_document_index SET ready=1 WHERE sha=?",(sha,))
+            self.assertEqual([],result())  # no exact grid cell yet
+            db.execute("INSERT INTO native_grid_locations(sha,chapter,sheet,sheet_name,r,c,field,part,start_cp,points,body_sha) VALUES(?,0,1,'Sheet 1',1,1,'value',0,1,32,?)",(sha,'a'*64))
+            self.assertEqual([(sha,2)],result())
+            self.assertEqual([],result("Alternate"))
+            db.execute("UPDATE native_document_index SET location=990 WHERE sha=?",(sha,))
+            self.assertEqual([],result())  # alternate proof never binds selected source
+            db.execute("UPDATE books SET source_location=990 WHERE sha=?",(sha,))
+            self.assertEqual([(sha,990)],result())
 
     def test_metadata_attachment_is_read_only_without_changing_live_writer_wal(self):
         with self.population() as source,tempfile.TemporaryDirectory() as directory:

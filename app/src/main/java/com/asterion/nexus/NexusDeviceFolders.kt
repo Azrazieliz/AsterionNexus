@@ -372,7 +372,7 @@ internal fun NexusDeviceFolders(
     fun requestOrganizationAccess(root:Uri){
         val epoch=grants[root]?:return
         android.app.AlertDialog.Builder(activity).setTitle("Allow organization of this folder?")
-            .setMessage(rootLabels.getValue(root).full+"\n\nSelect this connected root in Android Files. Organization applies to it and its subfolders, not just the current view. Move, rename, copy, delete and folder creation still require explicit actions. Granting access does not change any files.")
+            .setMessage(rootLabels.getValue(root).full+"\n\nSelect this connected root in Android Files. Organization applies to it and its subfolders, not just the current view. Copy, move and delete still require explicit actions. Granting access does not change any files.")
             .setNegativeButton("Cancel",null).setPositiveButton("Choose folder"){_,_->
                 writeRequested=root.toString();writeEpoch=epoch
                 try{writePicker.launch(root)}catch(_:Exception){
@@ -395,9 +395,7 @@ internal fun NexusDeviceFolders(
                     if(tree!=null&&history.isNotEmpty()){
                         DropdownMenuItem(text={Text("Parent folder")},onClick={menu=false;up()})
                         DropdownMenuItem(text={Text("Refresh folder")},onClick={menu=false;refresh++})
-                        if(tree in writable){
-                            DropdownMenuItem(text={Text("Create folder")},onClick={menu=false;NexusDeviceOrganizationActions.createFolder(activity,tree,history.last()){refresh++}})
-                        }else DropdownMenuItem(text={Text("Enable organization access")},onClick={
+                        if(tree !in writable)DropdownMenuItem(text={Text("Enable organization access")},onClick={
                             menu=false
                             requestOrganizationAccess(tree)
                         })
@@ -406,11 +404,6 @@ internal fun NexusDeviceFolders(
                                 menu=false;showPath(trail?.through(index+1))
                             })
                         }
-                        DropdownMenuItem(text={Text("Device organization history")},onClick={menu=false;NexusDeviceOrganizationActions.history(activity,tree){refresh++}})
-                        DropdownMenuItem(text={Text("Cross-storage copy history")},onClick={menu=false;NexusMixedStorageActions.history(activity){refresh++}})
-                        DropdownMenuItem(text={Text("Prepare device-tree previews")},onClick={menu=false;previewTree=tree})
-                        DropdownMenuItem(text={Text("Observe selected subtree incrementally")},enabled=!observationBusy,onClick={menu=false;observe(tree,history.last())})
-                        DropdownMenuItem(text={Text("Observe entire device tree")},enabled=!observationBusy,onClick={menu=false;observe(tree,null)})
                         DropdownMenuItem(text={Text("Disconnect folder")},onClick={
                             menu=false
                             val epoch=grants[tree].orEmpty()
@@ -818,14 +811,9 @@ internal fun NexusDeviceFolders(
                 NexusSelectionBar(selectionState.menuKey,
                     if(visible==selected.size)"${selected.size} selected" else "${selected.size} selected · $visible in view",
                     Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),
-                    primary=NexusSelectionAction(if(file)"File actions" else "Organize",!opening){
-                        selectedAction(file)
+                    primary=NexusSelectionAction("File actions",!opening){
+                        selectedAction(false)
                     },options=buildList{
-                        if(file)add(NexusSelectionAction("Organize selected file",!opening){selectedAction(false)})
-                        if(selected.size>=2 && NexusDeviceEpisodes.local(tree) &&
-                            selected.none{version->loadedVersions[version]?.let{it.folder||!it.resolved.startsWith("video/")}==true}){
-                            add(NexusSelectionAction("Assemble videos",!opening){reading=DeviceSelectionRead.ASSEMBLE})
-                        }
                         if(tree !in writable)add(NexusSelectionAction("Enable organization access",!opening){requestOrganizationAccess(tree)})
                         add(NexusSelectionAction("Select all in view",shown.isNotEmpty()&&!opening){
                             selected=(selected+shown.map(::version)).distinct()

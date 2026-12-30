@@ -908,7 +908,8 @@ object NexusCloudPublication {
                     // missing local original or invalidated direct index
                     // receipt puts this one request on hold.
                     "document","torrent-local","device-direct"->registry.phoneUploadSource(selected)
-                    NexusEpisodeSubtitleAssembly.KIND->NexusEpisodeSubtitleAssembly.admitted(context,selected,account.browserScope,job.destination)
+                    NexusEpisodeSubtitleAssembly.KIND->job.destination!=null&&
+                        NexusEpisodeSubtitleAssembly.admitted(context,selected,account.browserScope,job.destination)
                     "nexus-comic-release"->(job.category==NexusPhoneUpload.CATEGORY||NexusTranslationReadingReadiness.readyComic(context,selected)!=null)&&acceptedFor(context,selected,account.browserScope)
                     else->acceptedFor(context,selected,account.browserScope)
                 }

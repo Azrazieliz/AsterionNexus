@@ -99,72 +99,69 @@ class RatingSourceTest(unittest.TestCase):
         self.assertIsNone(self.db.execute(exact,selection).fetchone())
 
     def test_suggestion_requires_current_scoped_metadata_without_mutating_owner_score(self):
-        source = (ROOT / "fusion/src/main/java/com/ailm/android/runtime/StandaloneRuntime.kt").read_text()
-        body = source.split("fun nexusRetainedRatingSuggestion(", 1)[1].split("fun artworkRating(", 1)[0]
-        sql = runtime_query("nexusRetainedRatingSuggestion")
-        self.rating_revision()
+        # The old display-only technical rating SQL was retired. Exercise
+        # the actual source pin and exact personal learner input queried by
+        # the typed Gallery suggestion; technical preview quality is not a
+        # substitute when both learned models abstain.
+        source = RUNTIME.split("fun nexusRetainedRatingAssessment(", 1)[1].split("private data class PersonalInput",1)[0]
+        estimator = RUNTIME.split("private fun currentPreferenceSuggestion(",1)[1].split("private data class PreferenceEstimate",1)[0]
+        sql = runtime_query("personalInput")
+        sha = self.rating_revision()
         self.db.executescript("""
             UPDATE images SET modified_at_ms=41;
             CREATE TABLE fusion_automation_state(image_id INTEGER PRIMARY KEY, source_modified_at_ms INTEGER,
                 state TEXT,pipeline_complete INTEGER,needs_review INTEGER);
             INSERT INTO fusion_automation_state VALUES (7,41,'complete',1,0);
         """)
-        record = '{"precision_overall_set":true,"aesthetic_score":7.8,"aesthetic_model_source":"source"}'
-        self.db.execute("INSERT INTO fusion_image_profiles VALUES(7,99,?,?)", (record,CANON))
+        record = '{"precision_overall_set":true,"precision_overall_scale":"asterion.personal-rating.signed/1","aesthetic_score":7.8}'
+        self.db.execute("INSERT INTO fusion_image_profiles VALUES(7,-99,?,?)", (record,CANON))
         def read(uri=CANON):
-            return self.db.execute(sql, ("7", uri)).fetchone()
-        original = (record,CANON,128,41,"cd"*32,"a","/image",44,CHECKSUM,1)
+            return self.db.execute(sql, ("7", uri, sha)).fetchone()
+        def pin():
+            return self.db.execute(PIN,("7",)).fetchone()
+        original = (-99,record,"[]",1)
         self.assertEqual(read(), original)
         for incomplete in ("UPDATE fusion_automation_state SET needs_review=1",
                            "UPDATE fusion_automation_state SET pipeline_complete=0",
                            "UPDATE fusion_automation_state SET state='review_pending'",
-                           "DELETE FROM fusion_automation_state",
-                           "DELETE FROM fusion_image_fingerprints",
-                           "UPDATE fusion_image_fingerprints SET sha256='"+"x"*64+"'"):
+                           "DELETE FROM fusion_automation_state"):
             self.db.execute("SAVEPOINT proof")
             self.db.execute(incomplete)
-            fallback=read()
-            self.assertEqual(fallback[0],record)  # retained metadata is not erased
-            self.assertEqual(fallback[-1],0)       # no learned authority from these observations
+            self.assertEqual(read(),original[:-1]+(0,))
             self.db.execute("ROLLBACK TO proof")
             self.db.execute("RELEASE proof")
-        self.assertEqual(read(),original)
-        self.assertIsNone(read(GALLERY))  # only a separately verified binding can resolve the alias
-        for change in ("UPDATE nexus_artwork_catalog_accounts SET authorized=0",
-                       "UPDATE nexus_artwork_catalog_bindings SET conflicted=1",
-                       "UPDATE fusion_image_profiles SET source_uri='content://provider/document/replaced'",
-                       "UPDATE fusion_image_fingerprints SET source_modified_ms=-1",
-                       "UPDATE fusion_automation_state SET state='pending'",
-                       "UPDATE images SET modified_at_ms=42", "UPDATE images SET active=0",
-                       "INSERT INTO library_folders VALUES('root',0)"):
+        for changed in ("DELETE FROM fusion_image_fingerprints",
+                        "UPDATE fusion_image_fingerprints SET sha256='"+"ef"*32+"'",
+                        "UPDATE fusion_image_fingerprints SET source_modified_ms=-1",
+                        "UPDATE images SET modified_at_ms=42", "UPDATE images SET active=0",
+                        "UPDATE nexus_artwork_catalog_accounts SET authorized=0",
+                        "UPDATE nexus_artwork_catalog_bindings SET conflicted=1",
+                        "INSERT INTO library_folders VALUES('root',0)"):
             self.db.execute("SAVEPOINT prior")
-            self.db.execute(change)
-            self.assertIsNone(read())
+            self.db.execute(changed)
+            self.assertIsNone(read(),changed)
             self.db.execute("ROLLBACK TO prior")
             self.db.execute("RELEASE prior")
-        # A concurrent same-URL replacement can produce the same score JSON,
-        # with both fingerprint and analysis marked current for the new bytes.
+        self.assertIsNone(read(GALLERY))
+        # A profile saved for another source cannot provide a manual label
+        # even if exact current pixels are independently retained.
+        self.db.execute("UPDATE fusion_image_profiles SET source_uri=?",(GALLERY,))
+        self.assertEqual(read()[:2],(None,None))
+        self.db.execute("UPDATE fusion_image_profiles SET source_uri=?",(CANON,))
         self.db.commit()
-        other = sqlite3.connect(self.path)
-        self.addCleanup(other.close)
-        for changes in (
-            ("UPDATE images SET modified_at_ms=42", "UPDATE fusion_image_fingerprints SET source_modified_ms=42",
-             "UPDATE fusion_automation_state SET source_modified_at_ms=42"),
-            ("UPDATE fusion_image_fingerprints SET sha256='"+"ef"*32+"'",),
-            ("UPDATE nexus_artwork_catalog_bindings SET remote_id=45",),
-            ("UPDATE nexus_artwork_catalog_bindings SET checksum='"+"ef"*16+"'",),
-        ):
-            for change in changes:
-                other.execute(change)
-            other.commit()
-            replacement = read()
-            self.assertEqual(replacement[0], record)  # previous readback compared only this field
-            self.assertNotEqual(replacement, original)
-            original = replacement
-        self.assertIn("observations.preferenceTagIds(imageId)==features && retained()==record", body)
-        self.assertEqual(self.db.execute("SELECT rating FROM fusion_image_profiles").fetchone(), (99,))
-        self.assertNotIn("writableDatabase", body)
-        self.assertNotIn("ensureArtworkRatingProfile", body)
+        old_pin=pin(); other=sqlite3.connect(self.path); self.addCleanup(other.close)
+        other.execute("UPDATE nexus_artwork_catalog_bindings SET remote_id=45");other.commit()
+        self.assertEqual(read(),original) # unchanged profile is not proof of unchanged binding
+        self.assertNotEqual(pin(),old_pin)
+        self.assertIn("readNexusRatingSource(db,imageId)==original",source)
+        self.assertIn("retainedOwnerArtworkRating(db,imageId,sourceUri)==owner",source)
+        self.assertIn("preferenceWork(db,imageId,uri)==work",estimator)
+        self.assertIn("predictionDisplay(work)",estimator)
+        self.assertIn("personalEstimate(context,db,imageId,uri)",estimator)
+        self.assertNotIn("automaticScore(",estimator)
+        self.assertEqual(self.db.execute("SELECT rating FROM fusion_image_profiles").fetchone(), (-99,))
+        self.assertNotIn("writableDatabase",source)
+        self.assertNotIn("ensureArtworkRatingProfile",source)
 
     def test_core_metadata_admits_learned_evidence_only_for_the_exact_reviewed_original(self):
         self.rating_revision()
@@ -277,9 +274,9 @@ class RatingSourceTest(unittest.TestCase):
         authority = re.search(r'const val AUTHORITY = "(.*?)"', SRC).group(1)
         visual = re.search(r'const val VISUAL_BINDING = """(.*?)"""', SRC, re.S).group(1).replace(
             "$AUTHORITY", authority)
-        sql = rating_sql(source.split("db.rawQuery(", 1)[1].split('"""', 2)[1]).replace(
+        sql = rating_sql('SELECT i.image_id,i.uri,i.filename,' + source.split('db.rawQuery("""SELECT i.image_id,i.uri,i.filename,',1)[1].split('"""',1)[0]).replace(
             "${NexusArtworkCatalogStore.VISUAL_BINDING}", visual).replace("$selection","i.image_id=?").replace(
-            "$retained","")
+            "$retained","").replace("$indexed","")
         # A local Library original does not require independent cloud proof.
         self.db.execute("DELETE FROM nexus_artwork_catalog_bindings")
         self.db.execute("INSERT INTO fusion_image_profiles VALUES(7,0,?,?)",
@@ -316,24 +313,25 @@ class RatingSourceTest(unittest.TestCase):
                 state TEXT, pipeline_complete INTEGER, needs_review INTEGER);
             INSERT INTO fusion_automation_state VALUES (7,41,'complete',1,0);
         """)
-        sql = runtime_query("nexusRecommendationTerms")
-        metadata = '{"precision_overall_set":true,"precision_overall_score":93}'
+        recommendation=RUNTIME.split("fun nexusRecommendationTerms(",1)[1].split("fun setArtworkFavorite(",1)[0]
+        reviewed=re.search(r'val reviewed="""(.*?)"""',recommendation,re.S).group(1)
+        sql=rating_sql('SELECT i.image_id,p.metadata_json,p.rating,$reviewed'+recommendation.split('db.rawQuery("""SELECT i.image_id,p.metadata_json,p.rating,$reviewed',1)[1].split('"""',1)[0]).replace('$reviewed',reviewed)
+        metadata = '{"precision_overall_set":true,"precision_overall_scale":"asterion.personal-rating.signed/1","precision_overall_score":93}'
         self.db.execute("INSERT INTO fusion_image_profiles VALUES(7,93,?,?)", (metadata,CANON))
-        self.assertEqual(self.db.execute(sql).fetchall(), [(7,0,metadata,93,1)])
+        self.assertEqual(self.db.execute(sql).fetchall(), [(7,metadata,93,1)])
         self.db.execute("UPDATE fusion_image_profiles SET source_uri=?", (GALLERY,))
         self.assertEqual(self.db.execute(sql).fetchall(), [])
         self.db.execute("UPDATE images SET favorite=1")
-        # A favorite is an independent signal, not authority to consume an
-        # old score from another profile source.
-        self.assertEqual(self.db.execute(sql).fetchall(), [(7,1,None,None,1)])
-        self.assertEqual(self.db.execute("SELECT rating,metadata_json FROM fusion_image_profiles").fetchone(),
-                         (93,metadata))
-        # An archived 93 cannot sneak back in as a priority adjustment to
-        # the otherwise independent list of favorites.
-        archived = metadata[:-1] + ',"precision_rating_reapproval_required":true}'
-        self.db.execute("UPDATE fusion_image_profiles SET source_uri=?,metadata_json=?",(CANON,archived))
-        self.db.execute("INSERT INTO images(image_id,uri,active,folder_uri,favorite) VALUES(8,'other',1,'root',1)")
-        self.assertEqual([row[0] for row in self.db.execute(sql)],[8,7])
+        # External favorites are explicitly excluded from owner preference
+        # evidence, even if an old profile belongs to a different source.
+        self.assertEqual(self.db.execute(sql).fetchall(), [])
+        self.assertEqual(self.db.execute("SELECT rating,metadata_json FROM fusion_image_profiles").fetchone(), (93,metadata))
+        self.db.execute("UPDATE fusion_image_profiles SET source_uri=?,rating=-93",(CANON,))
+        self.assertEqual(self.db.execute(sql).fetchall(), [])
+        self.db.execute("UPDATE fusion_image_profiles SET rating=0")
+        self.assertEqual(self.db.execute(sql).fetchall(), [])
+        self.assertIn("ArtworkAutomaticEvidence.currentOwnerScore",recommendation)
+        self.assertNotIn("i.favorite",recommendation)
 
     def rating_revision(self):
         self.db.executescript("""
@@ -342,10 +340,10 @@ class RatingSourceTest(unittest.TestCase):
             ALTER TABLE images ADD COLUMN scanned_at_ms INTEGER DEFAULT 100;
             UPDATE images SET last_modified_ms=41;
             CREATE TABLE fusion_image_fingerprints(image_id INTEGER PRIMARY KEY, sha256 TEXT,
-                source_size_bytes INTEGER, source_modified_ms INTEGER, updated_at_ms INTEGER);
+                source_size_bytes INTEGER, source_modified_ms INTEGER, updated_at_ms INTEGER,personal_visual_json TEXT DEFAULT '[]');
         """)
         sha = "cd" * 32
-        self.db.execute("INSERT INTO fusion_image_fingerprints VALUES(7,?,128,41,100)",(sha,))
+        self.db.execute("INSERT INTO fusion_image_fingerprints(image_id,sha256,source_size_bytes,source_modified_ms,updated_at_ms) VALUES(7,?,128,41,100)",(sha,))
         return sha
 
     def test_equal_length_replacement_and_stale_legacy_clock_are_not_fingerprints(self):
@@ -427,7 +425,7 @@ class RatingSourceTest(unittest.TestCase):
         self.assertEqual(self.db.execute(update,(edit,"7",fresh)).rowcount,1)
         self.db.commit()
         self.assertEqual(other.execute(MANUAL,("7",)).fetchone(),(92,edit))
-        self.assertIn("updateRatingMetadata(imageId,expected,previous,json,true)",body)
+        self.assertIn("updateRatingMetadata(imageId,expected,previous,json,true,key,score)",body)
         full_read=RUNTIME.split("fun artworkRating(",1)[1].split("fun lowRatingDeletionSuggestions(",1)[0]
         self.assertIn("check(profile()==snapshot)",full_read)
         self.assertIn("updateRatingMetadata(imageId,pinned,snapshot.metadata,json,false)",full_read)

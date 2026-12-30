@@ -36,11 +36,18 @@ import kotlinx.coroutines.runInterruptible
     onOpen:(Uri,String,String,Int)->Unit,folderPath:String?=null,onClose:()->Unit={},
     filterDraft:String="",filenameQuery:String=""){
     val activity=LocalContext.current as Activity
-    var seriesId by rememberSaveable(account,folderPath){mutableStateOf("")}
-    var seriesName by rememberSaveable(account,folderPath){mutableStateOf("")}
-    var characterId by rememberSaveable(account,folderPath){mutableStateOf("")}
-    var characterName by rememberSaveable(account,folderPath){mutableStateOf("")}
-    var filter by rememberSaveable(account,folderPath,seriesId){mutableStateOf("")}
+    val navigationKey=org.json.JSONArray(listOf(account,folderPath,filterDraft,filenameQuery)).toString()
+    val navigation=remember(activity){activity.getSharedPreferences("nexus_gallery_series_navigation",android.content.Context.MODE_PRIVATE)}
+    val saved=remember(navigationKey){runCatching{org.json.JSONArray(navigation.getString(navigationKey,null))}.getOrNull()}
+    var seriesId by rememberSaveable(navigationKey){mutableStateOf(saved?.optString(0).orEmpty())}
+    var seriesName by rememberSaveable(navigationKey){mutableStateOf(saved?.optString(1).orEmpty())}
+    var characterId by rememberSaveable(navigationKey){mutableStateOf(saved?.optString(2).orEmpty())}
+    var characterName by rememberSaveable(navigationKey){mutableStateOf(saved?.optString(3).orEmpty())}
+    var filter by rememberSaveable(navigationKey,seriesId){mutableStateOf(navigation.getString("find:$navigationKey:$seriesId","").orEmpty())}
+    LaunchedEffect(navigationKey,seriesId,seriesName,characterId,characterName,filter){
+        navigation.edit().putString(navigationKey,org.json.JSONArray(listOf(seriesId,seriesName,characterId,characterName)).toString())
+            .putString("find:$navigationKey:$seriesId",filter).apply()
+    }
     var revision by remember{mutableIntStateOf(0)}
     val series=seriesId.takeIf{it.isNotEmpty()}
     val character=characterId.takeIf{it.isNotEmpty()}
@@ -51,6 +58,7 @@ import kotlinx.coroutines.runInterruptible
     BackHandler(enabled=series!=null){up()}
     val path=folderPath?:return
     val metadataFilter=remember(filterDraft){NexusGalleryFilter.decode(filterDraft)}
+    var snapshotId by rememberSaveable(account,path,filterDraft,filenameQuery){mutableStateOf<String?>(null)}
     var snapshot by remember(account,path,filterDraft,filenameQuery){mutableStateOf<NexusGalleryProjection.SeriesSnapshot?>(null)}
     var snapshotFailed by remember(account,path){mutableStateOf(false)}
     var snapshotBuilding by remember(account,path){mutableStateOf(true)}
@@ -59,24 +67,26 @@ import kotlinx.coroutines.runInterruptible
     DisposableEffect(cardHandoff){onDispose{cardHandoff.cancel()}}
     val latestSnapshot by rememberUpdatedState(snapshot)
     val viewing by rememberUpdatedState(selectedPhoto!=null)
-    DisposableEffect(account,path,filterDraft,filenameQuery){
-        onDispose{latestSnapshot?.let{NexusGalleryProjection.closeSeries(activity,it)}}
-    }
+    // A Series snapshot is immutable private metadata, not an original.
+    // Disposal on activity recreation must not destroy the currently issued
+    // sequence. Its ordinary age-based reclamation remains in the projector.
     fun openIndex()=FgTeraboxSearchIndex(activity,FgTeraboxClient.forScope(activity,account),account,null)
     LaunchedEffect(account,path,filterDraft,filenameQuery,revision){
         snapshotBuilding=true;snapshotFailed=false
         try{
             val next=runInterruptible(Dispatchers.IO){
-                openIndex().use{NexusGalleryProjection.buildSeries(activity,it,account,path,metadataFilter,filenameQuery)}
+                val retained=if(snapshot==null) snapshotId?.let{id->NexusGalleryProjection.resumeSeries(activity,id,account,path,metadataFilter,filenameQuery)}else null
+                // A saved opened original is tied to the exact issued
+                // sequence. Never substitute a newly reclassified snapshot.
+                if(retained==null&&snapshot==null&&snapshotId!=null&&viewing)throw java.io.IOException("Saved Series view unavailable")
+                retained?:openIndex().use{NexusGalleryProjection.buildSeries(activity,it,account,path,metadataFilter,filenameQuery)}
             }
             if(next==null)snapshotFailed=true
             else if(viewing&&snapshot!=null){
-                // A background index correction cannot replace the viewer's
-                // exact issued sequence after the user opened an original.
                 runInterruptible(Dispatchers.IO){NexusGalleryProjection.closeSeries(activity,next)}
             }else{
-                val prior=snapshot;snapshot=next
-                prior?.let{runInterruptible(Dispatchers.IO){NexusGalleryProjection.closeSeries(activity,it)}}
+                val prior=snapshot;snapshot=next;snapshotId=next.id
+                prior?.takeIf{it.id!=next.id}?.let{runInterruptible(Dispatchers.IO){NexusGalleryProjection.closeSeries(activity,it)}}
             }
         }catch(cancelled:CancellationException){throw cancelled}
         catch(_:Exception){snapshotFailed=true}
@@ -136,6 +146,10 @@ import kotlinx.coroutines.runInterruptible
         }
     }
     val grid=key(seriesId,characterId,filter){rememberLazyGridState()}
+    val anchorKeys=page.groups.map{"group:"+it.id}+page.photos.map{galleryWitness(it.uri().toString())}
+    val anchorScope="gallery-persistent:"+org.json.JSONArray(listOf("series",account,path,filterDraft,filenameQuery,seriesId,characterId,filter)).toString()
+    NexusRestoreGridAnchor(grid,anchorKeys,anchorScope,!page.loading&&!page.moreGroups&&!page.morePhotos&&!page.error&&snapshot!=null,
+        !page.loading&&!page.error&&(page.moreGroups||page.morePhotos),::more)
     val lastVisible by remember(grid){derivedStateOf{grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
     LaunchedEffect(lastVisible,page.groups.size,page.photos.size,page.loading,page.error){
         if(lastVisible>=page.groups.size+page.photos.size-12)more()
@@ -145,13 +159,13 @@ import kotlinx.coroutines.runInterruptible
     LaunchedEffect(selectedPhoto,page.photos.size,page.loading,page.error,page.morePhotos){
         val chosen=selectedPhoto?:return@LaunchedEffect
         if(!page.loading&&!page.error&&page.photos.none{galleryWitness(it.uri().toString())==chosen}){
-            if(page.morePhotos)more() else if(snapshot!=null)selectedPhoto=null
+            if(page.morePhotos)more()
         }
     }
-    selectedPhoto?.takeIf{chosen->page.photos.any{galleryWitness(it.uri().toString())==chosen}}?.let{chosen->
+    selectedPhoto?.let{chosen->
         val items=page.photos.map{photo->NexusGalleryItem(galleryWitness(photo.uri().toString()),photo.uri(),"image/*",photo.name)}
-        NexusGalleryDialog(items,chosen,page.morePhotos,page.loading,page.error,
-            onMore=::more,onRetry={sequence++},onClose={selectedPhoto=null},
+        NexusGalleryDialog(items,chosen,page.morePhotos,page.loading||snapshotBuilding,page.error||snapshotFailed,
+            onMore=::more,onRetry={if(snapshot==null)revision++ else sequence++},onClose={selectedPhoto=null},
             pageProgress=page.photos.lastOrNull()?.path,preview={item->
                 seriesPreview(activity,item.uri)
             })

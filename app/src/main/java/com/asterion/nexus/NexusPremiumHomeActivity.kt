@@ -1477,9 +1477,22 @@ private fun NexusHome(
                     select("Astra",specialist)
                 }
             }else if(cloudContent){
-                var seriesFolder by rememberSaveable(effectiveCloudScope){mutableStateOf<String?>(null)}
-                var seriesAccount by rememberSaveable(effectiveCloudScope){mutableStateOf(effectiveCloudScope)}
-                var seriesFilter by rememberSaveable(effectiveCloudScope){mutableStateOf("")}
+                val seriesRouteKey="series-route:$effectiveCloudScope"
+                val retainedSeries=remember(effectiveCloudScope){runCatching{
+                    org.json.JSONArray(navigationPrefs.getString(seriesRouteKey,null)).takeIf{route->
+                        val owner=route.getString(0);val path=route.getString(1)
+                        (effectiveCloudScope.isEmpty()||owner==effectiveCloudScope)&&(path=="/"||NexusFolderVisits.valid(NexusFolderTarget(owner,path)))&&
+                            com.openlocal.office.core.FgTeraboxClient.retainedScopeActive(activity,owner)
+                    }
+                }.getOrNull()}
+                var seriesFolder by rememberSaveable(effectiveCloudScope){mutableStateOf(retainedSeries?.optString(1))}
+                var seriesAccount by rememberSaveable(effectiveCloudScope){mutableStateOf(retainedSeries?.optString(0)?:effectiveCloudScope)}
+                var seriesFilter by rememberSaveable(effectiveCloudScope){mutableStateOf(retainedSeries?.optString(2).orEmpty())}
+                LaunchedEffect(seriesFolder,seriesAccount,seriesFilter,effectiveCloudScope){
+                    val folder=seriesFolder
+                    if(folder==null)navigationPrefs.edit().remove(seriesRouteKey).apply()
+                    else navigationPrefs.edit().putString(seriesRouteKey,org.json.JSONArray(listOf(seriesAccount,folder,seriesFilter)).toString()).apply()
+                }
                 val physicalState=rememberSaveableStateHolder()
                 Box(Modifier.weight(1f).fillMaxWidth()){
                     if(seriesFolder!=null){

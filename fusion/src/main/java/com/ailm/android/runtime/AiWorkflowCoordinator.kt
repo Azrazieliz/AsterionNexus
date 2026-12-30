@@ -185,6 +185,25 @@ internal class AiWorkflowCoordinator(
             if (regions.isNotEmpty()) {
                 recordSubjectRows("native_subject_regions", regions)
                 profile.put("native_subject_region_source", "verified_person_onnx")
+                // applyImageWorkflow already fenced the exact original
+                // inside this transaction. Retain the actual detector
+                // coordinate domain and current fingerprint for future
+                // read-only presentation; never attach old unbound boxes.
+                profile.remove("native_subject_region_source_sha")
+                profile.remove("native_subject_region_extent")
+                val extent=stages["character_recognition"]?.resultMap()?.get("subject_source_extent") as? List<*>
+                val width=(extent?.getOrNull(0) as? Number)?.toInt()
+                val height=(extent?.getOrNull(1) as? Number)?.toInt()
+                if(width!=null&&height!=null&&width>0&&height>0&&response["partial_tag_recovery"]!=true){
+                    val fingerprint=database.readableDatabase.rawQuery("""SELECT f.sha256 FROM images i
+                        JOIN fusion_image_fingerprints f ON f.image_id=i.image_id
+                        WHERE i.image_id=? AND (${FusionArtworkOrder.currentFingerprint})""",
+                        arrayOf(imageId.toString())).use{if(it.moveToFirst())it.getString(0) else null}
+                    if(fingerprint?.matches(Regex("[a-f0-9]{64}"))==true){
+                        profile.put("native_subject_region_source_sha",fingerprint)
+                        profile.put("native_subject_region_extent",JSONArray(listOf(width,height)))
+                    }
+                }
             }
             // Retain independent family receipts for each detected crop.
             // Subject-specific failures must not inherit image-wide success.

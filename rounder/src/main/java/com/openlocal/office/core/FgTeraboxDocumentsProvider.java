@@ -387,6 +387,9 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
         if(source==null&&md5!=null&&cloud.toLowerCase(java.util.Locale.ROOT).endsWith(".glb"))
             source=FgDerivedPreviewCache.openCached(getContext(),FgDerivedPreviewCache.cloudPreparedIdentity(
                 scope,cloud,id,size,modified,"static-glb-geometry-v1",md5));
+        if(source==null&&md5!=null&&cloud.toLowerCase(java.util.Locale.ROOT).endsWith(".obj"))
+            source=FgDerivedPreviewCache.openCached(getContext(),FgDerivedPreviewCache.cloudPreparedIdentity(
+                scope,cloud,id,size,modified,"native-mesh-geometry-v1",md5));
         if(source==null)throw new IOException("Persistent preview not prepared yet");
         try(InputStream retained=source){
             if(!(retained instanceof FileInputStream))throw new IOException("Preview is not file backed");
@@ -402,7 +405,7 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
 
     private static boolean renderedModelThumbnail(String name){
         String lower=name.toLowerCase(java.util.Locale.ROOT);
-        return lower.matches(".*\\.(glb|gltf|pmx|pmd)(\\.zip)?$");
+        return lower.matches(".*\\.(glb|gltf|pmx|pmd|obj)(\\.zip)?$");
     }
     private static boolean geometryThumbnail(String name){
         String lower=name.toLowerCase(java.util.Locale.ROOT);

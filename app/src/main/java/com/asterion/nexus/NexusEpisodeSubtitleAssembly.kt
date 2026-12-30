@@ -1,6 +1,9 @@
 package com.asterion.nexus
 
 import android.content.Context
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import java.nio.ByteBuffer
 import android.util.AtomicFile
 import com.azrael.pixivdumpsync.NduCloudQueue
 import com.openlocal.office.core.FgVideoSubtitles
@@ -21,7 +24,9 @@ internal object NexusEpisodeSubtitleAssembly {
     const val KIND="nexus-episode-subtitle"
     const val MIME="application/x-subrip"
     private const val METHOD="exact-srt-timeline/1"
-    private data class Input(val videoSha:String,val videoPath:String,val key:String,val row:FgTeraboxSearchIndex.HomeMedia)
+    private data class Embedded(val source:NexusVideoExport.Source,val track:Int,val language:String,val mime:String)
+    private data class Input(val videoSha:String,val videoPath:String,val key:String,val row:FgTeraboxSearchIndex.HomeMedia?,
+                             val embedded:Embedded?=null,val scope:String?=null)
     private data class Plan(val browser:String,val parent:String,val inputs:List<Input>)
     private data class Cue(val from:Long,val until:Long,val text:List<String>)
     private val clock=Regex("""(\d+):([0-5]\d):([0-5]\d),(\d{3}) --> (\d+):([0-5]\d):([0-5]\d),(\d{3})""")
@@ -30,15 +35,42 @@ internal object NexusEpisodeSubtitleAssembly {
     private fun read(f:AtomicFile):JSONObject?=if(f.baseFile.isFile||File(f.baseFile.path+".bak").isFile)
         JSONObject(f.readFully().toString(Charsets.UTF_8)) else null
     private fun write(f:AtomicFile,value:JSONObject){val out=f.startWrite();try{out.write(value.toString().toByteArray(Charsets.UTF_8));f.finishWrite(out)}catch(t:Throwable){f.failWrite(out);throw t}}
-    private fun pin(input:Input)=JSONObject().put("videoSha",input.videoSha).put("videoPath",input.videoPath).put("key",input.key)
-        .put("scope",input.row.scope).put("path",input.row.path).put("id",input.row.objectId).put("size",input.row.size)
-        .put("modified",input.row.modified).put("md5",input.row.checksum)
+    private fun pin(input:Input)=JSONObject().put("videoSha",input.videoSha).put("videoPath",input.videoPath).put("key",input.key).also{p->
+        val row=input.row
+        if(row!=null)p.put("scope",row.scope).put("path",row.path).put("id",row.objectId).put("size",row.size)
+            .put("modified",row.modified).put("md5",row.checksum)
+        else{val embedded=checkNotNull(input.embedded);p.put("scope",input.scope).put("embeddedTrack",embedded.track)
+            .put("language",embedded.language).put("mime",embedded.mime).put("sourceLocation",embedded.source.item.locationId)}
+    }
+    @JvmStatic fun plainTimedText(mime:String?)=mime in setOf("text/3gpp","application/x-quicktime-tx3g")
+    private fun embedded(source:NexusVideoExport.Source):List<Embedded>{
+        if(source.otherTracks==0)return emptyList()
+        val r=MediaExtractor()
+        try{
+            r.setDataSource(source.file.absolutePath)
+            val found=ArrayList<Embedded>();val languages=hashSetOf<String>()
+            for(i in 0 until r.trackCount){
+                val f=r.getTrackFormat(i);val mime=f.getString(MediaFormat.KEY_MIME).orEmpty()
+                if(mime.startsWith("audio/")||mime.startsWith("video/"))continue
+                if(!plainTimedText(mime))throw IOException("Unsupported embedded subtitle/data track; original episodes retained.")
+                val language=NexusEpisodeLanguage.declared(f.getString(MediaFormat.KEY_LANGUAGE))
+                    ?:throw IOException("Embedded subtitle language is not independently specified.")
+                require(languages.add(language)){"Ambiguous same-language embedded subtitle variants"}
+                found.add(Embedded(source,i,language,mime))
+            }
+            require(found.size==source.otherTracks)
+            return found
+        }finally{r.release()}
+    }
     private fun plan(c:Context,ids:List<String>,locations:Map<String,Long>):Plan?{
         val registry=NexusRegistry(c);val all=ArrayList<Input>()
         val folders=linkedSetOf<Pair<String,String>>()
         for(sha in ids){
             val item=registry.findLocation(locations[sha]?:0L,sha)?:continue
-            val remote=registry.exactVerifiedCloudLocation(item)?:continue
+            val source=NexusVideoExport.sourceAt(c,sha,item.locationId)
+            val internal=embedded(source)
+            val remote=registry.exactVerifiedCloudLocation(item)
+            if(remote==null){require(internal.isEmpty()){"Embedded subtitle assembly requires an exact publication folder"};continue}
             folders.add(remote.account to remote.path.substringBeforeLast('/').ifEmpty{"/"})
             val companions=FgVideoSubtitles.assemblyCompanions(c,remote.account,remote.path)
             val keys=hashSetOf<String>()
@@ -49,6 +81,11 @@ internal object NexusEpisodeSubtitleAssembly {
                 check(row.scope==remote.account&&row.size>0&&row.modified>0&&row.checksum!=null&&
                     FgTeraboxDocumentsProvider.revisionForUri(row.uri())!=null){"Subtitle companion revision is not certified."}
                 all.add(Input(sha,remote.path,key,row))
+            }
+            for(text in internal){
+                val key=text.language+".embedded"
+                check(keys.add(key)){"External and embedded subtitle editions cannot be distinguished safely."}
+                all.add(Input(sha,remote.path,key,null,text,remote.account))
             }
         }
         if(all.isEmpty())return null
@@ -61,7 +98,18 @@ internal object NexusEpisodeSubtitleAssembly {
     }
     /** Called before the renderer. Unknown inventories/unsupported companion
      * formats do not silently become a plain A/V-only assembly. */
-    fun validateInput(c:Context,ids:List<String>,locations:Map<String,Long>){plan(c,ids,locations)}
+    fun validateInput(c:Context,ids:List<String>,locations:Map<String,Long>):Map<String,Set<Int>>{
+        val selected=plan(c,ids,locations)?:return emptyMap()
+        val result=linkedMapOf<String,MutableSet<Int>>()
+        for(input in selected.inputs){
+            val text=input.embedded?:continue
+            // A real complete parser run is required before the renderer is
+            // authorised to export this particular source track as a sidecar.
+            readEmbedded(text){}
+            result.getOrPut(input.videoSha){linkedSetOf()}.add(text.track)
+        }
+        return result
+    }
     private fun stamp(m:MatchResult,n:Int):Long {
         val h=m.groupValues[n].toLong();val min=m.groupValues[n+1].toLong()
         val sec=m.groupValues[n+2].toLong();val ms=m.groupValues[n+3].toLong()
@@ -110,15 +158,83 @@ internal object NexusEpisodeSubtitleAssembly {
         require(mappedUntil>mappedFrom)
         return Cue(mappedFrom,mappedUntil,cue.text)
     }
+    /** MP4 timed text states have an explicit next presentation sample.
+     * Only plain text with complete interval endpoints is accepted. Styling
+     * boxes, encrypted data, missing clear/next state or an ambiguous origin
+     * must remain in the original rather than being reduced to SRT. */
+    private fun readEmbedded(input:Embedded,receive:(Cue)->Unit):Long{
+        val source=input.source;val r=MediaExtractor()
+        val origin:Long
+        try{
+            r.setDataSource(source.file.absolutePath)
+            r.selectTrack(source.videoTrack);source.audioTracks.forEach{r.selectTrack(it.index)}
+            require(r.sampleTrackIndex>=0){"Source presentation clock absent"}
+            origin=r.sampleTime
+        }finally{r.release()}
+        val text=MediaExtractor()
+        try{
+            text.setDataSource(source.file.absolutePath)
+            val f=text.getTrackFormat(input.track)
+            require(f.getString(MediaFormat.KEY_MIME)==input.mime&&NexusEpisodeLanguage.declared(f.getString(MediaFormat.KEY_LANGUAGE))==input.language)
+            // Default display metadata may be present, but explicitly styled
+            // samples and custom positioning are not compatible plain text.
+            val initialization=f.getByteBuffer("csd-0")?.duplicate()
+            if(initialization!=null&&initialization.remaining()>=48){
+                val data=ByteArray(initialization.remaining());initialization.get(data)
+                // Default style flags and custom placement (ExoPlayer tx3g sample description).
+                require((data[0].toInt() and 0x20)==0&&data[24].toInt()==0){"Styled timed-text defaults need format-preserving export"}
+            }
+            text.selectTrack(input.track)
+            var previous=-1L;var pending:Pair<Long,List<String>>?=null;var count=0L
+            while(text.sampleTrackIndex>=0){
+                if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Embedded subtitle transfer interrupted")
+                val time=Math.subtractExact(text.sampleTime,origin)
+                require(time>=0&&time>previous){"Invalid embedded subtitle presentation clock"}
+                pending?.let{cue->
+                    val from=cue.first/1000L;val until=time/1000L
+                    require(until>from){"Sub-millisecond subtitle cue is not representable"}
+                    receive(Cue(from,until,cue.second));count++
+                }
+                val length=text.sampleSize
+                require(length in 0L..65537L&&(text.sampleFlags and (MediaExtractor.SAMPLE_FLAG_ENCRYPTED or MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME))==0){
+                    "Unsupported or encrypted timed-text sample"}
+                if(length==0L)pending=null
+                else{
+                    require(length>=2L);val packet=ByteBuffer.allocateDirect(length.toInt())
+                    require(text.readSampleData(packet,0).toLong()==length)
+                    packet.position(0);packet.limit(length.toInt())
+                    val bytes=ByteArray(length.toInt());packet.get(bytes)
+                    val chars=((bytes[0].toInt() and 255) shl 8) or (bytes[1].toInt() and 255)
+                    require(chars==bytes.size-2){"Styled or malformed timed-text sample"}
+                    if(chars==0)pending=null
+                    else{
+                        val encoding=if(chars>=2&&((bytes[2].toInt() and 255)==0xfe&&(bytes[3].toInt() and 255)==0xff||
+                            (bytes[2].toInt() and 255)==0xff&&(bytes[3].toInt() and 255)==0xfe))Charsets.UTF_16 else Charsets.UTF_8
+                        val value=encoding.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                            .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes,2,chars)).toString()
+                        val lines=value.replace("\r\n","\n").replace('\r','\n').split('\n')
+                        require(lines.isNotEmpty()&&lines.none{line->line.isBlank()||line.any{it.isISOControl()&&it!='\t'}}){
+                            "Embedded subtitle text cannot be exported without altering it"}
+                        pending=time to lines
+                    }
+                }
+                previous=time;if(!text.advance())break
+            }
+            require(pending==null&&count>0L){"Embedded subtitle track has no explicit final cue endpoint"}
+            return count
+        }finally{text.release()}
+    }
     private fun verifiedRead(c:Context,input:Input,receive:(Cue)->Unit):Long{
+        input.embedded?.let{return readEmbedded(it,receive)}
+        val row=checkNotNull(input.row)
         val md5=MessageDigest.getInstance("MD5");var bytes=0L
-        val raw=c.contentResolver.openInputStream(input.row.uri())?:throw IOException("Subtitle original unavailable")
+        val raw=c.contentResolver.openInputStream(row.uri())?:throw IOException("Subtitle original unavailable")
         val counted=object:FilterInputStream(raw){
             override fun read():Int=super.read().also{if(it>=0)bytes++}
             override fun read(b:ByteArray,off:Int,len:Int):Int=super.read(b,off,len).also{if(it>0)bytes+=it}
         }
         val count=DigestInputStream(counted,md5).use{cues(it,receive)}
-        require(bytes==input.row.size&&hex(md5.digest()).equals(input.row.checksum,true)){"Subtitle original checksum changed"}
+        require(bytes==row.size&&hex(md5.digest()).equals(row.checksum,true)){"Subtitle original checksum changed"}
         return count
     }
     /** Actual generated file is reopened and every normalized cue independently
@@ -137,6 +253,17 @@ internal object NexusEpisodeSubtitleAssembly {
         val proof=AtomicFile(renderer).openRead().use{JSONObject(NexusEpisodeResources.readReceipt(it,"Subtitle assembly clock").toString(Charsets.UTF_8))}
         check(proof.getString("state")=="INDEXED"&&NexusMediaOutputProof.read(proof).sha256()==output.sha256)
         NexusEpisodeJoinReview.requireLocations(proof,ids,ids.map{locations.getValue(it)},encoded)
+        val internal=plan.inputs.filter{it.embedded!=null}.groupBy{it.videoSha}
+        if(internal.isNotEmpty()){
+            check(!encoded)
+            val rows=proof.getJSONArray("sources")
+            for(i in 0 until rows.length()){
+                val row=rows.getJSONObject(i);val expected=internal[row.getString("sha256")]?.map{checkNotNull(it.embedded).track}?.toSet().orEmpty()
+                val tracks=row.optJSONArray("exported_text_tracks")?:JSONArray()
+                check((0 until tracks.length()).map(tracks::getInt).toSet()==expected&&tracks.length()==expected.size){
+                    "Renderer subtitle admission roster changed"}
+            }
+        }
         val spans=NexusEpisodeJoinReview.intervals(proof,encoded).groupBy{it.sha}
         val rawRepeats=if(encoded)proof.optJSONArray("review_evidence")?:JSONArray()else proof.optJSONArray("exact_repeat_proofs")?:JSONArray()
         val exact=JSONArray()
@@ -236,11 +363,22 @@ internal object NexusEpisodeSubtitleAssembly {
         check((0 until list.length()).count{NexusCorpusProtocol.canonical(list.getJSONObject(it))==NexusCorpusProtocol.canonical(entry)}==1)
         true
     }.getOrDefault(false)
-    fun publish(c:Context,output:NexusRegistry.Item,folder:NexusPhoneUpload.Folder,stop:()->Boolean){
+    fun publish(c:Context,output:NexusRegistry.Item,folder:NexusPhoneUpload.Folder,explicitRetry:Boolean,stop:()->Boolean){
         for(item in companions(c,output)){
             check(admitted(c,item,folder.browser,folder.path))
             val old=NduCloudQueue(c).use{it.phonePublication(NexusLibraryProvider.uriFor(c,item.sha256).toString(),folder.upload,item.displayName,folder.id)}
-            if(old!=null&&old.receiptValid&&old.sha256==item.sha256&&old.size==item.length)continue
+            if(old!=null){
+                check(old.editionLocation==item.locationId&&old.destination==folder.path){"Saved subtitle publication changed"}
+                if(old.receiptValid&&old.sha256==item.sha256&&old.size==item.length)continue
+                if(explicitRetry&&!stop()&&old.error!=NduCloudQueue.PHONE_NAME_HOLD&&old.state!="CANCELLED"){
+                    val action=when{
+                        old.state=="PAUSED"->NduCloudQueue.PublicationAction.RESUME
+                        old.state in setOf("PENDING","VERIFY_PENDING")||old.state=="VERIFIED"&&!old.receiptValid->NduCloudQueue.PublicationAction.RETRY
+                        else->null
+                    }
+                    if(action!=null)NduCloudQueue(c).use{it.command(old,action,folder.policy)}
+                }
+            }
             val edition=NexusPhoneUpload.edition(c,NexusLibraryProvider.uriForItem(c,item))
             NexusPhoneUpload.prepare(c,folder,edition,stop){_,_->}
         }
@@ -249,7 +387,9 @@ internal object NexusEpisodeSubtitleAssembly {
         companions(c,output).all{item->
             val row=NduCloudQueue(c).use{it.phonePublication(NexusLibraryProvider.uriFor(c,item.sha256).toString(),
                 checkNotNull(dest.upload),item.displayName,checkNotNull(dest.folderId))}
-            admitted(c,item,dest.browser,dest.parent)&&row!=null&&row.state=="VERIFIED"&&row.receiptValid&&row.sha256==item.sha256&&row.size==item.length
+            admitted(c,item,dest.browser,dest.parent)&&row!=null&&row.state=="VERIFIED"&&row.receiptValid&&
+                row.editionLocation==item.locationId&&row.destination==dest.parent&&row.path==NexusCloudOperations.target(dest.parent,item.displayName)&&
+                row.sha256==item.sha256&&row.size==item.length
         }
     }.getOrDefault(false)
     fun verifyRemote(c:Context,output:NexusRegistry.Item,stop:()->Boolean):Boolean=runCatching{
@@ -266,12 +406,25 @@ internal object NexusEpisodeSubtitleAssembly {
                     remote.fsId,remote.length,remote.sha256,remote.md5),stop)
         }
     }.getOrDefault(false)
+    fun coversEmbedded(c:Context,output:NexusRegistry.Item,source:NexusVideoExport.Source,row:JSONObject):Boolean=runCatching{
+        if(source.otherTracks==0)return@runCatching true
+        val expected=embedded(source)
+        val receipt=checkNotNull(receipt(c,output))
+        val pins=receipt.getJSONArray("inputs")
+        val actual=(0 until pins.length()).map(pins::getJSONObject).filter{it.has("embeddedTrack")&&it.getString("videoSha")==source.item.sha256}
+        val declared=row.getJSONArray("exported_text_tracks")
+        check(actual.size==expected.size&&declared.length()==expected.size&&
+            (0 until declared.length()).map(declared::getInt).toSet()==expected.map{it.track}.toSet())
+        check(expected.all{e->actual.count{it.getInt("embeddedTrack")==e.track&&it.getString("language")==e.language&&
+            it.getString("mime")==e.mime&&it.getLong("sourceLocation")==source.item.locationId}==1})
+        true
+    }.getOrDefault(false)
     fun covers(c:Context,output:NexusRegistry.Item,browser:String,path:String):Boolean{
         val rows=FgVideoSubtitles.assemblyCompanions(c,browser,path)
         if(rows.isEmpty())return true
         val saved=receipt(c,output)?:return false
         val pins=saved.getJSONArray("inputs")
-        val selected=(0 until pins.length()).map{pins.getJSONObject(it)}.filter{it.getString("scope")==browser&&it.getString("videoPath")==path}
+        val selected=(0 until pins.length()).map{pins.getJSONObject(it)}.filter{it.has("path")&&it.getString("scope")==browser&&it.getString("videoPath")==path}
         if(selected.size!=rows.size)return false
         return rows.all{row->selected.count{p->p.getString("path")==row.path&&p.getString("id")==row.objectId&&
             p.getLong("size")==row.size&&p.getLong("modified")==row.modified&&p.getString("md5")==row.checksum}==1}

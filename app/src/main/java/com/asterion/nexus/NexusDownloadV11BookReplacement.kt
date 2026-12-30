@@ -142,7 +142,7 @@ internal object NexusDownloadV11BookReplacement {
             val row=JSONObject().put("state","prepared").put("work",w.id).put("identity",w.identity).put("edition",w.edition)
                 .put("old",receipt(old.receipt)).put("newSha",sha).put("newBytes",bytes).put("oldCount",prior.reading.size).put("newCount",actual.reading.size)
                 .put("mode",actual.mode).put("oldToNewReaderPositions",JSONArray(positions.toList())).put("oldReadingDigest",digest(prior.reading.joinToString("\n"){it.seal()})).put("newReadingDigest",digest(actual.reading.joinToString("\n"){it.seal()}))
-                .put("resourcePrefix",true).put("initialVolumeNamespace",firstPrefix).put("oldReaderRoster",JSONArray(prior.reading.map{it.seal()})).put("newReaderRoster",JSONArray(actual.reading.map{it.seal()}))
+                .put("resourceCoverage",true).put("exactReaderPrefix",positions.indices.all{positions[it]==it}).put("initialVolumeNamespace",firstPrefix).put("oldReaderRoster",JSONArray(prior.reading.map{it.seal()})).put("newReaderRoster",JSONArray(actual.reading.map{it.seal()}))
                 .put("oldArchiveMembers",JSONObject(prior.entries)).put("newArchiveMembers",JSONObject(actual.entries))
                 .put("oldSourceMembers",JSONArray(old.memberIds)).put("newSourceRoster",source)
             save(c,key,row)

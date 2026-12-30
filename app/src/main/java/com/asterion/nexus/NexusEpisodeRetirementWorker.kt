@@ -70,6 +70,9 @@ internal class NexusEpisodeRetirementWorker(c:Context,p:WorkerParameters):Corout
                 when{
                     row?.state in setOf("PAUSED","CANCELLED")->"stopped"
                     replacement?.completed==false||(row!=null&&row.state!="VERIFIED")->"waiting"
+                    row!=null&&row.state=="VERIFIED"&&NexusEpisodePublication.read(c,item)?.let{
+                        !NexusEpisodeSubtitleAssembly.verified(c,item,it)
+                    }==true->"waiting"
                     else->"check"
                 }
             }

@@ -2379,6 +2379,41 @@ internal object NexusBookEnglishStaging {
                 languageAuthority=passages.languageReceipt(),verifiedOutput=checkNotNull(verifiedOutput))
         }
     }
+    private fun pdfRasterRoster(raster:File,sourceSha:String,sourceBytes:Long,stop:()->Boolean):LinkedHashMap<String,JSONObject>{
+        val sourceMap=LinkedHashMap<String,JSONObject>()
+        ZipFile(raster).use{zip->
+            val metadata=zip.getEntry("nexus-pdf-source.json")?:throw Incomplete("Missing exact PDF render coverage")
+            val vm=Runtime.getRuntime();val room=vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())
+            if(metadata.size !in 1..minOf(Int.MAX_VALUE.toLong(),room/8))throw Pending("PDF coverage metadata requires a larger temporary resource budget")
+            val evidence=zip.getInputStream(metadata).use{JSONObject(strictUtf8(it.readBytes()))}
+            if(evidence.getString("sourceSha256")!=sourceSha||evidence.getLong("sourceBytes")!=sourceBytes)
+                throw Incomplete("PDF page coverage source mismatch")
+            val rows=evidence.getJSONArray("pages")
+            if(rows.length()!=evidence.getInt("pageCount"))throw Incomplete("PDF page coverage incomplete")
+            for(i in 0 until rows.length()){
+                active(stop);val row=rows.getJSONObject(i);val path=row.getString("image")
+                val pixelHash=row.getString("renderedPixelSha256")
+                val native=row.optJSONObject("embeddedRasterEvidence")
+                val policy=row.getString("renderPolicy")
+                val dimensions=when(policy){
+                    "complete-300dpi-display-v1"->row.getInt("rasterWidth")==kotlin.math.ceil(row.getInt("sourceWidth")*300.0/72.0).toInt()&&
+                        row.getInt("rasterHeight")==kotlin.math.ceil(row.getInt("sourceHeight")*300.0/72.0).toInt()
+                    com.azrael.pixivdumpsync.NexusPdfNativeRaster.POLICY->native!=null&&
+                        native.optString("policy")==policy&&native.optBoolean("singleFullPagePaint")&&native.optBoolean("allPagePixelsMatched")&&
+                        native.optInt("imageWidth")==row.getInt("rasterWidth")&&native.optInt("imageHeight")==row.getInt("rasterHeight")&&
+                        native.optString("decodedImagePixelSha256")==pixelHash&&native.optString("independentNativePagePixelSha256")==pixelHash&&
+                        native.optString("contentSha256").matches(Regex("[0-9a-f]{64}"))&&native.optString("resourceName").isNotBlank()
+                    else->false
+                }
+                if(row.getInt("page")!=i+1||!pixelHash.matches(Regex("[0-9a-f]{64}"))||
+                    row.getInt("sourceWidth")<=0||row.getInt("sourceHeight")<=0||
+                    row.getInt("rasterWidth")<=0||row.getInt("rasterHeight")<=0||!dimensions||
+                    sourceMap.put(path,row)!=null)throw Incomplete("PDF page geometry or lossless readback was not established")
+            }
+        }
+        return sourceMap
+    }
+
     /** A PDF classified as an illustrated book retains every complete page:
      * exact original embedded raster pixels when the page is provably that
      * single image and independently renders identically, otherwise a native
@@ -2390,37 +2425,7 @@ internal object NexusBookEnglishStaging {
             "ZIP",source.length(),sourceSha,publicationRaster=true,privateRoot=work,stop=stop)
         converted.use{rendered->
             if(rendered.sourceSha!=sourceSha||rendered.sourceBytes!=source.length())throw Incomplete("PDF original identity changed")
-            val sourceMap=LinkedHashMap<String,JSONObject>()
-            ZipFile(rendered.file).use{zip->
-                val metadata=zip.getEntry("nexus-pdf-source.json")?:throw Incomplete("Missing exact PDF render coverage")
-                val vm=Runtime.getRuntime();val room=vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())
-                if(metadata.size !in 1..minOf(Int.MAX_VALUE.toLong(),room/8))throw Pending("PDF coverage metadata requires a larger temporary resource budget")
-                val evidence=zip.getInputStream(metadata).use{JSONObject(strictUtf8(it.readBytes()))}
-                if(evidence.getString("sourceSha256")!=sourceSha||evidence.getLong("sourceBytes")!=source.length())
-                    throw Incomplete("PDF page coverage source mismatch")
-                val rows=evidence.getJSONArray("pages")
-                if(rows.length()!=evidence.getInt("pageCount"))throw Incomplete("PDF page coverage incomplete")
-                for(i in 0 until rows.length()){
-                    active(stop);val row=rows.getJSONObject(i);val path=row.getString("image")
-                    val pixelHash=row.getString("renderedPixelSha256")
-                    val native=row.optJSONObject("embeddedRasterEvidence")
-                    val policy=row.getString("renderPolicy")
-                    val dimensions=when(policy){
-                        "complete-300dpi-display-v1"->row.getInt("rasterWidth")==kotlin.math.ceil(row.getInt("sourceWidth")*300.0/72.0).toInt()&&
-                            row.getInt("rasterHeight")==kotlin.math.ceil(row.getInt("sourceHeight")*300.0/72.0).toInt()
-                        com.azrael.pixivdumpsync.NexusPdfNativeRaster.POLICY->native!=null&&
-                            native.optString("policy")==policy&&native.optBoolean("singleFullPagePaint")&&native.optBoolean("allPagePixelsMatched")&&
-                            native.optInt("imageWidth")==row.getInt("rasterWidth")&&native.optInt("imageHeight")==row.getInt("rasterHeight")&&
-                            native.optString("decodedImagePixelSha256")==pixelHash&&native.optString("independentNativePagePixelSha256")==pixelHash&&
-                            native.optString("contentSha256").matches(Regex("[0-9a-f]{64}"))&&native.optString("resourceName").isNotBlank()
-                        else->false
-                    }
-                    if(row.getInt("page")!=i+1||!pixelHash.matches(Regex("[0-9a-f]{64}"))||
-                        row.getInt("sourceWidth")<=0||row.getInt("sourceHeight")<=0||
-                        row.getInt("rasterWidth")<=0||row.getInt("rasterHeight")<=0||!dimensions||
-                        sourceMap.put(path,row)!=null)throw Incomplete("PDF page geometry or lossless readback was not established")
-                }
-            }
+            val sourceMap=pdfRasterRoster(rendered.file,sourceSha,source.length(),stop)
             val edition=comic(c,rendered.file,work,sourceSha,declared,terms,stop)
             if(edition.units!=sourceMap.size||edition.maps.length()!=sourceMap.size||edition.file==rendered.file)
                 throw Incomplete("The complete clean illustrated PDF reading ZIP was not established")
@@ -2447,166 +2452,170 @@ internal object NexusBookEnglishStaging {
     }
 
 
-    /** Written PDF acquisition must not discard the only copy of diagrams,
-     * illustrations or layout, nor present a guessed OCR text dump as a
-     * complete book. First certify every full rendered English page via
-     * the illustrated route, then reconcile actual native visible text
-     * with source OCR or, for scans, complete observed region geometry
-     * with separately reopened English OCR. Retain a genuine ordered
-     * text layer with explicit evidence type. If geometry, wording or
-     * available native coverage disagree the
-     * original remains in private Download staging. */
+    /** A written PDF has a genuine reflowable English reading layer.
+     * Its original full-page raster remains as explicitly labeled visual
+     * source evidence (not falsely claimed translated artwork). Selectable
+     * and image-borne text are reconciled at the region level before the
+     * same local prose engine translates each actual source occurrence. */
     private fun writtenPdf(c:Context,source:File,work:File,sourceSha:String,declared:String?,
                             terms:NexusLoreStore.Snapshot,stop:()->Boolean):Edition{
         if(android.os.Build.VERSION.SDK_INT<35)throw Incomplete("This device cannot independently inspect native PDF text and reading geometry")
-        val clean=illustratedPdf(c,source,work,sourceSha,declared,terms,stop)
-        val rendered=com.azrael.pixivdumpsync.NexusPdfBookConversion.convert(c,source,"English illustrated source",
+        val rendered=com.azrael.pixivdumpsync.NexusPdfBookConversion.convert(c,source,"Written PDF original visual source",
             "ZIP",source.length(),sourceSha,publicationRaster=true,privateRoot=work,stop=stop)
         val out=File(work,"english.epub");val maps=JSONArray()
         val createdFile=File(work,"written-pdf-construction.json")
         val created=load(createdFile)?.optString("modified")?.takeIf{it.isNotBlank()}?:java.time.Instant.now().toString().also{
             save(createdFile,JSONObject().put("modified",it))
         }
-        val modelIds=clean.models.toMutableSet()
+        val modelIds=linkedSetOf<String>()
         var actualReading=0L
-        fun compact(value:String):String=buildString{
-            val normalized=java.text.Normalizer.normalize(value,java.text.Normalizer.Form.NFKC)
-            val points=normalized.codePoints().iterator()
-            while(points.hasNext()){
-                val cp=points.nextInt()
-                if(!Character.isWhitespace(cp)&&!Character.isSpaceChar(cp)&&cp!=0x00ad)
-                    appendCodePoint(cp)
-            }
-        }
-        val readingDeadline=SystemClock.elapsedRealtime()+180_000L
-        fun imageName(i:Int,row:JSONObject):String="EPUB/images/page-"+i+"."+row.getString("outputPath").substringAfterLast('.').lowercase(Locale.ROOT)
+        fun imageName(i:Int,path:String)="EPUB/images/page-"+i+"."+path.substringAfterLast('.').lowercase(Locale.ROOT)
         fun pageName(i:Int)="EPUB/page-"+i+".xhtml"
-        fun orderedNative(page:android.graphics.pdf.PdfRenderer.Page):com.azrael.pixivdumpsync.NexusPdfReadingOrder.Result{
-            val blocks=page.textContents.map{content->
+        fun imageMime(name:String)=when(name.substringAfterLast('.')){"png"->"image/png";"webp"->"image/webp";"jpg","jpeg"->"image/jpeg";else->throw Incomplete("Unexpected source PDF image encoding")}
+        fun nativeBlocks(page:android.graphics.pdf.PdfRenderer.Page,w:Int,h:Int):List<com.azrael.pixivdumpsync.NexusPdfReadingOrder.Block>{
+            val x=w.toDouble()/page.width;val y=h.toDouble()/page.height
+            return page.textContents.map{content->
                 com.azrael.pixivdumpsync.NexusPdfReadingOrder.Block(content.text,content.bounds.map{
-                    com.azrael.pixivdumpsync.NexusPdfReadingOrder.Rect(it.left.toDouble(),it.top.toDouble(),it.right.toDouble(),it.bottom.toDouble())
+                    com.azrael.pixivdumpsync.NexusPdfReadingOrder.Rect(it.left*x,it.top*y,it.right*x,it.bottom*y)
                 })
-            }
-            return com.azrael.pixivdumpsync.NexusPdfReadingOrder.order(blocks,page.width.toDouble())
+            }.filter{it.text.isNotBlank()}
         }
-        fun orderedOcr(result:NexusBookOcr.Result,w:Int,h:Int):com.azrael.pixivdumpsync.NexusPdfReadingOrder.Result{
-            val blocks=result.regions.map{r->
+        fun ocrBlocks(result:NexusBookOcr.Result,w:Int,h:Int):List<com.azrael.pixivdumpsync.NexusPdfReadingOrder.Block>{
+            ocrCoverage(result,w,h)
+            fun compact(value:String)=java.text.Normalizer.normalize(value,java.text.Normalizer.Form.NFKC).filterNot(Char::isWhitespace)
+            if(compact(result.text)!=compact(result.regions.joinToString("\n"){it.text}))
+                throw Incomplete("Source PDF OCR wording does not match the observed region roster")
+            return result.regions.map{r->
                 com.azrael.pixivdumpsync.NexusPdfReadingOrder.Block(r.text,listOf(
                     com.azrael.pixivdumpsync.NexusPdfReadingOrder.Rect(r.x*w,r.y*h,(r.x+r.width)*w,(r.y+r.height)*h)))
             }
-            return com.azrael.pixivdumpsync.NexusPdfReadingOrder.order(blocks,w.toDouble())
         }
-        fun imageMime(name:String)=when(name.substringAfterLast('.')){"png"->"image/png";"webp"->"image/webp";"jpg","jpeg"->"image/jpeg";else->throw Incomplete("Unexpected illustrated PDF page encoding")}
+        Passages(c,work,sourceSha,terms,stop).use{passages->
         rendered.use{projection->
+            if(projection.sourceSha!=sourceSha||projection.sourceBytes!=source.length())throw Incomplete("Exact PDF source changed")
+            val sourceMap=pdfRasterRoster(projection.file,sourceSha,source.length(),stop)
+            val pages=sourceMap.entries.toList()
             val descriptor=android.os.ParcelFileDescriptor.open(source,android.os.ParcelFileDescriptor.MODE_READ_ONLY)
             val actual=try{android.graphics.pdf.PdfRenderer(descriptor)}catch(e:Exception){descriptor.close();throw e}
             actual.use{pdf->
-                if(pdf.pageCount!=clean.units||clean.maps.length()!=clean.units)throw Incomplete("Written PDF page roster is incomplete")
-                ZipFile(projection.file).use{foreign->ZipFile(clean.file).use{english->
+                if(pdf.pageCount!=pages.size)throw Incomplete("Written PDF raster roster is incomplete")
+                ZipFile(projection.file).use{foreign->
+                    var beganNew=false
                     for(i in 0 until pdf.pageCount){
                         active(stop)
-                        val row=clean.maps.getJSONObject(i)
-                        if(row.getInt("pdfPage")!=i+1)throw Incomplete("PDF page position changed")
-                        val sourcePage=row.getString("sourcePath");val outputPage=row.getString("outputPath")
-                        val sourceMember=foreign.getEntry(sourcePage)?:throw Incomplete("Original PDF raster missing")
-                        val englishMember=english.getEntry(outputPage)?:throw Incomplete("Clean English PDF raster missing")
-                        val target=pageName(i);val image=imageName(i,row)
-                        val identity=NexusTranslationCheckpoint.Identity(sourceSha,POLICY+":written-pdf-v1:"+terms.policy,i,target)
-                        val checkpoint=File(work,"written-page-"+i+".json")
+                        val (path,row)=pages[i];val target=pageName(i);val image=imageName(i,path)
+                        val member=foreign.getEntry(path)?:throw Incomplete("Original PDF raster missing")
+                        val rasterSha=row.getString("imageSha256");val rasterBytes=row.getLong("imageBytes")
+                        if(member.size!=rasterBytes||row.getInt("page")!=i+1)throw Incomplete("PDF raster extent changed")
+                        val identity=NexusTranslationCheckpoint.Identity(sourceSha,POLICY+":written-pdf-hybrid-v2:"+terms.policy,i,target)
+                        val checkpoint=File(work,"written-hybrid-page-"+i+".json")
                         val prior=load(checkpoint)?.takeIf{saved->
                             saved.optString("source")==sourceSha&&saved.optString("terms")==terms.policy&&saved.optInt("page",-1)==i&&
-                            saved.optString("sourceRaster")==row.getString("sourceSha256")&&saved.optString("englishRaster")==row.getString("outputSha256")&&
-                            saved.optString("pagePath")==target&&saved.optString("imagePath")==image&&saved.optBoolean("actualReadingCompared")&&
-                            saved.optString("readingAuthority") in setOf("native-and-rendered-ocr-reconciled","rendered-ocr-only-independent-readback","image-only")&&
+                            saved.optString("sourceRaster")==rasterSha&&saved.optString("pagePath")==target&&saved.optString("imagePath")==image&&
+                            saved.optBoolean("actualReadingCompared")&&saved.has("stats")&&saved.has("context")&&saved.has("readingParts")&&
+                            saved.optString("nativeLatinModelRevision")==passages.authority.verifier?.revision.orEmpty()&&
                             NexusTranslationCheckpoint.retained(work,identity,stop)
                         }
-                        val proof=if(prior!=null)prior else{
-                            if(SystemClock.elapsedRealtime()>=readingDeadline)throw Pending("Written PDF reading verification will resume at its next unverified page")
-                            ready(c,stop)
-                            val w=row.getInt("width");val h=row.getInt("height")
+                        val proof=if(prior!=null){
+                            passages.restore(prior.getJSONObject("context"),prior.getJSONObject("stats"));prior
+                        }else{
+                            if(!beganNew){passages.renewAfterRetainedPrefix();beganNew=true}
+                            passages.yieldIfNeeded();ready(c,stop)
+                            val w=row.getInt("rasterWidth");val h=row.getInt("rasterHeight")
                             val native=pdf.openPage(i).use{page->
-                                if(page.width!=row.getInt("pdfWidthPoints")||page.height!=row.getInt("pdfHeightPoints"))
+                                if(page.width!=row.getInt("sourceWidth")||page.height!=row.getInt("sourceHeight"))
                                     throw Incomplete("Native PDF page geometry disagrees with source render")
-                                orderedNative(page)
+                                nativeBlocks(page,w,h)
                             }
-                            val sourceOcr=foreign.getInputStream(sourceMember).use{NexusBookOcr.recognize(c,it,declared?.takeIf{l->l!="en"})}
-                            val exactUnchanged=row.getInt("letteringRegions")==0&&row.getString("sourceSha256")==row.getString("outputSha256")
-                            // Native source text supplies independent wording
-                            // evidence for unchanged pages. Scanned pages
-                            // instead explicitly require recognition of the
-                            // reopened clean output, even for equal bytes.
-                            val nativePresent=native.text.any{it.isNotBlank()}
-                            val outputOcr=if(exactUnchanged&&nativePresent)sourceOcr else english.getInputStream(englishMember).use{NexusBookOcr.recognize(c,it,declared?.takeIf{l->l!="en"})}
-                            ocrCoverage(sourceOcr,w,h);ocrCoverage(outputOcr,w,h)
-                            for(observation in listOf(sourceOcr,outputOcr)){
-                                if(compact(observation.text)!=compact(observation.regions.joinToString("\n"){it.text})||
-                                    observation.regions.any{region->
-                                        !listOf(region.x,region.y,region.width,region.height).all{it.isFinite()}||
-                                        region.x<0||region.y<0||region.width<=0||region.height<=0||
-                                        region.x+region.width>1.000001||region.y+region.height>1.000001
-                                    })throw Incomplete("Written PDF page "+(i+1)+" has unreconciled OCR wording or region geometry")
-                            }
-                            val sourceOrder=orderedOcr(sourceOcr,w,h);val targetOrder=orderedOcr(outputOcr,w,h)
-                            val sourceText=native.text.joinToString("\n")
-                            val sourceObserved=sourceOrder.text.joinToString("\n")
-                            val targetObserved=targetOrder.text.joinToString("\n")
-                            val normalized=compact(sourceText);val observed=compact(sourceObserved)
-                            val imageOnly=normalized.isEmpty()&&observed.isEmpty()
-                            val scanned=normalized.isEmpty()&&observed.isNotEmpty()
-                            if(normalized.isNotEmpty()&&(!native.reflow||!sourceOrder.reflow||observed!=normalized))
-                                throw Incomplete("Written PDF page "+(i+1)+" native order or wording cannot be independently reconciled with rendering")
-                            if(scanned&&!sourceOrder.reflow)
-                                throw Incomplete("Written PDF scan page "+(i+1)+" has no supported reading order over the complete detected source region roster")
-                            if(!imageOnly&&(!targetOrder.reflow||compact(targetObserved).isEmpty()))
-                                throw Incomplete("Written PDF page "+(i+1)+" has unresolved English reading order")
-                            if(imageOnly&&compact(targetObserved).isNotEmpty())
-                                throw Incomplete("Unexpected readable output on a source image-only page")
-                            val unchanged=row.getInt("letteringRegions")==0
-                            val reading=if(unchanged&&!scanned)native.text else targetOrder.text
-                            if(unchanged&&compact(if(scanned)sourceObserved else reading.joinToString("\n"))!=compact(targetObserved))
-                                throw Incomplete("Unchanged source wording differs from the reopened English reading page")
-                            val authority=when{
-                                imageOnly->"image-only"
-                                scanned->"rendered-ocr-only-independent-readback"
-                                else->"native-and-rendered-ocr-reconciled"
-                            }
-                            if(reading.any{unreadable(it)||foreignLetterRun(it)||NexusTranslationQueue.hasCjk(it)})
-                                throw Incomplete("Unsupported or original-language wording remains in the written PDF reading layer")
-                            val text=reading.joinToString("\n")
+                            if(foreign.getInputStream(member).use{NexusTranslationCheckpoint.member(member,member.name,member.size,member.crc,it,stop){_,_->}}!=rasterSha)
+                                throw Incomplete("Actual source PDF raster differs from retained render proof")
+                            val ocrLanguage=declared?.takeIf{it!="en"}
+                            val sourceOcr=foreign.getInputStream(member).use{NexusBookOcr.recognize(c,it,ocrLanguage)}
+                            val observed=ocrBlocks(sourceOcr,w,h)
+                            val combined=com.azrael.pixivdumpsync.NexusPdfHybridReading.reconcile(native,observed,w.toDouble(),h.toDouble(),stop)
+                                ?:throw Incomplete("Written PDF page "+(i+1)+" has unreconciled native/OCR wording or ambiguous reading geometry")
+                            // Without a complete native counterpart, an exact
+                            // independently reopened recognition is required.
+                            val independent=if(combined.parts.any{it.nativeIndices.isEmpty()}||combined.parts.isEmpty()){
+                                val repeat=foreign.getInputStream(member).use{NexusBookOcr.recognize(c,it,ocrLanguage)}
+                                if(!com.azrael.pixivdumpsync.NexusPdfHybridReading.sameObservation(observed,ocrBlocks(repeat,w,h),stop))
+                                    throw Incomplete("Written PDF page "+(i+1)+" observed scan wording/geometry did not survive independent reopen")
+                                repeat
+                            }else null
+                            val before=passages.translations;val beforeComparison=passages.comparisons
+                            val beforeNative=passages.nativeTargets;val beforeApproved=passages.approvedTranslations
+                            val beforeAuthority=passages.authority.counts
+                            val actualSource=combined.parts.map{it.text}
+                            val reading=actualSource.mapIndexed{j,text->
+                                active(stop)
+                                val address="written-pdf:"+i+":"+j
+                                if(NexusTranslationQueue.hasCjk(text)){
+                                    val inferred=NexusTranslationQueue.scriptEvidence(text)
+                                    val lang=sourceLanguage(text,inferred.language,declared)
+                                    val following=actualSource.getOrNull(j+1)?.takeIf{next->
+                                        NexusTranslationQueue.hasCjk(next)&&runCatching{sourceLanguage(next,NexusTranslationQueue.scriptEvidence(next).language,declared)==lang}.getOrDefault(false)
+                                    }
+                                    passages.translate(text,lang,address,following,sourceAttestation=declared)
+                                }else{
+                                    val exact=passages.approvedReading(text,{null},address)
+                                    if(exact!=null)exact else {passages.preserve(text,null,declared);passages.reset();text}
+                                }
+                            }.map{it.replace("\r\n","\n").replace('\r','\n')}
+                            if(combined.parts.isEmpty())passages.reset()
+                            if(reading.size!=actualSource.size||reading.any{unreadable(it)||foreignLetterRun(it)||NexusTranslationQueue.hasCjk(it)})
+                                throw Incomplete("Unsupported source wording remains in the English reading layer")
                             val count=reading.count{latin(it)}
                             val html=buildString{
                                 append("<?xml version=\"1.0\" encoding=\"UTF-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"en\"><head><title>Page "+(i+1)+"</title><style>body{font-family:serif;line-height:1.55}p{white-space:pre-wrap}img{max-width:100%;height:auto}</style></head><body>")
                                 if(reading.isNotEmpty()){
                                     for(part in reading){append("<p>");append(xml(part));append("</p>")}
-                                    append("<details><summary>Full page illustration and layout</summary>")
+                                    append("<details><summary>Original source page — visual layout and illustrations</summary>")
                                 }
-                                append("<figure><img src=\"");append(xml(image.removePrefix("EPUB/")));append("\" alt=\"Page ");append(i+1);append(" visual layout\"/></figure>")
+                                append("<figure><img src=\"");append(xml(image.removePrefix("EPUB/")));append("\" alt=\"Original source page ");append(i+1);append(" visual layout\"/></figure>")
                                 if(reading.isNotEmpty())append("</details>")
                                 append("</body></html>")
                             }
                             NexusTranslationCheckpoint.write(work,identity,html)
                             JSONObject().put("source",sourceSha).put("terms",terms.policy).put("page",i)
-                                .put("sourceRaster",row.getString("sourceSha256")).put("englishRaster",row.getString("outputSha256"))
-                                .put("pagePath",target).put("imagePath",image).put("pageSha256",p.digest(html)).put("pageBytes",p.utf8(html).size.toLong())
-                                .put("nativeTextSha256",p.digest(sourceText)).put("observedSourceTextSha256",p.digest(sourceObserved))
-                                .put("englishTextSha256",p.digest(text)).put("actualReadingCompared",true)
-                                .put("nativeOrder",native.method).put("sourceOcrOrder",sourceOrder.method).put("englishOrder",targetOrder.method)
-                                .put("meaningfulEnglishBlocks",count).put("sourceBlocks",native.text.size).put("englishBlocks",reading.size)
+                                .put("sourceRaster",rasterSha).put("pagePath",target).put("imagePath",image)
+                                .put("pageSha256",p.digest(html)).put("pageBytes",p.utf8(html).size.toLong())
+                                .put("nativeTextSha256",p.digest(native.joinToString("\n"){it.text}))
+                                .put("observedSourceTextSha256",p.digest(observed.joinToString("\n"){it.text}))
+                                .put("englishTextSha256",p.digest(reading.joinToString("\n"))).put("actualReadingCompared",true)
+                                .put("nativeOrder",combined.nativeOrder).put("sourceOcrOrder",combined.observedOrder)
+                                .put("meaningfulEnglishBlocks",count).put("sourceBlocks",native.size).put("englishBlocks",reading.size)
+                                .put("matchedNativeBlocks",combined.parts.sumOf{it.nativeIndices.size})
+                                .put("ocrOnlyBlocks",combined.parts.count{it.nativeIndices.isEmpty()})
+                                .put("observedRegionsAccounted",combined.parts.sumOf{it.observedIndices.size})
+                                .put("readingParts",JSONArray(combined.parts.mapIndexed{j,part->
+                                    JSONObject().put("native",JSONArray(part.nativeIndices)).put("observed",JSONArray(part.observedIndices))
+                                        .put("sourceSha256",p.digest(part.text)).put("englishSha256",p.digest(reading[j]))
+                                }))
                                 .put("sourceOcr",sourceOcr.modelId+":"+sourceOcr.modelVersion)
-                                .put("outputOcr",outputOcr.modelId+":"+outputOcr.modelVersion)
-                                .put("readingAuthority",authority).put("detectedSourceRegions",sourceOcr.boxesDetected)
-                                .put("detectedEnglishRegions",outputOcr.boxesDetected)
+                                .put("independentOcr",independent?.let{it.modelId+":"+it.modelVersion}?:JSONObject.NULL)
+                                .put("readingAuthority",combined.authority).put("detectedSourceRegions",sourceOcr.boxesDetected)
                                 .put("allLetterRecallIndependentlyProven",false)
-                                .put("imageOnly",imageOnly).also{save(checkpoint,it)}
+                                .put("sourceVisualPreservedUntranslated",true).put("imageOnly",combined.parts.isEmpty())
+                                .put("nativeLatinModelRevision",passages.authority.verifier?.revision.orEmpty())
+                                .put("stats",passages.stats(before,beforeComparison,beforeNative,beforeApproved,beforeAuthority))
+                                .put("context",passages.contextState()).also{save(checkpoint,it)}
                         }
-                        modelIds+=proof.getString("sourceOcr");modelIds+=proof.getString("outputOcr")
+                        modelIds+=proof.getString("sourceOcr")
+                        proof.optString("independentOcr").takeIf{it.isNotBlank()&&it!="null"}?.let(modelIds::add)
                         actualReading+=proof.getInt("meaningfulEnglishBlocks")
-                        maps.put(JSONObject(row.toString()).put("outputPath",target).put("outputSha256",proof.getString("pageSha256"))
-                            .put("outputBytes",proof.getLong("pageBytes")).put("renderedOutputPath",image)
-                            .put("renderedOutputSha256",row.getString("outputSha256")).put("renderedOutputBytes",row.getLong("outputBytes"))
-                            .put("readingEvidence",JSONObject(proof.toString()).apply{remove("source");remove("terms")}))
+                        val pageMap=map(path,rasterSha,rasterBytes,target,proof.getString("pageSha256"),proof.getLong("pageBytes"))
+                            .put("pdfPage",i+1).put("pdfWidthPoints",row.getInt("sourceWidth")).put("pdfHeightPoints",row.getInt("sourceHeight"))
+                            .put("width",row.getInt("rasterWidth")).put("height",row.getInt("rasterHeight"))
+                            .put("pdfPageRasterPolicy",row.getString("renderPolicy"))
+                            .put("sourceRenderedPixelSha256",row.getString("renderedPixelSha256"))
+                            .put("renderedOutputPath",image).put("renderedOutputSha256",rasterSha).put("renderedOutputBytes",rasterBytes)
+                            .put("readingEvidence",JSONObject(proof.toString()).apply{remove("source");remove("terms");remove("context");remove("stats")})
+                        val embedded=row.optJSONObject("embeddedRasterEvidence")
+                        if(embedded!=null)pageMap.put("embeddedRasterEvidence",embedded).put("intrinsicPageRasterPixelsProven",true)
+                        else pageMap.put("renderDpi",300).put("intrinsicPageRasterPixelsProven",false)
+                        maps.put(pageMap)
                     }
-                    if(actualReading<=0)throw Incomplete("No independently observed complete written English reading content")
+                    if(actualReading<=0||!passages.languageReceipt().optBoolean("qualifiedSourceOrTargetAuthority"))throw Incomplete("No independently observed complete written English reading content")
                     NexusDraftHandoff.archive(out,stop).use{dest->
                         fun entry(name:String){dest.putNextEntry(NexusDraftHandoff.entry(name))}
                         fun emit(text:String){dest.write(p.utf8(text))}
@@ -2630,25 +2639,25 @@ internal object NexusBookEnglishStaging {
                         for(i in 0 until pdf.pageCount){active(stop);emit("<li><a href=\"page-"+i+".xhtml\">Page "+(i+1)+"</a></li>")}
                         emit("</ol></nav></body></html>");dest.closeEntry()
                         for(i in 0 until pdf.pageCount){
-                            active(stop);val row=clean.maps.getJSONObject(i);val item=maps.getJSONObject(i)
+                            active(stop);val item=maps.getJSONObject(i)
                             val target=pageName(i);entry(target)
-                            NexusTranslationCheckpoint.copy(work,NexusTranslationCheckpoint.Identity(sourceSha,POLICY+":written-pdf-v1:"+terms.policy,i,target),dest,stop)
+                            NexusTranslationCheckpoint.copy(work,NexusTranslationCheckpoint.Identity(sourceSha,POLICY+":written-pdf-hybrid-v2:"+terms.policy,i,target),dest,stop)
                             dest.closeEntry();entry(item.getString("renderedOutputPath"))
-                            val src=checkNotNull(english.getEntry(row.getString("outputPath")))
-                            val sha=english.getInputStream(src).use{NexusTranslationCheckpoint.member(src,src.name,src.size,src.crc,it,stop){data,n->dest.write(data,0,n)}}
+                            val src=checkNotNull(foreign.getEntry(item.getString("sourcePath")))
+                            val sha=foreign.getInputStream(src).use{NexusTranslationCheckpoint.member(src,src.name,src.size,src.crc,it,stop){data,n->dest.write(data,0,n)}}
                             if(sha!=item.getString("renderedOutputSha256")||src.size!=item.getLong("renderedOutputBytes"))
-                                throw Incomplete("Clean PDF page changed while assembling written edition")
+                                throw Incomplete("Original source visual changed while assembling written edition")
                             dest.closeEntry()
                         }
                     }
-                }}
+                }
             }
         }
-        if(verifyEnglishEpub(c,out,stop)!=clean.units)throw Incomplete("Written PDF EPUB spine coverage changed")
+        if(verifyEnglishEpub(c,out,stop)!=maps.length())throw Incomplete("Written PDF EPUB spine coverage changed")
         val roster=NexusZipExtraction.open(out){stop()}.use{it.plan.files.associateBy{row->row.originalPath}}
-        if(roster.size!=4+2*clean.units)throw Incomplete("Written PDF EPUB package contains unexpected or missing members")
+        if(roster.size!=4+2*maps.length())throw Incomplete("Written PDF EPUB package contains unexpected or missing members")
         BookArchive(c,Uri.fromFile(out),true).use{reader->
-            ZipFile(out).use{zip->for(i in 0 until clean.units){
+            ZipFile(out).use{zip->for(i in 0 until maps.length()){
                 active(stop)
                 val row=maps.getJSONObject(i);val chapter=checkNotNull(reader.chapterMember(i))
                 if(chapter!=row.getString("outputPath"))throw Incomplete("Written PDF reading order changed")
@@ -2660,6 +2669,7 @@ internal object NexusBookEnglishStaging {
                 }
                 // Validate actual EPUB image link, not an unattached asset.
                 val imageLinks=ArrayList<String>()
+                val paragraphs=ArrayList<String>()
                 reader.chapterStream(i).use{input->
                     val parser=android.util.Xml.newPullParser()
                     parser.setFeature(org.xmlpull.v1.XmlPullParser.FEATURE_PROCESS_NAMESPACES,true)
@@ -2669,15 +2679,23 @@ internal object NexusBookEnglishStaging {
                         active(stop)
                         val event=parser.nextToken()
                         if(event==org.xmlpull.v1.XmlPullParser.END_DOCUMENT)break
-                        if(event==org.xmlpull.v1.XmlPullParser.START_TAG&&parser.name=="img")
-                            imageLinks+=parser.getAttributeValue("","src").orEmpty()
+                        if(event==org.xmlpull.v1.XmlPullParser.START_TAG){
+                            if(parser.name=="img")imageLinks+=parser.getAttributeValue("","src").orEmpty()
+                            else if(parser.name=="p")paragraphs+=parser.nextText()
+                        }
                     }
                 }
                 if(imageLinks!=listOf(row.getString("renderedOutputPath").removePrefix("EPUB/")))
                     throw Incomplete("The actual reading chapter lost its full page illustration")
+                val reading=row.getJSONObject("readingEvidence")
+                val parts=reading.getJSONArray("readingParts")
+                if(paragraphs.size!=parts.length()||p.digest(paragraphs.joinToString("\n"))!=reading.getString("englishTextSha256")||
+                    paragraphs.indices.any{j->p.digest(paragraphs[j])!=parts.getJSONObject(j).getString("englishSha256")})
+                    throw Incomplete("Reopened PDF-derived EPUB lost, repeated or altered a reading passage")
             }}
         }
-        return Edition(out,clean.units,maps,modelIds,clean.languages,clean.comparisons,clean.translated,true,languageAuthority=clean.languageAuthority)
+        return Edition(out,maps.length(),maps,modelIds,passages.languages,passages.comparisons,passages.translations,true,languageAuthority=passages.languageReceipt())
+        }
     }
 
     /** Embedded artwork is copied exactly, not silently discarded or
@@ -2751,7 +2769,7 @@ internal object NexusBookEnglishStaging {
         val declared=language(declaredLanguage)
         val terms=NexusLoreStore(c).snapshot(sourceSha)
         val key=p.digest(JSONObject().put("policy",POLICY).put("source",sourceSha).put("mime",mime)
-            .put("language",declared?:JSONObject.NULL).put("terms",terms.policy).apply{if(pdfAdmission=="written")put("pdfEdition","written-v1")})
+            .put("language",declared?:JSONObject.NULL).put("terms",terms.policy).apply{if(pdfAdmission=="written")put("pdfEdition","hybrid-written-v2")})
         val work=File(root,"english-$key").canonicalFile
         require(work.parentFile==root&&source!=work&&(work.isDirectory||work.mkdirs()||work.isDirectory))
         val receipt=File(work,"certified.json")
@@ -2840,8 +2858,12 @@ internal object NexusBookEnglishStaging {
                 val scans=(0 until edition.maps.length()).count{idx->
                     edition.maps.getJSONObject(idx).getJSONObject("readingEvidence").getString("readingAuthority")=="rendered-ocr-only-independent-readback"
                 }
+                val hybrids=(0 until edition.maps.length()).count{idx->
+                    edition.maps.getJSONObject(idx).getJSONObject("readingEvidence").getString("readingAuthority")=="hybrid-native-and-ocr-independent-readback"
+                }
                 row.put("pdfWrittenVisualCoverage",true).put("pdfWrittenReadingOrderVerified",true)
-                    .put("pdfWrittenOcrBackedPages",scans).put("pdfAllLetterRecallIndependentlyProven",false)
+                    .put("pdfWrittenOriginalVisualPreserved",true).put("pdfWrittenHybridPages",hybrids)
+                    .put("pdfWrittenOcrBackedPages",scans+hybrids).put("pdfAllLetterRecallIndependentlyProven",false)
             }
             save(receipt,row)
             // Intermediate payload belongs to this job and is no longer

@@ -548,6 +548,20 @@ object NexusFileDetails {
             })
             styleActions(body)
         }
+        if(!ratingOnly&&!specialistTools&&uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY){
+            val retained=device?.takeIf{it.matches(uri)}
+            val tree=if(device==null)NexusDeviceOrganization.treeFor(activity,uri) else retained?.tree
+            if(tree!=null)body.addView(android.widget.Button(activity).apply{
+                text="File actions"
+                setOnClickListener{
+                    val done={if(visible())closeSheet();changed()}
+                    if(retained==null)NexusDeviceOrganizationActions.showDocument(activity,tree,uri,done)
+                    else NexusDeviceOrganizationActions.show(activity,retained.tree,retained.parent,listOf(retained.pick),
+                        expectedEpoch=retained.epoch,refresh=refreshDeviceFolder?:{},changed=done)
+                }
+            })
+            styleActions(body)
+        }
         if(!ratingOnly&&specialistTools){
         if(panel==null)section(body,"File actions")
         if(NexusCardMarker.possible(type,title.orEmpty()))body.addView(android.widget.Button(activity).apply{
@@ -611,9 +625,9 @@ object NexusFileDetails {
             text="Organize selected file"
             setOnClickListener{
                 val done={if(visible())closeSheet();changed()}
-                if(retained==null)NexusDeviceOrganizationActions.showDocument(activity,tree,uri,done)
+                if(retained==null)NexusDeviceOrganizationActions.showDocument(activity,tree,uri,done,allowSpecialistActions=true)
                 else NexusDeviceOrganizationActions.show(activity,retained.tree,retained.parent,listOf(retained.pick),
-                    expectedEpoch=retained.epoch,refresh=refreshDeviceFolder?:{},changed=done)
+                    expectedEpoch=retained.epoch,refresh=refreshDeviceFolder?:{},allowSpecialistActions=true,changed=done)
             }
         })
         if(NexusArchiveOperation.available(activity,uri)||

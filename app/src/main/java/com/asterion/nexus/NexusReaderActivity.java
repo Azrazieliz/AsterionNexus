@@ -1402,7 +1402,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 String mime=NexusFileOpen.resolveMime(getIntent().getType(),getIntent().getStringExtra("title"));
                 boolean comic="application/vnd.comicbook+zip".equals(mime)||"application/x-cbz".equals(mime);
                 if(canonicalSha!=null&&!comic)comic=NexusCloudRetention.registeredBookArchive(this,NexusLibraryProvider.selectedOriginal(this,source));
-                if(opened.images()>0&&(comic||opened.comicLike())){
+                boolean game=NexusFileOpen.gamePackage(mime,getIntent().getStringExtra("title"));
+                if(opened.images()>0&&!game&&(comic||opened.comicLike())){
                     count=Math.toIntExact(opened.images());
                 }else{
                     mode=5;count=Math.toIntExact(Math.max(1L,(opened.files()==0?0:(opened.files()-1)/100L+1)));

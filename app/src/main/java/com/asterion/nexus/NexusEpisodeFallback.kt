@@ -220,7 +220,7 @@ internal object NexusEpisodeFallback {
                  progress:NexusEpisodeAssembly.ProgressListener,onJournal:(String)->Unit,onPercent:(Int)->Unit):NexusRegistry.Item{
         // A compatible independently verified SRT edition is carried on
         // the actual output timeline. Other formats/mappings are held.
-        NexusEpisodeSubtitleAssembly.validateInput(context,ids,locations)
+        val embedded=NexusEpisodeSubtitleAssembly.validateInput(context,ids,locations)
         var admitted:List<NexusVideoExport.Source>?=null
         fun sources():List<NexusVideoExport.Source>{
             admitted?.let{return it}
@@ -248,7 +248,7 @@ internal object NexusEpisodeFallback {
         }
         retained()?.let{return export(context,title,it,locations,onJournal,onPercent)}
         return try{
-            NexusEpisodeAssembly.assemble(context,title,ids,progress,locations){proofs->
+            NexusEpisodeAssembly.assemble(context,title,ids,progress,locations,embedded){proofs->
                 val sourceFiles=try{sources()}catch(_:ProfileReviewRequired){null}
                 val profile=sourceFiles?.let{NexusVideoExport.automaticAssemblyProfile(it)}
                 sourceFiles!=null&&profile!=null&&prepareDecoded(context,title,ids,sourceFiles,profile,progress,proofs)

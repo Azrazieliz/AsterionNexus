@@ -3715,16 +3715,28 @@ public final class NexusRegistry {
     }
     boolean preserveRasterEditionState(String account,long oldId,long newId,String oldSha,String newSha,
             com.openlocal.office.core.FgCloudRevision.Selection oldRev,com.openlocal.office.core.FgCloudRevision.Selection newRev,String operation,boolean exactPngWebp){
+        return preserveRasterEditionState(account,oldId,newId,oldSha,newSha,oldRev,newRev,operation,exactPngWebp,false,"","");
+    }
+    boolean preserveRasterEditionState(String account,long oldId,long newId,String oldSha,String newSha,
+            com.openlocal.office.core.FgCloudRevision.Selection oldRev,com.openlocal.office.core.FgCloudRevision.Selection newRev,String operation,
+            boolean exactPngWebp,boolean exactDecodedRaster,String priorMime,String nextMime){
+        if(exactPngWebp&&exactDecodedRaster)return false;
         requireRatingIdentity(oldSha);requireRatingIdentity(newSha);requireRatingIdentity(operation);
         if(oldSha.equals(newSha)||oldId==newId)return false;
         RemoteLocation oldRemote=remote(account,oldId),newRemote=remote(account,newId);
         if(oldRemote==null||newRemote==null||oldRemote.pinned||!hasVerifiedCloudLocation(oldRemote)||!hasVerifiedCloudLocation(newRemote)||
             !oldSha.equals(oldRemote.sha256)||!newSha.equals(newRemote.sha256)||oldRev.objectId!=oldId||newRev.objectId!=newId||
-            oldRev.md5==null||newRev.md5==null||!oldRev.md5.equals(oldRemote.md5)||!newRev.md5.equals(newRemote.md5))return false;
+            oldRev.md5==null||newRev.md5==null||!oldRev.md5.equals(oldRemote.md5)||!newRev.md5.equals(newRemote.md5)||
+            !oldRemote.path.equals(oldRev.path)||!newRemote.path.equals(newRev.path)||oldRev.size!=oldRemote.length||newRev.size!=newRemote.length)return false;
         Item before=findSourceIdentity("cloud-verified",account,"terabox:"+account+":"+oldId);
         Item after=findSourceIdentity("cloud-verified",account,"terabox:"+account+":"+newId);
-        if(before==null||after==null||!"image/png".equals(before.mime)||
-            !(exactPngWebp?"image/webp":"image/png").equals(after.mime)||exactPngWebp&&newRev.size>=oldRev.size)return false;
+        if(before==null||after==null)return false;
+        if(exactDecodedRaster){
+            boolean supported="image/jpeg".equals(priorMime)&&java.util.Set.of("image/jpeg","image/png","image/webp").contains(nextMime)||
+                "image/webp".equals(priorMime)&&java.util.Set.of("image/png","image/webp").contains(nextMime);
+            if(!supported||!priorMime.equals(before.mime)||!nextMime.equals(after.mime)||newRev.size>=oldRev.size)return false;
+        }else if(!"image/png".equals(before.mime)||!(exactPngWebp?"image/webp":"image/png").equals(after.mime)||
+            exactPngWebp&&newRev.size>=oldRev.size)return false;
         Database helper=new Database(app);SQLiteDatabase db=helper.getWritableDatabase();db.beginTransaction();
         try{
             if(exists(db,"SELECT 1 FROM collection_members WHERE sha256=?",oldSha)||
@@ -4270,7 +4282,7 @@ public final class NexusRegistry {
                 if(c.moveToFirst())ceiling=Math.max(after,c.getLong(0));
             }
             long cursor=after;
-            try(Cursor c=db.rawQuery("SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length FROM locations l JOIN originals o ON l.sha256=o.sha256 WHERE l.id>? AND l.id<=? AND (o.mime IN ('application/pdf','text/plain','application/epub+zip','application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/vnd.comicbook+zip','application/x-cbz','application/vnd.comicbook-rar','application/x-cbr') OR LOWER(l.display_name) LIKE '%.cbr' OR LOWER(l.display_name) LIKE '%.docx' OR LOWER(l.display_name) LIKE '%.xlsx' OR LOWER(l.display_name) LIKE '%.pptx' OR LOWER(l.display_name) LIKE '%.odt' OR LOWER(l.display_name) LIKE '%.ods' OR LOWER(l.display_name) LIKE '%.odp' OR LOWER(l.display_name) LIKE '%.odg' OR LOWER(l.display_name) LIKE '%.ora' OR LOWER(l.display_name) LIKE '%.kra' OR LOWER(l.display_name) LIKE '%.obj' OR LOWER(l.display_name) LIKE '%.stl' OR LOWER(l.display_name) LIKE '%.glb' OR LOWER(l.display_name) LIKE '%.gltf' OR LOWER(l.display_name) LIKE '%.pmx' OR LOWER(l.display_name) LIKE '%.pmd' OR LOWER(l.display_name) LIKE '%.glb.zip' OR LOWER(l.display_name) LIKE '%.gltf.zip' OR LOWER(l.display_name) LIKE '%.pmx.zip' OR LOWER(l.display_name) LIKE '%.pmd.zip') ORDER BY l.id LIMIT ?",
+            try(Cursor c=db.rawQuery("SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length FROM locations l JOIN originals o ON l.sha256=o.sha256 WHERE l.id>? AND l.id<=? AND (o.mime IN ('application/pdf','text/plain','application/epub+zip','application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/vnd.comicbook+zip','application/x-cbz','application/vnd.comicbook-rar','application/x-cbr') OR LOWER(l.display_name) LIKE '%.cbr' OR LOWER(l.display_name) LIKE '%.docx' OR LOWER(l.display_name) LIKE '%.xlsx' OR LOWER(l.display_name) LIKE '%.pptx' OR LOWER(l.display_name) LIKE '%.odt' OR LOWER(l.display_name) LIKE '%.ods' OR LOWER(l.display_name) LIKE '%.odp' OR LOWER(l.display_name) LIKE '%.odg' OR LOWER(l.display_name) LIKE '%.ora' OR LOWER(l.display_name) LIKE '%.kra' OR LOWER(l.display_name) LIKE '%.obj' OR LOWER(l.display_name) LIKE '%.stl' OR LOWER(l.display_name) LIKE '%.glb' OR LOWER(l.display_name) LIKE '%.gltf' OR LOWER(l.display_name) LIKE '%.pmx' OR LOWER(l.display_name) LIKE '%.pmd' OR LOWER(l.display_name) LIKE '%.glb.zip' OR LOWER(l.display_name) LIKE '%.gltf.zip' OR LOWER(l.display_name) LIKE '%.pmx.zip' OR LOWER(l.display_name) LIKE '%.pmd.zip' OR LOWER(l.display_name) LIKE '%.obj.zip') ORDER BY l.id LIMIT ?",
                 new String[]{Long.toString(after),Long.toString(ceiling),Integer.toString(limit)})){
                 while(c.moveToNext()){Item row=item(c);items.add(row);cursor=row.locationId;}
             }
@@ -4368,7 +4380,7 @@ public final class NexusRegistry {
     // art-package producers. Keep this exact subset separate for one-time
     // historical catch-up; do not revisit the entire retained Library.
     private static final String BOOK_PREVIEW_ADDED="(LOWER(l.display_name) LIKE '%.cbz' OR (l.source_kind='nexus-comic-release' AND LOWER(l.display_name) LIKE '%.zip'))";
-    private static final String ADDED_PREVIEW_FORMATS=BOOK_PREVIEW_ADDED+" OR LOWER(l.display_name) LIKE '%.obj' OR LOWER(l.display_name) LIKE '%.stl' OR LOWER(l.display_name) LIKE '%.glb' OR LOWER(l.display_name) LIKE '%.gltf' OR LOWER(l.display_name) LIKE '%.pmx' OR LOWER(l.display_name) LIKE '%.pmd' OR LOWER(l.display_name) LIKE '%.glb.zip' OR LOWER(l.display_name) LIKE '%.gltf.zip' OR LOWER(l.display_name) LIKE '%.pmx.zip' OR LOWER(l.display_name) LIKE '%.pmd.zip' OR LOWER(l.display_name) LIKE '%.odg' OR LOWER(l.display_name) LIKE '%.ora' OR LOWER(l.display_name) LIKE '%.kra' OR LOWER(l.display_name) LIKE '%.fb2' OR LOWER(l.display_name) LIKE '%.mobi' OR LOWER(l.display_name) LIKE '%.azw' OR LOWER(l.display_name) LIKE '%.azw3'";
+    private static final String ADDED_PREVIEW_FORMATS=BOOK_PREVIEW_ADDED+" OR LOWER(l.display_name) LIKE '%.obj' OR LOWER(l.display_name) LIKE '%.stl' OR LOWER(l.display_name) LIKE '%.glb' OR LOWER(l.display_name) LIKE '%.gltf' OR LOWER(l.display_name) LIKE '%.pmx' OR LOWER(l.display_name) LIKE '%.pmd' OR LOWER(l.display_name) LIKE '%.glb.zip' OR LOWER(l.display_name) LIKE '%.gltf.zip' OR LOWER(l.display_name) LIKE '%.pmx.zip' OR LOWER(l.display_name) LIKE '%.pmd.zip' OR LOWER(l.display_name) LIKE '%.obj.zip' OR LOWER(l.display_name) LIKE '%.odg' OR LOWER(l.display_name) LIKE '%.ora' OR LOWER(l.display_name) LIKE '%.kra' OR LOWER(l.display_name) LIKE '%.fb2' OR LOWER(l.display_name) LIKE '%.mobi' OR LOWER(l.display_name) LIKE '%.azw' OR LOWER(l.display_name) LIKE '%.azw3'";
     private static final String ORIGINAL_PREVIEW_FORMATS="o.mime LIKE 'image/%' OR o.mime LIKE 'video/%' OR o.mime LIKE 'audio/%' OR o.mime LIKE '%pdf%' OR o.mime LIKE '%epub%' OR o.mime LIKE '%comic%' OR o.mime IN ('application/x-cbz','application/x-cbr','application/vnd.rar') OR LOWER(l.display_name) LIKE '%.cbr' OR LOWER(l.display_name) LIKE '%.txt' OR LOWER(l.display_name) LIKE '%.md' OR LOWER(l.display_name) LIKE '%.docx' OR LOWER(l.display_name) LIKE '%.doc' OR LOWER(l.display_name) LIKE '%.rtf' OR LOWER(l.display_name) LIKE '%.html' OR LOWER(l.display_name) LIKE '%.htm' OR LOWER(l.display_name) LIKE '%.pptx' OR LOWER(l.display_name) LIKE '%.odt' OR LOWER(l.display_name) LIKE '%.ods' OR LOWER(l.display_name) LIKE '%.odp' OR LOWER(l.display_name) LIKE '%.sdocx' OR LOWER(l.display_name) LIKE '%.csv' OR LOWER(l.display_name) LIKE '%.xlsx'";
     /** Metadata-only incremental coverage of registered preview-bearing originals. */
     public BookSeedPage previewCandidatesAfter(long after,int limit){

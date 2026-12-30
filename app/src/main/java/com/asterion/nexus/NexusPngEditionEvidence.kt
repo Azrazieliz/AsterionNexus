@@ -200,6 +200,13 @@ internal object NexusPngEditionEvidence{
         }
         override fun close(){try{raw.close()}finally{inflater.end()}}
     }
+    /** Cross-container proof accepts only the conventional opaque byte RGB
+     * raster with no authored ancillary metadata or animation. */
+    internal fun plainOpaqueExtent(file:File,stop:()->Boolean):Pair<Int,Int>?{
+        val h=inspect(file,stop)
+        return if(h.metadataFree&&h.depth==8&&h.color==2)h.width to h.height else null
+    }
+
     /** A metadata-free opaque RGB PNG and a single metadata-free VP8L
      * WebP can represent exactly the same samples. No ICC/EXIF/XMP,
      * animation, alpha, palette, timing or ancillary metadata is dropped.

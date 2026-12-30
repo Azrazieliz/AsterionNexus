@@ -51,6 +51,11 @@ internal data class NexusCloudPreviewSource(
         audioSignalKey?.let{add(it)}
         if(path.endsWith(".glb",true)&&checksum!=null)add(FgDerivedPreviewCache.cloudPreparedIdentity(
             scope,path,objectId,size,modified,NexusFilamentPreview.STATIC_GEOMETRY_KIND,checksum))
+        // Existing exact geometry-only OBJ previews were admitted only
+        // when no MTL/usemtl references existed. Preserve their original
+        // producer identity, never promote them to a material render.
+        if(path.endsWith(".obj",true)&&checksum!=null)add(FgDerivedPreviewCache.cloudPreparedIdentity(
+            scope,path,objectId,size,modified,NexusMeshPreview.KIND,checksum))
     }.distinct()
     fun hasDurable(c:Context,includeLinked:Boolean=true):Boolean{
         if(!FgTeraboxClient.retainedScopeActive(c,scope)||

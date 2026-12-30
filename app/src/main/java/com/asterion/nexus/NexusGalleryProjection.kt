@@ -221,9 +221,15 @@ internal object NexusGalleryProjection {
     fun buildSeries(c:Context,index:FgTeraboxSearchIndex,scope:String,path:String,
                     filter:NexusGalleryFilter,filename:String):SeriesSnapshot? {
         val id=build(c,index,scope,path,0,"Folder order",filter,0L,series=true,filename=filename)?:return null
-        return SQLiteDatabase.openDatabase(file(c,id).path,null,SQLiteDatabase.OPEN_READONLY).use{db->
-            db.rawQuery("SELECT complete,revision,knowledge FROM binding WHERE scope=? AND folder=?",arrayOf(scope,path)).use{r->
-                check(r.moveToFirst());SeriesSnapshot(id,r.getInt(0)==1,r.getLong(1),r.getString(2))
+        return resumeSeries(c,id,scope,path,filter,filename)
+    }
+    fun resumeSeries(c:Context,id:String,scope:String,path:String,filter:NexusGalleryFilter,filename:String):SeriesSnapshot? {
+        val target=file(c,id);if(!target.isFile)return null
+        if(!FgTeraboxClient.retainedScopeActive(c,scope))return null
+        return SQLiteDatabase.openDatabase(target.path,null,SQLiteDatabase.OPEN_READONLY).use{db->
+            db.rawQuery("SELECT complete,revision,knowledge FROM binding WHERE scope=? AND folder=? AND view_filter=? AND filename_query=?",
+                arrayOf(scope,path,filter.encode(),filename)).use{r->
+                if(!r.moveToFirst())null else SeriesSnapshot(id,r.getInt(0)==1,r.getLong(1),r.getString(2)).also{target.setLastModified(System.currentTimeMillis())}
             }
         }
     }
@@ -237,14 +243,14 @@ internal object NexusGalleryProjection {
         prune(c)
         val coreRevision=if(filter.active||order.startsWith("Rating"))StandaloneRuntime.nexusSmartCollections(c).viewStamp() else ""
         val preferenceRevision=if(order.startsWith("Rating"))NexusPersonalUnderstanding.revision(c) else 0L
-        val signature=JSONArray(listOf(scope,path,frontier.generation,frontier.revision,order,filter.encode(),seed,coreRevision,preferenceRevision,NexusFileDetails.ratingRevision.intValue)).toString()
+        val signature=JSONArray(listOf(scope,path,frontier.generation,frontier.revision,order,filter.encode(),seed,coreRevision,preferenceRevision,if(order.startsWith("Rating"))NexusFileDetails.ratingRevision.intValue else 0)).toString()
         if(!series)snapshots[signature]?.let{cached->if(file(c,cached).isFile)return cached}
         val id=UUID.randomUUID().toString();val target=file(c,id)
         try{
             SQLiteDatabase.openOrCreateDatabase(target,null).use{db->
                 db.execSQL("CREATE TABLE rows(path TEXT PRIMARY KEY, name TEXT, kind TEXT, bytes INTEGER, modified INTEGER, object_id TEXT, parent TEXT, page INTEGER, checksum TEXT, folder INTEGER, sort TEXT, rating INTEGER)")
-                db.execSQL("CREATE TABLE binding(scope TEXT,folder TEXT,generation INTEGER,revision INTEGER,ordering TEXT,complete INTEGER,knowledge TEXT)")
-                db.execSQL("INSERT INTO binding VALUES(?,?,?,?,?,?,?)",arrayOf(scope,path,frontier.generation,frontier.revision,order,if(frontier.complete)1 else 0,knowledgeRevision))
+                db.execSQL("CREATE TABLE binding(scope TEXT,folder TEXT,generation INTEGER,revision INTEGER,ordering TEXT,complete INTEGER,knowledge TEXT,view_filter TEXT,filename_query TEXT)")
+                db.execSQL("INSERT INTO binding VALUES(?,?,?,?,?,?,?,?,?)",arrayOf(scope,path,frontier.generation,frontier.revision,order,if(frontier.complete)1 else 0,knowledgeRevision,filter.encode(),filename))
                 if(series)db.execSQL("CREATE TABLE membership(path TEXT NOT NULL,series TEXT NOT NULL,series_name TEXT NOT NULL,character TEXT NOT NULL,character_name TEXT NOT NULL,series_fold TEXT NOT NULL,character_fold TEXT NOT NULL,PRIMARY KEY(path,series,character))")
                 val filenameQuery=NexusCloudFilenameQuery(filename)
                 if(filter.sameSubject)StandaloneRuntime.nexusPrepareGallerySubjectFacts(c)
@@ -345,6 +351,7 @@ internal object NexusGalleryProjection {
     private fun <T> withSeries(c:Context,snapshot:SeriesSnapshot,scope:String,path:String,read:(SQLiteDatabase)->T):T {
         val target=file(c,snapshot.id)
         if(!target.isFile)throw IOException("Series view expired; reopen folder")
+        target.setLastModified(System.currentTimeMillis())
         return SQLiteDatabase.openDatabase(target.path,null,SQLiteDatabase.OPEN_READONLY).use{db->
             check(db.rawQuery("SELECT 1 FROM binding WHERE scope=? AND folder=? AND revision=?",arrayOf(scope,path,snapshot.inventoryRevision.toString())).use{it.moveToFirst()})
             read(db)
@@ -362,7 +369,8 @@ internal object NexusGalleryProjection {
             val rows=db.rawQuery("SELECT r.path,r.name,r.kind,r.bytes,r.modified,r.object_id,r.parent,r.page,r.checksum FROM sequence s JOIN rows r ON r.path=s.path WHERE s.position>? ORDER BY s.position LIMIT ?",arrayOf(offset.toString(),(limit+1).toString())).use{r->
                 buildList{while(r.moveToNext())add(FgTeraboxSearchIndex.HomeMedia(scope,r.getString(0),r.getString(1),r.getString(2),r.getLong(3),r.getLong(4),r.getString(5),r.getString(6),r.getInt(7),r.getString(8)))}}
             val next=if(rows.size>limit)JSONObject().put("galleryView",id).put("offset",offset+limit).toString()else null
-            return FgTeraboxSearchIndex.RetainedDirectoryPage(rows.take(limit),next,binding.first,binding.second)
+            return FgTeraboxSearchIndex.RetainedDirectoryPage(rows.take(limit),next,binding.first,binding.second,
+                JSONObject().put("galleryView",id).put("offset",0).toString())
         }
     }
 }

@@ -28,15 +28,24 @@ internal object NexusFilamentPreview{
     const val KIND="filament-rest-preview-v1"
     const val STATIC_GEOMETRY_KIND="static-glb-geometry-v1"
     private val lane=Semaphore(1,true)
-    fun supports(name:String)=listOf(".glb",".gltf",".pmx",".pmd",
+    fun wavefront(name:String)=name.endsWith(".obj",true)||name.endsWith(".obj.zip",true)
+    fun supports(name:String)=wavefront(name)||listOf(".glb",".gltf",".pmx",".pmd",
         ".glb.zip",".gltf.zip",".pmx.zip",".pmd.zip").any{name.endsWith(it,true)}
     private class NoPoster:IOException()
     private fun active(){if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Model preview cancelled")}
     private fun load(c:Context,uri:Uri,name:String,roster:((List<FgCloudRevision.Selection>)->Unit)?=null):ByteBuffer?{
         val signal=CancellationSignal()
-        val direct=NexusGltfSources.direct(c,uri,signal)
+        // OBJ is known to require conversion. For a cloud Wavefront
+        // source, resolve the exact parent/MTL/textures in one admission
+        // pass with the existing dependency roster. Do not fetch the
+        // complete OBJ once to discover a linked material and a second
+        // time to actually render it.
+        val obj=wavefront(name)
+        val direct=if(obj)null else NexusGltfSources.direct(c,uri,signal)
         val budget=direct?.budget?:NexusGltfWorkspace.direct(c)
-        val bytes=if(direct==null){
+        val bytes=if(obj&&name.endsWith(".obj",true)&&roster!=null&&uri.authority==FgTeraboxDocumentsProvider.AUTHORITY){
+            NexusGltfSources.load(c,uri,signal=signal,title=name,roster=roster)
+        }else if(direct==null){
             try{
                 if(name.endsWith(".zip",true)){
                     NexusGltfPackageSources.load(c,uri,name,null,signal)?:return null
@@ -178,6 +187,14 @@ internal object NexusFilamentPreview{
             }
         }
         FgDerivedPreviewCache.loadCached(c,key)?.let{return it}
+        if(name.endsWith(".obj",true)){
+            val geometryKey=FgDerivedPreviewCache.cloudPreparedIdentity(scope,path,id,size,modified,NexusMeshPreview.KIND,md5)
+            // Legacy geometry was emitted only for self-contained surfaces
+            // with no authored material references. Its exact durable key
+            // remains a real geometry-only fallback, not a linked-model
+            // render or a material-fidelity receipt.
+            FgDerivedPreviewCache.loadCached(c,geometryKey)?.let{return it}
+        }
         if(name.endsWith(".glb",true)){
             val geometryKey=FgDerivedPreviewCache.cloudPreparedIdentity(scope,path,id,size,modified,STATIC_GEOMETRY_KIND,md5)
             FgDerivedPreviewCache.loadCached(c,geometryKey)?.let{return it}

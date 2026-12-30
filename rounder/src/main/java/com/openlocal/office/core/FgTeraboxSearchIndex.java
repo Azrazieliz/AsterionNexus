@@ -2525,12 +2525,17 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         public final String nextAfter;
         public final int generation;
         public final long directoryRevision;
+        /** Immutable local Gallery view start, including a one-page view. */
+        public final String snapshotCursor;
         RetainedDirectoryPage(java.util.List<HomeMedia> rows,String nextAfter,int generation){
             this(rows,nextAfter,generation,0L);
         }
         public RetainedDirectoryPage(java.util.List<HomeMedia> rows,String nextAfter,int generation,long directoryRevision){
+            this(rows,nextAfter,generation,directoryRevision,null);
+        }
+        public RetainedDirectoryPage(java.util.List<HomeMedia> rows,String nextAfter,int generation,long directoryRevision,String snapshotCursor){
             this.rows=java.util.Collections.unmodifiableList(rows);
-            this.nextAfter=nextAfter;this.generation=generation;this.directoryRevision=directoryRevision;
+            this.nextAfter=nextAfter;this.generation=generation;this.directoryRevision=directoryRevision;this.snapshotCursor=snapshotCursor;
         }
     }
     /** Exact same-folder stem candidates from the retained catalogue. No

@@ -41,6 +41,12 @@ public final class NexusFileOpen {
         }else if("text/csv".equals(inferred)&&("text/plain".equals(requested)||"application/vnd.ms-excel".equals(requested))){
             resolved=inferred;
         }
+        // Provider MIME is often generic for Android game packages and
+        // split/install bundles. They are read-only ZIP containers here,
+        // never implicit install or execution requests.
+        String packageType=gamePackageType(title);
+        if(packageType!=null&&("application/octet-stream".equals(resolved)||zipReader(resolved)||resolved==null))
+            resolved=packageType;
         return NexusRegistry.canonicalComicMime(title,resolved);
     }
     /** Completed transfers are selected originals, never web links or an
@@ -65,9 +71,24 @@ public final class NexusFileOpen {
     }
     /** A Library content URI may end with a digest instead of a filename.
      * Recognize the same comic types on initial, indexed and history opens. */
+    private static String gamePackageType(String title){
+        String n=title==null?"":title.toLowerCase(java.util.Locale.ROOT);
+        if(n.endsWith(".apk"))return "application/vnd.android.package-archive";
+        if(n.endsWith(".apks"))return "application/x-apks";
+        if(n.endsWith(".xapk"))return "application/x-xapk";
+        if(n.endsWith(".aab"))return "application/x-android-app-bundle";
+        if(n.endsWith(".jar"))return "application/java-archive";
+        return null;
+    }
+    static boolean gamePackage(String mime,String name){
+        return gamePackageType(name)!=null||java.util.Set.of(
+            "application/vnd.android.package-archive","application/x-apks","application/x-xapk",
+            "application/x-android-app-bundle","application/java-archive","application/x-java-archive"
+        ).contains(mime==null?"":mime);
+    }
     static boolean zipReader(String mime){
         return "application/zip".equals(mime)||"application/x-zip-compressed".equals(mime)||
-            "application/vnd.comicbook+zip".equals(mime)||"application/x-cbz".equals(mime);
+            "application/vnd.comicbook+zip".equals(mime)||"application/x-cbz".equals(mime)||gamePackage(mime,null);
     }
     private static Class<? extends Activity> nativeHandler(String resolved,String title){
         if(NexusAsterionPackage.supports(title,resolved))return NexusAsterionPackageActivity.class;
@@ -81,6 +102,7 @@ public final class NexusFileOpen {
             resolved.equals("application/vnd.openxmlformats-officedocument.wordprocessingml.document")||
             NexusSpreadsheet.supported(resolved,title)||NexusOfficeDocuments.readable(resolved,title))
             return NexusReaderActivity.class;
+        if(NexusArchiveOperation.supported(resolved,title))return NexusArchiveViewerActivity.class;
         return null;
     }
     /** Incoming ACTION_VIEW closes its receipt Activity after dispatch.

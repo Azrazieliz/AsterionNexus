@@ -11,12 +11,12 @@ internal object NexusPdfReadingOrder{
         fun valid()=listOf(left,top,right,bottom).all{it.isFinite()}&&right>left&&bottom>top
     }
     data class Block(val text:String,val lines:List<Rect>)
-    data class Result(val text:List<String>,val method:String,val reflow:Boolean)
+    data class Result(val text:List<String>,val method:String,val reflow:Boolean,val indices:List<Int> = emptyList())
     private data class Region(val index:Int,val box:Rect)
     fun order(input:List<Block>,pageWidth:Double):Result{
         val blocks=input.filter{it.text.isNotBlank()}
         val native=blocks.map{it.text}
-        fun visual()=Result(native,"source-layout-primary-native-text-order",false)
+        fun visual()=Result(native,"source-layout-primary-native-text-order",false,blocks.indices.toList())
         if(blocks.isEmpty())return Result(emptyList(),"source-layout-only",false)
         // Dense tables and glyph-level extraction can produce thousands of
         // blocks. Preserve the raster and every text block rather than spend
@@ -69,9 +69,9 @@ internal object NexusPdfReadingOrder{
             if(valid&&ordered.map{it.index}.distinct().size==regions.size)candidates.add(ordered)
         }
         val solutions=candidates.distinctBy{it.map{r->r.index}}
-        if(solutions.size==1)return Result(solutions.single().map{blocks[it.index].text},"geometry-two-columns",true)
+        if(solutions.size==1)return Result(solutions.single().map{blocks[it.index].text},"geometry-two-columns",true,solutions.single().map{it.index})
         if(solutions.size>1)return visual()
         val single=sortedColumn(regions)?:return visual()
-        return Result(single.map{blocks[it.index].text},"geometry-single-column",true)
+        return Result(single.map{blocks[it.index].text},"geometry-single-column",true,single.map{it.index})
     }
 }

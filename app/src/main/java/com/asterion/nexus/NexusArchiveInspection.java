@@ -84,6 +84,14 @@ final class NexusArchiveInspection {
     }
     static void show(Activity activity,NexusArchiveSession.Plan plan,Executor worker,Runnable extract,Runnable flat,
                      Consumer<NexusArchiveFolderExtraction.MemberPin> selected,Runnable release){
+        show(activity,"Inspect archive",plan,worker,extract,flat,selected,release,null);
+    }
+    static void readOnly(Activity activity,String title,NexusArchiveSession.Plan plan,Executor worker,
+                         Runnable rating,Runnable release){
+        show(activity,title,plan,worker,null,null,null,release,rating);
+    }
+    private static void show(Activity activity,String title,NexusArchiveSession.Plan plan,Executor worker,Runnable extract,Runnable flat,
+                     Consumer<NexusArchiveFolderExtraction.MemberPin> selected,Runnable release,Runnable rating){
         LinearLayout body=new LinearLayout(activity);
         body.setPadding(dp(activity,18),dp(activity,8),dp(activity,18),0);
         body.setOrientation(LinearLayout.VERTICAL);
@@ -111,9 +119,11 @@ final class NexusArchiveInspection {
         Button previous=new Button(activity);previous.setText("Previous");
         Button next=new Button(activity);next.setText("Next");
         controls.addView(previous);controls.addView(next);body.addView(controls);
-        AlertDialog.Builder draft=new AlertDialog.Builder(activity).setTitle("Inspect archive").setView(body)
-            .setNegativeButton("Close",null).setPositiveButton("Extract to folder",(dialog,which)->extract.run());
+        AlertDialog.Builder draft=new AlertDialog.Builder(activity).setTitle(title).setView(body)
+            .setNegativeButton("Close",null);
+        if(extract!=null)draft.setPositiveButton("Extract to folder",(dialog,which)->extract.run());
         if(flat!=null)draft.setNeutralButton("Add to Library",(dialog,which)->flat.run());
+        else if(rating!=null)draft.setNeutralButton("Rating",null);
         AlertDialog dialog=draft.create();
         AtomicInteger generation=new AtomicInteger();
         ArrayDeque<Integer> back=new ArrayDeque<>();
@@ -156,7 +166,7 @@ final class NexusArchiveInspection {
                         list.setOnItemClickListener((parent,view,index,id)->{
                             if(generation.get()!=request)return;
                             Row row=result.rows().get(index);
-                            if(row.member()==null)return;
+                            if(row.member()==null||selected==null)return;
                             new AlertDialog.Builder(activity).setTitle("Extract only this file?")
                                 .setMessage(row.path()+"\n"+
                                     android.text.format.Formatter.formatFileSize(activity,row.bytes())+
@@ -193,6 +203,7 @@ final class NexusArchiveInspection {
             back.push(navigation.offset);navigation.offset=navigation.forward;navigation.read();
         }});
         dialog.show();
+        if(rating!=null)dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->rating.run());
         navigation.read();
     }
 }

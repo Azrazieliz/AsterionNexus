@@ -29,7 +29,9 @@ public final class FgVideoSubtitles {
             default->null;
         };
         if(mime==null)return null;
-        String language=switch(suffix){
+        boolean embedded=suffix.endsWith(".embedded");
+        String qualifier=embedded?suffix.substring(0,suffix.length()-".embedded".length()):suffix;
+        String language=switch(qualifier){
             case "en","eng","english","en-us","en-gb","ovest","en.ovest","eng.ovest","english.ovest"->"en";
             case "ja","jpn","japanese"->"ja";
             case "ko","kor","korean"->"ko";
@@ -38,8 +40,11 @@ public final class FgVideoSubtitles {
             case ""->null;
             default->null;
         };
+        if(embedded&&language==null&&qualifier.matches("[a-z]{2,3}")){
+            try{if(Locale.forLanguageTag(qualifier).getISO3Language().length()==3)language=qualifier;}catch(MissingResourceException ignored){}
+        }
         if(!suffix.isEmpty()&&language==null)return null;
-        return new Label(mime,language,suffix.contains("ovest")?"English · OVEST":suffix.isEmpty()?"External subtitles":suffix);
+        return new Label(mime,language,embedded?language+" · Embedded text":suffix.contains("ovest")?"English · OVEST":suffix.isEmpty()?"External subtitles":suffix);
     }
     /** Retirement cannot discard an episode whose distinct external text
      * has not been carried into its new timeline. Unlike ordinary playback,
@@ -72,6 +77,9 @@ public final class FgVideoSubtitles {
         if(dot<=0)return null;
         Label l=label(name.substring(0,dot),candidate);
         if(l==null||!"application/x-subrip".equals(l.mime()))return null;
+        int base=name.substring(0,dot).length(),extension=candidate.lastIndexOf('.');
+        String suffix=extension<=base?"":candidate.substring(base+1,extension).toLowerCase(Locale.ROOT);
+        if(suffix.endsWith(".embedded"))return suffix;
         return l.title().contains("OVEST")?"ovest":l.language()==null?"unlabelled":l.language();
     }
 

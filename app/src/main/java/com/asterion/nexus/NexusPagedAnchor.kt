@@ -26,8 +26,22 @@ private fun NexusRestorePagedAnchor(
     owner:Any,interactions:InteractionSource,keys:List<String>,scope:String,complete:Boolean,canPage:Boolean,onMore:()->Unit,
     position:()->Pair<Int,Int>?,scrolling:()->Boolean,move:suspend (Int,Int)->Unit
 ):Boolean {
-    var saved by rememberSaveable(scope){mutableStateOf<String?>(null)}
-    var offset by rememberSaveable(scope){mutableIntStateOf(0)}
+    val context=androidx.compose.ui.platform.LocalContext.current.applicationContext
+    // Only ordinary Gallery passes a fully scoped persistent key. Other
+    // internal consumers keep their existing activity-local restoration.
+    val persistentKey=remember(scope){scope.takeIf{it.startsWith("gallery-persistent:")}?.let{
+        java.security.MessageDigest.getInstance("SHA-256").digest(it.toByteArray()).joinToString(""){b->"%02x".format(b.toInt()and 255)}
+    }}
+    val store=remember(context){context.getSharedPreferences("nexus_gallery_anchors",android.content.Context.MODE_PRIVATE)}
+    val restored=remember(persistentKey){persistentKey?.let{key->runCatching{org.json.JSONArray(store.getString(key,null))}.getOrNull()}}
+    var saved by rememberSaveable(scope){mutableStateOf(restored?.optString(0)?.takeIf{it.isNotBlank()})}
+    var offset by rememberSaveable(scope){mutableIntStateOf(restored?.optInt(1)?.coerceAtLeast(0)?:0)}
+    LaunchedEffect(persistentKey,saved,offset){
+        val key=persistentKey?:return@LaunchedEffect
+        // Do not store an ordinal or clear a missing anchor during an incomplete page.
+        if(saved==null)store.edit().remove(key).apply()
+        else store.edit().putString(key,org.json.JSONArray(listOf(saved,offset)).toString()).apply()
+    }
     val currentPosition by rememberUpdatedState(position)
     val currentMove by rememberUpdatedState(move)
     val inGesture by rememberUpdatedState(scrolling)

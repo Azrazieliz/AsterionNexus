@@ -574,6 +574,10 @@ object StandaloneRuntime {
             grouped.values.map{it.first.toSet() to it.second}}
         return GalleryFacts(chars,series,tags,subjects.map{it.first},subjects.map{it.second?.takeIf(chars::contains)},relations,attributeTags)
     }
+    fun nexusGalleryBannerSubjectBounds(context:Context,imageId:Int,sourceUri:String,size:Long,
+                                        modified:Long,checksum:String):List<NexusGallerySubjectBounds.Bounds> =
+        NexusGallerySubjectBounds.retained(libraryDatabase(context).readableDatabase,imageId,sourceUri,size,modified,checksum)
+
     fun nexusGallerySeriesRevision(context:Context):String {
         val db=libraryDatabase(context).readableDatabase
         return FusionCollectionRevision.seriesStamp(db)+":"+FusionCollectionRevision.stamp(db)
@@ -7538,6 +7542,7 @@ object StandaloneRuntime {
                     "failed_subject_audits" to failedSubjects,
                     "subject_detection_status" to detection.status,
                     "subject_detector_id" to "deepghs-anime-person-v1.1-n",
+                    "subject_source_extent" to listOf(detection.bitmap.width,detection.bitmap.height),
                     "subject_count" to observations.size,
                     "detected_subject_count" to detection.regions.size,
                     "subject_detection_incomplete" to (observations.size < all.size),
@@ -8143,9 +8148,10 @@ object StandaloneRuntime {
     fun nexusRetainedRatingAssessment(context:Context,imageId:Int,sourceUri:String):GalleryRatingSuggestion? {
         require(imageId > 0 && sourceUri.isNotBlank())
         val db=libraryDatabase(context).readableDatabase
+        val original=readNexusRatingSource(db,imageId)?.takeIf{it.uri==sourceUri&&it.sha256?.matches(Regex("[0-9a-f]{64}"))==true}?:return null
         val owner=retainedOwnerArtworkRating(db,imageId,sourceUri)
         val assessment=currentPreferenceSuggestion(context,db,imageId,sourceUri,owner,allowProvisional=true)
-        check(retainedOwnerArtworkRating(db,imageId,sourceUri)==owner){"The approved Analysis evidence changed. Retry from the original."}
+        check(readNexusRatingSource(db,imageId)==original&&retainedOwnerArtworkRating(db,imageId,sourceUri)==owner){"The approved Analysis evidence or original changed. Retry from the original."}
         return assessment?.let{GalleryRatingSuggestion(it.score,it.label)}
     }
 
@@ -8164,7 +8170,7 @@ object StandaloneRuntime {
      * independent learner is not an alternate semantic Analysis executable;
      * unverified automatic characteristics are never its supervision. */
     private fun personalInput(db:SQLiteDatabase,imageId:Int,uri:String):PersonalInput?{
-        val source=readNexusRatingSource(db,imageId)?.takeIf{it.uri==uri&&it.sha256!=null}?:return null
+        val source=readNexusRatingSource(db,imageId)?.takeIf{it.uri==uri&&it.sha256?.matches(Regex("[0-9a-f]{64}"))==true}?:return null
         data class Data(val manual:Int?,val pixels:List<Double>,val reviewed:Boolean)
         val data=db.rawQuery("""SELECT p.rating,p.metadata_json,f.personal_visual_json,
                 ${FusionArtworkOrder.reviewedOriginal}
@@ -8605,6 +8611,7 @@ object StandaloneRuntime {
         preferenceWork(db,imageId,uri)?.let{work->
             val forecast=CorePreferenceEvidence.port?.let{if(allowProvisional)it.predictionDisplay(work)else it.prediction(work)}
             forecast?.let{estimate->
+                check(preferenceWork(db,imageId,uri)==work){"Exact personal preference evidence changed"}
                 // The current model's calibrated uncertainty is authoritative
                 // for advisory Review. A weak or provisional current estimate
                 // cannot fall through to a conflicting older residual.

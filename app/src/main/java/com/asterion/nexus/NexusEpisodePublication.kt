@@ -55,7 +55,7 @@ internal object NexusEpisodePublication {
         check(prior.upload==null||prior.upload==folder.upload){"Saved TeraBox upload account changed"}
         check(prior.policy==0L||prior.policy==folder.policy||explicitRetry){"Reconnect and retry this saved upload once"}
         write(c,item,prior.copy(folderId=folder.id,upload=folder.upload,policy=folder.policy))
-        NexusEpisodeSubtitleAssembly.publish(c,item,folder,stop)
+        NexusEpisodeSubtitleAssembly.publish(c,item,folder,explicitRetry,stop)
         val replacement=NexusEpisodeReplacement.load(c,item)
         val uri=NexusLibraryProvider.uriFor(c,item.sha256).toString()
         val remoteName=replacement?.stageName?:item.displayName
