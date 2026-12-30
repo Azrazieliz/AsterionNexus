@@ -139,6 +139,14 @@ internal object NexusWritingIntake {
         return samples
     }
 
+    /** The same seven supervised roles, one aligned record from streaming
+     * import; validating a source never creates any training tensor. */
+    internal fun validateAligned(fields:List<List<String>>){
+        valid(fields.map{it.size}==listOf(2,3,3,3)&&fields.flatten().all(::textAllowed),
+            "An imported Writing record contains a blank or control character.")
+        pages(fields.map{listOf(it)},List(4){""},validateOnly=true)
+    }
+
     /** Transpose owner-entered examples into the existing four document
      * roles. No generated answer, authority, job, sample tensor or grant.
      * The saved bytes still go through inspect() and normal authorization. */

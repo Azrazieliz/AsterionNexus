@@ -32,7 +32,8 @@ import kotlinx.coroutines.withContext
 
 private enum class WritingConsent { INSPECT, TRAIN }
 private data class WritingReview(val selection: NexusCreatorWriting.Selection, val source: Source,
-                                 val progress: Progress?, val shortcutSaved: Boolean = true)
+                                 val progress: Progress?, val shortcutSaved: Boolean = true,
+                                 val importedCourse:NexusAuthoredWritingCourse.Selection?=null)
 
 /** Only the document selected for each named role may be inspected. Creating
  * a new owner-authored file verifies that write, never authorizes learning.
@@ -204,6 +205,7 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                     signal.throwIfCanceled()
                     require(NexusGenesisJobs.available() && NexusCreatorTraining.fullWritingAvailable())
                     if (reviewed == null) {
+                        var importedCourse:NexusAuthoredWritingCourse.Selection?=null
                         val selection=if(locator!=null&&locator.sameInputs(originals.map(Uri::toString),boundaries,maximum)){
                             // A reopen is still an explicit inspection of the
                             // four exact sources; it never offers new grants
@@ -214,9 +216,15 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                                 signal.throwIfCanceled()
                                 NexusCreatorWriting.retainForInspection(app,uri)
                             }
-                            NexusCreatorWriting.inspect(app,originals,boundaries,signal,maximum)
+                            if(written.isEmpty()&&pinned.isEmpty()&&locator==null&&originals.all{NexusCreatorWriting.local(app,it)})
+                                importedCourse=NexusAuthoredWritingCourse.prepareExternal(app,originals,signal)
+                            val page=importedCourse
+                            if(page==null)NexusCreatorWriting.inspect(app,originals,boundaries,signal,maximum)
+                            else NexusCreatorWriting.inspect(app,page.originals.map{it.uri},boundaries+page.marker(),signal,maximum)
                         }
-                        require(selection.originals == originals && selection.boundaries == boundaries)
+                        val page=importedCourse
+                        require(selection.originals == (page?.originals?.map{it.uri}?:originals)&&
+                            selection.boundaries == boundaries+(page?.marker()?:""))
                         for ((role, document) in written) {
                             if (selection.originals[role.ordinal] != document.uri ||
                                 selection.hashes[role.ordinal] != document.sha)
@@ -233,7 +241,7 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                         if(integrated)try{NexusWritingReviewLocator.save(app,selection,signal)}
                         catch(cancelled:CancellationException){throw cancelled}
                         catch(_:Exception){signal.throwIfCanceled();saved=false}
-                        WritingReview(selection,source,retainedProgress,saved)
+                        WritingReview(selection,source,retainedProgress,saved,importedCourse)
                     } else {
                         val selection = reviewed.selection
                         require(selection.originals == originals && selection.boundaries == boundaries &&selection.maximumStorageBytes==maximum&&
@@ -252,7 +260,8 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                     }
                 }
                 signal.throwIfCanceled()
-                checked = result
+                result.importedCourse?.let{page->selectAuthored(page.originals,page)}
+                checked = result.copy(importedCourse=null)
             } catch (e: CancellationException) { throw e }
             catch (e: NexusCreatorWriting.Invalid) { error = e.message ?: "Check the four writing records." }
             catch (_: LinkageError) { error = "The native writing runtime could not load." }
@@ -441,7 +450,7 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (inspecting) {
                         Text("Only choose local examples you may use and retain. Exclude sealed tests, evaluation material and secrets.")
-                        Text("Nexus will retain read access to these four documents, check their complete text and look for this exact run. This does not start learning.")
+                        Text("Nexus will retain read access to these four documents, check their complete text and look for this exact run. If the complete course is too large for one enrollment, it will privately prepare exact aligned pages and keep their source membership. This does not start learning.")
                     } else {
                         Text("Authorize up to " + (NexusWritingIntake.courseSteps(checkNotNull(viewed).source.records) - (progress?.step ?: 0)) +
                             " remaining steps in groups of four. Stop at a checkpoint on request. The usual three-minute pause applies unless you separately authorized a continuous improvement campaign.")

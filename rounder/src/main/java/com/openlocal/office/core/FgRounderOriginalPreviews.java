@@ -463,14 +463,23 @@ public final class FgRounderOriginalPreviews {
         try{
             Bitmap result=FgDerivedPreviewCache.load(context,identity,()->{
                 FgCloudPreviewRevision pin=FgCloudPreviewRevision.observe(cloud,scope,path,objectId,size,modified,md5);
-                Bitmap image=FgRounderVideoPreviews.cloudAudioSignal(cloud,pin.selection());
+                Bitmap image=FgRounderVideoPreviews.cloudAudioSignal(context,cloud,pin.selection());
                 try{
                     pin.verify(cloud);
                     if(image==null)throw new NoEmbeddedArtwork();
                     return new FgDerivedPreviewCache.Produced(image,pin.durable());
                 }catch(Exception changed){if(image!=null)image.recycle();throw changed;}
             });
-            cloud.requireScope(scope);return result;
+            cloud.requireScope(scope);
+            // Retain the completed or partial structural boundary until
+            // the actual separately verified WebP has committed. Cleanup
+            // of this tiny derived record cannot revoke successful pixels.
+            if(result!=null&&FgDerivedPreviewCache.hasVerifiedDurable(context,identity)){
+                try{new FgOggPreviewCheckpoint(context.getNoBackupFilesDir(),scope,path,Long.parseLong(objectId),
+                    size,FgCloudRevision.canonicalMillis(modified),md5).forget();}
+                catch(IOException|NumberFormatException ignored){}
+            }
+            return result;
         }catch(NoEmbeddedArtwork unresolved){return null;}
     }
     public Bitmap loadPreview(String path,long size,long modified,String objectId,String parent,int page,boolean allowOriginal)throws Exception{

@@ -1987,6 +1987,7 @@ public final class NexusRegistry {
         SQLiteDatabase db=helper.getWritableDatabase();
         long now=System.currentTimeMillis();
         if(proofAt<0||proofAt>now){helper.close();throw new IOException("Invalid complete-readback time");}
+        boolean newProof=false;
         db.beginTransaction();
         try{
             try(Cursor c=db.rawQuery("SELECT byte_length FROM originals WHERE sha256=?",new String[]{sha})){
@@ -2015,6 +2016,7 @@ public final class NexusRegistry {
             try(Cursor c=db.rawQuery("SELECT verified_at FROM remote_content_proofs WHERE account=? AND fs_id=? AND sha256=? AND bytes=? AND md5=?",
                 new String[]{account,Long.toString(fsId),sha,Long.toString(bytes),md5})){
                 if(c.moveToFirst())proofAt=Math.max(proofAt,c.getLong(0));
+                else newProof=true;
             }
             ContentValues proof=new ContentValues();
             proof.put("account",account);proof.put("fs_id",fsId);proof.put("sha256",sha);proof.put("bytes",bytes);proof.put("md5",md5);proof.put("verified_at",proofAt);
@@ -2031,6 +2033,8 @@ public final class NexusRegistry {
                 android.util.Log.w("NexusRegistry","Verified cloud book indexing could not be scheduled",failure);
             }
         }
+        if(newProof)try{NexusAutomaticRatingDeletion.sourceProofAvailable(app,sha);}
+        catch(RuntimeException failure){android.util.Log.w("NexusRegistry","New exact rating source scheduling unavailable",failure);}
         return item;
     }
     /** Proof lookup for one selected upload/original, never a paged list

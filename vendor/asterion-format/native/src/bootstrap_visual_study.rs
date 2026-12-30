@@ -586,10 +586,10 @@ fn motion_preview_roster(em:&mut Emitter<'_>,input:&[Value],rows:&[Study],eviden
 // serialized byte vector is needed at issuance.
 fn motion_report_resource(em:&mut Emitter<'_>,report:&Value,b:&mut Budget<'_>)->Result<(Value,BTreeSet<String>)>{
     use std::io::{self,Write};
-    struct Pages<'a>{consume:&'a mut dyn FnMut(&[u8])->Result<()>,buffer:Vec<u8>,hash:Sha256,bytes:u64}
+    struct Pages<'a>{consume:&'a mut dyn FnMut(&[u8])->Result<()>,buffer:Vec<u8>,hash:Sha256,bytes:u64,driver_hash:Option<Sha256>}
     impl Write for Pages<'_>{
         fn write(&mut self,data:&[u8])->io::Result<usize>{
-            self.hash.update(data);self.bytes=self.bytes.checked_add(data.len()as u64).ok_or_else(||io::Error::other("Motion report extent"))?;
+            self.hash.update(data);if let Some(hash)=self.driver_hash.as_mut(){hash.update(data)}self.bytes=self.bytes.checked_add(data.len()as u64).ok_or_else(||io::Error::other("Motion report extent"))?;
             let mut rest=data;
             while !rest.is_empty(){
                 let n=rest.len().min((1<<20)-self.buffer.len());self.buffer.extend_from_slice(&rest[..n]);rest=&rest[n..];
@@ -606,16 +606,42 @@ fn motion_report_resource(em:&mut Emitter<'_>,report:&Value,b:&mut Budget<'_>)->
     }
     let tree=crate::native_program::value_bytes(report,b.limits.memory_bytes,0)?;
     let mut chunks=Vec::new();let mut roots=BTreeSet::new();
+    let mut index=serde_json::Map::new();
+    // Serialize the same JSON report in its native canonical map order while
+    // recording exact byte ranges. Driver laws are not duplicated in a
+    // second resource or in the profile's inline root.
+    fn write_report(value:&Value,path:&str,out:&mut Pages<'_>,index:&mut serde_json::Map<String,Value>,limit:u64)->Result<()>{
+        if matches!(path,""|"motion"|"motion/drivers"){
+            let map=value.as_object().ok_or("E_TYPE: native Motion report map")?;
+            out.write_all(b"{")?;
+            for (i,(key,row)) in map.iter().enumerate(){
+                if i!=0{out.write_all(b",")?}serde_json::to_writer(&mut *out,key)?;out.write_all(b":")?;
+                if path=="motion/drivers"{
+                    let start=out.bytes;
+                    out.driver_hash=Some(Sha256::new());serde_json::to_writer(&mut *out,row)?;
+                    let sha=format!("{:x}",out.driver_hash.take().ok_or("E_INTEGRITY: Motion driver hash")?.finalize());
+                    let bytes=out.bytes.checked_sub(start).ok_or("E_LIMIT: Motion driver range")?;
+                    index.insert(key.clone(),json!({"offset":start,"bytes":bytes,"sha256":sha,
+                        "treeBytes":crate::native_program::value_bytes(row,limit,0)?}));
+                }else if (path.is_empty()&&key=="motion")||(path=="motion"&&key=="drivers"){
+                    write_report(row,if path.is_empty(){"motion"}else{"motion/drivers"},out,index,limit)?;
+                }else{serde_json::to_writer(&mut *out,row)?;}
+            }
+            out.write_all(b"}")?;
+        }else{serde_json::to_writer(out,value)?;}
+        Ok(())
+    }
+    let limit=b.limits.memory_bytes;
     let (bytes,sha)={
         let mut consume=|page:&[u8]|->Result<()>{
             let chunk=em.chunk(page,b)?;roots.insert(nonempty(&chunk,"chunk")?.to_owned());chunks.push(chunk);Ok(())
         };
-        let mut output=Pages{consume:&mut consume,buffer:Vec::with_capacity(1<<20),hash:Sha256::new(),bytes:0};
-        serde_json::to_writer(&mut output,report)?;output.flush()?;
+        let mut output=Pages{consume:&mut consume,buffer:Vec::with_capacity(1<<20),hash:Sha256::new(),bytes:0,driver_hash:None};
+        write_report(report,"",&mut output,&mut index,limit)?;output.flush()?;
         (output.bytes,format!("{:x}",output.hash.finalize()))
     };
     let id=em.object("motion-complete-temporal-observation","native:resource",json!({"chunks":chunks,"size":bytes,"mime":"application/json","sha256":sha}),b)?;
-    Ok((json!({"schema":"asterion.motion-temporal-report/1","resource":id,"bytes":bytes,"sha256":sha,"treeBytes":tree}),roots))
+    Ok((json!({"schema":"asterion.motion-temporal-report/1","resource":id,"bytes":bytes,"sha256":sha,"treeBytes":tree,"driverRanges":index}),roots))
 }
 fn motion_report_summary(report:&Value,receipt:&Value)->Result<Value>{
     let motion=&report["motion"];let phase=motion["phase"].as_array().ok_or("E_INTEGRITY: exact Motion phase roster")?;
@@ -624,6 +650,16 @@ fn motion_report_summary(report:&Value,receipt:&Value)->Result<Value>{
         "correspondence":{"schema":motion["correspondence"]["schema"],"previewUsedAsEvidence":motion["correspondence"]["previewUsedAsEvidence"],"sourceExtent":motion["correspondence"]["sourceExtent"]}}});
     if let Some(evolution)=report.get("independentEvolution"){summary["independentEvolution"]=evolution.clone();}
     Ok(summary)
+}
+fn motion_driver_header(driver:&Value)->Result<Value>{
+    let source=driver.as_object().ok_or("E_TYPE: Motion driver")?;
+    let mut fields=source.iter().filter(|(key,_)|!matches!(key.as_str(),"controls"|"slopes")).map(|(key,value)|(key.clone(),value.clone())).collect::<serde_json::Map<String,Value>>();
+    let controls=source.get("controls").ok_or("E_INTEGRITY: Motion controls")?;
+    let slopes=source.get("slopes").ok_or("E_INTEGRITY: Motion slopes")?;
+    let count=controls.as_array().ok_or("E_TYPE: Motion controls")?.len();
+    if slopes.as_array().map(Vec::len)!=Some(count)||count<4{return Err("E_INTEGRITY: complete Motion control roster".into())}
+    fields.insert("signedControlCount".into(),json!(count));
+    Ok(Value::Object(fields))
 }
 fn image_content(em:&mut Emitter<'_>,profile:&str,brief:&str,rows:&[Study],report:&Value,
     mechanism:&str,motion_receipt:Option<&Value>,b:&mut Budget<'_>)->Result<(Value,Value,BTreeSet<String>)>{
@@ -660,7 +696,11 @@ fn image_content(em:&mut Emitter<'_>,profile:&str,brief:&str,rows:&[Study],repor
             "combination":"Shared frame rate and length, identical overlapping observations, one target clock."}),b)?;
         return Ok((json!({"motion.identity":[id],"motion.loops":[loop_id],"motion.dynamics":[dynamics],
             "motion.interactions":[links],"motion.variation":[range]}),
-            json!({"motion":{"drivers":report["motion"]["drivers"],"periodic":report["motion"]["cycle"]["allDriversPeriodic"],"timeUnit":"second"}}),roots))
+            json!({"motion":{"drivers":if motion_receipt.is_some_and(|pin|pin["driverRanges"].is_object()){
+                let drivers=report["motion"]["drivers"].as_object().ok_or("E_TYPE: Motion drivers")?;
+                Value::Object(drivers.iter().map(|(name,driver)|Ok((name.clone(),motion_driver_header(driver)?)))
+                    .collect::<Result<serde_json::Map<String,Value>>>()?)
+            }else{report["motion"]["drivers"].clone()},"periodic":report["motion"]["cycle"]["allDriversPeriodic"],"timeUnit":"second"}}),roots))
     }
     for row in rows{
         b.charge((N*256) as u64,0)?;
@@ -934,6 +974,46 @@ impl NativeSession{
     }
 }
 impl NativeSession{
+    // Read one exact selected law without deserializing the complete
+    // multi-driver report. The range, digest and header are all signed.
+    pub(in crate::native_session) fn read_motion_driver(&self,data:&Value,key:&str,b:&mut Budget<'_>)->Result<Option<Value>>{
+        let pin=&data["visualStudy"]["evaluation"]["motionReport"];
+        let Some(ranges)=pin.get("driverRanges")else{return Ok(None)};
+        let header=data["motion"]["drivers"].get(key).ok_or("E_REFERENT: selected Motion driver")?;
+        let range=ranges.get(key).ok_or("E_INTEGRITY: missing signed Motion driver range")?;
+        let id=nonempty(pin,"resource")?;let info=self.resource_info_bounded(id,b)?;
+        let size=pin["bytes"].as_u64().ok_or("E_TYPE: signed Motion report extent")?;
+        if pin["schema"]!="asterion.motion-temporal-report/1"||info["size"]!=size||info["sha256"]!=pin["sha256"]||info["mime"]!="application/json"{
+            return Err("E_INTEGRITY: signed Motion report scope".into())}
+        let start=range["offset"].as_u64().ok_or("E_TYPE: driver range offset")?;
+        let bytes=range["bytes"].as_u64().filter(|v|*v>0).ok_or("E_TYPE: driver range extent")?;
+        let end=start.checked_add(bytes).filter(|v|*v<=size).ok_or("E_RANGE: signed driver range")?;
+        let tree=range["treeBytes"].as_u64().filter(|v|*v>0).ok_or("E_TYPE: signed driver tree")?;
+        let workspace=tree.checked_mul(3).and_then(|n|n.checked_add(1<<20)).filter(|n|*n<=b.limits.memory_bytes)
+            .ok_or("E_RESOURCE_EXHAUSTED: selected signed Motion driver workspace")?;
+        let _held=self.reserve_external(workspace)?;
+        use std::io::{self,Read};
+        struct Range<'a,'b,'c>{session:&'a NativeSession,id:&'a str,b:&'b mut Budget<'c>,at:u64,end:u64,hash:Sha256,buffer:Vec<u8>,pos:usize}
+        impl Read for Range<'_,'_,'_>{
+            fn read(&mut self,out:&mut [u8])->io::Result<usize>{
+                if out.is_empty(){return Ok(0)}
+                if self.pos==self.buffer.len(){
+                    if self.at==self.end{return Ok(0)}
+                    let end=self.at+(self.end-self.at).min(1<<20);
+                    self.buffer=self.session.resource_bounded(self.id,self.at,end,self.b).map_err(|e|io::Error::other(e.to_string()))?;
+                    if self.buffer.len()as u64!=end-self.at{return Err(io::Error::other("Motion driver range extent"))}
+                    self.hash.update(&self.buffer);self.at=end;self.pos=0;
+                }
+                let n=out.len().min(self.buffer.len()-self.pos);out[..n].copy_from_slice(&self.buffer[self.pos..self.pos+n]);self.pos+=n;Ok(n)
+            }
+        }
+        let mut input=Range{session:self,id,b,at:start,end,hash:Sha256::new(),buffer:vec![],pos:0};
+        let driver:Value=serde_json::from_reader(&mut input)?;
+        if input.at!=end||input.pos!=input.buffer.len()||format!("{:x}",input.hash.finalize())!=nonempty(range,"sha256")?||
+            driver["target"]!=key||!same_measured_value(&motion_driver_header(&driver)?,header){
+            return Err("E_INTEGRITY: signed Motion driver header and exact range".into())}
+        Ok(Some(driver))
+    }
     pub(in crate::native_session) fn read_motion_temporal_report(&self,summary:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
         let Some(pin)=summary.get("motionReport")else{return Ok(None)};
         if pin["schema"]!="asterion.motion-temporal-report/1"{return Err("E_TYPE: signed Motion report resource".into())}

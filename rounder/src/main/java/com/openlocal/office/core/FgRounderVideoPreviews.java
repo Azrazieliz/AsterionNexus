@@ -174,11 +174,13 @@ public final class FgRounderVideoPreviews {
     }
     /** Structural absence and actual coarse signal on one pinned range
      * source. Decoder-suppressed read errors never become successful pixels. */
-    static Bitmap cloudAudioSignal(FgTeraboxClient provider,FgCloudRevision.Selection selected)throws Exception{
+    static Bitmap cloudAudioSignal(Context context,FgTeraboxClient provider,FgCloudRevision.Selection selected)throws Exception{
         if(selected==null||selected.size<=0||selected.md5==null)throw new IOException("Exact audio content revision required");
         String scope=provider.metadataScope();provider.requireScope(scope);
         try(RangedVideo source=new RangedVideo(provider,selected.path,selected.size,selected)){
-            Bitmap image=FgAudioSignalPreview.render(source);
+            FgOggPreviewCheckpoint progress=new FgOggPreviewCheckpoint(context.getNoBackupFilesDir(),scope,
+                selected.path,selected.objectId,selected.size,selected.modified,selected.md5);
+            Bitmap image=FgAudioSignalPreview.render(source,progress);
             try{source.requireHealthy();provider.requireScope(scope);return image;}
             catch(Exception e){if(image!=null)image.recycle();throw e;}
         }

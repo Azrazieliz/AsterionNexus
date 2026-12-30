@@ -1249,7 +1249,7 @@ pub(crate) fn driver_at(driver:&Value,time:f64)->Result<(Vec<f64>,Vec<f64>)>{
     }
     let periodic=driver["basis"]=="observed-periodic-hermite";
     if periodic||driver["basis"]=="observed-finite-hermite"{
-        let points=array(&driver["controls"])?;let slopes=array(&driver["slopes"])?;
+        let points=driver["controls"].as_array().ok_or("E_TYPE: observed controls")?;let slopes=driver["slopes"].as_array().ok_or("E_TYPE: observed slopes")?;
         let fps=driver["samplesPerSecond"].as_u64().filter(|v|(1..=240).contains(v)).ok_or("E_TYPE: observed frame rate")? as f64;
         if points.len()<4||points.len()!=slopes.len()||!time.is_finite()||time<0.||
             (!periodic&&time>(points.len()-1)as f64/fps)||

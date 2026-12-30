@@ -8146,6 +8146,41 @@ object StandaloneRuntime {
         return result
     }
 
+    /** Defer only the exact current Core binding, not every byte-equal
+     * cloud alias which happens to share its analyzed fingerprint. */
+    fun hasExactCoreRatingSource(context:Context,sha:String,account:String,objectId:Long,path:String,bytes:Long,modified:Long,md5:String):Boolean{
+        val db=libraryDatabase(context).readableDatabase
+        return db.rawQuery("""SELECT 1 FROM images i JOIN fusion_image_fingerprints f ON f.image_id=i.image_id
+            JOIN nexus_artwork_catalog_bindings b ON b.image_id=i.image_id
+            WHERE i.active=1 AND f.sha256=? AND ${FusionArtworkOrder.currentFingerprint} AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
+            AND b.account=? AND b.remote_id=? AND b.path=? AND i.size_bytes=? AND COALESCE(i.modified_at_ms,i.last_modified_ms)=?
+            AND LOWER(b.checksum)=? LIMIT 1""",arrayOf(sha,account,objectId.toString(),path,bytes.toString(),modified.toString(),md5)).use{it.moveToFirst()}
+    }
+    fun coreRatingPolicyHashes(context:Context,after:String,threshold:Int,limit:Int):List<String>{
+        val db=libraryDatabase(context).readableDatabase
+        return db.rawQuery("""SELECT DISTINCT sha FROM core_preference_candidates WHERE sha>?
+            AND (score BETWEEN -100 AND ? OR owner_score BETWEEN -100 AND ?) ORDER BY sha LIMIT ?""",
+            arrayOf(after,(threshold-1).toString(),(threshold-1).toString(),limit.toString())).use{q->
+            buildList{while(q.moveToNext())add(q.getString(0))}}
+    }
+    fun coreRatingPolicyPotential(context:Context,sha:String,threshold:Int):Boolean{
+        return libraryDatabase(context).readableDatabase.rawQuery("""SELECT 1 FROM core_preference_candidates
+            WHERE sha=? AND (score BETWEEN -100 AND ? OR owner_score BETWEEN -100 AND ?) LIMIT 1""",
+            arrayOf(sha,(threshold-1).toString(),(threshold-1).toString())).use{it.moveToFirst()}
+    }
+    data class CoreRatingAliasDirty(val sequence:Long,val sha:String,val potential:Boolean)
+    fun dueCoreRatingPolicyAliases(context:Context,threshold:Int,limit:Int):List<CoreRatingAliasDirty>{
+        val db=libraryDatabase(context).readableDatabase
+        return db.rawQuery("""SELECT q.sequence,q.sha,EXISTS(SELECT 1 FROM core_preference_candidates p WHERE p.sha=q.sha
+            AND (p.score BETWEEN -100 AND ? OR p.owner_score BETWEEN -100 AND ?))
+            FROM core_rating_policy_alias_dirty q ORDER BY q.sequence LIMIT ?""",
+            arrayOf((threshold-1).toString(),(threshold-1).toString(),limit.toString())).use{q->
+            buildList{while(q.moveToNext())add(CoreRatingAliasDirty(q.getLong(0),q.getString(1),q.getInt(2)!=0))}}
+    }
+    fun ackCoreRatingPolicyAlias(context:Context,sequence:Long){
+        libraryDatabase(context).writableDatabase.delete("core_rating_policy_alias_dirty","sequence=?",arrayOf(sequence.toString()))
+    }
+
     /** The candidate index is a projection, never a label. A dependency
      * invalidation touches only matching candidates; first coverage uses a
      * persisted keyset, with no original downloads or classification. */

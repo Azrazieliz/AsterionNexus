@@ -23,8 +23,8 @@ internal object NexusAuthoredWritingCourse {
     private const val POINTER = "nexus.authored-writing-pointer/1"
     data class Selection(val course:String,val page:Int,val first:Int,val end:Int,val total:Int,
                          val pages:Int,val roots:List<String>,val originals:List<NexusWrittenOriginal>,
-                         val proof:String,val parent:String?) {
-        fun marker()=if(pages==1)"" else " Authored course $course page $page records ${first+1}–$end/$total membership $proof predecessor ${parent?:"none"}."
+                         val proof:String,val parent:String?,val external:Boolean=false) {
+        fun marker()=if(pages==1&&!external)"" else " Authored course $course page $page records ${first+1}–$end/$total membership $proof predecessor ${parent?:"none"}."
     }
     private fun folder(c:Context)=File(c.noBackupFilesDir.canonicalFile,"nexus-authored-writing-courses")
         .also{require(it.canonicalFile==it);require(it.mkdirs()||it.isDirectory)}
@@ -33,6 +33,7 @@ internal object NexusAuthoredWritingCourse {
     }
     private fun file(dir:File,name:String)=AtomicFile(File(dir,name).also{require(it.canonicalFile==it)})
     private fun strings(a:JSONArray)=List(a.length()){a.getString(it)}
+    private fun longs(a:JSONArray)=List(a.length()){a.getLong(it)}
     private fun pointer(c:Context)=file(folder(c),"current.signed")
     private fun pageFile(dir:File,index:Int)=file(dir,"page-$index.signed")
     private fun index(dir:File)=file(dir,"course.signed")
@@ -62,6 +63,19 @@ internal object NexusAuthoredWritingCourse {
                 row.getString("prior")==p.digest(prior))
         }else require(row.getString("prior").isEmpty())
         if(n==head.getInt("pages")-1)require(head.getString("terminal")==p.digest(row))
+        val external=head.has("externalReferences")
+        if(external){
+            val total=longs(head.getJSONArray("lengths"))
+            val starts=longs(row.getJSONArray("starts"));val ends=longs(row.getJSONArray("ends"))
+            require(total.size==4&&starts.size==4&&ends.size==4&&
+                strings(head.getJSONArray("externalReferences")).size==4&&
+                starts.indices.all{starts[it]>=0&&ends[it]>starts[it]&&ends[it]<=total[it]})
+            if(n==0)require(starts.all{it==0L})else{
+                val prior=checkNotNull(NexusPhoneReview.load(pageFile(dir,n-1)))
+                require(longs(prior.getJSONArray("ends"))==starts)
+            }
+            if(n==head.getInt("pages")-1)require(ends==total)
+        }
         val hashes=strings(row.getJSONArray("hashes"))
         val refs=strings(row.getJSONArray("refs"))
         require(refs.size==4&&hashes.size==4&&hashes.distinct().size==4)
@@ -70,6 +84,7 @@ internal object NexusAuthoredWritingCourse {
             if(checkBytes){
                 val raw=NexusPrivateWritingOriginals.read(c,uri,role,signal)
                 require(p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(raw))==hashes[role.ordinal])
+                if(external)require(raw.size.toLong()==row.getJSONArray("ends").getLong(role.ordinal)-row.getJSONArray("starts").getLong(role.ordinal))
             }
             NexusWrittenOriginal(uri,hashes[role.ordinal])
         }
@@ -79,7 +94,7 @@ internal object NexusAuthoredWritingCourse {
                 prior.getString("membership")==row.getString("prior"))
             prior.getString("checkpoint").also{require(p.sha.matches(it))}
         }
-        return Selection(dir.name,n,first,end,head.getInt("records"),head.getInt("pages"),roots,originals,p.digest(row),parent)
+        return Selection(dir.name,n,first,end,head.getInt("records"),head.getInt("pages"),roots,originals,p.digest(row),parent,external)
     }
     fun reopen(c:Context,signal:CancellationSignal):Selection?=synchronized(io){
         val d=currentDir(c)?:return@synchronized null
@@ -126,6 +141,102 @@ internal object NexusAuthoredWritingCourse {
         val target=receipt(d,selected.page);val existing=NexusPhoneReview.load(target)
         if(existing!=null)require(p.same(existing,result))else NexusPhoneReview.save(target,result)
     }
+    /** Import the four exact local role files as bounded signed source
+     * pages only when a whole native enrollment is not currently feasible.
+     * Small legacy selections retain their old URI-based approval identity.
+     * A completed/partial paged course always rejoins the frozen partition. */
+    fun prepareExternal(c:Context,refs:List<android.net.Uri>,signal:CancellationSignal):Selection?=synchronized(io){
+        val audit=NexusExternalWritingCourse.audit(c,refs,signal)
+        val course=p.digest(JSONObject().put("schema",SCHEMA).put("roots",JSONArray(audit.roots))
+            .put("records",audit.records).put("externalReferences",JSONArray(audit.references)).put("lengths",JSONArray(audit.lengths)))
+        val d=dir(c,course)
+        NexusPhoneReview.load(index(d))?.let{old->
+            require(strings(old.getJSONArray("roots"))==audit.roots&&old.getInt("records")==audit.records&&
+                strings(old.getJSONArray("externalReferences"))==audit.references&&longs(old.getJSONArray("lengths"))==audit.lengths)
+            val current=NexusPhoneReview.load(pointer(c))
+            val n=if(current?.optString("course")==course)current.getInt("page")else 0
+            val selected=page(c,d,old,n,signal)
+            NexusPhoneReview.save(pointer(c),JSONObject().put("schema",POINTER).put("course",course).put("page",n))
+            return@synchronized selected
+        }
+        if(audit.fits()&&NexusPhoneReview.load(pageFile(d,0))==null)return@synchronized null
+        var ordinal=0;var first=0;var pages=0;var prior=""
+        var widest=0
+        var starts=List(4){0L};var ends=starts
+        val staged=List(4){java.io.ByteArrayOutputStream()}
+        fun clear(){staged.forEach{it.reset()};widest=0}
+        fun flush(){
+            if(first==ordinal)return
+            signal.throwIfCanceled()
+            val text=staged.map{output->
+                val raw=output.toByteArray();val literal=raw.toString(Charsets.UTF_8)
+                require(p.utf8(literal).contentEquals(raw))
+                literal
+            }
+            val refsPage=NexusPrivateWritingOriginals.saveDerivedLesson(c,text,signal)
+            require(refsPage.map{it.sha}.distinct().size==4)
+            val row=JSONObject().put("schema",PAGE).put("course",course).put("page",pages)
+                .put("first",first).put("end",ordinal).put("records",audit.records).put("roots",JSONArray(audit.roots))
+                .put("hashes",JSONArray(refsPage.map{it.sha})).put("refs",JSONArray(refsPage.map{it.uri.toString()}))
+                .put("starts",JSONArray(starts)).put("ends",JSONArray(ends)).put("prior",prior)
+            require(staged.indices.all{staged[it].size().toLong()==ends[it]-starts[it]})
+            val target=pageFile(d,pages)
+            require(NexusPhoneReview.load(target)==null){"The retained page cannot be overwritten."}
+            NexusPhoneReview.save(target,row)
+            prior=p.digest(row);pages=Math.addExact(pages,1);first=ordinal;starts=ends;clear()
+        }
+        // Reopen every exact original, verify raw retained ranges in bounded
+        // chunks, parse only the unpublished suffix. No full temporary
+        // original or aggregate role JSON is created.
+        NexusExternalWritingCourse.reopen(c,refs,audit,signal){cursors->
+            while(ordinal<audit.records){
+                val row=NexusPhoneReview.load(pageFile(d,pages))?:break
+                require(row.getString("schema")==PAGE&&row.getString("course")==course&&row.getInt("page")==pages&&
+                    row.getInt("first")==ordinal&&row.getString("prior")==prior&&row.getInt("records")==audit.records&&
+                    strings(row.getJSONArray("roots"))==audit.roots)
+                val next=row.getInt("end")
+                val previousStarts=longs(row.getJSONArray("starts"));val stop=longs(row.getJSONArray("ends"))
+                val hashes=strings(row.getJSONArray("hashes"));val privateRefs=strings(row.getJSONArray("refs"))
+                require(next>ordinal&&next<=audit.records&&previousStarts==cursors.map{it.offset}&&stop.size==4&&
+                    hashes.size==4&&hashes.distinct().size==4&&privateRefs.size==4)
+                for(i in 0..3)cursors[i].prior(stop[i],hashes[i])
+                NexusFirstWriting.Role.entries.forEach{role->
+                    val raw=NexusPrivateWritingOriginals.read(c,android.net.Uri.parse(privateRefs[role.ordinal]),role,signal)
+                    require(raw.size.toLong()==stop[role.ordinal]-previousStarts[role.ordinal]&&
+                        p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(raw))==hashes[role.ordinal])
+                }
+                ordinal=next;first=ordinal;starts=stop;ends=stop;prior=p.digest(row);pages=Math.addExact(pages,1)
+            }
+            while(ordinal<audit.records){
+                val record=NexusExternalWritingCourse.record(cursors)
+                require(record.starts==ends)
+                fun fits():Boolean{
+                    val rt=Runtime.getRuntime();val heap=rt.maxMemory()-(rt.totalMemory()-rt.freeMemory())
+                    return NexusWritingIntake.courseFits(ordinal-first+1,NexusWritingIntake.extentForByteCount(maxOf(widest,record.widest)),
+                        heap,NexusJournalWire.request.toLong())&&staged.indices.all{
+                        staged[it].size().toLong()+record.lengths[it]<=NexusWritingIntake.sourceAllowance().toLong()
+                    }
+                }
+                if(!fits()&&ordinal>first)flush()
+                require(fits()){"One complete imported Writing record exceeds the current native workspace. No source bytes were omitted."}
+                for(i in 0..3)record.roles[i].forEach{staged[i].write(it.bytes)}
+                ends=record.ends;widest=maxOf(widest,record.widest);ordinal++
+            }
+            flush()
+            require(ordinal==audit.records&&ends==audit.lengths)
+        }
+        // The second pass authenticated every exact original through EOF;
+        // only now can its page roster become a selectable complete course.
+        val head=JSONObject().put("schema",SCHEMA).put("course",course).put("roots",JSONArray(audit.roots))
+            .put("records",audit.records).put("pages",pages).put("terminal",prior)
+            .put("externalReferences",JSONArray(audit.references)).put("lengths",JSONArray(audit.lengths))
+        signal.throwIfCanceled()
+        NexusPhoneReview.save(index(d),head)
+        val selected=page(c,d,head,0,signal)
+        NexusPhoneReview.save(pointer(c),JSONObject().put("schema",POINTER).put("course",course).put("page",0))
+        selected
+    }
+
     /** Existing reviewed role strings are complete exact UTF-8. Freeze
      * their hashes before partitioning; use aligned role record ordinals,
      * not arbitrary byte cuts. Every retained page independently reopens. */

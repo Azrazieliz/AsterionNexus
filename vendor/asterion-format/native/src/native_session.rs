@@ -2240,7 +2240,11 @@ impl NativeSession {
                 let root=signed.manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: K06 profile")?;
                 let mut profile=self.source.record("objects",&root.object.to_string(),&mut b)?
                     .ok_or("E_INCOMPLETE: K06 profile record")?;
-                if let Some(report)=self.read_motion_temporal_report(&profile["payload"]["data"]["visualStudy"]["evaluation"],&mut b)?{
+                let key=operative::field(&q,"driver")?;
+                if let Some(driver)=self.read_motion_driver(&profile["payload"]["data"],key,&mut b)?{
+                    profile["payload"]["data"]["motion"]["drivers"]=json!({(key):driver.clone()});
+                    profile["payload"]["data"]["visualStudy"]["evaluation"]["motion"]["drivers"]=json!({(key):driver});
+                }else if let Some(report)=self.read_motion_temporal_report(&profile["payload"]["data"]["visualStudy"]["evaluation"],&mut b)?{
                     profile["payload"]["data"]["visualStudy"]["evaluation"]=report;
                 }
                 let bytes=crate::native_program::value_bytes(&profile,b.limits.memory_bytes,0)?;
@@ -2484,6 +2488,40 @@ impl NativeSession {
                 // Analytic calls never consult contextual offers. Avoid
                 // allocating or consuming an attached foreign capability in
                 // order to inspect an unrelated local retained calculation.
+                if method=="motionEvaluate"&&self.source.reader.manifest().manifest.profile==Some(Profile::Knowledge(6)){
+                    let root=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: K06 profile")?;
+                    let profile=self.source.record("objects",&root.object.to_string(),&mut b)?.ok_or("E_INCOMPLETE: K06 profile record")?;
+                    let data=&profile["payload"]["data"];
+                    if data["visualStudy"]["evaluation"]["motionReport"]["driverRanges"].is_object(){
+                        let header=data["motion"]["drivers"].as_object().ok_or("E_INTEGRITY: signed Motion driver roster")?;
+                        let mut keys=header.keys().collect::<Vec<_>>();keys.sort_unstable();
+                        let extent=crate::native_program::value_bytes(&profile,b.limits.memory_bytes,0)?;
+                        let _held=self.reserve_external(extent)?;
+                        let cap=b.limits.memory_bytes.checked_sub(extent).ok_or("E_RESOURCE_EXHAUSTED: compact Motion roster")?;
+                        let output=b.with_memory_cap(cap,|b|{
+                            let time=q["time"].as_f64().filter(|v|v.is_finite()).ok_or("E_TYPE: finite number")?;
+                            let mut input=q.clone();let mut results=vec![];let mut retained=0u64;
+                            for key in keys{
+                                b.check()?;
+                                let remaining=b.limits.memory_bytes.checked_sub(retained).ok_or("E_RESOURCE_EXHAUSTED: Motion evaluation results")?;
+                                let driver=b.with_memory_cap(remaining,|b|self.read_motion_driver(data,key,b))?.ok_or("E_INTEGRITY: scoped Motion driver")?;
+                                let bytes=crate::native_program::value_bytes(&driver,b.limits.memory_bytes,0)?;
+                                let _held=self.reserve_external(bytes)?;
+                                let view=json!({"namespace":self.source.namespace(),"revision":self.source.revision(),"data":{"motion":{"drivers":{(key):driver}}}});
+                                let mut row=crate::knowledge_native::motion_evaluate(&view,&input)?;
+                                let rows=row["drivers"].as_array_mut().ok_or("E_INTEGRITY: selected driver result")?;
+                                if rows.len()!=1{return Err("E_INTEGRITY: selected driver result count".into())}
+                                let item=rows.remove(0);let extent=crate::native_program::value_bytes(&item,remaining,0)?;
+                                retained=retained.checked_add(extent).filter(|v|*v<=b.limits.memory_bytes).ok_or("E_RESOURCE_EXHAUSTED: complete Motion evaluation results")?;
+                                results.push(item);
+                                input["native"]=row["native"].take();
+                            }
+                            Ok(json!({"pin":{"namespace":self.source.namespace(),"revision":self.source.revision()},"time":time,
+                                "drivers":results,"native":input["native"],"scope":"task-state","hiddenCompletion":"not-inferred-by-driver-evaluation"}))
+                        })?;
+                        b.output(&output)?;return Ok(output)
+                    }
+                }
                 let cap=b.limits.memory_bytes;
                 let mut view=self.snapshot_source_bounded(&self.source,None,&mut b)?;
                 if method=="methodologyRewrite"&&crate::knowledge_native::has_written_policy(&view)&&

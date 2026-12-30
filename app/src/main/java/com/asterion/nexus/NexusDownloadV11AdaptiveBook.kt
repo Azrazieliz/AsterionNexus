@@ -1,7 +1,6 @@
 package com.asterion.nexus
 
 import android.content.Context
-import android.util.AtomicFile
 import com.azrael.galleryflow.AdaptiveProviderEngine
 import com.azrael.galleryflow.AdaptiveProviderUrl
 import com.azrael.galleryflow.GalleryListing
@@ -58,8 +57,9 @@ internal object NexusDownloadV11AdaptiveBook {
         if(marked&&hasRoster(document,entities))return "written"
         return null
     }
-    data class Chapter(val url:String,val number:Double,val title:String,val revision:String?){
+    data class Chapter(val url:String,val number:Double,val title:String,val revision:String?,val revisionKind:String?=null){
         fun wire()=JSONObject().put("url",url).put("number",number).put("title",title).put("revision",revision?:JSONObject.NULL)
+            .put("revisionKind",revisionKind?:JSONObject.NULL)
     }
     data class Window(val chapters:List<Chapter>,val expected:Long?,val declaredFull:Boolean,val editionRevision:String?)
 
@@ -69,17 +69,18 @@ internal object NexusDownloadV11AdaptiveBook {
     internal fun window(doc:Document,title:String,entities:List<JSONObject>, illustrated:Boolean=false):Window{
         require(AdaptiveProviderUrl.sameSelection(doc.location(),title)||AdaptiveProviderEngine.paginationSibling(title,doc.location()))
         val found=linkedMapOf<String,Chapter>()
-        fun add(url:String?,number:Double?,caption:String?,revision:String?){
+        fun add(url:String?,number:Double?,caption:String?,revision:String?,revisionKind:String?){
             val exact=address(doc.location(),url)?:return
             if(!AdaptiveProviderUrl.samePublisher(title,exact)||AdaptiveProviderUrl.sameSelection(title,exact)||
                 AdaptiveProviderEngine.paginationSibling(title,exact))return
             require(number!=null&&number.isFinite()&&number>=0){"Chapter roster has an unresolved ordering"}
-            val chapter=Chapter(exact,number,caption?.takeIf(String::isNotBlank)?:"Chapter "+number,revision)
+            val chapter=Chapter(exact,number,caption?.takeIf(String::isNotBlank)?:"Chapter "+number,revision,revisionKind)
             val previous=found[key(exact)]
-            require(previous==null||previous.number==number&&(previous.revision==null||revision==null||previous.revision==revision)){
+            require(previous==null||previous.number==number&&(previous.revision==null||revision==null||previous.revisionKind!=revisionKind||previous.revision==revision)){
                 "Conflicting exact chapter identity or revision"
             }
-            if(previous==null||previous.revision==null&&revision!=null)found[key(exact)]=chapter
+            if(previous==null||previous.revision==null&&revision!=null||
+                previous.revisionKind!="version"&&revisionKind=="version")found[key(exact)]=chapter
         }
         val acceptedTypes=if(illustrated)comicTypes else bookTypes
         val selected=entities.filter{entity->types(entity).any{it in acceptedTypes}}
@@ -87,7 +88,8 @@ internal object NexusDownloadV11AdaptiveBook {
             val caption=text(row,"name")?:text(row,"headline")
             add(text(row,"url")?:text(row,"@id"),text(row,"position")?.toDoubleOrNull()
                 ?:text(row,"chapterNumber")?.toDoubleOrNull()?:caption?.let(NovelEpubParser::parseChapterNumber),
-                caption,text(row,"version")?:text(row,"dateModified"))
+                caption,text(row,"version")?:text(row,"dateModified"),
+                if(text(row,"version")!=null)"version"else if(text(row,"dateModified")!=null)"modified"else null)
         }
         val scope=doc.select(regions).filter{it.closest(excluded)==null}
         for(region in scope)for(a in region.select("a[href]")){
@@ -96,101 +98,174 @@ internal object NexusDownloadV11AdaptiveBook {
             val caption=a.text().trim()
             val n=a.attr("data-chapter-number").toDoubleOrNull()?:NovelEpubParser.parseChapterNumber(caption)
             if(n==null)continue
-            add(a.attr("href"),n,caption,listOf("data-revision","data-updated","data-last-modified").firstNotNullOfOrNull{
+            val version=a.attr("data-revision").takeIf(String::isNotBlank)
+            val modified=listOf("data-updated","data-last-modified").firstNotNullOfOrNull{
                 a.attr(it).takeIf(String::isNotBlank)
-            }?:a.selectFirst("time[datetime]")?.attr("datetime")?.takeIf(String::isNotBlank))
+            }?:a.selectFirst("time[datetime]")?.attr("datetime")?.takeIf(String::isNotBlank)
+            add(a.attr("href"),n,caption,version?:modified,if(version!=null)"version"else if(modified!=null)"modified"else null)
         }
         val counts=selected.flatMap{r->listOf("numberOfChapters","chapterCount","totalChapters").mapNotNull{ text(r,it)?.toLongOrNull() }}+
             scope.flatMap{r->listOf("data-chapter-count","data-total-chapters").mapNotNull{r.attr(it).toLongOrNull()}}+
-            doc.select("[data-total-chapters]").filter{it.closest(excluded)==null}.mapNotNull{it.attr("data-total-chapters").toLongOrNull()}
+            doc.select("[data-total-chapters]").filter{e->e.closest(excluded)==null&&
+                scope.any{root->root==e||root.parents().contains(e)||e.parents().contains(root)}}.mapNotNull{it.attr("data-total-chapters").toLongOrNull()}
         require(counts.all{it>0}&&counts.distinct().size<=1){"Conflicting publisher chapter totals"}
         val revision=selected.mapNotNull{ text(it,"version")?:text(it,"dateModified") }.distinct()
         require(revision.size<=1){"Conflicting title revisions"}
         val full=scope.any{it.attr("data-complete-inventory").equals("true",true)||it.attr("data-all-chapters").equals("true",true)}
         return Window(found.values.toList(),counts.firstOrNull(),full,revision.singleOrNull())
     }
-    private fun read(file:AtomicFile):JSONObject?=runCatching{JSONObject(file.readFully().toString(Charsets.UTF_8))}.getOrNull()
-    private fun save(file:AtomicFile,row:JSONObject){
-        val out=file.startWrite()
-        try{out.write(row.toString().toByteArray(Charsets.UTF_8));file.finishWrite(out)}
-        catch(t:Throwable){file.failWrite(out);throw t}
-    }
-    private fun unpack(row:JSONObject)=Chapter(row.getString("url"),row.getDouble("number"),row.getString("title"),
-        row.optString("revision").takeIf{it.isNotBlank()&&it!="null"})
+    internal fun unpack(row:JSONObject)=Chapter(row.getString("url"),row.getDouble("number"),row.getString("title"),
+        row.optString("revision").takeIf{it.isNotBlank()&&it!="null"},
+        row.optString("revisionKind").takeIf{it in setOf("version","modified")})
 
-    /** The independent title census is journalled after each successfully
-     * observed page. A stopped chapter roster no longer repeats every older
-     * page. Completed censuses are short-lived snapshots, not permanent end
-     * claims; ordinary release passes obtain a new current inventory. */
+    /** A final page is not proof of an entire title when the selected
+     * root itself advertises an earlier chapter-index page. Never invent
+     * a missing first-page endpoint from numeric/opaque pagination. */
+    internal fun firstPage(doc:Document,title:String):Boolean{
+        if(!AdaptiveProviderUrl.sameSelection(doc.location(),title))return false
+        val uri=java.net.URI(doc.location())
+        val pathPage=Regex("(?i)/(?:page|paged|p)/(\\d+)$").find(uri.rawPath.orEmpty().trimEnd('/'))
+            ?.groupValues?.get(1)?.toLongOrNull()
+        if(pathPage!=null&&pathPage>1L)return false
+        val ordinalKeys=setOf("page","paged","p","pagenum","page_num")
+        for(pair in uri.rawQuery.orEmpty().split('&').filter{it.isNotBlank()}){
+            val key=pair.substringBefore('=').lowercase(Locale.ROOT);val value=pair.substringAfter('=',"")
+            if(key in ordinalKeys||key.matches(Regex("query-[0-9]+-page"))){
+                if(value.toLongOrNull()?.let{it>1L||it<0L}!=false)return false
+            }
+            if(key in setOf("offset","start")&&value.toLongOrNull()!=0L)return false
+            if(key in setOf("cursor","after","before","next_cursor","page_cursor","page_token","pagetoken","continuation","continuation_token","startafter","start_after")&&value.isNotBlank())return false
+        }
+        val pagers=".pagination,.chapter-pagination,.pager,.page-links,.wp-pagenavi,.pagination-links,nav[aria-label*=pagination],[data-pagination]"
+        val markers=doc.select("[aria-current=page],.pagination .active,.pagination .current,.chapter-pagination .active,.chapter-pagination .current,.pager .active,.pager .current,.page-numbers.current")
+            .filter{it.closest(excluded)==null}.mapNotNull{it.text().trim().toLongOrNull()}
+        if(markers.any{it>1L})return false
+        for(e in doc.select("a[href],link[rel]")){
+            if(e.closest(excluded)!=null||e.hasAttr("disabled")||e.attr("aria-disabled").equals("true",true)||
+                e.closest(".disabled,[aria-disabled=true]")!=null)continue
+            val prev=e.attr("rel").split(Regex("\\s+")).any{it.equals("prev",true)||it.equals("previous",true)}||
+                e.closest(pagers)!=null&&(e.hasClass("prev")||e.hasClass("previous")||e.parent()?.hasClass("prev")==true||
+                    e.attr("aria-label").trim().lowercase(Locale.ROOT) in setOf("previous","previous page","prev","first page"))
+            if(prev&&address(doc.location(),e.attr("href"))?.let{AdaptiveProviderEngine.paginationSibling(title,it)}==true)return false
+        }
+        return true
+    }
+
+    private fun positiveFirstPage(doc:Document):Boolean{
+        val path=java.net.URI(doc.location())
+        val page=Regex("(?i)/(?:page|paged|p)/(1)$").find(path.rawPath.orEmpty().trimEnd('/'))
+        if(page!=null)return true
+        if(path.rawQuery.orEmpty().split('&').any{pair->
+            val k=pair.substringBefore('=').lowercase(Locale.ROOT);val v=pair.substringAfter('=',"")
+            (k in setOf("page","paged","p","pagenum","page_num")||k.matches(Regex("query-[0-9]+-page")))&&v=="1"||
+                k in setOf("offset","start")&&v=="0"
+        })return true
+        val first=doc.select("[data-first-page=true],[data-chapter-start=0],[data-start-index=0]").any{it.closest(excluded)==null&&it.closest(regions)!=null}
+        if(first)return true
+        val markers=doc.select("[aria-current=page],.pagination .active,.pagination .current,.chapter-pagination .active,.chapter-pagination .current,.pager .active,.pager .current,.page-numbers.current")
+            .filter{it.closest(excluded)==null}.mapNotNull{it.text().trim().toLongOrNull()}
+        if(markers.isNotEmpty()&&markers.all{it==1L})return true
+        return doc.select(".pagination .prev.disabled,.pagination .previous.disabled,.chapter-pagination .prev.disabled,.pager .prev.disabled,[rel=prev][aria-disabled=true]")
+            .any{it.closest(excluded)==null}
+    }
+    /** Each reusable continuation page must positively echo the same
+     * whole-title identity/revision as a freshly observed exact first page.
+     * Unversioned censuses can complete in one uninterrupted observation,
+     * but cannot splice old cached prefixes onto later current pages. */
     fun inventory(c:Context,source:NexusDownloadV11Contract.Source,work:NexusDownloadV11Contract.Work,
                   title:String,language:String,stop:()->Boolean):List<NexusDownloadV11Contract.Member> =
         inventory(c,source,work,title,language,stop,false)
     fun inventory(c:Context,source:NexusDownloadV11Contract.Source,work:NexusDownloadV11Contract.Work,
                   title:String,language:String,stop:()->Boolean,illustrated:Boolean):List<NexusDownloadV11Contract.Member>{
         require(source.module=="Books"&&AdaptiveProviderUrl.samePublisher(source.url,title)&&GalleryListing.retainable(title))
-        val root=File(c.noBackupFilesDir,"nexus-written-inventories").canonicalFile
-        require(root.isDirectory||root.mkdirs()||root.isDirectory)
-        val binding=NexusCorpusProtocol.digest(source.id+"\n"+source.url+"\n"+source.metadata+"\n"+work.id+"\n"+work.edition+"\n"+title+(if(illustrated)"\nillustrated-title" else ""))
-        val atomic=AtomicFile(File(root,binding+".json"))
+        val binding=NexusCorpusProtocol.digest(source.id+"\n"+source.url+"\n"+source.metadata+"\n"+work.id+"\n"+title+(if(illustrated)"\nillustrated-title" else ""))
         return NexusPublicationLock.withObjectLock(c.filesDir,"v11-written-index",binding,{stop()}){
-            val saved=read(atomic)?.takeIf{it.optString("binding")==binding&&
-                (it.optLong("completed",0L)==0L||System.currentTimeMillis()-it.optLong("completed") in 0 until 300_000L)}
-            val state=saved?:JSONObject().put("binding",binding).put("next",title).put("visited",JSONArray())
-                .put("chapters",JSONArray()).put("completed",0L)
-            val visited=state.getJSONArray("visited").let{a->(0 until a.length()).map(a::getString).toMutableSet()}
-            val chapters=state.getJSONArray("chapters").let{a->(0 until a.length()).map{unpack(a.getJSONObject(it))}.associateByTo(linkedMapOf()){key(it.url)}}
-            var expected=state.optLong("expected",-1L).takeIf{it>0}
-            var revision=state.optString("editionRevision").takeIf{it.isNotBlank()&&it!="null"}
-            while(state.optLong("completed",0L)==0L){
+            fun observe(next:String):Triple<Document,Window,com.azrael.galleryflow.AdaptiveProviderEngine.Continuation>{
                 active(stop)
-                val next=state.getString("next")
-                require(AdaptiveProviderUrl.sameSelection(title,next)||AdaptiveProviderEngine.paginationSibling(title,next))
-                require(key(next) !in visited)
                 val doc=NexusDownloadV11Web.writtenPage(c,source,next,stop){d->hasRoster(d,NexusDownloadV11Web.subjects(d))}
-                require(!NexusDownloadV11Web.selectedAttachmentGraphIncomplete(doc)){"Publisher chapter roster has unresolved attachment references"}
+                require(AdaptiveProviderUrl.sameSelection(next,doc.location())&&!NexusDownloadV11Web.selectedAttachmentGraphIncomplete(doc)){
+                    "Publisher chapter roster has unresolved attachment references or changed selection"
+                }
                 val incoming=window(doc,title,NexusDownloadV11Web.subjects(doc),illustrated)
                 require(incoming.chapters.isNotEmpty()){"Publisher chapter window remains unresolved"}
+                val continuation=NexusDownloadV11Web.writtenContinuation(doc,source)
+                require(!continuation.blocked){"Chapter pagination is not resolved"}
+                return Triple(doc,incoming,continuation)
+            }
+            // Always reobserve the actual title root, even if the previous
+            // census completed moments ago. A changed root never inherits
+            // another source revision's cached continuation.
+            val first=observe(title)
+            require(firstPage(first.first,title)){"Selected chapter index begins after the actual first page"}
+            val acceptedTypes=if(illustrated)comicTypes else bookTypes
+            val authority=NexusDownloadV11WorkPages.root(first.first,NexusDownloadV11Web.subjects(first.first)
+                .filter{row->types(row).any{it in acceptedTypes}})
+            val legacyBinding=NexusCorpusProtocol.digest(source.id+"\n"+source.url+"\n"+source.metadata+"\n"+work.id+"\n"+work.edition+"\n"+title+
+                (if(illustrated)"\nillustrated-title" else ""))
+            // This obsolete cache could combine unversioned observations
+            // from different runs. Retire only its private index metadata.
+            android.util.AtomicFile(File(c.noBackupFilesDir,"nexus-written-inventories/"+legacyBinding+".json")).delete()
+            val frontier=authority?.let{NexusDownloadV11ChapterCensus.open(c,binding,title,it,first.second,first.third,stop)}
+            val chapters=linkedMapOf<String,Chapter>()
+            val visited=linkedSetOf<String>()
+            var expected:Long?=null;var revision:String?=null
+            var next:String?=title
+            var freshRequired=false
+            var usedRetained=false
+            while(next!=null){
+                active(stop);val selected=next
+                require(AdaptiveProviderUrl.sameSelection(title,selected)||AdaptiveProviderEngine.paginationSibling(title,selected))
+                require(visited.add(key(selected))){"Repeated chapter continuation"}
+                val retained=if(selected==title||freshRequired)null else frontier?.read(selected)
+                if(retained!=null)usedRetained=true
+                val actual=if(selected==title)first else if(retained==null)observe(selected)else null
+                val incoming=actual?.second?:checkNotNull(retained).window
+                val continuation=actual?.third?:checkNotNull(retained).continuation
+                require(!incoming.declaredFull||continuation.address==null){"Publisher full chapter roster contradicts its continuation"}
+                // Once an unversioned continuation is actually observed,
+                // no later old checkpoint can serve as current evidence.
+                if(actual!=null&&selected!=title){
+                    if(authority==null||!NexusDownloadV11WorkPages.witness(actual.first,title,authority,NexusDownloadV11Web.subjects(actual.first))){
+                        freshRequired=true;frontier?.invalidate()
+                        if(usedRetained)throw IllegalStateException("A current unversioned chapter window cannot extend a retained prior census; restart from the title")
+                    }else if(!freshRequired)frontier?.write(selected,incoming,continuation)
+                }
                 if(incoming.expected!=null&&expected!=null&&incoming.expected!=expected||
                     incoming.editionRevision!=null&&revision!=null&&incoming.editionRevision!=revision){
-                    atomic.delete();throw IllegalStateException("Publisher chapter inventory changed during enumeration")
+                    frontier?.invalidate();throw IllegalStateException("Publisher chapter inventory changed during enumeration")
                 }
                 expected=expected?:incoming.expected;revision=revision?:incoming.editionRevision
                 val count=chapters.size
                 for(chapter in incoming.chapters){
                     val old=chapters[key(chapter.url)]
-                    if(old!=null&&(old.number!=chapter.number||old.revision!=null&&chapter.revision!=null&&old.revision!=chapter.revision)){
-                        atomic.delete();throw IllegalStateException("Publisher chapter changed during enumeration")
+                    if(old!=null&&(old.number!=chapter.number||old.revision!=null&&chapter.revision!=null&&old.revisionKind==chapter.revisionKind&&old.revision!=chapter.revision)){
+                        frontier?.invalidate();throw IllegalStateException("Publisher chapter changed during enumeration")
                     }
-                    if(old==null||old.revision==null&&chapter.revision!=null)chapters[key(chapter.url)]=chapter
+                    if(old==null||old.revision==null&&chapter.revision!=null||old.revisionKind!="version"&&chapter.revisionKind=="version")chapters[key(chapter.url)]=chapter
                 }
                 if(chapters.size==count){
-                    // Once the publisher changes/rotates a paginated index,
-                    // the earlier observation might be stale. Reopen from
-                    // the actual title next pass rather than looping forever.
-                    atomic.delete();throw IllegalStateException("Chapter continuation repeated the retained roster")
+                    frontier?.invalidate();throw IllegalStateException("Chapter continuation repeated the retained roster")
                 }
-                val continuation=NexusDownloadV11Web.writtenContinuation(doc,source)
-                require(!continuation.blocked){"Chapter pagination is not resolved"}
-                val following=continuation.address
-                if(following!=null){
-                    require(AdaptiveProviderEngine.paginationSibling(title,following)&&key(following) !in visited&&key(following)!=key(next))
+                if(expected?.let{chapters.size.toLong()>it}==true){
+                    frontier?.invalidate();throw IllegalStateException("Chapter roster exceeds the declared complete count")
+                }
+                next=continuation.address
+                if(next!=null){
+                    require(AdaptiveProviderEngine.paginationSibling(title,next)&&key(next) !in visited)
                 }else{
-                    // Missing Next alone is not evidence that these are all
-                    // chapters. Accept a reconciled total, an explicit
-                    // whole-title roster, or an observed terminal pager.
-                    require(expected?.let{it==chapters.size.toLong()}?: (incoming.declaredFull||continuation.explicitEnd)){
+                    // A disabled final pager alone is acceptable only after
+                    // a positively current first-root traversal, and cannot
+                    // contradict an independently advertised chapter total.
+                    require(expected?.let{it==chapters.size.toLong()}?: (first.second.declaredFull||
+                        continuation.explicitEnd&&positiveFirstPage(first.first))){
                         "Publisher chapter roster has no verified end or complete count"
                     }
-                    require(chapters.values.map{it.number}.distinct().size==chapters.size){"Conflicting chapter numbers require an exact volume mapping"}
-                    state.put("completed",System.currentTimeMillis())
                 }
-                visited+=key(next)
-                state.put("visited",JSONArray(visited.toList())).put("chapters",JSONArray(chapters.values.map(Chapter::wire)))
-                    .put("expected",expected?:JSONObject.NULL).put("editionRevision",revision?:JSONObject.NULL)
-                    .put("next",following?:JSONObject.NULL)
-                save(atomic,state)
             }
-            require(chapters.isNotEmpty()&&chapters.values.map{it.number}.distinct().size==chapters.size)
+            require(chapters.isNotEmpty()&&chapters.values.map{it.number}.distinct().size==chapters.size){
+                "Conflicting chapter numbers require an exact volume mapping"
+            }
+            frontier?.finish()
             val ordered=chapters.values.sortedWith(compareBy<Chapter>{it.number}.thenBy{it.url})
             val tag=language.trim().takeIf{it.matches(Regex("[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*"))}
                 ?:if(language.equals("English",true))"en" else "und"
@@ -200,6 +275,7 @@ internal object NexusDownloadV11AdaptiveBook {
                     method="novel-chapter",metadata=JSONObject().put("seriesUrl",title).put("chapterOrdinal",i+1)
                         .put("language",tag).put("number",ch.number).put("chapterTitle",ch.title).put("role","written-chapter")
                         .put("chapterReader","adaptive-v1").apply{ch.revision?.let{put("sourceRevision",it)}
+                        ch.revisionKind?.let{put("sourceRevisionKind",it)}
                         if(illustrated)revision?.let{put("titleRevision",it)}}.toString())
             }
         }

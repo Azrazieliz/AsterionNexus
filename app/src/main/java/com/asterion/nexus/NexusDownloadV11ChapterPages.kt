@@ -312,6 +312,13 @@ internal object NexusDownloadV11ChapterPages {
         val (firstBody,firstProof)=NexusDownloadV11WrittenChapter.sourceReader(firstDoc,stop)
         val extent=NexusDownloadV11WrittenChapter.pageExtent(firstBody)
         val firstNext=continuation(firstDoc)
+        val firstIdentity=identity(firstDoc,firstBody,member.url,listedNumber,true)
+        val listedMetadata=JSONObject(member.metadata)
+        val listedRevision=listedMetadata.optString("sourceRevision").takeIf{it.isNotBlank()&&it!="null"&&
+            listedMetadata.optString("sourceRevisionKind")=="version"}
+        require(listedRevision==null||firstIdentity.revision==null||listedRevision==firstIdentity.revision){
+            "Actual chapter revision conflicts with the current admitted title roster"
+        }
         if(extent==null||extent.total==1L){
             require(extent==null||extent.ordinal==1L)
             if(extent!=null)next(firstDoc,firstBody,1L,1L,firstNext,knownChapterUrls)
@@ -323,7 +330,7 @@ internal object NexusDownloadV11ChapterPages {
         require(extent.ordinal==1L&&extent.total>1L){"Selected chapter did not begin at its declared first page"}
         val total=extent.total
         require(firstProof in setOf("complete-static-http-body","rendered-explicit-complete-page"))
-        val firstIdentity=identity(firstDoc,firstBody,member.url,listedNumber,true)
+
         val nextUrl=checkNotNull(next(firstDoc,firstBody,1L,total,firstNext,knownChapterUrls))
         val parent=checkNotNull(destination.parentFile).canonicalFile
         val cache=File(parent,destination.name+".reader-pages")

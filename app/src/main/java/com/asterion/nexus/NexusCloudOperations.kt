@@ -25,7 +25,7 @@ object NexusCloudOperations {
             (md5.isEmpty()||md5==other.md5)
     }
     data class ArtworkBinding(val imageId:Int,val sourceUri:String,val sha:String,val sourceFolder:String,val sourceRelative:String,val destinationRelative:String)
-    data class Move(val id:String,val original:Remote,val target:String,val state:String,val updated:Long,val error:String,val artwork:ArtworkBinding?=null,val kind:String="MOVE",val deleteAccepted:Boolean=false,val automatic:Boolean=false,val ratingProof:String?=null,val selectedModified:Long?=null)
+    data class Move(val id:String,val original:Remote,val target:String,val state:String,val updated:Long,val error:String,val artwork:ArtworkBinding?=null,val kind:String="MOVE",val deleteAccepted:Boolean=false,val automatic:Boolean=false,val ratingProof:String?=null,val selectedModified:Long?=null,val ratingAuthorizedAt:Long?=null)
     private fun path(input:String):String{
         require(input.length in 2..4096&&input.startsWith("/")&&!input.endsWith("/")&&!input.contains('\\'))
         require(input.drop(1).split('/').all{it.isNotBlank()&&it!="."&&it!=".."&&it.none{c->c.isISOControl()}})
@@ -90,6 +90,7 @@ object NexusCloudOperations {
         if(move.automatic)value.put("automatic",true)
         move.ratingProof?.let{value.put("ratingProof",it)}
         move.selectedModified?.let{value.put("selectedModified",it)}
+        move.ratingAuthorizedAt?.let{value.put("ratingAuthorizedAt",it)}
         move.artwork?.let{a->value.put("artwork",JSONObject().put("image_id",a.imageId).put("uri",a.sourceUri).put("sha",a.sha)
             .put("source_folder",a.sourceFolder).put("source_relative",a.sourceRelative).put("destination_relative",a.destinationRelative))}
         val bytes=value.toString().toByteArray(Charsets.UTF_8)
@@ -116,9 +117,11 @@ object NexusCloudOperations {
             j.getLong("updated"),j.optString("error"),j.optJSONObject("artwork")?.let{a->
                 ArtworkBinding(a.getInt("image_id"),a.getString("uri"),a.getString("sha"),a.getString("source_folder"),
                     a.getString("source_relative"),a.getString("destination_relative"))},j.optString("kind","MOVE"),j.optBoolean("deleteAccepted"),j.opt("automatic")==true,j.optString("ratingProof").takeIf{it.matches(Regex("[0-9a-f]{64}"))},
-            if(j.has("selectedModified"))j.getLong("selectedModified")else null)
+            if(j.has("selectedModified"))j.getLong("selectedModified")else null,
+            if(j.has("ratingAuthorizedAt"))j.getLong("ratingAuthorizedAt")else null)
         check(entry.updated>=0&&entry.original.md5.let{it.isEmpty()||it.matches(Regex("[0-9a-f]{32}"))})
         check(entry.selectedModified==null||entry.kind=="DELETE"&&entry.automatic&&entry.selectedModified>0)
+        check(entry.ratingAuthorizedAt==null||entry.kind=="DELETE"&&entry.automatic&&entry.ratingAuthorizedAt>0)
         check(when(entry.kind){
             "DELETE"->entry.target==entry.original.path&&entry.artwork==null&&
                 (if(entry.automatic)entry.ratingProof!=null&&entry.state in setOf("PREPARED","REQUESTED","UNKNOWN","DELETED","ABSENT_UNCONFIRMED","CANCELLED")
@@ -452,7 +455,7 @@ object NexusCloudOperations {
             var entry=persist(context,Move(UUID.randomUUID().toString(),expected,expected.path,"PREPARED",System.currentTimeMillis(),"",
                 kind="DELETE",automatic=true,ratingProof=ratingProof,selectedModified=selection.modified))
             if(!allowed())return@withFolderLocks state(context,entry,"CANCELLED","Current rating policy changed before dispatch")
-            entry=state(context,entry,"REQUESTED")
+            entry=state(context,entry.copy(ratingAuthorizedAt=System.currentTimeMillis()),"REQUESTED")
             // REQUESTED is durably retained before provider dispatch. A
             // changed or paused owner decision must still prevent the call.
             if(!allowed())return@withFolderLocks state(context,entry,"CANCELLED","Rating policy no longer applicable before dispatch")
@@ -513,8 +516,27 @@ object NexusCloudOperations {
                         selected.bytes,selected.md5,original?.sha256,absentAt)){
                     com.ailm.android.runtime.StandaloneRuntime.retireRatingPolicyArtwork(context,selected.account,selected.fsId,
                         selected.path,selected.bytes,selected.md5,entry.selectedModified,absentAt)
-                    NexusDownloadV11Store(context).use{
-                        it.markRatingPolicyRemovedRemote(selected.account,selected.fsId,original?.sha256,selected.bytes,selected.md5,checkNotNull(entry.ratingProof))
+                    NexusDownloadV11Store(context).use{store->
+                        val hash=store.markRatingPolicyRemovedRemote(selected.account,selected.fsId,original?.sha256,
+                            selected.bytes,selected.md5,checkNotNull(entry.ratingProof),entry.ratingAuthorizedAt)
+                        // The owner may have corrected a score after the
+                        // irreversible request but before its absence receipt.
+                        // Reuse only current genuine signed decisions; policy
+                        // deletion itself never creates evidence.
+                        if(hash!=null&&entry.ratingAuthorizedAt!=null){
+                            val judgements=registry.selectedRatingDecisions(hash,selected.account,selected.fsId,
+                                selected.bytes,entry.selectedModified,selected.md5).map{it.score.takeIf(com.ailm.android.runtime.PersonalRating::isScore) to it.observedAt}.toMutableList()
+                            NexusPersonalUnderstanding.activeRatingEvent(context,NexusPersonalUnderstanding.Work("Library","sha:$hash"))?.let{
+                                judgements+=it.score to it.observedAt
+                            }
+                            val latest=judgements.maxOfOrNull{it.second}
+                            if(latest!=null&&latest>entry.ratingAuthorizedAt){
+                                val values=judgements.filter{it.second==latest}.map{it.first}.distinct()
+                                val current=values.singleOrNull()
+                                if(current!=null&&current>=com.ailm.android.runtime.PersonalRatingReviewThreshold.read(context))
+                                    store.releaseRatingPolicyForOriginal(hash,latest)
+                            }
+                        }
                     }
                 }
             }else if(entry.automatic){

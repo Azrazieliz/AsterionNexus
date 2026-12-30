@@ -56,6 +56,18 @@ object CorePreferenceEvidence {
         db.execSQL("CREATE INDEX IF NOT EXISTS core_pref_owner_score ON core_preference_candidates(owner_score,image_id)")
         db.execSQL("CREATE INDEX IF NOT EXISTS core_pref_candidates_score ON core_preference_candidates(score,image_id)")
         db.execSQL("CREATE INDEX IF NOT EXISTS core_pref_candidate_domains ON core_preference_candidates(domain)")
+        // Generic Library aliases of the same verified original may not
+        // be Core catalogue members. Capture candidate changes durably,
+        // without treating the derived suggestion as owner evidence.
+        db.execSQL("CREATE INDEX IF NOT EXISTS core_pref_alias_hash ON core_preference_candidates(sha)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS core_rating_policy_alias_dirty(sequence INTEGER PRIMARY KEY AUTOINCREMENT,sha TEXT NOT NULL UNIQUE)")
+        for(op in listOf("INSERT","UPDATE","DELETE")){
+            val row=if(op=="DELETE")"OLD" else "NEW"
+            val guard=if(op=="UPDATE")" WHEN OLD.sha IS NOT NEW.sha OR OLD.score IS NOT NEW.score OR OLD.owner_score IS NOT NEW.owner_score OR OLD.confidence IS NOT NEW.confidence OR OLD.evidence_revision IS NOT NEW.evidence_revision" else ""
+            db.execSQL("""CREATE TRIGGER IF NOT EXISTS core_rating_policy_alias_${op.lowercase()} AFTER $op ON core_preference_candidates$guard
+                BEGIN INSERT OR REPLACE INTO core_rating_policy_alias_dirty(sha) VALUES($row.sha); END""")
+        }
+
         db.execSQL("CREATE TABLE IF NOT EXISTS core_preference_candidate_terms(image_id INTEGER NOT NULL,domain TEXT NOT NULL,term TEXT NOT NULL,PRIMARY KEY(image_id,domain,term))")
         db.execSQL("CREATE INDEX IF NOT EXISTS core_pref_candidate_dependency ON core_preference_candidate_terms(domain,term,image_id)")
         db.execSQL("CREATE TABLE IF NOT EXISTS core_preference_recompute(image_id INTEGER PRIMARY KEY,retry_after INTEGER NOT NULL DEFAULT 0)")

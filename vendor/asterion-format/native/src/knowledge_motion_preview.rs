@@ -36,7 +36,7 @@ impl Field{
     }
 }
 fn bounded(driver:&Value,q:&Value,b:&mut Budget<'_>)->Result<(Field,Value)>{
-    let points=array(&driver["controls"])?;let slopes=array(&driver["slopes"])?;
+    let points=driver["controls"].as_array().ok_or("E_TYPE: observed controls")?;let slopes=driver["slopes"].as_array().ok_or("E_TYPE: observed slopes")?;
     let rate=driver["samplesPerSecond"].as_u64().filter(|v|(1..=240).contains(v)).ok_or("E_CLOCK: observed frame rate")?;
     if !matches!(driver["basis"].as_str(),Some("observed-periodic-hermite"|"observed-finite-hermite"))||
         driver["effect"]!="displacement"||driver["frame"]!="normalised-screen-xy-down"||
