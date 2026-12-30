@@ -2120,6 +2120,36 @@ public final class NexusRegistry {
                 new Object[]{newPath,System.currentTimeMillis(),account,fsId,bytes,oldPath,md5,md5});
         }finally{helper.close();}
     }
+    /** Reconcile a freshly live-confirmed, unique indexed location of the
+     * same SHA-certified provider object. A path move does not constitute
+     * another full byte readback. Keep both original proof and metadata
+     * verification timestamps unchanged, and never retire an absent row. */
+    boolean rebindVerifiedRemotePath(RemoteLocation old,String newPath){
+        if(old==null||old.md5==null||!old.md5.matches("[0-9a-f]{32}")||old.path.equals(newPath))return false;
+        requireRatingIdentity(old.sha256);remoteIdentity(old.account,old.fsId,newPath,old.length,old.md5);
+        Database helper=new Database(app);
+        SQLiteDatabase db=helper.getWritableDatabase();db.beginTransactionNonExclusive();
+        try{
+            if(!verifiedLocation(db,old.account,old.fsId,old.path,old.length,old.md5,old.sha256,false))return false;
+            // Immutable publication/eviction custody receipts bind the
+            // original path independently. Do not rewrite those bindings
+            // through this ordinary registered-original recovery; their
+            // explicit receipt-aware reconciliation remains separate.
+            if(exists(db,"SELECT 1 FROM local_evictions WHERE sha256=? AND account=? AND fs_id=?",old.sha256,old.account,Long.toString(old.fsId))||
+                exists(db,"SELECT 1 FROM locations WHERE sha256=? AND source_kind<>'cloud-verified'",old.sha256))return false;
+            if(!exists(db,"SELECT 1 FROM locations WHERE source_kind='cloud-verified' AND account_key=? AND sha256=? AND origin_key=?",
+                old.account,old.sha256,NexusOriginalStore.sourceKey("terabox:"+old.account+":"+old.fsId)))return false;
+            // Do not overwrite a competing provider identity at this path.
+            if(exists(db,"SELECT 1 FROM remote_locations WHERE account=? AND path=? AND fs_id<>?",old.account,newPath,Long.toString(old.fsId)))return false;
+            ContentValues changed=new ContentValues();changed.put("path",newPath);
+            if(db.update("remote_locations",changed,"account=? AND fs_id=? AND path=? AND bytes=? AND remote_md5=? AND sha256=? AND verified_at=?",
+                new String[]{old.account,Long.toString(old.fsId),old.path,Long.toString(old.length),old.md5,old.sha256,Long.toString(old.verifiedAt)})!=1)return false;
+            // Deliberately preserve the registered name as well: it is
+            // part of the retained Reader selection key. Provider Gallery
+            // already displays the current path's actual filename.
+            db.setTransactionSuccessful();return true;
+        }finally{db.endTransaction();helper.close();}
+    }
     File offlineCandidate()throws IOException{return NexusOriginalStore.pinCandidate(privateRoot);}
 
     // The folder and scratch locks are held until this call returns. All
@@ -4562,9 +4592,20 @@ public final class NexusRegistry {
                 if(fsId==peerId||path.equals(peerPath)||!current.getAsBoolean()||
                     !verifiedLocation(db,account,fsId,path,bytes,md5,sha,false)||
                     !verifiedLocation(db,account,peerId,peerPath,bytes,peerMd5,sha,false))return false;
-                try(Cursor c=db.rawQuery("SELECT fs_id,bytes,reason FROM organization_review WHERE account=? AND path=?",new String[]{account,path})){
+                try(Cursor c=db.rawQuery("SELECT fs_id,bytes,reason,state,proposed_folder FROM organization_review WHERE account=? AND path=?",new String[]{account,path})){
                     if(c.moveToFirst()){
-                        boolean same=c.getLong(0)==fsId&&c.getLong(1)==bytes&&reason.equals(c.getString(2));
+                        String previous=c.getString(2);
+                        // Only an earlier derived suggestion that was
+                        // positively superseded may reopen for a new exact
+                        // verified pair. An actual dismissal never reopens.
+                        if("superseded".equals(c.getString(3))&&"".equals(c.getString(4))&&previous!=null&&previous.startsWith("Verified exact duplicate:")){
+                            ContentValues renewed=new ContentValues();renewed.put("fs_id",fsId);renewed.put("bytes",bytes);
+                            renewed.put("reason",reason);renewed.put("state","pending");renewed.put("updated_at",System.currentTimeMillis());
+                            int changed=db.update("organization_review",renewed,"account=? AND path=? AND state='superseded' AND proposed_folder='' AND reason=?",
+                                new String[]{account,path,previous});
+                            db.setTransactionSuccessful();return changed==1;
+                        }
+                        boolean same=c.getLong(0)==fsId&&c.getLong(1)==bytes&&reason.equals(previous);
                         db.setTransactionSuccessful();return same;
                     }
                 }
@@ -4612,6 +4653,27 @@ public final class NexusRegistry {
                 int changed=db.update("organization_review",values,
                     "account=? AND path=? AND fs_id=? AND bytes=? AND state='pending' AND proposed_folder='' AND reason=?",
                     new String[]{account,path,Long.toString(fsId),Long.toString(bytes),formerReason});
+                db.setTransactionSuccessful();return changed==1;
+            }finally{db.endTransaction();}
+        }finally{helper.close();}
+    }
+
+    /** Supersede a stale derived duplicate suggestion, not a user
+     * dismissal, original, rating, or other pending organization case.
+     * The caller reauthenticates the typed former pair and positively
+     * established exact catalogue supersession immediately before commit. */
+    boolean supersedePendingExactDuplicateReview(String account,String path,long fsId,long bytes,String reason,
+            java.util.function.BooleanSupplier current){
+        if(reason==null||!reason.startsWith("Verified exact duplicate:"))throw new IllegalArgumentException("Invalid duplicate review");
+        Database helper=new Database(app);
+        try{
+            SQLiteDatabase db=helper.getWritableDatabase();db.beginTransaction();
+            try{
+                if(!current.getAsBoolean())return false;
+                ContentValues row=new ContentValues();row.put("state","superseded");row.put("updated_at",System.currentTimeMillis());
+                int changed=db.update("organization_review",row,
+                    "account=? AND path=? AND fs_id=? AND bytes=? AND reason=? AND proposed_folder='' AND state='pending'",
+                    new String[]{account,path,Long.toString(fsId),Long.toString(bytes),reason});
                 db.setTransactionSuccessful();return changed==1;
             }finally{db.endTransaction();}
         }finally{helper.close();}

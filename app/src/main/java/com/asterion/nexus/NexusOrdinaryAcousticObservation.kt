@@ -41,6 +41,8 @@ internal object NexusOrdinaryAcousticObservation {
             db.execSQL("CREATE INDEX local_retry_due ON local_retry(due,id)")
         }
         override fun onUpgrade(db:SQLiteDatabase,a:Int,b:Int)=error("Unknown acoustic observation schema")
+        override fun onOpen(db:SQLiteDatabase){super.onOpen(db);if(!db.isReadOnly)db.execSQL(
+            "CREATE INDEX IF NOT EXISTS acoustic_work_sha_state ON work(sha,state,fs_id)")}
         fun description(sha:String,bytes:Long):JSONObject?=readableDatabase.rawQuery("SELECT body FROM description WHERE sha=? AND bytes=?",
             arrayOf(sha,bytes.toString())).use{if(it.moveToFirst())JSONObject(it.getString(0))else null}
         fun store(sha:String,bytes:Long,body:JSONObject){
@@ -59,12 +61,19 @@ internal object NexusOrdinaryAcousticObservation {
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
         }
-        fun candidatePage(sha:String,limit:Int):List<JSONObject> = readableDatabase.rawQuery(
-            """WITH rare AS (SELECT q.axis,q.cell FROM bucket q JOIN bucket_population n ON n.axis=q.axis AND n.cell BETWEEN q.cell-1 AND q.cell+1
-                WHERE q.sha=? GROUP BY q.axis,q.cell ORDER BY SUM(n.n),q.axis LIMIT 4)
-                SELECT d.body FROM rare q JOIN bucket b ON b.axis=q.axis AND b.cell BETWEEN q.cell-1 AND q.cell+1 AND b.sha<>?
-                JOIN description d ON d.sha=b.sha GROUP BY b.sha ORDER BY COUNT(*) DESC,b.sha LIMIT ?""",
-            arrayOf(sha,sha,limit.toString())).use{r->buildList{while(r.moveToNext())add(JSONObject(r.getString(0)))}}
+        fun rareCells(sha:String):List<Pair<Int,Int>> = readableDatabase.rawQuery(
+            """SELECT q.axis,q.cell FROM bucket q JOIN bucket_population n ON n.axis=q.axis AND n.cell BETWEEN q.cell-1 AND q.cell+1
+                WHERE q.sha=? GROUP BY q.axis,q.cell ORDER BY SUM(n.n),q.axis LIMIT 4""",arrayOf(sha)).use{r->
+                buildList{while(r.moveToNext())add(r.getInt(0) to r.getInt(1))}}
+        fun candidatePage(sha:String,cells:List<Pair<Int,Int>>,after:String,limit:Int):List<JSONObject>{
+            if(cells.isEmpty())return emptyList()
+            val values=cells.joinToString(","){"(?,?)"}
+            val args=cells.flatMap{listOf(it.first.toString(),it.second.toString())}+listOf(sha,after,limit.toString())
+            return readableDatabase.rawQuery("""WITH rare(axis,cell) AS (VALUES $values)
+                SELECT d.body FROM rare q JOIN bucket b ON b.axis=q.axis AND b.cell BETWEEN q.cell-1 AND q.cell+1 AND b.sha<>? AND b.sha>?
+                JOIN description d ON d.sha=b.sha GROUP BY b.sha ORDER BY b.sha LIMIT ?""",args.toTypedArray()).use{r->
+                buildList{while(r.moveToNext())add(JSONObject(r.getString(0)))}}
+        }
         fun edge(account:String,generation:Int,policy:String):Pair<Long,String> = readableDatabase.rawQuery(
             "SELECT revision,path FROM frontier WHERE account=? AND generation=? AND policy=?",arrayOf(account,generation.toString(),policy)).use{
             if(it.moveToFirst())it.getLong(0) to it.getString(1)else 0L to ""
@@ -93,8 +102,11 @@ internal object NexusOrdinaryAcousticObservation {
         fun linkCurrent(account:String,m:Member,sha:String){
             writableDatabase.execSQL("INSERT OR REPLACE INTO work VALUES(?,?,?,'observed',0,?)",arrayOf<Any>(account,m.id,m.wire(),sha))
         }
-        fun cloudMembers(sha:String):List<Pair<String,Member>> = readableDatabase.rawQuery("SELECT account,member FROM work WHERE sha=? AND state='observed'",arrayOf(sha)).use{r->
-            buildList{while(r.moveToNext())add(r.getString(0) to Member.read(JSONObject(r.getString(1))))}}
+        fun anyCloudMember(sha:String,accept:(String,Member)->Boolean):Boolean = readableDatabase.rawQuery(
+            "SELECT account,member FROM work WHERE sha=? AND state='observed'",arrayOf(sha)).use{r->
+            while(r.moveToNext())if(accept(r.getString(0),Member.read(JSONObject(r.getString(1)))))return@use true
+            false
+        }
         fun localCursor():Long=readableDatabase.rawQuery("SELECT id FROM local_cursor WHERE slot=1",null).use{it.moveToFirst();it.getLong(0)}
         fun advanceLocal(id:Long){writableDatabase.execSQL("UPDATE local_cursor SET id=? WHERE slot=1",arrayOf(id))}
         fun localRetry():Pair<Long,String>?=readableDatabase.rawQuery("SELECT id,sha FROM local_retry WHERE due<=? ORDER BY due,id LIMIT 1",arrayOf(System.currentTimeMillis().toString())).use{
@@ -137,7 +149,7 @@ internal object NexusOrdinaryAcousticObservation {
         val aggregate=NexusPersonalAcousticSummary.summarize(observation)
         val authority=JSONObject().put("kind","existing-complete-acoustic-observation").put("sourceReceipt",sourceReceipt)
             .put("sampleRate",observation.getInt("sampleRate")).put("channels",observation.getInt("channels")).put("frames",observation.getLong("frames"))
-            .put("aggregate",JSONArray(aggregate.take(10))).put("completeSourceMeasured",true)
+            .put("aggregate",JSONArray(aggregate)).put("completeSourceMeasured",true)
         Store(c).use{it.store(sha,bytes,body(sha,bytes,texture,authority))}
         return true
     }
@@ -148,7 +160,7 @@ internal object NexusOrdinaryAcousticObservation {
         // Existing exact aggregate layout: 15 summary + 15 texture.
         if(retained.values.size!=30)return false
         val authority=JSONObject().put("kind","previously-retained-complete-acoustic-vector")
-            .put("sourceReceipt",retained.receipt).put("revision",retained.revision).put("completeSourceMeasured",true)
+            .put("sourceReceipt",retained.receipt).put("revision",retained.revision).put("aggregate",JSONArray(retained.values.take(15))).put("completeSourceMeasured",true)
         store.store(sha,bytes,body(sha,bytes,retained.values.takeLast(15),authority));return true
     }
     private fun measure(c:Context,store:Store,source:File,sha:String,bytes:Long,signal:CancellationSignal,current:()->Boolean):Boolean{
@@ -185,20 +197,19 @@ internal object NexusOrdinaryAcousticObservation {
         if(!allowed(c,sha))return false
         val registry=NexusRegistry(c);val item=registry.find(sha)
         if(item!=null&&item.length==bytes&&registry.preferenceLocalOriginalAvailable(item))return true
-        for((account,m) in store.cloudMembers(sha)){
-            if(m.bytes!=bytes)continue
+        return store.anyCloudMember(sha){account,m->
+            if(m.bytes!=bytes)return@anyCloudMember false
             val roots=com.ailm.android.runtime.StandaloneRuntime.nexusArtworkCatalogStore().duplicateExcludedPaths(account)
-            if(!allowedPath(m.path,roots))continue
+            if(!allowedPath(m.path,roots))return@anyCloudMember false
             try{
                 val provider=FgTeraboxClient.forScope(c,account);provider.requireScope(account)
                 FgTeraboxSearchIndex(c,provider,account,null).use{index->
                     val generation=index.artworkIntakeFrontier().generation
-                    if(index.duplicateMemberCurrent(generation,m.path,m.id,m.bytes,m.modified,m.md5)&&
-                        NexusCloudIdentity.verifiedRegistration(c,m.remote(account))?.sha256==sha)return true
+                    index.duplicateMemberCurrent(generation,m.path,m.id,m.bytes,m.modified,m.md5)&&
+                        NexusCloudIdentity.verifiedRegistration(c,m.remote(account))?.sha256==sha
                 }
-            }catch(_:Exception){}
+            }catch(_:Exception){false}
         }
-        return false
     }
     fun retainedForSelected(c:Context,account:String,pin:com.openlocal.office.core.FgCloudRevision.Selection):JSONObject?{
         val md5=pin.md5?:return null
@@ -229,19 +240,34 @@ internal object NexusOrdinaryAcousticObservation {
         if(!liveSource(c,store,sha,bytes))return@use JSONArray()
         val query=store.description(sha,bytes)?:return@use JSONArray()
         val values=texture(query)
-        val ranked=store.candidatePage(sha,48).mapNotNull{candidate->
-            val source=candidate.getString("originalSha256");val n=candidate.getLong("originalBytes")
-            if(!liveSource(c,store,source,n))return@mapNotNull null
-            val actual=texture(candidate)
-            // Do not infer spectral resemblance if either recording has no
-            // actual spectral measurement coverage.
-            if(values[10]<=0.0||actual[10]<=0.0)return@mapNotNull null
-            val distance=sqrt(values.zip(actual).sumOf{(a,b)->(a-b)*(a-b)}/values.size)
-            JSONObject().put("source",source).put("bytes",n).put("coarseAcousticDistance",distance)
-                .put("descriptorReceipt",p.digest(candidate)).put("performerIdentityAccepted",false)
-                .put("sameRecordingAccepted",false).put("musicOrSpeechClassAccepted",false)
-        }.sortedBy{it.getDouble("coarseAcousticDistance")}.take(limit)
-        JSONArray(ranked)
+        val runtime=Runtime.getRuntime();val available=runtime.maxMemory()-(runtime.totalMemory()-runtime.freeMemory())
+        require(Math.multiplyExact(limit.toLong(),2048L)<=available.coerceAtLeast(0L)/8){"Insufficient current acoustic ranking workspace"}
+        val order=compareBy<JSONObject>{it.getDouble("coarseAcousticDistance")}.thenBy{it.getString("source")}
+        val best=java.util.PriorityQueue<JSONObject>(order.reversed())
+        val cells=store.rareCells(sha);var after=""
+        // Complete the actual admitted rare-cell candidate population; the
+        // former first-48 ranking was neither exact nor a resource window.
+        // This remains approximate locality retrieval, not whole-library
+        // sonic identity or a calibrated character/performer comparison.
+        while(true){
+            if(Thread.currentThread().isInterrupted)throw OperationCanceledException()
+            val page=store.candidatePage(sha,cells,after,64);if(page.isEmpty())break
+            for(candidate in page){
+                if(Thread.currentThread().isInterrupted)throw OperationCanceledException()
+                val source=candidate.getString("originalSha256");after=source
+                val n=candidate.getLong("originalBytes");val actual=texture(candidate)
+                if(values[10]<=0.0||actual[10]<=0.0)continue
+                val distance=sqrt(values.zip(actual).sumOf{(a,b)->(a-b)*(a-b)}/values.size)
+                val match=JSONObject().put("source",source).put("bytes",n).put("coarseAcousticDistance",distance)
+                    .put("descriptorReceipt",p.digest(candidate)).put("performerIdentityAccepted",false)
+                    .put("sameRecordingAccepted",false).put("musicOrSpeechClassAccepted",false)
+                if(best.size>=limit&&order.compare(match,best.peek())>=0)continue
+                if(!liveSource(c,store,source,n))continue
+                if(best.size>=limit)best.remove()
+                best.add(match)
+            }
+        }
+        JSONArray(best.sortedWith(order).filter{liveSource(c,store,it.getString("source"),it.getLong("bytes"))})
     }
     fun noticeLocal(c:Context,item:NexusRegistry.Item){
         if(!item.mime.startsWith("audio/")||!NexusRegistry(c).preferenceLocalOriginalAvailable(item))return
@@ -300,17 +326,20 @@ internal object NexusOrdinaryAcousticObservation {
                                     store.finish(account,m,"pending",registered.sha256,System.currentTimeMillis()+60*60_000L)
                                 }else if(registered!=null&&recoverMeasured(c,store,registered.sha256,registered.length)){
                                     check(current());store.finish(account,m,"observed",registered.sha256)
+                                    runCatching{NexusPreferenceEvidence.noticeOrdinaryAcoustic(c,registered.sha256)}
                                 }else NexusPhoneBudget.exclusive(c,signal){
                                     if(registered!=null){
                                         NexusCloudRetention.processingFile(c,registered){!active()}.use{source->
                                             val done=observe(source.file,registered);store.finish(account,m,if(done)"observed"else "unresolved",registered.sha256)
+                                            if(done)runCatching{NexusPreferenceEvidence.noticeOrdinaryAcoustic(c,registered.sha256)}
                                         }
                                     }else{
                                         NexusProcessingScratch.obtain(c,{!active()}){require(m.bytes<=NexusPhoneBudget.spendable(c.cacheDir)/3)}.use{lease->
                                             val item=FileOutputStream(lease.file).use{out->NexusCloudIdentity.verifySelectedTo(c,m.uri(account),m.path.substringAfterLast('/'),
                                                 FgTeraboxClient.mime(m.path),remote,out,{!active()}){_,_->}.also{out.fd.sync()}}
                                             if(!allowed(c,item.sha256))store.finish(account,m,"pending",item.sha256,System.currentTimeMillis()+60*60_000L)
-                                            else{val done=observe(lease.file,item);store.finish(account,m,if(done)"observed"else "unresolved",item.sha256)}
+                                            else{val done=observe(lease.file,item);store.finish(account,m,if(done)"observed"else "unresolved",item.sha256)
+                                                if(done)runCatching{NexusPreferenceEvidence.noticeOrdinaryAcoustic(c,item.sha256)}}
                                         }
                                     }
                                 }
@@ -343,15 +372,20 @@ internal object NexusOrdinaryAcousticObservation {
                                 fun current()=active()&&registry.findLocation(id,sha)!=null&&registry.preferenceLocalOriginalAvailable(item)&&
                                     NexusOriginalStore.matches(original,item.length,sha){signal.throwIfCanceled()}
                                 if(current()){
-                                    measure(c,store,original,sha,item.length,signal,::current)
+                                    val measured=measure(c,store,original,sha,item.length,signal,::current)
                                     store.finishLocal(id,sha,false)
+                                    if(measured)runCatching{NexusPreferenceEvidence.noticeOrdinaryAcoustic(c,sha)}
                                 }else store.finishLocal(id,sha,false)
                             }
                         }catch(failure:Exception){
                             if(!active()||failure is OperationCanceledException)throw failure
                             store.finishLocal(id,sha,true);retry(System.currentTimeMillis()+15*60_000L)
                         }
-                    }else store.finishLocal(id,sha,false)
+                    }else{
+                        store.finishLocal(id,sha,false)
+                        if(item!=null&&registry.preferenceLocalOriginalAvailable(item)&&allowed(c,sha)&&store.description(sha,item.length)!=null)
+                            runCatching{NexusPreferenceEvidence.noticeOrdinaryAcoustic(c,sha)}
+                    }
                     if(queued==null)store.advanceLocal(id)
                     if(decoded){more=more||rows.last().first!=id;break}
                 }

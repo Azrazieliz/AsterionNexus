@@ -198,7 +198,10 @@ object NexusCloudRetention{
             return selectedBacking(registry,actual)?.takeIf{it.sha256==item.sha256&&it.length==item.length}
                 ?:throw SourceUnavailable()
         }
-        val remote=current()
+        // Initial read only: allow independently confirmed relocation of
+        // the same exact retained object. Subsequent confirmation freezes
+        // this new path just as it would freeze an unchanged selection.
+        val remote=current().let{if(item.sourceKind=="cloud-verified")NexusCloudRegisteredRelocation.recovered(context,registry,it) else it}
         private val selected=remote.witness()
         fun confirm(){if(current().witness()!=selected)throw SourceUnavailable()}
     }
@@ -358,8 +361,9 @@ object NexusCloudRetention{
      * open only this revision through the existing read-only range proxy. */
     internal fun exactPreviewUri(context:Context,item:NexusRegistry.Item):Uri{
         if(item.sourceKind!="cloud-verified")throw SourceUnavailable()
-        val remote=NexusRegistry(context).exactVerifiedCloudLocation(item)?:throw SourceUnavailable()
-        return ReadBinding(context,remote).uri()
+        val registry=NexusRegistry(context)
+        val remote=registry.exactVerifiedCloudLocation(item)?:throw SourceUnavailable()
+        return ReadBinding(context,NexusCloudRegisteredRelocation.recovered(context,registry,remote)).uri()
     }
 
     @JvmStatic fun openExactRemote(context:Context,item:NexusRegistry.Item):ParcelFileDescriptor=

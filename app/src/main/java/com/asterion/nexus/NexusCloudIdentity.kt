@@ -123,7 +123,10 @@ object NexusCloudIdentity{
         val registry=NexusRegistry(context)
         val item=registry.findSourceIdentity("cloud-verified",remote.account,
             "terabox:${remote.account}:${remote.fsId}")?:return null
-        val proof=registry.exactVerifiedCloudLocation(item)?:return null
+        val retained=registry.exactVerifiedCloudLocation(item)?:return null
+        val proof=if(retained.path!=remote.path&&retained.account==remote.account&&retained.fsId==remote.fsId&&
+            retained.length==remote.bytes&&retained.md5==remote.md5)
+            NexusCloudRegisteredRelocation.recovered(context,registry,retained,remote.path) else retained
         if(proof.account!=remote.account||proof.fsId!=remote.fsId||proof.path!=remote.path||
             proof.length!=remote.bytes||proof.md5!=remote.md5)return null
         FgTeraboxClient.forScope(context,remote.account).requireScope(remote.account)
@@ -142,8 +145,11 @@ object NexusCloudIdentity{
         FgTeraboxClient.forScope(context,remote.account).requireScope(remote.account)
         if(remote.md5.isEmpty())return null
         val registry=NexusRegistry(context)
-        val binding=registry.remote(remote.account,remote.fsId)?:return null
-        if(binding.length!=remote.bytes||binding.md5!=remote.md5||binding.path!=remote.path)return null
+        val retained=registry.remote(remote.account,remote.fsId)?:return null
+        if(retained.length!=remote.bytes||retained.md5!=remote.md5)return null
+        val binding=if(retained.path!=remote.path)
+            NexusCloudRegisteredRelocation.recovered(context,registry,retained,remote.path) else retained
+        if(binding.path!=remote.path)return null
         if(registry.hasVerifiedCloudLocation(binding)){
             FgTeraboxClient.forScope(context,remote.account).requireScope(remote.account)
             return binding.sha256

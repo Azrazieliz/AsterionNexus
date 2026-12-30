@@ -58,7 +58,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         this(context,cloud,null,listener);
     }
     public FgTeraboxSearchIndex(Context context,FgTeraboxClient cloud,String scope,Listener listener) {
-        super(context.getApplicationContext(),"rounder-terabox-search-v1.db",null,20);
+        super(context.getApplicationContext(),"rounder-terabox-search-v1.db",null,21);
         this.cloud=cloud;
         this.context=context.getApplicationContext();
         this.boundScope=scope;
@@ -113,6 +113,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
     private static void createCorpusDeltaIndexes(SQLiteDatabase db){
         db.execSQL("CREATE INDEX IF NOT EXISTS objects_corpus_delta ON objects(scope,generation,intake_revision,path) WHERE folder=0");
         db.execSQL("CREATE INDEX IF NOT EXISTS removed_corpus_delta ON removed_objects(scope,generation,removal_revision,path)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS removed_duplicate_identity ON removed_objects(scope,path,fs_id,size,modified,checksum)");
         db.execSQL("CREATE TABLE catalogue_identity(id TEXT PRIMARY KEY)");
         db.execSQL("INSERT INTO catalogue_identity VALUES(?)",new Object[]{java.util.UUID.randomUUID().toString()});
     }
@@ -228,6 +229,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             db.execSQL("DROP INDEX IF EXISTS objects_exact");
             db.execSQL("CREATE INDEX objects_exact ON objects(scope,generation,checksum,size,fs_id,path)");
         }
+        if(oldVersion<21)db.execSQL("CREATE INDEX IF NOT EXISTS removed_duplicate_identity ON removed_objects(scope,path,fs_id,size,modified,checksum)");
     }
     private static final class State {
         int active,building;
@@ -1769,23 +1771,31 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
      * a candidate; the ordinary original transport still requires fresh
      * exact metadata before returning bytes. */
     public static FgCloudRevision.Selection currentExactReadLocation(Context context,String scope,FgCloudRevision.Selection prior){
-        if(prior==null||prior.md5==null||!FgTeraboxClient.retainedScopeActive(context,scope))return prior;
+        if(prior==null||prior.md5==null)return prior;
+        FgCloudRevision.Selection candidate=currentExactObjectLocation(context,scope,prior.objectId,prior.size,prior.md5);
+        return candidate==null||candidate.path.equals(prior.path)&&candidate.modified==prior.modified?prior:candidate;
+    }
+    /** Same lookup for a complete SHA-certified registry receipt, which
+     * retains provider ID/MD5/extent but not the original modification clock.
+     * Return an actual observed clock, never manufacture one. */
+    public static FgCloudRevision.Selection currentExactObjectLocation(Context context,String scope,long fsId,long bytes,String md5){
+        if(fsId<=0||bytes<0||md5==null||!md5.matches("[0-9a-f]{32}")||
+            !FgTeraboxClient.retainedScopeActive(context,scope))return null;
         java.io.File file=context.getDatabasePath("rounder-terabox-search-v1.db");
-        if(!file.isFile())return prior;
+        if(!file.isFile())return null;
         try(SQLiteDatabase db=SQLiteDatabase.openDatabase(file.getAbsolutePath(),null,SQLiteDatabase.OPEN_READONLY);
             Cursor rows=db.rawQuery("SELECT o.path,o.modified,o.size,o.checksum FROM objects o JOIN accounts a ON a.scope=o.scope "+
                 "WHERE o.scope=? AND o.generation=CASE WHEN a.active>0 THEN a.active ELSE a.building END AND o.fs_id=? AND o.folder=0 "+
                 "AND NOT EXISTS(SELECT 1 FROM suspect_locations s WHERE s.scope=o.scope AND s.generation=o.generation AND s.path=o.path) LIMIT 2",
-                new String[]{scope,Long.toString(prior.objectId)})){
-            if(!rows.moveToFirst())return prior;
+                new String[]{scope,Long.toString(fsId)})){
+            if(!rows.moveToFirst())return null;
             String candidate=rows.getString(0);long modified=rows.getLong(1);
-            if(modified<=0||rows.getLong(2)!=prior.size||!prior.md5.equals(FgCloudRevision.checksum(rows.getString(3))))return prior;
-            // Do not infer identity from a reused path or two observed rows.
-            if(rows.moveToNext()||!FgTeraboxClient.retainedScopeActive(context,scope))return prior;
-            if(candidate.equals(prior.path)&&modified==prior.modified)return prior;
-            return new FgCloudRevision.Selection(candidate,prior.objectId,prior.size,modified,prior.md5);
-        }catch(android.database.SQLException|IllegalArgumentException unavailable){return prior;}
+            if(modified<=0||rows.getLong(2)!=bytes||!md5.equals(FgCloudRevision.checksum(rows.getString(3))))return null;
+            if(rows.moveToNext()||!FgTeraboxClient.retainedScopeActive(context,scope))return null;
+            return new FgCloudRevision.Selection(candidate,fsId,bytes,modified,md5);
+        }catch(android.database.SQLException|IllegalArgumentException unavailable){return null;}
     }
+
     /** Existing authenticated metadata only: bounded Home selection, no scan,
      * provider listing, original read or acquisition is triggered here. */
     public static final class HomeMedia {
@@ -1996,6 +2006,8 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
      * An obsolete exact duplicate-review peer requires positive local
      * catalogue supersession: a confirmed departure of that very location
      * or a newly observed different revision at its path/physical object.
+     * Exact archived departures remain evidence across catalogue generations,
+     * but an exact current reappearance of that revision always vetoes.
      * A suspect lookup, omitted page or mere missing row is not evidence.
      * This is only a stale suggestion gate, never a remote delete authority.
      */
@@ -2009,14 +2021,14 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         try(Cursor row=getReadableDatabase().rawQuery(
             "SELECT (NOT EXISTS(SELECT 1 FROM objects o WHERE o.scope=? AND o.generation=? AND o.path=? "+
             "AND o.fs_id=? AND o.size=? AND o.modified=? AND o.checksum=? AND o.folder=0)) AND "+
-            "(EXISTS(SELECT 1 FROM removed_objects r WHERE r.scope=? AND r.generation=? AND r.path=? "+
+            "(EXISTS(SELECT 1 FROM removed_objects r WHERE r.scope=? AND r.path=? "+
             "AND r.fs_id=? AND r.size=? AND r.modified=? AND r.checksum=?) OR "+
             "EXISTS(SELECT 1 FROM objects n WHERE n.scope=? AND n.generation=? AND (n.path=? OR n.fs_id=?) "+
             "AND n.folder=0 AND n.fs_id>0 AND n.size>0 AND n.modified>0 AND length(n.checksum)=32 "+
             "AND n.checksum NOT GLOB '*[^0-9a-f]*' AND "+
             "(n.path<>? OR n.fs_id<>? OR n.size<>? OR n.modified<>? OR n.checksum<>?) AND NOT EXISTS "+
             "(SELECT 1 FROM suspect_locations x WHERE x.scope=n.scope AND x.generation=n.generation AND x.path=n.path)))",
-            new String[]{scope,gen,path,object,extent,clock,checksum,scope,gen,path,object,extent,clock,checksum,
+            new String[]{scope,gen,path,object,extent,clock,checksum,scope,path,object,extent,clock,checksum,
                 scope,gen,path,object,path,object,extent,clock,checksum})){
             changed=row.moveToFirst()&&row.getInt(0)!=0;
         }

@@ -14,53 +14,101 @@ import java.security.MessageDigest
  * observations are factual descriptors; not ratings or musical acceptance. */
 internal object NexusPersonalAcousticPreference {
     const val SPACE="nexus.acoustic-aggregate/2"
+    // The independently measured texture is its own representation family;
+    // absent recurrence/interval statistics can never be padded as zero.
+    const val TEXTURE_SPACE="nexus.acoustic-texture/1"
     private val p=NexusCorpusProtocol
     private fun digest(raw:String)=MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
         .joinToString(""){"%02x".format(it)}
     val REVISION=digest("nexus.acoustic-aggregate/2:whole-recording-energy-dynamics-crossing-recurrence-coarse-spectrum-texture-onset-variability-channel-spread")
+    val TEXTURE_REVISION=digest("shared-coarse-acoustic-texture/1:15 normalized commutative spectrum flux active onset and channel descriptors")
     private fun work(sha:String)=NexusPersonalUnderstanding.Work("Audio","sha:$sha","unknown:acoustic-original-work")
-    private fun unratedAllowed(c:Context,sha:String):Boolean{
-        val source=NexusPreferenceEvidence.verifiedLibraryDescriptor(c,sha)?:return false
-        return source.domain.equals("Audio",true)&&NexusPreferenceEvidence.studyAllowed(c,source,SPACE,REVISION)
+    private fun admitted(c:Context,sha:String,space:String,revision:String,allowUnrated:Boolean):Boolean{
+        val source=NexusPreferenceEvidence.verifiedLibraryDescriptor(c,sha,requireCurrent=true)?:return false
+        return source.domain.equals("Audio",true)&&(NexusPersonalUnderstanding.ownerRating(c,work(sha))!=null||
+            allowUnrated&&NexusPreferenceEvidence.studyAllowed(c,source,space,revision))
+    }
+    internal fun needsStudy(c:Context,sha:String):Boolean{
+        val w=work(sha)
+        // Do not repeatedly request an unavailable optional recurrence family
+        // once a complete compatible texture has actually been measured.
+        if(NexusPersonalUnderstanding.hasRepresentation(c,w,TEXTURE_SPACE,TEXTURE_REVISION))return false
+        return admitted(c,sha,TEXTURE_SPACE,TEXTURE_REVISION,true)||
+            !NexusPersonalUnderstanding.hasRepresentation(c,w,SPACE,REVISION)&&admitted(c,sha,SPACE,REVISION,true)
+    }
+    private fun record(c:Context,sha:String,space:String,revision:String,values:List<Double>,receipt:String,allowUnrated:Boolean):Boolean{
+        if(!admitted(c,sha,space,revision,allowUnrated))return false
+        val w=work(sha)
+        if(NexusPersonalUnderstanding.hasRepresentation(c,w,space,revision))return true
+        require(values.all{it.isFinite()&&it in 0.0..1.0}&&p.sha.matches(receipt))
+        NexusPersonalUnderstanding.recordRepresentation(c,w,NexusPersonalUnderstanding.Representation(space,revision,sha,values,receipt),
+            "acoustic-observation:$sha:$revision:$receipt",System.currentTimeMillis())
+        return true
+    }
+    /** Reuse the ordinary independent factual bank under current exact
+     * Library custody and genuine owner evidence admission. No original is
+     * decoded simply because a previously measured recording is now rated. */
+    internal fun reuseMeasured(c:Context,sha:String,bytes:Long,allowUnrated:Boolean):Boolean{
+        if(!admitted(c,sha,TEXTURE_SPACE,TEXTURE_REVISION,allowUnrated)&&!admitted(c,sha,SPACE,REVISION,allowUnrated))return false
+        val row=NexusOrdinaryAcousticObservation.retained(c,sha,bytes)?:return false
+        require(row.getString("originalSha256")==sha&&row.getLong("originalBytes")==bytes&&
+            !row.getBoolean("ownerAppreciationInferred"))
+        val authority=row.getJSONObject("authority")
+        require(authority.optBoolean("completeSourceMeasured")||authority.optBoolean("continuousDecodedClock")&&
+            authority.optBoolean("inputAndOutputEos")&&authority.optBoolean("declaredDurationAgreement"))
+        val measured=row.getJSONArray("texture");require(measured.length()==15)
+        val texture=List(15){measured.getDouble(it)}
+        val root=p.digest(row)
+        val textureReceipt=p.digest(JSONObject().put("schema","nexus.acoustic-preference-reuse/1").put("sourceSha256",sha)
+            .put("bytes",bytes).put("ordinaryDescriptor",root).put("space",TEXTURE_SPACE).put("revision",TEXTURE_REVISION))
+        var used=record(c,sha,TEXTURE_SPACE,TEXTURE_REVISION,texture,textureReceipt,allowUnrated)
+        // Earlier ordinary rows kept only ten summary components. That is
+        // useful texture evidence, not an invented complete aggregate.
+        authority.optJSONArray("aggregate")?.takeIf{it.length()==15}?.let{aggregate->
+            val full=List(15){aggregate.getDouble(it)}+texture
+            val fullReceipt=p.digest(JSONObject().put("schema","nexus.acoustic-preference-reuse/1").put("sourceSha256",sha)
+                .put("bytes",bytes).put("ordinaryDescriptor",root).put("space",SPACE).put("revision",REVISION))
+            used=record(c,sha,SPACE,REVISION,full,fullReceipt,allowUnrated)||used
+        }
+        return used
     }
     /** Called only after the existing source lease has already verified the
-     * exact owner Library bytes. No new access rights, and no inferred vote.
-     * Receipt retains the digest of aggregate facts rather than source data. */
+     * exact owner Library bytes. No new access rights, and no inferred vote. */
     internal fun retain(c:Context,sha:String,bytes:Long,observation:JSONObject,sourceReceipt:String,allowUnrated:Boolean=false,texture:List<Double>?=null):Boolean {
         require(p.sha.matches(sha)&&bytes>0&&sourceReceipt.isNotBlank())
-        // Preserve the actual descriptive observation independently of
-        // whether this receiver has any personal preference evidence.
-        texture?.takeIf{it.size==15}?.let{observed->
-            try{NexusOrdinaryAcousticObservation.retainMeasured(c,sha,bytes,observation,sourceReceipt,observed)}
-            catch(_:Exception){/* ordinary descriptive bank may be unavailable; existing preference route remains independent */}
-        }
-        val w=work(sha)
-        if(NexusPersonalUnderstanding.hasRepresentation(c,w,SPACE,REVISION))return true
-        if(NexusPersonalUnderstanding.ownerRating(c,w)==null&&(!allowUnrated||
-                !unratedAllowed(c,sha)))return false
-        val aggregate=texture?.takeIf{it.size==15&&it.all{v->v.isFinite()&&v in 0.0..1.0}}?:return false
-        val values=NexusPersonalAcousticSummary.summarize(observation)+aggregate
+        val measured=texture?.takeIf{it.size==15&&it.all{v->v.isFinite()&&v in 0.0..1.0}}?:return false
+        try{NexusOrdinaryAcousticObservation.retainMeasured(c,sha,bytes,observation,sourceReceipt,measured)}
+        catch(_:Exception){/* independent preference route still owns the actual measured evidence */}
+        val textureReceipt=p.digest(JSONObject().put("schema","nexus.acoustic-texture-observation/1")
+            .put("sourceSha256",sha).put("bytes",bytes).put("sourceReceipt",sourceReceipt)
+            .put("textureDigest",p.digest(org.json.JSONArray(measured).toString())).put("revision",TEXTURE_REVISION))
+        val textureUsed=record(c,sha,TEXTURE_SPACE,TEXTURE_REVISION,measured,textureReceipt,allowUnrated)
+        if(!admitted(c,sha,SPACE,REVISION,allowUnrated))return textureUsed
+        if(NexusPersonalUnderstanding.hasRepresentation(c,work(sha),SPACE,REVISION))return true
+        val values=NexusPersonalAcousticSummary.summarize(observation)+measured
         val receipt=p.digest(JSONObject().put("schema","nexus.acoustic-preference-observation/1")
             .put("sourceSha256",sha).put("bytes",bytes).put("sourceReceipt",sourceReceipt)
             .put("sampleRate",observation.getInt("sampleRate")).put("frames",observation.getLong("frames"))
             .put("summaryDigest",p.digest(org.json.JSONArray(values).toString())).put("revision",REVISION))
-        NexusPersonalUnderstanding.recordRepresentation(c,w,NexusPersonalUnderstanding.Representation(SPACE,REVISION,sha,values,receipt),
-            "acoustic-observation:"+sha+":"+REVISION+":"+receipt,System.currentTimeMillis())
-        return true
+        return record(c,sha,SPACE,REVISION,values,receipt,allowUnrated)||textureUsed
     }
-    /** Existing local registry original only. Cloud-only entries are left
-     * unknown here until an independently authorized ordinary read supplies
-     * an observation. Never hydrate, download, or permanently retain audio. */
+    /** Reuse exact already observed cloud or local acoustic facts. Only an
+     * available verified local original may be newly decoded here; no fetch
+     * or permanent audio retention. */
     fun observeLocal(c:Context,sha:String,signal:CancellationSignal):Boolean=observeExisting(c,sha,signal,false)
     fun observeUnratedLocal(c:Context,sha:String,signal:CancellationSignal):Boolean=observeExisting(c,sha,signal,true)
     private fun observeExisting(c:Context,sha:String,signal:CancellationSignal,allowUnrated:Boolean):Boolean {
         if(!p.sha.matches(sha))return false
-        val w=work(sha)
-        if(NexusPersonalUnderstanding.hasRepresentation(c,w,SPACE,REVISION))return true
-        if(NexusPersonalUnderstanding.ownerRating(c,w)==null&&(!allowUnrated||
-                !unratedAllowed(c,sha)))return false
+        if(!admitted(c,sha,SPACE,REVISION,allowUnrated)&&!admitted(c,sha,TEXTURE_SPACE,TEXTURE_REVISION,allowUnrated))return false
         val registry=NexusRegistry(c);val item=registry.find(sha)?:return false
-        if(!item.mime.startsWith("audio/")||!registry.localPresent(item))return false
+        if(!item.mime.startsWith("audio/"))return false
+        signal.throwIfCanceled()
+        // A complete texture is a valid independent representation. Do not
+        // read the whole source a second time merely to fill a different
+        // representation family that has never measured its recurrence.
+        if(reuseMeasured(c,sha,item.length,allowUnrated))return true
+        if(NexusPersonalUnderstanding.hasRepresentation(c,work(sha),TEXTURE_SPACE,TEXTURE_REVISION))return true
+        if(!registry.localPresent(item))return false
         val original=registry.original(item)
         if(!NexusOriginalStore.matches(original,item.length,sha){signal.throwIfCanceled()})return false
         var temporary:File?=null

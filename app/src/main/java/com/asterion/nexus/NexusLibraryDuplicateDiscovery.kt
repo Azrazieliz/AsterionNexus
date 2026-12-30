@@ -48,14 +48,17 @@ internal object NexusLibraryDuplicateDiscovery {
     }
     private data class MemberWork(val member:Member,val sha:String?,val verifiedAt:Long)
     private data class PairWork(val key:String,val donor:Member,val keeper:Member)
+    private data class ReviewDelta(val lane:String,val member:Member,val revision:Long)
+    private data class ReviewEvent(val key:String,val lane:String,val member:Member,val after:String)
+    private data class ReviewProbe(val key:String,val ticket:String)
 
-    private class Store(c:Context):SQLiteOpenHelper(c,"nexus_library_duplicate_discovery.sqlite",null,2){
+    private class Store(c:Context):SQLiteOpenHelper(c,"nexus_library_duplicate_discovery.sqlite",null,3){
         override fun onCreate(db:SQLiteDatabase){
             // The old pair journal is retained for exact prior dispositions.
             db.execSQL("CREATE TABLE frontier(account TEXT PRIMARY KEY,generation INTEGER NOT NULL,revision INTEGER NOT NULL,path TEXT NOT NULL,policy TEXT NOT NULL)")
             db.execSQL("CREATE TABLE work(account TEXT NOT NULL,work_key TEXT NOT NULL,donor TEXT NOT NULL,keeper TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',retry INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(account,work_key))")
             db.execSQL("CREATE INDEX work_ready ON work(account,state,retry,work_key)")
-            cohorts(db)
+            cohorts(db);reviewRetirement(db)
         }
         private fun cohorts(db:SQLiteDatabase){
             // Fresh metadata-only frontiers discover previously missed
@@ -77,16 +80,30 @@ internal object NexusLibraryDuplicateDiscovery {
             db.execSQL("CREATE INDEX cohort_member_review ON cohort_member(account,bytes,md5,token,state,review_state,review_due,fs_id,path)")
             db.execSQL("CREATE INDEX cohort_member_sha ON cohort_member(account,bytes,md5,token,sha,state,keeper_rank,fs_id,path)")
         }
+        private fun reviewRetirement(db:SQLiteDatabase){
+            db.execSQL("""CREATE TABLE review_pair_link(account TEXT NOT NULL,work_key TEXT NOT NULL,role TEXT NOT NULL,
+                fs_id INTEGER NOT NULL,path TEXT NOT NULL,member TEXT NOT NULL,PRIMARY KEY(account,work_key,role)) WITHOUT ROWID""")
+            db.execSQL("CREATE INDEX review_pair_link_id ON review_pair_link(account,fs_id,work_key)")
+            db.execSQL("CREATE INDEX review_pair_link_path ON review_pair_link(account,path,work_key)")
+            db.execSQL("""CREATE TABLE duplicate_review_seed(account TEXT PRIMARY KEY,after_key TEXT NOT NULL,complete INTEGER NOT NULL) WITHOUT ROWID""")
+            db.execSQL("""CREATE TABLE duplicate_review_event(account TEXT NOT NULL,event_key TEXT NOT NULL,lane TEXT NOT NULL,
+                member TEXT NOT NULL,after_key TEXT NOT NULL,due INTEGER NOT NULL,PRIMARY KEY(account,event_key)) WITHOUT ROWID""")
+            db.execSQL("CREATE INDEX duplicate_review_event_due ON duplicate_review_event(account,due,event_key)")
+            db.execSQL("""CREATE TABLE duplicate_review_probe(account TEXT NOT NULL,work_key TEXT NOT NULL,ticket TEXT NOT NULL,
+                due INTEGER NOT NULL,PRIMARY KEY(account,work_key)) WITHOUT ROWID""")
+            db.execSQL("CREATE INDEX duplicate_review_probe_due ON duplicate_review_probe(account,due,work_key)")
+        }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            require(oldVersion==1&&newVersion==2)
-            cohorts(db)
+            require(oldVersion in 1..2&&newVersion==3)
+            if(oldVersion<2)cohorts(db)
+            reviewRetirement(db)
         }
         fun edge(account:String,lane:String,generation:Int,policy:String):Edge=readableDatabase.rawQuery(
             "SELECT generation,revision,path,policy FROM cohort_frontier WHERE account=? AND lane=?",arrayOf(account,lane)).use{
             if(it.moveToFirst()&&it.getInt(0)==generation&&it.getString(3)==policy)
                 Edge(generation,it.getLong(1),it.getString(2),policy)else Edge(generation,0,"",policy)
         }
-        fun advance(account:String,lane:String,edge:Edge,groups:Map<GroupKey,Long>,current:()->Boolean){
+        fun advance(account:String,lane:String,edge:Edge,groups:Map<GroupKey,Long>,reviewDeltas:List<ReviewDelta>,current:()->Boolean){
             val db=writableDatabase
             db.beginTransaction()
             try{
@@ -104,6 +121,7 @@ internal object NexusLibraryDuplicateDiscovery {
                         WHERE account=? AND bytes=? AND md5=? AND generation=? AND policy=?""",
                         arrayOf(revision,revision,account,key.bytes,key.md5,edge.generation,edge.policy))
                 }
+                for(delta in reviewDeltas)scheduleReviewEvent(db,account,edge.policy,delta)
                 check(current())
                 db.execSQL("INSERT OR REPLACE INTO cohort_frontier VALUES(?,?,?,?,?,?)",
                     arrayOf(account,lane,edge.generation,edge.revision,edge.path,edge.policy))
@@ -258,8 +276,14 @@ internal object NexusLibraryDuplicateDiscovery {
          * Interruption after note commit cannot strand its evidence key.
          * A prepared row alone is never a claim that Review happened. */
         fun preparePair(account:String,pair:PairWork){
-            writableDatabase.execSQL("""INSERT OR IGNORE INTO work(account,work_key,donor,keeper,state,retry)
-                VALUES(?,?,?,?,'prepared',0)""",arrayOf(account,pair.key,pair.donor.json().toString(),pair.keeper.json().toString()))
+            val db=writableDatabase
+            db.beginTransaction()
+            try{
+                db.execSQL("""INSERT OR IGNORE INTO work(account,work_key,donor,keeper,state,retry)
+                    VALUES(?,?,?,?,'prepared',0)""",arrayOf(account,pair.key,pair.donor.json().toString(),pair.keeper.json().toString()))
+                linkPair(db,account,pair)
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
         }
         fun pairReceipt(account:String,pair:PairWork){
             writableDatabase.execSQL("""INSERT OR IGNORE INTO work(account,work_key,donor,keeper,state,retry)
@@ -279,6 +303,110 @@ internal object NexusLibraryDuplicateDiscovery {
                 }.getOrNull()
             }
         }
+        private fun linkPair(db:SQLiteDatabase,account:String,p:PairWork){
+            for((role,m) in listOf("donor" to p.donor,"keeper" to p.keeper)){
+                db.execSQL("""INSERT OR IGNORE INTO review_pair_link(account,work_key,role,fs_id,path,member)
+                    VALUES(?,?,?,?,?,?)""",arrayOf(account,p.key,role,m.id,m.path,m.json().toString()))
+            }
+        }
+        private fun queueProbe(db:SQLiteDatabase,account:String,key:String){
+            db.execSQL("""INSERT OR REPLACE INTO duplicate_review_probe(account,work_key,ticket,due) VALUES(?,?,?,0)""",
+                arrayOf(account,key,UUID.randomUUID().toString()))
+        }
+        /** Recovers the old typed pair journal once, without a Library
+         * reindex or a newly acquired original. Pairs arriving behind the
+         * keyset receive links atomically at preparePair. */
+        fun seedReviewLinks(account:String):Boolean{
+            val state=readableDatabase.rawQuery("SELECT after_key,complete FROM duplicate_review_seed WHERE account=?",arrayOf(account))
+                .use{if(it.moveToFirst())it.getString(0) to (it.getInt(1)!=0)else "" to false}
+            if(state.second)return false
+            val page=readableDatabase.rawQuery("""SELECT work_key,donor,keeper,state FROM work
+                WHERE account=? AND work_key>? ORDER BY work_key LIMIT 64""",arrayOf(account,state.first)).use{r->
+                buildList{while(r.moveToNext())add(listOf(r.getString(0),r.getString(1),r.getString(2),r.getString(3)))}
+            }
+            val db=writableDatabase
+            db.beginTransaction()
+            try{
+                for(row in page){
+                    if(row[3] !in setOf("reviewed","prepared","pending"))continue
+                    val p=runCatching{pair(Member.restored(JSONObject(row[1])),Member.restored(JSONObject(row[2])))}
+                        .getOrNull()?.takeIf{it.key==row[0]}?:continue
+                    linkPair(db,account,p);queueProbe(db,account,p.key)
+                }
+                db.execSQL("INSERT OR REPLACE INTO duplicate_review_seed VALUES(?,?,?)",
+                    arrayOf(account,page.lastOrNull()?.first()?:state.first,if(page.size<64)1 else 0))
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+            return page.isNotEmpty()
+        }
+        /** Ordinary delta admission stores only events affecting a retained
+         * typed pair. A single keeper with many copies is expanded by a
+         * durable keyset, not a giant list or a quadratic pair search. */
+        private fun scheduleReviewEvent(db:SQLiteDatabase,account:String,policy:String,delta:ReviewDelta){
+            val m=delta.member
+            if(m.id<=0||m.modified<=0||m.bytes<=0||!m.md5.matches(Regex("[0-9a-f]{32}")))return
+            val wire=m.json().toString()
+            val op=if(delta.lane=="removed")"=" else "<>"
+            if(!db.rawQuery("""SELECT 1 FROM review_pair_link WHERE account=? AND (fs_id=? OR path=?) AND member$op? LIMIT 1""",
+                    arrayOf(account,m.id.toString(),m.path,wire)).use{it.moveToFirst()})return
+            val key=NexusCorpusProtocol.digest(JSONObject().put("scope",account).put("policy",policy).put("lane",delta.lane)
+                .put("revision",delta.revision).put("member",m.json()).toString())
+            db.execSQL("""INSERT OR IGNORE INTO duplicate_review_event(account,event_key,lane,member,after_key,due)
+                VALUES(?,?,?,?, '',0)""",arrayOf(account,key,delta.lane,wire))
+        }
+        fun advanceReviewEvent(account:String):Boolean{
+            val raw=readableDatabase.rawQuery("""SELECT event_key,lane,member,after_key FROM duplicate_review_event
+                WHERE account=? AND due<=? ORDER BY due,event_key LIMIT 1""",
+                arrayOf(account,System.currentTimeMillis().toString())).use{r->
+                if(!r.moveToFirst())null else listOf(r.getString(0),r.getString(1),r.getString(2),r.getString(3))
+            }?:return false
+            val job=runCatching{require(raw[1] in setOf("removed","positive"))
+                ReviewEvent(raw[0],raw[1],Member.restored(JSONObject(raw[2])),raw[3])}.getOrElse{
+                // A malformed local journal is not stale evidence. Hold this
+                // item without starving different well-formed events.
+                writableDatabase.execSQL("UPDATE duplicate_review_event SET due=? WHERE account=? AND event_key=?",
+                    arrayOf(System.currentTimeMillis()+24*60*60_000L,account,raw[0]))
+                return false
+            }
+            val op=if(job.lane=="removed")"=" else "<>"
+            val wire=job.member.json().toString()
+            val keys=readableDatabase.rawQuery("""SELECT work_key FROM review_pair_link
+                WHERE account=? AND fs_id=? AND work_key>? AND member$op?
+                UNION SELECT work_key FROM review_pair_link
+                WHERE account=? AND path=? AND work_key>? AND member$op?
+                ORDER BY work_key LIMIT 64""",arrayOf(account,job.member.id.toString(),job.after,wire,
+                    account,job.member.path,job.after,wire)).use{r->buildList{while(r.moveToNext())add(r.getString(0))}}
+            val db=writableDatabase
+            db.beginTransaction()
+            try{
+                for(key in keys)queueProbe(db,account,key)
+                if(keys.size<64)db.delete("duplicate_review_event","account=? AND event_key=?",arrayOf(account,job.key))
+                else db.execSQL("UPDATE duplicate_review_event SET after_key=?,due=? WHERE account=? AND event_key=?",
+                    arrayOf(keys.last(),System.currentTimeMillis(),account,job.key))
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+            return true
+        }
+        fun nextReviewProbe(account:String):ReviewProbe?=readableDatabase.rawQuery(
+            """SELECT work_key,ticket FROM duplicate_review_probe WHERE account=? AND due<=? ORDER BY due,work_key LIMIT 1""",
+            arrayOf(account,System.currentTimeMillis().toString())).use{
+            if(it.moveToFirst())ReviewProbe(it.getString(0),it.getString(1))else null
+        }
+        fun finishReviewProbe(account:String,p:ReviewProbe){
+            writableDatabase.delete("duplicate_review_probe","account=? AND work_key=? AND ticket=?",arrayOf(account,p.key,p.ticket))
+        }
+        fun deferReviewProbe(account:String,p:ReviewProbe,until:Long){
+            writableDatabase.update("duplicate_review_probe",ContentValues().apply{put("due",until)},
+                "account=? AND work_key=? AND ticket=?",arrayOf(account,p.key,p.ticket))
+        }
+        fun reviewEarliest(account:String):Long?{
+            if(!readableDatabase.rawQuery("SELECT 1 FROM duplicate_review_seed WHERE account=? AND complete=1",arrayOf(account)).use{it.moveToFirst()})return 0L
+            return readableDatabase.rawQuery("""SELECT MIN(at) FROM(
+                SELECT due AS at FROM duplicate_review_probe WHERE account=? UNION ALL
+                SELECT due AS at FROM duplicate_review_event WHERE account=?
+                )""",arrayOf(account,account)).use{if(it.moveToFirst()&&!it.isNull(0))it.getLong(0)else null}
+        }
+
         fun waiting(account:String,g:Group):Long?{
             val args=groupArgs(account,g)
             return readableDatabase.rawQuery("""SELECT MIN(at) FROM(
@@ -342,6 +470,46 @@ internal object NexusLibraryDuplicateDiscovery {
         return registry.refreshVerifiedDuplicateReview(account,donor.path,donor.id,donor.bytes,donor.md5,sha,
             keeper.path,keeper.id,keeper.md5,formerReason,reason(pair,sha),
             {scopeCurrent()&&current(donor)&&current(keeper)&&formerlySuperseded()})
+    }
+
+    /** No new original read: an older derived suggestion is conditionally
+     * retired only when the actual former physical tuple has positive
+     * supersession evidence within a complete current catalogue. */
+    private fun retireOneReview(catalogue:FgTeraboxSearchIndex,registry:NexusRegistry,store:Store,account:String,
+                                frontier:FgTeraboxSearchIndex.PreviewFrontier,scopeCurrent:()->Boolean):Boolean{
+        val probe=store.nextReviewProbe(account)?:return false
+        fun finish(){store.finishReviewProbe(account,probe)}
+        fun defer(){store.deferReviewProbe(account,probe,System.currentTimeMillis()+15*60_000L)}
+        val old=store.priorPair(account,probe.key)?:run{finish();return true}
+        val donor=old.donor
+        val pending=registry.pendingExactDuplicateReason(account,donor.path,donor.id,donor.bytes)?:run{finish();return true}
+        val prefix="Verified exact duplicate: ${old.keeper.path} · SHA-256 "
+        val suffix=" · pair ${old.key} · both originals preserved"
+        if(!pending.startsWith(prefix)||!pending.endsWith(suffix)){finish();return true}
+        val sha=pending.removePrefix(prefix).removeSuffix(suffix)
+        if(!sha.matches(Regex("[0-9a-f]{64}"))||reason(old,sha)!=pending){finish();return true}
+        if(!frontier.complete){defer();return false}
+        fun superseded(m:Member)=catalogue.duplicateMemberSuperseded(frontier.generation,m.path,m.id,m.bytes,m.modified,m.md5)
+        fun stale()=scopeCurrent()&&(superseded(old.donor)||superseded(old.keeper))
+        return try{
+            val before=catalogue.artworkIntakeFrontier()
+            if(!before.complete||before.generation!=frontier.generation){defer();return false}
+            val established=stale()
+            val after=catalogue.artworkIntakeFrontier()
+            if(!scopeCurrent()||!after.complete||after.generation!=before.generation||after.revision!=before.revision){
+                defer();return false
+            }
+            if(established){
+                if(registry.supersedePendingExactDuplicateReview(account,donor.path,donor.id,donor.bytes,pending,::stale)){
+                    finish();true
+                }else if(registry.pendingExactDuplicateReason(account,donor.path,donor.id,donor.bytes)!=pending){
+                    finish();true
+                }else{defer();false}
+            }else if(scopeCurrent()){finish();true}else{defer();false}
+        }catch(failure:Exception){
+            if(!scopeCurrent()||failure is InterruptedException)throw failure
+            defer();false
+        }
     }
 
     /** Only a still-current provider selection can reuse a full readback;
@@ -500,11 +668,13 @@ internal object NexusLibraryDuplicateDiscovery {
                             var exhausted=false
                             do{
                                 val groups=linkedMapOf<GroupKey,Long>()
+                                val reviewDeltas=ArrayList<ReviewDelta>()
                                 val tail=if(lane=="positive"){
                                     val page=index.duplicateMetadataPage(frontier.generation,edge.revision,edge.path,1024)
                                     for(entry in page){
                                         if(!active())throw InterruptedIOException("Duplicate scope changed")
                                         val source=Member.from(entry.source.media)
+                                        reviewDeltas.add(ReviewDelta(lane,source,entry.source.revision))
                                         // The first peer proves a candidate
                                         // group exists, not which peer wins.
                                         if(entry.peerPath!=null&&allowed(source,roots)){
@@ -516,13 +686,14 @@ internal object NexusLibraryDuplicateDiscovery {
                                     val page=index.duplicateCohortRemovalPage(frontier.generation,edge.revision,edge.path,1024)
                                     for(entry in page){
                                         if(!active())throw InterruptedIOException("Duplicate scope changed")
-                                        val key=GroupKey(entry.media.size,entry.media.checksum);groups[key]=maxOf(groups[key]?:0L,entry.revision)
+                                        val departed=Member.from(entry.media);reviewDeltas.add(ReviewDelta(lane,departed,entry.revision))
+                                        val key=departed.group;groups[key]=maxOf(groups[key]?:0L,entry.revision)
                                     }
                                     exhausted=page.size<1024;page.lastOrNull()
                                 }
                                 if(tail!=null){
                                     edge=Edge(frontier.generation,tail.revision,tail.media.path,policy)
-                                    store.advance(account,lane,edge,groups,::currentPolicy)
+                                    store.advance(account,lane,edge,groups,reviewDeltas,::currentPolicy)
                                 }
                             }while(!exhausted&&currentPolicy()&&SystemClock.elapsedRealtime()<deadline)
                             more=more||!exhausted
@@ -539,6 +710,16 @@ internal object NexusLibraryDuplicateDiscovery {
                             // start persisted a fresh roster before failing.
                             store.deferCurrent(account,job,maxOf(System.currentTimeMillis()+15*60_000L,until?:0L))
                             retry(System.currentTimeMillis()+15*60_000L)
+                        }
+                        // Independent bounded derived-Review maintenance,
+                        // never a condition on ordinary duplicate grouping.
+                        if(currentPolicy()){
+                            val seeded=store.seedReviewLinks(account)
+                            val expanded=store.advanceReviewEvent(account)
+                            val retired=retireOneReview(index,registry,store,account,latest,::currentPolicy)
+                            more=more||seeded||expanded||retired
+                            val reviewDue=store.reviewEarliest(account)
+                            if(reviewDue!=null){if(reviewDue<=System.currentTimeMillis())more=true else retry(reviewDue)}
                         }
                         val next=store.earliest(account,frontier.generation,policy)
                         if(next!=null){if(next<=System.currentTimeMillis())more=true else retry(next)}
