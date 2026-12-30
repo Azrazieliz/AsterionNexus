@@ -4,7 +4,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
-import java.util.zip.ZipInputStream
+import java.util.zip.ZipFile
+import java.io.File
 import kotlin.math.*
 
 /**
@@ -15,65 +16,69 @@ import kotlin.math.*
  */
 internal object NexusCreatorMotion {
     private val p = NexusCorpusProtocol
-    const val MAX_ARCHIVE = 16 * 1024 * 1024
-    private const val MAX_FRAMES = 720
-    private const val MAX_EXPANDED = 32 * 1024 * 1024
-    private val png = Regex("frames/frame_[0-9]{4}\\.png")
+    private val png = Regex("frames/frame_[0-9]{4,}\\.png")
     private val manifest = Regex("([a-f0-9]{64})  ([^\\s]+)")
     private val rgb = Regex("#[a-fA-F0-9]{6}")
 
     private fun digest(bytes: ByteArray) = p.hex(MessageDigest.getInstance("SHA-256").digest(bytes))
+    private fun freeHeap():Long=Runtime.getRuntime().let{(it.maxMemory()-(it.totalMemory()-it.freeMemory())).coerceAtLeast(0)}
+    private fun fileDigest(file:File,check:()->Unit):String{
+        val hash=MessageDigest.getInstance("SHA-256")
+        file.inputStream().use{input->val block=ByteArray(65536);while(true){
+            check();val n=input.read(block);if(n<0)break;require(n>0);hash.update(block,0,n)
+        }}
+        return p.hex(hash.digest())
+    }
 
-    /** No extraction to disk and no execution of code/preview files. */
-    private fun unpack(bytes: ByteArray, check: () -> Unit): Map<String, ByteArray> {
-        require(bytes.size in 1..MAX_ARCHIVE) { "Motion archive exceeds 16 MiB" }
-        val payload = HashMap<String, ByteArray>()
-        val digests = HashMap<String, String>()
-        var remaining = MAX_EXPANDED
-        ZipInputStream(bytes.inputStream()).use { zip ->
-            val block = ByteArray(16384)
-            while (true) {
-                check()
-                val entry = zip.nextEntry ?: break
-                val name = entry.name
-                require(name.length in 1..160 && name !in digests && digests.size < 1024 &&
-                    !name.contains('\\') && name.split('/').none { it.isBlank() || it == "." || it == ".." }) {
-                    "Duplicate or unsafe entry in motion archive"
-                }
-                val save = png.matches(name) || name in setOf("MANIFEST.sha256", "camera.json", "rig_rest.json", "frame_times.csv")
-                val limit = when {
-                    !save -> MAX_EXPANDED
-                    png.matches(name) -> 4 * 1024 * 1024
-                    name.endsWith(".json") -> 64 * 1024
-                    else -> 256 * 1024
-                }
-                val data = if (save) ByteArrayOutputStream() else null
-                val hash = MessageDigest.getInstance("SHA-256")
-                var size = 0
-                while (true) {
-                    check()
-                    val n = zip.read(block)
-                    if (n == -1) break
-                    require(n in 1..min(remaining, limit - size)) { "Motion archive expanded beyond its bounded extent" }
-                    size += n
-                    remaining -= n
-                    hash.update(block, 0, n)
-                    data?.write(block, 0, n)
-                }
-                zip.closeEntry()
-                digests[name] = p.hex(hash.digest())
-                if (data != null) payload[name] = data.toByteArray()
+    /** Keep only central-directory/manifest metadata and one selected entry
+     * in memory. Every member (including unused media) has exact SHA/CRC
+     * custody; no extracted archive paths or executable files are created. */
+    private class Archive(private val zip:ZipFile,private val check:()->Unit){
+        private val entries=LinkedHashMap<String,java.util.zip.ZipEntry>()
+        private val expected=HashMap<String,String>()
+        private val verified=HashSet<String>()
+        init{
+            val initial=freeHeap()/8
+            var held=0L
+            val iterator=zip.entries()
+            while(iterator.hasMoreElements()){
+                check();val entry=iterator.nextElement();val name=entry.name
+                held=Math.addExact(held,Math.addExact(768L,4L*name.length))
+                require(held<=initial){"Motion archive manifest exceeds available memory"}
+                require(name.isNotEmpty()&&name !in entries&&!entry.isDirectory&&entry.size>=0&&entry.crc>=0&&
+                    !name.contains('\\')&&name.split('/').none{it.isBlank()||it=="."||it==".."}){"Duplicate or unsafe entry in motion archive"}
+                entries[name]=entry
             }
+            val text=raw("MANIFEST.sha256",true)!!.toString(Charsets.UTF_8)
+            for(line in text.trimEnd().lineSequence()){
+                check();val (sha,name)=manifest.matchEntire(line)?.destructured?:error("Invalid motion manifest")
+                require(name!="MANIFEST.sha256"&&entries.containsKey(name)&&expected.put(name,sha)==null){"Invalid motion manifest roster"}
+            }
+            require(expected.keys==entries.keys-"MANIFEST.sha256"){"Unbound motion archive contents"}
+            // Verify all remaining passive members without allocating them.
+            for(name in expected.keys)if(!png.matches(name)&&name !in setOf("camera.json","rig_rest.json","frame_times.csv"))raw(name,false)
         }
-        val lines = payload.remove("MANIFEST.sha256")?.toString(Charsets.UTF_8)
-            ?: error("Choose a motion archive with the public frame manifest, rig and calibration")
-        digests.remove("MANIFEST.sha256")
-        for (line in lines.trimEnd().lineSequence()) {
-            val (expected, path) = manifest.matchEntire(line)?.destructured ?: error("Invalid motion manifest")
-            require(digests.remove(path) == expected) { "Motion archive contents do not match their manifest" }
+        fun frameCount()=entries.keys.count(png::matches)
+        fun get(name:String):ByteArray=checkNotNull(raw(name,true))
+        fun complete()=require(verified.containsAll(expected.keys)){"Not every original archive member was verified"}
+        private fun raw(name:String,keep:Boolean):ByteArray?{
+            val entry=entries[name]?:error("Missing original archive member")
+            if(keep)require(entry.size in 1..minOf(Int.MAX_VALUE.toLong(),freeHeap()/4)){"Motion member exceeds the current live decode workspace"}
+            val out=if(keep)ByteArrayOutputStream()else null
+            val hash=MessageDigest.getInstance("SHA-256");val crc=java.util.zip.CRC32()
+            val block=ByteArray(65536);var count=0L
+            zip.getInputStream(entry).use{input->
+                while(true){
+                    check();val n=input.read(block);if(n<0)break
+                    require(n>0&&n<=entry.size-count){"Motion member extent changed"}
+                    count+=n;hash.update(block,0,n);crc.update(block,0,n);out?.write(block,0,n)
+                }
+            }
+            require(count==entry.size&&crc.value==entry.crc){"Motion member extent or CRC changed"}
+            if(name!="MANIFEST.sha256")require(p.hex(hash.digest())==expected[name]){"Motion archive contents do not match their manifest"}
+            verified+=name
+            return out?.toByteArray()
         }
-        require(digests.isEmpty()) { "Unbound motion archive contents" }
-        return payload
     }
 
     private data class Point(val x: Double, val y: Double) {
@@ -84,8 +89,8 @@ internal object NexusCreatorMotion {
     }
 
     private class Camera(c: JSONObject) {
-        val width = p.integer(c, "width_px", 32, 4096).toInt()
-        val height = p.integer(c, "height_px", 32, 4096).toInt()
+        val width = p.integer(c, "width_px", 32, Int.MAX_VALUE.toLong()).toInt()
+        val height = p.integer(c, "height_px", 32, Int.MAX_VALUE.toLong()).toInt()
         private val m = c.getJSONArray("projection_world_to_image")
         private val a = m.getJSONArray(0)
         private val b = m.getJSONArray(1)
@@ -98,7 +103,7 @@ internal object NexusCreatorMotion {
         private val det = xx * yy - xy * yx
         val pixel = max(hypot(xx, xy), hypot(yx, yy)) / abs(det)
         init {
-            require(width * height <= 2_097_152 && c.getString("model") == "orthographic" &&
+            require(width.toLong()*height<=Int.MAX_VALUE && c.getString("model") == "orthographic" &&
                 c.getString("lens_distortion") == "none" && !c.getBoolean("rolling_shutter") &&
                 m.length() == 2 && a.length() == 4 && b.length() == 4 &&
                 a.getDouble(2) == 0.0 && b.getDouble(2) == 0.0 &&
@@ -157,7 +162,7 @@ internal object NexusCreatorMotion {
 
     private class Rig(val source: JSONObject) {
         val fps = p.integer(source, "fps", 1, 240).toInt()
-        val count = p.integer(source, "frame_count", 4, MAX_FRAMES.toLong()).toInt()
+        val count = p.integer(source, "frame_count", 4, (Int.MAX_VALUE-2).toLong()).toInt()
         val first = source.getJSONArray("link_lengths_m").getDouble(0)
         val second = source.getJSONArray("link_lengths_m").getDouble(1)
         val colors = listOf("root", "elbow", "tip").map {
@@ -213,11 +218,11 @@ internal object NexusCreatorMotion {
         val keys = curve.getJSONArray("controlsRadians")
         val n = keys.length()
         val t = seconds * curve.getInt("fps")
-        require(n in 4..MAX_FRAMES && t.isFinite())
+        require(n>=4 && t.isFinite())
         val at = ((t % n) + n) % n
         val i = floor(at).toInt() % n; val f = at - floor(at)
         return DoubleArray(2) { channel ->
-            fun value(delta: Int) = keys.getJSONArray((i + delta + n) % n).getDouble(channel)
+            fun value(delta: Int) = keys.getJSONArray(((i.toLong()+delta+n)%n).toInt()).getDouble(channel)
             val b = value(0); val a = unwrap(value(-1), b); val c = unwrap(value(1), b)
             val d = unwrap(value(2), c)
             b + .5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - d + f * (3 * (b - c) + d - a)))
@@ -227,25 +232,42 @@ internal object NexusCreatorMotion {
     fun author(bytes: ByteArray, decode: (ByteArray, Int, Int) -> IntArray,
                check: () -> Unit, progress: (String) -> Unit,
                observe: ((index: Int, frames: Int, width: Int, height: Int, pixels: IntArray) -> Unit)? = null): JSONObject {
-        val contents = unpack(bytes, check)
-        val camera = Camera(JSONObject(contents.getValue("camera.json").toString(Charsets.UTF_8)))
-        val rig = Rig(JSONObject(contents.getValue("rig_rest.json").toString(Charsets.UTF_8)))
-        require(camera.pixel * 8 < min(rig.first, rig.second) &&
-            rig.count.toLong() * camera.width * camera.height <= 400_000_000L) { "Motion sampling extent or scale unsupported" }
-        val lines = contents.getValue("frame_times.csv").toString(Charsets.UTF_8).trimEnd().lines()
-        require(lines.first() == "frame_index,file,time_numerator,time_denominator,time_s,png_sha256" &&
-            lines.size == rig.count + 1 && contents.keys.count { png.matches(it) } == rig.count) { "Incomplete motion clock" }
+        val staged=File.createTempFile("nexus-motion-",".zip")
+        return try{
+            staged.outputStream().use{out->var at=0;while(at<bytes.size){check();val n=minOf(65536,bytes.size-at);out.write(bytes,at,n);at+=n}}
+            author(staged,digest(bytes),decode,check,progress,observe)
+        }finally{staged.delete()}
+    }
+
+    fun author(file:File,sourceSha:String,decode:(ByteArray,Int,Int)->IntArray,
+               check:()->Unit,progress:(String)->Unit,
+               observe:((index:Int,frames:Int,width:Int,height:Int,pixels:IntArray)->Unit)?=null):JSONObject=
+        ZipFile(file).use{zip->
+        val contents=Archive(zip,check)
+        val cameraBytes=contents.get("camera.json")
+        val rigBytes=contents.get("rig_rest.json")
+        val clockBytes=contents.get("frame_times.csv")
+        val camera = Camera(JSONObject(cameraBytes.toString(Charsets.UTF_8)))
+        val rig = Rig(JSONObject(rigBytes.toString(Charsets.UTF_8)))
+        require(camera.pixel * 8 < min(rig.first, rig.second)){"Motion scale unsupported"}
+        // All controls and residual observations persist in the editable
+        // draft, while pixel decode needs only one frame of live workspace.
+        val live=Math.addExact(Math.multiplyExact(rig.count.toLong(),512L),Math.multiplyExact(camera.width.toLong()*camera.height,16L))
+        require(live<=freeHeap()/2){"Complete motion controls and one original raster require more live workspace"}
+        val lines=clockBytes.toString(Charsets.UTF_8).trimEnd().lineSequence().iterator()
+        require(lines.hasNext()&&lines.next()=="frame_index,file,time_numerator,time_denominator,time_s,png_sha256"&&contents.frameCount()==rig.count){"Incomplete motion clock"}
         val keys = JSONArray()
         var worst = 0.0
         val observed = ArrayList<Pair<Point, Point>>(rig.count)
         for (index in 0 until rig.count) {
             check()
             if (index % 12 == 0) progress("Reconstructing motion " + (index + 1) + "/" + rig.count)
-            val row = lines[index + 1].split(',')
+            require(lines.hasNext()){"Incomplete motion clock"}
+            val row = lines.next().split(',')
             require(row.size == 6 && row[0].toInt() == index && row[1] == "frames/frame_" + index.toString().padStart(4, '0') + ".png" &&
                 row[2].toInt() == index && row[3].toInt() == rig.fps &&
                 abs(row[4].toDouble() - index.toDouble() / rig.fps) <= 1e-9) { "Unexpected motion time or frame order" }
-            val raw = contents.getValue(row[1])
+            val raw = contents.get(row[1])
             require(digest(raw) == row[5] && raw.size > 33 &&
                 raw.take(8) == listOf(-119,80,78,71,13,10,26,10).map { it.toByte() } &&
                 raw[24].toInt() == 8 && raw[25].toInt() == 2) { "Expected bound lossless RGB frame" }
@@ -272,16 +294,20 @@ internal object NexusCreatorMotion {
             // author and its independent verification remain unchanged.
             observe?.invoke(index, rig.count, camera.width, camera.height, pixels)
         }
+        require(!lines.hasNext()){"Unexpected additional motion clock rows"}
+        contents.complete()
+        require(fileDigest(file,check)==sourceSha){"Staged Motion original changed"}
         val curve = JSONObject().put("protocol", "nexus.creator.motion-controls/1")
             .put("basis", "periodic-catmull-rom").put("fps", rig.fps).put("controlsRadians", keys)
-            .put("rig", rig.source).put("sourceSha256", digest(bytes))
-            .put("cameraSha256", digest(contents.getValue("camera.json"))).put("clockSha256", digest(contents.getValue("frame_times.csv")))
+            .put("rig", rig.source).put("sourceSha256", sourceSha)
+            .put("cameraSha256", digest(cameraBytes)).put("clockSha256", digest(clockBytes))
         for ((i, pair) in observed.withIndex()) {
+            if(i%1024==0)check()
             val (a, b) = evaluate(curve, i.toDouble() / rig.fps)
             val elbow = polar(rig.first, a); val tip = elbow + polar(rig.second, a + b)
             worst = max(worst, max((elbow - pair.first).length, (tip - pair.second).length))
         }
         require(worst < camera.pixel) { "Reconstructed rig exceeds one projected pixel of residual" }
-        return curve.put("maxObservationResidualM", worst)
+        curve.put("maxObservationResidualM", worst)
     }
 }

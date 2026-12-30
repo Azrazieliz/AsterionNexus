@@ -309,6 +309,12 @@ internal object NexusLibraryPreferenceProjection {
                         db.delete("preference_library_dirty","sha=? AND revision=?",arrayOf(sha,token.toString()))
                         db.setTransactionSuccessful();progress=true
                     }finally{db.endTransaction()}
+                    if(work!=null&&terms!=null&&!stop()){
+                        val threshold=com.ailm.android.runtime.PersonalRatingReviewThreshold.read(c)
+                        val manual=com.ailm.android.runtime.CorePreferenceEvidence.port?.ownerJudgement(sha)?.score
+                        if((manual?:estimate?.rating)?.let{it<threshold}==true)
+                            NexusAutomaticRatingDeletion.enqueue(c,sha)
+                    }
                 }catch(error:Exception){
                     Log.w("NexusPreferenceEvidence","Nonvisual suggestion projection retained for retry",error)
                     db.execSQL("UPDATE preference_library_dirty SET retry_after=? WHERE sha=? AND revision=?",

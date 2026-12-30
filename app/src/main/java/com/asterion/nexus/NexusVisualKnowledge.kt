@@ -1208,8 +1208,19 @@ internal object NexusVisualKnowledge {
             fresh.forEach{originals.put(it)};held.forEach{originals.put(it)}
         }
         progress(if(type=="K06")"Tracking displacement and estimating action phases" else "Fitting and comparing visual mechanisms")
-        val written=previous?.optJSONArray("written")?:JSONArray()
-        val meshes=previous?.optJSONArray("meshes")?:JSONArray()
+        var written=previous?.optJSONArray("written")?:JSONArray()
+        var meshes=previous?.optJSONArray("meshes")?:JSONArray()
+        // First or already paged studies need not route source text through
+        // the Android JNI request and response. Historical inline studies
+        // retain their prior exact encoding until a distinct migration.
+        val paged=type in setOf("K02","K03")&&(documents.isNotEmpty()||shapes.isNotEmpty()||written.length()>0||meshes.length()>0)&&
+            (previous?.optString("writtenStudyTransport")==NexusWrittenStudySources.TRANSPORT||written.length()==0&&meshes.length()==0)
+        val sourcePages=if(paged)NexusWrittenStudySources.open(c,creator.binding,creator.admission,signal)else null
+        try{
+        if(sourcePages!=null&&previous!=null){
+            val pin=checkNotNull(studyBase)
+            written=sourcePages.prior(c,pin,written);meshes=sourcePages.prior(c,pin,meshes)
+        }
         val previousPairs=meshes.length()/2
         val selector=if(previousPairs>0){
             val old=checkNotNull(previous).getJSONObject("evaluation").getJSONObject("proportions")
@@ -1225,16 +1236,16 @@ internal object NexusVisualKnowledge {
         }
         if(written.length()>0||documents.isNotEmpty()||meshes.length()>0||shapes.isNotEmpty()){
             require(type in setOf("K01","K02","K03"))
-            val grant=NexusWrittenStudyAllowance.open(c,creator.admission,written,meshes,signal)
+            val grant=if(sourcePages==null)NexusWrittenStudyAllowance.open(c,creator.admission,written,meshes,signal)else null
             for((i,uri) in documents.withIndex()){
                 if(i%16==0)NexusPhoneBudget.ready(c,signal)
                 progress("Reading complete observation ${i+1} of ${documents.size}")
-                written.put(grant.append(c,uri,signal))
+                written.put(sourcePages?.selected(c,uri)?:checkNotNull(grant).append(c,uri,signal))
             }
             for((i,uri) in shapes.withIndex()){
                 if(i%16==0)NexusPhoneBudget.ready(c,signal)
                 progress("Reading paired geometry ${i+1} of ${shapes.size}")
-                meshes.put(grant.append(c,uri,signal,mesh=true))
+                meshes.put(sourcePages?.selected(c,uri)?:checkNotNull(grant).append(c,uri,signal,mesh=true))
             }
         }
         val namespace=prior?.getString("namespace")?:autonomousStudy?.getString("namespace")?:UUID.randomUUID().toString()
@@ -1264,6 +1275,7 @@ internal object NexusVisualKnowledge {
         if(meshes.length()>0)request.put("meshes",meshes)
         if(selector!=null)request.put("meshSelectorOrdinal",selector)
         if(written.length()>0)request.put("written",written)
+        sourcePages?.let{request.put("writtenStudyTransport",NexusWrittenStudySources.TRANSPORT).put("writtenStudyStage",it.witness())}
         if(rebind){
             request.put("previousParents",inherited)
             progress("Comparing the prior and proposed chains on the same original")
@@ -1317,6 +1329,7 @@ internal object NexusVisualKnowledge {
         }
         progress("Signing and reopening the native candidate")
         return files.materialize(c,creator.binding,JsonObject(candidate),raw,signal,parents,
-            NexusIntegratedResults.Delivery(creator.binding,project,reviewed),studyBase=studyBase,signedCreator=signedCreator,beforeCommit=beforeCommit,autonomousStudy=autonomousStudy)
+            NexusIntegratedResults.Delivery(creator.binding,project,reviewed),studyBase=studyBase,signedCreator=signedCreator,beforeCommit=beforeCommit,autonomousStudy=autonomousStudy,writtenStudySources=sourcePages)
+        }finally{sourcePages?.close()}
     }
 }

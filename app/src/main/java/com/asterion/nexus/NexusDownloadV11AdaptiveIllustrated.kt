@@ -183,6 +183,10 @@ internal object NexusDownloadV11AdaptiveIllustrated {
                 val suffix=extensions.entries.first{it.value==page.mime}.key
                 val meta=JSONObject().put("role","book-page").put("chapterOrdinal",chapterOrdinal)
                     .put("volumeOrdinal",volume).put("chapterTitle",data.getString("chapterTitle")).put("pageOrdinal",page.ordinal)
+                    .put("number",data.getDouble("number")).apply{
+                        Regex("(?i)\\b(?:volume|vol[.]?)\\s*[-_:#.]?\\s*([0-9]+(?:[._][0-9]+)?)")
+                            .find(data.getString("chapterTitle"))?.groupValues?.get(1)?.replace('_','.')?.let{put("originalVolumeLabel",it)}
+                    }
                     .put("chapterUrl",chapter.url).put("referer",proof.url).put("sourcePage",proof.url)
                     .put("publisherPageRoster",JSONObject().put("schema","nexus.illustrated-original-roster/1")
                         .put("chapterUrl",proof.url).put("pageOrdinal",page.ordinal).put("pageTotal",proof.pages.size)

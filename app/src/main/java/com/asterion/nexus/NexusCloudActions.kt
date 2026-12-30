@@ -291,7 +291,7 @@ object NexusCloudActions {
                     val label=page.labels[row.original.account].orEmpty()
                     val time=java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.SHORT)
                         .format(java.util.Date(row.updated))
-                    val action=if(row.kind=="DELETE")"Delete" else "Move"
+                    val action=if(row.kind=="DELETE"){if(row.automatic)"Automatic low-rating deletion"else "Delete"}else "Move"
                     literal(row.original.path)+"\n"+action+" · "+row.state.lowercase().replace('_',' ')+" · "+time+
                         (if(page.labels.size>1)" · "+literal(label) else "")
                 }.toMutableList()

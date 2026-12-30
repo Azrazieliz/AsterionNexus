@@ -505,7 +505,7 @@ private fun NexusCombinedReview(onCoreRoute:(String)->Unit,showFilesInitially:Bo
                         ratingThreshold=checkNotNull(ratingText.toIntOrNull());com.ailm.android.runtime.PersonalRatingReviewThreshold.write(activity,ratingThreshold);ratingCursor=null;refresh++
                     }){Text("Find")}
                 }
-                Text("Personal ratings take precedence. Suggested ratings are advisory and never delete files.",color=C_MUTED,fontSize=12.sp)
+                Text("Personal ratings take precedence. Automation may delete an exact eligible original below this threshold; unsupported or conflicting suggestions are retained. Keep exempts this exact current rating decision.",color=C_MUTED,fontSize=12.sp)
                 if(ratingLoading)LinearProgressIndicator(Modifier.fillMaxWidth())
                 if(ratingProblem.isNotBlank())Text(ratingProblem,color=C_MUTED)
                 ratingPage?.let{page->
@@ -543,7 +543,7 @@ private fun NexusCombinedReview(onCoreRoute:(String)->Unit,showFilesInitially:Bo
                                     catch(e:CancellationException){throw e}catch(_:Exception){ratingProblem="Current rating changed; refresh Review.";refresh++}
                                     finally{busy=false}
                                 }
-                            }){Text("Dismiss suggestion")}
+                            }){Text("Keep this file")}
                         }
                     }
                 }

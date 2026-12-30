@@ -43,7 +43,7 @@ internal class NexusWrittenStudyAllowance private constructor(private var remain
                 val text=old.getString("text")
                 val key=old.getString("sha256")
                 require(text.isNotBlank()&&key==NexusCorpusProtocol.digest(text)){"Retained written evidence changed"}
-                grant.record(key,NexusCorpusProtocol.utf8(text).size,group===meshes)
+                grant.recordExact(key,NexusCorpusProtocol.utf8(text).size,group===meshes)
             }
             return grant
         }
@@ -86,11 +86,22 @@ internal class NexusWrittenStudyAllowance private constructor(private var remain
         remaining-=size+ROW
     }
 
+    /** Exact UTF-8 input admission uses the aggregate wire grant. The
+     * native lexical reader now meters every actual distinct term and
+     * postings allocation, not an assumed token expansion per input byte.
+     * Existing resource guards and signed whole-original custody remain.
+     * The narrower size-only estimate is kept for speculative callers. */
+    internal fun recordExact(root:String,size:Int,mesh:Boolean=false){
+        require(size in 1..ceiling(mesh=true)){REFUSAL}
+        require(roots.add(root)){"That exact observation is already in this study"}
+        remaining-=size+ROW
+    }
+
     fun append(c:Context,uri:Uri,signal:CancellationSignal,mesh:Boolean=false):JSONObject{
-        val ceiling=ceiling(mesh)
+        val ceiling=ceiling(mesh=true)
         require(ceiling>0){REFUSAL}
         val (row,count)=read(c,uri,ceiling,signal,REFUSAL)
-        record(row.getString("sha256"),count,mesh)
+        recordExact(row.getString("sha256"),count,mesh)
         return row
     }
 }

@@ -47,6 +47,29 @@ impl Mask{
 pub(super) fn schema(n:usize)->&'static str{if n<=WIDTH{LEGACY}else{EXTENDED}}
 pub(super) fn blocks(n:usize)->u64{n.div_ceil(WIDTH)as u64}
 
+/// Collect a document's exact distinct lexical frontier incrementally.
+/// Per-source memory depends on actually distinct terms, not the total
+/// number of occurrences in a long document. The text itself is already
+/// admitted by the native invocation's input ledger.
+fn metered_terms(text:&str,prose_only:bool,held:u64,b:&mut Budget<'_>)->Result<BTreeSet<String>>{
+    let mut words=BTreeSet::new();let mut scratch=0u64;
+    for line in text.lines(){
+        b.check()?;
+        if prose_only&&line.trim_start().starts_with('@'){continue}
+        for token in line.split(|c:char|!c.is_alphanumeric()).filter(|s|(2..=48).contains(&s.len())){
+            b.check()?;
+            let term=token.to_lowercase();
+            if term.len()>48||words.contains(&term){continue}
+            scratch=scratch.checked_add(384+term.len()as u64).ok_or("E_LIMIT: lexical scratch")?;
+            if held.checked_add(scratch).is_none_or(|n|n>b.limits.memory_bytes/8){
+                return Err("E_RESOURCE_EXHAUSTED: distinct lexical frontier".into())
+            }
+            words.insert(term);
+        }
+    }
+    Ok(words)
+}
+
 /// Account for the indexed lexical frontier before collecting it. Records
 /// with the same normalized prose cannot create another independent vote by
 /// changing punctuation or adding a machine declaration. A directive-only
@@ -60,13 +83,10 @@ pub(super) fn index(originals:&[Value],brief:&str,b:&mut Budget<'_>)->Result<(Ve
         let text=row["text"].as_str().filter(|s|!s.trim().is_empty()).ok_or("E_TYPE: written original")?;
         let length=text.len()as u64;
         b.charge(length.checked_mul(128).ok_or("E_LIMIT: lexical scan work")?,0)?;
-        if held.checked_add(length.checked_mul(96).ok_or("E_LIMIT: written observation")?).is_none_or(|n|n>b.limits.memory_bytes/8){
-            return Err("E_RESOURCE_EXHAUSTED: lexical observation and vocabulary workspace".into());
-        }
         let root=format!("{:x}",Sha256::digest(text.as_bytes()));
-        let words=text.lines().filter(|line|!line.trim_start().starts_with('@')).flat_map(terms).collect::<BTreeSet<_>>();
+        let words=metered_terms(text,true,held,b)?;
         let mut fingerprint=Sha256::new();
-        let fallback=if words.is_empty(){Some(terms(text))}else{None};
+        let fallback=if words.is_empty(){Some(metered_terms(text,false,held,b)?)}else{None};
         fingerprint.update([u8::from(fallback.is_some())]);
         for term in fallback.as_ref().unwrap_or(&words){
             fingerprint.update((term.len()as u64).to_le_bytes());fingerprint.update(term.as_bytes());
@@ -75,18 +95,21 @@ pub(super) fn index(originals:&[Value],brief:&str,b:&mut Budget<'_>)->Result<(Ve
             return Err("E_EVIDENCE: repeated, equivalent or altered written observations".into())
         }
         hashes.push(root);
+        // The prior document frontier is drained by value. Keep the
+        // remaining scratch and the growing postings ledger within the
+        // same physical allocation, including simultaneous insertion.
+        let mut scratch=words.iter().try_fold(0u64,|n,term|n.checked_add(384+term.len()as u64).ok_or("E_LIMIT: lexical scratch"))?;
         for term in words{
-            held=held.checked_add(if postings.contains_key(&term){32}else{384})
-                .filter(|n|*n<=b.limits.memory_bytes/8).ok_or("E_RESOURCE_EXHAUSTED: written observation index")?;
+            scratch=scratch.checked_sub(384+term.len()as u64).ok_or("E_INVARIANT: lexical scratch")?;
+            held=held.checked_add(if postings.contains_key(&term){32}else{384+term.len()as u64})
+                .filter(|n|n.checked_add(scratch).is_some_and(|total|total<=b.limits.memory_bytes/8)).ok_or("E_RESOURCE_EXHAUSTED: written observation index")?;
             postings.entry(term).or_default().push(i);
         }
     }
-    let focus_bytes=(brief.len() as u64).checked_mul(96).ok_or("E_LIMIT: observation brief workspace")?;
-    if held.checked_add(focus_bytes).is_none_or(|m|m>b.limits.memory_bytes/8){
-        return Err("E_RESOURCE_EXHAUSTED: lexical priority vocabulary".into())
-    }
-    b.charge(focus_bytes,0)?;
-    let focus=terms(brief);
+    b.charge((brief.len()as u64).checked_mul(96).ok_or("E_LIMIT: observation brief scan work")?,0)?;
+    let focus=metered_terms(brief,false,held,b)?;
+    let focus_bytes=focus.iter().try_fold(0u64,|n,term|n.checked_add(384+term.len()as u64).ok_or("E_LIMIT: priority lexical scratch"))?;
+    held=held.checked_add(focus_bytes).ok_or("E_LIMIT: priority lexical memory")?;
     let mut vocabulary=postings.into_iter().filter(|(_,ids)|ids.len()>=2&&ids.len()<originals.len()).collect::<Vec<_>>();
     let total=vocabulary.len();
     b.charge((total as u64).checked_mul(u64::from(usize::BITS-total.max(1).leading_zeros())*128)

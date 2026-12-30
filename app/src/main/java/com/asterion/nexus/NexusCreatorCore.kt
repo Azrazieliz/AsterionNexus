@@ -7,6 +7,7 @@ import android.os.OperationCanceledException
 import android.os.SystemClock
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 
 /**
  * The direct author is independent of E09. A retained signed E09 is a
@@ -110,8 +111,10 @@ internal object NexusCreatorCore {
             return result("blocked", "This installed runtime does not include independent initial acquisition. No training was run.")
         val training = if (acquire) NexusCreatorCurriculum(work.id, profile,
             work.binding, sources.size) else null
-        var remaining = if(acquire||profile=="K06")NexusCreatorEvidence.TOTAL else Long.MAX_VALUE
-        var motion: ByteArray? = null
+        var remaining = if(acquire)NexusCreatorEvidence.TOTAL else Long.MAX_VALUE
+        val motionArchive=if(profile=="K06")File.createTempFile("nexus-motion-",".zip",c.cacheDir)else null
+        var motionSha:String?=null
+        try{
         for ((i, uri) in sources.withIndex()) {
             signal.throwIfCanceled()
             if(!acquire&&profile!="K06"&&drafts.retained(work,i,p.digest(uri.toString()))){
@@ -124,7 +127,7 @@ internal object NexusCreatorCore {
             }
             progress("Checking original " + (i + 1) + "/" + sources.size)
             val read = try {
-                NexusCreatorEvidence.read(c, uri, signal, profile == "K06" || (profile == "E04" && acquire), remaining, acquire)
+                NexusCreatorEvidence.read(c, uri, signal, profile == "K06" || (profile == "E04" && acquire), remaining, acquire,motionArchive)
             } catch (e: OperationCanceledException) {
                 throw e
             } catch (e: SecurityException) {
@@ -141,7 +144,7 @@ internal object NexusCreatorCore {
                     " changed or duplicates another selection. Restore the exact input or start a separate request.")
             }
             if(acquire||profile=="K06")remaining -= read.evidence.getLong("length")
-            if (profile == "K06") motion = read.sample
+            if (profile == "K06") motionSha=read.evidence.getString("sha256")
             if (training != null) {
                 val data = checkNotNull(read.sample)
                 val sha = read.evidence.getString("sha256")
@@ -204,7 +207,7 @@ internal object NexusCreatorCore {
         if (profile == "K06") {
             val curve = drafts.motion() ?: run {
                 val built = try {
-                    NexusCreatorMotion.author(checkNotNull(motion), NexusCreatorEvidence::frame,
+                    NexusCreatorMotion.author(checkNotNull(motionArchive),checkNotNull(motionSha), NexusCreatorEvidence::frame,
                         signal::throwIfCanceled, progress)
                 } catch (e: OperationCanceledException) {
                     throw e
@@ -232,6 +235,7 @@ internal object NexusCreatorCore {
         }
         return result("blocked", "Pinned " + work.count + " selected originals and measured " + measured +
             ". " + gap + " No signed file was created.")
+        }finally{motionArchive?.delete()}
     }
 
     /** Pin the full selection including generation and private references,

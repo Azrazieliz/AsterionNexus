@@ -8,6 +8,91 @@ use std::sync::Arc;
 #[path="bootstrap_motion_semantics.rs"]mod motion_semantics;
 const SIDE:usize=32;
 const N:usize=SIDE*SIDE;
+const WRITTEN_TRANSPORT:&str="asterion.written-study-originals/1";
+const WRITTEN_PAGE:usize=1<<20;
+struct WrittenSource{role:&'static str,descriptor:Value,pages:Vec<Value>}
+fn written_scope(creator:&std::path::Path,witness:&Value)->Result<std::path::PathBuf>{
+    let field=|key:&str,prefix:&str|->Result<&str>{
+        witness[key].as_str().filter(|name|name.strip_prefix(prefix).is_some_and(|tail|
+            tail.len()==36&&tail.bytes().enumerate().all(|(i,c)|if matches!(i,8|13|18|23){c==b'-'}else{c.is_ascii_digit()||matches!(c,b'a'..=b'f')})))
+            .ok_or_else(||"E_PATH: held written source scope".into())
+    };
+    if !witness.as_object().is_some_and(|v|v.len()==2)||!creator.is_absolute()||creator.canonicalize()?.as_path()!=creator{
+        return Err("E_PATH: exact preserved written source receiver".into())
+    }
+    let root=creator.parent().ok_or("E_PATH: preserved written receiver parent")?.join("held-written-study");
+    let label=field("capsule","private-stage-v2-")?;
+    let dir=root.join(label).join(field("source","written-source-")?);
+    if dir.canonicalize()?!=dir||!dir.is_dir()||!std::fs::symlink_metadata(root.join(format!("{label}.hold")))?.file_type().is_file(){
+        return Err("E_PATH: live canonical held written capsule".into())
+    }
+    Ok(dir)
+}
+fn written_input(q:&Value,creator:&std::path::Path,b:&mut Budget<'_>)->Result<(Value,Vec<WrittenSource>)>{
+    use std::io::Read;
+    let dir=written_scope(creator,&q["writtenStudyStage"])?;
+    let mut hydrated=q.clone();let mut sources=Vec::new();let mut seen=BTreeSet::new();let mut held=0u64;
+    for role in ["written","meshes"]{
+        let Some(rows)=q.get(role)else{continue};
+        let mut actual=Vec::new();
+        for row in rows.as_array().filter(|a|!a.is_empty()).ok_or("E_TYPE: complete written source roster")?{
+            b.check()?;
+            let fields=row.as_object().ok_or("E_TYPE: written source descriptor")?;
+            if fields.len()!=2+usize::from(fields.contains_key("resource"))||!fields.contains_key("sha256")||!fields.contains_key("bytes"){
+                return Err("E_TYPE: exact held written source descriptor".into())
+            }
+            let sha=nonempty(row,"sha256")?;
+            let bytes=row["bytes"].as_u64().filter(|v|*v>0).ok_or("E_TYPE: exact held written source extent")?;
+            if !sha.bytes().all(|v|v.is_ascii_digit()||matches!(v,b'a'..=b'f'))||sha.len()!=64||!seen.insert(sha.to_owned()){
+                return Err("E_EVIDENCE: distinct exact held written sources".into())
+            }
+            held=held.checked_add(bytes).and_then(|v|v.checked_add(bytes.div_ceil(WRITTEN_PAGE as u64).checked_mul(2048)?)).ok_or("E_LIMIT: complete source memory")?;
+            if held.checked_mul(3).is_none_or(|v|v>b.limits.memory_bytes/2){return Err("E_RESOURCE_EXHAUSTED: complete native source study workspace".into())}
+            let path=dir.join(format!("{sha}.source"));
+            if path.canonicalize()?!=path||!std::fs::symlink_metadata(&path)?.file_type().is_file(){return Err("E_PATH: held written source file".into())}
+            let mut file=std::fs::File::open(path)?;let before=file.metadata()?;
+            if before.len()!=bytes{return Err("E_INTEGRITY: held written extent".into())}
+            let mut raw=Vec::new();raw.try_reserve_exact(usize::try_from(bytes)?)?;
+            let mut full=Sha256::new();let mut pages=Vec::new();let mut at=0u64;
+            let mut block=vec![0;WRITTEN_PAGE.min(usize::try_from(bytes)?)];
+            while at<bytes{
+                b.check()?;let n=usize::try_from((bytes-at).min(WRITTEN_PAGE as u64))?;
+                b.charge(n as u64*8,n as u64)?;file.read_exact(&mut block[..n])?;
+                full.update(&block[..n]);raw.extend_from_slice(&block[..n]);
+                pages.push(json!({"kind":6,"writtenStudyOriginal":sha,"sourceOffset":at,"length":n,
+                    "expectedDigest":Digest::chunk(ChunkKind::NATIVE,&block[..n]).to_string(),"expectedSha256":hash(&block[..n])}));
+                at+=n as u64;
+            }
+            let mut extra=[0];let after=file.metadata()?;
+            if file.read(&mut extra)?!=0||after.len()!=bytes||before.modified()?!=after.modified()?||format!("{:x}",full.finalize())!=sha{
+                return Err("E_INTEGRITY: held written source changed".into())
+            }
+            let text=String::from_utf8(raw)?;
+            if text.trim().is_empty(){return Err("E_TYPE: nonempty exact UTF-8 study original".into())}
+            actual.push(json!({"sha256":sha,"text":text}));
+            sources.push(WrittenSource{role,descriptor:row.clone(),pages});
+        }
+        hydrated[role]=Value::Array(actual);
+    }
+    if sources.is_empty(){return Err("E_TYPE: empty held written source study".into())}
+    Ok((hydrated,sources))
+}
+fn written_output(em:&mut Emitter<'_>,sources:&[WrittenSource],role:&str,evidence:&mut BTreeSet<String>,b:&mut Budget<'_>)->Result<Value>{
+    let mut rows=Vec::new();
+    for source in sources.iter().filter(|s|s.role==role){
+        let sha=nonempty(&source.descriptor,"sha256")?;let mut chunks=Vec::new();
+        for page in &source.pages{
+            b.branch()?;let id=nonempty(page,"expectedDigest")?;
+            em.roots.insert(id.to_owned());evidence.insert(id.to_owned());
+            chunks.push(json!({"chunk":id,"kind":6,"bytes":page["length"]}));
+        }
+        let id=em.object(&format!("held-{role}/{sha}"),"native:resource",json!({"chunks":chunks,"size":source.descriptor["bytes"],"mime":"text/plain","sha256":sha}),b)?;
+        if source.descriptor.get("resource").is_some_and(|prior|prior.as_str()!=Some(id.as_str())){return Err("E_INTEGRITY: retained written resource identity".into())}
+        let mut row=source.descriptor.clone();row["resource"]=json!(id);rows.push(row);
+    }
+    Ok(json!(rows))
+}
+
 struct Study {
     raw:Vec<u8>, pixels:Vec<Rgb>, root:String,
     feature:Vec<f64>, alignment:f64,
@@ -781,6 +866,19 @@ impl NativeSession{
                 }
             }
         }
+        let paged=q.get("writtenStudyTransport").is_some()||q.get("writtenStudyStage").is_some();
+        let mut held_sources=None;
+        if paged{
+            if !matches!(profile,"K02"|"K03")||q["writtenStudyTransport"]!=WRITTEN_TRANSPORT||
+                self.source.reader.authority()!=AuthorityState::Authorized||self.source.reader.preserved_sha256().is_none()||self.edit{
+                return Err("E_PERMISSION: exact authorized written study source transport".into())
+            }
+            let path=self.source.reader.restart_path().ok_or("E_PERMISSION: preserved physical written study receiver")?;
+            held_sources=Some(written_input(q,path,b)?);
+        }
+        let _written_memory=held_sources.as_ref().map(|(input,_)|crate::native_program::value_bytes(input,b.limits.memory_bytes,0)
+            .and_then(|bytes|self.reserve_external(bytes))).transpose()?;
+        let q=held_sources.as_ref().map(|(input,_)|input).unwrap_or(q);
         let measured_domain=match profile{"K01"=>"character","K02"=>"methodology","K03"=>"theme","K04"=>"style","K05"=>"artist","K06"=>"motion",_=>unreachable!()};
         if measurement_only&&!manifest.exports.contains_key("knowledge.evolve.measured-domain"){
             return Err("E_UNAVAILABLE: this edition does not own its specialist measurement update law".into())
@@ -1587,16 +1685,21 @@ impl NativeSession{
             roots
         }else{
         let mechanism=nonempty(&em.ops,apply)?.to_owned();
-        let (content,mut data,evidence)=if artist{artist_content(&mut em,input,brief,&report,&mechanism,&tracks,audition,b)?}
+        let (content,mut data,mut evidence)=if artist{artist_content(&mut em,input,brief,&report,&mechanism,&tracks,audition,b)?}
             else{image_content(&mut em,profile,brief,&rows,&report,&mechanism,b)?};
         data["visualStudy"]=json!({"schema":if artist{"asterion.artist-contrast/1"}else if original_motion{crate::knowledge_media::MOTION_RASTER_TRANSPORT}
             else if profile=="K06"{"asterion.motion-phase/1"}else{"asterion.visual-transfer/1"},"instruction":brief,"creator":self.source.namespace(),
              "revision":self.source.revision(),"feature":feature,"context":context,"originals":input,
              "parents":parents,"previousRevision":q["predecessor"]["revision"],"evaluation":report,"accepted":false,"independentStudy":independent});
         if let Some(surveys)=q.get("surveys"){data["visualStudy"]["surveys"]=surveys.clone();}
-        if let Some(meshes)=q.get("meshes"){data["visualStudy"]["meshes"]=meshes.clone();}
-        if let Some(written)=q["written"].as_array(){
-            data["visualStudy"]["written"]=json!(written);
+        if let Some((_,sources))=held_sources.as_ref(){
+            data["visualStudy"]["writtenStudyTransport"]=json!(WRITTEN_TRANSPORT);
+            for role in ["written","meshes"]{
+                if q.get(role).is_some(){data["visualStudy"][role]=written_output(&mut em,sources,role,&mut evidence,b)?;}
+            }
+        }else{
+            if let Some(meshes)=q.get("meshes"){data["visualStudy"]["meshes"]=meshes.clone();}
+            if let Some(written)=q["written"].as_array(){data["visualStudy"]["written"]=json!(written);}
         }
         let profile_object=em.object("asterion.profile","asterion:profile",json!({"data":data,"operations":em.ops,"content":content}),b)?;
         em.exports["asterion.profile"]=json!({"object":profile_object,"contract":finish::contract("visual","profile",&[],&[]),
@@ -1626,6 +1729,7 @@ impl NativeSession{
             *chunk=descriptor;
         }
         chunks.extend(tracks.into_iter().flatten());
+        if let Some((_,sources))=held_sources{for source in sources{chunks.extend(source.pages);}}
         result["chunks"]=Value::Array(chunks);
         b.output(&result)?;Ok(result)
     }

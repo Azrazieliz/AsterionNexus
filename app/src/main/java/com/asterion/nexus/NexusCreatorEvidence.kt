@@ -10,6 +10,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
@@ -25,11 +26,12 @@ internal object NexusCreatorEvidence {
     private const val SAMPLE = 4 * 1024 * 1024
     data class Source(val evidence: JSONObject, val sample: ByteArray?)
 
-    fun read(c: Context, uri: Uri, signal: CancellationSignal, motion: Boolean, remaining: Long, acquire: Boolean = false): Source {
+    fun read(c: Context, uri: Uri, signal: CancellationSignal, motion: Boolean, remaining: Long, acquire: Boolean = false, motionArchive:File?=null): Source {
         signal.throwIfCanceled()
         if (!NexusRetainedRead.has(c, uri)) throw SecurityException()
         val limit = when {
-            motion -> minOf(remaining, NexusCreatorMotion.MAX_ARCHIVE.toLong())
+            motionArchive!=null -> minOf(remaining,NexusPhoneBudget.spendable(c.cacheDir))
+            motion -> minOf(remaining,Runtime.getRuntime().let{(it.maxMemory()-(it.totalMemory()-it.freeMemory())).coerceAtLeast(0)/4})
             acquire -> minOf(remaining, SAMPLE.toLong())
             else -> remaining
         }
@@ -39,16 +41,17 @@ internal object NexusCreatorEvidence {
         fun consume(input: InputStream, expected: Long) {
             require(expected <= limit) { "Original exceeds the available Creator input budget" }
             val buffer = ByteArray(65536)
-            while (true) {
+            val staged=motionArchive?.outputStream()
+            try{while (true) {
                 signal.throwIfCanceled()
                 val n = input.read(buffer)
                 if (n < 0) break
                 require(n > 0 && n <= limit - count) { "Original exceeds the available Creator input budget" }
                 digest.update(buffer, 0, n)
                 val kept = if (motion) n else minOf(n, SAMPLE - batch.size())
-                if (kept > 0) batch.write(buffer, 0, kept)
+                if(staged!=null)staged.write(buffer,0,n) else if (kept > 0) batch.write(buffer, 0, kept)
                 count += n
-            }
+            }}finally{staged?.close()}
             require(count > 0 && (expected < 0 || count == expected)) { "Empty or incomplete original" }
         }
         val library = uri.authority == c.packageName + ".library"
@@ -91,7 +94,7 @@ internal object NexusCreatorEvidence {
             val result = observe(bytes, count, signal)
             if (result != null) evidence.put("measurement", result.put("inspectedBytes", bytes.size))
         }
-        return Source(evidence, if (motion || acquire) bytes else null)
+        return Source(evidence, if ((motion || acquire)&&motionArchive==null) bytes else null)
     }
 
     /** Private E07 text uses the same evidence shape as selected device

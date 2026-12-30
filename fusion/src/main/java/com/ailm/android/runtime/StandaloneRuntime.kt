@@ -8573,6 +8573,118 @@ object StandaloneRuntime {
             },selectedEdition=::selectedArtworkRatingEdition,useIndexedSuggestions=CorePreferenceEvidence.port!=null)
     }
 
+    /** This is the owner-authorized automatic rating rule, not Junk. The
+     * candidate index is only a search accelerator; final authority always
+     * re-evaluates the actual original and latest independent owner evidence. */
+    private data class AutomaticArtworkDiscard(val source:NexusRatingSource,val threshold:Int,
+        val local:PersonalRating.Decision?,val owner:CorePreferenceEvidence.OwnerJudgement?,
+        val work:CorePreferenceEvidence.Work?,val prediction:CorePreferenceEvidence.Prediction?,
+        val generation:String,val calibration:Long,val score:Int) {
+        fun proof():String = JSONObject().put("schema","asterion.auto-rating-artwork/1")
+            .put("sha256",source.sha256).put("score",score).put("threshold",threshold)
+            .put("source",if(prediction==null)"owner" else "prediction")
+            .put("ownerTime",maxOf(local?.observedAt?:0L,owner?.observedAt?:0L))
+            .put("predictionRevision",prediction?.revision?:JSONObject.NULL)
+            .put("confidence",prediction?.displayedConfidence?:JSONObject.NULL)
+            .put("calibrationRevision",calibration).put("model",generation).toString()
+    }
+
+    private fun currentAutomaticArtworkDiscard(context:Context,image:Int,threshold:Int):AutomaticArtworkDiscard? {
+        if(PersonalRatingReviewThreshold.read(context)!=threshold||!PersonalRating.isScore(threshold))return null
+        val db=database.readableDatabase
+        val port=CorePreferenceEvidence.port?:return null
+        val source=readNexusRatingSource(db,image)?:return null
+        val sha=source.sha256?.takeIf{it.matches(Regex("[0-9a-f]{64}"))}?:return null
+        if(source.account.isNullOrBlank()||source.path.isNullOrBlank()||source.remoteId==null||
+            source.remoteId<=0||source.bytes==null||source.bytes<=0||source.modified==null||
+            source.modified<=0||source.checksum?.matches(Regex("[0-9a-fA-F]{32}"))!=true||
+            !nexusArtworkFingerprintMatches(image,source.uri,sha))return null
+        // An actual Keep is an owner exception to automation. Preserve old
+        // dismissals conservatively rather than risking a deleted exception.
+        if(db.rawQuery("SELECT 1 FROM fusion_low_rating_kept WHERE image_id=?",arrayOf(image.toString())).use{it.moveToFirst()})return null
+        data class Profile(val rating:Int,val raw:String)
+        fun profile()=db.rawQuery("SELECT rating,metadata_json FROM fusion_image_profiles WHERE image_id=? AND source_uri=?",
+            arrayOf(image.toString(),source.uri)).use{r->if(r.moveToFirst())Profile(r.getInt(0),r.getString(1).orEmpty())else null}
+        val saved=profile()
+        val metadata=saved?.let{JSONObject(it.raw.ifBlank{"{}"})}
+        val local=metadata?.let{ArtworkAutomaticEvidence.currentOwnerDecision(it,saved!!.rating)}
+        // Malformed current signed ratings and source replacements require
+        // clarification, not substitution with a low prediction.
+        if(metadata!=null&&ArtworkAutomaticEvidence.hasCurrentOwnerScale(metadata)&&
+            (metadata.optBoolean(ArtworkAutomaticEvidence.REAPPROVAL,false)||
+                metadata.optBoolean("precision_overall_set",false)&&local==null))return null
+        val owner=port.ownerJudgement(sha)
+        if(owner?.score!=null&&!PersonalRating.isScore(owner.score))return null
+        if(local!=null&&owner!=null&&local.observedAt==owner.observedAt&&PersonalRating.value(local.score)!=owner.score)return null
+        val score=if(owner!=null&&(local==null||owner.observedAt>=local.observedAt))owner.score else local?.score?.let(PersonalRating::value)
+        val generation=port.predictionGeneration()
+        val work=if(score==null)preferenceWork(db,image,source.uri)?.takeIf{it.sha==sha}?:return null else null
+        val domain=if(work?.category=="cosplay")"cosplays" else "artworks"
+        val calibration=if(work!=null)port.calibrationRevision(domain)else 0L
+        val prediction=if(work!=null)port.prediction(work)?.takeIf{
+            !it.provisional&&PersonalRating.isScore(it.score)&&it.confidence.isFinite()&&
+                it.confidence>=0.5&&it.displayedConfidence.isFinite()&&it.displayedConfidence>=0.5
+        }?:return null else null
+        val effective=score?:prediction?.score?:return null
+        if(effective>=threshold||readNexusRatingSource(db,image)!=source||profile()!=saved||
+            port.ownerJudgement(sha)!=owner||port.predictionGeneration()!=generation||
+            work!=null&&(preferenceWork(db,image,source.uri)!=work||port.calibrationRevision(domain)!=calibration)||
+            db.rawQuery("SELECT 1 FROM fusion_low_rating_kept WHERE image_id=?",arrayOf(image.toString())).use{it.moveToFirst()})return null
+        return AutomaticArtworkDiscard(source,threshold,local,owner,work,prediction,generation,calibration,effective)
+    }
+
+    /** Ordinary Core catalogue maintenance. This bounded keyset is not a
+     * population limit: each pass persists progress and later passes pick up
+     * changed/recomputed candidates. Remote IO is outside Fusion's locks. */
+    fun runAutomaticArtworkRatingDeletion(context:Context,accounts:Set<String>,keepGoing:()->Boolean,
+        delete:(NexusRatingSource,String,()->Boolean)->Unit):LibraryDuplicateSlice {
+        ensureInitialized()
+        if(accounts.isEmpty()||!keepGoing())return LibraryDuplicateSlice(false)
+        val db=database.readableDatabase
+        val threshold=PersonalRatingReviewThreshold.read(context)
+        val state=context.applicationContext.getSharedPreferences("core_auto_rating_deletion_cursor_v1",Context.MODE_PRIVATE)
+        val scopeKey=accounts.sorted().joinToString(",")
+        val same=state.getInt("threshold",Int.MIN_VALUE)==threshold&&state.getString("accounts","")==scopeKey
+        var after=if(same)state.getInt("after",0)else 0
+        if(same&&after==0&&state.getLong("retry_after",0)>System.currentTimeMillis())return LibraryDuplicateSlice(false)
+        val rows=db.rawQuery("""SELECT q.image_id FROM (
+            SELECT image_id FROM core_preference_candidates WHERE score>=-100 AND score<? AND image_id>?
+            UNION SELECT image_id FROM core_preference_candidates WHERE owner_score>=-100 AND owner_score<? AND image_id>?
+            UNION SELECT image_id FROM fusion_image_profiles WHERE rating>=-100 AND rating<? AND image_id>?
+            ) q JOIN images i ON i.image_id=q.image_id AND i.active=1
+            JOIN nexus_artwork_catalog_bindings b ON b.image_id=i.image_id
+            WHERE ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
+            ORDER BY q.image_id LIMIT 25""",
+            arrayOf(threshold.toString(),after.toString(),threshold.toString(),after.toString(),threshold.toString(),after.toString()))
+            .use{r->buildList{while(r.moveToNext())add(r.getInt(0))}}
+        val deadline=SystemClock.elapsedRealtime()+30_000L
+        fun save(cursor:Int,retry:Long=0L){check(state.edit().putInt("threshold",threshold).putString("accounts",scopeKey)
+            .putInt("after",cursor).putLong("retry_after",retry).commit())}
+        for(image in rows.take(24)){
+            if(!keepGoing()||PersonalRatingReviewThreshold.read(context)!=threshold||SystemClock.elapsedRealtime()>=deadline)
+                return LibraryDuplicateSlice(keepGoing())
+            try{
+                val candidate=synchronized(ratingEditLock){currentAutomaticArtworkDiscard(context,image,threshold)}
+                if(candidate!=null&&candidate.source.account?.let(accounts::contains)==true&&keepGoing()){
+                    delete(candidate.source,candidate.proof()){
+                        keepGoing()&&synchronized(ratingEditLock){currentAutomaticArtworkDiscard(context,image,threshold)==candidate}
+                    }
+                }
+            }catch(failure:Exception){
+                if(!keepGoing()||Thread.currentThread().isInterrupted||failure is java.io.InterruptedIOException||
+                    failure is java.util.concurrent.CancellationException)throw failure
+                Log.w("CoreAutomaticRating","Exact rating deletion deferred; remote journal retained",failure)
+            }
+            after=image
+            save(after)
+        }
+        if(rows.size>=25)return LibraryDuplicateSlice(true)
+        // Review, rating and model churn may make a prior key eligible.
+        // Watchdog resumes the complete ordinary population after a cooldown.
+        save(0,System.currentTimeMillis()+15*60_000L)
+        return LibraryDuplicateSlice(false)
+    }
+
     /** Reuse the same verified cloud deletion as Junk Review without marking
      * a low personal rating as Junk, altering identity or training a classifier. */
     internal fun requestLowRatingDeletion(activity:android.app.Activity,item:Map<String,Any>,changed:()->Unit):Boolean{

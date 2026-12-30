@@ -44,7 +44,7 @@ internal object NexusFilePreferenceReview {
         return Source(sha,FgTeraboxDocumentsProvider.uriForAccountSelection(account,selected),
             mime?:FgTeraboxClient.mime(name),name,account,selected)
     }
-    private fun sourceForSha(c:Context,registry:NexusRegistry,db:SQLiteDatabase,sha:String,scopes:Set<String>,signal:CancellationSignal):Source?{
+    private fun sourceForSha(c:Context,registry:NexusRegistry,db:SQLiteDatabase,sha:String,scopes:Set<String>,signal:CancellationSignal,automatic:Boolean=false):Source?{
         db.rawQuery("""SELECT r.account,r.fs_id,r.path,r.bytes,r.remote_md5,o.mime FROM remote_locations r
             JOIN remote_content_proofs p ON p.account=r.account AND p.fs_id=r.fs_id AND p.sha256=r.sha256
                 AND p.bytes=r.bytes AND p.md5=r.remote_md5 JOIN originals o ON o.sha256=r.sha256
@@ -52,7 +52,7 @@ internal object NexusFilePreferenceReview {
             while(q.moveToNext()){
                 signal.throwIfCanceled()
                 val account=q.getString(0);val id=q.getLong(1);val bytes=q.getLong(3);val md5=q.getString(4)
-                if(account !in scopes)continue
+                if(account !in scopes||automatic&&registry.remote(account,id)?.pinned==true)continue
                 // A private temporary upload source is not a Library location.
                 val item=registry.findSourceIdentity("cloud-verified",account,"terabox:$account:$id")?:continue
                 if(item.sha256!=sha||item.length!=bytes)continue
@@ -179,7 +179,17 @@ internal object NexusFilePreferenceReview {
             }
         }}
     }
-    fun checked(c:Context,row:Row,threshold:Int,scopes:Set<String>,signal:CancellationSignal,live:Boolean):Source{
+    /** Same exact common decision resolver as ordinary Review. The
+     * background route cannot reuse a stale display-only suggestion or
+     * a dismissed exact decision. */
+    fun automaticCandidate(c:Context,sha:String,scopes:Set<String>,threshold:Int,signal:CancellationSignal):Row?{
+        require(shaPattern.matches(sha)&&PersonalRating.isScore(threshold))
+        val registry=NexusRegistry(c)
+        val source=registry.retainedResultIndex().use{h->sourceForSha(c,registry,h.readableDatabase,sha,scopes,signal,automatic=true)}?:return null
+        val row=assess(c,registry,source,threshold)?:return null
+        return Decisions(c).use{h->row.takeIf{visible(row,h.readableDatabase)}}
+    }
+    fun checked(c:Context,row:Row,threshold:Int,scopes:Set<String>,signal:CancellationSignal,live:Boolean,respectDismissal:Boolean=false):Source{
         val registry=NexusRegistry(c)
         val source=registry.retainedResultIndex().use{h->
             val old=row.source
@@ -196,6 +206,7 @@ internal object NexusFilePreferenceReview {
         require(source.uri==row.source.uri&&source.sha==row.source.sha&&source.mime==row.source.mime){"The selected original changed"}
         val current=assess(c,registry,source,threshold)
         require(current!=null&&current.key==row.key&&current.witness==row.witness){"The rating or its supporting evidence changed; refresh Review"}
+        if(respectDismissal)require(Decisions(c).use{visible(row,it.readableDatabase)}){"This exact suggestion was dismissed"}
         if(live&&source.cloud!=null){
             val account=checkNotNull(source.account)
             val client=FgTeraboxClient.forScope(c,account)

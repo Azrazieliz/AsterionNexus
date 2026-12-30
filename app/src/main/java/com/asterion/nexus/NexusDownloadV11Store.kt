@@ -20,7 +20,7 @@ import com.asterion.nexus.NexusDownloadV11Contract.Receipt
  * short claim transactions shared by all agents. No network or file transfer
  * belongs inside a transaction. Expired tokens never authorize a commit. */
 internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
-    context.applicationContext,"nexus-download-revision11.db",null,17) {
+    context.applicationContext,"nexus-download-revision11.db",null,18) {
 
     data class Position(val cursor:String?,val complete:Boolean,val updated:Long=0,val generation:Long=0)
     data class Status(val state:String,val total:Int,val verified:Int,val error:String?=null,
@@ -121,6 +121,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         upgradeCatalogueLedger(db)
         upgradeUserTransfers(db)
         upgradeCustomPolicyGeneration(db)
+        upgradeRatingRemoval(db)
     }
     private fun upgradeV2(db:SQLiteDatabase){
         db.execSQL("ALTER TABLE positions ADD COLUMN generation INTEGER NOT NULL DEFAULT 0")
@@ -235,7 +236,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         db.execSQL("""CREATE TABLE preference_indexed(work_id TEXT PRIMARY KEY,FOREIGN KEY(work_id) REFERENCES works(id) ON DELETE CASCADE)""")
     }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-        require(oldVersion in 1..16&&newVersion==17){"Unsupported download store schema migration $oldVersion to $newVersion"}
+        require(oldVersion in 1..17&&newVersion==18){"Unsupported download store schema migration $oldVersion to $newVersion"}
         if(oldVersion==1)upgradeV2(db)
         if(oldVersion<=2)upgradeV3(db)
         if(oldVersion<=3)upgradeV4(db)
@@ -251,7 +252,14 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         if(oldVersion<=13)upgradeExplorationChoices(db)
         if(oldVersion<=14)upgradeCatalogueLedger(db)
         if(oldVersion<=15)upgradeUserTransfers(db)
-        upgradeCustomPolicyGeneration(db)
+        if(oldVersion<=16)upgradeCustomPolicyGeneration(db)
+        upgradeRatingRemoval(db)
+    }
+    private fun upgradeRatingRemoval(db:SQLiteDatabase){
+        db.execSQL("ALTER TABLE removed_originals ADD COLUMN removal_kind TEXT NOT NULL DEFAULT 'owner'")
+        db.execSQL("ALTER TABLE removed_originals ADD COLUMN rating_proof TEXT")
+        db.execSQL("""CREATE TABLE rating_policy_removals(account TEXT NOT NULL,remote_id INTEGER NOT NULL,bytes INTEGER NOT NULL,
+            sha TEXT,rating_proof TEXT NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(account,remote_id,bytes,rating_proof))""")
     }
     private fun upgradeCustomPolicyGeneration(db:SQLiteDatabase){
         db.execSQL("ALTER TABLE modules ADD COLUMN policy_generation INTEGER NOT NULL DEFAULT 1")
@@ -2879,8 +2887,10 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             FROM members m LEFT JOIN observed_originals a ON a.work_id=m.work_id AND a.member_id=m.id AND a.version=m.version
             WHERE m.$filter""".replace(" AND id="," AND m.id="),args){it.optional("sha") to it.number("bytes")}
         db.update("members",values("removed" to true),filter,args.toTypedArray())
-        for((hash,bytes) in members)if(hash!=null&&bytes!=null)
+        for((hash,bytes) in members)if(hash!=null&&bytes!=null){
             db.insertWithOnConflict("removed_originals",null,values("sha" to hash,"bytes" to bytes,"created" to System.currentTimeMillis()),SQLiteDatabase.CONFLICT_IGNORE)
+            db.update("removed_originals",values("removal_kind" to "owner","rating_proof" to null),"sha=? AND bytes=?",arrayOf(hash,bytes.toString()))
+        }
         db.delete("claims","work_id=?",arrayOf(workId))
         Unit
     }
@@ -2900,16 +2910,37 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
      * Preserve every old binding for provenance, but exclude the deleted
      * object and remember the associated logical original(s). */
     fun markRemovedRemote(account:String,remoteId:Long,sha256:String?=null,bytes:Long?=null)=tx{db->
+        recordRemoteRemoval(db,account,remoteId,sha256,bytes,null,null)
+    }
+    /** An automatic rating deletion is recorded as policy, not an owner
+     * preference event, and never conflated with a missing external file.
+     * Suppress unnecessary re-acquisition of these exact removed bytes via
+     * the existing deliberate Restore path, retaining the separate cause. */
+    fun markRatingPolicyRemovedRemote(account:String,remoteId:Long,sha256:String?,bytes:Long,md5:String,ratingProof:String)=tx{db->
+        require(sha(ratingProof)!=null&&bytes>0&&md5.matches(Regex("[0-9a-f]{32}")))
+        db.insertWithOnConflict("rating_policy_removals",null,values("account" to account,"remote_id" to remoteId,
+            "bytes" to bytes,"sha" to sha256,"rating_proof" to ratingProof,"created" to System.currentTimeMillis()),SQLiteDatabase.CONFLICT_IGNORE)
+        recordRemoteRemoval(db,account,remoteId,sha256,bytes,ratingProof,md5)
+    }
+    private fun recordRemoteRemoval(db:SQLiteDatabase,account:String,remoteId:Long,sha256:String?,bytes:Long?,policy:String?,md5:String?){
         require(account.isNotBlank()&&remoteId>0&&(sha256==null||sha(sha256)!=null))
         val filter="account=? AND remote_id=? AND valid=1"+(if(sha256!=null)" AND sha=?" else "")+
-            (if(bytes!=null)" AND bytes=?" else "")
-        val args=listOfNotNull(account,remoteId.toString(),sha(sha256),bytes?.toString())
+            (if(bytes!=null)" AND bytes=?" else "")+(if(md5!=null)" AND lower(checksum)=?" else "")
+        val args=listOfNotNull(account,remoteId.toString(),sha(sha256),bytes?.toString(),md5)
         // A pre-V11 original may be deliberately removed before its migrated
         // source membership is encountered. Retain the exact proved byte ID.
-        if(sha256!=null&&bytes!=null&&bytes>0L)db.insertWithOnConflict("removed_originals",null,
-            values("sha" to sha256.lowercase(),"bytes" to bytes,"created" to System.currentTimeMillis()),SQLiteDatabase.CONFLICT_IGNORE)
-        val ids=query(db,"SELECT id FROM objects WHERE $filter",args){it.n("id")}
-        for(objectId in ids){
+        fun remember(hash:String,size:Long){
+            db.insertWithOnConflict("removed_originals",null,values("sha" to hash.lowercase(),"bytes" to size,
+                "created" to System.currentTimeMillis(),"removal_kind" to if(policy==null)"owner"else "rating-policy","rating_proof" to policy),SQLiteDatabase.CONFLICT_IGNORE)
+            // Later deliberate owner removal takes precedence over an old
+            // automated policy tombstone for the same byte identity.
+            if(policy==null)db.update("removed_originals",values("removal_kind" to "owner","rating_proof" to null),
+                "sha=? AND bytes=?",arrayOf(hash.lowercase(),size.toString()))
+        }
+        if(sha256!=null&&bytes!=null&&bytes>0L)remember(sha256,bytes)
+        val ids=query(db,"SELECT id,sha,bytes FROM objects WHERE $filter",args){Triple(it.n("id"),it.s("sha"),it.n("bytes"))}
+        for((objectId,objectSha,objectBytes) in ids){
+            if(policy!=null)remember(objectSha,objectBytes)
             val affected=query(db,"""SELECT DISTINCT m.work_id,m.id,COALESCE(m.sha,a.sha) AS sha,COALESCE(m.bytes,a.bytes) AS bytes FROM bindings b JOIN members m
                 ON m.work_id=b.work_id AND m.id=b.member_id AND m.version=b.version
                 LEFT JOIN observed_originals a ON a.work_id=m.work_id AND a.member_id=m.id AND a.version=m.version
@@ -2921,12 +2952,36 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                 val workId=checkNotNull(row[0]);val id=checkNotNull(row[1])
                 db.update("members",values("removed" to true),"work_id=? AND id=?",arrayOf(workId,id))
                 val hash=row[2];val size=row[3]?.toLongOrNull()
-                if(hash!=null&&size!=null)db.insertWithOnConflict("removed_originals",null,
-                    values("sha" to hash,"bytes" to size,"created" to System.currentTimeMillis()),SQLiteDatabase.CONFLICT_IGNORE)
+                // Policy applies to the actual deleted object, not unrelated
+                // original chapters/segments that happened to compose it.
+                if(policy==null&&hash!=null&&size!=null)remember(hash,size)
                 db.delete("claims","work_id=?",arrayOf(workId))
             }
         }
-        Unit
+    }
+    fun ratingDeletionAllowed(account:String,remoteId:Long,bytes:Long,md5:String,suggested:Boolean):Boolean{
+        require(remoteId>0&&bytes>0&&md5.matches(Regex("[0-9a-f]{32}")))
+        val db=readableDatabase
+        val objects=query(db,"SELECT id,bytes,checksum FROM objects WHERE account=? AND remote_id=? AND valid=1",
+            listOf(account,remoteId.toString())){Triple(it.n("id"),it.n("bytes"),it.s("checksum"))}
+        if(objects.any{it.second!=bytes||!it.third.equals(md5,true)})return false
+        for((id,_,_)in objects){
+            val protected=query(db,"""SELECT 1 FROM bindings b JOIN works w ON w.id=b.work_id
+                JOIN members m ON m.work_id=b.work_id AND m.id=b.member_id AND m.version=b.version
+                WHERE b.object_id=? AND m.active=1 AND (
+                    EXISTS(SELECT 1 FROM claims c WHERE c.work_id=b.work_id AND c.expires>?) OR
+                    EXISTS(SELECT 1 FROM user_transfer_requests u WHERE u.work_id=b.work_id) OR
+                    EXISTS(SELECT 1 FROM objective_works x JOIN objectives o ON o.id=x.objective_id AND o.revision=x.objective_revision
+                        WHERE x.work_id=b.work_id AND o.enabled=1 AND (o.action='current-reference' OR (?='1' AND o.action IN ('maintain','control-exact')))) OR
+                    (?='1' AND (w.explicit=1 OR m.explicit=1))) LIMIT 1""",
+                listOf(id.toString(),System.currentTimeMillis().toString(),if(suggested)"1"else "0",if(suggested)"1"else "0")){it.getInt(0)}.isNotEmpty()
+            if(protected)return false
+            if(query(db,"""SELECT object_id FROM book_retirement_reservations WHERE object_id=? OR replacement_id=?
+                UNION SELECT object_id FROM media_retirement_reservations WHERE object_id=? OR replacement_id=?
+                UNION SELECT object_id FROM episode_source_retirements WHERE disposition IS NULL AND (object_id=? OR replacement_id=?) LIMIT 1""",
+                List(6){id.toString()}){it.getLong(0)}.isNotEmpty())return false
+        }
+        return true
     }
     /** Exact remote identity remains stable across Library rename and move. */
     fun moved(account:String,remoteId:Long,sha256:String,bytes:Long,path:String)=tx{db->

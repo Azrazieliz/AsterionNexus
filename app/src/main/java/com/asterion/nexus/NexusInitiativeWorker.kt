@@ -76,6 +76,7 @@ internal class NexusInitiativeWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 if(heavy)NexusPhoneBudget.ready(c,signal)
                 val changed=journal.run(lane,::stop){when(lane){
                     "evidence"->NexusPreferenceEvidence.runSlice(c,::stop)
+                    "rating-removal"->NexusAutomaticRatingDeletion.advance(c,signal,::stop)
                     "knowledge"->{val intent=runCatching{NexusPersistentIntent.advanceKnowledge(c,signal)}.getOrDefault(false)
                         NexusKnowledgeAutonomy.runSlice(c,::stop)||intent}
                     "creative"->{val intent=runCatching{NexusPersistentIntent.advanceCreative(c,signal)}.getOrDefault(false)
@@ -109,15 +110,15 @@ internal class NexusInitiativeWorker(c:Context,p:WorkerParameters):Worker(c,p){
         private val installed=AtomicBoolean(false)
         private fun journal(c:Context)=NexusInitiativeContinuation(File(c.noBackupFilesDir.canonicalFile,"nexus-initiative-continuation"))
         fun inspect(c:Context,lane:String)=journal(c).inspect(lane)
-        private fun conditions()=Constraints.Builder().setRequiresBatteryNotLow(true)
-            .setRequiresStorageNotLow(true).build()
+        private fun conditions(lane:String)=Constraints.Builder().setRequiresBatteryNotLow(true)
+            .setRequiresStorageNotLow(true).apply{if(lane=="rating-removal")setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)}.build()
         fun ensure(c:Context){
             val manager=WorkManager.getInstance(c.applicationContext)
             val failures=mutableListOf<String>()
             for(lane in NexusInitiativeContinuation.lanes){
                 try{
                     val work=PeriodicWorkRequestBuilder<NexusInitiativeWorker>(15L,TimeUnit.MINUTES)
-                        .setInputData(workDataOf("lane" to lane)).setConstraints(conditions()).build()
+                        .setInputData(workDataOf("lane" to lane)).setConstraints(conditions(lane)).build()
                     manager.enqueueUniquePeriodicWork("nexus-initiative-periodic-$lane",ExistingPeriodicWorkPolicy.KEEP,work)
                         .result.get(30,TimeUnit.SECONDS)
                 }catch(_:Exception){failures+=lane}
@@ -130,7 +131,7 @@ internal class NexusInitiativeWorker(c:Context,p:WorkerParameters):Worker(c,p){
             require(slot in 0..1&&lane in NexusInitiativeContinuation.lanes)
             val work=OneTimeWorkRequestBuilder<NexusInitiativeWorker>()
                 .setInputData(workDataOf("lane" to lane,"continuation_slot" to slot))
-                .setConstraints(conditions()).build()
+                .setConstraints(conditions(lane)).build()
             val name=if(slot==0)"nexus-initiative-wake-$lane"else "nexus-initiative-continuation-$lane"
             return WorkManager.getInstance(c.applicationContext).enqueueUniqueWork(name,ExistingWorkPolicy.KEEP,work)
         }
@@ -143,7 +144,7 @@ internal class NexusInitiativeWorker(c:Context,p:WorkerParameters):Worker(c,p){
             val channel="nexus-autonomous-operation"
             requireNotNull(c.getSystemService(NotificationManager::class.java)).createNotificationChannel(
                 NotificationChannel(channel,"Autonomous Nexus operation",NotificationManager.IMPORTANCE_LOW))
-            val name=when(lane){"knowledge"->"Knowledge";"creative"->"Creative projects";"improvement"->"Learning and improvement";else->"Evidence"}
+            val name=when(lane){"knowledge"->"Knowledge";"creative"->"Creative projects";"improvement"->"Learning and improvement";"rating-removal"->"Low-rating automation";else->"Evidence"}
             val notification=Notification.Builder(c,channel).setSmallIcon(android.R.drawable.ic_menu_manage)
                 .setContentTitle("Asterion Nexus · $name")
                 .setContentText("Continuing verified work; yields to phone use")

@@ -45,12 +45,24 @@ object NexusArtworkCatalogBridge {
                 FgTeraboxClient.independentlyReadableScopes(app)).filter{checked==null||it in checked}
             val excluded: (String) -> List<String> = {account->StandaloneRuntime.nexusArtworkCatalogStore().duplicateExcludedPaths(account)}
             val copies=NexusLibraryDuplicateDiscovery.run(app,scopes,keepGoing,excluded)
+            val rated=StandaloneRuntime.runAutomaticArtworkRatingDeletion(app,scopes.toSet(),keepGoing){pin,proof,current->
+                val account=checkNotNull(pin.account)
+                val path=checkNotNull(pin.path)
+                val bytes=checkNotNull(pin.bytes)
+                val fsId=checkNotNull(pin.remoteId)
+                val checksum=checkNotNull(pin.checksum)
+                val uri=FgTeraboxDocumentsProvider.uriForAccountVersion(account,path,bytes,fsId.toString(),
+                    checkNotNull(pin.modified),checksum)
+                NexusCloudOperations.deleteAutomaticallyRated(app,uri,
+                    NexusCloudOperations.Remote(account,fsId,path,bytes,checksum.lowercase(java.util.Locale.ROOT)),
+                    proof,{!keepGoing()},current)
+            }
             // Separately admitted signed E08 frame observations; old image
             // editions make this branch immediately unavailable.
             val frames=NexusVideoFrameAutomation.run(app,scopes,keepGoing,excluded)
             val audio=NexusOrdinaryAcousticObservation.run(app,scopes,keepGoing,excluded)
-            val retry=listOf(copies.retryAt,frames.retryAt,audio.retryAt).filter{it>0}.minOrNull()?:0L
-            StandaloneRuntime.LibraryDuplicateSlice(copies.more||frames.more||audio.more,retry)
+            val retry=listOf(copies.retryAt,frames.retryAt,audio.retryAt,rated.retryAt).filter{it>0}.minOrNull()?:0L
+            StandaloneRuntime.LibraryDuplicateSlice(copies.more||frames.more||audio.more||rated.more,retry)
         }
         StandaloneRuntime.installNexusArtworkCatalogPreparation { keepGoing -> prepare(app, keepGoing) }
         StandaloneRuntime.installNexusArtworkCatalogReconciliationProbe { checkFrontier, keepGoing ->

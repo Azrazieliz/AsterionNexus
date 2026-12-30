@@ -118,7 +118,7 @@ internal object NexusDirectWrittenCreator {
                     JSONArray(),JSONArray(),signal)
                 val raw=p.utf8(description)
                 val source=Source(title,description,hash(raw))
-                allowance.record(source.sha,raw.size)
+                allowance.recordExact(source.sha,raw.size)
                 construct(c,pin,source,"text/plain",profile,project,signal)
             }
         }
@@ -141,7 +141,7 @@ internal object NexusDirectWrittenCreator {
                     JSONArray(),JSONArray(),signal)
                 val bytes=p.utf8(description)
                 val source=Source(title,description,hash(bytes),digest)
-                allowance.record(source.sha,bytes.size)
+                allowance.recordExact(source.sha,bytes.size)
                 current()
                 construct(c,pin,source,"text/plain",profile,project,signal,beforeCommit=::current)
             }
@@ -160,7 +160,7 @@ internal object NexusDirectWrittenCreator {
                     JSONArray(),JSONArray(),signal)
                 val text=p.canonical(plan);val raw=p.utf8(text)
                 val source=Source("Theme "+(plan.getInt("index")+1),text,hash(raw))
-                allowance.record(source.sha,raw.size)
+                allowance.recordExact(source.sha,raw.size)
                 construct(c,pin,source,"text/plain","K03",project,signal,plan,!publish,expectedResult)
             }
         }
