@@ -1248,7 +1248,7 @@ public final class FgTeraboxClient {
     /** Folder picker: small paginated metadata requests, never enumerate account. */
     public JSONObject listCloudFolders(String folder,int page)throws Exception{
         String path=safePath(folder);
-        if(page<1||page>100000)throw new IllegalArgumentException("Invalid folder page");
+        if(page<1)throw new IllegalArgumentException("Invalid folder page");
         JSONArray rows=listPage(path,page);
         JSONArray children=new JSONArray();
         for(int i=0;i<rows.length();i++){
@@ -1462,7 +1462,7 @@ public final class FgTeraboxClient {
      * the background catalogue. Keep all proof on this exact saved session. */
     public JSONArray browseDirectoryContinuation(String scope,String folder,int page,Long folderId,
             String boundary,boolean checksumBoundary,BrowsePageFingerprint fingerprint)throws Exception{
-        if(!scope.equals(fixedScope)||page<2||page>100000)
+        if(!scope.equals(fixedScope)||page<2)
             throw new IOException("Saved playback folder changed");
         String path=safePath(folder);
         requireScope(scope);
@@ -1493,7 +1493,7 @@ public final class FgTeraboxClient {
         return directoryRows(path,page,authorizedSession,false);
     }
     private JSONArray directoryRows(String path,int page,String authorizedSession,boolean probe)throws Exception {
-        if(page<1||page>100000)throw new IllegalArgumentException("Page out of range");
+        if(page<1)throw new IllegalArgumentException("Page out of range");
         Map<String,String> args=new LinkedHashMap<>();
         args.put("dir",safePath(path));args.put("page",Integer.toString(page));
         args.put("num",Integer.toString(PAGE));
@@ -1762,7 +1762,7 @@ public final class FgTeraboxClient {
         String parent=cloudParent(folder);
         Set<String> seen=new java.util.HashSet<>();
         long editedAt=directoryEditedAt(expectedScope,parent);
-        for(int page=1;page<=100000;page++){
+        for(int page=1;;page=Math.incrementExact(page)){
             if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Directory verification cancelled");
             requireScope(expectedScope);
             JSONArray rows=session==null?browseDirectoryPage(parent,page):
@@ -1776,7 +1776,6 @@ public final class FgTeraboxClient {
             }
             if(rows.length()<pageSize())throw new IOException("The reserved directory is unavailable");
         }
-        throw new IOException("Destination parent enumeration incomplete");
     }
     public boolean existingDirectory(String path)throws Exception{
         String folder=safePath(path),scope=metadataScope();
@@ -1804,7 +1803,7 @@ public final class FgTeraboxClient {
         if(parent.isEmpty())parent="/";
         Set<String> seen=new java.util.HashSet<>();
         long editedAt=directoryEditedAt(scope,parent);
-        for(int page=1;page<=64;page++){
+        for(int page=1;;page=Math.incrementExact(page)){
             if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Directory verification cancelled");
             requireScope(scope);
             // This proof needs the live parent, not a successful publish
@@ -1820,7 +1819,6 @@ public final class FgTeraboxClient {
             }
             if(rows.length()<pageSize()){requireScope(scope);return false;}
         }
-        throw new IOException("Destination parent enumeration incomplete");
     }
     private static final class Link {
         final String url;

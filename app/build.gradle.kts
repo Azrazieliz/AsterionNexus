@@ -567,7 +567,7 @@ val requireTranslationReleaseModels = tasks.register("requireTranslationReleaseM
         val revisions = linkedMapOf(
             "ja" to "1a906cfaaf7c8f4193f67f5885c082aa6dbd9d16",
             "ko" to "d9fa1ac6008242100fecb4fff9b0a5917a1be81f",
-            "zh" to "6540b5e5f5d78a277bc7de2b566362a61b772103"
+            "zh" to "9c374f0b7aca709787cea97b047bfbbd1559d177"
         )
         for ((language, revision) in revisions) {
             val model = root.resolve(language)
@@ -590,6 +590,14 @@ val requireTranslationReleaseModels = tasks.register("requireTranslationReleaseM
                     while (true) { val n = input.read(bytes); if (n < 0) break; if(n>0)md.update(bytes,0,n) }
                 }
                 val hash = md.digest().joinToString("") { "%02x".format(it) }
+                if(language=="zh")require(hash==mapOf(
+                    "encoder.onnx" to "13a94e354a9140764eb81102d77d3ec6952d796e6f113c651eeb3c3443da0386",
+                    "decoder.onnx" to "6015e31c8976659aedb06058c4dadf0f400d087a3f9830f838e68f220d79bcb6",
+                    "source.spm" to "d8f7c76ed2a5e0822be39f0a4f95a55eb19c78f4593ce609e2edbc2aea4d380a",
+                    "target.spm" to "d8f7c76ed2a5e0822be39f0a4f95a55eb19c78f4593ce609e2edbc2aea4d380a",
+                    "vocab.json" to "baafe1df0018fd2f821b34532a38ce67e44d38b63c9c671f727fe51479a72993",
+                    "config.json" to "a64d6af06e3a433f50c7ea6922d8e5427404a8534445ad2ffc68c577954aa396"
+                ).getValue(name)) { "Pinned Chinese artifact differs from independently smoked bytes: $name" }
                 require(descriptor.contains("\"$name\": \"$hash\"")) { "Translation artifact hash mismatch: $language/$name" }
             }
         }

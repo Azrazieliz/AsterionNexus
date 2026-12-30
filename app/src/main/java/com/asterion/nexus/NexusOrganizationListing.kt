@@ -69,9 +69,11 @@ internal object NexusOrganizationListing {
         }
         val count=FgTeraboxClient.pageSize()
         Seen(c).use{seen->
-            // The provider exposes 1-based pages through 100000. A full
-            // last page does not prove exhaustion or authorize an effect.
-            for(page in 1..100000){
+            // Only a genuinely exhausted provider page proves completion.
+            // Repeated entries, interruption, or a real representation limit
+            // fail closed; folder cardinality is never an artificial ceiling.
+            var page=1
+            while(true){
                 active()
                 val raw=load(page)
                 active()
@@ -83,9 +85,9 @@ internal object NexusOrganizationListing {
                     visit(page,row)
                 }
                 if(rows.size<count)return
+                page=Math.incrementExact(page)
             }
         }
-        error("Folder listing incomplete")
     }
 
     /** Small folders need no disk allocation. Larger ones spill only direct

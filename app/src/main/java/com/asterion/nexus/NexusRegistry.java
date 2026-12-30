@@ -3616,13 +3616,14 @@ public final class NexusRegistry {
     }
 
     /** Both selected originals have already been independently verified and
-     * the actual Reader's old sequence/resources are an exact prefix. Never
+     * the actual Reader's old sequence/resources have an exact retained mapping. Never
      * overwrite divergent user history or remap an unrelated legacy link. */
     boolean preserveBookAppendState(String account,long oldId,long newId,String oldSha,String newSha,
             com.openlocal.office.core.FgCloudRevision.Selection oldRev,com.openlocal.office.core.FgCloudRevision.Selection newRev,
-            int oldCount,int newCount,int mode,String operation){
+            int oldCount,int newCount,int mode,String operation,int[] positions){
         requireRatingIdentity(oldSha);requireRatingIdentity(newSha);requireRatingIdentity(operation);
-        if(oldSha.equals(newSha)||oldId==newId||oldCount<=0||newCount<=oldCount||(mode!=0&&mode!=2))return false;
+        if(oldSha.equals(newSha)||oldId==newId||oldCount<=0||newCount<=oldCount||(mode!=0&&mode!=2)||positions==null||positions.length!=oldCount)return false;
+        int previous=-1;for(int mapped:positions){if(mapped<=previous||mapped>=newCount)return false;previous=mapped;}
         RemoteLocation oldRemote=remote(account,oldId),newRemote=remote(account,newId);
         if(oldRemote==null||newRemote==null||oldRemote.pinned||!hasVerifiedCloudLocation(oldRemote)||!hasVerifiedCloudLocation(newRemote)||
                 !oldSha.equals(oldRemote.sha256)||!newSha.equals(newRemote.sha256)||oldRev.objectId!=oldId||newRev.objectId!=newId)return false;
@@ -3654,25 +3655,28 @@ public final class NexusRegistry {
             Long oldPos=null;
             try(Cursor c=db.rawQuery("SELECT position,total,selected_location,local_pin,local_receipt FROM reading_progress WHERE sha256=?",new String[]{oldSha})){
                 if(c.moveToFirst()){
-                    if(c.getInt(1)!=oldCount||c.getInt(0)>=oldCount||c.getInt(3)!=0||c.getInt(4)!=0||(!c.isNull(2)&&c.getLong(2)!=before.locationId))return false;
-                    oldPos=c.getLong(0);
+                    if(c.getInt(1)!=oldCount||c.getInt(0)<0||c.getInt(0)>=oldCount||c.getInt(3)!=0||c.getInt(4)!=0||(!c.isNull(2)&&c.getLong(2)!=before.locationId))return false;
+                    oldPos=(long)positions[c.getInt(0)];
                 }
             }
             if(oldPos!=null){
                 if(exists(db,"SELECT 1 FROM reading_progress WHERE sha256=? AND (position<>? OR total<>? OR (selected_location IS NOT NULL AND selected_location<>?))",newSha,Long.toString(oldPos),Integer.toString(newCount),Long.toString(after.locationId)))return false;
-                db.execSQL("INSERT OR IGNORE INTO reading_progress(sha256,position,total,updated_at,selected_location,local_pin,local_receipt,remaining_scroll) SELECT ?,position,?,updated_at,?,0,0,0 FROM reading_progress WHERE sha256=?",new Object[]{newSha,newCount,after.locationId,oldSha});
+                db.execSQL("INSERT OR IGNORE INTO reading_progress(sha256,position,total,updated_at,selected_location,local_pin,local_receipt,remaining_scroll) SELECT ?,?,?,updated_at,?,0,0,CASE WHEN ?=?-1 THEN remaining_scroll ELSE 0 END FROM reading_progress WHERE sha256=?",new Object[]{newSha,oldPos,newCount,after.locationId,oldPos,newCount,oldSha});
             }
             try(Cursor c=db.rawQuery("SELECT identity,position,total FROM cloud_progress WHERE scope=? AND kind='read' AND identity LIKE ?",new String[]{account,account+":"+oldId+":%"})){
                 while(c.moveToNext()){
-                    if(!NexusPlaybackHistory.sameCloudRevision(c.getString(0),oldCloud)||c.getLong(2)!=oldCount||c.getLong(1)>=oldCount)return false;
-                    if(exists(db,"SELECT 1 FROM cloud_progress WHERE scope=? AND kind='read' AND identity=? AND (position<>? OR total<>?)",account,newCloud,Long.toString(c.getLong(1)),Integer.toString(newCount)))return false;
-                    db.execSQL("INSERT OR IGNORE INTO cloud_progress(scope,kind,identity,uri,mime,name,position,total,updated_at,source_bytes,source_modified,remaining_scroll) SELECT scope,kind,?,?,mime,?,position,?,updated_at,?,?,0 FROM cloud_progress WHERE scope=? AND kind='read' AND identity=?",new Object[]{newCloud,newUri,after.displayName,newCount,newRev.size,newRev.modified,account,c.getString(0)});
+                    if(!NexusPlaybackHistory.sameCloudRevision(c.getString(0),oldCloud)||c.getLong(2)!=oldCount||c.getLong(1)<0||c.getLong(1)>=oldCount)return false;
+                    int newPosition=positions[c.getInt(1)];
+                    if(exists(db,"SELECT 1 FROM cloud_progress WHERE scope=? AND kind='read' AND identity=? AND (position<>? OR total<>?)",account,newCloud,Integer.toString(newPosition),Integer.toString(newCount)))return false;
+                    db.execSQL("INSERT OR IGNORE INTO cloud_progress(scope,kind,identity,uri,mime,name,position,total,updated_at,source_bytes,source_modified,remaining_scroll) SELECT scope,kind,?,?,mime,?,?,?,updated_at,?,?,CASE WHEN ?=?-1 THEN remaining_scroll ELSE 0 END FROM cloud_progress WHERE scope=? AND kind='read' AND identity=?",new Object[]{newCloud,newUri,after.displayName,newPosition,newCount,newRev.size,newRev.modified,newPosition,newCount,account,c.getString(0)});
                 }
             }
             Bookmark bookmark=readBookmark(db,oldSha,null),other=readBookmark(db,newSha,null);
             if(bookmark!=null){
-                if(!bookmark.available(mode,oldCount)||(other!=null&&!sameBookBookmark(bookmark,other)))return false;
-                db.execSQL("INSERT OR IGNORE INTO reader_bookmarks(sha256,chapter,fraction,updated_at) SELECT ?,chapter,fraction,updated_at FROM reader_bookmarks WHERE sha256=?",new Object[]{newSha,oldSha});
+                if(!bookmark.available(mode,oldCount))return false;
+                Bookmark remapped=new Bookmark(positions[bookmark.chapter],bookmark.fraction,bookmark.mode,bookmark.layout,positions[bookmark.anchor]);
+                if(other!=null&&!sameBookBookmark(remapped,other))return false;
+                db.execSQL("INSERT OR IGNORE INTO reader_bookmarks(sha256,chapter,fraction,updated_at) SELECT ?,?,fraction,updated_at FROM reader_bookmarks WHERE sha256=?",new Object[]{newSha,remapped.chapter,oldSha});
             }
             boolean viewports=exists(db,"SELECT 1 FROM sqlite_master WHERE type='table' AND name='reader_bookmark_viewports'");
             if(viewports){
@@ -3681,17 +3685,18 @@ public final class NexusRegistry {
                         if(!c.moveToFirst())continue;
                         Bookmark mark=new Bookmark(c.getInt(0),c.getDouble(1),c.getInt(2),c.getInt(3),c.getInt(4));
                         if(!mark.available(mode,oldCount))return false;
+                        mark=new Bookmark(positions[mark.chapter],mark.fraction,mark.mode,mark.layout,positions[mark.anchor]);
                         try(Cursor target=db.rawQuery("SELECT chapter,fraction,mode,layout,anchor FROM reader_bookmark_viewports WHERE view_key=?",new String[]{pair[1]})){
                             if(target.moveToFirst()&&!sameBookBookmark(mark,new Bookmark(target.getInt(0),target.getDouble(1),target.getInt(2),target.getInt(3),target.getInt(4))))return false;
                         }
-                        db.execSQL("INSERT OR IGNORE INTO reader_bookmark_viewports(view_key,sha256,chapter,fraction,updated_at,mode,layout,anchor) SELECT ?,?,chapter,fraction,updated_at,mode,layout,anchor FROM reader_bookmark_viewports WHERE view_key=?",new Object[]{pair[1],pair[1].startsWith("book:")?newSha:null,pair[0]});
+                        db.execSQL("INSERT OR IGNORE INTO reader_bookmark_viewports(view_key,sha256,chapter,fraction,updated_at,mode,layout,anchor) SELECT ?,?,?,fraction,updated_at,mode,layout,? FROM reader_bookmark_viewports WHERE view_key=?",new Object[]{pair[1],pair[1].startsWith("book:")?newSha:null,mark.chapter,mark.anchor,pair[0]});
                     }
                 }
             }
             // Retain original attribution and all old history. The new
             // package's lineage points to the exact predecessor SHA.
             db.execSQL("INSERT OR IGNORE INTO content_relations(output_sha,source_sha,kind,operation,created_at) VALUES(?,?,?,?,?)",new Object[]{newSha,oldSha,"book_append_supersedes",operation,System.currentTimeMillis()});
-            if(!copyBookPreferences(oldSelection,newSelection,oldCount,mode)||!copyBookPreferences(oldCloudKey,newCloudKey,oldCount,mode))return false;
+            if(!copyBookPreferences(oldSelection,newSelection,oldCount,mode,positions)||!copyBookPreferences(oldCloudKey,newCloudKey,oldCount,mode,positions))return false;
             db.setTransactionSuccessful();return true;
         }finally{db.endTransaction();helper.close();}
     }
@@ -4017,14 +4022,18 @@ public final class NexusRegistry {
     private static boolean exists(SQLiteDatabase db,String sql,String...args){try(Cursor c=db.rawQuery(sql,args)){return c.moveToFirst();}}
     private static Integer singleInt(SQLiteDatabase db,String sql,String...args){try(Cursor c=db.rawQuery(sql,args)){return c.moveToFirst()?c.getInt(0):null;}}
     private static boolean sameBookBookmark(Bookmark a,Bookmark b){return a.chapter==b.chapter&&a.fraction==b.fraction&&a.mode==b.mode&&a.layout==b.layout&&a.anchor==b.anchor;}
-    private boolean copyBookPreferences(String from,String to,int oldCount,int mode){
+    private boolean copyBookPreferences(String from,String to,int oldCount,int mode,int[] positions){
         String className=NexusReaderActivity.class.getName();String pkg=app.getPackageName();
         String name=className.startsWith(pkg+".")?className.substring(pkg.length()+1):className;
         android.content.SharedPreferences prefs=app.getSharedPreferences(name,Context.MODE_PRIVATE);
         java.util.Map<String,?> all=prefs.getAll();android.content.SharedPreferences.Editor editor=prefs.edit();
         for(String suffix:new String[]{"",":layout",":text-scale",":scroll-page",":scroll-layout",":scroll-mode",":scroll-fraction",":raster-fraction",":scroll-offset",":scroll-anchor"}){
-            Object a=all.get(from+suffix),b=all.get(to+suffix);if(a==null)continue;if(b!=null&&!a.equals(b))return false;
-            if((suffix.isEmpty()||suffix.equals(":scroll-page")||suffix.equals(":scroll-anchor"))&&(!(a instanceof Integer)||(Integer)a<0||(Integer)a>=oldCount))return false;
+            Object a=all.get(from+suffix),b=all.get(to+suffix);if(a==null)continue;
+            if(suffix.isEmpty()||suffix.equals(":scroll-page")||suffix.equals(":scroll-anchor")){
+                if(!(a instanceof Integer)||(Integer)a<0||(Integer)a>=oldCount)return false;
+                a=positions[(Integer)a];
+            }
+            if(b!=null&&!a.equals(b))return false;
             if(suffix.equals(":scroll-mode")&&(!(a instanceof Integer)||(Integer)a!=mode))return false;
             if(a instanceof Integer)editor.putInt(to+suffix,(Integer)a);else if(a instanceof Float)editor.putFloat(to+suffix,(Float)a);else return false;
         }

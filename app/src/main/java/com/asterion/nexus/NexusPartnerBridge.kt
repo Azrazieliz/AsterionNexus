@@ -35,7 +35,7 @@ object NexusPartnerBridge {
     data class Operation(val id:String,val pkg:String,val signer:String,val action:String,val sha:String,
                          val mime:String,val expires:Long,val status:String,val message:String,
                          val locationId:Long=0,val account:String="",val sourceKind:String="",val length:Long=0,
-                         val manifest:String="",val outputs:List<Output> = emptyList())
+                         val manifest:String="",val outputs:List<Output> = emptyList(),val intent:String="")
     private fun prefs(c:Context)=c.getSharedPreferences(PREF,0)
     private fun authority(pkg:String)=pkg+".asterion.bridge"
     private fun signer(c:Context,pkg:String):String{
@@ -138,7 +138,7 @@ object NexusPartnerBridge {
                     .filter{it.matches(Regex("[a-z0-9.+-]+/([a-z0-9.+-]+|\\*)"))}
                 val limit=row.optLong("max_bytes",0).coerceIn(0,128L*1024*1024*1024)
                 val contract=row.optString("contract_version")=="asterion.asset-action.v1"&&
-                    row.optBoolean("read_only_uri_grant")&&intent in setOf("asset.import","asset.reference")&&media.isNotEmpty()&&limit>0
+                    row.optBoolean("read_only_uri_grant")&&intent in setOf("asset.import","asset.reference","character.render")&&media.isNotEmpty()&&limit>0
                 add(Action(name,intent,media,limit,contract))
             }
         }.distinctBy{it.name}
@@ -160,7 +160,7 @@ object NexusPartnerBridge {
             .put("action",op.action).put("sha",op.sha).put("mime",op.mime).put("expires",op.expires)
             .put("status",op.status).put("message",op.message.take(200)).put("location",op.locationId)
             .put("account",op.account).put("source_kind",op.sourceKind).put("length",op.length)
-            .put("manifest",op.manifest).put("outputs",outputs)
+            .put("manifest",op.manifest).put("outputs",outputs).put("intent",op.intent)
         val f=receipt(c,op.id);val out=f.startWrite()
         try{out.write(j.toString().toByteArray(Charsets.UTF_8));f.finishWrite(out)}
         catch(e:Exception){f.failWrite(out);throw e}
@@ -179,7 +179,7 @@ object NexusPartnerBridge {
             j.optString("manifest"),(0 until outputs.length()).map{i->
                 val o=outputs.getJSONObject(i)
                 Output(o.getString("key"),o.getString("sha"),o.getLong("location"),o.getLong("length"),o.getString("mime"))
-            })
+            },j.optString("intent"))
     }
     private fun allReceipts(c:Context):Sequence<Operation> =
         directory(c).listFiles().orEmpty().asSequence().filter{it.name.matches(Regex("[0-9a-f-]{36}\\.json"))}
@@ -188,6 +188,25 @@ object NexusPartnerBridge {
         require(limit in 1..200)
         return allReceipts(c).take(limit).toList()
     }
+    /** A companion's verified character-render receipt is distinct from an
+     * ordinary import/reference output. Reopen only an exact card binding,
+     * a single actual GLB and an independently reverified output. Legacy
+     * receipts lacking the typed render intent are never adopted. */
+    internal fun renderedCard(c:Context,item:NexusRegistry.Item):NexusRegistry.Item?{
+        val registry=NexusRegistry(c)
+        return allReceipts(c).filter{op->
+            op.status=="VERIFIED"&&op.intent=="character.render"&&op.manifest.isNotBlank()&&
+                op.sha==item.sha256&&op.length==item.length&&op.locationId==item.locationId&&op.account==item.accountKey&&
+                op.outputs.size==1&&op.outputs.single().mime=="model/gltf-binary"
+        }.mapNotNull{op->runCatching{
+            approved(c,op.pkg,op.signer)
+            val out=op.outputs.single()
+            val model=registry.findLocation(out.locationId,out.sha)?:return@runCatching null
+            check(model.length==out.length&&model.mime==out.mime&&registry.verifyOriginal(model))
+            model
+        }.getOrNull()}.firstOrNull()
+    }
+
     fun grantUri(c:Context,id:String):Uri=Uri.parse("content://"+c.packageName+".library/grant/"+id)
     /** Provider validates the lease on every new query/open, even if Android
      * still holds a stale URI grant after an app crash or reboot. */
@@ -282,6 +301,11 @@ object NexusPartnerBridge {
             ReturnRef(uri,sha,mime,length,digest(location+"\n"+sha))
         }.sortedBy{it.key}
         require(returned.map{it.uri.toString()}.distinct().size==returned.size){"Duplicate output URI"}
+        if(op.intent=="character.render"){
+            require(returned.size==1&&returned.single().mime=="model/gltf-binary"){
+                "Character renderer must return one self-contained GLB with the complete character"
+            }
+        }
         val identity=JSONArray()
         returned.forEach{identity.put(JSONArray().put(it.key).put(it.sha).put(it.mime).put(it.length))}
         val manifest=digest(JSONArray().put(identity).put(JSONArray(ids.sorted())).toString())
@@ -346,7 +370,7 @@ object NexusPartnerBridge {
         val op=synchronized(this){
             approved(c,partner.pkg,partner.signer)
             val recorded=persist(c,Operation(id,partner.pkg,partner.signer,action.name,item.sha256,item.mime,expires,"SUBMITTED","",
-                item.locationId,item.accountKey,item.sourceKind,item.length))
+                item.locationId,item.accountKey,item.sourceKind,item.length,intent=action.intent))
             inFlight.add(id)
             recorded
         }

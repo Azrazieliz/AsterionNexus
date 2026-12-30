@@ -181,7 +181,12 @@ class NexusGltfActivity : Activity() {
             }
         }
         header.addView(inspect)
-        header.addView(Button(this).apply{text="Details";NexusViewRoles.action(this);setOnClickListener{NexusFileDetails.show(this@NexusGltfActivity,uri,intent.type,name)}})
+        header.addView(Button(this).apply{
+            text="Rating";NexusViewRoles.action(this);setOnClickListener{
+                val card=intent.getStringExtra("nexus_card_source")?.let(Uri::parse)
+                NexusFileDetails.showRating(this@NexusGltfActivity,card?:uri,if(card!=null)"image/png" else intent.type,name)
+            }
+        })
         chrome.addView(header)
         status=TextView(this).apply{text="Reading model…";setTextColor(NexusViewRoles.MUTED);val d=NexusViewRoles.dp(this,12);setPadding(d,d/2,d,d/2)}
         chrome.addView(status)
@@ -310,6 +315,19 @@ class NexusGltfActivity : Activity() {
                 val glb=direct?.buffer?:ByteBuffer.wrap(checkNotNull(bytes))
                 signal.throwIfCanceled()
                 val document=NexusGltfAdmission.inspectForViewer(glb,budget.sourceBytes,budget.metadataBytes,budget.renderBytes)
+                if(intent.hasExtra("nexus_card_source")){
+                    // A companion character export must contain an actual
+                    // skinned/materialized 3D scene, not a PNG plane or an
+                    // unrigged thumbnail model. Structural admission has
+                    // already checked all referenced buffers and accessors.
+                    val model=document.json()
+                    require((model.optJSONArray("skins")?.length()?:0)>0&&
+                        (model.optJSONArray("meshes")?.length()?:0)>0&&
+                        (model.optJSONArray("materials")?.length()?:0)>0&&
+                        (model.optJSONArray("images")?.length()?:0)>0){
+                        "Returned character model lacks a complete rig or materials"
+                    }
+                }
                 val report=NexusGltfSurvey.read(document,glb,signal,budget.renderBytes)
                 val mmd=document.json().optJSONObject("extras")?.optJSONObject("nexusMmd")
                 val digest=direct?.sha?:NexusCorpusProtocol.hex(java.security.MessageDigest.getInstance("SHA-256").digest(checkNotNull(bytes)))

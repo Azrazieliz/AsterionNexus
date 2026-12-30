@@ -17,7 +17,7 @@ import com.asterion.nexus.NexusDownloadV11Contract.Work
 import com.asterion.nexus.NexusDownloadV11Contract.Output
 import com.asterion.nexus.NexusDownloadV11Contract.Receipt
 
-/** Verified append-only editions. Until the new package, exact Reader prefix,
+/** Verified expanded editions. Until the new package, exact Reader mapping,
  * metadata migration and replacement journal are all durable, the prior
  * remote original remains untouched. */
 internal object NexusDownloadV11BookReplacement {
@@ -57,13 +57,29 @@ internal object NexusDownloadV11BookReplacement {
         }
         return Roster(reading,rows,if(epub)0 else 2)
     }
-    /** Only our generated root navigation can change in an append. Other
-     * assets, chapter content, styles and original resource bytes must stay
-     * exact, and the actual Reader sequence must be a strict prefix. */
-    private fun append(old:Roster,new:Roster,generated:Boolean,firstVolumePrefix:String):Boolean{
-        if(old.mode!=new.mode||old.reading.size>=new.reading.size||new.reading.take(old.reading.size)!=old.reading.map{it.copy(path=firstVolumePrefix+it.path)})return false
+    /** Preserve each previous reading position, including when a missing
+     * chapter/page was inserted before it. Written members require exact
+     * path and bytes (relative asset links remain authoritative). Illustrated
+     * pages may move to new ordinal names only by unambiguous exact bytes;
+     * repeated indistinguishable pages must not be assigned guesses.
+     * Every retained resource is checked before retirement is admitted. */
+    private fun expanded(old:Roster,new:Roster,generated:Boolean,firstVolumePrefix:String):IntArray?{
+        if(old.mode!=new.mode||old.reading.size>=new.reading.size)return null
+        val pathIndex=new.reading.withIndex().groupBy{it.value.path}
+        val proofIndex=if(old.mode==2)new.reading.withIndex().groupBy{it.value.proof} else emptyMap()
+        val oldReadingPaths=old.reading.map{it.path}.toHashSet()
         val changing=if(old.mode==0&&generated&&firstVolumePrefix.isEmpty())setOf("package.opf","nav.xhtml")else emptySet()
-        return old.entries.all{(path,proof)->path in changing||new.entries[firstVolumePrefix+path]==proof}
+        if(!old.entries.all{(path,proof)->path in changing||old.mode==2&&path in oldReadingPaths||new.entries[firstVolumePrefix+path]==proof})return null
+        val positions=IntArray(old.reading.size)
+        var previous=-1
+        for((i,member) in old.reading.withIndex()){
+            val relocated=member.copy(path=firstVolumePrefix+member.path)
+            val named=pathIndex[relocated.path]?.singleOrNull()?.index?.takeIf{new.reading[it]==relocated}
+            val target=named?:if(old.mode==2)proofIndex[member.proof]?.singleOrNull()?.index else null
+            if(target==null||target<=previous||new.reading[target].proof!=member.proof||new.reading[target].semantics!=member.semantics)return null
+            positions[i]=target;previous=target
+        }
+        return positions
     }
     fun prepare(c:Context,store:NexusDownloadV11Store,w:Work,output:Output,files:Map<String,File>,hashes:Map<File,String>,dir:File,stop:()->Boolean,retainedPages:Map<String,NexusDownloadV11Specialist.RetainedBookPage> = emptyMap(),
                 derived:Map<String,NexusDownloadV11Specialist.RetainedEnglishChapter> = emptyMap()):Output{
@@ -122,10 +138,10 @@ internal object NexusDownloadV11BookReplacement {
             val firstFile=first?.let{files[it.id]}
             val firstPrefix=if(generatedJoin&&!generated&&old.memberIds.size==1&&first!=null&&firstFile!=null&&
                 first.id==old.memberIds.single()&&firstFile.length()==old.receipt.bytes&&hashes[firstFile.canonicalFile]==old.receipt.sha256)"volumes/00001/" else ""
-            if(!append(prior,actual,generated,firstPrefix))return prepared.copy(metadata=meta.put("bookReplacementHold","No exact append-only Reader and resource prefix").toString())
+            val positions=expanded(prior,actual,generated,firstPrefix)?:return prepared.copy(metadata=meta.put("bookReplacementHold","No exact retained Reader position and resource mapping").toString())
             val row=JSONObject().put("state","prepared").put("work",w.id).put("identity",w.identity).put("edition",w.edition)
                 .put("old",receipt(old.receipt)).put("newSha",sha).put("newBytes",bytes).put("oldCount",prior.reading.size).put("newCount",actual.reading.size)
-                .put("mode",actual.mode).put("oldReadingDigest",digest(prior.reading.joinToString("\n"){it.seal()})).put("newReadingDigest",digest(actual.reading.joinToString("\n"){it.seal()}))
+                .put("mode",actual.mode).put("oldToNewReaderPositions",JSONArray(positions.toList())).put("oldReadingDigest",digest(prior.reading.joinToString("\n"){it.seal()})).put("newReadingDigest",digest(actual.reading.joinToString("\n"){it.seal()}))
                 .put("resourcePrefix",true).put("initialVolumeNamespace",firstPrefix).put("oldReaderRoster",JSONArray(prior.reading.map{it.seal()})).put("newReaderRoster",JSONArray(actual.reading.map{it.seal()}))
                 .put("oldArchiveMembers",JSONObject(prior.entries)).put("newArchiveMembers",JSONObject(actual.entries))
                 .put("oldSourceMembers",JSONArray(old.memberIds)).put("newSourceRoster",source)
@@ -221,7 +237,12 @@ internal object NexusDownloadV11BookReplacement {
                 if(step!=NexusDownloadV11RetirementRecovery.Step.INSPECT_EXACT_OLD&&step!=NexusDownloadV11RetirementRecovery.Step.CONFIRM_REQUEST_ABSENCE)return@withFolderLocks
                 if(!store.canRetireBookPredecessor(work,old,newer))return@withFolderLocks
                 if(NexusReaderActivity.bookReaderActive())return@withFolderLocks
-                if(!reg.preserveBookAppendState(old.account,old.remoteId,newer.remoteId,old.sha256,newer.sha256,revision,newPin.qualifiedRevision(),j.getInt("oldCount"),j.getInt("newCount"),j.getInt("mode"),key)){
+                val exclusive=com.openlocal.office.core.FgActiveOriginalUse.tryDelete(c,old.account,path,old.remoteId)
+                    ?:return@withFolderLocks
+                exclusive.use{
+                val priorPositions=j.optJSONArray("oldToNewReaderPositions")
+                val positions=if(priorPositions==null)IntArray(j.getInt("oldCount")){it}else IntArray(priorPositions.length()){priorPositions.getInt(it)}
+                if(!reg.preserveBookAppendState(old.account,old.remoteId,newer.remoteId,old.sha256,newer.sha256,revision,newPin.qualifiedRevision(),j.getInt("oldCount"),j.getInt("newCount"),j.getInt("mode"),key,positions)){
                     // A request already in flight cannot be called a held
                     // untouched original; retain its journal for absence.
                     if(step==NexusDownloadV11RetirementRecovery.Step.INSPECT_EXACT_OLD){j.put("state","held").put("reason","Reader state or related original cannot safely be transferred");save(c,key,j)}
@@ -234,6 +255,7 @@ internal object NexusDownloadV11BookReplacement {
                 j.put("state","delete-accepted");save(c,key,j)
                 if(!cloud.confirmedPathAbsent(old.account,path))return@withFolderLocks
                 val result=recovery.observeAbsence(j,path,System.currentTimeMillis());save(c,key,j);finishLocal(result)
+                }
             }finally{store.releaseBookRetirement(work,old,newer)}
         }
     }

@@ -946,9 +946,9 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 db.execSQL("DELETE FROM scan_seen WHERE scope=? AND generation=? AND parent=?",
                     new Object[]{scope,generation,task.path});
             }else{
-                if(task.page>=100000)throw new IncompleteListing();
+                if(task.page==Integer.MAX_VALUE)throw new IncompleteListing();
                 db.execSQL("UPDATE pending SET page=?,attempts=0,retry_at=0,error=NULL WHERE scope=? AND generation=? AND path=?",
-                    new Object[]{task.page+1,scope,generation,task.path});
+                    new Object[]{Math.incrementExact(task.page),scope,generation,task.path});
             }
             db.execSQL("UPDATE accounts SET indexed=indexed+?,error=? WHERE scope=? AND building=?",
                 new Object[]{inserted,deferredPageMessage(db,scope,generation),scope,generation});
@@ -2494,6 +2494,35 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             this.rows=java.util.Collections.unmodifiableList(rows);
             this.nextAfter=nextAfter;this.generation=generation;this.directoryRevision=directoryRevision;
         }
+    }
+    /** Exact same-folder stem candidates from the retained catalogue. No
+     * request for another listing or original is required to discover sidecars.
+     * Each admitted URI still carries a complete revision and is checked at read. */
+    public List<HomeMedia> subtitleSiblings(String directory,String stem)throws java.io.IOException{
+        if(stem==null||stem.isEmpty()||directory==null||!directory.startsWith("/"))return java.util.Collections.emptyList();
+        String scope=connectedScope();
+        if(scope.isEmpty())return java.util.Collections.emptyList();
+        cloud.requireScope(scope);
+        SQLiteDatabase db=getReadableDatabase();
+        State before=state(db,scope);
+        int gen=before.active>0?before.active:before.building;
+        if(gen<=0)return java.util.Collections.emptyList();
+        ArrayList<HomeMedia> rows=new ArrayList<>();
+        String prefix=stem+".";
+        try(Cursor c=db.rawQuery("SELECT path,name,kind,size,modified,fs_id,parent,listing_page,checksum FROM objects "+
+            "WHERE scope=? AND generation=? AND parent=? AND substr(name,1,?)=? COLLATE NOCASE "+
+            "AND (lower(name) LIKE '%.srt' OR lower(name) LIKE '%.ass' OR lower(name) LIKE '%.ssa' "+
+            "OR lower(name) LIKE '%.vtt' OR lower(name) LIKE '%.ttml') ORDER BY path",
+            new String[]{scope,Integer.toString(gen),directory,Integer.toString(prefix.length()),prefix})){
+            while(c.moveToNext()){
+                if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Subtitle discovery interrupted");
+                rows.add(new HomeMedia(scope,c));
+            }
+        }
+        cloud.requireScope(scope);
+        State latest=state(db,scope);
+        if((latest.active>0?latest.active:latest.building)!=gen)throw new java.io.IOException("Subtitle catalogue changed");
+        return rows;
     }
     public RetainedDirectoryPage retainedDirectoryPage(String directory,String after,int limit,
                                                         int expectedGeneration)throws java.io.IOException{

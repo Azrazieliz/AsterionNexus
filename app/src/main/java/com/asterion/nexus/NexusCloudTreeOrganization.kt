@@ -94,7 +94,8 @@ internal object NexusCloudTreeOrganization {
         active(stop,client,scope)
         check(client.directoryIdentity(scope,directory)==id){"Folder identity changed"}
         val result=ArrayList<Child>();val paths=HashSet<String>();val ids=HashSet<Long>()
-        for(page in 1..100000){
+        var page=1
+        while(true){
             active(stop,client,scope)
             val rows=client.listPage(directory,page)
             for(i in 0 until rows.length()){
@@ -110,8 +111,10 @@ internal object NexusCloudTreeOrganization {
                 active(stop,client,scope);check(client.directoryIdentity(scope,directory)==id){"Folder identity changed"}
                 return result
             }
+            // The provider page index has a real integer representation;
+            // this is not a content or number-of-files policy.
+            page=Math.incrementExact(page)
         }
-        error("Folder listing incomplete")
     }
     internal fun locate(c:Context,client:FgTeraboxClient,scope:String,path:String,stop:AtomicBoolean,
                         parentId:Long?=null,refresh:Boolean=false,allowed:()->Boolean={true}):Child?{
@@ -329,6 +332,14 @@ internal object NexusCloudTreeOrganization {
         val destinationId=client.directoryIdentity(scope,destination)
         return NexusPublicationLock.withFolderLocks(c.filesDir,scope,locks(pick.path,target,before),stop::get){
             active(stop,client,scope)
+            val exclusive=ArrayList<com.openlocal.office.core.FgActiveOriginalUse.Lease>()
+            try{
+                if(!copy)for(node in before.filterNot{it.folder}.sortedBy{it.id}){
+                    active(stop,client,scope)
+                    val path=crossPath(pick.path,node.relative)
+                    exclusive.add(com.openlocal.office.core.FgActiveOriginalUse.tryDelete(c,scope,path,node.id)
+                        ?:error("An original is in use; close it before moving the selection"))
+                }
             check(!conflicts(c,scope,listOf(pick.path,target))){"Reconcile the affected operation in cloud organization history first"}
             val current=locate(c,client,scope,pick.path,stop)?:error("Selected item unavailable")
             check(sameTree(before,snapshot(client,scope,current,false,stop),false)){"Selected tree changed"}
@@ -350,6 +361,7 @@ internal object NexusCloudTreeOrganization {
                 j.put("state","UNKNOWN").put("error",e.message.orEmpty().take(240));write(c,j)
             }
             reconcileLocked(c,j,client,stop,false)
+            }finally{exclusive.asReversed().forEach{it.close()}}
         }
     }
     internal fun crossPath(root:String,relative:String):String=if(relative.isEmpty())root else root+"/"+relative
@@ -553,6 +565,49 @@ internal object NexusCloudTreeOrganization {
         val moved=locate(c,dest,destinationScope,output,stop)?:throw failure?:IOException("Copied stage move is not verified")
         return finish(moved)
     }
+    /** Both source and destination were independently streamed and their
+     * exact current revisions compared. Register both locations against the
+     * proven content identity before confirming Copy; source-only ratings,
+     * relationships and retained reading state need not wait for a later scan.
+     * Linked 3D dependencies can vary by folder, so never alias their pixels. */
+    private fun noteCopy(c:Context,client:FgTeraboxClient,scope:String,source:String,target:String,
+                         originals:List<Node>,copies:List<Node>,stop:AtomicBoolean){
+        val registry=NexusRegistry(c);val destination=copies.associateBy{it.relative}
+        for(old in originals.filterNot{it.folder}){
+            active(stop,client,scope)
+            val next=checkNotNull(destination[old.relative])
+            val from=crossPath(source,old.relative);val to=crossPath(target,old.relative)
+            check(old.sha==next.sha&&old.bytes==next.bytes&&old.sha.matches(Regex("[0-9a-f]{64}")))
+            // Some providers omit a verifiable checksum. The SHA equality
+            // still proves the copy, but cannot create a signed remote binding
+            // with an invented checksum. Ordinary index recovery can enrich it.
+            if(old.bytes<=0L||old.md5.isEmpty()||next.md5.isEmpty()||old.md5!=next.md5)continue
+            val priorName=from.substringAfterLast('/');val newName=to.substringAfterLast('/')
+            val mime=FgTeraboxClient.mime(priorName)
+            registry.registerVerifiedRemote(old.sha,scope,old.id,from,old.bytes,old.md5,mime,priorName)
+            registry.registerVerifiedRemote(next.sha,scope,next.id,to,next.bytes,next.md5,mime,newName)
+            registry.resolveCloudObjectRating(scope,old.id,old.bytes,old.modified,old.md5,old.sha)
+            registry.resolveCloudObjectRating(scope,next.id,next.bytes,next.modified,next.md5,next.sha)
+            val previous=NexusCloudPreviewSource(scope,from,priorName,old.bytes,old.modified,old.id.toString(),old.md5,
+                NexusFolderPolicy.visible("Books",from,mime,false))
+            val current=NexusCloudPreviewSource(scope,to,newName,next.bytes,next.modified,next.id.toString(),next.md5,
+                NexusFolderPolicy.visible("Books",to,mime,false))
+            if(!previous.linkedModel&&!current.linkedModel&&previous.kind==current.kind){
+                // Local cache reuse is opportunistic; the authoritative
+                // automatic producer still owns a missing/failed preview.
+                runCatching{
+                    com.openlocal.office.core.FgDerivedPreviewCache.copyVerifiedDurable(c,previous.key,current.key)
+                    if(previous.audioSignalKey!=null&&current.audioSignalKey!=null)
+                        com.openlocal.office.core.FgDerivedPreviewCache.copyVerifiedDurable(c,previous.audioSignalKey,current.audioSignalKey)
+                }.onFailure{if(it is InterruptedIOException||it is InterruptedException)throw it}
+            }
+        }
+        // Update only the copied folder and affected parent; the ordinary
+        // persistent index will incrementally visit the new descendants.
+        client.refreshDirectoryPage(parent(target),1)
+        NexusLibraryInventoryJob.scheduleContinuation(c)
+    }
+
     private fun reconcileLocked(c:Context,j:JSONObject,client:FgTeraboxClient,stop:AtomicBoolean,undo:Boolean):JSONObject{
         val scope=j.getString("scope");val copy=j.getBoolean("copy");val rows=nodes(j)
         val from=j.getString(if(undo)"target" else "source");val to=j.getString(if(undo)"source" else "target")
@@ -573,6 +628,7 @@ internal object NexusCloudTreeOrganization {
                 check(original!=null){"Original unavailable after copy"}
                 val retained=snapshot(client,scope,original,true,stop)
                 check(sameTree(rows,retained,false)&&rows.map{it.relative to it.sha}==retained.map{it.relative to it.sha}){"Source changed during copy"}
+                noteCopy(c,client,scope,from,to,retained,destinationRows,stop)
             }else{
                 check(original==null){"Original location is still occupied; reconcile before retry"}
                 note(c,client,scope,from,to,rows)

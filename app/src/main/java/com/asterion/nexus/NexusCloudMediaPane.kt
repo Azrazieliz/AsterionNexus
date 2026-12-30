@@ -504,6 +504,7 @@ internal fun NexusCloudMediaPane(
                                         val first=retainedPage(index,"",0)
                                             ?:throw java.io.IOException("Retained directory unavailable")
                                         if(!refresh&&first.generation==savedCursor.generation&&first.directoryRevision==savedCursor.revision&&
+                                            (defaultView||first.nextAfter==savedCursor.after)&&
                                             id !in directory.errors&&id !in directory.refreshErrors)return@runInterruptible emptyList()
                                         val pages=mutableListOf(first)
                                         while(pages.size<loaded&&pages.last().nextAfter!=null){

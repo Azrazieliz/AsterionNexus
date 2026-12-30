@@ -255,6 +255,7 @@ public final class NexusRounderPlaybackActivity extends Activity {
         progressIO.execute(()->{
             try{
                 NexusPlaybackHistory.Opened opened=NexusPlaybackHistory.resolve(app,item,restoredRevision);
+                var subtitles=com.openlocal.office.core.FgVideoSubtitles.discover(app,opened.playbackUri());
                 handler.post(()->{
                     if(request!=openingGeneration||isFinishing()||isDestroyed())return;
                     openedBinding=opened.binding();
@@ -273,7 +274,7 @@ public final class NexusRounderPlaybackActivity extends Activity {
                             }
                             NexusFileDetails.show(this,file.uri(),file.mime(),file.title());
                         },Math.max(0L,offset),
-                        hasQueueNavigation()?this::continueAfterEnd:null,resumed&&initiallyPlaying,opened.deviceTracks());
+                        hasQueueNavigation()?this::continueAfterEnd:null,resumed&&initiallyPlaying,opened.deviceTracks(),subtitles);
                     player.includeSourceLookup(startedAt);
                     if(item.mime().startsWith("audio/")){
                         final var binding=opened.binding();

@@ -1,13 +1,11 @@
 package com.asterion.nexus
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Context
 import android.net.Uri
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
-import android.text.format.Formatter
 import android.util.LruCache
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -21,10 +19,10 @@ import androidx.compose.ui.unit.sp
 import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import com.openlocal.office.core.KoikatsuCards
+import com.openlocal.office.core.KoikatsuCardData
 import java.io.EOFException
 import java.io.IOException
 import java.io.InterruptedIOException
-import java.util.concurrent.Executors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -37,25 +35,37 @@ internal object NexusCardMarker {
     const val ACTION="Inspect PNG and character data"
     fun possible(mime:String,name:String)=mime.equals("image/png",true)||
         name.endsWith(".png",true)&&mime.substringBefore('/')=="image"
-    private data class Reading(val evidence:KoikatsuCards.Evidence?,val bytes:Long,val uri:Uri,
-                               val observation:NexusObservedDeviceImage?=null)
+    internal data class Reading(val evidence:KoikatsuCards.Evidence?,val bytes:Long,val uri:Uri,
+                               val observation:NexusObservedDeviceImage?=null,
+                               val card:KoikatsuCardData.Card?=null,val decodeError:String?=null)
+    private data class Inspection(val evidence:KoikatsuCards.Evidence?,
+                                  val card:KoikatsuCardData.Card?=null,val failure:String?=null)
+    private fun inspectRanges(size:Long,source:KoikatsuCards.OriginalRange,automatic:Boolean):Inspection{
+        val evidence=KoikatsuCards.inspect(size,source)
+        if(automatic||evidence==null)return Inspection(evidence)
+        return try{
+            Inspection(evidence,KoikatsuCardData.read(size,source,evidence))
+        }catch(e:IOException){
+            if(e is InterruptedIOException)throw e
+            Inspection(evidence,failure=e.message?:"Unsupported character payload")
+        }
+    }
     private val markers=LruCache<String,Reading>(512)
-    private val worker=Executors.newSingleThreadExecutor()
     private val visible=Dispatchers.IO.limitedParallelism(2)
     private fun checkActive(){
         if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Inspection stopped")
     }
 
-    private fun ranges(context:Context,uri:Uri,size:Long,automatic:Boolean):KoikatsuCards.Evidence?{
+    private fun ranges(context:Context,uri:Uri,size:Long,automatic:Boolean):Inspection{
         if(size<0){
             check(!automatic)
-            return KoikatsuCards.inspect(context,uri)
+            return Inspection(KoikatsuCards.inspect(context,uri),failure="Original must expose exact seekable character data")
         }
         try{
             val source=context.contentResolver.openAssetFileDescriptor(uri,"r")?:throw IOException("Original unavailable")
             source.use{fd->
                 check(fd.length<0L||fd.length==size)
-                return KoikatsuCards.inspect(size){offset,count->
+                return inspectRanges(size,KoikatsuCards.OriginalRange{offset,count->
                     require(offset>=0&&count>0&&offset<=size-count)
                     val buffer=ByteArray(count)
                     var used=0
@@ -67,16 +77,16 @@ internal object NexusCardMarker {
                         used+=n
                     }
                     buffer
-                }
+                },automatic)
             }
-        }catch(failure:IOException){
+        }catch(failure:Exception){
             // Do not turn a scrolling thumbnail into a full pipe transfer.
-            if(automatic||(failure.cause as? ErrnoException)?.errno!=OsConstants.ESPIPE)throw failure
-            return KoikatsuCards.inspect(context,uri)
+            if(automatic||((failure as? ErrnoException)?:failure.cause as? ErrnoException)?.errno!=OsConstants.ESPIPE)throw failure
+            return Inspection(KoikatsuCards.inspect(context,uri),failure="Original must expose exact seekable character data")
         }
     }
 
-    private fun inspect(c:Context,uri:Uri,listing:NexusObservedDeviceImage?,
+    internal fun inspect(c:Context,uri:Uri,listing:NexusObservedDeviceImage?,
                         automatic:Boolean,expected:NexusCloudOperations.Remote?=null):Reading{
         checkActive()
         if(uri.authority==FgTeraboxDocumentsProvider.AUTHORITY){
@@ -97,16 +107,16 @@ internal object NexusCardMarker {
                 return bound
             }
             val selected=if(automatic)requireNotNull(requested) else refresh().revision
-            val evidence=KoikatsuCards.inspect(file.size){offset,count->
+            val inspected=inspectRanges(file.size,KoikatsuCards.OriginalRange{offset,count->
                 checkActive()
                 client.requireScope(file.scope)
                 client.readRange(file.path,offset,count,file.size,selected)
-            }
+            },automatic)
             if(!automatic)refresh()
             client.requireScope(file.scope)
             val uriPin=if(requested!=null)uri else FgTeraboxDocumentsProvider.uriForAccountVersion(
                 file.scope,file.path,file.size,selected.objectId.toString(),selected.modified)
-            return Reading(evidence,file.size,uriPin).also{if(requested!=null)markers.put(key,it)}
+            return Reading(inspected.evidence,file.size,uriPin,card=inspected.card,decodeError=inspected.failure).also{if(requested!=null)markers.put(key,it)}
         }
         if(uri.authority==c.packageName+".library"){
             val item=NexusLibraryProvider.selectedOriginal(c,uri)
@@ -118,12 +128,12 @@ internal object NexusCardMarker {
                     !NexusRegistry(c).localPresent(item))throw IOException("Use explicit inspection")
                 markers.get(key)?.let{return it}
             }
-            val evidence=ranges(c,uri,item.length,automatic)
+            val inspected=ranges(c,uri,item.length,automatic)
             val after=NexusLibraryProvider.selectedOriginal(c,uri)
             check(after.locationId==item.locationId&&after.accountKey==item.accountKey&&after.sha256==item.sha256&&
                 after.length==item.length)
             val exact=if(uri.getQueryParameter("location")==null)NexusLibraryProvider.uriForItem(c,item) else uri
-            return Reading(evidence,item.length,exact).also{markers.put(key,it)}
+            return Reading(inspected.evidence,item.length,exact,card=inspected.card,decodeError=inspected.failure).also{markers.put(key,it)}
         }
         val observed=NexusDeviceRevision.observe(c,uri)
         val revision=observed?.revision(uri)
@@ -135,18 +145,18 @@ internal object NexusCardMarker {
             markers.get(key)?.let{return it}
         }
         val size=observed?.size()?:-1L
-        val evidence=ranges(c,uri,size,automatic)
+        val inspected=ranges(c,uri,size,automatic)
         val after=NexusDeviceRevision.observe(c,uri)
         check(pin.admit(after?.size(),after?.modified()))
         if(automatic)check(NexusDeviceOrganization.treeFor(c,uri)!=null)
-        return Reading(evidence,size,uri,observed?.let{NexusObservedDeviceImage(it.size()?:-1L,it.modified()?:0L)}).also{if(key!=null)markers.put(key,it)}
+        return Reading(inspected.evidence,size,uri,observed?.let{NexusObservedDeviceImage(it.size()?:-1L,it.modified()?:0L)},inspected.card,inspected.failure).also{if(key!=null)markers.put(key,it)}
     }
 
     /** Failure is not evidence of an ordinary image. No registration when
      * the original cannot be checked against the selected source. */
     fun requireArtwork(c:Context,uri:Uri,expected:NexusCloudOperations.Remote?){
         val checked=inspect(c,uri,null,false,expected)
-        require(checked.evidence==null){"Character data follows the PNG. Use File actions → Inspect PNG and character data."}
+        require(checked.evidence==null){"Character data follows the PNG. Open the character from Gallery."}
     }
 
     @Composable fun present(uri:Uri,listing:NexusObservedDeviceImage?=null):Boolean{
@@ -169,54 +179,10 @@ internal object NexusCardMarker {
     }
 
     fun show(a:Activity,uri:Uri,title:String,listing:NexusObservedDeviceImage?){
-        val dialog=AlertDialog.Builder(a).setTitle("Inspect original PNG").setMessage("Reading the PNG boundary and appended data…")
-            .setNegativeButton("Cancel",null).create()
-        dialog.show()
-        val job=worker.submit{
-            val result=runCatching{inspect(a.applicationContext,uri,listing,false)}
-            a.runOnUiThread{
-                if(!dialog.isShowing||a.isDestroyed||a.isFinishing)return@runOnUiThread
-                dialog.dismiss()
-                val reading=result.getOrNull()
-                val info=reading?.evidence
-                val review=AlertDialog.Builder(a).setTitle(when{
-                    reading==null->"Could not verify this PNG"
-                    info==null->"No character marker found"
-                    else->"Koikatsu marker found"
-                }).setNegativeButton("Close",null)
-                when{
-                    reading==null->review.setMessage("The original was unavailable, changed or could not be read within the inspection window. Check access and reopen the original.")
-                    info==null->review.setMessage(title+"\n\nNo supported post-PNG character signature was found.")
-                    else->{
-                        val partner=NexusArchiveOperation.available(a,reading.uri)&&!NexusLibraryProvider.retainedPin(a,reading.uri)||
-                            reading.uri.authority==FgTeraboxDocumentsProvider.AUTHORITY
-                        review.setMessage(buildString{
-                            append(title).append("\n\nPNG portrait · ").append(Formatter.formatFileSize(a,info.pngBytes))
-                            if(reading.bytes>=info.pngBytes)append("\nAppended · ").append(Formatter.formatFileSize(a,reading.bytes-info.pngBytes))
-                            append("\nMarker · ").append(info.marker)
-                            append("\n\nThe preview is the original PNG, not a rendered mesh. A marker alone does not establish that a game can load it.")
-                            if(!partner)append("\n\nSpecialist access requires a verified Library location or the connected cloud original.")
-                        })
-                        if(partner)review.setNeutralButton("Specialists"){_,_->
-                            NexusPartnerActions.show(a,reading.uri,title,"image/png")
-                        }
-                    }
-                }
-                if(reading!=null)review.setPositiveButton("Open original"){_,_->
-                    runCatching{
-                        val original=android.content.Intent(a,NexusImageViewerActivity::class.java)
-                            .setDataAndType(reading.uri,"image/png").putExtra("title",title)
-                        reading.observation?.let{
-                            original.putExtra("observed_bytes",it.bytes).putExtra("observed_modified",it.modified)
-                        }
-                        a.startActivity(original)
-                    }.onFailure{
-                        android.widget.Toast.makeText(a,"Reopen this original from its folder.",android.widget.Toast.LENGTH_LONG).show()
-                    }
-                }
-                review.show()
-            }
-        }
-        dialog.setOnDismissListener{if(!job.isDone)job.cancel(true)}
+        val open=android.content.Intent(a,NexusCardOpenActivity::class.java)
+            .setDataAndType(uri,"image/png").putExtra("title",title)
+            .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        listing?.let{open.putExtra("observed_bytes",it.bytes).putExtra("observed_modified",it.modified)}
+        a.startActivity(open)
     }
 }

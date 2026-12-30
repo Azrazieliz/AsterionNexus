@@ -36,14 +36,19 @@ internal object NexusDownloadV11MediaReplacement {
         // private retirement journal or award itself verified ownership.
         val clean=JSONObject(raw.metadata);for(key in listOf("mediaEditionCandidate","mediaSingleWork","mediaSource","mediaWork","mediaIdentity","mediaEdition","mediaEarlierSha","mediaEarlierWork","mediaEarlierMember","mediaReplacementJournal","mediaPredecessorWork","mediaEditionHold"))clean.remove(key)
         val output=raw.copy(metadata=clean.toString())
-        val raster=w.module in setOf("Artworks","Cosplays")&&w.members.singleOrNull()?.mime in setOf("image/png","image/webp")&&w.members.singleOrNull()?.mime==output.mime
-        val video=w.module in videoModules&&w.members.singleOrNull()?.mime?.startsWith("video/")==true&&output.mime=="video/mp4"
-        val audio=w.module=="Audio"&&w.members.singleOrNull()?.mime in (flacMime+waveMime)&&output.mime in flacMime
-        val packetAudio=w.module=="Audio"&&w.members.singleOrNull()?.mime in m4aMime&&output.mime in m4aMime
-        if(w.module !in eligibleModules||w.module!=output.module||!w.completeInventory||w.members.size!=1||output.memberIds!=listOf(w.members.single().id)||
+        // A work can contain many independent illustrations, audio tracks
+        // or clips. An independently published output may replace only
+        // the exact member it represents, never the whole work or its
+        // other parts. Bundled/mixed outputs are not proof of equivalence.
+        val member=output.memberIds.singleOrNull()?.let{id->w.members.singleOrNull{it.id==id}}?:return output
+        val raster=w.module in setOf("Artworks","Cosplays")&&member.mime in setOf("image/png","image/webp")&&member.mime==output.mime
+        val video=w.module in videoModules&&member.mime.startsWith("video/")&&output.mime=="video/mp4"
+        val audio=w.module=="Audio"&&member.mime in (flacMime+waveMime)&&output.mime in flacMime
+        val packetAudio=w.module=="Audio"&&member.mime in m4aMime&&output.mime in m4aMime
+        if(w.module !in eligibleModules||w.module!=output.module||!w.completeInventory||
             (!video&&!raster&&!audio&&!packetAudio)||w.kind.lowercase() in setOf("preview","trailer","sample","thumbnail","excerpt","unknown","descriptor-pending"))return output
         require(sha.matches(Regex("[0-9a-f]{64}"))&&output.file.length()>0)
-        val member=w.members.single();val meta=JSONObject(output.metadata).put("mediaEditionCandidate",true).put("mediaSingleWork",true)
+        val meta=JSONObject(output.metadata).put("mediaEditionCandidate",true).put("mediaSingleWork",w.members.size==1)
             .put("mediaSource",w.sourceId).put("mediaWork",w.id).put("mediaIdentity",w.identity).put("mediaEdition",w.edition)
         val prior=store.mediaPredecessors(w,member.id).filter{it.receipt.sha256!=sha&&
             (!(raster||audio||packetAudio)||(JSONObject(it.metadata).optString("mediaPredecessorWork",w.id)==w.id&&it.memberIds==listOf(member.id)))}
@@ -55,6 +60,7 @@ internal object NexusDownloadV11MediaReplacement {
         val old=prior.single();val pm=JSONObject(old.metadata)
         val oldWork=pm.optString("mediaPredecessorWork",w.id);val oldMember=old.memberIds.singleOrNull()?:return prepared
         if(oldWork==w.id){
+            if(oldMember!=member.id)return prepared
             if(pm.optString("mediaWork",w.id)!=w.id||pm.optString("mediaIdentity",w.identity)!=w.identity||pm.optString("mediaEdition",w.edition)!=w.edition||pm.optString("mediaSource",w.sourceId)!=w.sourceId)return prepared
         }else{
             val priorWork=store.work(oldWork)?:return prepared
@@ -125,7 +131,7 @@ internal object NexusDownloadV11MediaReplacement {
                 save(c,w.module,key,row);return bound()
             }
             val next=NexusDownloadV11MediaEvidence.inspect(output.file,stop)
-            val exactCanonical=oldWork==w.id&&oldMember==member.id&&pm.optBoolean("mediaEditionCandidate")&&pm.optBoolean("mediaSingleWork")&&
+            val exactCanonical=oldWork==w.id&&oldMember==member.id&&pm.optBoolean("mediaEditionCandidate")&&
                 pm.optString("mediaWork")==w.id&&pm.optString("mediaIdentity")==w.identity&&
                 pm.optString("mediaEdition")==w.edition&&pm.optString("mediaSource")==w.sourceId
             if(next.tracks.none{it.validEnglishText}&&output.file.length()>=old.receipt.bytes&&!exactCanonical)
@@ -207,7 +213,7 @@ internal object NexusDownloadV11MediaReplacement {
         }
         val phase=recovery.step(j.getString("state"))
         val priorRequest=phase==NexusDownloadV11RetirementRecovery.Step.CONFIRM_REQUEST_ABSENCE||phase==NexusDownloadV11RetirementRecovery.Step.LOCAL_ONLY
-        if(NexusRounderPlaybackActivity.editionPlayerActive()||!store.canRetireMediaPredecessor(work,member,old,next)&&!(priorRequest&&store.pendingMediaRetirement(work,member,old,next)))return
+        if(!store.canRetireMediaPredecessor(work,member,old,next)&&!(priorRequest&&store.pendingMediaRetirement(work,member,old,next)))return
         val a=reg.remote(old.account,old.remoteId);val b=reg.remote(next.account,next.remoteId)?:return
         require(b.sha256==next.sha256&&b.length==next.bytes&&b.md5.equals(next.checksum,true))
         require(NexusDownloadV11Publication.verify(c,next,stop))
@@ -215,7 +221,7 @@ internal object NexusDownloadV11MediaReplacement {
         val path=recorded?.path?:if(step==NexusDownloadV11RetirementRecovery.Step.CONFIRM_REQUEST_ABSENCE)recovery.requestPath(j,old,a?.path)else a?.path
         if(path.isNullOrEmpty())return
         NexusPublicationLock.withFolderLocks(c.filesDir,old.account,listOf(path.substringBeforeLast('/').ifEmpty{"/"},b.path.substringBeforeLast('/').ifEmpty{"/"}),stop){
-            active(stop);if(NexusRounderPlaybackActivity.editionPlayerActive()||!store.reserveMediaRetirement(work,member,old,next)&&!(priorRequest&&store.pendingMediaRetirement(work,member,old,next)))return@withFolderLocks
+            active(stop);if(!store.reserveMediaRetirement(work,member,old,next)&&!(priorRequest&&store.pendingMediaRetirement(work,member,old,next)))return@withFolderLocks
             try{
                 val newPin=NexusViewerOriginalPin().bind(next.account,b.path,next.bytes,null,cloud.selectedFileMetadata(b.path));newPin.requireRetained(next.account,b.path,next.remoteId,next.bytes,next.checksum)
                 if(recorded!=null){finishLocal(recorded);return@withFolderLocks}
@@ -232,7 +238,9 @@ internal object NexusDownloadV11MediaReplacement {
                 if(step==NexusDownloadV11RetirementRecovery.Step.CONFIRM_REQUEST_ABSENCE&&!recovery.mayRetryPresent(j,revision))return@withFolderLocks
                 if(step!=NexusDownloadV11RetirementRecovery.Step.INSPECT_EXACT_OLD&&step!=NexusDownloadV11RetirementRecovery.Step.CONFIRM_REQUEST_ABSENCE)return@withFolderLocks
                 if(!store.canRetireMediaPredecessor(work,member,old,next))return@withFolderLocks
-                if(NexusRounderPlaybackActivity.editionPlayerActive())return@withFolderLocks
+                val exclusive=com.openlocal.office.core.FgActiveOriginalUse.tryDelete(c,old.account,path,old.remoteId)
+                    ?:return@withFolderLocks
+                exclusive.use{
                 val exactPacketAudio=j.optBoolean("packetAudio")&&module=="Audio"&&old.bytes>next.bytes&&
                     j.optString("method")=="same-member-exact-audio-packets-smaller-mp4-container/1"&&
                     j.optString("oldWork")==work&&j.optString("oldMember")==member&&
@@ -280,13 +288,14 @@ internal object NexusDownloadV11MediaReplacement {
                         catch(_:Exception){/* Regular independent preview producer remains available. */}
                     }
                 }
-                active(stop);if(NexusRounderPlaybackActivity.editionPlayerActive()||!store.canRetireMediaPredecessor(work,member,old,next))return@withFolderLocks
+                active(stop);if(!store.canRetireMediaPredecessor(work,member,old,next))return@withFolderLocks
                 recovery.request(j,old,revision);save(c,module,key,j)
                 if(!store.markMediaRetirementStarted(work,member,old,next))return@withFolderLocks
                 cloud.deleteSelectedCloud(old.account,revision,old.checksum)
                 j.put("state","delete-accepted");save(c,module,key,j)
                 if(!cloud.confirmedPathAbsent(old.account,path))return@withFolderLocks
                 val result=recovery.observeAbsence(j,path,System.currentTimeMillis());save(c,module,key,j);finishLocal(result)
+                }
             }finally{store.releaseMediaRetirement(work,member,old,next)}
         }
     }

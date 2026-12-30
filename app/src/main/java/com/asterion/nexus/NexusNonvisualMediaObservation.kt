@@ -65,6 +65,13 @@ internal object NexusNonvisualMediaObservation {
             check(writableDatabase.insertWithOnConflict("observation",null,row,SQLiteDatabase.CONFLICT_REPLACE)>0)
         }
     }
+    /** Opened-file Info may show exact already acquired descriptive facts
+     * without downloading originals or initiating a new recognition task. */
+    fun retainedMetadata(c:Context,account:String,pin:FgCloudRevision.Selection):JSONObject? {
+        if(pin.md5==null||pin.size<=0||!FgTeraboxClient.retainedScopeActive(c,account))return null
+        val result=Store(c).use{it.read(account,pin)?.body}
+        return result?.takeIf{FgTeraboxClient.retainedScopeActive(c,account)}
+    }
     private fun live(provider:FgTeraboxClient,account:String,pin:FgCloudRevision.Selection,stop:()->Boolean) {
         if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Container inspection paused")
         provider.requireScope(account)
@@ -261,7 +268,8 @@ internal object NexusNonvisualMediaObservation {
                 retriever.setDataSource(source)
                 val attributes=JSONObject()
                 for((name,key) in listOf("title" to MediaMetadataRetriever.METADATA_KEY_TITLE,
-                    "artist" to MediaMetadataRetriever.METADATA_KEY_ARTIST,"album" to MediaMetadataRetriever.METADATA_KEY_ALBUM,
+                    "artist" to MediaMetadataRetriever.METADATA_KEY_ARTIST,"genre" to MediaMetadataRetriever.METADATA_KEY_GENRE,
+                    "album" to MediaMetadataRetriever.METADATA_KEY_ALBUM,
                     "albumArtist" to MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST,
                     "durationMs" to MediaMetadataRetriever.METADATA_KEY_DURATION,
                     "mime" to MediaMetadataRetriever.METADATA_KEY_MIMETYPE)){

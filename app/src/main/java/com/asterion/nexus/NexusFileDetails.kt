@@ -390,6 +390,45 @@ object NexusFileDetails {
         if(bounds.outWidth<=0||bounds.outHeight<=0)null else bounds.outWidth to bounds.outHeight
     }.getOrNull()
 
+    /** Retained source-specific metadata is descriptive, not inferred taste
+     * or confirmed attribution. No separate artist menu, raw source URL or
+     * administrative record is exposed. */
+    private fun contextualMedia(activity:Activity,uri:Uri,type:String):List<String>{
+        if(type.startsWith("image/"))return emptyList()
+        val cloud=if(uri.authority==FgTeraboxDocumentsProvider.AUTHORITY)FgTeraboxDocumentsProvider.revisionForUri(uri)else null
+        val account=if(cloud!=null)FgTeraboxDocumentsProvider.scopedFile(uri).scope else null
+        val native=if(cloud!=null&&account!=null)NexusNonvisualMediaObservation.retainedMetadata(activity,account,cloud)else null
+        val embedded=native?.optJSONObject("embedded")
+        val sha=when{
+            cloud!=null&&account!=null&&cloud.size>0&&cloud.md5!=null->
+                NexusCloudIdentity.knownForSelected(activity,uri,NexusCloudOperations.Remote(account,cloud.objectId,cloud.path,cloud.size,cloud.md5),allowLocalRead=false)
+            uri.authority==activity.packageName+".library"->runCatching{NexusLibraryProvider.selectedOriginal(activity,uri).sha256}.getOrNull()
+            else->null
+        }
+        val facets=sha?.let{NexusPreferenceEvidence.verifiedLibraryDescriptor(activity,it,requireCurrent=true)}?.facets.orEmpty()
+        fun values(vararg keys:String)=facets.filter{it.key.lowercase(java.util.Locale.ROOT) in keys}.map{it.value}.filter{it.isNotBlank()}.distinct()
+        return buildList{
+            fun addValues(title:String,items:List<String>){if(items.isNotEmpty())add(title+": "+items.distinct().joinToString())}
+            if(type.startsWith("audio/")){
+                addValues("Title",listOfNotNull(embedded?.optString("title")?.takeIf(String::isNotBlank))+values("title"))
+                addValues("Artist",listOfNotNull(embedded?.optString("artist")?.takeIf(String::isNotBlank))+values("artist","performer"))
+                addValues("Genre",listOfNotNull(embedded?.optString("genre")?.takeIf(String::isNotBlank))+values("genre"))
+                // Only established source tags may identify a recording's
+                // performance type; never infer vocals from a filename.
+                val vocal=values("arrangement","tag","vocal","instrumental").filter{it.equals("vocal",true)||it.equals("instrumental",true)||it.equals("a cappella",true)||it.equals("vocals",true)}
+                addValues("Performance",vocal)
+            }else{
+                addValues("Series",values("series"));addValues("Characters",values("character"));addValues("Genres",values("genre"))
+            }
+            addValues("Tags",values("tag","attribute","theme","situation","material","classification"))
+            native?.optInt("pages")?.takeIf{it>0}?.let{add("Pages: $it")}
+            native?.optInt("chapters")?.takeIf{it>0}?.let{add("Chapters: $it")}
+            embedded?.optString("durationMs")?.toLongOrNull()?.takeIf{it>0}?.let{ms->
+                val seconds=ms/1000;add("Duration: ${seconds/60}:${(seconds%60).toString().padStart(2,'0')}")
+            }
+        }
+    }
+
     internal fun describe(activity:Activity,uri:Uri,type:String):String {
         val resolver=activity.contentResolver
         val size=runCatching {
@@ -409,9 +448,10 @@ object NexusFileDetails {
             else resolver.query(uri,arrayOf(android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED),
                 null,null,null)?.use{row->if(row.moveToFirst()&&!row.isNull(0))row.getLong(0)else null}
         }.getOrNull()?.takeIf{it>0L}
-        return listOfNotNull(geometry,size.takeIf { it>=0L }?.let { Formatter.formatFileSize(activity,it) },type,
-            modified?.let{java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it))})
-            .joinToString(" · ")
+        val basic=listOfNotNull(geometry,size.takeIf { it>=0L }?.let { Formatter.formatFileSize(activity,it) },type,
+            modified?.let{java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it))}).joinToString(" · ")
+        val context=runCatching{contextualMedia(activity,uri,type)}.getOrDefault(emptyList())
+        return (listOf(basic)+context).joinToString("\n")
     }
     private fun showInternal(activity:Activity,uri:Uri,mime:String?,title:String?,open:Runnable?,
                              ratingOnly:Boolean=false,panel:ViewerPanel?=null,observed:NexusObservedDeviceImage?=null,

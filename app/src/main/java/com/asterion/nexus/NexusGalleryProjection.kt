@@ -46,7 +46,14 @@ internal data class NexusGalleryFilter(val terms:List<NexusGalleryTerm> = emptyL
                 terms.filter{it.condition==NexusGalleryCondition.NOT}.none{test(it,subject)}&&
                 (alternatives.isEmpty()||alternatives.any{test(it,subject)})
         }
-        return if(sameSubject&&terms.any{it.kind=="tag"})facts.subjectTags.any(::accepts) else accepts(null)
+        if(!sameSubject||terms.none{it.kind=="tag"})return accepts(null)
+        // Multiple character requirements remain whole-image requirements.
+        // If a specific character was selected, however, the same-subject
+        // trait conjunction has to be witnessed on a selected character.
+        val requested=terms.filter{it.kind=="character"&&it.condition!=NexusGalleryCondition.NOT}.map{it.id}.toSet()
+        return facts.subjectTags.withIndex().any{(i,tags)->
+            (requested.isEmpty()||facts.subjectCharacters.getOrNull(i)?.let(requested::contains)==true)&&accepts(tags)
+        }
     }
     companion object {
         fun decode(raw:String)=runCatching{
@@ -64,10 +71,12 @@ internal data class NexusGalleryFilter(val terms:List<NexusGalleryTerm> = emptyL
     var edge by remember(kind,query){mutableStateOf<FusionSmartCollections.Option?>(null)}
     var page by remember(kind,query){mutableStateOf<FusionSmartCollections.OptionPage?>(null)}
     var backwards by remember{mutableStateOf(false)}
+    var mediaTags by remember(kind){mutableStateOf(false)}
     var error by remember{mutableStateOf(false)}
-    LaunchedEffect(kind,query,edge,backwards){
+    LaunchedEffect(kind,query,edge,backwards,mediaTags){
         error=false
-        try{page=withContext(Dispatchers.IO){StandaloneRuntime.nexusSmartCollections(context).optionPage(kind,query,edge,backwards,50)}}
+        try{page=withContext(Dispatchers.IO){if(kind=="tag"&&mediaTags)NexusGalleryProjection.mediaTagOptions(context,query,edge,backwards)
+                else StandaloneRuntime.nexusSmartCollections(context).optionPage(kind,query,edge,backwards,50)}}
         catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
         catch(_:Exception){error=true}
     }
@@ -90,6 +99,7 @@ internal data class NexusGalleryFilter(val terms:List<NexusGalleryTerm> = emptyL
                     FilterChip(selected=kind==k,onClick={kind=k;query="";backwards=false},label={Text(title)})
                 }
             }
+            if(kind=="tag")Row{Checkbox(mediaTags,{mediaTags=it;edge=null;backwards=false});Text("Include media-specific metadata",Modifier.padding(top=10.dp))}
             OutlinedTextField(query,{query=it;backwards=false},singleLine=true,label={Text("Find canonical $kind")})
             Row{Checkbox(draft.sameSubject,{draft=draft.copy(sameSubject=it)});Text("Match traits on the same subject",Modifier.padding(top=10.dp))}
             LazyColumn(Modifier.heightIn(max=300.dp)){
@@ -116,7 +126,47 @@ internal data class NexusGalleryFilter(val terms:List<NexusGalleryTerm> = emptyL
  * shared by the grid and viewer continuation. */
 internal object NexusGalleryProjection {
     val orders=listOf("Folder order","Name A–Z","Name Z–A","Rating high–low","Rating low–high","Random")
+    private val descriptorKeys=setOf("tag","genre","attribute","theme","material","style","composition","situation","relationship","form","arrangement","narrativeperspective","language","classification","vocal","instrumental")
+    private fun mediaTag(f:NexusPersonalUnderstanding.Facet):String? {
+        val key=f.key.trim().lowercase(java.util.Locale.ROOT)
+        if(f.role.lowercase(java.util.Locale.ROOT)!="observed"||key !in descriptorKeys)return null
+        val value=f.value.trim().lowercase(java.util.Locale.ROOT)
+        return "media:"+JSONArray(listOf("observed",key,value)).toString()
+    }
+    fun mediaTagOptions(c:Context,query:String,anchor:FusionSmartCollections.Option?,backwards:Boolean):FusionSmartCollections.OptionPage {
+        val boundary=anchor?.id?.removePrefix("media:")
+        val direction=if(backwards)"DESC"else "ASC"
+        val compare=if(backwards)"<"else ">"
+        // Only exact descriptor terms, not learned family or prediction keys.
+        val prefixes=descriptorKeys.sorted().map{JSONArray(listOf("observed",it)).toString().dropLast(1)+","}
+        val range=prefixes.joinToString(" OR "){"(term>=? AND term<?)"}
+        val args=prefixes.flatMap{listOf(it,it.dropLast(1)+"-")}.toMutableList()
+        args+=query.trim().lowercase(java.util.Locale.ROOT)
+        if(boundary!=null)args+=boundary
+        val rows=NexusRegistry(c).retainedResultIndex().use{h->h.readableDatabase.rawQuery("""SELECT DISTINCT term FROM preference_library_terms
+            WHERE domain IN (SELECT DISTINCT domain FROM preference_library_terms) AND ($range) AND instr(term,?)>0
+            ${if(boundary!=null)"AND term $compare ?"else ""} ORDER BY term $direction LIMIT 51""",args.toTypedArray()).use{r->
+            buildList{while(r.moveToNext()){
+                val raw=r.getString(0);val term=JSONArray(raw)
+                if(term.length()==3)add(FusionSmartCollections.Option("media:$raw",term.getString(2)+" · "+term.getString(1)))
+            }}}}
+        val page=rows.take(50)
+        return if(backwards)FusionSmartCollections.OptionPage(page.reversed(),rows.size>50,anchor!=null)
+            else FusionSmartCollections.OptionPage(page,anchor!=null,rows.size>50)
+    }
     private val tokenPattern=Regex("[a-f0-9-]{36}")
+    private val snapshots=java.util.concurrent.ConcurrentHashMap<String,String>()
+    private val cacheLock=Any()
+    private var lastPrune=0L
+    private fun prune(c:Context){synchronized(cacheLock){
+        val now=System.currentTimeMillis();if(now-lastPrune<60*60*1000L)return
+        lastPrune=now
+        val dir=File(c.cacheDir,"gallery-views")
+        dir.listFiles()?.filter{it.name.endsWith(".sqlite")&&now-it.lastModified()>7*24*60*60*1000L}?.forEach{old->
+            snapshots.entries.removeAll{it.value==old.name.removeSuffix(".sqlite")}
+            SQLiteDatabase.deleteDatabase(old)
+        }
+    }}
     fun isCursor(cursor:String)=runCatching{JSONObject(cursor).optString("galleryView").matches(tokenPattern)}.getOrDefault(false)
     private fun file(c:Context,id:String):File {
         require(id.matches(tokenPattern));return File(File(c.cacheDir,"gallery-views").apply{mkdirs()},"$id.sqlite")
@@ -137,11 +187,11 @@ internal object NexusGalleryProjection {
     }
     private fun shuffle(seed:Long,path:String)=MessageDigest.getInstance("SHA-256").digest("$seed\n$path".toByteArray()).joinToString(""){"%02x".format(it.toInt()and 255)}
     private fun rating(c:Context,row:FgTeraboxSearchIndex.HomeMedia,bound:com.ailm.android.runtime.NexusArtworkCatalogStore.StoredSelection?):Int? {
-        val md5=row.checksum?.takeIf{it.matches(Regex("[a-f0-9]{32}"))}?:return null
-        val id=row.objectId.toLongOrNull()?:return null
+        val md5=row.checksum?.takeIf{it.matches(Regex("[a-f0-9]{32}"))}.orEmpty()
+        val id=row.objectId.toLongOrNull()?.takeIf{it>0&&row.size>0}?:return null
         val remote=NexusCloudOperations.Remote(row.scope,id,row.path,row.size,md5)
-        val sha=NexusCloudIdentity.knownForSelected(c,row.uri(),remote,allowLocalRead=false)
-        val decisions=NexusRegistry(c).selectedRatingDecisions(sha,row.scope,id,row.size,row.modified,md5).map{it.score to it.observedAt}+
+        val sha=if(md5.isNotEmpty())NexusCloudIdentity.knownForSelected(c,row.uri(),remote,allowLocalRead=false)else null
+        val decisions=NexusRegistry(c).selectedRatingDecisions(sha,row.scope,id,row.size,com.openlocal.office.core.FgCloudRevision.canonicalMillis(row.modified),md5).map{it.score to it.observedAt}+
             listOfNotNull(bound?.decision?.let{it.score to it.observedAt})
         val latest=decisions.maxOfOrNull{it.second}
         val active=decisions.filter{it.second==latest}.map{it.first}.distinct()
@@ -154,7 +204,7 @@ internal object NexusGalleryProjection {
     private fun bound(c:Context,row:FgTeraboxSearchIndex.HomeMedia):com.ailm.android.runtime.NexusArtworkCatalogStore.StoredSelection? {
         if(row.kind!="image")return null
         val md5=row.checksum?.takeIf{it.matches(Regex("[a-f0-9]{32}"))}?:return null
-        val id=row.objectId.toLongOrNull()?:return null
+        val id=row.objectId.toLongOrNull()?.takeIf{it>0&&row.size>0}?:return null
         return NexusCloudIdentity.boundArtwork(c,row.uri(),NexusCloudOperations.Remote(row.scope,id,row.path,row.size,md5))
     }
     fun page(c:Context,index:FgTeraboxSearchIndex,scope:String,path:String,after:String,generation:Int,limit:Int,
@@ -164,6 +214,11 @@ internal object NexusGalleryProjection {
         val baseline=index.retainedDirectoryPage(path,"",1,generation)?:return null
         val frontier=index.previewFrontier()
         check(frontier.generation==baseline.generation)
+        prune(c)
+        val coreRevision=if(filter.active||order.startsWith("Rating"))StandaloneRuntime.nexusSmartCollections(c).viewStamp() else ""
+        val preferenceRevision=if(order.startsWith("Rating"))NexusPersonalUnderstanding.revision(c) else 0L
+        val signature=JSONArray(listOf(scope,path,frontier.generation,frontier.revision,order,filter.encode(),seed,coreRevision,preferenceRevision,NexusFileDetails.ratingRevision.intValue)).toString()
+        snapshots[signature]?.let{cached->if(file(c,cached).isFile)return read(c,scope,path,JSONObject().put("galleryView",cached).put("offset",0).toString(),limit)}
         val id=UUID.randomUUID().toString();val target=file(c,id)
         try{
             SQLiteDatabase.openOrCreateDatabase(target,null).use{db->
@@ -181,7 +236,15 @@ internal object NexusGalleryProjection {
                             val folder=row.kind=="folder"
                             val artwork=if(!folder&&(filter.active||order.startsWith("Rating")))bound(c,row)else null
                             val facts=artwork?.let{StandaloneRuntime.nexusGalleryFacts(c,it.imageId,it.uri)}
-                            if(!folder&&!filter.accepts(facts))continue
+                            val contextual=if(!folder&&filter.terms.any{it.id.startsWith("media:")}){
+                                val md5=row.checksum;val remoteId=row.objectId.toLongOrNull()
+                                val work=if(md5!=null&&remoteId!=null&&remoteId>0&&row.size>0)
+                                    NexusCloudIdentity.knownForSelected(c,row.uri(),NexusCloudOperations.Remote(row.scope,remoteId,row.path,row.size,md5),allowLocalRead=false)
+                                        ?.let{NexusPreferenceEvidence.verifiedLibraryDescriptor(c,it,requireCurrent=true)} else null
+                                val tags=work?.facets.orEmpty().mapNotNull(::mediaTag).toSet()
+                                if(tags.isNotEmpty())(facts?:StandaloneRuntime.GalleryFacts(emptySet(),emptySet(),emptySet(),emptyList())).let{it.copy(tags=it.tags+tags)} else facts
+                            }else facts
+                            if(!folder&&!filter.accepts(contextual))continue
                             val score=if(!folder&&order.startsWith("Rating"))rating(c,row,artwork)else null
                             val sort=when(order){"Random"->shuffle(seed,row.objectId.ifBlank{row.path});"Name A–Z","Name Z–A"->naturalKey(row.name);else->row.path}
                             db.execSQL("INSERT INTO rows VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",arrayOf(row.path,row.name,row.kind,row.size,row.modified,row.objectId,row.parent,row.page,row.checksum,if(folder)1 else 0,sort,score))
@@ -200,6 +263,7 @@ internal object NexusGalleryProjection {
                 db.execSQL("CREATE TABLE sequence(position INTEGER PRIMARY KEY,path TEXT NOT NULL UNIQUE)")
                 db.execSQL("INSERT INTO sequence(path) SELECT path FROM rows ORDER BY $orderBy")
             }
+            snapshots[signature]=id
             return read(c,scope,path,JSONObject().put("galleryView",id).put("offset",0).toString(),limit)
         }catch(failure:Throwable){SQLiteDatabase.deleteDatabase(target);throw failure}
     }
@@ -207,6 +271,7 @@ internal object NexusGalleryProjection {
         val cursor=JSONObject(encoded);val id=cursor.getString("galleryView");val offset=cursor.getLong("offset")
         require(offset>=0&&limit in 1..256)
         val target=file(c,id);if(!target.isFile)throw IOException("Gallery view expired; reopen folder")
+        target.setLastModified(System.currentTimeMillis())
         SQLiteDatabase.openDatabase(target.path,null,SQLiteDatabase.OPEN_READONLY).use{db->
             val binding=db.rawQuery("SELECT generation,revision FROM binding WHERE scope=? AND folder=?",arrayOf(scope,path)).use{r->
                 if(!r.moveToFirst())throw IOException("Gallery view identity changed");r.getInt(0) to r.getLong(1)}

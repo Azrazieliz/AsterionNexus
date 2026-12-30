@@ -2522,7 +2522,9 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             version
         }
         if(outputs.any{json(it.metadata).optBoolean("completePackage")})retainBookPackageBindings(db,claim.work.id)
-        if(outputs.any{json(it.metadata).optBoolean("mediaEditionCandidate")})retainMediaBindings(db,claim.work)
+        val mediaMembers=outputs.filter{json(it.metadata).optBoolean("mediaEditionCandidate")}
+            .mapNotNull{it.memberIds.singleOrNull()}.toSet()
+        if(mediaMembers.isNotEmpty())retainMediaBindings(db,claim.work,mediaMembers)
         // Replace the previous mapping only after every output has actually
         // been verified by the publication caller. SQL rollback preserves it
         // if any validation or insert fails.
@@ -2761,15 +2763,18 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         db.insertWithOnConflict("media_packages",null,values("work_id" to work,"member_id" to member,"object_id" to id,
             "metadata" to metadata,"recorded" to at),SQLiteDatabase.CONFLICT_IGNORE)
     }
-    private fun retainMediaBindings(db:SQLiteDatabase,w:Work){
-        if(!w.completeInventory||w.members.size!=1||w.members.single().mime.let{!it.startsWith("video/")&&it !in setOf("image/png","audio/flac","audio/x-flac","audio/wav","audio/x-wav","audio/wave","audio/vnd.wave","audio/mp4","audio/x-m4a","audio/m4a")})return
-        val member=w.members.single().id
+    private fun retainMediaBindings(db:SQLiteDatabase,w:Work,selected:Set<String>){
+        if(!w.completeInventory||selected.isEmpty())return
+        val eligible=w.members.filter{it.id in selected&&it.mime.let{mime->mime.startsWith("video/")||mime in
+            setOf("image/png","image/webp","audio/flac","audio/x-flac","audio/wav","audio/x-wav","audio/wave","audio/vnd.wave","audio/mp4","audio/x-m4a","audio/m4a")}}
         data class Prior(val id:Long,val metadata:String,val at:Long)
-        for(row in query(db,"""SELECT b.object_id,b.metadata,b.verified_at FROM bindings b JOIN objects o ON o.id=b.object_id
-            JOIN object_modules om ON om.object_id=o.id WHERE b.work_id=? AND b.member_id=? AND o.valid=1 AND om.module=?
-            AND NOT EXISTS(SELECT 1 FROM media_packages p WHERE p.work_id=b.work_id AND p.member_id=b.member_id AND p.object_id=b.object_id)""",
-            listOf(w.id,member,w.module)){Prior(it.n("object_id"),it.s("metadata"),it.n("verified_at"))})
-            retainMediaPackage(db,w.id,member,row.id,row.metadata,row.at)
+        for(member in eligible.map{it.id}){
+            for(row in query(db,"""SELECT b.object_id,b.metadata,b.verified_at FROM bindings b JOIN objects o ON o.id=b.object_id
+                JOIN object_modules om ON om.object_id=o.id WHERE b.work_id=? AND b.member_id=? AND o.valid=1 AND om.module=?
+                AND NOT EXISTS(SELECT 1 FROM media_packages p WHERE p.work_id=b.work_id AND p.member_id=b.member_id AND p.object_id=b.object_id)""",
+                listOf(w.id,member,w.module)){Prior(it.n("object_id"),it.s("metadata"),it.n("verified_at"))})
+                retainMediaPackage(db,w.id,member,row.id,row.metadata,row.at)
+        }
     }
     private fun mediaPackages(db:SQLiteDatabase,work:String):List<MediaPackage> = query(db,
         """SELECT p.member_id,p.object_id,p.metadata,p.retired_by,o.* FROM media_packages p JOIN objects o ON o.id=p.object_id
@@ -2793,14 +2798,14 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         return x.optString("publisherIdentity")==y.optString("publisherIdentity")&&x.optString("landingUrl")==y.optString("landingUrl")
     }
     fun mediaPredecessors(w:Work,memberId:String):List<Published> = tx{db->
-        if(!w.completeInventory||w.members.size!=1||w.members.single().id!=memberId)return@tx emptyList()
-        retainMediaBindings(db,w)
-        val history=mediaPackages(db,w.id).filter{it.member==memberId||json(it.metadata).optBoolean("mediaSingleWork")}.toMutableList()
-        if(mediaPublisherWitness(w)!=null){
+        if(!w.completeInventory||w.members.count{it.id==memberId}!=1)return@tx emptyList()
+        retainMediaBindings(db,w,setOf(memberId))
+        val history=mediaPackages(db,w.id).filter{it.member==memberId}.toMutableList()
+        if(w.members.size==1&&mediaPublisherWitness(w)!=null){
             val related=query(db,"SELECT * FROM works WHERE source_id=? AND identity=? AND module=? AND id<>? AND inventory=1 AND removed=0",
                 listOf(w.sourceId,w.identity,w.module,w.id)){work(db,it)}
             for(prior in related.filter{comparablePublisherMedia(it,w)}){
-                retainMediaBindings(db,prior);val member=prior.members.single().id
+                val member=prior.members.single().id;retainMediaBindings(db,prior,setOf(member))
                 history+=mediaPackages(db,prior.id).filter{it.member==member}
             }
         }
@@ -2814,6 +2819,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         val prior=mediaPackages(db,oldWork).filter{sameReceipt(it.receipt,old)&&it.member==oldMember}.distinctBy{it.id}.singleOrNull()?:return null
         if(!proof.optBoolean("mediaEditionCandidate")||proof.optString("mediaEarlierSha")!=old.sha256||proof.optString("mediaReplacementJournal").isBlank())return null
         val cross=oldWork!=workId
+        if(!cross&&oldMember!=memberId)return null
         if(cross){
             val a=query(db,"SELECT * FROM works WHERE id=? AND removed=0",listOf(oldWork)){work(db,it)}.singleOrNull()?:return null
             val b=query(db,"SELECT * FROM works WHERE id=? AND removed=0",listOf(workId)){work(db,it)}.singleOrNull()?:return null
@@ -2829,7 +2835,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         if(query(db,"SELECT id FROM objects WHERE id=? AND valid=1",listOf(replacement.id.toString())){it.n("id")}.isEmpty())return null
         if(query(db,"SELECT inventory FROM works WHERE id=? AND removed=0",listOf(workId)){it.b("inventory")}.singleOrNull()!=true)return null
         fun exactActiveBinding(work:String,member:String,id:Long):Boolean{
-            val current=states(db,work);if(current.size!=1||current[member]?.let{it.verified&&!it.removed}!=true)return false
+            val current=states(db,work);if(current[member]?.let{it.verified&&!it.removed}!=true)return false
             return query(db,"""SELECT b.object_id FROM bindings b JOIN members m ON m.work_id=b.work_id AND m.id=b.member_id AND m.version=b.version
                 WHERE m.work_id=? AND m.id=? AND m.active=1""",listOf(work,member)){it.n("object_id")}==listOf(id)
         }

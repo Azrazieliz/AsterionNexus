@@ -522,22 +522,42 @@ object StandaloneRuntime {
      * K07 character/series membership and current original tags share the
      * existing accepted recognition and manual correction authority. */
     data class GalleryFacts(val characters:Set<String>,val series:Set<String>,val tags:Set<String>,
-                            val subjectTags:List<Set<String>>)
+                            val subjectTags:List<Set<String>>,val subjectCharacters:List<String?> = emptyList())
     fun nexusGalleryFacts(context:Context,imageId:Int,sourceUri:String):GalleryFacts? {
         val db=libraryDatabase(context).readableDatabase
         val args=arrayOf(imageId.toString(),sourceUri)
         if(!db.rawQuery("SELECT 1 FROM images i WHERE i.image_id=? AND i.uri=? AND i.active=1 AND (${NexusArtworkCatalogStore.ELIGIBLE_SCOPE})",args).use{it.moveToFirst()})return null
-        val relations=db.rawQuery(NexusSeriesLibraryQuery.RELATIONS+" SELECT DISTINCT character_id,series_code FROM membership WHERE image_id=?",arrayOf(imageId.toString())).use{rows->
-            buildList{while(rows.moveToNext())add(rows.getString(0) to rows.getString(1))}}
+        // Scope every arm to this exact original; do not materialize the
+        // entire Library membership CTE once per Gallery image.
+        val relations=db.rawQuery("""WITH native AS (
+            SELECT n.character_id,n.series_code FROM fusion_native_series_membership n
+            JOIN images i ON i.image_id=n.image_id JOIN fusion_image_fingerprints f ON f.image_id=n.image_id AND f.sha256=n.source_sha
+            WHERE n.image_id=? AND i.active=1 AND (${FusionArtworkOrder.currentFingerprint})
+        ), accepted(character_id) AS (
+            SELECT s.resolved_character_id FROM fusion_image_subjects s JOIN images i ON i.image_id=s.image_id
+            JOIN fusion_automation_state a ON a.image_id=s.image_id
+            WHERE s.image_id=? AND s.status IN ('resolved','corrected') AND s.resolved_character_id IS NOT NULL
+            AND a.source_modified_at_ms=COALESCE(i.modified_at_ms,i.last_modified_ms,0)
+            AND NOT EXISTS (SELECT 1 FROM fusion_native_series_membership n WHERE n.image_id=s.image_id AND n.subject_index=s.subject_index)
+            AND (s.status='corrected' OR NOT EXISTS(SELECT 1 FROM fusion_native_recognition_evidence e WHERE e.image_id=s.image_id))
+            UNION SELECT character_id FROM fusion_image_characters WHERE image_id=? AND source='manual'
+        ) SELECT character_id,series_code FROM native
+          UNION SELECT a.character_id,c.primary_series_code FROM accepted a LEFT JOIN fusion_characters c USING(character_id)
+          UNION SELECT a.character_id,c.series_code FROM accepted a JOIN fusion_character_series c USING(character_id)
+          UNION SELECT NULL,series_code FROM fusion_image_series WHERE image_id=? AND source='manual'""",
+            Array(4){imageId.toString()}).use{rows->buildList{while(rows.moveToNext())add(rows.getString(0) to rows.getString(1))}}
         val current=db.rawQuery("""SELECT 1 FROM fusion_automation_state s JOIN images i ON i.image_id=s.image_id
             WHERE i.image_id=? AND s.source_modified_at_ms=COALESCE(i.modified_at_ms,i.last_modified_ms,0)
             AND s.pipeline_complete=1 AND s.needs_review=0 AND s.state!='failed'""",arrayOf(imageId.toString())).use{it.moveToFirst()}
         val tags=db.rawQuery("""SELECT DISTINCT tag_id FROM fusion_image_canonical_tags WHERE image_id=?
             AND tag_scope<>'character_reference' AND (source='manual' OR (?='1' AND confidence>=0.65))""",arrayOf(imageId.toString(),if(current)"1" else "0")).use{rows->buildSet{while(rows.moveToNext())add(rows.getString(0))}}
-        val subjects=db.rawQuery("""SELECT s.subject_id,x.tag_id FROM fusion_image_subjects s JOIN fusion_subject_traits x ON x.subject_id=s.subject_id
+        val subjects=db.rawQuery("""SELECT s.subject_id,x.tag_id,s.resolved_character_id FROM fusion_image_subjects s JOIN fusion_subject_traits x ON x.subject_id=s.subject_id
             WHERE s.image_id=? AND x.tag_id<>'' AND (x.manual=1 OR ?='1') ORDER BY s.subject_id""",arrayOf(imageId.toString(),if(current)"1" else "0")).use{rows->
-            val grouped=linkedMapOf<Long,MutableSet<String>>();while(rows.moveToNext())grouped.getOrPut(rows.getLong(0)){linkedSetOf()}.add(rows.getString(1));grouped.values.map{it.toSet()}}
-        return GalleryFacts(relations.mapNotNull{it.first}.toSet(),relations.mapNotNull{it.second}.toSet(),tags,subjects)
+            val grouped=linkedMapOf<Long,Pair<MutableSet<String>,String?>>()
+            while(rows.moveToNext())grouped.getOrPut(rows.getLong(0)){linkedSetOf<String>() to rows.getString(2)}.first.add(rows.getString(1))
+            grouped.values.map{it.first.toSet() to it.second}}
+        val chars=relations.mapNotNull{it.first}.toSet()
+        return GalleryFacts(chars,relations.mapNotNull{it.second}.toSet(),tags,subjects.map{it.first},subjects.map{it.second?.takeIf(chars::contains)})
     }
     fun nexusPrepareGallerySubjectFacts(context:Context,signal:android.os.CancellationSignal?=null){FusionSubjectTraits.refresh(libraryDatabase(context).writableDatabase,signal)}
 

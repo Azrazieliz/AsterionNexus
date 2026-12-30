@@ -418,9 +418,9 @@ internal class NexusMarianEngine private constructor(
         private val files=listOf("encoder.onnx","decoder.onnx","source.spm","target.spm","vocab.json","config.json")
         private val revisions=mapOf("ja" to "1a906cfaaf7c8f4193f67f5885c082aa6dbd9d16",
             "ko" to "d9fa1ac6008242100fecb4fff9b0a5917a1be81f",
-            // Existing independently prepared optional M2M100 candidate.
-            // This pin is NOT evidence that its artifacts are installed.
-            "zh" to "6540b5e5f5d78a277bc7de2b566362a61b772103")
+            // Same M2M100 repository; exact published artifacts and host reference smoke
+            // independently verified. open() still checks installed graph bytes.
+            "zh" to "9c374f0b7aca709787cea97b047bfbbd1559d177")
         internal fun expectedIdentity(language:String):String?{
             val revision=revisions[language]?:return null
             val multilingual=language=="zh"
@@ -440,6 +440,14 @@ internal class NexusMarianEngine private constructor(
                 manifest.has("quality_certified")){"Unexpected required Chinese model provenance"}
             val hashes=manifest.getJSONObject("sha256")
             check(files.all{hashes.optString(it).matches(Regex("[a-f0-9]{64}"))}){"Incomplete model artifact digest roster"}
+            if(multilingual)check(mapOf(
+                "encoder.onnx" to "13a94e354a9140764eb81102d77d3ec6952d796e6f113c651eeb3c3443da0386",
+                "decoder.onnx" to "6015e31c8976659aedb06058c4dadf0f400d087a3f9830f838e68f220d79bcb6",
+                "source.spm" to "d8f7c76ed2a5e0822be39f0a4f95a55eb19c78f4593ce609e2edbc2aea4d380a",
+                "target.spm" to "d8f7c76ed2a5e0822be39f0a4f95a55eb19c78f4593ce609e2edbc2aea4d380a",
+                "vocab.json" to "baafe1df0018fd2f821b34532a38ce67e44d38b63c9c671f727fe51479a72993",
+                "config.json" to "a64d6af06e3a433f50c7ea6922d8e5427404a8534445ad2ffc68c577954aa396"
+            ).all{(name,expected)->hashes.optString(name)==expected}){"Chinese model artifact does not match the independently smoked release"}
             return manifest
         }
         @Volatile private var chineseAvailable:Boolean?=null

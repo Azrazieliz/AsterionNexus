@@ -73,6 +73,7 @@ public final class NexusFileOpen {
         if(NexusAsterionPackage.supports(title,resolved))return NexusAsterionPackageActivity.class;
         if(NexusGltfActivity.supports(resolved,title))return NexusGltfActivity.class;
         if(NexusMesh.supported(resolved,title))return NexusMeshActivity.class;
+        if("image/png".equals(resolved))return NexusCardOpenActivity.class;
         if(resolved.startsWith("image/"))return NexusImageViewerActivity.class;
         if(resolved.startsWith("video/")||resolved.startsWith("audio/"))return NexusRounderPlaybackActivity.class;
         if(resolved.equals("application/pdf")||resolved.equals("application/epub+zip")||

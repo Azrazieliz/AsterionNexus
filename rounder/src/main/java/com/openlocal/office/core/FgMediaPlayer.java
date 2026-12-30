@@ -74,6 +74,9 @@ public final class FgMediaPlayer implements AutoCloseable {
     private volatile File transientMediaFile;
     private final boolean teraboxDirect;
     private FgActiveOriginalUse.Lease activeCloudUse;
+    private java.util.List<MediaItem.SubtitleConfiguration> externalSubtitles=java.util.List.of();
+    private boolean sidecarFallback;
+
     private final boolean nexusOriginal;
     private final Runnable onExit;
     // Persistent player mode survives switching to the next video.
@@ -111,6 +114,14 @@ public final class FgMediaPlayer implements AutoCloseable {
     public FgMediaPlayer(Activity activity,Uri original,String filename,
                          boolean video,Runnable onExit,MediaNavigator mediaNavigator,Runnable onDetails,long initialPosition,
                          MediaNavigator completionNavigator,boolean initiallyPlaying,String deviceTracks){
+        this(activity,original,filename,video,onExit,mediaNavigator,onDetails,initialPosition,
+            completionNavigator,initiallyPlaying,deviceTracks,java.util.List.of());
+    }
+    public FgMediaPlayer(Activity activity,Uri original,String filename,
+                         boolean video,Runnable onExit,MediaNavigator mediaNavigator,Runnable onDetails,long initialPosition,
+                         MediaNavigator completionNavigator,boolean initiallyPlaying,String deviceTracks,
+                         java.util.List<MediaItem.SubtitleConfiguration> subtitles){
+        externalSubtitles=video?java.util.List.copyOf(subtitles):java.util.List.of();
         this.activity=activity;this.original=original;this.filename=filename;
         this.completionNavigator=completionNavigator;
         playbackMode=Math.max(0,Math.min(2,activity.getSharedPreferences("nexus_playback_mode",Activity.MODE_PRIVATE).getInt("mode",0)));
@@ -689,6 +700,14 @@ public final class FgMediaPlayer implements AutoCloseable {
                 status.setClickable(false);
                 if(frameDeadline!=null)frameHandler.removeCallbacks(frameDeadline);
                 Log.e("FG_MEDIA","PLAYBACK_ERROR code="+error.getErrorCodeName(),error);
+                if(teraboxDirect&&!externalSubtitles.isEmpty()&&!sidecarFallback){
+                    // A missing/stale/unsupported optional sidecar must not
+                    // prevent the original video (and embedded tracks) opening.
+                    sidecarFallback=true;long position=Math.max(0L,player.getCurrentPosition());
+                    boolean playing=player.getPlayWhenReady();
+                    frameHandler.post(()->{if(!closed)playTeraboxRanges(position,playing);});
+                    return;
+                }
                 if(teraboxDirect){
                     clearOpeningPoster();
                     showMessage("TeraBox playback unavailable. Tap to retry.");
@@ -808,7 +827,12 @@ public final class FgMediaPlayer implements AutoCloseable {
             }
             beginFrameWait(position,true);
             Log.i("FG_MEDIA","TERABOX_DIRECT_RANGE_PLAY");
-            player.setMediaSource(cloudMediaSource(activity,original),position);
+            if(!externalSubtitles.isEmpty()&&!sidecarFallback){
+                var item=new MediaItem.Builder().setUri(original).setSubtitleConfigurations(externalSubtitles).build();
+                var factory=new androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
+                    (androidx.media3.datasource.DataSource.Factory)()->new FgTeraboxMediaDataSource(activity,null));
+                player.setMediaSource(factory.createMediaSource(item),position);
+            }else player.setMediaSource(cloudMediaSource(activity,original),position);
             player.prepare();player.setPlayWhenReady(shouldPlay);
         }catch(Exception error){
             Log.e("FG_MEDIA","TERABOX_RANGE_PREPARE_FAILED",error);

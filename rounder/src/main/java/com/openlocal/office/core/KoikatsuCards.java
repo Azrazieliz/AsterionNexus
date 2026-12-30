@@ -49,7 +49,9 @@ public final class KoikatsuCards {
     public static Evidence inspect(long length,OriginalRange original)throws IOException{
         if(length<0)throw new IOException("Original size unavailable");
         if(length<PNG_SIGNATURE.length+PNG_END.length)return null;
-        if(Arrays.equals(PNG_END,readRange(original,length-PNG_END.length,PNG_END.length)))return null;
+        // The last bytes can be another PNG embedded in a character
+        // extension. Only the first structurally reached IEND proves where
+        // the original image ends; never infer no trailer from a suffix.
         try(InputStream input=new InputStream(){
             private long position;
             private long windowStart=-1;
@@ -121,14 +123,13 @@ public final class KoikatsuCards {
     private static Evidence characterTrailer(InputStream in,long pngBytes)throws IOException{
         // Creator metadata can precede the donor's serialized character payload.
         byte[] trailer=new byte[8192];
-        int remaining=256*1024, carry=0;
+        int carry=0;
         long scanned=0;
-        while(remaining>0){
+        while(true){
             active();
-            int n=in.read(trailer,carry,Math.min(trailer.length-carry,remaining));
+            int n=in.read(trailer,carry,trailer.length-carry);
             if(n<0)return null;
             if(n==0)throw new EOFException("PNG trailer read stalled");
-            remaining-=n;
             int size=carry+n;
             String fragment=new String(trailer,0,size,StandardCharsets.ISO_8859_1);
             int first=fragment.indexOf("KoiKatuChara"),second=fragment.indexOf("KoikatsuChara");
@@ -141,8 +142,6 @@ public final class KoikatsuCards {
             carry=Math.min(32,size);
             System.arraycopy(trailer,size-carry,trailer,0,carry);
         }
-        if(in.read()!=-1)throw new UnresolvedTrailer();
-        return null;
     }
     private static boolean exact(InputStream in,byte[] bytes)throws IOException{
         int at=0;while(at<bytes.length){

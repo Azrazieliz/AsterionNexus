@@ -404,6 +404,9 @@ object NexusCloudOperations {
         check(file.scope==expected.account&&file.path==expected.path&&file.size==expected.bytes&&
             selection.objectId==expected.fsId&&expected.md5.isNotEmpty()){"Exact selected cloud revision required"}
         return NexusPublicationLock.withFolderLocks(context.filesDir,expected.account,listOf(parent(expected.path)),{Thread.currentThread().isInterrupted}){
+            val exclusive=com.openlocal.office.core.FgActiveOriginalUse.tryDelete(context,expected.account,expected.path,expected.fsId)
+                ?:error("Close the opened original before deleting")
+            exclusive.use{
             check(!NexusCloudTreeOrganization.conflicts(context,expected.account,listOf(expected.path))){"Reconcile the affected cloud operation first"}
             val client=FgTeraboxClient.forScope(context,expected.account)
             val actual=inspect(client,expected.account,expected.path,selection)
@@ -414,6 +417,7 @@ object NexusCloudOperations {
                 entry=persist(context,entry.copy(deleteAccepted=true,updated=System.currentTimeMillis()))
                 reconcileDeletion(context,entry)
             }catch(e:Exception){state(context,entry,"UNKNOWN",e.javaClass.simpleName)}
+            }
         }
     }
     /** A signed personal-rating policy is separate from Junk, duplicate

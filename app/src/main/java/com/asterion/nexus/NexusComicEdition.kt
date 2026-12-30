@@ -18,7 +18,6 @@ import kotlin.math.*
 internal object NexusComicEdition {
     fun supports(mime:String)=mime in setOf("application/vnd.comicbook+zip","application/x-cbz","application/zip","application/x-zip-compressed")||NexusRarBook.supported(mime)
     internal const val LETTERING_POLICY="enclosed-dialogue-only/1"
-    private const val MAX_COMPONENT=240_000
     private data class Line(val id:Int,val text:String,val confidence:Double,val box:Rect)
     private data class Bubble(val box:Rect,val color:Int)
     private fun near(pixel:Int,color:Int,tolerance:Int=15):Boolean=
@@ -56,44 +55,70 @@ internal object NexusComicEdition {
             read(top) * (1 - down) + read(bottom) * down) / 2f).roundToInt().coerceIn(0, 255)
         return Color.rgb(channel(Color::red), channel(Color::green), channel(Color::blue))
     }
+    /** Scan the actual connected flat component with row spans, rather
+     * than treating a fixed neighborhood/cell cap as evidence that text is
+     * outside a bubble. A full-resolution white margin is rejected as soon
+     * as the component demonstrably reaches the native page edge. */
     private fun bubble(line:Line,w:Int,h:Int,pixel:(Int,Int)->Int,stop:()->Boolean):Bubble?{
         val text=line.box
-        val region=pad(text,maxOf(80,minOf(500,maxOf(text.width(),text.height())*2)),w,h)
-        val rw=region.width();val rh=region.height()
-        if(rw.toLong()*rh>1_500_000L)return null
+        val ink=pad(text,2,w,h)
         val seeds=listOf(text.left-3 to text.centerY(),text.right+2 to text.centerY(),
             text.centerX() to text.top-3,text.centerX() to text.bottom+2)
+        val area=Math.multiplyExact(w,h)
+        val r=Runtime.getRuntime()
+        val spare=(r.maxMemory()-r.totalMemory()+r.freeMemory()).coerceAtLeast(0L)
+        val seenBytes=(area.toLong()+7L)/8L
+        if(seenBytes+1024L*1024L>spare/3L)throw NexusPhoneBudget.NotReady(NexusPhoneBudget.Readiness.MEMORY)
+        data class Span(val y:Int,val left:Int,val right:Int)
         for((sx,sy) in seeds){
-            if(!region.contains(sx,sy))continue
+            if(sx !in 0 until w||sy !in 0 until h)continue
             val color=pixel(sx,sy)
-            if(!flat(color))continue
-            val ink=pad(text,2,w,h)
-            if(!perimeter(ink,pixel,color))continue
-            val seen=BooleanArray(rw*rh);val queue=IntArray(minOf(MAX_COMPONENT,rw*rh))
-            var read=0;var count=1;val start=(sy-region.top)*rw+sx-region.left
-            queue[0]=start;seen[start]=true
-            var l=sx;var t=sy;var r=sx+1;var b=sy+1
-            var rejected=false
-            while(read<count){
-                if(read%4096==0&&stop())throw InterruptedIOException("Comic edition paused")
-                val at=queue[read++];val x=at%rw;val y=at/rw
-                if(x==0||y==0||x==rw-1||y==rh-1){rejected=true;break}
-                val ax=x+region.left;val ay=y+region.top
-                l=minOf(l,ax);r=maxOf(r,ax+1);t=minOf(t,ay);b=maxOf(b,ay+1)
-                for(direction in 0..3){
-                    val next=when(direction){0->at-1;1->at+1;2->at-rw;else->at+rw}
-                    if(seen[next])continue
-                    seen[next]=true
-                    if(near(pixel(next%rw+region.left,next/rw+region.top),color)){
-                        if(count==queue.size){rejected=true;break}
-                        queue[count++]=next
-                    }
-                }
-                if(rejected)break
+            if(!flat(color)||!perimeter(ink,pixel,color))continue
+            val seen=java.util.BitSet(area)
+            val spans=java.util.ArrayDeque<Span>()
+            var left=w;var top=h;var right=0;var bottom=0
+            var count=0L;var open=false
+            fun add(x:Int,y:Int):Int{
+                val row=y*w
+                if(seen.get(row+x)||!near(pixel(x,y),color))return x+1
+                var start=x;var end=x+1
+                while(start>0&&!seen.get(row+start-1)&&near(pixel(start-1,y),color))start--
+                while(end<w&&!seen.get(row+end)&&near(pixel(end,y),color))end++
+                if(start==0||end==w||y==0||y==h-1){open=true;return end}
+                seen.set(row+start,row+end)
+                left=minOf(left,start);right=maxOf(right,end);top=minOf(top,y);bottom=maxOf(bottom,y+1)
+                count+=end-start
+                // Dynamic working-memory admission, never an arbitrary
+                // pixel count interpreted as a non-dialogue observation.
+                if(spans.size.toLong()*48L+seenBytes>spare/3L)throw NexusPhoneBudget.NotReady(NexusPhoneBudget.Readiness.MEMORY)
+                spans.add(Span(y,start,end))
+                return end
             }
-            val bounds=Rect(l,t,r,b)
-            if(!rejected&&bounds.contains(ink)&&count>=ink.width()*ink.height()/3&&
-                bounds.width()>ink.width()+4&&bounds.height()>ink.height()+4)return Bubble(bounds,color)
+            add(sx,sy)
+            var visitedSpans=0
+            while(spans.isNotEmpty()&&!open){
+                if(visitedSpans++%32==0&&(stop()||Thread.currentThread().isInterrupted))throw InterruptedIOException("Comic edition paused")
+                val span=spans.removeFirst()
+                for(y in intArrayOf(span.y-1,span.y+1)){
+                    var x=span.left
+                    while(x<span.right&&!open)x=add(x,y)
+                }
+            }
+            if(open)continue
+            val bounds=Rect(left,top,right,bottom)
+            if(bounds.contains(ink)&&count>=ink.width().toLong()*ink.height()/3L&&
+                bounds.width()>ink.width()+4&&bounds.height()>ink.height()+4){
+                // Axis-aligned rectangular plates/captions cannot be
+                // established as speech regions by an enclosed fill alone.
+                // Preserve them unless a characteristic curved/tapered
+                // silhouette is actually visible in the same component.
+                val margin=maxOf(1,minOf(bounds.width(),bounds.height())/12)
+                val corners=listOf(bounds.left+margin to bounds.top+margin,
+                    bounds.right-1-margin to bounds.top+margin,
+                    bounds.left+margin to bounds.bottom-1-margin,
+                    bounds.right-1-margin to bounds.bottom-1-margin)
+                if(corners.count{(x,y)->!seen.get(y*w+x)}>=2)return Bubble(bounds,color)
+            }
         }
         return null
     }
@@ -197,8 +222,7 @@ internal object NexusComicEdition {
                 val b=line.box;NexusComicDialogue.Block(key,b.left,b.top,b.right,b.bottom)
             })
             val sourcePlan=layout(candidates.map{it.block})
-            val schedule=(if(completeLayout.confirmed)completeLayout.copy(keys=completeLayout.keys.filter{it in byKey})
-                else sourcePlan).withOwner(order)
+            val schedule=sourcePlan.withOwner(order)
             val sourceLayout=completeLayout.receipt()
                 .put("untouched",JSONArray(untouched.map{(key,line)->JSONObject().put("key",key)
                     .put("rect",rect(line.box)).put("source",line.text)
@@ -215,7 +239,15 @@ internal object NexusComicEdition {
             // choice does not certify the order of its internal lines.
             fun chineseLinesUnresolved(d:Dialogue):Boolean{
                 if(language!="zh"||d.lines.size<=1)return false
-                if(d.lines.any(::vertical))return true
+                if(d.lines.any(::vertical)){
+                    if(!d.lines.all(::vertical))return true
+                    val columns=d.lines.sortedByDescending{it.box.centerX()}
+                    // Vertical CJK text flows top-to-bottom within a column,
+                    // columns from right to left when distinct and aligned.
+                    return columns.zipWithNext().any{(a,b)->
+                        b.box.right>a.box.left||minOf(a.box.bottom,b.box.bottom)<=maxOf(a.box.top,b.box.top)
+                    }
+                }
                 val ordered=d.lines.sortedBy{it.box.top}
                 return ordered.zipWithNext().any{(a,b)->
                     a.box.bottom>b.box.top||minOf(a.box.right,b.box.right)<=maxOf(a.box.left,b.box.left)

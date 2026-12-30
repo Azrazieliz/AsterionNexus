@@ -595,13 +595,13 @@ internal object NexusMixedStorageActions {
             fun browse(next:List<FolderPage>)=cloudBrowse(a,scope,next,includeRoot,chosen)
             fun pageAt(n:Int)=browse(path.dropLast(1)+FolderPage(folder,id,n))
             val controls=linkedMapOf<String,()->Unit>()
-            if(select)controls[if(includeRoot)"Copy here" else "Use this folder"]={chosen(scope,folder,id)}
+            if(select)controls["Use this folder"]={chosen(scope,folder,id)}
             if(owner!=null)controls["Create folder"]={
                 createUploadFolder(a,scope,owner,path.last()){created->browse(path+created)}
             }
             if(parent)controls["Parent folder"]={browse(path.dropLast(1))}
             if(number>1)controls["Previous page"]={pageAt(number-1)}
-            if(page.full&&number<100000)controls["Next page"]={pageAt(number+1)}
+            if(page.full&&number<Int.MAX_VALUE)controls["Next page"]={pageAt(number+1)}
             val labels=controls.keys.toList()+folders.map{"Folder · "+NexusCloudTreeActions.literal(it.first.substringAfterLast('/'))}
             val title=buildString{
                 append(if(folder=="/")"Library folders" else NexusCloudTreeActions.literal(folder.substringAfterLast('/')))
@@ -609,7 +609,7 @@ internal object NexusMixedStorageActions {
                 if(number>1||page.full)append(" · Page ").append(number)
                 if(page.missing)append(" · Contents not cached")
                 else if(folders.isEmpty()&&labels.isNotEmpty())append(" · No folders on this page")
-                if(page.full&&number==100000)append(" · Listing incomplete")
+                if(page.full&&number==Int.MAX_VALUE)append(" · Listing incomplete")
             }
             if(labels.isEmpty()){
                 AlertDialog.Builder(a).setMessage(if(offline)"No saved folders on this page. Go online to choose a destination."

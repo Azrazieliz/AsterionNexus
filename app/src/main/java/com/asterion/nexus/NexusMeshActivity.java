@@ -54,7 +54,7 @@ public final class NexusMeshActivity extends Activity {
         inspect.setOnClickListener(v->new android.app.AlertDialog.Builder(this)
             .setTitle("Model geometry").setMessage(detailsText).setPositiveButton("Close",null).show());
         toolbar.addView(inspect);
-        Button details=new Button(this);details.setText("Details");NexusViewRoles.action(details);details.setOnClickListener(v->NexusFileDetails.show(this,source,mime,name));toolbar.addView(details);
+        Button details=new Button(this);details.setText("Rating");NexusViewRoles.action(details);details.setOnClickListener(v->NexusFileDetails.showRating(this,source,mime,name));toolbar.addView(details);
         chrome.addView(toolbar,new LinearLayout.LayoutParams(-1,-2));
         status=new TextView(this);int gap=NexusViewRoles.dp(status,12);status.setPadding(gap,gap/2,gap,gap/2);status.setTextColor(NexusViewRoles.MUTED);status.setText("Reading model geometry…");chrome.addView(status);
         root.addView(chrome,new FrameLayout.LayoutParams(-1,-2,Gravity.TOP));

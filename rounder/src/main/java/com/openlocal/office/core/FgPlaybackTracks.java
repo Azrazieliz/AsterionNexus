@@ -40,6 +40,12 @@ final class FgPlaybackTracks implements Player.Listener, AutoCloseable {
         sourceKey = sourceKey(host.getPackageName(), original, deviceTracks);
         audioChoice = read(C.TRACK_TYPE_AUDIO);
         textChoice = read(C.TRACK_TYPE_TEXT);
+        // Prefer English for the ordinary video without overriding a retained
+        // exact source choice. Media3 also honours default/forced flags.
+        if(player.isCommandAvailable(Player.COMMAND_SET_TRACK_SELECTION_PARAMETERS)){
+            var params=player.getTrackSelectionParameters();
+            player.setTrackSelectionParameters(params.buildUpon().setPreferredTextLanguage("en").build());
+        }
         player.addListener(this);
     }
 
@@ -177,11 +183,37 @@ final class FgPlaybackTracks implements Player.Listener, AutoCloseable {
         return true;
     }
 
+    /** Prefer positively identified original audio, never infer it from
+     * "first track" or a particular language. A unique non-dub/non-commentary
+     * main role is acceptable; conflicting or absent signals remain automatic. */
+    private static Choice originalAudio(Tracks tracks){
+        List<Choice> offered=choices(tracks,C.TRACK_TYPE_AUDIO);
+        List<Choice> labelled=new ArrayList<>(),main=new ArrayList<>(),notDub=new ArrayList<>();
+        boolean hasDub=false;
+        for(Choice value:offered){
+            Format f=value.group.getTrackFormat(value.index);
+            String label=f.label==null?"":f.label.trim().toLowerCase(Locale.ROOT);
+            boolean dub=(f.roleFlags&C.ROLE_FLAG_DUB)!=0||label.equals("dub")||label.endsWith(" dub")||label.endsWith(" dubbed");
+            boolean commentary=(f.roleFlags&C.ROLE_FLAG_COMMENTARY)!=0||label.contains("commentary");
+            hasDub|=dub;
+            if(dub||commentary)continue;
+            notDub.add(value);
+            if(label.equals("original")||label.equals("original audio")||label.equals("original language")||label.startsWith("original "))
+                labelled.add(value);
+            if((f.roleFlags&C.ROLE_FLAG_MAIN)!=0)main.add(value);
+        }
+        if(labelled.size()==1)return labelled.get(0);
+        if(labelled.isEmpty()&&main.size()==1)return main.get(0);
+        if(labelled.isEmpty()&&main.isEmpty()&&hasDub&&notDub.size()==1)return notDub.get(0);
+        return null;
+    }
+
     @Override public void onTracksChanged(Tracks tracks) {
         if (closed || tracks.isEmpty()) return;
         // Exact matches only. On fallback/reopen an unavailable selection is not
         // mapped by row ordinal and does not change the default of another title.
         Choice audio = unique(tracks, C.TRACK_TYPE_AUDIO, audioChoice);
+        if(audioChoice==null)audio=originalAudio(tracks);
         Choice text = unique(tracks, C.TRACK_TYPE_TEXT, textChoice);
         if (audio != null) apply(C.TRACK_TYPE_AUDIO, false, audio);
         if (OFF.equals(textChoice) || text != null) apply(C.TRACK_TYPE_TEXT, OFF.equals(textChoice), text);
@@ -235,6 +267,10 @@ final class FgPlaybackTracks implements Player.Listener, AutoCloseable {
                 String id = off ? OFF : selected != null && unique(snapshot, type, selected.identity) != null
                     ? selected.identity : null;
                 save(type, id);
+                if(index==0&&type==C.TRACK_TYPE_AUDIO){
+                    Choice original=originalAudio(snapshot);
+                    if(original!=null)apply(type,false,original);
+                }
             }).setNegativeButton("Cancel", null));
     }
 

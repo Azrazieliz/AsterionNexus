@@ -263,6 +263,7 @@
         <activity android:name="com.asterion.nexus.NexusCoreActivity"
             android:exported="false"/>
         <!-- Pictures remain inside the one Nexus application, not external ACTION_VIEW. -->
+        <activity android:name="com.asterion.nexus.NexusCardOpenActivity" android:exported="false"/>
         <activity android:name="com.asterion.nexus.NexusImageViewerActivity"
             android:exported="false"/>
         <activity android:name="com.asterion.nexus.NexusArtworkMetadataActivity"

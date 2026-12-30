@@ -19,6 +19,7 @@ import java.util.Map;
 @androidx.media3.common.util.UnstableApi
 public final class FgTeraboxMediaDataSource implements DataSource {
     private final Uri contentUri;
+    private Uri requestedUri;
     private FgTeraboxClient cloud;
     private final Context app;
     private String openedScope;
@@ -55,7 +56,13 @@ public final class FgTeraboxMediaDataSource implements DataSource {
             try{if(stream!=null)stream.close();}
             finally{stream=null;if(activeUse!=null){activeUse.close();activeUse=null;}}
             closed=false;segmented=false;block=null;blockStart=-1;
-            Uri current=FgTeraboxDocumentsProvider.currentExactReadUri(app,contentUri);
+            // DefaultMediaSourceFactory may construct separate instances
+            // for video and verified sidecar subtitle data. Each dynamic
+            // instance must bind the actual request URI, never the main video.
+            requestedUri=contentUri!=null?contentUri:spec.uri;
+            if(requestedUri==null||!FgTeraboxDocumentsProvider.AUTHORITY.equals(requestedUri.getAuthority()))
+                throw new IOException("Unqualified cloud media request");
+            Uri current=FgTeraboxDocumentsProvider.currentExactReadUri(app,requestedUri);
             cloudPath=FgTeraboxDocumentsProvider.cloudPath(current);
             FgTeraboxClient selected=FgTeraboxDocumentsProvider.clientForUri(app,current);
             String scope=selected.metadataScope();selected.requireScope(scope);
@@ -124,7 +131,7 @@ public final class FgTeraboxMediaDataSource implements DataSource {
         if(remaining>=0)remaining-=count;
         return count;
     }
-    @Override public Uri getUri(){return contentUri;}
+    @Override public Uri getUri(){return requestedUri!=null?requestedUri:contentUri;}
     @Override public Map<String,List<String>> getResponseHeaders(){return Collections.emptyMap();}
     @Override public void addTransferListener(TransferListener listener){}
     @Override public void close()throws IOException{
