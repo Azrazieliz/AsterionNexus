@@ -167,12 +167,16 @@ pub(crate) fn fit(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
 // studies*, not an audio/semantic whole-video classifier.
 const JUNK_N:usize=8;
 const JUNK_AUDIO_N:usize=26;
+const JUNK_MOTION_N:usize=12;
+const JUNK_AUDIO_MOTION_N:usize=30;
+fn junk_audio<const N:usize>()->bool{N==JUNK_AUDIO_N||N==JUNK_AUDIO_MOTION_N}
+fn junk_motion<const N:usize>()->bool{N==JUNK_MOTION_N||N==JUNK_AUDIO_MOTION_N}
 fn junk_features<const N:usize>(row:&Value,edition:&str,b:&mut Budget,c:&AtomicBool)->Result<([f64;N],Vec<String>)>{
     let sha=digest(&row["originalSha256"])?;
         let summary=&row["summary"];let identity=&summary["identity"];let physical=&summary["physicalObservations"];
         let scope=&identity["trackScope"];
         if scope["schema"]!="nexus.exact-video-track-census/1"||scope["originalSha256"]!=sha||
-            scope["audioTracks"]!=(if N==JUNK_AUDIO_N{1}else{0})||scope["videoTracks"]!=1||scope["otherTracks"]!=0||scope["selectedTrack"]!=identity["track"]||
+            scope["audioTracks"]!=(if junk_audio::<N>(){1}else{0})||scope["videoTracks"]!=1||scope["otherTracks"]!=0||scope["selectedTrack"]!=identity["track"]||
             identity["samplingPolicy"]!="adaptive-presentation-clock-latent-change/2"{
             return Err("E_EVIDENCE: exact compatible video/audio track scope required".into());
         }
@@ -197,7 +201,7 @@ fn junk_features<const N:usize>(row:&Value,edition:&str,b:&mut Budget,c:&AtomicB
         let mut x=[0.;N];
         x[..JUNK_N].copy_from_slice(&[1.,fraction("uniformObservedFrameCount")?,fraction("nearBlackObservedFrameCount")?,
             fraction("distinctObservedRasterCount")?,distance(d,norm),span/(1.+span),n as f64/count as f64,span_gap/(1.+span_gap)]);
-        if N==JUNK_AUDIO_N{
+        if junk_audio::<N>(){
             let audio=&identity["audioStudy"];
             if audio["schema"]!="nexus.exact-video-acoustic-study/1"||audio["originalSha256"]!=sha||
                 audio["originalBytes"]!=identity["originalBytes"]||audio["track"]!=scope["selectedAudioTrack"]||
@@ -212,10 +216,34 @@ fn junk_features<const N:usize>(row:&Value,edition:&str,b:&mut Budget,c:&AtomicB
             }
             for (i,key) in ["rms","peak","zeroCrossingFraction"].iter().enumerate(){x[JUNK_N+i]=number(&audio[*key])?;}
             let texture:[f64;15]=array(&audio["texture"])?;
-            x[JUNK_N+3..].copy_from_slice(&texture);
-            if x[JUNK_N..].iter().any(|v|!v.is_finite()||*v<0.||*v>1.){
+            x[JUNK_N+3..JUNK_AUDIO_N].copy_from_slice(&texture);
+            if x[JUNK_N..JUNK_AUDIO_N].iter().any(|v|!v.is_finite()||*v<0.||*v>1.){
                 return Err("E_NUMERIC: compact acoustic summary".into());
             }
+        }
+        if junk_motion::<N>(){
+            // Every value describes change only between actual observed
+            // frame pairs. No attempt is made to invent the unseen path.
+            let m=&summary["observedMotion"];
+            if m["schema"]!="nexus.e08-observed-temporal-change/1"||m["study"]!=row["study"]||
+                m["originalSha256"]!=sha||m["frameClockDigest"]!=identity["frameClockDigest"]||
+                m["track"]!=identity["track"]||m["observedFrameCount"]!=n||n<2||
+                m["observedIntervalCount"]!=n-1||m["allSampleIntervalsRepresented"]!=true||
+                m["unobservedInteriorInferred"]!=false||m["wholeVideoClassification"]!=false||m["canonicalWrite"]!=false{
+                return Err("E_EVIDENCE: complete observed temporal interval evidence".into());
+            }
+            let actual_span=seconds(&zw["presentationTime"])?-seconds(&aw["presentationTime"])?;
+            let measured=number(&m["observedSpanSeconds"])?;
+            if actual_span<=0.||measured<=0.||(actual_span-measured).abs()>1e-6f64.max(actual_span*1e-8){
+                return Err("E_CLOCK: observed temporal interval span".into());
+            }
+            let extra:[f64;4]=[number(&m["weightedMeanChange"])?,number(&m["weightedRmsChange"])?,
+                number(&m["maximumChange"])?,number(&m["boundedObservedChangeRate"])?];
+            if extra.iter().any(|v|!v.is_finite()||*v<0.||*v>1.)||
+                extra[0]>extra[1]+1e-8||extra[1]>extra[2]+1e-8{
+                return Err("E_NUMERIC: observed temporal change aggregate".into());
+            }
+            x[N-4..].copy_from_slice(&extra);
         }
     let mut anchors=Vec::new();
     for w in [aw,zw]{if w["physicalObservations"]["uniformRgba"]==false{anchors.push(digest(&w["frameRasterSha256"])?.to_owned());}}
@@ -227,21 +255,79 @@ fn wilson_lower(success:usize,total:usize)->f64{
     (p+z2/(2.*n)-z*((p*(1.-p)+z2/(4.*n))/n).sqrt())/(1.+z2/n)
 }
 pub(crate) fn junk_fit(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    match q["profile"].as_str(){
-        Some("audio-visual")=>junk_fit_profile::<JUNK_AUDIO_N>(q,b,c),
-        Some("silent")|None=>junk_fit_profile::<JUNK_N>(q,b,c),
-        _=>Err("E_TYPE: separate video Junk study profile".into())
-    }
+    let audio=match q["profile"].as_str(){
+        Some("audio-visual")=>true,Some("silent")|None=>false,
+        _=>return Err("E_TYPE: separate video Junk study profile".into()),
+    };
+    let mut baseline=if audio{junk_fit_profile::<JUNK_AUDIO_N>(q,false,b,c)?}else{junk_fit_profile::<JUNK_N>(q,false,b,c)?};
+    if q["observedMotionAblation"]!=true{return Ok(baseline);}
+    baseline["observedMotionAblation"]=json!({"state":"not-admitted-on-common-cohort","selected":false});
+    let rows=q["sources"].as_array().ok_or("E_EVIDENCE: video Junk source studies")?;
+    let compatible=rows.iter().filter(|row|has_motion(row)).count();
+    if compatible==0{return Ok(baseline);}
+    // If a source has no physical interval (e.g. a single presented frame),
+    // keep the original valid baseline available for that source class.
+    // Compare candidate and endpoint model only on the same exact subset.
+    let reduced=compatible!=rows.len();
+    let experiment=(||->Result<(Option<Value>,Value)>{
+        let endpoint=if reduced {
+            Some(if audio{junk_fit_profile::<JUNK_AUDIO_N>(q,true,b,c)?}else{junk_fit_profile::<JUNK_N>(q,true,b,c)?})
+        }else{None};
+        let candidate=if audio{junk_fit_profile::<JUNK_AUDIO_MOTION_N>(q,true,b,c)?}else{junk_fit_profile::<JUNK_MOTION_N>(q,true,b,c)?};
+        Ok((endpoint,candidate))
+    })();
+    let (restricted_endpoint,mut candidate)=match experiment{
+        Ok(pair)=>pair,
+        Err(err)=>{
+            if c.load(std::sync::atomic::Ordering::Relaxed)||err.to_string().contains("E_CANCELLED"){return Err(err);}
+            baseline["observedMotionAblation"]=json!({"state":"motion-experiment-deferred","selected":false});
+            return Ok(baseline);
+        }
+    };
+    let endpoint=restricted_endpoint.as_ref().unwrap_or(&baseline);
+    let same_cohort=candidate["fitSourceEvents"]==endpoint["fitSourceEvents"]&&
+        candidate["heldSourceEvents"]==endpoint["heldSourceEvents"]&&
+        candidate["fitClassCounts"]==endpoint["fitClassCounts"]&&candidate["heldClassCounts"]==endpoint["heldClassCounts"];
+    let old_mse=endpoint["balancedHeldMse"].as_f64();let new_mse=candidate["balancedHeldMse"].as_f64();
+    let old_correct=endpoint["heldCorrectClassCounts"].as_array();
+    let new_correct=candidate["heldCorrectClassCounts"].as_array();
+    let no_class_regression=old_correct.zip(new_correct).is_some_and(|(a,z)|
+        a.len()==2&&z.len()==2&&a.iter().zip(z).all(|(x,y)|x.as_u64().zip(y.as_u64()).is_some_and(|(x,y)|y>=x)));
+    let old_precision=endpoint["heldSuggestionPrecisionLower95"].as_f64().unwrap_or(0.);
+    let new_precision=candidate["heldSuggestionPrecisionLower95"].as_f64().unwrap_or(0.);
+    let old_tp=endpoint["heldSuggestionTruePositive"].as_u64().unwrap_or(0);
+    let new_tp=candidate["heldSuggestionTruePositive"].as_u64().unwrap_or(0);
+    let admitted=same_cohort&&baseline["excludedSourceDigests"].is_array()&&baseline["excludedVisibleEndpointDigests"].is_array()&&
+        candidate["qualifiedScopedSampleSuggestion"]==true&&no_class_regression&&
+        old_mse.zip(new_mse).is_some_and(|(x,y)|y+1e-9<x)&&new_precision>=old_precision&&new_tp>=old_tp;
+    let comparison=json!({"state":if admitted{"held-motion-improvement"}else{"retain-endpoint-baseline"},
+        "selected":admitted,"sameExactFitHeldCohorts":same_cohort,"baselineHeldMse":old_mse,"motionHeldMse":new_mse,
+        "baselinePrecisionLower95":old_precision,"motionPrecisionLower95":new_precision,
+        "baselineHeldSuggestionsTruePositive":old_tp,"motionHeldSuggestionsTruePositive":new_tp,
+        "motionEligibleSources":compatible,"totalLabelledSources":rows.len(),
+        "wholeVideoCalibration":false,"unobservedInteriorInferred":false});
+    if admitted{
+        candidate["observedMotionAblation"]=comparison;
+        // A query must be independent of all owner-labelled originals,
+        // not just the sources eligible for the chosen motion feature set.
+        candidate["excludedSourceDigests"]=baseline["excludedSourceDigests"].clone();
+        candidate["excludedVisibleEndpointDigests"]=baseline["excludedVisibleEndpointDigests"].clone();
+        if reduced && baseline["qualifiedScopedSampleSuggestion"]==true{candidate["incompatibleMotionEndpointFallback"]=baseline;}
+        Ok(candidate)
+    }else{baseline["observedMotionAblation"]=comparison;Ok(baseline)}
 }
-fn junk_fit_profile<const N:usize>(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+fn has_motion(row:&Value)->bool{row["summary"]["observedMotion"]["schema"]=="nexus.e08-observed-temporal-change/1"}
+fn junk_fit_profile<const N:usize>(q:&Value,motion_cohort_only:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     use std::collections::{BTreeMap,BTreeSet};
-    let profile=if N==JUNK_AUDIO_N{"audio-visual"}else{"silent"};
+    let profile=if junk_audio::<N>(){"audio-visual"}else{"silent"};
     let edition=digest(&q["edition"])?;
     let rows=q["sources"].as_array().ok_or("E_EVIDENCE: video Junk source studies")?;
     let mut sha_counts=BTreeMap::new();let mut rasters:BTreeMap<String,BTreeSet<String>>=BTreeMap::new();
     let mut data=Vec::new();
     for row in rows{
         b.charge(128,c)?;
+        if motion_cohort_only&&!has_motion(row){continue;}
+
         let sha=digest(&row["originalSha256"])?;digest(&row["study"])?;
         let event=row["event"].as_str().filter(|s|!s.is_empty()).ok_or("E_EVIDENCE: explicit owner judgement")?;
         let y=match row["judgement"].as_str(){Some("junk")=>1.,Some("not-junk")=>0.,_=>return Err("E_EVIDENCE: explicit current owner Junk judgement".into())};
@@ -264,9 +350,10 @@ fn junk_fit_profile<const N:usize>(q:&Value,b:&mut Budget,c:&AtomicBool)->Result
     let classes=|xs:&Vec<(String,String,[f64;N],f64)>|[xs.iter().filter(|r|r.3==0.).count(),xs.iter().filter(|r|r.3==1.).count()];
     let fc=classes(&fit);let hc=classes(&held);
     let mut result=json!({"schema":"asterion.e08-video-junk-visual-study/1","edition":edition,
-        "profile":profile,"state":"insufficient-independent-label-cohorts","fitClassCounts":fc,"heldClassCounts":hc,
+        "profile":profile,"featureProfile":if junk_motion::<N>(){"observed-temporal-change/1"}else{"endpoint-study/1"},
+        "state":"insufficient-independent-label-cohorts","fitClassCounts":fc,"heldClassCounts":hc,
         "exactAliasExcludedSources":sha_counts.values().filter(|n|**n>1).count()+overlap.len(),
-        "audioObserved":N==JUNK_AUDIO_N,"nearAliasIndependenceEstablished":false,"wholeVideoCalibration":false,
+        "audioObserved":junk_audio::<N>(),"nearAliasIndependenceEstablished":false,"wholeVideoCalibration":false,
         "suggestedJunk":false,"deletionAuthority":false,"canonicalWrite":false});
     if fc.iter().chain(hc.iter()).any(|n|*n<2){return Ok(result);}
     // Class-balanced ridge regression, trained only on fit sources.
@@ -301,7 +388,7 @@ fn junk_fit_profile<const N:usize>(q:&Value,b:&mut Budget,c:&AtomicBool)->Result
     result["balancedHeldMse"]=json!(mse);result["neutralBaselineMse"]=json!(0.25);result["heldCorrectClassCounts"]=json!(correct);
     let precision_lower=wilson_lower(true_positive,true_positive+false_positive);
     let qualified=mse<0.25&&correct.iter().zip(hc).all(|(yes,n)|*yes*2>n)&&precision_lower>=0.70;
-    result["qualifiedSilentSampleSuggestion"]=json!(qualified&&N==JUNK_N);
+    result["qualifiedSilentSampleSuggestion"]=json!(qualified&&!junk_audio::<N>());
     result["qualifiedScopedSampleSuggestion"]=json!(qualified);
     result["heldSuggestionTruePositive"]=json!(true_positive);result["heldSuggestionFalsePositive"]=json!(false_positive);
     result["heldSuggestionPrecisionLower95"]=json!(precision_lower);
@@ -318,20 +405,33 @@ fn junk_fit_profile<const N:usize>(q:&Value,b:&mut Budget,c:&AtomicBool)->Result
 /// a semantic acceptance or authority to delete. Same policy/support and
 /// fixed held-qualified score threshold; no threshold tuning on held data.
 pub(crate) fn junk_suggest(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    match q["profile"].as_str(){
-        Some("audio-visual")=>junk_suggest_profile::<JUNK_AUDIO_N>(q,b,c),
-        Some("silent")|None=>junk_suggest_profile::<JUNK_N>(q,b,c),
+    let primary=&q["model"];
+    let model=if primary["featureProfile"]=="observed-temporal-change/1"&&!has_motion(&q["source"])&&
+        primary["incompatibleMotionEndpointFallback"]["featureProfile"]=="endpoint-study/1"{
+        &primary["incompatibleMotionEndpointFallback"]
+    }else{primary};
+    let motion=match model["featureProfile"].as_str(){
+        Some("observed-temporal-change/1")=>true,
+        Some("endpoint-study/1")|None=>false,
+        _=>return Err("E_TYPE: video Junk feature profile".into())
+    };
+    match (q["profile"].as_str(),motion){
+        (Some("audio-visual"),true)=>junk_suggest_profile::<JUNK_AUDIO_MOTION_N>(q,model,b,c),
+        (Some("audio-visual"),false)=>junk_suggest_profile::<JUNK_AUDIO_N>(q,model,b,c),
+        (Some("silent")|None,true)=>junk_suggest_profile::<JUNK_MOTION_N>(q,model,b,c),
+        (Some("silent")|None,false)=>junk_suggest_profile::<JUNK_N>(q,model,b,c),
         _=>Err("E_TYPE: separate video Junk suggestion profile".into())
     }
 }
-fn junk_suggest_profile<const N:usize>(q:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    let edition=digest(&q["edition"])?;let model=&q["model"];let row=&q["source"];
-    let profile=if N==JUNK_AUDIO_N{"audio-visual"}else{"silent"};
+fn junk_suggest_profile<const N:usize>(q:&Value,model:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let edition=digest(&q["edition"])?;let row=&q["source"];
+    let profile=if junk_audio::<N>(){"audio-visual"}else{"silent"};
     let mut result=json!({"schema":"asterion.e08-silent-video-junk-suggestion/1","edition":edition,
         "profile":profile,"suggestedJunk":false,"deletionAuthority":false,"semanticAcceptance":false,"wholeVideoClassification":false});
     if model["schema"]!="asterion.e08-video-junk-visual-study/1"||model["edition"]!=edition||
         model["profile"]!=profile||model["qualifiedScopedSampleSuggestion"]!=true||number(&model["heldSuggestionPrecisionLower95"])?<0.70{return Ok(result);}
     let sha=digest(&row["originalSha256"])?;
+    if junk_motion::<N>()&&row["summary"]["observedMotion"]["schema"]!="nexus.e08-observed-temporal-change/1"{return Ok(result);}
     let (x,anchors)=junk_features::<N>(row,edition,b,c)?;
     let excluded=model["excludedSourceDigests"].as_array().ok_or("E_EVIDENCE: fitted source lineage")?;
     let raster=model["excludedVisibleEndpointDigests"].as_array().ok_or("E_EVIDENCE: fitted visible endpoint lineage")?;
@@ -346,7 +446,8 @@ fn junk_suggest_profile<const N:usize>(q:&Value,b:&mut Budget,c:&AtomicBool)->Re
         result["study"]=row["study"].clone();result["studyScore"]=json!(score);
         result["heldPrecisionLower95"]=model["heldSuggestionPrecisionLower95"].clone();
         result["observedFraction"]=row["summary"]["observedFraction"].clone();
-        result["silentSingleTrackScope"]=json!(N==JUNK_N);result["audioVisualScope"]=json!(N==JUNK_AUDIO_N);result["nearAliasIndependenceEstablished"]=json!(false);
+        result["silentSingleTrackScope"]=json!(!junk_audio::<N>());result["audioVisualScope"]=json!(junk_audio::<N>());
+        result["observedTemporalChangeUsed"]=json!(junk_motion::<N>());result["nearAliasIndependenceEstablished"]=json!(false);
     }
     Ok(result)
 }

@@ -1,0 +1,211 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import android.net.Uri
+import android.os.CancellationSignal
+import android.provider.DocumentsContract
+import com.ailm.android.runtime.CorePreferenceEvidence
+import com.ailm.android.runtime.PersonalRating
+import com.ailm.android.runtime.StandaloneRuntime
+import com.openlocal.office.core.FgCloudRevision
+import com.openlocal.office.core.FgTeraboxClient
+import com.openlocal.office.core.FgTeraboxDocumentsProvider
+import com.openlocal.office.core.FgTeraboxSearchIndex
+import org.json.JSONObject
+
+/** Ordinary Review for exact retained works not already covered by native
+ * artwork Review. Indexed raw predictions are only candidate locators: current
+ * explicit ratings (including clears), source custody, model dependency and
+ * calibrated uncertainty are checked again. Nothing here deletes, moves,
+ * labels Junk or records appreciation. */
+internal object NexusFilePreferenceReview {
+    private class Decisions(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-file-preference-review.db",null,1){
+        override fun onCreate(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE dismissals(k TEXT PRIMARY KEY,witness TEXT NOT NULL)")
+        }
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("Unsupported review ledger version")
+    }
+    data class Source(val sha:String?,val uri:Uri,val mime:String,val name:String,val account:String?=null,
+                      val cloud: FgCloudRevision.Selection?=null,val location:Long?=null)
+    data class Row(val key:String,val source:Source,val score:Int,val manual:Boolean,val confidence:Double?,val witness:String)
+    data class Page(val rows:List<Row>,val next:String?,val scanned:Int)
+    private val shaPattern=Regex("[0-9a-f]{64}")
+    private fun nonCore(c:Context,s:Source):Boolean =
+        !s.mime.startsWith("image/") || s.sha==null || runCatching{
+            StandaloneRuntime.retainedPreferenceWork(c,s.sha)==null
+        }.getOrDefault(false)
+    private fun cloudSource(c:Context,account:String,objectId:Long,bytes:Long,md5:String,expectedModified:Long?=null,
+                            sha:String?=null,mime:String?=null):Source?{
+        val selected=FgTeraboxSearchIndex.currentExactObjectLocation(c,account,objectId,bytes,md5)?:return null
+        if(expectedModified!=null&&selected.modified!=FgCloudRevision.canonicalMillis(expectedModified))return null
+        val name=selected.path.substringAfterLast('/')
+        return Source(sha,FgTeraboxDocumentsProvider.uriForAccountSelection(account,selected),
+            mime?:FgTeraboxClient.mime(name),name,account,selected)
+    }
+    private fun sourceForSha(c:Context,registry:NexusRegistry,db:SQLiteDatabase,sha:String,scopes:Set<String>,signal:CancellationSignal):Source?{
+        db.rawQuery("""SELECT r.account,r.fs_id,r.path,r.bytes,r.remote_md5,o.mime FROM remote_locations r
+            JOIN remote_content_proofs p ON p.account=r.account AND p.fs_id=r.fs_id AND p.sha256=r.sha256
+                AND p.bytes=r.bytes AND p.md5=r.remote_md5 JOIN originals o ON o.sha256=r.sha256
+            WHERE r.sha256=? ORDER BY r.account,r.fs_id""",arrayOf(sha),signal).use{q->
+            while(q.moveToNext()){
+                signal.throwIfCanceled()
+                val account=q.getString(0);val id=q.getLong(1);val bytes=q.getLong(3);val md5=q.getString(4)
+                if(account !in scopes)continue
+                // A private temporary upload source is not a Library location.
+                val item=registry.findSourceIdentity("cloud-verified",account,"terabox:$account:$id")?:continue
+                if(item.sha256!=sha||item.length!=bytes)continue
+                val selected=cloudSource(c,account,id,bytes,md5,sha=sha,mime=q.getString(5))
+                if(selected!=null)return selected
+            }
+        }
+        db.rawQuery("""SELECT l.id FROM locations l JOIN originals o ON o.sha256=l.sha256
+            WHERE l.sha256=? AND l.source_kind<>'cloud-verified'
+              AND NOT EXISTS(SELECT 1 FROM publication_staging p WHERE p.sha256=l.sha256)
+              AND NOT EXISTS(SELECT 1 FROM local_evictions e WHERE e.sha256=l.sha256) ORDER BY l.id""",arrayOf(sha),signal).use{q->
+            while(q.moveToNext()){
+                val item=registry.findLocation(q.getLong(0),sha)?:continue
+                // Use the exact registered location, never a bare SHA URI
+                // which could resolve to a different equal-content copy.
+                return Source(sha,NexusLibraryProvider.uriForItem(c,item),item.mime,item.displayName,location=item.locationId)
+            }
+        }
+        db.rawQuery("""SELECT tree_uri,document_id,bytes,modified,mime,display_name FROM device_content_proofs
+            WHERE sha256=? ORDER BY verified_at DESC,tree_uri,document_id""",arrayOf(sha),signal).use{q->
+            while(q.moveToNext()){
+                signal.throwIfCanceled()
+                val tree=Uri.parse(q.getString(0))
+                val uri=runCatching{DocumentsContract.buildDocumentUriUsingTree(tree,q.getString(1))}.getOrNull()?:continue
+                val current=NexusDeviceRevision.read(c,uri)?:continue
+                if(current.size()==q.getLong(2)&&current.modified()==q.getLong(3))
+                    return Source(sha,uri,q.getString(4),q.getString(5))
+            }
+        }
+        return null
+    }
+    private fun assess(c:Context,registry:NexusRegistry,s:Source,threshold:Int):Row?{
+        if(!nonCore(c,s))return null
+        val cloud=s.cloud
+        val decisions=registry.selectedRatingDecisions(s.sha,s.account,cloud?.objectId?:0L,
+            cloud?.size?:0L,cloud?.modified?:0L,cloud?.md5).map{PersonalRating.Decision(it.score,it.observedAt)}.toMutableList()
+        s.sha?.let{hash->CorePreferenceEvidence.port?.ownerJudgement(hash)?.let{
+            decisions+=PersonalRating.Decision(it.score?:PersonalRating.UNRATED,it.observedAt)
+        }}
+        val latest=decisions.maxOfOrNull{it.observedAt}
+        val scores=decisions.filter{it.observedAt==latest}.map{it.score}.distinct()
+        if(scores.size>1)return null
+        val explicit=scores.singleOrNull()?.takeIf(PersonalRating::isScore)
+        val key=s.sha?.let{"sha:$it"}?:checkNotNull(cloud).let{v->checkNotNull(s.account)+":"+v.objectId+":"+v.size+":"+v.modified+":"+v.md5}
+        if(explicit!=null){
+            if(explicit>=threshold)return null
+            val witness=NexusCorpusProtocol.digest(JSONObject().put("key",key).put("score",explicit).put("manualAt",latest))
+            return Row(key,s,explicit,true,null,witness)
+        }
+        val hash=s.sha?:return null
+        val work=NexusPreferenceEvidence.verifiedLibraryDescriptor(c,hash,requireCurrent=true)?:return null
+        val dependency=NexusPersonalUnderstanding.dependencyRevision(c,work)
+        val estimate=NexusLibraryPreferenceProjection.estimate(c,work)?:return null
+        if(estimate.family==NexusPersonalUnderstanding.PROVISIONAL_FAMILY||estimate.rating>=threshold)return null
+        val revision=NexusPreferencePredictionJournal.revision(c,work.domain)
+        val calibration=NexusPreferencePredictionJournal.attenuation(c,work.domain,estimate,revision,work)
+        val confidence=estimate.confidence*(calibration?.factor?:1.0)
+        if(confidence<0.5||NexusPersonalUnderstanding.dependencyRevision(c,work)!=dependency||
+            NexusPreferencePredictionJournal.revision(c,work.domain)!=revision)return null
+        val witness=NexusCorpusProtocol.digest(JSONObject().put("key",key).put("score",estimate.rating).put("dependency",dependency)
+            .put("model",NexusPersonalUnderstanding.PREDICTION_GENERATION).put("family",estimate.family)
+            .put("confidence",confidence).put("manualClearAt",latest?:JSONObject.NULL))
+        return Row(key,s,estimate.rating,false,confidence,witness)
+    }
+    private fun visible(row:Row,db:SQLiteDatabase)=db.rawQuery("SELECT 1 FROM dismissals WHERE k=? AND witness=?",
+        arrayOf(row.key,row.witness)).use{!it.moveToFirst()}
+    fun page(c:Context,scopes:Set<String>,threshold:Int,after:String?,signal:CancellationSignal):Page{
+        require(PersonalRating.isScore(threshold))
+        val registry=NexusRegistry(c);val rows=mutableListOf<Row>();var scanned=0
+        Decisions(c).use{dismissed->registry.retainedResultIndex().use{h->
+            val db=h.readableDatabase;val d=dismissed.readableDatabase
+            fun add(source:Source?){
+                if(source==null)return
+                val row=try{assess(c,registry,source,threshold)}catch(cancel:android.os.OperationCanceledException){throw cancel}
+                    catch(_:Exception){signal.throwIfCanceled();null}?:return
+                if(visible(row,d)&&rows.none{it.key==row.key})rows+=row
+            }
+            if(after==null||after.startsWith("s:")){
+                val cursor=after?.removePrefix("s:").orEmpty()
+                val ceiling=(threshold-1).toString()
+                // Merge bounded keysets, never materialize the complete
+                // Library's low-score population just to display one page.
+                val keys=db.rawQuery("""SELECT sha FROM (
+                    SELECT sha FROM (SELECT sha FROM preference_library_candidates WHERE sha>? AND score BETWEEN -100 AND ? ORDER BY sha LIMIT 64)
+                    UNION SELECT sha FROM (SELECT sha256 AS sha FROM preference_rating_clock WHERE sha256>? AND score BETWEEN -100 AND ? ORDER BY sha256 LIMIT 64)
+                    UNION SELECT sha FROM (SELECT sha256 AS sha FROM file_ratings WHERE sha256>? AND score BETWEEN -100 AND ? ORDER BY sha256 LIMIT 64))
+                    ORDER BY sha LIMIT 64""",arrayOf(cursor,ceiling,cursor,ceiling,cursor,ceiling),signal).use{q->
+                    buildList{while(q.moveToNext())add(q.getString(0))}}
+                for((index,sha) in keys.withIndex()){
+                    signal.throwIfCanceled();scanned++
+                    if(shaPattern.matches(sha))add(sourceForSha(c,registry,db,sha,scopes,signal))
+                    if(rows.size>=12)return Page(rows,if(index+1<keys.size||keys.size==64)"s:$sha"else "c:0",scanned)
+                }
+                if(keys.size==64)return Page(rows,"s:"+keys.last(),scanned)
+                // Do not add another full scan window to an already long
+                // page. Empty partial pages retain their exact next cursor.
+                if(keys.isNotEmpty())return Page(rows,"c:0",scanned)
+            }
+            // An explicit cloud-object rating can precede its independent SHA
+            // proof. It is still a genuine rating of the exact revision.
+            val cursor=after?.takeIf{it.startsWith("c:")}?.removePrefix("c:")?.toLongOrNull()?:0L
+            db.rawQuery("""SELECT rowid,account,fs_id,bytes,modified,md5 FROM cloud_object_ratings
+                WHERE rowid>? AND score BETWEEN -100 AND ? ORDER BY rowid LIMIT 64""",arrayOf(cursor.toString(),(threshold-1).toString()),signal).use{q->
+                var last=cursor;var seen=0
+                while(q.moveToNext()){
+                    signal.throwIfCanceled();seen++;scanned++;last=q.getLong(0)
+                    val account=q.getString(1);if(account !in scopes)continue
+                    val remote=registry.remote(account,q.getLong(2))
+                    val exactSha=remote?.takeIf{it.length==q.getLong(3)&&it.md5==q.getString(5)&&registry.hasVerifiedCloudLocation(it)}?.sha256
+                    val source=cloudSource(c,account,q.getLong(2),q.getLong(3),q.getString(5),q.getLong(4),exactSha)
+                    // The SHA phase owns byte-verified works, except where
+                    // the exact cloud-revision judgement has not yet joined
+                    // the content authority. Its current decision is still
+                    // presented on the cloud phase without pretending migration.
+                    val inShaPhase=exactSha!=null&&db.rawQuery("""SELECT 1 FROM (
+                        SELECT sha FROM preference_library_candidates WHERE sha=? AND score BETWEEN -100 AND ?
+                        UNION SELECT sha256 FROM preference_rating_clock WHERE sha256=? AND score BETWEEN -100 AND ?
+                        UNION SELECT sha256 FROM file_ratings WHERE sha256=? AND score BETWEEN -100 AND ?) LIMIT 1""",
+                        arrayOf(exactSha,(threshold-1).toString(),exactSha,(threshold-1).toString(),exactSha,(threshold-1).toString())).use{it.moveToFirst()}
+                    if(!inShaPhase||exactSha!=null&&source!=null&&sourceForSha(c,registry,db,exactSha,scopes,signal)?.uri!=source.uri)add(source)
+                    if(rows.size>=12)return Page(rows,"c:$last",scanned)
+                }
+                return Page(rows,if(seen==64)"c:$last"else null,scanned)
+            }
+        }}
+    }
+    fun checked(c:Context,row:Row,threshold:Int,scopes:Set<String>,signal:CancellationSignal,live:Boolean):Source{
+        val registry=NexusRegistry(c)
+        val source=registry.retainedResultIndex().use{h->
+            val old=row.source
+            if(old.cloud!=null&&old.account!=null&&old.account in scopes){
+                val account=checkNotNull(old.account);val cloud=old.cloud
+                if(old.sha!=null){
+                    val remote=registry.remote(account,cloud.objectId)
+                    require(remote!=null&&remote.sha256==old.sha&&remote.length==cloud.size&&remote.md5==cloud.md5&&
+                        registry.hasVerifiedCloudLocation(remote)){"The exact original receipt changed"}
+                }
+                cloudSource(c,account,cloud.objectId,cloud.size,checkNotNull(cloud.md5),cloud.modified,old.sha,old.mime)
+            }else if(old.cloud==null&&old.sha!=null)sourceForSha(c,registry,h.readableDatabase,old.sha,scopes,signal)else null
+        }?:error("The selected original is no longer available")
+        require(source.uri==row.source.uri&&source.sha==row.source.sha&&source.mime==row.source.mime){"The selected original changed"}
+        val current=assess(c,registry,source,threshold)
+        require(current!=null&&current.key==row.key&&current.witness==row.witness){"The rating or its supporting evidence changed; refresh Review"}
+        if(live&&source.cloud!=null){
+            val account=checkNotNull(source.account)
+            val client=FgTeraboxClient.forScope(c,account)
+            source.cloud.requireDetails(NexusCloudOperations.exactFileDetails(client,account,source.cloud.path))
+            client.requireScope(account)
+        }
+        return source
+    }
+    fun dismiss(c:Context,row:Row,threshold:Int,scopes:Set<String>,signal:CancellationSignal){
+        checked(c,row,threshold,scopes,signal,false)
+        Decisions(c).use{h->h.writableDatabase.execSQL("INSERT OR REPLACE INTO dismissals(k,witness) VALUES(?,?)",arrayOf(row.key,row.witness))}
+    }
+}

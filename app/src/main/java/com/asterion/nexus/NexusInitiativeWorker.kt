@@ -125,7 +125,7 @@ internal class NexusInitiativeWorker(c:Context,p:WorkerParameters):Worker(c,p){
             check(failures.isEmpty()){ "Initiative scheduling deferred for "+failures.joinToString(",") }
         }
         fun wakeAll(c:Context){for(lane in NexusInitiativeContinuation.lanes)runCatching{nudge(c,lane)}}
-        internal fun nextSlot(current:Int)=if(current==0)1 else 0
+        internal fun nextSlot(current:Int)=if(current==1)0 else 1
         private fun enqueue(c:Context,lane:String,slot:Int):androidx.work.Operation{
             require(slot in 0..1&&lane in NexusInitiativeContinuation.lanes)
             val work=OneTimeWorkRequestBuilder<NexusInitiativeWorker>()

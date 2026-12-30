@@ -217,6 +217,7 @@ internal object NexusPreferenceEvidence {
                 NexusPersonalUnderstanding.changedDependencies(c,domain,since,after,limit,through)
             override fun revision()=NexusPersonalUnderstanding.revision(c)
             override fun predictionGeneration()=NexusPersonalUnderstanding.PREDICTION_GENERATION
+            override fun calibrationRevision(domain:String)=NexusPreferencePredictionJournal.revision(c,domain)
             override fun ownerJudgement(sha:String):CorePreferenceEvidence.OwnerJudgement?{
                 if(!digest.matches(sha))return null
                 val authority=NexusPersonalUnderstanding.activeRatingEvent(c,authorityWork(sha))?.let{

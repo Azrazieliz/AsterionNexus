@@ -359,9 +359,25 @@ internal object NexusKnowledgeAutonomy {
                         }else needs.finish(need,"awaiting-correction",need.namespace,history,"Owner corrected an exact source identity; signed association unresolved",15L*60*1000)
                         return@use true
                     }
-                    val selected=linkedMapOf<Uri,NexusCharacterNeeds.Source>()
+                    var selected=linkedMapOf<Uri,NexusCharacterNeeds.Source>()
+                    var selectionPin:NexusPrivateReviewSource.Binding?=null
                     var after=0
                     try{
+                        val exactCurrent=if(saved==null)NexusK07Transfer.characterLookup(c,need.character,need.series,signal,exactIds=true).singleOrNull()else null
+                        val priorLink=exactCurrent?.getJSONObject("character")?.let(NexusKnowledgeQuestions::characterLink)
+                            ?.let{NexusKnowledgeFiles.resolveAssociatedCharacter(c,it,signal)}
+                            ?.let{NexusKnowledgeFiles.current(c,it.getString("namespace"))}
+                            ?.takeUnless{contradicted(c,it,signal)}
+                        if(saved==null&&priorLink==null){
+                            val selection=try{NexusAutonomousCharacterSelection.scan(c,needs,need,prior,signal){original(c,it)}}
+                                catch(cancel:OperationCanceledException){throw cancel}
+                                catch(_:NexusApprovedCreateEdition.Unavailable){null}
+                            if(selection!=null){
+                                if(!selection.complete)return@use true
+                                selected=selection.sources;selectionPin=selection.pin
+                            }
+                        }
+                        if(selectionPin==null){
                         var bestDistance=-1
                         do{
                             val batch=needs.sources(need,after,32,signal).sortedByDescending{it.confirmed}
@@ -387,6 +403,7 @@ internal object NexusKnowledgeAutonomy {
                             }
                             after=batch.maxOfOrNull{it.image}?:after
                         }while(batch.isNotEmpty()&&selected.size<2)
+                        }
                         if(selected.isEmpty()){
                             // A roster-only need can already have an independently
                             // maintained K01 link. Resolve it without requiring a
@@ -448,15 +465,18 @@ internal object NexusKnowledgeAutonomy {
                             signal.throwIfCanceled()
                             require(selected.all{(uri,old)->
                                 val live=needs.current(old.image,signal)
-                                live!=null&&live.sha==old.sha&&live.character==need.character&&live.series==need.series&&original(c,live)==uri
+                                live!=null&&live.sha==old.sha&&live.character==need.character&&live.series==need.series&&
+                                    live.proof==old.proof&&live.confirmed==old.confirmed&&original(c,live)==uri
                             }){"Source identity, original or authorization changed"}
                         }
                         current()
                         val member=NexusDirectCharacterLookup.Member(first.name,first.seriesName,first.character,null,indexed=match)
                         val row=NexusDirectReferenceCreator.run(c,"K01",first.name,"Corroborated current Library identity observations.",
-                            first.seriesName,first.character,selected.keys.toList(),member,null,"",signal,selected.mapValues{it.value.sha},recheck=::current)
+                            first.seriesName,first.character,selected.keys.toList(),member,selectionPin,"",signal,selected.mapValues{it.value.sha},
+                            autonomousCharacterRoster=selectionPin!=null,recheck=::current)
                         require(row.optString("profile")=="K01"&&row.optString("directReferenceIdentity")==need.character)
                         for(s in selected.values)prior.put(JSONObject().put("image",s.image).put("sha",s.sha).put("proof",s.proof)
+                            .put("ownerConfirmed",s.confirmed).put("independentlyAccepted",false)
                             .put("fingerprint",s.fingerprint).put("width",s.width).put("height",s.height))
                         needs.finish(need,"retained-native",row.getString("namespace"),prior.toString(),
                             "Signed native closure; independent downstream acceptance remains separate",0L)

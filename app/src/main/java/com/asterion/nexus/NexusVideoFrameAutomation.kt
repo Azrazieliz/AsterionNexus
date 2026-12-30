@@ -35,6 +35,8 @@ internal object NexusVideoFrameAutomation {
     private const val CHANGE_DISTANCE=0.15
     private const val SLICE_MS=90_000L
     private val JUNK_PROFILES=listOf("silent","audio-visual")
+    private const val JUNK_FEATURE_POLICY="observed-motion-ablation/1"
+    private fun junkPolicy(roots:String)=JUNK_FEATURE_POLICY+"|"+roots
     data class Slice(val more:Boolean,val retryAt:Long=0)
     private data class Observer(val pin:NexusPrivateReviewSource.Binding,val operation:String,val manifest:String){
         val key get()=p.digest(listOf(pin.namespace,pin.revision,pin.sha,manifest,operation,PRODUCER_KEY_POLICY).joinToString("\u0000"))
@@ -120,7 +122,74 @@ internal object NexusVideoFrameAutomation {
                     add(JunkCohort(member,r.getString(1),r.getString(2),r.getString(3),r.getString(4),JSONObject(r.getString(5)),studyKey(account,member,producer)))
                 }}
             }
-        fun junkCohortSample(row:JunkCohort,profile:String):JSONObject?{
+        /** Compact, actual sampled temporal evidence. Endpoints across
+         * an interval describe only their measured change, never the
+         * unobserved interior or a semantic movement. Old interval rows
+         * can recover missing features from existing compact exact sample
+         * witnesses without media I/O or another native observation. */
+        private fun observedMotion(study:String,summary:JSONObject,signal:CancellationSignal):JSONObject?{
+            signal.throwIfCanceled()
+            val identity=summary.getJSONObject("identity")
+            val observed=summary.getLong("observedFrameCount")
+            if(observed<2||summary.getLong("intervalCount")!=observed-1)return null
+            val db=writableDatabase
+            // Recover only omitted prior numerical endpoints. The active
+            // adaptive agenda's original priority and policy are unchanged.
+            while(true){
+                val missing=db.rawQuery("""SELECT left_ordinal,right_ordinal FROM gap WHERE study=? AND endpoint IS NULL
+                    ORDER BY left_ordinal LIMIT 64""",arrayOf(study)).use{r->
+                    buildList{while(r.moveToNext())add(r.getLong(0) to r.getLong(1))}
+                }
+                if(missing.isEmpty())break
+                db.beginTransaction()
+                try{
+                    for((a,z) in missing){
+                        signal.throwIfCanceled()
+                        if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Motion evidence paused")
+                        val x=sample(db,study,a)?:return null
+                        val y=sample(db,study,z)?:return null
+                        val wx=x.getJSONObject("frameWitness");val wy=y.getJSONObject("frameWitness")
+                        if(listOf(wx,wy).any{it.getString("originalSha256")!=identity.getString("originalSha256")||
+                            it.getString("frameClockDigest")!=identity.getString("frameClockDigest")||
+                            it.getInt("track")!=identity.getInt("track")})return null
+                        db.execSQL("UPDATE gap SET endpoint=? WHERE study=? AND left_ordinal=? AND right_ordinal=? AND endpoint IS NULL",
+                            arrayOf(change(x,y),study,a,z))
+                    }
+                    db.setTransactionSuccessful()
+                }finally{db.endTransaction()}
+            }
+            signal.throwIfCanceled()
+            val count=identity.getLong("frameCount")
+            val first=sample(db,study,0)?:return null
+            val last=sample(db,study,count-1)?:return null
+            val span=pts(last)-pts(first)
+            if(!span.isFinite()||span<=0.0)return null
+            return db.rawQuery("""SELECT COUNT(*),COUNT(endpoint),COALESCE(SUM(span),0),
+                COALESCE(SUM(span*endpoint/2.0),0),COALESCE(SUM(span*endpoint*endpoint/4.0),0),
+                COALESCE(MAX(endpoint/2.0),0),COALESCE(SUM(endpoint/2.0),0),
+                COALESCE(MIN(endpoint),0),COALESCE(MAX(endpoint),0),COALESCE(MIN(span),0)
+                FROM gap WHERE study=?""",arrayOf(study)).use{r->
+                check(r.moveToFirst())
+                if(r.getLong(0)!=observed-1||r.getLong(1)!=observed-1||r.getDouble(7)<0.0||
+                    r.getDouble(8)>2.0||r.getDouble(9)<=0.0||kotlin.math.abs(r.getDouble(2)-span)>maxOf(1e-6,span*1e-8))return@use null
+                val mean=r.getDouble(3)/span
+                val rms=kotlin.math.sqrt((r.getDouble(4)/span).coerceAtLeast(0.0))
+                val peak=r.getDouble(5)
+                val rate=r.getDouble(6)/span
+                val values=listOf(mean,rms,peak,rate/(1.0+rate))
+                if(values.any{!it.isFinite()||it !in 0.0..1.000000001})return@use null
+                JSONObject().put("schema","nexus.e08-observed-temporal-change/1").put("study",study)
+                    .put("originalSha256",identity.getString("originalSha256"))
+                    .put("frameClockDigest",identity.getString("frameClockDigest")).put("track",identity.getInt("track"))
+                    .put("observedFrameCount",observed).put("observedIntervalCount",observed-1)
+                    .put("observedSpanSeconds",span).put("weightedMeanChange",mean.coerceIn(0.0,1.0))
+                    .put("weightedRmsChange",rms.coerceIn(0.0,1.0)).put("maximumChange",peak.coerceIn(0.0,1.0))
+                    .put("boundedObservedChangeRate",values.last().coerceIn(0.0,1.0))
+                    .put("allSampleIntervalsRepresented",true).put("unobservedInteriorInferred",false)
+                    .put("wholeVideoClassification",false).put("canonicalWrite",false)
+            }
+        }
+        fun junkCohortSample(row:JunkCohort,profile:String,signal:CancellationSignal):JSONObject?{
             val summary=row.summary;val identity=summary.getJSONObject("identity");val physical=summary.optJSONObject("physicalObservations")?:return null
             val n=summary.optLong("observedFrameCount",-1);val count=identity.getLong("frameCount")
             val scope=identity.optJSONObject("trackScope")?:return null
@@ -137,8 +206,15 @@ internal object NexusVideoFrameAutomation {
             if(!summary.optBoolean("completeSamplePolicy")||n<minOf(count,3L)||physical.optLong("physicallyMeasuredFrameCount",-2)!=n||
                 identity.getString("originalSha256")!=row.sha||!p.same(identity.getJSONObject("source"),row.member.json()))return null
             val db=readableDatabase;val first=sample(db,row.study,0)?:return null;val last=sample(db,row.study,count-1)?:return null
+            val sampled=p.copy(summary)
+            val motion=try{observedMotion(row.study,summary,signal)}catch(cancel:OperationCanceledException){throw cancel}
+                catch(failure:Exception){
+                    if(Thread.currentThread().isInterrupted||failure is InterruptedIOException)throw failure
+                    null
+                }
+            motion?.let{sampled.put("observedMotion",it)}
             return JSONObject().put("originalSha256",row.sha).put("event",row.event).put("judgement",row.judgement)
-                .put("study",row.study).put("summary",summary).put("first",first).put("last",last)
+                .put("study",row.study).put("summary",sampled).put("first",first).put("last",last)
         }
         fun finishJunkStudy(account:String,profile:String,producer:String,generation:Int,policy:String,epoch:Long,basis:String,evaluation:JSONObject,current:()->Boolean){
             val db=writableDatabase;db.beginTransaction()
@@ -179,6 +255,13 @@ internal object NexusVideoFrameAutomation {
                     val v=ContentValues().apply{put("account",account);put("producer",producer);put("source_key",key);put("member",member.json().toString());put("fs_id",member.id)
                         put("basis",model.basis);put("original_sha",sha);put("study",study);put("evidence",result.toString())}
                     db.insertWithOnConflict("video_junk_suggestion",null,v,SQLiteDatabase.CONFLICT_REPLACE)
+                }else{
+                    // A current derived suggestion can cease to be supported
+                    // when its exact evidence is completed/reassessed. Do not
+                    // leave its previous prediction active on the same basis.
+                    // Explicit owner labels and dismissals remain untouched.
+                    db.delete("video_junk_suggestion","account=? AND producer=? AND fs_id=? AND basis=?",
+                        arrayOf(account,producer,member.id.toString(),model.basis))
                 }
                 db.delete("video_junk_profile_dirty","account=? AND profile=? AND producer=? AND fs_id=?",arrayOf(account,model.profile,producer,member.id.toString()))
                 if(advance){
@@ -455,12 +538,12 @@ internal object NexusVideoFrameAutomation {
             arrayOf(account,producer,after,limit.toString())).use{
             buildList{while(it.moveToNext())add(Cohort(it.getString(0),Member.from(JSONObject(it.getString(1))),it.getString(2),JSONObject(it.getString(3))))}
         }
-        fun candidateSample(account:String,profile:String,producer:String,member:Member,summary:JSONObject):Pair<JunkCohort,JSONObject>?{
+        fun candidateSample(account:String,profile:String,producer:String,member:Member,summary:JSONObject,signal:CancellationSignal):Pair<JunkCohort,JSONObject>?{
             val sha=summary.getJSONObject("identity").getString("originalSha256")
             val key=junkSourceKey(NexusCloudOperations.Remote(account,member.id,member.path,member.bytes,member.md5),sha)
             if(junkCurrent(account,key)!=null)return null
             val source=JunkCohort(member,key,"",sha,"",summary,studyKey(account,member,producer))
-            return source to (junkCohortSample(source,profile)?:return null)
+            return source to (junkCohortSample(source,profile,signal)?:return null)
         }
         private fun putMoments(db:SQLiteDatabase,study:String,account:String,member:Member,producer:String,moments:JSONObject){
             val sha=moments.getString("originalSha256")
@@ -1190,7 +1273,7 @@ internal object NexusVideoFrameAutomation {
      * Audio and unobserved temporal interiors are not calibrated by this path. */
     private fun evaluateJunkStudy(c:Context,account:String,profile:String,observer:Observer,store:Store,index:FgTeraboxSearchIndex,
                                   generation:Int,policy:String,signal:CancellationSignal,active:()->Boolean,allowed:(Member)->Boolean):Boolean{
-        val epoch=store.junkStudyEpoch(account,profile,observer.key,generation,policy)?:return true
+        val epoch=store.junkStudyEpoch(account,profile,observer.key,generation,junkPolicy(policy))?:return true
         val admission=NexusIntegratedExecutables.retained(c,observer.pin).admission
         val allowance=admission.resources.getLong("memory_bytes")/64
         val population=JSONArray();val basis=JSONArray();val cohort=mutableListOf<Store.JunkCohort>()
@@ -1203,7 +1286,7 @@ internal object NexusVideoFrameAutomation {
                 if(!allowed(row.member)||!index.duplicateMemberCurrent(generation,row.member.path,row.member.id,row.member.bytes,row.member.modified,row.member.md5))continue
                 val remote=NexusCloudOperations.Remote(account,row.member.id,row.member.path,row.member.bytes,row.member.md5)
                 if(junkSourceKey(remote,row.sha)!=row.sourceKey)continue
-                val sample=store.junkCohortSample(row,profile)?:continue
+                val sample=store.junkCohortSample(row,profile,signal)?:continue
                 val size=p.utf8(sample.toString()).size.toLong()
                 if(size>allowance-bytes)return false // current memory grant, not a population ceiling
                 bytes+=size;population.put(sample);cohort.add(row)
@@ -1222,7 +1305,8 @@ internal object NexusVideoFrameAutomation {
             current(c,observer,signal)
             NexusVisualKnowledge.read(c,observer.pin,signal){native->
                 JSONObject(native.request(JSONObject().put("method","nativeRecognitionConcepts").put("mode","videoJunkVisualFit").put("profile",profile)
-                    .put("expected",observer.pin.revision).put("edition",observer.key).put("sources",population).toString()))
+                    .put("expected",observer.pin.revision).put("edition",observer.key).put("observedMotionAblation",true)
+                    .put("sources",population).toString()))
             }
         }
         require(evaluation.getString("schema")=="asterion.e08-video-junk-visual-study/1"&&evaluation.getString("edition")==observer.key&&
@@ -1230,7 +1314,7 @@ internal object NexusVideoFrameAutomation {
         current(c,observer,signal)
         if(!valid())return false
         evaluation.put("currentSourceBasis",basis)
-        store.finishJunkStudy(account,profile,observer.key,generation,policy,epoch,p.digest(profile+"\u0000"+basis.toString()),evaluation,::valid)
+        store.finishJunkStudy(account,profile,observer.key,generation,junkPolicy(policy),epoch,p.digest(profile+"\u0000"+basis.toString()),evaluation,::valid)
         return true
     }
     private fun allowedJunk(member:Member,roots:List<String>)=roots.none{root->
@@ -1238,7 +1322,7 @@ internal object NexusVideoFrameAutomation {
     }&&!member.path.startsWith("/Asterion Learning/")&&member.path.split('/').none{it=="Nexus publishing"}
     private fun currentJunkModel(store:Store,account:String,profile:String,observer:Observer,index:FgTeraboxSearchIndex,generation:Int,
                                  roots:List<String>):Store.JunkModel?{
-        val model=store.junkModel(account,profile,observer.key,generation,JSONArray(roots).toString())?:return null
+        val model=store.junkModel(account,profile,observer.key,generation,junkPolicy(JSONArray(roots).toString()))?:return null
         val basis=model.evaluation.getJSONArray("currentSourceBasis")
         if(p.digest(profile+"\u0000"+basis.toString())!=model.basis)return null
         val members=mutableListOf<Array<String>>()
@@ -1264,7 +1348,7 @@ internal object NexusVideoFrameAutomation {
                     for((member,summary) in page){
                         if(!active()||processed>0&&android.os.SystemClock.elapsedRealtime()-start>=2_000L)return@read
                         val allowed=allowedJunk(member,roots())&&index.duplicateMemberCurrent(generation,member.path,member.id,member.bytes,member.modified,member.md5)
-                        val candidate=if(allowed)store.candidateSample(account,profile,observer.key,member,summary)else null
+                        val candidate=if(allowed)store.candidateSample(account,profile,observer.key,member,summary,signal)else null
                         val result=if(candidate==null)null else JSONObject(native.request(JSONObject().put("method","nativeRecognitionConcepts")
                             .put("mode","videoJunkVisualSuggest").put("profile",profile).put("expected",observer.pin.revision).put("edition",observer.key)
                             .put("model",model.evaluation).put("source",candidate.second).toString())).also{

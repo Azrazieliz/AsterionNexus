@@ -112,9 +112,13 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private int archiveOpenTicket;
     private long archiveMemberOrdinal;
     private String archiveMemberWitness,archiveParentWitness,restoredArchiveMemberSha;
+    private int archiveMatchPage=-1;
+    private String archiveMatchQuery,archiveExpectedSha,archiveMatchWitness;
     private volatile String archiveMemberSha,archiveMemberLabel;
     private static final String ARCHIVE_MEMBER="nexus_archive_member",ARCHIVE_WITNESS="nexus_archive_witness",
-        ARCHIVE_PARENT="nexus_archive_parent",ARCHIVE_GENERATION="nexus_archive_generation";
+        ARCHIVE_PARENT="nexus_archive_parent",ARCHIVE_GENERATION="nexus_archive_generation",
+        ARCHIVE_MATCH_PAGE="nexus_archive_match_page",ARCHIVE_MATCH_QUERY="nexus_archive_match_query",
+        ARCHIVE_MATCH_SHA="nexus_archive_match_sha",ARCHIVE_MATCH_WITNESS="nexus_archive_match_witness";
      private int layoutMode=0;
     private volatile int renderGeneration=0;
     private double restoreFraction=-1;
@@ -245,6 +249,17 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 archiveMemberOrdinal<1L||!NexusArchiveMemberText.witness(archiveMemberWitness)||
                 !NexusArchiveMemberText.witness(archiveParentWitness)||getIntent().hasExtra("nexus_private_text_query")){
                 finish();return;
+            }
+            if(getIntent().hasExtra(ARCHIVE_MATCH_PAGE)||getIntent().hasExtra(ARCHIVE_MATCH_QUERY)||
+                getIntent().hasExtra(ARCHIVE_MATCH_SHA)||getIntent().hasExtra(ARCHIVE_MATCH_WITNESS)){
+                archiveMatchPage=getIntent().getIntExtra(ARCHIVE_MATCH_PAGE,-1);
+                archiveMatchQuery=getIntent().getStringExtra(ARCHIVE_MATCH_QUERY);
+                archiveExpectedSha=getIntent().getStringExtra(ARCHIVE_MATCH_SHA);
+                archiveMatchWitness=getIntent().getStringExtra(ARCHIVE_MATCH_WITNESS);
+                if(archiveMatchPage<0||!NexusArchiveMemberText.canFind(archiveMatchQuery)||
+                    !NexusArchiveMemberText.witness(archiveExpectedSha)||!NexusArchiveMemberText.witness(archiveMatchWitness)){
+                    finish();return;
+                }
             }
             mode=4;
         }else if("application/pdf".equals(type)||path.endsWith(".pdf"))mode=1;
@@ -773,6 +788,10 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     }
     private void openArchiveText(NexusZipBrowser archive,long ordinal,String expected,
             com.openlocal.office.core.SeekableZip.PathHit pathHit,int generation){
+        openArchiveText(archive,ordinal,expected,pathHit,null,null,generation);
+    }
+    private void openArchiveText(NexusZipBrowser archive,long ordinal,String expected,
+            com.openlocal.office.core.SeekableZip.PathHit pathHit,NexusZipTextCatalogue.Hit contentHit,String query,int generation){
         if(readerClosed||!ready||mode!=5||zipBrowser.get()!=archive)return;
         final Uri parent=source;final int ticket=++archiveOpenTicket;
         final String mime=getIntent().getType(),title=getIntent().getStringExtra("title"),revision=readerRevision();
@@ -787,14 +806,23 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 if(selected==null||expected!=null&&!expected.equals(selected.witness())||pathHit!=null&&
                     (!pathHit.path().equals(selected.path())||pathHit.bytes()!=selected.bytes()||pathHit.ordinal()!=selected.ordinal()))
                     throw new IOException("Selected archive member changed");
+                if(contentHit!=null&&(!NexusArchiveMemberText.canFind(query)||!NexusArchiveMemberText.witness(contentHit.memberSha())||
+                    !selected.witness().equals(contentHit.memberWitness())||!selected.path().equals(contentHit.path())||
+                    selected.bytes()!=contentHit.bytes()||selected.ordinal()!=contentHit.position().ordinal()||
+                    contentHit.position().page()!=contentHit.match().page()))
+                    throw new IOException("Indexed archive member selection changed");
                 verifyOriginalRevision();verifyPageScope();
                 runOnUiThread(()->{
                     if(readerClosed||isDestroyed()||!ready||mode!=5||renderGeneration!=generation||archiveOpenTicket!=ticket||
                         zipBrowser.get()!=archive||!parent.equals(source))return;
-                    startActivity(new Intent(this,NexusReaderActivity.class).setDataAndType(parent,mime)
+                    Intent reader=new Intent(this,NexusReaderActivity.class).setDataAndType(parent,mime)
                         .putExtra("title",title).putExtra("reader_selected_identity",revision)
                         .putExtra(ARCHIVE_MEMBER,selected.ordinal()).putExtra(ARCHIVE_WITNESS,selected.witness())
-                        .putExtra(ARCHIVE_PARENT,authority).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+                        .putExtra(ARCHIVE_PARENT,authority).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    if(contentHit!=null)reader.putExtra(ARCHIVE_MATCH_PAGE,contentHit.position().page())
+                        .putExtra(ARCHIVE_MATCH_QUERY,query).putExtra(ARCHIVE_MATCH_SHA,contentHit.memberSha())
+                        .putExtra(ARCHIVE_MATCH_WITNESS,NexusArchiveMemberText.hitWitness(contentHit.match()));
+                    startActivity(reader);
                 });
             }catch(Exception unavailable){runOnUiThread(()->{
                 if(!readerClosed&&!isDestroyed()&&renderGeneration==generation&&archiveOpenTicket==ticket)
@@ -916,13 +944,16 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 NexusBookIndex.privateTextSupported(getIntent().getType(),getIntent().getStringExtra("title")))
                 menu.getMenu().add(NexusDocumentTextIndex.profile(getIntent().getType(),getIntent().getStringExtra("title"))!=null?
                     "Find in this document":"Find in this book").setOnMenuItemClickListener(item->{findInBook();return true;});
-            if(mode==5&&zipBrowser.get()!=null)menu.getMenu().add("Find archive path").setOnMenuItemClickListener(item->{
+            if(mode==5&&zipBrowser.get()!=null)menu.getMenu().add("Find in archive").setOnMenuItemClickListener(item->{
                 NexusZipBrowser selected=zipBrowser.get();
-                if(selected!=null)NexusZipPathSearch.show(this,selected,prefetch,
-                    ()->!readerClosed&&ready&&mode==5&&zipBrowser.get()==selected&&!revisionGate.replaced(),
-                    ()->{verifyOriginalRevision();verifyPageScope();if(zipBrowser.get()!=selected)throw new IOException("Archive changed");},
-                    page->{if(page>=0&&page<count&&!readerClosed&&zipBrowser.get()==selected)display(page);},
-                    hit->openArchiveText(selected,hit.ordinal(),null,hit,renderGeneration));
+                String parent=null;try{parent=archiveParentIdentity();}catch(IOException unbound){/* Path-only browsing remains available. */}
+                if(selected!=null&&(findDialog==null||!findDialog.isShowing()))
+                    findDialog=NexusZipPathSearch.show(this,selected,prefetch,
+                        ()->!readerClosed&&ready&&mode==5&&zipBrowser.get()==selected&&!revisionGate.replaced(),
+                        ()->{verifyOriginalRevision();verifyPageScope();if(zipBrowser.get()!=selected)throw new IOException("Archive changed");},
+                        page->{if(page>=0&&page<count&&!readerClosed&&zipBrowser.get()==selected)display(page);},
+                        hit->openArchiveText(selected,hit.ordinal(),null,hit,renderGeneration),parent,
+                        (hit,query)->openArchiveText(selected,hit.position().ordinal(),hit.memberWitness(),null,hit,query,renderGeneration));
                 return true;
             });
             if(supportsContinuous()){
@@ -1140,8 +1171,16 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                         if(member==null||!archiveMemberWitness.equals(member.witness()))throw new IOException("Selected archive member changed");
                         opened=NexusArchiveMemberText.open(this,archive,member);
                         archiveMemberSha=opened.rawSourceSha();archiveMemberLabel=member.label();
-                        if(restoredArchiveMemberSha!=null&&!restoredArchiveMemberSha.equals(archiveMemberSha))
+                        if(restoredArchiveMemberSha!=null&&!restoredArchiveMemberSha.equals(archiveMemberSha)||
+                            archiveExpectedSha!=null&&!archiveExpectedSha.equals(archiveMemberSha))
                             throw new IOException("Selected archive member text changed");
+                        if(archiveMatchPage>=0){
+                            NexusArchiveMemberText.Hit actual=NexusArchiveMemberText.findPage(opened,archiveMatchPage,archiveMatchQuery,
+                                new android.os.CancellationSignal());
+                            if(actual==null||!archiveMatchWitness.equals(NexusArchiveMemberText.hitWitness(actual)))
+                                throw new IOException("Indexed archive member match changed");
+                            indexedChapter=actual.page();indexedMatch=actual.anchor();
+                        }
                         verifyOriginalRevision();verifyPageScope();
                         if(!archiveParentWitness.equals(archiveParentIdentity()))throw new IOException("Selected archive revision changed");
                         sourceKey=NexusOriginalStore.sourceKey("nexus-archive-member-reader/1:"+archiveParentWitness+":"+archiveMemberWitness+":"+archiveMemberSha);
@@ -1361,7 +1400,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             }else if(archiveMemberRequested&&saved<0)bookmark=readerBookmark(new NexusRegistry(this));
             int requested=restoredSession?(restoredGridMatch&&indexedGridMatch!=null?indexedChapter:
                 restoredRevision!=null&&(restoredMode<0||restoredMode==mode)?restoredPage:-1):
-                indexedGridMatch!=null?indexedChapter:getIntent().getIntExtra("chapter",-1);
+                (indexedGridMatch!=null||archiveMemberRequested&&archiveMatchPage>=0)?indexedChapter:getIntent().getIntExtra("chapter",-1);
             boolean reviewed=!archiveMemberRequested&&!restoredSession&&canonicalSha!=null&&canonicalSha.equals(selected)&&
                 getIntent().hasExtra("review_text_start");
             if(mode==3&&restoredSession&&canonicalSha!=null&&canonicalSha.equals(selected)&&

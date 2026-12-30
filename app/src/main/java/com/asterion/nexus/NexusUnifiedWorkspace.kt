@@ -350,8 +350,8 @@ private fun NexusProcessingActivity(onRoute:(String)->Unit){
     }
 }
 
-/** One Review destination, with existing Core recognition and file-level
- * organization exceptions. Neither view contains subjective ratings. */
+/** One Review destination, with Core recognition, file organization
+ * exceptions and independent advisory personal rating candidates. */
 @Composable
 private fun NexusCombinedReview(onCoreRoute:(String)->Unit,showFilesInitially:Boolean){
     val activity=LocalContext.current as Activity
@@ -369,6 +369,24 @@ private fun NexusCombinedReview(onCoreRoute:(String)->Unit,showFilesInitially:Bo
     var junkTarget by remember{mutableStateOf<NexusVideoFrameAutomation.JunkTarget?>(null)}
     var junkSuggestions by remember{mutableStateOf<List<NexusVideoFrameAutomation.JunkSuggestion>>(emptyList())}
     var junkOffset by rememberSaveable{mutableIntStateOf(0)}
+    var ratingThreshold by rememberSaveable{mutableIntStateOf(com.ailm.android.runtime.PersonalRating.DEFAULT_LOW)}
+    var ratingText by rememberSaveable{mutableStateOf(ratingThreshold.toString())}
+    var ratingCursor by rememberSaveable{mutableStateOf<String?>(null)}
+    var ratingPage by remember{mutableStateOf<NexusFilePreferenceReview.Page?>(null)}
+    var ratingLoading by remember{mutableStateOf(false)}
+    var ratingProblem by remember{mutableStateOf("")}
+    LaunchedEffect(files,refresh,ratingCursor,ratingThreshold,scopes){
+        if(!files)return@LaunchedEffect
+        val signal=android.os.CancellationSignal()
+        ratingLoading=true;ratingProblem="";ratingPage=null
+        try{
+            ratingPage=withContext(Dispatchers.IO){
+                NexusFilePreferenceReview.page(activity.applicationContext,scopes.orEmpty(),ratingThreshold,ratingCursor,signal)
+            }
+        }catch(e:CancellationException){signal.cancel();throw e}
+        catch(_:Exception){ratingProblem="Current rating suggestions are unavailable. Refresh to retry."}
+        finally{ratingLoading=false}
+    }
     fun saveJunk(target:NexusVideoFrameAutomation.JunkTarget,judgement:String){
         scope.launch{
             busy=true
@@ -455,6 +473,7 @@ private fun NexusCombinedReview(onCoreRoute:(String)->Unit,showFilesInitially:Bo
                         activity.startActivity(Intent(activity,NexusNativeReferenceActivity::class.java))
                     }){Text("Reference inbox"+(retainedPairs?.let{" ($it)"}?:""))}
                 }
+                TextButton(onClick={onCoreRoute("Review:files")},modifier=Modifier.padding(horizontal=8.dp)){Text("Review files and personal ratings")}
                 if(retainedUnavailable)Text("Retained review counts are unavailable. Open the relevant workspace to retry its own read.",
                     color=C_MUTED,fontSize=12.sp,modifier=Modifier.padding(horizontal=12.dp))
                 else if(researchReady==null)Text("Reading retained review queues…",
@@ -474,9 +493,62 @@ private fun NexusCombinedReview(onCoreRoute:(String)->Unit,showFilesInitially:Bo
             if(scopes?.isEmpty()==true&&!busy&&problem.isBlank())item{
                 Text("Connect TeraBox to review cloud files",color=C_MUTED)
                 TextButton(onClick={onCoreRoute("CloudConnect")}){Text("Connect")}
-            }else if(!scopes.isNullOrEmpty()&&rows.isEmpty()&&junkSuggestions.isEmpty()&&!busy&&problem.isBlank())item{
+            }else if(!scopes.isNullOrEmpty()&&rows.isEmpty()&&junkSuggestions.isEmpty()&&ratingPage?.rows?.isEmpty()==true&&ratingPage?.next==null&&!busy&&problem.isBlank())item{
                 Text("Cloud file review is clear",color=C_MUTED)
             }
+            item{
+                Text("Low personal ratings · all other files",color=C_TEXT,fontWeight=FontWeight.Medium)
+                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    OutlinedTextField(ratingText,{ratingText=it},label={Text("Below score (−100 to +100)")},
+                        singleLine=true,modifier=Modifier.weight(1f))
+                    TextButton(enabled=!ratingLoading&&ratingText.toIntOrNull()?.let(com.ailm.android.runtime.PersonalRating::isScore)==true,onClick={
+                        ratingThreshold=checkNotNull(ratingText.toIntOrNull());ratingCursor=null;refresh++
+                    }){Text("Find")}
+                }
+                Text("Personal ratings take precedence. Suggested ratings are advisory and never delete files.",color=C_MUTED,fontSize=12.sp)
+                if(ratingLoading)LinearProgressIndicator(Modifier.fillMaxWidth())
+                if(ratingProblem.isNotBlank())Text(ratingProblem,color=C_MUTED)
+                ratingPage?.let{page->
+                    if(page.rows.isEmpty())Text(if(page.next==null)"No supported matches on this page."else "No supported matches in this batch; more candidates remain.",
+                        color=C_MUTED,fontSize=12.sp)
+                }
+            }
+            items(ratingPage?.rows.orEmpty(),key={"rating:"+it.key}){row->
+                Card(colors=CardDefaults.cardColors(containerColor=C_CARD)){
+                    Column(Modifier.fillMaxWidth().padding(12.dp)){
+                        Text(row.source.name,color=C_TEXT,fontWeight=FontWeight.Medium)
+                        Text(if(row.manual)"Personal rating: ${row.score}/100"else
+                            "Suggested rating: ${row.score}/100 · ${((row.confidence?:0.0)*100).toInt()}% current confidence",
+                            color=C_MUTED,fontSize=12.sp)
+                        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                            TextButton(enabled=!busy,onClick={
+                                scope.launch{
+                                    busy=true
+                                    try{
+                                        val source=withContext(Dispatchers.IO){
+                                            NexusFilePreferenceReview.checked(activity.applicationContext,row,ratingThreshold,scopes.orEmpty(),android.os.CancellationSignal(),true)
+                                        }
+                                        if(source.account!=null)NexusFileDetails.showCloud(activity,source.uri,source.mime,source.name){refresh++}
+                                        else NexusFileDetails.show(activity,source.uri,source.mime,source.name)
+                                    }catch(e:CancellationException){throw e}catch(_:Exception){ratingProblem="Original or current rating changed; refresh Review.";refresh++}
+                                    finally{busy=false}
+                                }
+                            }){Text("Review file")}
+                            TextButton(enabled=!busy,onClick={
+                                scope.launch{
+                                    busy=true
+                                    try{withContext(Dispatchers.IO){
+                                        NexusFilePreferenceReview.dismiss(activity.applicationContext,row,ratingThreshold,scopes.orEmpty(),android.os.CancellationSignal())
+                                    };refresh++}
+                                    catch(e:CancellationException){throw e}catch(_:Exception){ratingProblem="Current rating changed; refresh Review.";refresh++}
+                                    finally{busy=false}
+                                }
+                            }){Text("Dismiss suggestion")}
+                        }
+                    }
+                }
+            }
+            if(ratingPage?.next!=null)item{TextButton(enabled=!ratingLoading,onClick={ratingCursor=ratingPage?.next}){Text("Next rating suggestions")}}
             if(junkSuggestions.isNotEmpty())item{Text("Suggested Junk · scoped video studies",color=C_TEXT,fontWeight=FontWeight.Medium)}
             items(junkSuggestions,key={"junk:"+it.account+":"+it.fsId}){row->
                 Card(colors=CardDefaults.cardColors(containerColor=C_CARD)){

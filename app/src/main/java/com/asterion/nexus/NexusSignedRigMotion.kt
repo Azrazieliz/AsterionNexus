@@ -336,6 +336,7 @@ internal object NexusSignedRigMotion {
     fun prepare(c:Context,knowledge:List<JSONObject>,rig:JSONObject,sourceSha:String,frames:Int,fps:Int,loop:Boolean,signal:CancellationSignal):JSONObject{
         require(knowledge.isNotEmpty()&&knowledge.all(::accepts)&&frames>=2&&fps>0)
         val rows=JSONArray();val pins=JSONArray();val joints=HashSet<Pair<Int,String>>()
+        var optionalSourceWire=0L
         for(row in knowledge){
             val pin=NexusKnowledgeFiles.requireStudySelection(c,row);val source=NexusResponsiveMotion.pin(row);pins.put(source)
             NexusVisualKnowledge.read(c,pin,signal){native->
@@ -367,6 +368,23 @@ internal object NexusSignedRigMotion {
                         val selected=JSONObject().put("kind",kind).put("node",node).put("joint",receiver.getJSONObject("joint")).put("domain",domain)
                             .put("source",source).put("system",id).put("operation",if(finite!=null)FINITE_OP else PERIODIC_OP).put("frame",track.getString("frame")).put("units",track.getString("units"))
                             .put("samples",samples.getValue(id))
+                        // The finite signed sampler owns the actual source
+                        // accessor clock and binary32 keys. Preserve them
+                        // only when this receiver can test original LINEAR
+                        // intervals on the same presentation clock. STEP
+                        // remains the existing exact sampled representation.
+                        if(finite!=null&&track.getString("interpolation")=="LINEAR"&&fps==measured.getInt("sourceFps")){
+                            val extra=NexusJournalWire.utf8Extent(track.toString(),signal::throwIfCanceled)
+                            val requested=Math.addExact(optionalSourceWire,extra)
+                            // Optional whole-source curve proof may not
+                            // crowd the already admitted mandatory samples.
+                            // If live heap is unavailable retain sampled STEP.
+                            if(NexusJournalWire.admitLocal(requested,12)){
+                                optionalSourceWire=requested
+                                selected.put("finiteSourceTrack",p.copy(track)).put("finiteSourceFrames",measured.getInt("sourceFrames"))
+                                    .put("finiteSourceFps",measured.getInt("sourceFps"))
+                            }
+                        }
                         // Native evaluates the optional measured rest-link
                         // declaration against the actual receiver. No
                         // inferred dimensions are substituted in Android.

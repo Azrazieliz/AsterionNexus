@@ -8,7 +8,7 @@ use super::*;
 use crate::native_geometry::{Bvh,Triangle};
 
 pub(super) struct Candidate{pub tracks:Vec<Track>,pub report:Value,pub bytes:u64}
-fn sample(t:&Track,scheme:&str,time:f64)->Result<Vec<f32>>{
+pub(super) fn sample(t:&Track,scheme:&str,time:f64)->Result<Vec<f32>>{
     crate::scene_asset::sample_portable_pose(&t.times,&t.values,t.width,t.path=="rotation",scheme=="LINEAR",time)
 }
 fn identical_rotation(a:&[f32],z:&[f32])->Result<bool>{
@@ -50,7 +50,7 @@ fn dense(source:&Track,frames:usize,fps:usize,b:&mut Numeric,c:&AtomicBool)->Res
     }
     Ok(Some(track))
 }
-fn triangles(stage:&contact_stage::Stage,rig:&Rig,tracks:&[Track],scheme:&str,time:f64,b:&mut Numeric,c:&AtomicBool)->Result<Vec<Triangle>>{
+fn triangles(stage:&contact_stage::Stage,rig:&Rig,tracks:&[Track],linear:&BTreeSet<(usize,&'static str)>,time:f64,b:&mut Numeric,c:&AtomicBool)->Result<Vec<Triangle>>{
     let mut posed=rig.clone();let mut delta=vec![QID;rig.joints.len()];
     let mut seen=BTreeSet::new();
     for track in tracks{
@@ -61,7 +61,7 @@ fn triangles(stage:&contact_stage::Stage,rig:&Rig,tracks:&[Track],scheme:&str,ti
         if !seen.insert((track.node,track.path)){return Err("E_BINDING: duplicate generated joint trajectory".into());}
         let slot=rig.joint_index.get(track.node).copied().flatten().ok_or("E_BINDING: actual interpolated source joint")?;
         let local=rig.animated[track.node].unwrap();
-        let value=sample(track,scheme,time)?;
+        let value=sample(track,if linear.contains(&(track.node,track.path)){"LINEAR"}else{"STEP"},time)?;
         if track.path=="rotation"{
             let q=qnormalize(std::array::from_fn(|i|f64::from(value[i])))?;
             let rest=local.rotation;
@@ -82,7 +82,8 @@ fn surface_admits(a:&[Triangle],z:&[Triangle],v:&[Triangle],b:&mut Numeric,c:&At
     }
     Ok(true)
 }
-fn proof(stage:&contact_stage::Stage,rig:&Rig,source:&[Track],candidate:&[Track],frames:usize,fps:usize,b:&mut Numeric,c:&AtomicBool)->Result<Option<(usize,usize)>>{
+fn proof(stage:&contact_stage::Stage,rig:&Rig,source:&[Track],candidate:&[Track],linear:&BTreeSet<(usize,&'static str)>,frames:usize,fps:usize,b:&mut Numeric,c:&AtomicBool)->Result<Option<(usize,usize)>>{
+    let discrete=BTreeSet::new();
     let faces=stage.face_roster();
     // Distinct per-face domains deliberately include same-component
     // transverse intersections, rather than overlooking self crossings.
@@ -103,7 +104,7 @@ fn proof(stage:&contact_stage::Stage,rig:&Rig,source:&[Track],candidate:&[Track]
         if unchanged{
             if frame==0{
                 let valid=b.with_live_scope(|b|->Result<bool>{
-                    let a=triangles(stage,rig,source,"STEP",at,b,c)?;
+                    let a=triangles(stage,rig,source,&discrete,at,b,c)?;
                     surface_admits(&a,&a,&a,b,c)
                 })?;
                 if !valid{return Ok(None);}
@@ -112,8 +113,8 @@ fn proof(stage:&contact_stage::Stage,rig:&Rig,source:&[Track],candidate:&[Track]
             continue;
         }
         let passed=b.with_live_scope(|b|->Result<bool>{
-            let a=triangles(stage,rig,source,"STEP",at,b,c)?;
-            let z=triangles(stage,rig,source,"STEP",end,b,c)?;
+            let a=triangles(stage,rig,source,&discrete,at,b,c)?;
+            let z=triangles(stage,rig,source,&discrete,end,b,c)?;
             if !surface_admits(&a,&z,&a,b,c)?||!surface_admits(&a,&z,&z,b,c)?{return Ok(false);}
             let first=Bvh::build(a.len(),8,|i|Ok(a[i]),b,c)?;
             let last=Bvh::build(z.len(),8,|i|Ok(z[i]),b,c)?;
@@ -127,7 +128,7 @@ fn proof(stage:&contact_stage::Stage,rig:&Rig,source:&[Track],candidate:&[Track]
             // a sampled observation, not a continuous swept bound.
             for phase in [0.25,0.5,0.75]{
                 let t=at+(end-at)*phase;
-                let v=triangles(stage,rig,candidate,"LINEAR",t,b,c)?;
+                let v=triangles(stage,rig,candidate,linear,t,b,c)?;
                 if !surface_admits(&a,&z,&v,b,c)?{return Ok(false);}
                 probe_tree.refit(|i|Ok(v[i]),b,c)?;
                 let changed=first.cross_transverse_delta(&probe_tree,faces,&domains,b,c)?;
@@ -142,7 +143,15 @@ fn proof(stage:&contact_stage::Stage,rig:&Rig,source:&[Track],candidate:&[Track]
 }
 pub(super) fn attempt(rig:&Rig,doc:&gltf::Document,bin:&[u8],source:&[Track],frames:usize,fps:usize,
     subjects:Option<&subject_roots::Roots>,retained_stage:Option<&contact_stage::Stage>,b:&mut Numeric,c:&AtomicBool)->Result<Option<Candidate>>{
-    if source.is_empty()||source.iter().any(|t|!matches!(t.path,"rotation"|"translation")){return Ok(None);}
+    let linear=source.iter().map(|track|(track.node,track.path)).collect::<BTreeSet<_>>();
+    attempt_selected(rig,doc,bin,source,&linear,frames,fps,subjects,retained_stage,b,c)
+}
+/// Actual mixed-source interpolation. An authored STEP channel is never
+/// converted just because a different selected source law is continuous.
+pub(super) fn attempt_selected(rig:&Rig,doc:&gltf::Document,bin:&[u8],source:&[Track],linear:&BTreeSet<(usize,&'static str)>,frames:usize,fps:usize,
+    subjects:Option<&subject_roots::Roots>,retained_stage:Option<&contact_stage::Stage>,b:&mut Numeric,c:&AtomicBool)->Result<Option<Candidate>>{
+    if source.is_empty()||linear.is_empty()||source.iter().any(|t|!matches!(t.path,"rotation"|"translation"))||
+        linear.iter().any(|k|!source.iter().any(|t|(t.node,t.path)==*k)){return Ok(None);}
     let previous_limit=b.max_work;
     // Leave the actual existing output construction and rendering grant
     // available. The optional alternative must not consume required work.
@@ -157,10 +166,12 @@ pub(super) fn attempt(rig:&Rig,doc:&gltf::Document,bin:&[u8],source:&[Track],fra
         b.reserve(bytes)?;
         let mut candidate=Vec::new();
         for t in source{
-            let Some(t)=dense(t,frames,fps,b,c)?else{return Ok(None)};
-            candidate.push(t);
+            if linear.contains(&(t.node,t.path)){
+                let Some(t)=dense(t,frames,fps,b,c)?else{return Ok(None)};
+                candidate.push(t);
+            }else{candidate.push(t.clone());}
         }
-        let Some((samples,held))=proof(stage,rig,source,&candidate,frames,fps,b,c)?else{return Ok(None)};
+        let Some((samples,held))=proof(stage,rig,source,&candidate,linear,frames,fps,b,c)?else{return Ok(None)};
         Ok(Some(Candidate{tracks:candidate,bytes,report:json!({"schema":"asterion.e04-qualified-portable-interpolation/1",
             "sourcePresentationSamples":frames,"observedIntermediatePoseProbes":samples,"exactUnchangedLocalPoseIntervals":held,"originalSceneTriangleFaces":stage.face_roster().len(),
             "unchangedPresentationSamples":true,"exactOriginalMeshAndSkinPreserved":true,"sameFaceTransverseIncidenceAtProbes":true,
@@ -178,13 +189,19 @@ pub(super) fn attempt(rig:&Rig,doc:&gltf::Document,bin:&[u8],source:&[Track],fra
 /// Check actual emitted glTF interpolation, exact key clock and coefficient
 /// bytes, including the derivative-only global travel node when present.
 pub(super) fn readback(doc:&gltf::Document,bin:&[u8],expected:&[Track],source_nodes:usize,b:&mut Numeric,c:&AtomicBool)->Result<()>{
+    let linear=expected.iter().map(|t|(t.node,t.path)).collect::<BTreeSet<_>>();
+    readback_selected(doc,bin,expected,&linear,source_nodes,b,c)
+}
+pub(super) fn readback_selected(doc:&gltf::Document,bin:&[u8],expected:&[Track],linear:&BTreeSet<(usize,&'static str)>,
+    source_nodes:usize,b:&mut Numeric,c:&AtomicBool)->Result<()>{
     let animation=doc.animations().last().ok_or("E_INTEGRITY: actual exported interpolation")?;
     if animation.channels().count()!=expected.len(){return Err("E_INTEGRITY: interpolated native track roster".into());}
     for (channel,t)in animation.channels().zip(expected){
         b.charge(96,c)?;
         let node=if t.node==usize::MAX{source_nodes}else{t.node};
         let property=match t.path{"rotation"=>gltf::animation::Property::Rotation,"translation"=>gltf::animation::Property::Translation,_=>return Err("E_TYPE: interpolated native track property".into())};
-        if channel.target().node().index()!=node||channel.target().property()!=property||channel.sampler().interpolation()!=gltf::animation::Interpolation::Linear{
+        let scheme=if linear.contains(&(t.node,t.path)){gltf::animation::Interpolation::Linear}else{gltf::animation::Interpolation::Step};
+        if channel.target().node().index()!=node||channel.target().property()!=property||channel.sampler().interpolation()!=scheme{
             return Err("E_INTEGRITY: interpolated native sampler binding".into());
         }
         let reader=channel.reader(|buffer|if buffer.index()==0{Some(bin)}else{None});

@@ -90,28 +90,29 @@ final class NexusArchiveMemberText {
         if(b<text.length()&&Character.isLowSurrogate(text.charAt(b)))b++;
         return text.substring(a,b);
     }
-    static Hit findPage(NexusOfficeTextStream projection,int page,String query,CancellationSignal signal)throws IOException{
-        if(!validQuery(query)||page<0||page>=projection.count())throw new IOException("Invalid archive text query");
-        signal.throwIfCanceled();
-        String text=projection.page(page);
+    static String prefix(String page){
+        int n=Math.min(page.length(),NexusPlainBoundary.LIMIT-1);
+        if(n<page.length()&&Character.isLowSurrogate(page.charAt(n)))n++;
+        return page.substring(0,n);
+    }
+    private static Hit local(int page,String text,String query,CancellationSignal signal){
         int at=first(text,query,0,text.length(),signal);
-        if(at>=0){
-            String match=text.substring(at,at+query.length());
-            int offset=text.substring(0,at).getBytes(StandardCharsets.UTF_8).length;
-            return new Hit(page,new NexusBookIndex.Anchor(match,excerpt(text,at,at+query.length()),"verified_archive_member_text",
-                "complete_member_bytes_crc_sha",offset,match.getBytes(StandardCharsets.UTF_8).length));
-        }
-        if(query.length()<2||page>=projection.count()-1)return null;
-        signal.throwIfCanceled();
-        String next=projection.page(page+1);
+        if(at<0)return null;
+        String match=text.substring(at,at+query.length());
+        int offset=text.substring(0,at).getBytes(StandardCharsets.UTF_8).length;
+        return new Hit(page,new NexusBookIndex.Anchor(match,excerpt(text,at,at+query.length()),"verified_archive_member_text",
+            "complete_member_bytes_crc_sha",offset,match.getBytes(StandardCharsets.UTF_8).length));
+    }
+    private static Hit seam(int page,String text,String next,String query,CancellationSignal signal){
+        if(query.length()<2||text.isEmpty()||next==null||next.isEmpty())return null;
         int from=Math.max(0,text.length()-query.length()+1),head=Math.min(next.length(),query.length()-1);
         if(from>0&&Character.isLowSurrogate(text.charAt(from)))from--;
         if(head<next.length()&&Character.isLowSurrogate(next.charAt(head)))head++;
         String prefix=text.substring(from),window=prefix+next.substring(0,head);
-        // Search only an actual seam: an occurrence wholly within either
-        // adjacent page must not be attributed to the other one.
+        // An occurrence wholly within either adjacent page must not be
+        // attributed to the other one.
         int lower=Math.max(0,prefix.length()-query.length()+1);
-        at=first(window,query,lower,prefix.length(),signal);
+        int at=first(window,query,lower,prefix.length(),signal);
         if(at<0||at+query.length()<=prefix.length())return null;
         String match=window.substring(at,at+query.length());
         int actualStart=from+at,split=prefix.length()-at;
@@ -119,6 +120,23 @@ final class NexusArchiveMemberText {
         return new Hit(page,new NexusBookIndex.Anchor(match,excerpt(window,at,at+query.length()),"verified_archive_member_boundary",
             "complete_member_bytes_crc_sha",text.substring(0,actualStart).getBytes(StandardCharsets.UTF_8).length,
             match.getBytes(StandardCharsets.UTF_8).length,split));
+    }
+    static Hit indexPage(int page,String text,String next,String query,CancellationSignal signal)throws IOException{
+        if(page<0||!validQuery(query)||text==null)throw new IOException("Invalid archive text query");
+        signal.throwIfCanceled();
+        Hit hit=local(page,text,query,signal);
+        return hit!=null?hit:seam(page,text,next,query,signal);
+    }
+    static Hit findPage(NexusOfficeTextStream projection,int page,String query,CancellationSignal signal)throws IOException{
+        if(!validQuery(query)||page<0||page>=projection.count())throw new IOException("Invalid archive text query");
+        signal.throwIfCanceled();String text=projection.page(page);
+        Hit hit=local(page,text,query,signal);
+        return hit!=null||page>=projection.count()-1?hit:seam(page,text,projection.page(page+1),query,signal);
+    }
+    static String hitWitness(Hit hit){
+        var a=hit.anchor();String match=a.matched(),excerpt=a.excerpt();
+        return NexusOriginalStore.sourceKey("archive-text-hit/1:"+hit.page()+":"+match.length()+":"+match+":"+
+            excerpt.length()+":"+excerpt+":"+a.byteOffset()+":"+a.byteLength()+":"+a.splitUnits()+":"+a.method()+":"+a.coverage());
     }
     /** A page of hits is a UI/window budget, not a limit on document size.
      * A long no-match search is cancellable and keeps at most two text

@@ -18,7 +18,8 @@ import java.io.RandomAccessFile
 internal class NexusDirectCreatorPerception private constructor(
     private val context:Context, private val pin:NexusPrivateReviewSource.Binding,
     private val signal:CancellationSignal, private val native:NativePackage,
-    private val card:NexusCreatorPerceptionCore.Card, work:Long,private val specialistRoute:JSONObject?
+    private val card:NexusCreatorPerceptionCore.Card, work:Long,private val specialistRoute:JSONObject?,
+    private val trackCharacterWork:Boolean
 ){
     private val p=NexusCorpusProtocol
     private val effort=NexusCreatorPerceptionCore.Effort(work)
@@ -46,7 +47,11 @@ internal class NexusDirectCreatorPerception private constructor(
             NexusTextSpecialistRouting.creatorReceipt(specialistRoute,actual)
             row.put("textSpecialistExecution",actual.optJSONObject("textSpecialistExecution"))
             val receipt=response.getJSONObject("receipt")
-            effort.record(Math.addExact(receipt.getLong("fuel"),receipt.getLong("hostWork")))
+            val actualWork=Math.addExact(receipt.getLong("fuel"),receipt.getLong("hostWork"))
+            effort.record(actualWork)
+            if(trackCharacterWork&&report.getString("modality")=="image"&&scope.has("parentRegionId")&&scope.isNull("parentRegionId")&&actualWork>0){
+                row.put("actualObservationWork",actualWork);recordWholeCharacterWork(context,pin,actualWork)
+            }
             row.put("outputSha256",p.digest(actual)).put("complete",actual.getBoolean("complete"))
                 .put("decodePolicy",actual.opt("decode_policy")).put("searchState",actual.optJSONObject("bounded_search")?.optString("reason"))
                 .put("alternatives",NexusCreatorPerceptionCore.alternatives(actual,if(media==null)text else null,
@@ -309,7 +314,14 @@ internal class NexusDirectCreatorPerception private constructor(
         return result
     }
     companion object{
-        fun open(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,native:NativePackage,specialistRoute:JSONObject?=null):NexusDirectCreatorPerception?{
+        private fun workStore(c:Context)=c.getSharedPreferences("nexus-e09-whole-image-work",Context.MODE_PRIVATE)
+        internal fun wholeCharacterWork(c:Context,pin:NexusPrivateReviewSource.Binding):Long=
+            workStore(c).getLong(pin.sha,0L).coerceAtLeast(0L)
+        @Synchronized private fun recordWholeCharacterWork(c:Context,pin:NexusPrivateReviewSource.Binding,work:Long){
+            val prior=wholeCharacterWork(c,pin)
+            if(work>prior)workStore(c).edit().putLong(pin.sha,work).commit()
+        }
+        fun open(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,native:NativePackage,specialistRoute:JSONObject?=null,trackCharacterWork:Boolean=false):NexusDirectCreatorPerception?{
             try{
                 val kept=NexusIntegratedExecutables.retained(c,pin);require(!kept.candidate)
                 fun q(op:String)=JSONObject().put("method","nativeQuery").put("operation",op).put("namespace",pin.namespace).put("revision",pin.revision)
@@ -328,7 +340,7 @@ internal class NexusDirectCreatorPerception private constructor(
                 val cards=root.getJSONObject("content").getJSONArray("executable.production")
                 for(i in 0 until cards.length()){
                     val card=NexusCreatorPerceptionCore.Card.parse(record(cards.getString(i),"owned:production-interface"),exports)?:continue
-                    if(card.operations.isNotEmpty())return NexusDirectCreatorPerception(c,pin,signal,native,card,kept.admission.resources.getLong("work"),specialistRoute)
+                    if(card.operations.isNotEmpty())return NexusDirectCreatorPerception(c,pin,signal,native,card,kept.admission.resources.getLong("work"),specialistRoute,trackCharacterWork)
                 }
             }catch(e:OperationCanceledException){throw e}catch(e:Exception){signal.throwIfCanceled()}
             return null

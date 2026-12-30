@@ -20,6 +20,7 @@ object CorePreferenceEvidence {
         fun revision():Long
         /** Model implementation changes do not become owner evidence. */
         fun predictionGeneration():String=""
+        fun calibrationRevision(domain:String):Long=0L
         fun ownerJudgement(sha:String):OwnerJudgement?
         fun nudge()
         fun record(event:OwnerEvent)

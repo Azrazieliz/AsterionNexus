@@ -927,6 +927,61 @@ fn relative_clip_nonworse(rig:&Rig,doc:&gltf::Document,bin:&[u8],keys:&BTreeMap<
 /// Native verifies the genuine receiver hierarchy/rest frame and absolute
 /// local samples, not E04 learned weights. Preserve actual sample cadence
 /// including held poses and the original skinned geometry/material/binds.
+/// Compare actual mixed portable LINEAR samples with the original signed
+/// finite accessor law, not a synthesized trajectory. Parent-local chart
+/// transport is the same exact operation used for presentation samples.
+fn corroborate_signed_interpolation(candidates:&[Value],bindings:&[Value],tracks:&[Track],linear:&BTreeSet<(usize,&'static str)>,
+    frames:usize,fps:usize,b:&mut Numeric,c:&AtomicBool)->Result<Option<Value>>{
+    use crate::native_program::rig_cycle_law::FiniteTrack;
+    let mut reports=Vec::new();
+    for &(node,path) in linear{
+        let Some(row)=candidates.iter().find(|r|r["node"]==node as u64&&r["kind"]==path)else{return Ok(None)};
+        let Some(binding)=bindings.iter().find(|r|r["node"]==node as u64&&r["path"]==path)else{return Ok(None)};
+        let Some(track)=tracks.iter().find(|r|r.node==node&&r.path==path)else{return Ok(None)};
+        let exact=&row["finiteSourceTrack"];let count=row["finiteSourceFrames"].as_u64().ok_or("E_CLOCK: retained finite source extent")?;
+        let source_fps=row["finiteSourceFps"].as_u64().ok_or("E_CLOCK: retained finite source fps")?;
+        if row["operation"]!="motion.sample-rig-finite"||exact["kind"]!=path||exact["system"]!=row["system"]||
+            exact["domain"]!=row["domain"]||exact["interpolation"]!="LINEAR"||source_fps!=fps as u64||count<frames as u64{
+            return Ok(None)
+        }
+        let source=FiniteTrack::parse(exact,count,source_fps,b,c)?;
+        let chart:[f64;4]=serde_json::from_value(binding["sourceToReceiverRestChart"].clone())?;
+        let chart=qnormalize(chart)?;
+        let inverse=[-chart[0],-chart[1],-chart[2],chart[3]];
+        let dest=if path=="translation"{Some(serde_json::from_value::<[f64;3]>(binding["receiverRestTranslation"].clone())?)}else{None};
+        let mut maximum=0f64;let mut checked=0u64;
+        for frame in 0..frames{
+            // Probe every sampled interval, including presentation ticks.
+            // These are observed points, not a continuous mathematical
+            // source-equivalence or swept-contact assertion.
+            for phase in if frame+1==frames{&[0.][..]}else{&[0.,0.25,0.5,0.75][..]}{
+                b.charge(256,c)?;
+                let ordinal=frame as f64+*phase;let original=source.at_frame(ordinal,source_fps)?;
+                let actual=interpolated_rig::sample(track,"LINEAR",ordinal/fps as f64)?;
+                let error=if let Some(rest)=dest{
+                    let v:[f64;3]=original.try_into().map_err(|_|"E_SHAPE: actual source displacement")?;
+                    let rotated=qmul(qmul(chart,[v[0],v[1],v[2],0.]),inverse);
+                    let target=add(rest,[rotated[0],rotated[1],rotated[2]]);
+                    let scale=norm(rest).max(norm(v)).max(norm(target)).max(f64::from(f32::MIN_POSITIVE));
+                    target.iter().zip(actual).map(|(a,z)|(a-f64::from(z)).abs()/scale).fold(0.,f64::max)
+                }else{
+                    let q:[f64;4]=original.try_into().map_err(|_|"E_SHAPE: actual source local quaternion")?;
+                    let target=qnormalize(qmul(chart,q))?;
+                    let actual=qnormalize(std::array::from_fn(|i|f64::from(actual[i])))?;
+                    let sign=if target.iter().zip(actual).map(|(a,z)|a*z).sum::<f64>()<0.{-1.}else{1.};
+                    target.iter().zip(actual).map(|(a,z)|(a-sign*z).abs()).fold(0.,f64::max)
+                };
+                if !error.is_finite()||error>64.*f64::from(f32::EPSILON){return Ok(None)}
+                maximum=maximum.max(error);checked+=1;
+            }
+        }
+        reports.push(json!({"node":node,"path":path,"system":row["system"],"sourceSamplesCompared":checked,
+            "sourceNativeFps":source_fps,"maximumNormalizedReceiverError":maximum,"sourceInterpolation":"LINEAR"}));
+    }
+    Ok((reports.len()==linear.len()&&!reports.is_empty()).then(||json!({"sourceTracks":reports,
+        "independentlySampledOriginalAccessorLaw":true,"sameExactPresentationClock":true,
+        "continuousSourceEquivalenceEstablished":false,"independentMotionQualityEstablished":false})))
+}
 fn produce_signed_k06(raw:&[u8],plan:&Value,frames:usize,fps:usize,closed:bool,b:&mut Numeric,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     if frames<2||fps==0||plan["schema"]!=SIGNED_K06_MOTION||plan["frames"]!=frames as u64||plan["fps"]!=fps as u64||plan["loop"]!=closed{
         return Err("E_CLOCK: exact signed K06 receiver clock".into());
@@ -1118,12 +1173,48 @@ fn produce_signed_k06(raw:&[u8],plan:&Value,frames:usize,fps:usize,closed:bool,b
         }
     }
     tracks.extend(translations);
-    let output=append_tracks(raw,&doc,&j,bin,&rig,tracks,b,c)?;
+    // Host reopens the exact signed finite law. Only matching-clock
+    // retained LINEAR tracks may propose continuous interpolation; STEP
+    // source tracks stay byte-exact sampled holds in the mixed candidate.
+    let mut linear=BTreeSet::new();
+    for row in candidates{
+        if row.get("finiteSourceTrack").is_some(){
+            let node=index(&row["node"])?;
+            let path=if row["kind"]=="rotation"{"rotation"}else{"translation"};
+            if closed||row["operation"]!="motion.sample-rig-finite"||row["finiteSourceTrack"]["interpolation"]!="LINEAR"||
+                row["finiteSourceFps"]!=fps as u64||row["finiteSourceFrames"].as_u64().is_none_or(|n|n<frames as u64)||!linear.insert((node,path)){
+                return Err("E_BINDING: exact retained finite LINEAR source roster".into());
+            }
+        }
+    }
+    let qualified=if linear.is_empty(){None}else{
+        let limit=b.max_work;b.max_work=b.work.saturating_add(limit.saturating_sub(b.work)/2);
+        let result=b.with_live_scope(|b|->Result<Option<(Vec<u8>,Value)>>{
+            let Some(candidate)=interpolated_rig::attempt_selected(&rig,&doc,bin,&tracks,&linear,frames,fps,None,None,b,c)?else{return Ok(None)};
+            let Some(comparison)=corroborate_signed_interpolation(candidates,&bindings,&candidate.tracks,&linear,frames,fps,b,c)?else{return Ok(None)};
+            b.reserve(candidate.bytes)?;let expected=candidate.tracks.clone();
+            let output=append_tracks_checked(raw,&doc,&j,bin,&rig,candidate.tracks,&linear,b,c,
+                |doc,bin,b,c|interpolated_rig::readback_selected(doc,bin,&expected,&linear,rig.locals.len(),b,c))?;
+            let mut proof=candidate.report;proof["actualEmittedCurveReadback"]=json!(true);
+            proof["sourceAccessorComparison"]=comparison;
+            proof["linearTracks"]=json!(linear.len());proof["exactStepTracksRetained"]=json!(tracks.len()-linear.len());
+            Ok(Some((output,proof)))
+        });
+        b.max_work=limit;
+        match result{
+            Ok(Some((output,proof))) if output.len()as u64<=b.max_bytes.saturating_sub(b.live_bytes)=>{b.reserve(output.len()as u64)?;Some((output,proof))},
+            Ok(_)=>None,
+            Err(e)if ["E_RESOURCE","E_LIMIT","E_BUDGET","E_GEOMETRY: degenerate"].iter().any(|code|e.to_string().contains(code))=>None,
+            Err(e)=>return Err(e)
+        }
+    };
+    let(output,interpolation)=if let Some((output,proof))=qualified{(output,Some(proof))}else{(append_tracks(raw,&doc,&j,bin,&rig,tracks,b,c)?,None)};
     let mut witness=json!({"rig":rig.description(),"motion":{"schema":SIGNED_K06_MOTION,"sourcePins":pins,
         "hostReopenedSourceSamples":true,"actualReceiverBindingVerified":true,"bindings":bindings,"actualCheckedSkinSamples":checked,
         "exactDeliveredFrames":frames,"fps":fps,"rotationTracks":keys.len(),"translationTracks":travel.len(),"rasterIkUsed":false,"untargetedJointsRetained":true,
         "originalGeometryMaterialAndBindPreserved":true,"independentMotionQualityVerified":false}});
     if let Some(report)=relative_report{witness["motion"]["actualRelativeRestTravel"]=report;}
+    if let Some(proof)=interpolation{witness["motion"]["qualifiedPortableInterpolation"]=proof;}
     Ok((output,witness))
 }
 

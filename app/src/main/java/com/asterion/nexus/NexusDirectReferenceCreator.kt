@@ -283,9 +283,11 @@ internal object NexusDirectReferenceCreator {
     }
     fun run(c:Context,profile:String,title:String,brief:String,series:String?,identity:String?,
             originals:List<Uri>,character:NexusDirectCharacterLookup.Member?,selected:NexusPrivateReviewSource.Binding?,
-            project:String,signal:CancellationSignal,libraryRoots:Map<Uri,String>?=null,originalDesign:JSONObject?=null,projectComposition:List<Pair<E04Original,String>>?=null,publicRoster:PublicRosterPlan?=null,publicRosterLocalProof:JSONObject?=null,previousPublicSourceSet:String?=null,originalArtist:JSONObject?=null,autonomousComposition:JSONObject?=null,attributedLibraryRoster:JSONObject?=null,pinnedRosterEvidence:NexusK07Wikidata.PinnedCharacter?=null,unknownObservation:JSONObject?=null,artistRecordingEvidence:JSONObject?=null,recheck:()->Unit={}):JSONObject=NexusIntegratedExecutables.learningLease(c,"E09"){
+            project:String,signal:CancellationSignal,libraryRoots:Map<Uri,String>?=null,originalDesign:JSONObject?=null,projectComposition:List<Pair<E04Original,String>>?=null,publicRoster:PublicRosterPlan?=null,publicRosterLocalProof:JSONObject?=null,previousPublicSourceSet:String?=null,originalArtist:JSONObject?=null,autonomousComposition:JSONObject?=null,attributedLibraryRoster:JSONObject?=null,pinnedRosterEvidence:NexusK07Wikidata.PinnedCharacter?=null,unknownObservation:JSONObject?=null,artistRecordingEvidence:JSONObject?=null,autonomousCharacterRoster:Boolean=false,recheck:()->Unit={}):JSONObject=NexusIntegratedExecutables.learningLease(c,"E09"){
         NexusPhoneBudget.exclusive(c,signal){
             require(profile in setOf("K01","K03","K04","K05")&&title.isNotBlank()&&(profile=="K01"||originals.isNotEmpty()||projectComposition!=null))
+            if(autonomousCharacterRoster)require(profile=="K01"&&libraryRoots!=null&&character!=null&&selected!=null&&
+                publicRoster==null&&unknownObservation==null&&originalDesign==null)
             publicRoster?.let{plan->
                 require(profile=="K01"&&originalDesign==null&&projectComposition==null&&
                     title==plan.binding.name&&series==plan.binding.seriesName&&identity==plan.binding.character&&
@@ -578,12 +580,26 @@ internal object NexusDirectReferenceCreator {
                 val raw=journal.result(signal,{NexusVisualKnowledge.read(c,pin,signal){reader->
                     val specialistRoute=journal.textSpecialistRoute(pin){NexusTextSpecialistRouting.plan(reader,pin)}
                     specialistRoute?.let{inputs.put("textSpecialistRoute",it)}
-                    val acquiredPerception=NexusDirectCreatorPerception.open(c,pin,signal,reader,specialistRoute)
+                    val acquiredPerception=NexusDirectCreatorPerception.open(c,pin,signal,reader,specialistRoute,trackCharacterWork=autonomousCharacterRoster)
                     require(rosterProof==null&&unknownObservation==null||acquiredPerception!=null){"Current acquired Creator does not interpret Character originals"}
                     acquiredPerception?.let{perception->
                         // Reference observations take priority over the brief in a reference construction.
                         val themeObservations=if(profile=="K03")perception.themeEvidence(NexusCreatorIntake.hash(author),sourceText,uniqueRefs)else null
                         val characterObservations=if(profile=="K01")perception.characterImages(uniqueRefs)else null
+                        if(autonomousCharacterRoster&&characterObservations!=null){
+                            // Source custody alone is not evidence that every
+                            // selected view had an actual acquired observation.
+                            // Learn actual per-edition expense for a smaller
+                            // real grant on the next durable metadata scan.
+                            val actual=characterObservations.count{observed->
+                                val windows=observed.getJSONArray("windows")
+                                (0 until windows.length()).any{i->val row=windows.getJSONObject(i)
+                                    row.getJSONObject("scope").isNull("parentRegionId")&&row.optLong("actualObservationWork")>0}
+                            }
+                            val work=NexusDirectCreatorPerception.wholeCharacterWork(c,pin)
+                            if(work>0&&actual<uniqueRefs.size&&uniqueRefs.size.toLong()>admission.resources.getLong("work")/3/work)
+                                error("Actual E09 original whole-view work grant requires a renewed reference selection")
+                        }
                         val artistObservations=if(profile=="K05")perception.artistAudio(uniqueRefs)else null
                         for((i,ref) in uniqueRefs.withIndex()){
                             signal.throwIfCanceled()

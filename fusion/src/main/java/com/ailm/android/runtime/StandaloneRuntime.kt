@@ -8278,7 +8278,7 @@ object StandaloneRuntime {
             // Preserve the established absolute personal learner while the
             // common richer model is being migrated/qualified. Its output is
             // personal evidence, not the technical Analysis aesthetic value.
-            val legacy=if(projection?.prediction?.confidence?.let{it>=0.5}==true||uri==null)null else runCatching{personalEstimate(context,db,image,uri)}.getOrNull()
+            val legacy=if(projection?.prediction!=null||uri==null)null else runCatching{personalEstimate(context,db,image,uri)}.getOrNull()
             val manual=work?.let{port.ownerJudgement(it.sha)}
             db.beginTransactionNonExclusive()
             try {
@@ -8399,12 +8399,16 @@ object StandaloneRuntime {
                                             owner:OwnerRatingRead,verifySelection:Boolean=true,allowProvisional:Boolean=false):FusionPreferenceReview.Suggested? {
         preferenceWork(db,imageId,uri)?.let{work->
             val forecast=CorePreferenceEvidence.port?.let{if(allowProvisional)it.predictionDisplay(work)else it.prediction(work)}
-            forecast?.takeIf{!it.provisional&&it.confidence>=0.5||allowProvisional&&it.provisional}?.let{estimate->
+            forecast?.let{estimate->
+                // The current model's calibrated uncertainty is authoritative
+                // for advisory Review. A weak or provisional current estimate
+                // cannot fall through to a conflicting older residual.
+                if(!allowProvisional&&(estimate.provisional||estimate.displayedConfidence<0.5))return null
                 val uncertainty=if(estimate.provisional)"provisional cross-cohort confidence"
                     else estimate.calibrationCohorts?.let{"calibrated confidence · $it independent prior outcomes"}?:"model confidence"
                 return FusionPreferenceReview.Suggested(estimate.score,
                     "Suggested personal rating: ${estimate.score}/100 · ${estimate.examples} independent examples · ${(estimate.displayedConfidence*100).toInt()}% $uncertainty",
-                    0,estimate.examples,0,estimate.confidence,"owner-preference:${estimate.revision}")
+                    0,estimate.examples,0,estimate.displayedConfidence,"owner-preference:${estimate.revision}:${estimate.displayedConfidence}:${estimate.calibrationCohorts}")
             }
         }
         personalEstimate(context,db,imageId,uri)?.let{estimate->
@@ -8565,7 +8569,7 @@ object StandaloneRuntime {
             },
             suggestionRevision={
                 val selected=selectedArtworkRatingEdition() as? CoreOwnerArtworkAnalysis.Selection.Selected
-                "${CorePreferenceEvidence.port?.revision()}:${CorePreferenceEvidence.port?.predictionGeneration()}:${personalLearner(appContext).revision()}:${legacy.revision()}:${selected?.let{nativeRatingLearner(appContext,it).revision()}}"
+                "${CorePreferenceEvidence.port?.revision()}:${CorePreferenceEvidence.port?.predictionGeneration()}:${CorePreferenceEvidence.port?.calibrationRevision("artworks")}:${CorePreferenceEvidence.port?.calibrationRevision("cosplays")}:${personalLearner(appContext).revision()}:${legacy.revision()}:${selected?.let{nativeRatingLearner(appContext,it).revision()}}"
             },selectedEdition=::selectedArtworkRatingEdition,useIndexedSuggestions=CorePreferenceEvidence.port!=null)
     }
 
