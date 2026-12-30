@@ -175,13 +175,19 @@ internal class NexusMarianEngine private constructor(
             if(scores!=null)mode="following"
         }
         val context=scores
-        val learned=eligible.map{candidate->window.learned.count{hint->
+        // Several overlapping source anchors can corroborate the same
+        // literal English phrase. One resulting wording must not receive
+        // several votes from that duplicated target.
+        val hints=window.learned.distinctBy{it.english}
+        fun learnedCount(candidate:Candidate)=hints.count{hint->
             try{NexusLorePolicy.targetPattern(hint.english).containsMatchIn(candidate.english)}catch(_:Exception){false}
-        }}
+        }
+        fun learnedBonus(candidate:Candidate)=0.08*learnedCount(candidate).coerceAtMost(4)
+        val learned=eligible.map(::learnedCount)
         // Learned exact recurrent aligned phrases are weak evidence. They
         // never override required owner terminology or prohibit alternatives.
         val baseline=eligible.indices.maxBy{i->eligible[i].rank+(context?.get(i)?:0.0)}
-        val best=eligible.indices.maxBy{i->eligible[i].rank+(context?.get(i)?:0.0)+0.08*learned[i].coerceAtMost(4)}
+        val best=eligible.indices.maxBy{i->eligible[i].rank+(context?.get(i)?:0.0)+learnedBonus(eligible[i])}
         val applied=if(best!=baseline&&learned[best]>0)learned[best] else 0
         val established=NexusProseContext.Pick(eligible[best].english,if(context!=null&&eligible.size>1)eligible.size else 0,mode,applied)
         // Context is not merely a tie-breaker over isolated sentences now:
@@ -225,7 +231,7 @@ internal class NexusMarianEngine private constructor(
         if(contextual==null){contextual=compareWindow(app,text,prior,null,choices,stop);generatedMode="preceding-generated"}
         val conditional=contextual?:return established
         val soloFloor=minOf(standalone[0],eligible.minOf{it.rank})
-        val candidates=choices.indices.filter{i->
+        val supported=choices.indices.filter{i->
             // A context-conditioned wording cannot introduce a new
             // unsupported meaning merely because it continues English well.
             // Admit at least the existing standalone evidence range, and
@@ -234,8 +240,12 @@ internal class NexusMarianEngine private constructor(
                 conditional[i]>conditional[0]+1e-9&&
                 standalone[i]+conditional[i]>standalone[0]+conditional[0]+1e-9
         }
-        val winner=candidates.maxByOrNull{standalone[it]+conditional[it]}?:return established
-        return NexusProseContext.Pick(choices[winner].english,choices.size,generatedMode)
+        val candidates=supported.filter{i->standalone[i]+conditional[i]+learnedBonus(choices[i])>
+            standalone[0]+conditional[0]+learnedBonus(choices[0])+1e-9}
+        val winner=candidates.maxByOrNull{standalone[it]+conditional[it]+learnedBonus(choices[it])}?:return established
+        val plain=supported.maxByOrNull{standalone[it]+conditional[it]}
+        val continuityApplied=if(plain!=winner)learnedCount(choices[winner])else 0
+        return NexusProseContext.Pick(choices[winner].english,choices.size,generatedMode,continuityApplied)
     }
 
     /** A genuine conditional candidate is generated from the two exact

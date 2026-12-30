@@ -890,6 +890,31 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
         }
     }
 
+    /** First-use ordinary visual acquisition has no qualified semantic
+     * edition requirement. Resolve its exact source-level weak retrieval
+     * votes against the same current signed K07 reader, preserving the
+     * separation from actual Character recognition and filing. */
+    fun rawOrdinaryIdentityCandidates(votes:JSONArray,signal:CancellationSignal):JSONObject?{
+        if(votes.length()==0)return null
+        fun catalog():NexusPrivateReviewSource.Binding?{
+            val indexed=NexusK07Transfer.catalogs(c,signal).map(NexusFirstFiles::binding)
+            val installed=knowledge.entries(c,signal).filter{it.optString("profile")=="K07"}.map(knowledge::binding)
+            return (installed.filter{a->indexed.none{it.namespace==a.namespace}}+indexed).singleOrNull()
+        }
+        val selected=catalog()?:return null
+        // Recheck the authority at both ends of the lookup, not per entry
+        // by repeatedly reopening the whole signed catalogue.
+        NexusNativeHost.initialize(c)
+        val candidates=ordinaryIdentityCandidates(selected,JSONObject().put("identityRetrievalVotes",votes),signal,signal::throwIfCanceled)
+        if(catalog()!=selected||candidates.length()==0)return null
+        return JSONObject().put("schema","nexus.e08-ordinary-identity-candidates/1")
+            .put("taxonomy",JSONObject().put("namespace",selected.namespace).put("revision",selected.revision).put("sha256",selected.sha))
+            .put("candidates",candidates).put("scope","whole-original-review-retrieval")
+            .put("candidateScanComplete",false).put("encoderHeldUnseenEstablished",false)
+            .put("confidenceCalibrated",false).put("subjectIdentityEstablished",false)
+            .put("canonicalWrite",false).put("automaticFilingAuthority",false)
+    }
+
     /** Validate learned term IDs against the *current signed K07*, not
      * an obsolete Fusion label list. Unknown/retired terms remain retained
      * training history but never appear as live suggestions. */

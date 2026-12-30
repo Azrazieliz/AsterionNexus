@@ -1,6 +1,11 @@
 package com.asterion.nexus
 
 import android.app.Application
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.pm.ServiceInfo
+import androidx.work.ForegroundInfo
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -35,6 +40,7 @@ internal class NexusInitiativeWorker(c:Context,p:WorkerParameters):Worker(c,p){
         val lane=inputData.getString("lane")?:return Result.failure()
         if(lane !in NexusInitiativeContinuation.lanes)return Result.failure()
         val heavy=lane!="evidence"
+        val slot=inputData.getInt("continuation_slot",-1)
         val powerTicket=AppPower.ticket(c)
         fun stop()=isStopped||signal.isCanceled
         if(stop()||!AppPower.current(c,powerTicket))return Result.success()
@@ -53,6 +59,13 @@ internal class NexusInitiativeWorker(c:Context,p:WorkerParameters):Worker(c,p){
         var watch:NexusBackgroundLearningDemand.Watch?=null
         try{
             watch=if(heavy)NexusBackgroundLearningDemand.observe(c,signal)else null
+            // For a genuinely long indivisible native slice on the target
+            // Android version, use the already-declared WorkManager dataSync
+            // foreground path. The OS is still authoritative; a denied
+            // promotion leaves the existing durable producer and stop signal.
+            if(heavy&&Build.VERSION.SDK_INT>=35)watch?.promoteIfLong{
+                if(!stop()&&AppPower.current(c,powerTicket))setForegroundAsync(foreground(c,lane))
+            }
             val journal=journal(c)
             val started=SystemClock.elapsedRealtime()
             // End an activation between producer-owned durable boundaries. A
@@ -73,6 +86,14 @@ internal class NexusInitiativeWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 }}
                 if(!changed)return Result.success()
             }while(SystemClock.elapsedRealtime()-started<350_000L)
+            // A producer that was still making actual committed progress
+            // does not wait for the platform's next fifteen-minute periodic
+            // wake merely because the current safe operating window ended.
+            // Two alternating unique slots avoid an unbounded WorkManager
+            // successor chain and never replace/cancel the active operation.
+            if(!stop()&&AppPower.current(c,powerTicket)&&(!heavy||power?.isInteractive==false)){
+                enqueue(c,lane,nextSlot(slot)).result.get(30,TimeUnit.SECONDS)
+            }
             return Result.success()
         }catch(e:Exception){
             // Periodic recovery and the next idle event resume after a
@@ -104,12 +125,30 @@ internal class NexusInitiativeWorker(c:Context,p:WorkerParameters):Worker(c,p){
             check(failures.isEmpty()){ "Initiative scheduling deferred for "+failures.joinToString(",") }
         }
         fun wakeAll(c:Context){for(lane in NexusInitiativeContinuation.lanes)runCatching{nudge(c,lane)}}
+        internal fun nextSlot(current:Int)=if(current==0)1 else 0
+        private fun enqueue(c:Context,lane:String,slot:Int):androidx.work.Operation{
+            require(slot in 0..1&&lane in NexusInitiativeContinuation.lanes)
+            val work=OneTimeWorkRequestBuilder<NexusInitiativeWorker>()
+                .setInputData(workDataOf("lane" to lane,"continuation_slot" to slot))
+                .setConstraints(conditions()).build()
+            val name=if(slot==0)"nexus-initiative-wake-$lane"else "nexus-initiative-continuation-$lane"
+            return WorkManager.getInstance(c.applicationContext).enqueueUniqueWork(name,ExistingWorkPolicy.KEEP,work)
+        }
         fun nudge(c:Context,lane:String){
             require(lane in NexusInitiativeContinuation.lanes)
             if(!AppPower.enabled(c))return
-            val work=OneTimeWorkRequestBuilder<NexusInitiativeWorker>().setInputData(workDataOf("lane" to lane))
-                .setConstraints(conditions()).build()
-            WorkManager.getInstance(c.applicationContext).enqueueUniqueWork("nexus-initiative-wake-$lane",ExistingWorkPolicy.KEEP,work)
+            enqueue(c,lane,0)
+        }
+        private fun foreground(c:Context,lane:String):ForegroundInfo{
+            val channel="nexus-autonomous-operation"
+            requireNotNull(c.getSystemService(NotificationManager::class.java)).createNotificationChannel(
+                NotificationChannel(channel,"Autonomous Nexus operation",NotificationManager.IMPORTANCE_LOW))
+            val name=when(lane){"knowledge"->"Knowledge";"creative"->"Creative projects";"improvement"->"Learning and improvement";else->"Evidence"}
+            val notification=Notification.Builder(c,channel).setSmallIcon(android.R.drawable.ic_menu_manage)
+                .setContentTitle("Asterion Nexus · $name")
+                .setContentText("Continuing verified work; yields to phone use")
+                .setOngoing(true).setOnlyAlertOnce(true).build()
+            return ForegroundInfo(907510+NexusInitiativeContinuation.lanes.sorted().indexOf(lane),notification,ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         }
         fun install(app:Application){
             if(!installed.compareAndSet(false,true))return

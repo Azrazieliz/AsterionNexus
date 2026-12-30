@@ -111,10 +111,14 @@ internal object NexusUnknownSubjectGroups {
             anchor.image==member.image||anchor.sha==member.sha||anchor.raster==member.raster||!current(db,anchor,scope)||!current(db,member,scope))return false
         if(group(db,member.image)!=null)return false
         val existing=group(db,anchor.image)
+        val anchorContrary=contradictionFloor(db,scope,anchor,member,existing)
+        val memberContrary=contradictionFloor(db,scope,member,anchor,existing)
+        val alternative=maxOf(runnerUp,anchorContrary,memberContrary)
+        if(similarity<=alternative)return false
         if(existing==null){
             val id=p.digest(JSONObject().put("scope",scope).put("anchor",anchor.sha).put("proof",anchor.proof))
             db.execSQL("INSERT INTO nx_unknown_group(id,scope,anchor,anchor_proof) VALUES(?,?,?,?)",arrayOf(id,scope,anchor.image,anchor.proof))
-            insert(db,anchor,id,null,1.0,-1.0);insert(db,member,id,pair,similarity,runnerUp)
+            insert(db,anchor,id,null,1.0,anchorContrary);insert(db,member,id,pair,similarity,maxOf(runnerUp,memberContrary))
             return true
         }
         if(!db.rawQuery("SELECT 1 FROM nx_unknown_group WHERE id=? AND scope=? AND anchor=? AND anchor_proof=?",arrayOf(existing,scope,anchor.image.toString(),anchor.proof)).use{it.moveToFirst()})return false
@@ -124,8 +128,81 @@ internal object NexusUnknownSubjectGroups {
         // A more confusing alternative is a reason to keep the candidate
         // separate, not to grow or relabel the old group. The cap bounds ALL
         // existing/new members without a full pairwise scan.
-        if((if(limits.third==1L)similarity else lowerBound(minOf(limits.first,similarity)))<=maxOf(limits.second,runnerUp))return false
-        insert(db,member,existing,pair,similarity,runnerUp)
+        if((if(limits.third==1L)similarity else lowerBound(minOf(limits.first,similarity)))<=maxOf(limits.second,alternative))return false
+        // The anchor's independently observed contrary floor belongs to
+        // its own retained member row, not an invented member observation.
+        db.execSQL("UPDATE nx_unknown_group_member SET alternative=MAX(alternative,?) WHERE group_id=? AND image=?",
+            arrayOf(anchorContrary,existing,anchor.image))
+        insert(db,member,existing,pair,similarity,maxOf(runnerUp,memberContrary))
+        return true
+    }
+    /** A contradicted grouping must not immediately reconstruct itself
+     * from the same narrower evidence. Retain exact contrary comparisons
+     * until either source proof or its independence family changes. */
+    fun installContradictions(db:SQLiteDatabase){
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nx_unknown_group_contradiction(query INTEGER NOT NULL,other INTEGER NOT NULL,
+            proof TEXT NOT NULL,other_proof TEXT NOT NULL,score REAL NOT NULL,epoch INTEGER NOT NULL,
+            PRIMARY KEY(query,other)) WITHOUT ROWID""")
+        db.execSQL("CREATE INDEX IF NOT EXISTS nx_unknown_group_contradiction_other ON nx_unknown_group_contradiction(other)")
+        db.execSQL("""CREATE TRIGGER IF NOT EXISTS nx_unknown_group_contradiction_lost AFTER DELETE ON nx_unknown_view BEGIN
+            DELETE FROM nx_unknown_group_contradiction WHERE query=OLD.image OR other=OLD.image;
+            END""")
+    }
+    private fun contradictionFloor(db:SQLiteDatabase,scope:String,query:Member,joining:Member,groupId:String?):Double{
+        if(!db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nx_unknown_group_contradiction'",null).use{it.moveToFirst()})return -1.0
+        return db.rawQuery("""SELECT MAX(d.score) FROM nx_unknown_group_contradiction d JOIN nx_unknown_view v
+            ON v.image=d.other AND v.proof=d.other_proof AND v.scope=? JOIN nx_unknown_family_epoch e ON e.slot=1 AND e.epoch=d.epoch
+            WHERE d.query=? AND d.proof=? AND d.other<>? AND NOT EXISTS(SELECT 1 FROM nx_unknown_group_member m
+            WHERE m.image=d.other AND m.group_id=?)""",arrayOf(scope,query.image.toString(),query.proof,joining.image.toString(),groupId.orEmpty())).use{
+            if(it.moveToFirst()&&!it.isNull(0))it.getDouble(0)else -1.0
+        }
+    }
+    /** A wider approximate comparison may discover an exact current
+     * outside alternative that the old signature cells missed. Update the
+     * actual observed alternative frontier; withdraw only the unsupported
+     * retrieval hypothesis, never the underlying image or identity. */
+    fun reconsiderAlternative(db:SQLiteDatabase,scope:String,groupId:String,member:Member,outside:Member,score:Double):Boolean{
+        require(score.isFinite()&&score in -1.0..1.0)
+        if(!current(db,member,scope)||!current(db,outside,scope)||member.sha==outside.sha||
+            member.raster==outside.raster||group(db,outside.image)==groupId||sharesGroupSource(db,outside.sha,groupId))return false
+        val info=db.rawQuery("""SELECT g.anchor,m.alternative,m.pair FROM nx_unknown_group g JOIN nx_unknown_group_member m
+            ON m.group_id=g.id WHERE g.id=? AND g.scope=? AND m.image=? AND m.proof=?""",
+            arrayOf(groupId,scope,member.image.toString(),member.proof)).use{
+            if(it.moveToFirst())Triple(it.getInt(0),it.getDouble(1),if(it.isNull(2))null else it.getString(2))else null
+        }?:return false
+        if(score<=info.second)return false
+        val minCos=db.rawQuery("SELECT MIN(anchor_cosine) FROM nx_unknown_group_member WHERE group_id=?",arrayOf(groupId)).use{
+            it.moveToFirst();it.getDouble(0)
+        }
+        if(score<lowerBound(minCos)){
+            db.execSQL("UPDATE nx_unknown_group_member SET alternative=? WHERE group_id=? AND image=?",arrayOf(score,groupId,member.image))
+            if(info.third!=null){
+                val previous=db.rawQuery("SELECT receipt FROM nx_unknown_pair WHERE id=?",arrayOf(info.third)).use{
+                    if(it.moveToFirst())JSONObject(it.getString(0))else null
+                }
+                previous?.let{
+                    it.put("nextSimilarity",score).put("expandedAlternativeSource",outside.sha)
+                        .put("expandedAlternativeProof",outside.proof)
+                    db.execSQL("UPDATE nx_unknown_pair SET receipt=? WHERE id=?",arrayOf(it.toString(),info.third))
+                }
+            }
+            return false
+        }
+        val epoch=db.rawQuery("SELECT epoch FROM nx_unknown_family_epoch WHERE slot=1",null).use{it.moveToFirst();it.getLong(0)}
+        db.execSQL("INSERT OR REPLACE INTO nx_unknown_group_contradiction VALUES(?,?,?,?,?,?)",
+            arrayOf(member.image,outside.image,member.proof,outside.proof,score,epoch))
+        if(member.image==info.first){
+            // The anchor itself has a competing current alternative. Its
+            // old cap cannot support the group, so schedule surviving views.
+            db.execSQL("INSERT OR IGNORE INTO nx_unknown_pending(image,due) SELECT image,0 FROM nx_unknown_group_member WHERE group_id=?",arrayOf(groupId))
+            db.execSQL("DELETE FROM nx_unknown_pair WHERE id IN (SELECT pair FROM nx_unknown_group_member WHERE group_id=? AND pair IS NOT NULL)",arrayOf(groupId))
+            db.execSQL("DELETE FROM nx_unknown_group_member WHERE group_id=?",arrayOf(groupId))
+            db.execSQL("DELETE FROM nx_unknown_group WHERE id=?",arrayOf(groupId))
+        }else{
+            db.execSQL("INSERT OR IGNORE INTO nx_unknown_pending(image,due) VALUES(?,0)",arrayOf(member.image))
+            if(info.third!=null)db.execSQL("DELETE FROM nx_unknown_pair WHERE id=?",arrayOf(info.third))
+            db.execSQL("DELETE FROM nx_unknown_group_member WHERE group_id=? AND image=?",arrayOf(groupId,member.image))
+        }
         return true
     }
     data class Cohort(val id:String,val scope:String,val size:Long,val sample:List<Pair<Int,JSONObject>>,val lower:Double,val alternative:Double)

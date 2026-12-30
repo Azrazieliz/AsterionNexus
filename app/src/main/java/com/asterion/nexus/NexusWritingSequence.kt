@@ -403,9 +403,9 @@ internal object NexusWritingSequence {
             val retained=NexusPhoneReview.load(file)
             if(retained!=null){
                 val policy=retained.getString("policy")
-                require(policy in setOf(NexusWritingLearnedRecall.POLICY,NexusWritingLearnedRecall.SPAN_POLICY)&&p.same(retained,expected(policy)))
+                require(policy in setOf(NexusWritingLearnedRecall.POLICY,NexusWritingLearnedRecall.SPAN_POLICY,NexusWritingLearnedRecall.RANGED_POLICY)&&p.same(retained,expected(policy)))
                 policy
-            }else if(!olderPlan){current();NexusPhoneReview.save(file,expected(NexusWritingLearnedRecall.SPAN_POLICY));NexusWritingLearnedRecall.SPAN_POLICY}else null
+            }else if(!olderPlan){current();NexusPhoneReview.save(file,expected(NexusWritingLearnedRecall.RANGED_POLICY));NexusWritingLearnedRecall.RANGED_POLICY}else null
         }else null
         // Freeze verified native Methodology retakes before the first
         // ordinary creative section. Existing/signed plans keep their exact
@@ -527,6 +527,46 @@ internal object NexusWritingSequence {
             }
             return text
         }
+        // Exact source range without materializing a potentially enormous
+        // preceding section. Compute complete section SHA independently
+        // while retaining at most the requested bounded UTF-8 aperture.
+        fun rangeBytes(row:JSONObject,start:Int,count:Int):ByteArray{
+            val span=sectionSpan(row);require(start>=0&&count>0&&start.toLong()+count<=span.bytes)
+            require(NexusJournalWire.admitLocal(count.toLong(),4))
+            val digest=MessageDigest.getInstance("SHA-256");val out=ByteArray(count)
+            span.open{reader->
+                val block=ByteArray(65536);var at=0L;var copied=0
+                val end=start.toLong()+count
+                while(at<span.bytes){
+                    signal.throwIfCanceled()
+                    val n=minOf(block.size.toLong(),span.bytes-at).toInt();reader.readFully(block,0,n)
+                    digest.update(block,0,n)
+                    val high=at+n
+                    if(start.toLong()<high&&end>at){
+                        val a=(maxOf(at,start.toLong())-at).toInt();val z=(minOf(high,end)-at).toInt()
+                        block.copyInto(out,copied,a,z);copied+=z-a
+                    }
+                    at=high
+                }
+                require(copied==count)
+            }
+            require(p.hex(digest.digest())==row.getString("literalSha256")){"A protected earlier section changed"}
+            return out
+        }
+        fun sourceRegion(row:JSONObject,start:Int,capacity:Int):NexusWritingLearnedRecall.Region{
+            val extent=row.getLong("bytes")
+            require(start>=0&&start.toLong()<extent&&capacity>=4&&extent<=Int.MAX_VALUE)
+            val length=minOf(extent-start,capacity.toLong()+4).toInt()
+            val bytes=rangeBytes(row,start,length)
+            val local=NexusWritingLearnedRecall.region(bytes,0,capacity)
+            return NexusWritingLearnedRecall.Region(start,Math.addExact(start,local.end),local.text)
+        }
+        fun exactFocus(row:JSONObject,focus:NexusWritingLearnedRecall.Focus):String{
+            val bytes=rangeBytes(row,focus.start,focus.end-focus.start)
+            val literal=String(bytes,Charsets.UTF_8)
+            require(p.utf8(literal).contentEquals(bytes)&&p.digest(literal)==focus.sha&&!focus.blank&&!literal.isBlank())
+            return literal
+        }
         val memoryProfiles=NexusWritingMemory.Cache{vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())}
         fun earlier(index:Int,direction:String,preceding:String,resolved:(Int)->JSONObject,
                     learnedRecall:NexusWritingLearnedRecall?):JSONArray=JSONArray().apply{
@@ -534,6 +574,18 @@ internal object NexusWritingSequence {
             var remaining=minOf(max,free/24)
             val automatic=signed==null&&plan.creative!=null&&plan.earlier.isEmpty()
             val focused=mutableMapOf<Int,NexusWritingLearnedRecall.Focus>()
+            val ranged=mutableSetOf<Int>()
+            val rangePolicy=learnedRecallPolicy==NexusWritingLearnedRecall.RANGED_POLICY
+            // Within this exact continuation, a proved source aperture can
+            // serve selection, frozen roster and live request. The native
+            // descriptor still independently verifies full source custody.
+            val verifiedRanges=HashMap<Triple<String,Int,Int>,String>()
+            fun checkedFocus(row:JSONObject,focus:NexusWritingLearnedRecall.Focus):String{
+                val key=Triple(row.getString("literalSha256"),focus.start,focus.end)
+                val cached=verifiedRanges[key]
+                if(cached!=null){require(p.digest(cached)==focus.sha&&!focus.blank&&!cached.isBlank());return cached}
+                return exactFocus(row,focus).also{verifiedRanges[key]=it}
+            }
             val numbers=if(automatic&&index>=3){
                 // Freeze the exact recalled roster per actual continuation
                 // and effective prior section revisions. A resumed partial
@@ -547,24 +599,41 @@ internal object NexusWritingSequence {
                     val query=NexusWritingMemory.profile(direction+"\n"+preceding)
                     val passages=candidates.mapNotNull{(number,row)->
                         signal.throwIfCanceled();val sha=row.getString("literalSha256");val bytes=row.getLong("bytes")
-                        if(bytes !in 1..remaining)null else NexusWritingMemory.Passage(number,sha,bytes,
+                        if(bytes in 1..remaining)NexusWritingMemory.Passage(number,sha,bytes,
                             NexusWritingMemory.matching(memoryProfiles.acquire(sha){literal(row)},query))
+                        else if(rangePolicy&&bytes in 1..Int.MAX_VALUE.toLong())
+                            NexusWritingMemory.Passage(number,sha,bytes,NexusWritingMemory.Profile(emptyMap(),0))
+                        else null
                     }
                     val typed=if(semanticRecall){
                         // Even a passage too large to carry can contribute a
                         // provisional retrieval edge through its already
-                        // retained parser observations. Only admitted full
-                        // original passages can actually be selected below.
+                        // retained parser observations. The v3 range route
+                        // carries a selected exact acquired span instead of
+                        // mistaking it for a complete narrative source.
                         val eligible=passages.mapTo(hashSetOf()){it.section}
                         NexusWritingSemanticRecall.evidence(query,source(index,resolved(index)),source(1,resolved(1)),
                             candidates.map{(number,row)->source(number,row)},free/16,trajectoryAware=narrativeTrajectories,perspectiveAware=narrativeAgenda in setOf("character-information-access/6","open-relational-recall/7"),relationalAware=narrativeAgenda=="open-relational-recall/7").filterKeys{it in eligible}
                     }else emptyMap()
-                    val learned=if(learnedRecallPolicy==NexusWritingLearnedRecall.SPAN_POLICY){
-                        val match=learnedRecall?.focusedEvidence(direction,preceding,passages,typed){candidate->literal(resolved(candidate.section))}
+                    val learned=if(learnedRecallPolicy==NexusWritingLearnedRecall.SPAN_POLICY||rangePolicy){
+                        val reader:((NexusWritingMemory.Passage,Int,Int)->NexusWritingLearnedRecall.Region)?=if(rangePolicy)
+                            {candidate,start,capacity->sourceRegion(resolved(candidate.section),start,capacity).also{region->
+                                verifiedRanges[Triple(candidate.sha,region.start,region.end)]=region.text
+                            }} else null
+                        val match=learnedRecall?.focusedEvidence(direction,preceding,passages,typed,sourceRegion=reader){candidate->literal(resolved(candidate.section))}
                         match?.let{focused.putAll(it.focus)}
                         match?.scores.orEmpty()
                     }else learnedRecall?.evidence(direction+"\n"+preceding,passages,typed){candidate->literal(resolved(candidate.section))}.orEmpty()
-                    return NexusWritingMemory.select(query,passages,remaining,typed,learned).map{it.section}
+                    val eligible=if(!rangePolicy)passages else passages.mapNotNull{passage->
+                        if(passage.bytes<=remaining)passage
+                        else focused[passage.section]?.let{focus->
+                            val bytes=(focus.end-focus.start).toLong()+512L
+                            if(bytes<=remaining)passage.copy(bytes=bytes)else null
+                        }
+                    }
+                    return NexusWritingMemory.select(query,eligible,remaining,typed,learned).map{it.section}.also{chosen->
+                        if(rangePolicy)for(number in chosen)if(resolved(number).getLong("bytes")>remaining)ranged+=number
+                    }
                 }
                 if(!semanticRecall)select() else{
                     val roster=MessageDigest.getInstance("SHA-256")
@@ -584,16 +653,24 @@ internal object NexusWritingSequence {
                             val pin=rows.getJSONObject(i);val number=pin.getInt("section")
                             require(number in 2 until index&&(restored.isEmpty()||number>restored.last()))
                             val actual=resolved(number);require(actual.getString("literalSha256")==pin.getString("sha256")&&actual.getLong("bytes")==pin.getLong("bytes"))
-                            if(learnedRecallPolicy==NexusWritingLearnedRecall.SPAN_POLICY)pin.optJSONObject("focus")?.let{
-                                val focus=NexusWritingLearnedRecall.Focus.read(it);focus.verify(literal(actual));focused[number]=focus
+                            if(learnedRecallPolicy==NexusWritingLearnedRecall.SPAN_POLICY||rangePolicy)pin.optJSONObject("focus")?.let{
+                                val focus=NexusWritingLearnedRecall.Focus.read(it)
+                                if(pin.optBoolean("ranged")){
+                                    require(rangePolicy);checkedFocus(actual,focus);ranged+=number
+                                }else focus.verify(literal(actual))
+                                focused[number]=focus
                             }
+                            require(!pin.optBoolean("ranged")||number in ranged)
                             restored+=number
                         }
                         restored
                     }else{
                         val chosen=select();val rows=JSONArray()
                         for(number in chosen){val row=resolved(number);rows.put(JSONObject().put("section",number).put("sha256",row.getString("literalSha256")).put("bytes",row.getLong("bytes"))
-                            .apply{focused[number]?.let{focus->focus.verify(literal(row));put("focus",focus.wire())}})}
+                            .apply{focused[number]?.let{focus->
+                                if(number in ranged){checkedFocus(row,focus);put("ranged",true)}else focus.verify(literal(row))
+                                put("focus",focus.wire())
+                            }})}
                         current();NexusPhoneReview.save(journal,JSONObject().put("schema","nexus.writing-recall-selection/1").put("descriptor",descriptor).put("sections",rows),maximumBytes=journalBudget())
                         chosen
                     }
@@ -603,11 +680,20 @@ internal object NexusWritingSequence {
                 if(number>=index)break
                 val row=resolved(number)
                 val bytes=row.getLong("bytes")
-                require(bytes in 1..remaining){"The selected earlier passages exceed current working memory or the signed budget."}
-                remaining-=bytes
-                val text=literal(row)
-                put(JSONObject().put("section",number).put("sha256",row.getString("literalSha256"))
-                    .put("text",text).apply{focused[number]?.let{focus->focus.verify(text);put("focus",focus.wire())}})
+                if(number in ranged){
+                    val focus=checkNotNull(focused[number]);val n=(focus.end-focus.start).toLong()+512L
+                    require(rangePolicy&&n in 1..remaining)
+                    remaining-=n
+                    put(JSONObject().put("section",number).put("sha256",row.getString("literalSha256"))
+                        .put("text",checkedFocus(row,focus)).put("sourceBytes",bytes)
+                        .put("sourceRange",focus.wire()))
+                }else{
+                    require(bytes in 1..remaining){"The selected earlier passages exceed current working memory or the signed budget."}
+                    remaining-=bytes
+                    val text=literal(row)
+                    put(JSONObject().put("section",number).put("sha256",row.getString("literalSha256"))
+                        .put("text",text).apply{focused[number]?.let{focus->focus.verify(text);put("focus",focus.wire())}})
+                }
             }
         }
         fun checkEarlier(receipt:JSONObject,expected:JSONArray?,automatic:Boolean){
@@ -624,7 +710,12 @@ internal object NexusWritingSequence {
                 require(observed.getInt("section")==input.getInt("section")&&observed.get("sourceSha256")==input.get("sha256")&&
                     n in 1..original.size)
                 val hash=MessageDigest.getInstance("SHA-256")
-                val start=if(automatic)observed.optInt("startByte",original.size-n)else original.size-n
+                val range=input.optJSONObject("sourceRange")
+                val start=if(range!=null){
+                    require(automatic&&observed.getBoolean("completeSourceStreamVerified")&&
+                        p.same(observed.getJSONObject("sourceRange"),range)&&observed.getLong("sourceBytes")==input.getLong("sourceBytes"))
+                    Math.toIntExact(observed.getLong("startByte")-range.getLong("startByte"))
+                }else if(automatic)observed.optInt("startByte",original.size-n)else original.size-n
                 require(start in 0..original.size-n)
                 input.optJSONObject("focus")?.let{f->
                     val focus=NexusWritingLearnedRecall.Focus.read(f)
@@ -700,7 +791,7 @@ internal object NexusWritingSequence {
                 return JSONArray(roster.map(::wire))
             }
             fun render(mode:String,index:Int,direction:String?,opening:String?,previousText:String?,draft:String?,change:String?=null,
-                       earlier:JSONArray?=null,semantic:JSONArray?=null,stateHistory:JSONArray?=null):JSONObject{
+                       earlier:JSONArray?=null,semantic:JSONArray?=null,stateHistory:JSONArray?=null,rangeSource:((Int)->JSONObject)?=null):JSONObject{
                 NexusPhoneBudget.ready(c,signal)
                 val request=JSONObject().put("method","nativeWritingSection").put("mode",mode).put("expected",pin.revision)
                     .put("brief",plan.brief).put("direction",direction).put("opening",opening)
@@ -714,11 +805,20 @@ internal object NexusWritingSequence {
                             if(semantic!=null&&semantic.length()>0)put("manuscriptSemantic",semantic).put("sectionOrdinal",index+1)
                         }
                         if(earlier!=null&&earlier.length()>0){
-                            put("earlierContinuity",earlier).put("sectionOrdinal",index+1)
+                            val full=JSONArray();val ranges=JSONArray()
+                            for(i in 0 until earlier.length()){
+                                val row=earlier.getJSONObject(i)
+                                if(row.has("sourceRange"))ranges.put(row)else full.put(row)
+                            }
+                            put("sectionOrdinal",index+1)
+                            if(full.length()>0)put("earlierContinuity",full)
+                            if(ranges.length()>0){require(learnedRecallPolicy==NexusWritingLearnedRecall.RANGED_POLICY&&rangeSource!=null)
+                                put("earlierSourceRanges",ranges)}
                             if(signed==null&&plan.creative!=null&&plan.earlier.isEmpty()){
                                 put("retrievalContinuity",true)
-                                if(learnedRecallPolicy==NexusWritingLearnedRecall.SPAN_POLICY&&(0 until earlier.length()).any{earlier.getJSONObject(it).has("focus")})
-                                    put("acquiredSpanContinuity",NexusWritingLearnedRecall.SPAN_POLICY)
+                                if(learnedRecallPolicy in setOf(NexusWritingLearnedRecall.SPAN_POLICY,NexusWritingLearnedRecall.RANGED_POLICY)&&
+                                    (0 until earlier.length()).any{earlier.getJSONObject(it).has("focus")||earlier.getJSONObject(it).has("sourceRange")})
+                                    put("acquiredSpanContinuity",learnedRecallPolicy)
                             }
                         }
                     }
@@ -789,10 +889,25 @@ internal object NexusWritingSequence {
                     request.put("causalRetakeReplay",checkNotNull(existing.optJSONObject("causalRetakeEvidence")))
                 }
                 if(request.has("characterStatePolicy"))existing?.optJSONObject("characterStateContext")?.let{request.put("characterStateReplay",it)}
-                val wire=request.toString()
-                admit(p.utf8(wire).size.toLong())
-                current()
-                val observed=JSONObject(native.request(wire))
+                val fds=ArrayList<android.os.ParcelFileDescriptor>()
+                val observed=try{
+                    // FD numbers are process-local, never part of the
+                    // stable section grant, replay key or retained request.
+                    val live=JSONObject(request.toString())
+                    live.optJSONArray("earlierSourceRanges")?.let{ranges->
+                        val resolver=checkNotNull(rangeSource)
+                        for(i in 0 until ranges.length()){
+                            signal.throwIfCanceled()
+                            val row=ranges.getJSONObject(i);val original=resolver(row.getInt("section"))
+                            val span=sectionSpan(original)
+                            require(original.getString("literalSha256")==row.getString("sha256")&&span.bytes==row.getLong("sourceBytes"))
+                            val fd=android.os.ParcelFileDescriptor.open(span.file,android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+                            fds.add(fd);row.put("sourceFd",fd.fd).put("sourceFileOffset",span.offset)
+                        }
+                    }
+                    val wire=live.toString();admit(p.utf8(wire).size.toLong());current()
+                    JSONObject(native.request(wire))
+                }finally{for(fd in fds)runCatching{fd.close()}}
                 require(observed.getString("schema")=="asterion.writing-section/1"&&observed.getString("namespace")==pin.namespace&&
                     observed.getString("revision")==pin.revision&&!observed.getBoolean("qualityAccepted")&&!observed.getBoolean("canonicalWrite"))
                 if(mode=="revise-context")require(observed.getInt("revisedContextBytes")>0){
@@ -874,7 +989,7 @@ internal object NexusWritingSequence {
             }
             fun semantic(index:Int,earlier:JSONArray?,resolved:(Int)->JSONObject):JSONArray=JSONArray().apply{
                 if(signed!=null||plan.creative==null||index==0)return@apply
-                val selected=(listOf(1,index)+(0 until (earlier?.length()?:0)).map{checkNotNull(earlier).getJSONObject(it).getInt("section")}).distinct().sorted()
+                val selected=(listOf(1,index)+(0 until (earlier?.length()?:0)).mapNotNull{val row=checkNotNull(earlier).getJSONObject(it);if(row.has("sourceRange"))null else row.getInt("section")}).distinct().sorted()
                 for(section in selected){
                     val source=resolved(section)
                     source.optJSONObject("narrativeObservation")?.let{observation->
@@ -888,7 +1003,7 @@ internal object NexusWritingSequence {
                 vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())}
             fun stateHistory(index:Int,earlier:JSONArray?,resolved:(Int)->JSONObject):JSONArray{
                 if(stateHistoryPolicy==null||index<=1)return JSONArray()
-                val included=(listOf(1,index)+(0 until (earlier?.length()?:0)).map{checkNotNull(earlier).getJSONObject(it).getInt("section")}).toSet()
+                val included=(listOf(1,index)+(0 until (earlier?.length()?:0)).mapNotNull{val row=checkNotNull(earlier).getJSONObject(it);if(row.has("sourceRange"))null else row.getInt("section")}).toSet()
                 val roster=MessageDigest.getInstance("SHA-256")
                 val pins=linkedMapOf<Int,String>()
                 for(number in 1..index){
@@ -935,7 +1050,7 @@ internal object NexusWritingSequence {
                     val resolved:(Int)->JSONObject={original.getJSONObject(it-1)}
                     val memory=earlier(i,plan.directions[i-1],preceding,resolved,learnedRecall)
                     render("continue",i,plan.directions[i-1],literal(original.getJSONObject(0)),preceding,null,
-                        earlier=memory,semantic=semantic(i,memory,resolved),stateHistory=stateHistory(i,memory,resolved))
+                        earlier=memory,semantic=semantic(i,memory,resolved),stateHistory=stateHistory(i,memory,resolved),rangeSource=resolved)
                 }
                 original.put(row)
             }
@@ -975,7 +1090,7 @@ internal object NexusWritingSequence {
                             val memory=earlier(number-1,direction,preceding,resolved,learnedRecall)
                             render("revise-context",number-1,direction,literal(opening),preceding,
                                 literal(before),literal(revision),earlier=memory,semantic=semantic(number-1,memory,resolved),
-                                stateHistory=if(stateHistoryPolicy!=null&&stateHistoryPolicy!=NexusWritingStateFrontier.POLICY)stateHistory(number-1,memory,resolved)else null)
+                                stateHistory=if(stateHistoryPolicy!=null&&stateHistoryPolicy!=NexusWritingStateFrontier.POLICY)stateHistory(number-1,memory,resolved)else null,rangeSource=resolved)
                         }
                         effective[number]=changed
                         changes.put(JSONObject().put("section",number).put("result",changed)

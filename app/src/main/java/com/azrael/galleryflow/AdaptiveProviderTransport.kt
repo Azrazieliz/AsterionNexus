@@ -184,7 +184,7 @@ internal class AdaptiveProviderTransport(
     }
 
     override fun verify(candidate: AdaptiveCandidate): AdaptiveOriginal? =
-        request(candidate.url, candidate.page, range = true).read { response ->
+        if(readOnlyCatalogue)verifyV11(candidate) else request(candidate.url, candidate.page, range = true).read { response ->
             val body = response.body ?: return null
             if (!identityEncoding(response.header("Content-Encoding"))) return null
             val type = response.header("Content-Type").orEmpty().substringBefore(';').lowercase()
@@ -211,33 +211,107 @@ internal class AdaptiveProviderTransport(
                 declared.takeIf { it > 0 }
             }
             val tag=response.header("ETag")?.takeIf{GalleryRangePolicy.strong(it)}
-            if(candidate.kind==MediaKind.FILE){
-                val name=com.azrael.pixivdumpsync.AuthorizedEndpointInspector.filename(
-                    response.header("Content-Disposition"),response.request.url.toString())
-                val format=AdaptiveFileFormat.evidenceFormat(candidate.fileFormat,type,name,bytes)?:return null
-                return AdaptiveOriginal(candidate.copy(fileFormat=format),format.mime,expectedBytes=total,observedTag=tag)
-            }
-            if (!runCatching {
-                    OriginalPayloadVerifier.verify(candidate.kind,total?:size,bytes,bytes.size)
-                }.isSuccess) return null
-            val detected = OriginalPayloadVerifier.detectedMime(bytes,total?:size) ?: return null
-            val declaredFamily = type.substringBefore('/')
-            if (declaredFamily in setOf("image", "video") && declaredFamily != detected.substringBefore('/')) return null
-            if (candidate.kind == MediaKind.IMAGE) {
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                val width = bounds.outWidth
-                val height = bounds.outHeight
-                // An explicitly published original can legitimately be a
-                // small icon, pixel-art asset or texture. Only inferred
-                // responsive variants require the large-image threshold.
-                if (width <= 0 || height <= 0 ||
-                    candidate.responsive && (minOf(width, height) < 320 || maxOf(width, height) < 800) ||
-                    (candidate.advertisedWidth ?: 0) > width)
-                    return null
-                AdaptiveOriginal(candidate, bounds.outMimeType ?: detected, width, height, total,tag)
-            } else AdaptiveOriginal(candidate, detected, expectedBytes = total, observedTag=tag)
+            val name=com.azrael.pixivdumpsync.AuthorizedEndpointInspector.filename(
+                response.header("Content-Disposition"),response.request.url.toString())
+            verifyPrefix(candidate,type,name,bytes,total,tag)
         }
+
+    private fun verifyPrefix(candidate:AdaptiveCandidate,type:String,name:String?,bytes:ByteArray,total:Long?,tag:String?):AdaptiveOriginal?{
+        val size=bytes.size.toLong()
+        if(candidate.kind==MediaKind.FILE){
+            val format=AdaptiveFileFormat.evidenceFormat(candidate.fileFormat,type,name,bytes)?:return null
+            return AdaptiveOriginal(candidate.copy(fileFormat=format),format.mime,expectedBytes=total,observedTag=tag)
+        }
+        if(!runCatching{OriginalPayloadVerifier.verify(candidate.kind,total?:size,bytes,bytes.size)}.isSuccess)return null
+        val detected=OriginalPayloadVerifier.detectedMime(bytes,total?:size)?:return null
+        val declaredFamily=type.substringBefore('/')
+        if(declaredFamily in setOf("image","video")&&declaredFamily!=detected.substringBefore('/'))return null
+        if(candidate.kind==MediaKind.IMAGE){
+            val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
+            BitmapFactory.decodeByteArray(bytes,0,bytes.size,bounds)
+            val width=bounds.outWidth;val height=bounds.outHeight
+            if(width<=0||height<=0||candidate.responsive&&(minOf(width,height)<320||maxOf(width,height)<800)||
+                (candidate.advertisedWidth?:0)>width)return null
+            return AdaptiveOriginal(candidate,bounds.outMimeType?:detected,width,height,total,tag)
+        }
+        return AdaptiveOriginal(candidate,detected,expectedBytes=total,observedTag=tag)
+    }
+
+    /** A publisher can serve a shorter valid byte window than the requested
+     * inspection prefix. If it is insufficient for actual format/dimensions,
+     * extend only an exact strong-validator prefix through bounded positive
+     * intervals. The ordinary whole-file transfer still independently
+     * verifies all bytes; no probe becomes a whole original receipt. */
+    fun verifyV11(candidate:AdaptiveCandidate):AdaptiveOriginal?{
+        data class Prefix(val bytes:ByteArray,val total:Long?,val tag:String?,val address:String,
+                          val type:String,val name:String?)
+        fun readPrefix(response:Response,pin:GalleryV11RangePin?):Prefix?{
+            val body=response.body?:return null
+            if(response.headers("Content-Range").size>1||response.headers("Content-Length").size>1||
+                response.headers("ETag").size>1||response.headers("Content-Encoding").any{!identityEncoding(it)})return null
+            val type=response.header("Content-Type").orEmpty().substringBefore(';').lowercase()
+            if(type.contains("html")||type.contains("xml")||
+                candidate.kind!=MediaKind.FILE&&(type.startsWith("text/")||type.contains("json")))return null
+            val tag=response.header("ETag")?.takeIf(GalleryRangePolicy::strong)
+            val address=response.request.url.toString()
+            val name=com.azrael.pixivdumpsync.AuthorizedEndpointInspector.filename(response.header("Content-Disposition"),address)
+            val source=body.source()
+            if(pin!=null){
+                val window=GalleryV11RangePolicy.window(pin,response.code,tag,address,response.header("Content-Range"),
+                    body.contentLength(),response.header("Content-Encoding"))?:return null
+                // The range was explicitly bounded to the remaining
+                // inspection extent; do not buffer a whole oversized body.
+                val requested=minOf(PROBE_BYTES.toLong(),pin.total)
+                if(window.endExclusive>requested)return null
+                val length=window.endExclusive-window.begin
+                if(!source.request(length))return null
+                val bytes=source.readByteArray(length)
+                if(source.request(1L))return null
+                return Prefix(bytes,pin.total,tag,address,type,name)
+            }
+            source.request(PROBE_BYTES.toLong())
+            val size=minOf(source.buffer.size,PROBE_BYTES.toLong())
+            val bytes=source.readByteArray(size)
+            val total=if(response.code==206){
+                val match=RANGE.matchEntire(response.header("Content-Range").orEmpty())?:return null
+                val end=match.groupValues[1].toLongOrNull()?:return null
+                val extent=match.groupValues[2].toLongOrNull()?:return null
+                if(!validProbeRange(end,extent,size,body.contentLength(),PROBE_BYTES.toLong())||source.request(1L))return null
+                extent
+            }else{
+                if(response.header("Content-Range")!=null)return null
+                val declared=body.contentLength()
+                if(declared>=0&&(declared==0L||size!=minOf(declared,PROBE_BYTES.toLong())))return null
+                declared.takeIf{it>0}
+            }
+            return Prefix(bytes,total,tag,address,type,name)
+        }
+        val initial=request(candidate.url,candidate.page,range=true).read{readPrefix(it,null)}?:return null
+        if(initial.bytes.isEmpty())return null
+        verifyPrefix(candidate,initial.type,initial.name,initial.bytes,initial.total,initial.tag)?.let{return it}
+        val total=initial.total?:return null
+        val tag=initial.tag?:return null
+        val target=minOf(PROBE_BYTES.toLong(),total).toInt()
+        if(initial.bytes.size>=target)return null
+        val prefix=ByteArray(target)
+        initial.bytes.copyInto(prefix);var received=initial.bytes.size
+        // Avoid quadratic prefix copying and repeated image decoding if a
+        // publisher advances in unusually small byte windows.
+        var inspectAt=minOf(target,maxOf(received*2,received+256))
+        while(received<target){
+            if(!checkpoint()||Thread.currentThread().isInterrupted)throw SyncCancelledException()
+            val pin=GalleryV11RangePin(received.toLong(),total,tag,GalleryRangePolicy.hash(initial.address),null)
+            val following=request(candidate.url,candidate.page,range=true,probePin=pin).read{readPrefix(it,pin)}
+                ?:return null
+            if(following.type!=initial.type||following.bytes.isEmpty()||following.bytes.size>target-received)return null
+            following.bytes.copyInto(prefix,destinationOffset=received);received+=following.bytes.size
+            if(received>=inspectAt||received==target){
+                verifyPrefix(candidate,initial.type,initial.name,prefix.copyOf(received),total,tag)?.let{return it}
+                inspectAt=minOf(target,maxOf(received*2,received+256))
+            }
+        }
+        return null
+    }
 
     fun open(media:MediaRef,resume:GalleryRangePin?=null):GalleryMediaResponse=
         openMedia(media,resume,null,false)
@@ -296,9 +370,12 @@ internal class AdaptiveProviderTransport(
         transfer:Boolean=false,
         resume:GalleryRangePin?=null,
         v11Resume:GalleryV11RangePin?=null,
-        v11Transfer:Boolean=false
+        v11Transfer:Boolean=false,
+        probePin:GalleryV11RangePin?=null
     ):Observed{
         if(v11Transfer)check(transfer&&!page&&!range&&resume==null)
+        if(probePin!=null)check(range&&!transfer&&!page&&GalleryV11RangePolicy.valid(probePin)&&probePin.etag!=null&&
+            probePin.offset in 1L until minOf(PROBE_BYTES.toLong(),probePin.total))
         val initial = AdaptiveProviderUrl.parse(address) ?: throw AdapterException("Invalid publisher HTTPS URL")
         if(!admitUrl(initial.toString()))throw AdapterException("Selected original lies outside the admitted resource origin")
         val selected = AdaptiveProviderUrl.parse(referer) ?: throw AdapterException("Invalid selection source")
@@ -318,7 +395,9 @@ internal class AdaptiveProviderTransport(
             // provider's small bounded range size into a file-size limit.
             // Each V11 open still has its own bounded redirect chain,
             // live cancellation, admission, network and origin checks.
-            if(!v11Transfer&&++requests>MAX_REQUESTS)throw AdaptiveInspectionLimit()
+            // A V11 probe continuation is also a bounded, positively
+            // advancing interval, never another inferred discovery URL.
+            if(!v11Transfer&&probePin==null&&++requests>MAX_REQUESTS)throw AdaptiveInspectionLimit()
             if(transfer&&(!visited.add(current.toString())||
                 com.azrael.pixivdumpsync.ProviderRetirement.isRetired(current.toString())&&!allowRetiredOriginal(current.toString())))
                 throw AdapterException("Original destination repeated or no longer supported")
@@ -330,7 +409,12 @@ internal class AdaptiveProviderTransport(
                 .header("User-Agent", HttpClient.USER_AGENT)
                 .header("Accept-Encoding", "identity")
             if (json) request.header("Accept", "application/json,application/ld+json")
-            if (range) request.header("Range", "bytes=0-${PROBE_BYTES - 1}")
+            if(range){
+                val prefix=GalleryV11RangePolicy.atTarget(probePin,current.toString())
+                if(prefix==null)request.header("Range","bytes=0-${PROBE_BYTES-1}")
+                else request.header("Range","bytes=${prefix.offset}-${minOf(PROBE_BYTES.toLong(),prefix.total)-1}")
+                    .header("If-Range",checkNotNull(prefix.etag))
+            }
             if(resume!=null||v11Resume!=null)check(transfer&&!range&&!page&&(resume==null||v11Resume==null))
             val suffix=GalleryRangePolicy.atTarget(resume,current.toString())
             val v11Suffix=GalleryV11RangePolicy.atTarget(v11Resume,current.toString())

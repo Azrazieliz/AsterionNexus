@@ -222,7 +222,7 @@ internal object NexusBookEnglishStaging {
                     if(SystemClock.elapsedRealtime()>=deadline)throw Pending("Translation checkpoint saved; the remaining passages will resume")
                     ready(c,stop)
                     val approved=terms.terms[part]
-                    val window=NexusProseContext.Window(adjacent,following,NexusProseContext.learned(db,source,part))
+                    val window=NexusProseContext.Window(adjacent,following,NexusProseContext.learned(db,source,part,lang,stop))
                     val result=if(approved!=null)NexusProseContext.Pick(approved)else
                         native.translateWindow(c,part,terms.terms,window,stop){candidate->
                             try{val wording=visibleTarget(part,candidate,terms.terms);authority.nativeTarget(wording,false);true}
@@ -233,7 +233,7 @@ internal object NexusBookEnglishStaging {
                     try{
                         db.execSQL("INSERT OR REPLACE INTO segments VALUES(?,?,?,?)",arrayOf(key,valid,p.digest(valid),result.compared))
                         NexusProseContext.retainWindow(db,source,key,window,result)
-                        NexusProseContext.observe(db,source,part,valid)
+                        NexusProseContext.observe(db,source,part,valid,lang,if(approved!=null)"approved-exact-term" else "native-complete",stop)
                         db.setTransactionSuccessful()
                     }finally{db.endTransaction()}
                     NexusProseContext.Pick(valid,result.compared)

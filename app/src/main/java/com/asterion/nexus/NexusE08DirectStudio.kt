@@ -115,7 +115,14 @@ internal object NexusE08DirectEvidence {
                 add("Recurring visual pattern · "+row.getString("id").take(12)+" · "+b.getLong(0)+", "+b.getLong(1)+" · "+b.getLong(2)+" × "+b.getLong(3))
             }
             if(motifs.length()==0)add("No independently source-held recurring visual match yet.")
-            add("These are unnamed visual matches on the acquired raw encoder. No calibrated identity, local semantic label, or filing decision.")
+            val candidates=body.optJSONObject("ordinaryIdentityCandidates")?.optJSONArray("candidates")?:JSONArray()
+            for(i in 0 until candidates.length()){
+                val candidate=candidates.getJSONObject(i)
+                val basis=if(candidate.optString("basis")=="owner-confirmed-single-identity-contrast")
+                    "held owner identity contrasts" else "held weak publication associations"
+                add("Whole-original candidate · "+candidate.getString("name")+" ("+candidate.getString("identity")+") · "+basis+" · compare, not identified")
+            }
+            add("These are recurring visual matches and source-level candidate associations on the acquired raw encoder. No calibrated identity, local semantic label, or filing decision.")
             return@buildList
         }
         if(body.optString("interpretation")=="review-only-raw-aperture"){

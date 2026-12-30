@@ -12,10 +12,14 @@ internal object NexusProseContext {
     data class Following(val sourceContainer:String,val offset:Int,val original:String){
         val fingerprint get()=NexusLorePolicy.digest(sourceContainer+":"+offset+":"+NexusLorePolicy.digest(original))
     }
-    data class Learned(val source:String,val english:String,val observations:Int)
+    data class Learned(val source:String,val english:String,val observations:Int,
+                       val mode:String="whole-source-recurrence",val evidenceDigest:String?=null,val contrastingContexts:Int=0)
     data class Window(val prior:Prior?,val following:Following?,val learned:List<Learned> = emptyList()){
         val fingerprint get()=NexusLorePolicy.digest((prior?.fingerprint?:"none")+":"+(following?.fingerprint?:"none")+":"+
-            learned.joinToString("\u0000"){NexusLorePolicy.digest(it.source)+":"+NexusLorePolicy.digest(it.english)+":"+it.observations})
+            learned.joinToString("\u0000"){hint->
+                NexusLorePolicy.digest(hint.source)+":"+NexusLorePolicy.digest(hint.english)+":"+hint.observations+
+                    (if(hint.evidenceDigest==null)"" else ":"+hint.mode+":"+hint.evidenceDigest+":"+hint.contrastingContexts)
+            })
     }
     data class Prior(val key:String,val original:String,val english:String) {
         val fingerprint get()=NexusLorePolicy.digest(key+":"+NexusLorePolicy.digest(original)+":"+NexusLorePolicy.digest(english))
@@ -39,6 +43,7 @@ internal object NexusProseContext {
             PRIMARY KEY(run,address))""")
         db.execSQL("""CREATE TABLE IF NOT EXISTS prose_recurrent_phrases(run TEXT NOT NULL,source TEXT NOT NULL,target TEXT NOT NULL,
             observations INTEGER NOT NULL,PRIMARY KEY(run,source,target))""")
+        NexusProseTermEvidence.install(db)
     }
     /** The actual BookArchive spine, not central directory order. Existing
      * sealed source-part addresses are never silently moved. */
@@ -111,6 +116,21 @@ internal object NexusProseContext {
         ORDER BY length(a.source) DESC,a.observations DESC,a.source LIMIT 16""",arrayOf(run,source)).use{r->
         buildList{while(r.moveToNext())add(Learned(r.getString(0),r.getString(1),r.getInt(2)))}
     }
+    /** Preserve old whole-occurrence recurrence and add newly derived
+     * cross-context evidence only inside the same actual work/language.
+     * Conflicting literal targets are kept ambiguous, never forced. */
+    fun learned(db:SQLiteDatabase,run:String,source:String,language:String,stop:()->Boolean):List<Learned>{
+        val previous=learned(db,run,source)
+        val inferred=NexusProseTermEvidence.learned(db,run,language,source,stop)
+        return (previous+inferred).groupBy{it.source}.values.mapNotNull{rows->
+            if(rows.map{it.english}.distinct().size!=1)null
+            else rows.firstOrNull{it.evidenceDigest!=null}?:rows.first()
+        }.sortedWith(compareByDescending<Learned>{it.source.length}.thenByDescending{it.observations}.thenBy{it.source})
+    }
+    fun observe(db:SQLiteDatabase,run:String,original:String,english:String,language:String,origin:String,stop:()->Boolean){
+        observe(db,run,original,english)
+        NexusProseTermEvidence.observe(db,run,language,original,english,origin,stop)
+    }
     fun observe(db:SQLiteDatabase,run:String,original:String,english:String){
         // Only a whole, short actual aligned source occurrence; no
         // unsupported phrase segmentation, lexical alignment or guessed names.
@@ -120,7 +140,11 @@ internal object NexusProseContext {
             arrayOf(run,original,english))
     }
     fun retainWindow(db:SQLiteDatabase,run:String,address:String,window:Window,result:Pick){
-        val learned=org.json.JSONArray(window.learned.map{org.json.JSONObject().put("source",it.source).put("english",it.english).put("observations",it.observations)})
+        val learned=org.json.JSONArray(window.learned.map{hint->org.json.JSONObject().put("source",hint.source).put("english",hint.english)
+            .put("observations",hint.observations).apply{
+                if(hint.evidenceDigest!=null)put("mode",hint.mode).put("evidenceDigest",hint.evidenceDigest)
+                    .put("contrastingContexts",hint.contrastingContexts)
+            }})
         db.execSQL("""INSERT INTO prose_context_windows(run,address,fingerprint,preceding,following_container,following_offset,
             following_text,learned,mode,compared,learned_applied) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
             arrayOf(run,address,window.fingerprint,window.prior?.key,window.following?.sourceContainer,window.following?.offset,

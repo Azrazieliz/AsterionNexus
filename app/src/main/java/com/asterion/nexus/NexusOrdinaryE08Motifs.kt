@@ -578,7 +578,7 @@ internal object NexusOrdinaryE08Motifs {
      * suggestions or auto-generated classification is treated as a tag.
      * Intersect multiple retained publisher contexts rather than choosing an
      * arbitrary conflicting one. Whole-work tags remain whole-work topics. */
-    private fun publicationTopics(c:Context,sha:String):Set<String>{
+    internal fun publicationTopics(c:Context,sha:String):Set<String>{
         val contexts=NexusDownloadV11Store(c).use{it.workContextsForDigest(sha)}
             .filter{it.module=="Artworks"}
             .mapNotNull{context->

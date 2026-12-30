@@ -149,7 +149,7 @@ fn ordered_memory<'a>(q:&'a Value,b:&mut Budget<'_>)->Result<Vec<(u64,&'a str,&'
         if fields.len()!=(if focused{4}else{3})||fields.keys().any(|key|!matches!(key.as_str(),"section"|"text"|"sha256"|"focus")){
             return Err("E_TYPE: earlier Writing passage fields".into())
         }
-        if focused&&(q["acquiredSpanContinuity"]!="acquired-context-span/2"||q["retrievalContinuity"]!=true){
+        if focused&&(!matches!(q["acquiredSpanContinuity"].as_str(),Some("acquired-context-span/2"|"acquired-context-span/3"))||q["retrievalContinuity"]!=true){
             return Err("E_PERMISSION: acquired Writer focus requires actual retrieval context".into())
         }
         let ordinal=row["section"].as_u64().ok_or("E_TYPE: earlier Writing ordinal")?;
@@ -175,6 +175,93 @@ fn ordered_memory<'a>(q:&'a Value,b:&mut Budget<'_>)->Result<Vec<(u64,&'a str,&'
     }
     Ok(ordered)
 }
+/// A private exact retained manuscript source may be much larger than the
+/// signed decoder's input aperture. Reopen the same-process read-only FD,
+/// verify the complete section (not the containing file) and the supplied
+/// literal range with fixed-size reads. Never supply a path or treat a
+/// range as a complete narrative observation.
+#[cfg(unix)]
+fn verify_range_fd(row:&Value,b:&mut Budget<'_>)->Result<()>{
+    use std::io::{Read,Seek,SeekFrom};
+    let fd=row["sourceFd"].as_i64().filter(|v|*v>=3&&*v<=i64::from(i32::MAX)).ok_or("E_AUTHORITY: exact same-process Writer source descriptor")?;
+    let mut file=std::fs::File::open(format!("/proc/self/fd/{fd}"))?;
+    let before=file.metadata()?;
+    let offset=row["sourceFileOffset"].as_u64().ok_or("E_SCOPE: exact retained section offset")?;
+    let size=row["sourceBytes"].as_u64().filter(|&v|v>0).ok_or("E_SCOPE: exact retained section extent")?;
+    let start=row["sourceRange"]["startByte"].as_u64().ok_or("E_SCOPE: exact retained range start")?;
+    let end=row["sourceRange"]["endByte"].as_u64().ok_or("E_SCOPE: exact retained range end")?;
+    let literal=text(row,"text")?;
+    if !before.is_file()||offset.checked_add(size).is_none_or(|n|n>before.len())||start>=end||end>size||
+        end-start!=literal.len()as u64||!pin(&row["sha256"])||row["sourceRange"]["sha256"]!=sha_text(literal){
+        return Err("E_INTEGRITY: exact retained manuscript source descriptor or literal range".into());
+    }
+    file.seek(SeekFrom::Start(offset))?;
+    let mut full=Sha256::new();let mut range=Sha256::new();let mut at=0u64;let mut block=[0u8;65536];
+    while at<size{
+        b.check()?;let n=(size-at).min(block.len()as u64)as usize;
+        b.charge(n as u64*8,n as u64)?;file.read_exact(&mut block[..n])?;
+        full.update(&block[..n]);
+        let high=at+n as u64;
+        if start<high&&end>at{
+            let a=start.max(at)-at;let z=end.min(high)-at;
+            range.update(&block[a as usize..z as usize]);
+        }
+        at=high;
+    }
+    let after=file.metadata()?;
+    use std::os::unix::fs::MetadataExt;
+    if before.dev()!=after.dev()||before.ino()!=after.ino()||before.len()!=after.len()||
+        before.mtime()!=after.mtime()||before.mtime_nsec()!=after.mtime_nsec()||
+        before.ctime()!=after.ctime()||before.ctime_nsec()!=after.ctime_nsec()||
+        format!("{:x}",full.finalize())!=text(row,"sha256")?||format!("{:x}",range.finalize())!=text(&row["sourceRange"],"sha256")?{
+        return Err("E_INTEGRITY: exact retained section or requested range changed".into());
+    }
+    Ok(())
+}
+#[cfg(not(unix))]
+fn verify_range_fd(_: &Value,_:&mut Budget<'_>)->Result<()>{Err("E_CAPABILITY: retained Writer descriptor transport is unavailable on this host".into())}
+
+struct EarlierRange<'a>{section:u64,source:&'a str,digest:&'a str,start:u64,end:u64,extent:u64,range_sha:&'a str}
+fn ordered_ranges<'a>(q:&'a Value,b:&mut Budget<'_>)->Result<Vec<EarlierRange<'a>>>{
+    let Some(rows)=q.get("earlierSourceRanges")else{return Ok(Vec::new())};
+    if q["acquiredSpanContinuity"]!="acquired-context-span/3"||q["retrievalContinuity"]!=true||
+        !matches!(q["mode"].as_str(),Some("continue"|"revise-context")){
+        return Err("E_PERMISSION: exact retained manuscript range continuation policy required".into());
+    }
+    let rows=rows.as_array().filter(|r|!r.is_empty()).ok_or("E_TYPE: exact retained manuscript ranges")?;
+    let section=q["sectionOrdinal"].as_u64().filter(|n|*n>=4).ok_or("E_SCOPE: actual current Writer section ordinal")?;
+    let mut ordered=Vec::new();let mut last=1;
+    for row in rows{
+        let fields=row.as_object().ok_or("E_TYPE: retained Writer source range fields")?;
+        if fields.len()!=7||fields.keys().any(|k|!matches!(k.as_str(),"section"|"sha256"|"text"|"sourceBytes"|"sourceFileOffset"|"sourceRange"|"sourceFd"))||
+            row["sourceRange"].as_object().is_none_or(|o|o.len()!=3||o.keys().any(|k|!matches!(k.as_str(),"startByte"|"endByte"|"sha256"))){
+            return Err("E_TYPE: exact retained Writer source range fields".into());
+        }
+        let ordinal=row["section"].as_u64().filter(|n|*n>last&&*n<section-1).ok_or("E_SCOPE: ordered exact earlier manuscript range")?;
+        let source=text(row,"text")?;if source.trim().is_empty(){return Err("E_TYPE: visible retained manuscript range".into());}
+        verify_range_fd(row,b)?;
+        ordered.push(EarlierRange{section:ordinal,source,digest:text(row,"sha256")?,
+            start:row["sourceRange"]["startByte"].as_u64().unwrap(),end:row["sourceRange"]["endByte"].as_u64().unwrap(),
+            extent:row["sourceBytes"].as_u64().unwrap(),range_sha:text(&row["sourceRange"],"sha256")?});
+        last=ordinal;
+    }
+    Ok(ordered)
+}
+fn global_range_receipts(receipts:&mut [Value],ranges:&[EarlierRange<'_>])->Result<()>{
+    for row in receipts{
+        let ordinal=row["section"].as_u64().ok_or("E_SCOPE: exact Writer range receipt ordinal")?;
+        if let Some(range)=ranges.iter().find(|r|r.section==ordinal){
+            let local=row["startByte"].as_u64().ok_or("E_SCOPE: actual retained range selection")?;
+            let n=row["bytes"].as_u64().ok_or("E_SCOPE: actual retained range byte count")?;
+            if local.checked_add(n).is_none_or(|z|z>range.end-range.start){return Err("E_INTEGRITY: retained range exceeded".into())}
+            row["startByte"]=json!(range.start+local);
+            row["sourceRange"]=json!({"startByte":range.start,"endByte":range.end,"sha256":range.range_sha});
+            row["sourceBytes"]=json!(range.extent);row["completeSourceStreamVerified"]=json!(true);
+        }
+    }
+    Ok(())
+}
+
 // Manuscript facts come from the already executed acquired parser, never
 // from desired Knowledge or a lexical guess. Preserve only identical claims
 // across a complete frontier, with source spans independently rechecked.
@@ -382,9 +469,13 @@ impl NativeSession{
             }
         };
         let mut memory=ordered_memory(q,b)?;
+        let ranges=ordered_ranges(q,b)?;
+        for range in &ranges{memory.push((range.section,range.source,range.digest));}
+        memory.sort_by_key(|row|row.0);
+        if memory.windows(2).any(|w|w[0].0==w[1].0){return Err("E_SCOPE: duplicate full and ranged manuscript source".into());}
         let retrieval=q["retrievalContinuity"]==true;
         let mut focus=std::collections::BTreeMap::new();
-        if q["acquiredSpanContinuity"]=="acquired-context-span/2"{
+        if matches!(q["acquiredSpanContinuity"].as_str(),Some("acquired-context-span/2"|"acquired-context-span/3")){
             for row in q["earlierContinuity"].as_array().into_iter().flatten(){
                 if let Some(f)=row.get("focus"){
                     // ordered_memory already proven exact digest, boundaries
@@ -395,6 +486,7 @@ impl NativeSession{
                 }
             }
         }
+        for range in &ranges{focus.insert(range.section,(0,range.source.len()));}
         if !memory.is_empty()&&!matches!(mode,"continue"|"revise-context"){
             return Err("E_TYPE: only a continuation can use earlier passages".into())
         }
@@ -434,7 +526,7 @@ impl NativeSession{
             let start=continuity_excerpt(opening,keep,true);
             let end=continuity_excerpt(previous,keep,false);
             let keep_each=if try_all{keep}else{keep.checked_div(memory.len()).unwrap_or(keep)};
-            let (prefix,observed)=match earlier_context(brief,&memory,keep_each,retrieval_query.as_deref(),&focus,b){
+            let (prefix,mut observed)=match earlier_context(brief,&memory,keep_each,retrieval_query.as_deref(),&focus,b){
                 Ok(value)=>value,
                 Err(error) if retrieval&&!focus.is_empty()&&!memory.is_empty()&&error.to_string().starts_with("E_CAPACITY:")=>{
                     memory.clear();keep=base_keep;try_all=false;continue;
@@ -442,6 +534,7 @@ impl NativeSession{
                 Err(error) if fallback.is_some()&&error.to_string().starts_with("E_CAPACITY:")=>break,
                 Err(error)=>return Err(error),
             };
+            global_range_receipts(&mut observed,&ranges)?;
             let (capture,change_len)=if let Some((change,draft))=revised{
                 let carry=continuity_excerpt(change,keep,false);
                 (format!("{prefix}\nOpening:\n{start}\nPrevious:\n{end}\nRevised source section:\n{carry}\nRevise: {direction}\nSection:\n{draft}"),carry.len())

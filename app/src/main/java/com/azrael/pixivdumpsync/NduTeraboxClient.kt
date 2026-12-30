@@ -745,12 +745,15 @@ class NduTeraboxClient private constructor(private val app:Context,private val a
      * the newly reserved cloud path with a positive byte size and fs_id;
      * publisher-original identity requires separate source proof.
      */
-    fun remoteOriginalReceipt(path:String):NduRemoteReceipt? {
+    fun remoteOriginalReceipt(path:String):NduRemoteReceipt?=remoteOriginalReceipt(path){false}
+    internal fun remoteOriginalReceipt(path:String,cancelled:()->Boolean):NduRemoteReceipt? {
+        NduBoundUpload.active(cancelled)
         require(NduSettings.validateDirectory(path.substringBeforeLast('/'))+
             "/"+safeFileName(path.substringAfterLast('/'))==path){
             "Untrusted TeraBox remote receipt path"
         }
-        val response=exactFileObservation(path)
+        val response=exactFileObservation(path,cancelled)
+        NduBoundUpload.active(cancelled)
         val item=NduRemoteProof.exactPathRow(response,path)?:return null
         val observed=NduRemoteProof.exactFile(item)
         return NduRemoteReceipt(path,observed.size,observed.fsId,

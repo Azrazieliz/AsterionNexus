@@ -7,6 +7,7 @@ import android.os.CancellationSignal
 import android.os.OperationCanceledException
 import com.ailm.android.runtime.LocalDatabase
 import com.ailm.android.runtime.StandaloneRuntime
+import com.ailm.android.runtime.exactReviewSourceRevision
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -25,6 +26,7 @@ internal object NexusRawOrdinaryE08Motifs {
     private fun install(db:SQLiteDatabase){
         if(exists(db)){
             db.execSQL("CREATE TABLE IF NOT EXISTS nx_e08_raw_motif_recovery(scope TEXT PRIMARY KEY,after_image INTEGER NOT NULL)")
+            installAssociations(db)
             return
         }
         db.beginTransactionNonExclusive();try{
@@ -47,8 +49,24 @@ internal object NexusRawOrdinaryE08Motifs {
                 PRIMARY KEY(scope,basis,band,bucket,id)) WITHOUT ROWID""")
             db.execSQL("CREATE INDEX IF NOT EXISTS nx_e08_raw_motif_band_id ON nx_e08_raw_motif_band(scope,basis,id)")
             for(column in listOf("a","z","held"))db.execSQL("CREATE INDEX IF NOT EXISTS nx_e08_raw_motif_fit_$column ON nx_e08_raw_motif(scope,basis,$column)")
+            installAssociations(db)
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
+    }
+    private fun installAssociations(db:SQLiteDatabase){
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_raw_contrast(scope TEXT NOT NULL,basis TEXT NOT NULL,id TEXT NOT NULL,image INTEGER NOT NULL,
+            pin_digest TEXT NOT NULL,partition TEXT NOT NULL,matched INTEGER NOT NULL,source_group TEXT NOT NULL,raster TEXT NOT NULL,
+            location TEXT NOT NULL,feature_digest TEXT NOT NULL,PRIMARY KEY(scope,basis,id,image)) WITHOUT ROWID""")
+        for(col in listOf("source_group","raster","location","feature_digest"))
+            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS nx_e08_raw_contrast_$col ON nx_e08_raw_contrast(scope,basis,id,$col)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS nx_e08_raw_contrast_image ON nx_e08_raw_contrast(scope,basis,image)")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_raw_contrast_frontier(scope TEXT NOT NULL,basis TEXT NOT NULL,
+            after_image INTEGER NOT NULL,PRIMARY KEY(scope,basis)) WITHOUT ROWID""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nx_e08_raw_contrast_retry(scope TEXT NOT NULL,basis TEXT NOT NULL,
+            image INTEGER NOT NULL,due INTEGER NOT NULL,PRIMARY KEY(scope,basis,image)) WITHOUT ROWID""")
+        db.execSQL("CREATE INDEX IF NOT EXISTS nx_e08_raw_contrast_retry_due ON nx_e08_raw_contrast_retry(scope,basis,due,image)")
+        // No source labels are copied or guessed. Current exact source
+        // publisher and explicit owner evidence are resolved on use.
     }
     data class Sample(val image:Int,val sha:String,val bytes:Long,val revision:String,val job:String,val request:String)
     /** A pointer is enrolled only by the actual raw curriculum. The native
@@ -156,6 +174,9 @@ internal object NexusRawOrdinaryE08Motifs {
             it.pin.getString("projectionDigest")==p.digest(it.value)&&common.validProjection(it.value)}
     }
     private fun remove(db:SQLiteDatabase,scope:String,basis:String,image:Int){
+        db.execSQL("""DELETE FROM nx_e08_raw_contrast WHERE scope=? AND basis=? AND (image=? OR id IN
+            (SELECT id FROM nx_e08_raw_motif WHERE scope=? AND basis=? AND (a=? OR z=? OR held=?)))""",
+            arrayOf(scope,basis,image,scope,basis,image,image,image))
         db.execSQL("""DELETE FROM nx_e08_raw_motif_band WHERE scope=? AND basis=? AND id IN (
             SELECT id FROM nx_e08_raw_motif WHERE scope=? AND basis=? AND (a=? OR z=?))""",arrayOf(scope,basis,scope,basis,image,image))
         db.execSQL("DELETE FROM nx_e08_raw_motif WHERE scope=? AND basis=? AND (a=? OR z=?)",arrayOf(scope,basis,image,image))
@@ -217,14 +238,20 @@ internal object NexusRawOrdinaryE08Motifs {
             require(it.getString("rawCheckpointSha256")==b.head.getString("checkpointSha256")&&it.get("heldEncoderUnseenEstablished")==false)
         }
     }
-    private fun observe(c:Context,b:Basis,source:JSONObject,phase:String,models:List<Mode>,signal:CancellationSignal):List<JSONObject>{
-        if(models.isEmpty())return emptyList()
-        fun compare(batch:List<Mode>):List<JSONObject>{
-            if(batch.isEmpty())return emptyList()
+    private data class Observed(val hits:List<JSONObject>,val tested:Set<String>)
+    private fun observe(c:Context,b:Basis,source:JSONObject,phase:String,models:List<Mode>,signal:CancellationSignal):Observed{
+        if(models.isEmpty())return Observed(emptyList(),emptySet())
+        fun compare(batch:List<Mode>):Observed{
+            if(batch.isEmpty())return Observed(emptyList(),emptySet())
             return try{
-                rows(run(c,b,"observe",JSONArray().put(source),signal){
+                val result=run(c,b,"observe",JSONArray().put(source),signal){
                     it.put("phase",phase).put("models",JSONArray(batch.map(Mode::wire)))
-                }.getJSONObject("ordinaryMotifs").getJSONArray("matches"))
+                }.getJSONObject("ordinaryMotifs")
+                val tested=result.getJSONArray("compared").let{a->(0 until a.length()).map(a::getString).toSet()}
+                val hits=rows(result.getJSONArray("matches"))
+                require(result.get("canonicalWrite")==false&&tested.all{id->batch.any{it.id==id}}&&
+                    hits.all{hit->hit.getString("id") in tested&&common.validMatch(hit,hit.getString("id"))})
+                Observed(hits,tested)
             }catch(cancel:OperationCanceledException){throw cancel}
             catch(failure:Exception){
                 signal.throwIfCanceled()
@@ -232,7 +259,8 @@ internal object NexusRawOrdinaryE08Motifs {
                 // request split. No extra original reads or refitting.
                 if(batch.size==1||failure.message?.let{it.contains("E_RESOURCE")||it.contains("E_BUDGET")}!=true)throw failure
                 val middle=batch.size/2
-                compare(batch.subList(0,middle))+compare(batch.subList(middle,batch.size))
+                val a=compare(batch.subList(0,middle));val z=compare(batch.subList(middle,batch.size))
+                Observed(a.hits+z.hits,a.tested+z.tested)
             }
         }
         return compare(models)
@@ -240,12 +268,138 @@ internal object NexusRawOrdinaryE08Motifs {
     private fun qualify(c:Context,db:SQLiteDatabase,scope:String,b:Basis,h:Projection,models:List<Mode>,signal:CancellationSignal){
         require(h.pin.getString("partition")=="held"&&current(h.sample))
         val eligible=models.filter{it.held==null&&liveMode(c,db,scope,b.key,it,false,signal)}
-        for(hit in observe(c,b,h.wire(),"held",eligible,signal)){
+        for(hit in observe(c,b,h.wire(),"held",eligible,signal).hits){
             val m=eligible.single{it.id==hit.getString("id")}
             require(common.validMatch(hit,m.id)&&current(h.sample)&&liveMode(c,db,scope,b.key,m,false,signal))
             db.execSQL("UPDATE nx_e08_raw_motif SET held=?,held_pin=?,held_match=? WHERE scope=? AND basis=? AND id=? AND held IS NULL",
                 arrayOf(h.sample.image,h.pin.toString(),hit.toString(),scope,b.key,m.id))
         }
+    }
+    private fun independent(source:JSONObject,m:Mode):Boolean=
+        rows(m.model.getJSONArray("fit")).all{common.disjoint(source,it)}&&m.heldPin?.let{common.disjoint(source,it)}==true
+    private fun retainContrast(c:Context,db:SQLiteDatabase,scope:String,b:Basis,source:Projection,models:List<Mode>,
+                               observed:Observed,signal:CancellationSignal){
+        if(!current(source.sample))return
+        val matched=observed.hits.map{it.getString("id")}.toSet()
+        db.beginTransactionNonExclusive();try{
+            for(id in observed.tested){
+                signal.throwIfCanceled()
+                val m=models.singleOrNull{it.id==id}?:continue
+                if(!independent(source.pin,m)||!liveMode(c,db,scope,b.key,m,true,signal))continue
+                db.execSQL("INSERT OR IGNORE INTO nx_e08_raw_contrast VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    arrayOf(scope,b.key,id,source.sample.image,p.digest(source.pin),source.pin.getString("partition"),
+                        if(id in matched)1 else 0,source.pin.getString("group"),source.pin.getString("raster"),
+                        source.pin.getString("location"),source.pin.getString("projectionDigest")))
+            }
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
+    /** A bounded source-side study sweep reuses already acquired projections.
+     * A deterministic additional control batch offers actual nonmatching
+     * comparisons outside the similarity shortlist; absence of a match is
+     * counted only when native inference explicitly tested that model. */
+    private fun studyContrast(c:Context,db:SQLiteDatabase,scope:String,b:Basis,source:Projection,signal:CancellationSignal){
+        val query=source.sample.sha
+        val pivot=p.digest("raw-contrast:"+query)
+        val nearby=modes(db,scope,b.key,common.bands(source.value),pivot,true).take(32)
+        val control=db.rawQuery("""SELECT id FROM nx_e08_raw_motif WHERE scope=? AND basis=? AND held IS NOT NULL AND id>=?
+            ORDER BY id LIMIT 8""",arrayOf(scope,b.key,pivot)).use{r->buildList{while(r.moveToNext())add(r.getString(0))}}
+        val wrapped=if(control.size<8)db.rawQuery("""SELECT id FROM nx_e08_raw_motif WHERE scope=? AND basis=? AND held IS NOT NULL AND id<?
+            ORDER BY id LIMIT ?""",arrayOf(scope,b.key,pivot,(8-control.size).toString())).use{r->buildList{while(r.moveToNext())add(r.getString(0))}}
+            else emptyList()
+        val selected=(nearby+control+wrapped).distinct().mapNotNull{mode(db,scope,b.key,it)}
+            .filter{independent(source.pin,it)&&liveMode(c,db,scope,b.key,it,true,signal)&&
+                !db.rawQuery("SELECT 1 FROM nx_e08_raw_contrast WHERE scope=? AND basis=? AND id=? AND image=? AND pin_digest=?",
+                    arrayOf(scope,b.key,it.id,source.sample.image.toString(),p.digest(source.pin))).use{r->r.moveToFirst()}}
+        if(selected.isNotEmpty())retainContrast(c,db,scope,b,source,selected,observe(c,b,source.wire(),source.pin.getString("partition"),selected,signal),signal)
+    }
+    private fun deferContrast(db:SQLiteDatabase,scope:String,basis:String,image:Int){
+        db.execSQL("INSERT OR REPLACE INTO nx_e08_raw_contrast_retry VALUES(?,?,?,?)",
+            arrayOf(scope,basis,image,System.currentTimeMillis()+30*60_000L))
+    }
+    private fun contrastBackfill(c:Context,db:SQLiteDatabase,scope:String,b:Basis,signal:CancellationSignal):Boolean{
+        val after=db.rawQuery("SELECT after_image FROM nx_e08_raw_contrast_frontier WHERE scope=? AND basis=?",arrayOf(scope,b.key)).use{
+            if(it.moveToFirst())it.getInt(0)else 0
+        }
+        val retry=db.rawQuery("SELECT image FROM nx_e08_raw_contrast_retry WHERE scope=? AND basis=? AND due<=? ORDER BY due,image LIMIT 1",
+            arrayOf(scope,b.key,System.currentTimeMillis().toString())).use{if(it.moveToFirst())it.getInt(0)else null}
+        val next=retry?:if(after<0)null else db.rawQuery("""SELECT image FROM nx_e08_raw_motif_projection WHERE scope=? AND basis=? AND done=1 AND image>?
+            ORDER BY image LIMIT 1""",arrayOf(scope,b.key,after.toString())).use{if(it.moveToFirst())it.getInt(0)else null}
+        if(next==null){
+            if(after>=0)db.execSQL("INSERT OR REPLACE INTO nx_e08_raw_contrast_frontier VALUES(?,?,-1)",arrayOf(scope,b.key))
+            return false
+        }
+        try{
+            val source=projection(db,scope,b.key,next)
+            if(source!=null&&permitted(c,setOf(source.sample.sha),signal)){NexusPhoneBudget.exclusive(c,signal){
+                studyContrast(c,db,scope,b,source,signal)
+            }}
+            db.delete("nx_e08_raw_contrast_retry","scope=? AND basis=? AND image=?",arrayOf(scope,b.key,next.toString()))
+        }catch(cancel:OperationCanceledException){throw cancel}
+        catch(_:Exception){signal.throwIfCanceled();deferContrast(db,scope,b.key,next)}
+        if(retry==null)db.execSQL("INSERT OR REPLACE INTO nx_e08_raw_contrast_frontier VALUES(?,?,?)",arrayOf(scope,b.key,next))
+        return true
+    }
+    /** Actual whole-source metadata, not local subject labels. Owner
+     * evidence is a current explicitly resolved sole subject plus its exact
+     * native association; absent tags/ownership never become a judgement. */
+    private fun ownerIdentity(db:SQLiteDatabase,s:Sample):String?{
+        val live=StandaloneRuntime.nexusRatingSource(s.image)?:return null
+        val revision=exactReviewSourceRevision(s.image,live)?:return null
+        return db.rawQuery("""SELECT n.character_id FROM fusion_native_series_membership n
+            JOIN fusion_native_recognition_evidence e ON e.image_id=n.image_id AND e.source_revision=n.source_revision AND e.proof=n.proof
+            WHERE n.image_id=? AND n.source_sha=? AND n.source_revision=? AND n.owner_confirmed=1
+            AND NOT EXISTS(SELECT 1 FROM fusion_native_series_membership x WHERE x.image_id=n.image_id AND x.subject_index<>n.subject_index)
+            AND NOT EXISTS(SELECT 1 FROM fusion_image_subjects x WHERE x.image_id=n.image_id AND
+                (x.subject_index<>n.subject_index OR x.status NOT IN ('resolved','corrected','identified-inferred')))""",
+            arrayOf(s.image.toString(),s.sha,revision)).use{r->
+            if(!r.moveToFirst())null else r.getString(0).takeIf{it.matches(Regex("CH[0-9]+(?:-[0-9]+)?"))&&!r.moveToNext()}
+        }?.substringBefore('-')
+    }
+    private data class Counts(var match:Long=0,var other:Long=0){
+        fun add(hit:Boolean){if(hit)match++ else other++}
+        fun total()=match+other
+    }
+    private data class Contrast(val study:Counts=Counts(),val held:Counts=Counts()){
+        fun add(isHeld:Boolean,hit:Boolean)=(if(isHeld)held else study).add(hit)
+    }
+    private fun votes(c:Context,db:SQLiteDatabase,scope:String,b:Basis,m:Mode,query:JSONObject,signal:CancellationSignal):List<JSONObject>{
+        val owners=linkedMapOf<String,Contrast>();val topics=linkedMapOf<String,Contrast>()
+        val ownerTotal=Contrast();val topicTotal=Contrast()
+        val sourceGroups=hashSetOf<String>();val rasters=hashSetOf<String>();val locations=hashSetOf<String>();val featureDigests=hashSetOf<String>()
+        db.rawQuery("""SELECT image,pin_digest,partition,matched FROM nx_e08_raw_contrast WHERE scope=? AND basis=? AND id=?
+            ORDER BY image""",arrayOf(scope,b.key,m.id),signal).use{r->while(r.moveToNext()){
+            signal.throwIfCanceled()
+            val source=projection(db,scope,b.key,r.getInt(0))?:continue
+            if(p.digest(source.pin)!=r.getString(1)||source.pin.getString("partition")!=r.getString(2)||!common.disjoint(query,source.pin)||
+                !independent(source.pin,m)||!permitted(c,setOf(source.sample.sha),signal))continue
+            val group=source.pin.getString("group");val raster=source.pin.getString("raster")
+            val location=source.pin.getString("location");val feature=source.pin.getString("projectionDigest")
+            if(group in sourceGroups||raster in rasters||location in locations||feature in featureDigests)continue
+            sourceGroups.add(group);rasters.add(raster);locations.add(location);featureDigests.add(feature)
+            val held=r.getString(2)=="held";val hit=r.getInt(3)!=0
+            val identity=ownerIdentity(db,source.sample)
+            if(identity!=null){ownerTotal.add(held,hit);owners.getOrPut(identity){Contrast()}.add(held,hit)}
+            val labels=common.publicationTopics(c,source.sample.sha)
+            if(labels.isNotEmpty()){topicTotal.add(held,hit);for(label in labels)topics.getOrPut(label){Contrast()}.add(held,hit)}
+        }}
+        fun hypotheses(classes:Map<String,Contrast>,all:Contrast,owner:Boolean):List<JSONObject> = classes.mapNotNull{(name,row)->
+            val a=row.study;val z=row.held
+            val competitors=all.study.total()-a.total();val heldCompetitors=all.held.total()-z.total()
+            if(a.match<2||competitors<2||z.match<2||heldCompetitors<2)return@mapNotNull null
+            val tpr=(a.match+0.5)/(a.total()+1.0)
+            val fpr=(all.study.match-a.match+0.5)/(competitors+1.0)
+            val log=kotlin.math.ln(tpr/fpr)
+            val heldLift=z.match.toDouble()/z.total()-(all.held.match-z.match).toDouble()/heldCompetitors
+            if(!log.isFinite()||log<=0.0||heldLift<=0.0)return@mapNotNull null
+            JSONObject().put(if(owner)"identity"else "alias",name).put("motif",m.id)
+                .put("basis",if(owner)"owner-confirmed-single-identity-contrast"else "held-publication-topic-contrast")
+                .put("studyLogLikelihoodRatio",log).put("heldDiscrimination",heldLift)
+                .put("studySources",all.study.total()).put("heldSources",all.held.total())
+                .put("sourceLevelOnly",true).put("heldUsedByFit",false).put("confidenceCalibrated",false)
+                .put("canonicalWrite",false).put("subjectIdentityEstablished",false)
+        }
+        return hypotheses(owners,ownerTotal,true)+hypotheses(topics,topicTotal,false)
     }
     /** One targeted source step, resuming from the compact projection on
      * interruption. Each individual unavailable sample is deferred, not a
@@ -259,7 +413,8 @@ internal object NexusRawOrdinaryE08Motifs {
         val recovered=recoverRoster(c,db,scope)
         seed(db,scope,b)
         val image=db.rawQuery("SELECT image FROM nx_e08_raw_motif_pending WHERE scope=? AND basis=? AND due<=? ORDER BY due,image LIMIT 1",
-            arrayOf(scope,b.key,System.currentTimeMillis().toString())).use{if(it.moveToFirst())it.getInt(0)else null}?:return@use recovered
+            arrayOf(scope,b.key,System.currentTimeMillis().toString())).use{if(it.moveToFirst())it.getInt(0)else null}?:return@use (try{contrastBackfill(c,db,scope,b,signal)}catch(cancel:OperationCanceledException){throw cancel}
+            catch(_:Exception){signal.throwIfCanceled();false})||recovered
         fun finish(){
             db.execSQL("DELETE FROM nx_e08_raw_motif_pending WHERE scope=? AND basis=? AND image=?",arrayOf(scope,b.key,image))
         }
@@ -308,7 +463,11 @@ internal object NexusRawOrdinaryE08Motifs {
                 }else{
                     val existing=modes(db,scope,b.key,buckets,p.digest("raw-study:"+s.sha),true).asSequence().mapNotNull{mode(db,scope,b.key,it)}
                         .filter{liveMode(c,db,scope,b.key,it,true,signal)}.take(24).toList()
-                    val represented=observe(c,b,source.wire(),"study",existing,signal).map{it.getInt("region")}.toSet()
+                    val observed=observe(c,b,source.wire(),"study",existing,signal)
+                    try{retainContrast(c,db,scope,b,source,existing,observed,signal)}
+                    catch(cancel:OperationCanceledException){throw cancel}
+                    catch(_:Exception){signal.throwIfCanceled();deferContrast(db,scope,b.key,image)}
+                    val represented=observed.hits.map{it.getInt("region")}.toSet()
                     val pivot=(p.digest(s.sha).substring(0,8).toLong(16) and Int.MAX_VALUE.toLong()).toInt()
                     val other=candidates(db,scope,b.key,"study",buckets,pivot).asSequence().filter{it!=image}.mapNotNull{projection(db,scope,b.key,it)}
                         .firstOrNull{common.disjoint(it.pin,source.pin)&&permitted(c,setOf(it.sample.sha,s.sha),signal)}
@@ -342,6 +501,12 @@ internal object NexusRawOrdinaryE08Motifs {
                         }
                     }
                 }
+                check()
+                // A current independent held/study source can contrast
+                // genuinely tested already qualified raw motifs.
+                try{studyContrast(c,db,scope,b,source,signal)}
+                catch(cancel:OperationCanceledException){throw cancel}
+                catch(_:Exception){signal.throwIfCanceled();deferContrast(db,scope,b.key,image)}
                 check()
                 db.beginTransactionNonExclusive();try{
                     db.execSQL("UPDATE nx_e08_raw_motif_projection SET done=1 WHERE scope=? AND basis=? AND image=? AND job=?",arrayOf(scope,b.key,image,s.job))
@@ -386,14 +551,24 @@ internal object NexusRawOrdinaryE08Motifs {
                             .put("projectionDigest",p.digest(value)).put("partition","query").put("projection",value)
                         val models=if(exists(db))modes(db,scope,b.key,common.bands(value),p.digest("raw-query:"+sha),true).asSequence()
                             .mapNotNull{mode(db,scope,b.key,it)}.filter{liveMode(c,db,scope,b.key,it,true,signal)}.take(32).toList()else emptyList()
-                        val proposals=observe(c,b,query,"query",models,signal).mapNotNull{hit->
+                        val proposals=observe(c,b,query,"query",models,signal).hits.mapNotNull{hit->
                             val m=models.singleOrNull{it.id==hit.getString("id")}?:return@mapNotNull null
                             if(!common.validMatch(hit,m.id)||m.heldPin?.let{common.disjoint(query,it)}!=true||!liveMode(c,db,scope,b.key,m,true,signal))return@mapNotNull null
                             val region=rows(value.getJSONArray("regions")).singleOrNull{it.getInt("region")==hit.getInt("region")}?:return@mapNotNull null
                             p.copy(hit).put("sourceBounds",region.getJSONArray("sourceBounds")).put("heldTransferObserved",true)
                                 .put("semanticLabelEstablished",false).put("canonicalWrite",false)
                         }
+                        val contrastVotes=JSONArray()
+                        val candidateEvidence=try{
+                            for(id in proposals.map{it.getString("id")}.distinct()){
+                                val m=models.singleOrNull{it.id==id}?:continue
+                                for(vote in votes(c,db,scope,b,m,query,signal))contrastVotes.put(vote)
+                            }
+                            NexusCoreRecognitionNative(c).rawOrdinaryIdentityCandidates(contrastVotes,signal)
+                        }catch(cancel:OperationCanceledException){throw cancel}
+                        catch(_:Exception){signal.throwIfCanceled();null}
                         return@use JSONObject().put("original",source).put("interpretation","review-only-raw-ordinary-motifs")
+                            .also{out->candidateEvidence?.put("source",sha)?.let{out.put("ordinaryIdentityCandidates",it)}}
                             .put("rawReview",JSONObject().put("edition",result.getString("edition")).put("rawCheckpointSha256",b.head.getString("checkpointSha256"))
                                 .put("ordinaryMotifs",JSONArray(proposals)).put("ordinaryRegionCount",value.getJSONArray("regions").length())
                                 .put("heldEncoderUnseenEstablished",false).put("semanticLabelEstablished",false).put("canonicalWrite",false))

@@ -23,6 +23,7 @@ internal class NexusWritingLearnedRecall(
     companion object {
         const val POLICY="acquired-context-contrast/1"
         const val SPAN_POLICY="acquired-context-span/2"
+        const val RANGED_POLICY="acquired-context-span/3"
         internal data class Focus(val start:Int,val end:Int,val sha:String,val blank:Boolean=false){
             init{require(start>=0&&end>start&&sha.matches(Regex("[0-9a-f]{64}")))}
             fun wire()=JSONObject().put("startByte",start).put("endByte",end).put("sha256",sha)
@@ -344,7 +345,9 @@ internal class NexusWritingLearnedRecall(
      * remains eligible on subsequent continuations. Reuse learned source
      * activations rather than re-reading full previous chapters. */
     fun focusedEvidence(direction:String,previous:String,candidates:List<NexusWritingMemory.Passage>,
-                        typed:Map<Int,Map<String,Double>>,literal:(NexusWritingMemory.Passage)->String):Match{
+                        typed:Map<Int,Map<String,Double>>,
+                        sourceRegion:((NexusWritingMemory.Passage,Int,Int)->Region)?=null,
+                        literal:(NexusWritingMemory.Passage)->String):Match{
         if(methodUnavailable||candidates.size<2)return Match(emptyMap(),emptyMap())
         val aperture=(NexusIntegratedExecutables.writingWindow(context).second-8).coerceAtLeast(4)
         val probes=ArrayList<Vector>()
@@ -385,12 +388,14 @@ internal class NexusWritingLearnedRecall(
                 if(spent>=rowTarget||methodUnavailable)break
                 signal.throwIfCanceled();NexusPhoneBudget.ready(context,signal)
                 try{
-                    val source=literal(next);val raw=p.utf8(source)
-                    require(raw.size.toLong()==next.bytes&&p.digest(source)==next.sha)
                     val preceding=states.getValue(next.section);val cursor=preceding.end
+                    val raw=if(sourceRegion==null){val source=literal(next);val bytes=p.utf8(source)
+                        require(bytes.size.toLong()==next.bytes&&p.digest(source)==next.sha);bytes}else null
                     var size=minOf(aperture,(rowTarget-spent).coerceIn(4L,Int.MAX_VALUE.toLong()).toInt())
                     while(size>=4){
-                        val part=region(raw,cursor,size);val digest=p.digest(part.text)
+                        val part=sourceRegion?.invoke(next,cursor,size)?:region(checkNotNull(raw),cursor,size)
+                        require(part.start==cursor&&part.end>cursor&&part.end.toLong()<=next.bytes&&p.utf8(part.text).size==part.end-part.start)
+                        val digest=p.digest(part.text)
                         val focus=Focus(part.start,part.end,digest,part.text.isBlank())
                         if(focus.blank){
                             if(appendRegion(db,next,preceding,focus))states[next.section]=Frontier(preceding.count+1,focus.end)

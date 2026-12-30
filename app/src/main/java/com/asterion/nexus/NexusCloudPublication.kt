@@ -938,13 +938,22 @@ object NexusCloudPublication {
                 observe:(TransferPhase,Long,Long)->Unit={_,_,_->},edition:EditionLease?=null):NduRemoteReceipt{
         require(oneOff==0L||phoneSource&&destinationFolderId!=null)
         fun stop()=cancelled()||!NduSettings.allowsPass(context,oneOff)||!NduSettings.stillAuthorized(context,account)
-        return NexusPublicationLock.withFolderLock(context.filesDir,account.browserScope,folder,{stop()}){
-            val id=bind()
-            check(destinationFolderId==null||id==destinationFolderId){"Reserved folder changed"}
-            publishRegisteredLocked(context,client,uri,name,folder,account,::stop,progress,id,phoneSource,observe,edition).also{
-                record(it)
-                forgetPrivateV11(context,account.browserScope,it.fsId,checkNotNull(it.readbackSha256))
+        val target=NexusCloudOperations.target(folder,NduTeraboxClient.safeFileName(name))
+        // Exact destination coordination, shared with Revision 11. Distinct
+        // files in the same folder can independently scan and transfer.
+        return NexusPublicationLock.withObjectLock(context.filesDir,account.browserScope,target,{stop()}){
+            val id=NexusPublicationLock.withFolderLock(context.filesDir,account.browserScope,folder,{stop()}){
+                bind().also{check(destinationFolderId==null||it==destinationFolderId){"Reserved folder changed"}}
             }
+            val commit:(()->NduRemoteReceipt)->NduRemoteReceipt={admit->
+                NexusPublicationLock.withFolderLock(context.filesDir,account.browserScope,folder,{stop()}){
+                    admit().also{
+                        record(it)
+                        forgetPrivateV11(context,account.browserScope,it.fsId,checkNotNull(it.readbackSha256))
+                    }
+                }
+            }
+            publishRegisteredLocked(context,client,uri,name,folder,account,::stop,progress,id,phoneSource,observe,edition,commit)
         }
     }
     internal fun pinnedStageName(folderId:Long,sha:String,name:String):String{
@@ -952,7 +961,8 @@ object NexusCloudPublication {
     }
     private fun publishRegisteredLocked(context:Context,client:NduTeraboxClient,uri:Uri,name:String,folder:String,
                 account:NduSettings.UploadAccount,stop:()->Boolean,progress:(Long,Long)->Unit,
-                destinationFolderId:Long?,phoneSource:Boolean,observe:(TransferPhase,Long,Long)->Unit,edition:EditionLease?):NduRemoteReceipt{
+                destinationFolderId:Long?,phoneSource:Boolean,observe:(TransferPhase,Long,Long)->Unit,edition:EditionLease?,
+                commit:(()->NduRemoteReceipt)->NduRemoteReceipt):NduRemoteReceipt{
         check(!stop()){"TeraBox publication account not aligned"}
         val sha=uri.lastPathSegment?:throw IllegalArgumentException("Original identity missing")
         val registry=NexusRegistry(context)
@@ -980,19 +990,6 @@ object NexusCloudPublication {
             check(registry.localPresent(item)){"Selected original is no longer available"}
             return registry.original(item).inputStream()
         }
-        // Scan the retained local source exactly once before negotiating.
-        // SHA-256, MD5, per-part digests, length and EOF are established in
-        // that single pass. Multipart transfer still verifies every part
-        // against the manifest; an edited or replaced source cannot pass.
-        val localPlan=if(local){
-            require(item.length in 1..NduBoundUpload.MAX_SOURCE_BYTES)
-            retainedOriginal().buffered().use{
-                observe(TransferPhase.SOURCE,0L,item.length)
-                NduBoundUpload.scan(it,item.length,NduTeraboxClient.chunkSizeFor(item.length),stop,item.sha256){bytes->
-                    observe(TransferPhase.SOURCE,bytes,item.length)
-                }
-            }
-        }else null
         val cloud=FgTeraboxClient.forScope(context,account.browserScope)
         cloud.requireScope(account.browserScope)
         fun folderCheck(){
@@ -1009,53 +1006,91 @@ object NexusCloudPublication {
         // eviction. Re-establish actual byte evidence at the pinned final
         // location without demanding a new local copy or changing identity.
         if(!local){
-            val existing=client.remoteOriginalReceipt(NexusCloudOperations.target(folder,safeName))
+            val existing=client.remoteOriginalReceipt(NexusCloudOperations.target(folder,safeName),stop)
             if(existing!=null){
-                return certifyRegisteredFinal(context,cloud,account.browserScope,item,existing,stop,observe,::folderCheck)
+                return certifyRegisteredFinal(context,cloud,account.browserScope,item,existing,stop,observe,::folderCheck,commit)
+            }
+            // No local original and no exact retained final: do not reopen a
+            // digest URI's arbitrary surviving aliases to upload a new copy.
+            throw java.io.IOException("Exact previously published original unavailable; retained custody preserved")
+        }
+        // An interrupted final readback may already have independently
+        // established its exact provider object. Resume that witness before
+        // re-scanning the local part manifest; Registry still checks local
+        // integrity at final admission. Private picker/mobile routes retain
+        // their exact reviewed filename and source validation.
+        val retainedFinal=if(!privateSource)client.remoteOriginalReceipt(NexusCloudOperations.target(folder,safeName),stop)else null
+        if(retainedFinal!=null&&retainedFinal.hashVerified&&retainedFinal.size==item.length){
+            val old=registry.remote(account.browserScope,retainedFinal.fsId)
+            val exactBinding=old!=null&&old.path==retainedFinal.path&&old.sha256==item.sha256&&old.length==item.length&&
+                old.md5.equals(retainedFinal.remoteMd5,true)&&registry.hasVerifiedCloudLocation(old)
+            val witness=NexusV11Readback.file(context.noBackupFilesDir,NexusV11Readback.objectKey(account.browserScope,retainedFinal.fsId,item.sha256))
+            if(exactBinding||witness.isFile)
+                return certifyRegisteredFinal(context,cloud,account.browserScope,item,retainedFinal,stop,observe,::folderCheck,commit)
+        }
+        // Scan the retained local source exactly once before negotiating.
+        // SHA-256, MD5, per-part digests, length and EOF are established in
+        // that single pass. Multipart transfer still verifies every part
+        // against the manifest; an edited or replaced source cannot pass.
+        require(item.length in 1..NduBoundUpload.MAX_SOURCE_BYTES)
+        val plan=retainedOriginal().buffered().use{
+            observe(TransferPhase.SOURCE,0L,item.length)
+            NduBoundUpload.scan(it,item.length,NduTeraboxClient.chunkSizeFor(item.length),stop,item.sha256){bytes->
+                observe(TransferPhase.SOURCE,bytes,item.length)
             }
         }
-        // An evicted shared location may only reverify this exact final.
-        // Never reopen the digest URI's same-byte Library aliases for upload.
-        val plan=localPlan?:if(privateSource)throw IllegalStateException("Selected private original is unavailable")
-            else NduBoundUpload.scan(context,uri,stop,item.sha256,item.length){bytes,total->
-                observe(TransferPhase.SOURCE,bytes,total)
-            }
         // On retry, credit a pre-existing final path only if its actual
         // remote whole-file hash matches the original.
         val reviewedFinal:(()->Unit)?=if(phoneSource)::folderCheck else null
-        val existing=client.verifyPinned(plan,safeName,folder,stop,settle=false,reviewedPhoneName=reviewedFinal)
+        val existing=if(privateSource)client.verifyPinned(plan,safeName,folder,stop,settle=false,reviewedPhoneName=reviewedFinal)
+            else retainedFinal?.also{
+                check(it.hashVerified&&it.size==plan.bytes&&it.remoteMd5.equals(plan.md5,true)){"Existing cloud path is not the selected original"}
+            }
         if(existing?.hashVerified==true){
             check(existing.remoteMd5.equals(plan.md5,true))
-            return certifyRegisteredFinal(context,cloud,account.browserScope,item,existing,stop,observe,::folderCheck)
+            return certifyRegisteredFinal(context,cloud,account.browserScope,item,existing,stop,observe,::folderCheck,commit)
         }
         check(!stop()){"Publication cancelled"}
         val browserScope=account.browserScope
         check(!stop()){"Cloud account authorization changed"}
         if(destinationFolderId==null)NexusPublicationFolders.requireExisting(cloud,browserScope,folder)
-        // Recover a previously staged upload if one exists, but do not
-        // create a new publishing subdirectory in the owner's hierarchy.
-        val legacyName=sha+"-"+safeName.takeLast(120)
-        val legacyFolder=folder+"/Nexus publishing"
-        val legacy=if(destinationFolderId==null&&cloud.existingDirectory(legacyFolder))
-            client.verifyPinned(plan,legacyName,legacyFolder,stop) else null
-        val sharedVideoKey=if(sharedVideo)checkNotNull(edition).job.obligationKey else null
-        val stageName=if(sharedVideoKey!=null)
-            NduBoundUpload.operationStageName(checkNotNull(destinationFolderId),sha,safeName,sharedVideoKey)
-            else destinationFolderId?.let{pinnedStageName(it,sha,safeName)}?:("nexus-"+sha+"-"+safeName.takeLast(100))
-        folderCheck()
-        val staged=legacy?:client.verifyPinned(plan,stageName,folder,stop,settle=false)
-            // Direct phone uploads never used the old truncated-name stage.
-            // Do not claim a matching legacy object's move for this request.
-            ?:(if(!privateSource&&destinationFolderId!=null)client.verifyPinned(plan,"nexus-"+sha+"-"+safeName.takeLast(100),folder,stop)else null)
-            ?:run{folderCheck();client.uploadPinned(context,uri,stageName,folder,account.scope,plan,stop,progress,
-                destinationFolderId,safeName,::folderCheck,if(localPlan!=null) ::retainedOriginal else null,sharedVideoKey)}
-        check(staged.size==item.length&&staged.fsId>0&&staged.hashVerified&&staged.remoteMd5.equals(plan.md5,true)){"Remote staging identity/length mismatch"}
-        // A provider MD5 receipt cannot admit a move of unproven bytes.
-        verifyRemoteBytes(cloud,browserScope,staged,plan,stop,observe,TransferPhase.STAGE)
-        val final=finishMove(client,cloud,staged,plan,folder,safeName,browserScope,stop,::folderCheck,reviewedFinal)
+        val final=NexusPublicationLock.withObjectLock(context.filesDir,"ordinary-publication-stage",browserScope+"\n"+folder+"\n"+sha,{stop()}){
+            // Recover a previously staged upload if one exists, but do not
+            // create a new publishing subdirectory in the owner's hierarchy.
+            val legacyName=sha+"-"+safeName.takeLast(120)
+            val legacyFolder=folder+"/Nexus publishing"
+            val legacy=if(destinationFolderId==null&&cloud.existingDirectory(legacyFolder))
+                client.verifyPinned(plan,legacyName,legacyFolder,stop) else null
+            val sharedVideoKey=if(sharedVideo)checkNotNull(edition).job.obligationKey else null
+            val stageName=if(sharedVideoKey!=null)
+                NduBoundUpload.operationStageName(checkNotNull(destinationFolderId),sha,safeName,sharedVideoKey)
+                else destinationFolderId?.let{pinnedStageName(it,sha,safeName)}?:("nexus-"+sha+"-"+safeName.takeLast(100))
+            folderCheck()
+            val staged=legacy?:client.verifyPinned(plan,stageName,folder,stop,settle=false)
+                // Direct phone uploads never used the old truncated-name stage.
+                // Do not claim a matching legacy object's move for this request.
+                ?:(if(!privateSource&&destinationFolderId!=null)client.verifyPinned(plan,"nexus-"+sha+"-"+safeName.takeLast(100),folder,stop)else null)
+                ?:run{folderCheck();client.uploadPinned(context,uri,stageName,folder,account.scope,plan,stop,progress,
+                    destinationFolderId,safeName,::folderCheck,::retainedOriginal,sharedVideoKey)}
+            check(staged.size==item.length&&staged.fsId>0&&staged.hashVerified&&staged.remoteMd5.equals(plan.md5,true)){"Remote staging identity/length mismatch"}
+            // The same app-private revision journal used by ordinary V11
+            // publication resumes at its durable block boundary; interruption
+            // never restarts an unchanged remote stage from byte zero.
+            val exactStage=proveOrdinaryPublication(context,cloud,browserScope,staged,plan.sha256,plan.md5,stop){bytes->
+                observe(TransferPhase.STAGE,bytes,plan.bytes)
+            }
+            val stageFolder=staged.path.substringBeforeLast('/').ifEmpty{"/"}
+            NexusPublicationLock.withFolderLocks(context.filesDir,browserScope,listOf(folder,stageFolder),{stop()}){
+                folderCheck()
+                finishMove(client,cloud,staged,plan,folder,safeName,browserScope,stop,::folderCheck,reviewedFinal,
+                    qualifiedStage=exactStage.revision,acknowledgedMove={moved->
+                        rebindPublicationMove(context,browserScope,exactStage.revision,moved,sha,plan.md5,stop)
+                    })
+            }
+        }
         check(final.hashVerified){"Remote final checksum is unavailable"}
         check(final.remoteMd5.equals(plan.md5,true))
-        return certifyRegisteredFinal(context,cloud,account.browserScope,item,final,stop,observe,::folderCheck)
+        return certifyRegisteredFinal(context,cloud,account.browserScope,item,final,stop,observe,::folderCheck,commit)
     }
 
     /** Reconcile a lost move response against the actual exact final path.
@@ -1106,20 +1141,43 @@ object NexusCloudPublication {
             }else cloud.moveFileChecked(staged.path,folder,name,plan.bytes,staged.fsId,plan.md5)
         },::active)
     }
-    /** Provider MD5 is a transfer receipt, not full SHA-256 evidence.
-     * Prove each exact source-manifest part against actual final remote bytes
-     * before completing the outbox or admitting a verified cloud location. */
-    private fun verifyRemoteBytes(cloud:FgTeraboxClient,scope:String,receipt:NduRemoteReceipt,
-                                  plan:NduBoundUpload.Plan,stop:()->Boolean,
-                                  observe:(TransferPhase,Long,Long)->Unit={_,_,_->},
-                                  phase:TransferPhase=TransferPhase.FINAL):Long{
-        check(receipt.size==plan.bytes&&receipt.remoteMd5.equals(plan.md5,true)){"Original changed"}
-        return readPublication(cloud,scope,receipt,stop){input->
-            observe(phase,0L,plan.bytes)
-            val digest=NexusCloudReadback.read(input,plan.bytes,plan.md5,null,{
-                cloud.requireScope(scope);stop()
-            }){bytes->observe(phase,bytes,plan.bytes)}
-            if(digest!=plan.sha256)throw NexusCloudReadback.ChecksumMismatch("Remote bytes differ from upload original")
+    private data class OrdinaryProof(val receipt:NduRemoteReceipt,val revision:com.openlocal.office.core.FgCloudRevision.Selection,val at:Long)
+    private fun exactPublicationRevision(cloud:FgTeraboxClient,scope:String,receipt:NduRemoteReceipt,md5:String,
+                                         stop:()->Boolean):com.openlocal.office.core.FgCloudRevision.Selection{
+        if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
+        cloud.requireScope(scope)
+        val bound=NexusViewerOriginalPin().bind(scope,receipt.path,receipt.size,null,cloud.selectedFileMetadata(receipt.path))
+        bound.requireRetained(scope,receipt.path,receipt.fsId,receipt.size,md5)
+        val exact=bound.qualifiedRevision()
+        if(receipt.remoteModifiedSeconds>0L)require(exact.modified==
+            com.openlocal.office.core.FgCloudRevision.fromProviderSeconds(receipt.remoteModifiedSeconds)){"Publication revision changed"}
+        cloud.requireScope(scope)
+        if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
+        return exact
+    }
+    private fun proveOrdinaryPublication(context:Context,cloud:FgTeraboxClient,scope:String,receipt:NduRemoteReceipt,
+            sha:String,md5:String,stop:()->Boolean,observe:(Long)->Unit={}):OrdinaryProof{
+        check(receipt.hashVerified&&receipt.remoteMd5.equals(md5,true)){"Original changed"}
+        val revision=exactPublicationRevision(cloud,scope,receipt,md5,stop)
+        val exact=receipt.copy(remoteModifiedSeconds=revision.modified/1000L)
+        val at=provePrivateV11(context,scope,exact,sha,stop,observe)
+        // provePrivateV11 already freshly confirms the exact time-pinned
+        // revision before the journal and after newly consumed bytes.
+        // The subsequent move/admission independently rechecks it again.
+        return OrdinaryProof(exact,revision,at)
+    }
+    /** Full digest custody may move only on the acknowledged exact same
+     * provider revision. A lost response or changed clock must undergo
+     * its own final readback; never inherit partial or MD5-only evidence. */
+    private fun rebindPublicationMove(context:Context,scope:String,prior:com.openlocal.office.core.FgCloudRevision.Selection,
+            moved:com.openlocal.office.core.FgCloudRevision.Selection,sha:String,md5:String,stop:()->Boolean){
+        if(moved.modified!=prior.modified||stop())return
+        val key=NexusV11Readback.objectKey(scope,prior.objectId,sha)
+        NexusPublicationLock.withObjectLock(context.filesDir,"v11-readback",key,{stop()}){
+            val file=NexusV11Readback.file(context.noBackupFilesDir,key)
+            val from=NexusV11Readback.Identity(scope,prior.path,prior.objectId,prior.modified,prior.size,sha,md5)
+            val to=NexusV11Readback.Identity(scope,moved.path,moved.objectId,moved.modified,moved.size,sha,md5)
+            NexusV11Readback.Journal(file,from).rebindAcknowledgedMove(to)
         }
     }
 
@@ -1166,34 +1224,46 @@ object NexusCloudPublication {
             observe:(TransferPhase,Long,Long)->Unit={_,_,_->},edition:EditionLease?=null):NduRemoteReceipt{
         fun stop()=cancelled()||!NduSettings.allowsPass(context,oneOff)||!NduSettings.stillAuthorized(context,account)||
             edition?.current()==false
-        return NexusPublicationLock.withFolderLock(context.filesDir,account.browserScope,retained.remote.path.substringBeforeLast('/').ifEmpty{"/"},{stop()}){
+        val old=retained.remote
+        val scope=account.browserScope
+        val folder=old.path.substringBeforeLast('/').ifEmpty{"/"}
+        return NexusPublicationLock.withObjectLock(context.filesDir,scope,old.path,{stop()}){
             check(!stop()){"Publication authorization changed"}
-            val cloud=FgTeraboxClient.forScope(context,account.browserScope)
-            val old=retained.remote
-            val actual=NexusCloudOperations.inspect(context,account.browserScope,old.path)
+            val cloud=FgTeraboxClient.forScope(context,scope)
+            val actual=NexusCloudOperations.inspect(context,scope,old.path)
             check(actual.fsId==old.fsId&&actual.bytes==old.size&&actual.md5.equals(old.remoteMd5,true)){"Retained remote object changed; original preserved"}
-            val proof=if(uri.authority==context.packageName+".library"){
+            val commit:(()->NduRemoteReceipt)->NduRemoteReceipt={admit->
+                NexusPublicationLock.withFolderLock(context.filesDir,scope,folder,{stop()}){
+                    check(!stop()&&edition?.current(true)!=false){"Publication authorization changed"}
+                    admit().also{
+                        record(it)
+                        forgetPrivateV11(context,scope,it.fsId,checkNotNull(it.readbackSha256))
+                    }
+                }
+            }
+            if(uri.authority==context.packageName+".library"){
                 val sha=uri.lastPathSegment?:error("Missing original identity")
                 val exactMedia=edition?.job?.let{it.category in setOf("images","videos")&&it.editionLocation!=null}==true
                 val item=if(exactMedia)checkNotNull(edition?.original){"Selected original is unavailable"}
                     else edition?.original?:NexusRegistry(context).find(sha)?:error("Registered original unavailable")
                 check(item.sha256==sha)
-                certifyRegisteredFinal(context,cloud,account.browserScope,item,old,::stop,observe){
+                certifyRegisteredFinal(context,cloud,scope,item,old,::stop,observe,requirePublication={
                     check(!stop()&&edition?.current(true)!=false){"Publication authorization changed"}
-                }
+                },commit=commit)
             }else{
-                val plan=com.azrael.pixivdumpsync.NduBoundUpload.scan(context,uri,::stop,old.readbackSha256,old.size)
+                val plan=NduBoundUpload.scan(context,uri,::stop,old.readbackSha256,old.size)
                 check(plan.md5.equals(old.remoteMd5,true)){"Retained donor original changed"}
-                val at=verifyRemoteBytes(cloud,account.browserScope,old,plan,::stop)
+                val proof=proveOrdinaryPublication(context,cloud,scope,old,plan.sha256,plan.md5,::stop){bytes->
+                    observe(TransferPhase.FINAL,bytes,plan.bytes)
+                }
                 context.contentResolver.openInputStream(uri)?.buffered()?.use{
-                    com.azrael.pixivdumpsync.NduBoundUpload.verifyStream(it,plan,::stop)
+                    NduBoundUpload.verifyStream(it,plan,::stop)
                 }?:error("Original unavailable")
-                old.withReadback(plan.sha256,at)
-            }
-            proof.also{
-                record(it)
-                if(uri.authority==context.packageName+".library")
-                    forgetPrivateV11(context,account.browserScope,it.fsId,checkNotNull(it.readbackSha256))
+                commit{
+                    val revision=exactPublicationRevision(cloud,scope,proof.receipt,plan.md5,::stop)
+                    require(revision.path==proof.revision.path&&revision.suffix()==proof.revision.suffix())
+                    proof.receipt.withReadback(plan.sha256,proof.at)
+                }
             }
         }
     }
@@ -1204,7 +1274,7 @@ object NexusCloudPublication {
      * is required independently on every retry. */
     private fun certifyRegisteredFinal(context:Context,cloud:FgTeraboxClient,scope:String,item:NexusRegistry.Item,
             receipt:NduRemoteReceipt,stop:()->Boolean,observe:(TransferPhase,Long,Long)->Unit,
-            requirePublication:()->Unit):NduRemoteReceipt{
+            requirePublication:()->Unit,commit:(()->NduRemoteReceipt)->NduRemoteReceipt={it()}):NduRemoteReceipt{
         check(receipt.hashVerified&&receipt.size==item.length){"Registered original changed"}
         requirePublication()
         val md5=checkNotNull(receipt.remoteMd5).lowercase(java.util.Locale.ROOT)
@@ -1221,13 +1291,15 @@ object NexusCloudPublication {
         val selection=confirm()
         val exact=receipt.copy(remoteModifiedSeconds=selection.modified/1000L)
         val at=provePrivateV11(context,scope,exact,item.sha256,stop){read->observe(TransferPhase.FINAL,read,item.length)}
-        requirePublication()
-        val current=confirm()
-        check(current.path==selection.path&&current.suffix()==selection.suffix()){"Publication revision changed before Registry admission"}
-        val metadataVerifiedAt=System.currentTimeMillis()
-        NexusRegistry(context).bindRevalidatedReadbackRemote(item,scope,exact.fsId,exact.path,
-            exact.size,md5,at,metadataVerifiedAt)
-        return exact.withReadback(item.sha256,at)
+        return commit{
+            requirePublication()
+            val current=confirm()
+            check(current.path==selection.path&&current.suffix()==selection.suffix()){"Publication revision changed before Registry admission"}
+            val metadataVerifiedAt=System.currentTimeMillis()
+            NexusRegistry(context).bindRevalidatedReadbackRemote(item,scope,exact.fsId,exact.path,
+                exact.size,md5,at,metadataVerifiedAt)
+            exact.withReadback(item.sha256,at)
+        }
     }
 
     /** Donor-owned content URIs retain the same fail-on-conflict publication
@@ -1240,52 +1312,74 @@ object NexusCloudPublication {
                 bind:()->Long?,record:(NduRemoteReceipt)->Unit):NduRemoteReceipt{
         fun stop()=cancelled()||!NduSettings.enabled(context)||!NduSettings.cloudOnly(context)||
             !NduSettings.stillAuthorized(context,account)
-        return NexusPublicationLock.withFolderLock(context.filesDir,account.browserScope,folder,{stop()}){
-            publishDonorLocked(context,client,uri,name,folder,account,::stop,progress,bind()).also(record)
+        val target=NexusCloudOperations.target(folder,NduTeraboxClient.safeFileName(name))
+        return NexusPublicationLock.withObjectLock(context.filesDir,account.browserScope,target,{stop()}){
+            val folderId=NexusPublicationLock.withFolderLock(context.filesDir,account.browserScope,folder,{stop()}){bind()}
+            publishDonorLocked(context,client,uri,name,folder,account,::stop,progress,folderId,record)
         }
     }
     private fun publishDonorLocked(context:Context,client:NduTeraboxClient,uri:Uri,name:String,folder:String,
-                account:NduSettings.UploadAccount,stop:()->Boolean,progress:(Long,Long)->Unit,folderId:Long?):NduRemoteReceipt{
+                account:NduSettings.UploadAccount,stop:()->Boolean,progress:(Long,Long)->Unit,folderId:Long?,
+                record:(NduRemoteReceipt)->Unit):NduRemoteReceipt{
         check(!stop()&&uri.scheme=="content"){"Original or account unavailable"}
         val cloud=FgTeraboxClient.forScope(context,account.browserScope)
+        val scope=account.browserScope
         fun folderCheck(){
             check(!stop()){"Publication cancelled"}
-            cloud.requireScope(account.browserScope)
-            folderId?.let{check(cloud.directoryIdentity(account.browserScope,folder)==it){"Reserved folder changed"}}
+            cloud.requireScope(scope)
+            folderId?.let{check(cloud.directoryIdentity(scope,folder)==it){"Reserved folder changed"}}
         }
-        if(folderId==null)NexusPublicationFolders.requireExisting(cloud,account.browserScope,folder)
+        if(folderId==null)NexusPublicationFolders.requireExisting(cloud,scope,folder)
         folderCheck()
         val safeName=NduTeraboxClient.safeFileName(name)
         val plan=com.azrael.pixivdumpsync.NduBoundUpload.scan(context,uri,stop)
         val size=plan.bytes
         val sha=plan.sha256
-        fun requireReadable(receipt:NduRemoteReceipt):Long{
+        fun requireReadable(receipt:NduRemoteReceipt):OrdinaryProof{
             check(!stop()&&receipt.size==size&&receipt.remoteMd5.equals(plan.md5,true)){"Publication cancelled or original changed"}
-            cloud.requireScope(account.browserScope)
-            // Donor URIs can be replaced while uploading. Revalidate their
-            // complete current source before permitting the outbox receipt.
+            cloud.requireScope(scope)
+            val proof=proveOrdinaryPublication(context,cloud,scope,receipt,sha,plan.md5,stop)
+            // Donor URIs are mutable external grants. Revalidate the
+            // entire current source after the potentially slow remote
+            // proof, immediately before the exact move/admission.
             context.contentResolver.openInputStream(uri)?.buffered()?.use{
-                com.azrael.pixivdumpsync.NduBoundUpload.verifyStream(it,plan,stop)
+                NduBoundUpload.verifyStream(it,plan,stop)
             }?:error("Original unavailable")
-            val at=verifyRemoteBytes(cloud,account.browserScope,receipt,plan,stop)
-            folderCheck();return at
+            folderCheck();return proof
         }
+        fun commit(proof:OrdinaryProof):NduRemoteReceipt=
+            NexusPublicationLock.withFolderLock(context.filesDir,scope,folder,{stop()}){
+                folderCheck()
+                val revision=exactPublicationRevision(cloud,scope,proof.receipt,plan.md5,stop)
+                require(revision.path==proof.revision.path&&revision.suffix()==proof.revision.suffix())
+                // Record exactly the proven object while the folder lane is
+                // still held, not a preflight receipt or an unchecked path.
+                proof.receipt.withReadback(sha,proof.at).also{
+                    record(it);forgetPrivateV11(context,scope,it.fsId,sha)
+                }
+            }
         val existing=client.verifyPinned(plan,safeName,folder,stop)
-        if(existing!=null){
-            return existing.withReadback(sha,requireReadable(existing))
-        }
+        if(existing!=null)return commit(requireReadable(existing))
         check(!stop()){"Publication cancelled"}
-        val legacyName="nexus-"+sha+"-"+safeName.takeLast(100)
-        val stageName=folderId?.let{pinnedStageName(it,sha,safeName)}?:legacyName
-        folderCheck()
-        val previous=client.verifyPinned(plan,stageName,folder,stop)?:
-            if(stageName!=legacyName)client.verifyPinned(plan,legacyName,folder,stop)else null
-        val staged=previous?:client.uploadPinned(context,uri,stageName,folder,account.scope,plan,stop,progress,folderId,safeName,::folderCheck)
-        check(staged.size==size&&staged.fsId>0&&staged.hashVerified){"Remote donor bytes require matching hash evidence"}
-        requireReadable(staged)
-        val final=finishMove(client,cloud,staged,plan,folder,safeName,account.browserScope,stop,::folderCheck)
+        val final=NexusPublicationLock.withObjectLock(context.filesDir,"ordinary-publication-stage",scope+"\n"+folder+"\n"+sha,{stop()}){
+            val legacyName="nexus-"+sha+"-"+safeName.takeLast(100)
+            val stageName=folderId?.let{pinnedStageName(it,sha,safeName)}?:legacyName
+            folderCheck()
+            val previous=client.verifyPinned(plan,stageName,folder,stop)?:
+                if(stageName!=legacyName)client.verifyPinned(plan,legacyName,folder,stop)else null
+            val staged=previous?:client.uploadPinned(context,uri,stageName,folder,account.scope,plan,stop,progress,folderId,safeName,::folderCheck)
+            check(staged.size==size&&staged.fsId>0&&staged.hashVerified){"Remote donor bytes require matching hash evidence"}
+            val stage=requireReadable(staged)
+            NexusPublicationLock.withFolderLocks(context.filesDir,scope,listOf(folder,staged.path.substringBeforeLast('/').ifEmpty{"/"}),{stop()}){
+                folderCheck()
+                finishMove(client,cloud,staged,plan,folder,safeName,scope,stop,::folderCheck,
+                    qualifiedStage=stage.revision,acknowledgedMove={moved->
+                        rebindPublicationMove(context,scope,stage.revision,moved,sha,plan.md5,stop)
+                    })
+            }
+        }
         check(final.size==size&&final.hashVerified){"Remote donor original hash unverified"}
-        return final.withReadback(sha,requireReadable(final))
+        return commit(requireReadable(final))
     }
     /** Revision 11's ordinary bytes route. The long source scan, multipart
      * transmission and complete remote readback occupy only the exact
