@@ -845,14 +845,14 @@ internal object NexusVisualKnowledge {
      * projection and K03 study source lowering in production and review.
      * No independent target passes through this function. */
     internal fun surveyInputs(c:Context,pin:NexusPrivateReviewSource.Binding,type:String,originals:JSONArray,bank:JSONArray,
-                              uris:List<Uri>,signal:CancellationSignal,review:Boolean,signedDigests:List<String>?=null,reserveLatestStyleControl:Boolean=false,progress:(String)->Unit){
+                              uris:List<Uri>,signal:CancellationSignal,review:Boolean,signedDigests:List<String>?=null,reserveLatestStyleControl:Boolean=false,pagedTransport:Boolean=false,progress:(String)->Unit){
         require(signedDigests==null||signedDigests.size==uris.size)
         require((pin.profile=="E09"&&pin.kind=="integrated"||pin.kind=="knowledge"&&pin.profile==type)&&type in setOf("K01","K02","K03","K04"))
         require(!review||pin.kind=="integrated")
         if(review)require(type=="K03"&&originals.length()==0&&bank.length()==0&&uris.size>=3)
         val first=bank.length()
         NexusSurveyCapacity.check(c,type,studyAdmission(c,pin),
-            first.toLong()+uris.size,signal)
+            first.toLong()+uris.size,signal,pagedTransport)
         val known=mutableSetOf<String>()
         for(i in 0 until originals.length())known.add(originals.getJSONObject(i).getString("sha256"))
         for(i in 0 until bank.length())known.add(bank.getJSONObject(i).getString("sha256"))
@@ -1149,9 +1149,14 @@ internal object NexusVisualKnowledge {
         }
         val scalable=type in setOf("K01","K02","K03","K04")
         val bank=previous?.optJSONArray("surveys")?:JSONArray()
+        // Text/mesh source resources have their own separately authorized
+        // writer today. Keep their historical mixed-input route until both
+        // exact pack binders are compatible.
+        val pageTheme=type=="K03"&&documents.isEmpty()&&shapes.isEmpty()&&
+            (previous?.optJSONArray("written")?.length()?:0)==0&&(previous?.optJSONArray("meshes")?.length()?:0)==0
         if(scalable){
             if(uris.isEmpty()&&bank.length()>0)
-                NexusSurveyCapacity.check(c,type,creator.admission,bank.length().toLong(),signal)
+                NexusSurveyCapacity.check(c,type,creator.admission,bank.length().toLong(),signal,pageTheme)
             if(type=="K02")require(uris.size%2==0){"Complete each aligned pair"}
         }else if(type=="K06")NexusMotionCapacity.check(c,creator.admission,originals.length().toLong()+uris.size,signal)
         if(type=="K06"&&previous!=null)require(previous.getJSONObject("evaluation").getJSONObject("motion").getInt("clockHz")==fps){"Match the existing frame rate"}
@@ -1229,7 +1234,7 @@ internal object NexusVisualKnowledge {
             }}
         }else if(scalable&&uris.isNotEmpty()){
             surveyInputs(c,creator.binding,type,originals,bank,uris,signal,false,
-                exactOriginals?:signedCreator?.task?.originals?.map{it.sha},reserveLatestStyleControl=type=="K04"&&independent&&previous!=null,progress=progress)
+                exactOriginals?:signedCreator?.task?.originals?.map{it.sha},reserveLatestStyleControl=type=="K04"&&independent&&previous!=null,pagedTransport=pageTheme,progress=progress)
         }else for((i,uri) in uris.withIndex()){
             if(type=="K06"&&i%8==0)NexusPhoneBudget.ready(c,signal)
             progress("Reading original ${i+1} of ${uris.size}")
@@ -1253,6 +1258,7 @@ internal object NexusVisualKnowledge {
         val paged=type in setOf("K02","K03")&&(documents.isNotEmpty()||shapes.isNotEmpty()||written.length()>0||meshes.length()>0)&&
             (previous?.optString("writtenStudyTransport")==NexusWrittenStudySources.TRANSPORT||written.length()==0&&meshes.length()==0)
         val sourcePages=if(paged)NexusWrittenStudySources.open(c,creator.binding,creator.admission,signal)else null
+        var themeSources:NexusThemeSurveyRoster?=null
         try{
         if(sourcePages!=null&&previous!=null){
             val pin=checkNotNull(studyBase)
@@ -1323,6 +1329,13 @@ internal object NexusVisualKnowledge {
                 .put("profile","K01").put("namespace",namespace).put("revision",original.getString("revision")))
         }else predecessor?.let{request.put("predecessor",it.rule)}
         if(measurementOnly)request.put("measurementOnly",true).put("predecessor",measurementPredecessor(creator.binding))
+        if(pageTheme&&bank.length()>=3){
+            val held=NexusThemeSurveyRoster.open(c,creator.binding,creator.admission,originals,bank,signal)
+            themeSources=held
+            request.remove("originals");request.remove("surveys")
+            request.put("themeSurveyTransport",NexusThemeSurveyRoster.TRANSPORT).put("themeSurveyStage",held.witness())
+                .put("themeSurveyRoster",held.roster()).put("themeHostHeapBytes",NexusSurveyCapacity.hostHeapGrant(signal))
+        }
         NexusPhoneBudget.ready(c,signal)
         if(independent)require(files.requireStudySelection(c,checkNotNull(prior))==creator.binding)
         else if(reviewed!=null)reviewed.check(c) else NexusIntegratedExecutables.creatorStudyPin(c,producer)
@@ -1366,7 +1379,7 @@ internal object NexusVisualKnowledge {
         }
         progress("Signing and reopening the native candidate")
         return files.materialize(c,creator.binding,JsonObject(candidate),raw,signal,parents,
-            NexusIntegratedResults.Delivery(creator.binding,project,reviewed),studyBase=studyBase,signedCreator=signedCreator,beforeCommit=beforeCommit,autonomousStudy=autonomousStudy,writtenStudySources=sourcePages)
-        }finally{sourcePages?.close()}
+            NexusIntegratedResults.Delivery(creator.binding,project,reviewed),studyBase=studyBase,signedCreator=signedCreator,beforeCommit=beforeCommit,autonomousStudy=autonomousStudy,writtenStudySources=sourcePages,themeSurveySources=themeSources)
+        }finally{try{themeSources?.close()}finally{sourcePages?.close()}}
     }
 }

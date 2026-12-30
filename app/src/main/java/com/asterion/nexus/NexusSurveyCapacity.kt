@@ -18,7 +18,7 @@ internal object NexusSurveyCapacity {
         return (rt.maxMemory()-(rt.totalMemory()-rt.freeMemory())).coerceAtLeast(0)
     }
 
-    internal fun capacity(type:String,heap:Long,native:Long,work:Long,read:Long,output:Long,space:Long):Long{
+    internal fun capacity(type:String,heap:Long,native:Long,work:Long,read:Long,output:Long,space:Long,pagedTransport:Boolean=false):Long{
         val extra=when(type){
             "K01"->48L*4 // at most three landmarks in each cell
             "K04"->3L*4*28+3L*256+2L*8*32 // opponent matrices, original RGB and native contour histograms
@@ -39,16 +39,16 @@ internal object NexusSurveyCapacity {
         return minOf(after(heap,8*MIB)/rowHeap,after(native,24*MIB)/rowNative,
             work.coerceAtLeast(0)/floorWork,read.coerceAtLeast(0)/rowWire,
             output.coerceAtLeast(0)/rowWire,after(space,4*MIB)/rowWire,
-            WIRE/rowWire,1_000_000L/CELLS)
+            if(pagedTransport&&type=="K03")Long.MAX_VALUE else WIRE/rowWire,1_000_000L/CELLS)
     }
 
     fun check(c:Context,type:String,admission:NexusNativeTaskOptions.Admission,
-              count:Long,signal:CancellationSignal){
+              count:Long,signal:CancellationSignal,pagedTransport:Boolean=false){
         NexusPhoneBudget.ready(c,signal)
         val r=admission.resources
         val room=capacity(type,freeHeap(),minOf(NexusResidentBudget.unclaimed(c),r.getLong("memory_bytes")),
             r.getLong("work"),r.getLong("read_bytes"),r.getLong("output_bytes"),
-            NexusPhoneBudget.spendable(c.noBackupFilesDir))
+            NexusPhoneBudget.spendable(c.noBackupFilesDir),pagedTransport)
         require(count in 1L..room){"$LIMIT Current estimate: $room complete observations including earlier work."}
         if(type=="K02")require(count%2==0L){"Complete each before and after pair"}
     }
@@ -62,6 +62,10 @@ internal object NexusSurveyCapacity {
     internal fun canonicalPixels(work:Long):Long{
         require(work>0)
         return (work-work/2L).also{require(it>=32L*32L*4L){"Insufficient image projection work"}}
+    }
+
+    fun hostHeapGrant(signal:CancellationSignal):Long{
+        signal.throwIfCanceled();return freeHeap().also{require(it>0){LIMIT}}
     }
 
     fun beforeParse(raw:String,signal:CancellationSignal){

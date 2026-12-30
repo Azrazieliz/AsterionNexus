@@ -184,7 +184,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,
                 label={Text(if(simpleTask)"Recorded frames per second" else "Source frames per second (1–240)")},
                 enabled=enabled&&(base==null||independent&&prior?.optInt("clockHz",0)==0))
             else if(type!="K01")Text(if(showStudyDetails)
-                "Use opaque images. Full-resolution originals stay on this device. File Creator studies overlapping regions and keeps up to 16 whole views for its smaller visual heads. The regional study compares against the last distinct work or pair."
+                "Use opaque images. Full-resolution originals stay on this device. File Creator studies overlapping regions and retains every distinct admitted whole view for its visual study. The regional study compares against the last distinct work or pair."
             else "Use opaque images you have permission to learn from. Originals stay on this phone.")
             if(type=="K03"||type=="K04")Text("Use six or more distinct, complete views to compare how colour changes with light. Two views stay separate for that comparison on later revisions.")
             if(restricted)Text("Reviewed File Creator · new Composition only. This edition was compared through a fixed Illustration edition, not other consumers. New work is not independently qualified.")

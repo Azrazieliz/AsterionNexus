@@ -28,6 +28,70 @@ fn written_scope(creator:&std::path::Path,witness:&Value)->Result<std::path::Pat
     }
     Ok(dir)
 }
+const THEME_SURVEY_TRANSPORT:&str="asterion.theme-survey-roster/1";
+fn theme_survey_scope(creator:&std::path::Path,witness:&Value)->Result<std::path::PathBuf>{
+    let field=|key:&str,prefix:&str|->Result<&str>{
+        witness[key].as_str().filter(|name|name.strip_prefix(prefix).is_some_and(|tail|
+            tail.len()==36&&tail.bytes().enumerate().all(|(i,c)|if matches!(i,8|13|18|23){c==b'-'}else{c.is_ascii_digit()||matches!(c,b'a'..=b'f')})))
+            .ok_or_else(||"E_PATH: held Theme survey source scope".into())
+    };
+    if witness.as_object().is_none_or(|v|v.len()!=2)||!creator.is_absolute()||creator.canonicalize()?.as_path()!=creator{
+        return Err("E_PATH: exact preserved Theme survey receiver".into())
+    }
+    let root=creator.parent().ok_or("E_PATH: Theme receiver parent")?.join("held-theme-survey");
+    let capsule=field("capsule","private-stage-v2-")?;
+    let dir=root.join(capsule).join(field("source","theme-source-")?);
+    if dir.canonicalize()?!=dir||!dir.is_dir()||!std::fs::symlink_metadata(root.join(format!("{capsule}.hold")))?.file_type().is_file(){
+        return Err("E_PATH: live canonical held Theme survey capsule".into())
+    }
+    Ok(dir)
+}
+fn theme_survey_input(q:&Value,dir:&std::path::Path,b:&mut Budget<'_>)->Result<Value>{
+    use std::io::{BufRead,BufReader,Read};
+    let roster=&q["themeSurveyRoster"];
+    if q.get("originals").is_some()||q.get("surveys").is_some()||q.get("writtenStudyTransport").is_some()||
+        roster.as_object().is_none_or(|v|v.len()!=3||!v.contains_key("originals")||!v.contains_key("surveys")||!v.contains_key("packMaximum")){
+        return Err("E_SCOPE: exact separate Theme reference rosters".into())
+    }
+    let mut hydrated=q.clone();let mut memory=crate::native_program::value_bytes(q,b.limits.memory_bytes,0)?;
+    for role in ["originals","surveys"]{
+        let pin=&roster[role];
+        if pin.as_object().is_none_or(|v|v.len()!=4){return Err("E_TYPE: exact Theme roster descriptor".into())}
+        let count=usize::try_from(pin["rows"].as_u64().filter(|n|*n>=3).ok_or("E_TYPE: complete Theme roster count")?)?;
+        let bytes=pin["bytes"].as_u64().filter(|n|*n>0).ok_or("E_TYPE: exact Theme roster extent")?;
+        let max=pin["maxRowBytes"].as_u64().filter(|n|*n>0&&*n<=bytes&&*n<=b.limits.memory_bytes/4).ok_or("E_RESOURCE_EXHAUSTED: individual Theme row workspace")?;
+        let digest=nonempty(pin,"sha256")?;
+        let _:Digest=digest.parse()?;
+        let path=dir.join(format!("{role}.ndjson"));
+        if path.canonicalize()?!=path||!std::fs::symlink_metadata(&path)?.file_type().is_file(){return Err("E_PATH: held Theme roster".into())}
+        let mut reader=BufReader::new(std::fs::File::open(path)?);
+        let before=reader.get_ref().metadata()?;
+        if before.len()!=bytes{return Err("E_INTEGRITY: exact Theme roster bytes".into())}
+        let mut hash=Sha256::new();let mut seen=BTreeSet::new();let mut rows=Vec::new();let mut total=0u64;let mut largest=0;
+        let minimum=(count as u64).checked_mul(std::mem::size_of::<Value>()as u64).ok_or("E_LIMIT: Theme roster allocation")?;
+        if minimum>b.limits.memory_bytes.saturating_sub(memory){return Err("E_RESOURCE_EXHAUSTED: Theme roster handles".into())}
+        rows.try_reserve_exact(count)?;
+        for _ in 0..count{
+            b.check()?;let mut line=Vec::new();
+            let n=(&mut reader).take(max.checked_add(1).ok_or("E_LIMIT: Theme row extent")?).read_until(b'\n',&mut line)?;
+            if n==0||n as u64>max||line.last()!=Some(&b'\n'){return Err("E_INTEGRITY: complete Theme roster line".into())}
+            total=total.checked_add(n as u64).filter(|v|*v<=bytes).ok_or("E_INTEGRITY: Theme roster extent")?;
+            largest=largest.max(n as u64);b.charge(n as u64*4,n as u64)?;hash.update(&line);
+            let row:Value=serde_json::from_slice(&line)?;
+            let sha=nonempty(&row,"sha256")?;let _:Digest=sha.parse()?;
+            if !seen.insert(sha.to_owned()){return Err("E_EVIDENCE: duplicate Theme source reference".into())}
+            let extent=crate::native_program::value_bytes(&row,b.limits.memory_bytes,0)?;
+            memory=memory.checked_add(extent).and_then(|n|n.checked_add(128)).filter(|n|*n<=b.limits.memory_bytes/2)
+                .ok_or("E_RESOURCE_EXHAUSTED: complete native Theme measured source roster")?;
+            rows.push(row);
+        }
+        let mut extra=[0];let after=reader.get_ref().metadata()?;
+        if total!=bytes||largest!=max||reader.read(&mut extra)?!=0||before.modified()?!=after.modified()?||after.len()!=bytes||
+            format!("{:x}",hash.finalize())!=digest{return Err("E_INTEGRITY: exact complete Theme source roster".into())}
+        hydrated[role]=Value::Array(rows);
+    }
+    Ok(hydrated)
+}
 fn written_input(q:&Value,creator:&std::path::Path,b:&mut Budget<'_>)->Result<(Value,Vec<WrittenSource>)>{
     use std::io::Read;
     let dir=written_scope(creator,&q["writtenStudyStage"])?;
@@ -1264,6 +1328,16 @@ impl NativeSession{
         let _motion_roster_memory=held_motion.as_ref().map(|q|crate::native_program::value_bytes(q,b.limits.memory_bytes,0)
             .and_then(|n|self.reserve_external(n))).transpose()?;
         let q=held_motion.as_ref().unwrap_or(q);
+        let theme_stage=if q.get("themeSurveyRoster").is_some()||q.get("themeSurveyStage").is_some()||q.get("themeSurveyTransport").is_some(){
+            if profile!="K03"||q["themeSurveyTransport"]!=THEME_SURVEY_TRANSPORT||self.source.reader.authority()!=AuthorityState::Authorized||
+                self.source.reader.preserved_sha256().is_none()||self.edit{return Err("E_PERMISSION: exact preserved Theme reference roster".into())}
+            let source=self.source.reader.restart_path().ok_or("E_PERMISSION: physical preserved Theme receiver")?;
+            Some(theme_survey_scope(source,&q["themeSurveyStage"])?)
+        }else{None};
+        let held_theme=theme_stage.as_ref().map(|dir|theme_survey_input(q,dir,b)).transpose()?;
+        let _theme_roster_memory=held_theme.as_ref().map(|q|crate::native_program::value_bytes(q,b.limits.memory_bytes,0)
+            .and_then(|n|self.reserve_external(n))).transpose()?;
+        let q=held_theme.as_ref().unwrap_or(q);
         let profile_id=manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: signed profile")?.object.to_string();
         let root=self.source.record("objects",&profile_id,b)?.ok_or("E_INCOMPLETE: signed receiver profile")?;
         let mut previous_study=Value::Null;
@@ -1330,6 +1404,16 @@ impl NativeSession{
                         }
                     }
                 }
+            }
+        }
+        if theme_stage.is_some(){
+            let coverage=q["surveys"].as_array().ok_or("E_INTEGRITY: complete Theme survey roots")?.iter()
+                .map(|r|nonempty(r,"sha256")).collect::<Result<BTreeSet<_>>>()?;
+            let retained=previous_study["originals"].as_array().into_iter().flatten()
+                .filter_map(|r|r["sha256"].as_str()).collect::<BTreeSet<_>>();
+            if q["originals"].as_array().ok_or("E_INTEGRITY: Theme whole-view roots")?.iter()
+                .any(|r|r["sha256"].as_str().is_none_or(|sha|!coverage.contains(sha)&&!retained.contains(sha))){
+                return Err("E_EVIDENCE: new whole Theme view lacks its exact full original survey".into())
             }
         }
         let paged=q.get("writtenStudyTransport").is_some()||q.get("writtenStudyStage").is_some();
@@ -2108,7 +2192,8 @@ impl NativeSession{
             b.output(&packet)?;return Ok(packet);
         }
         let mut bytes=Vec::new();
-        let mut pack_file=motion_stage.as_ref().map(|dir|std::fs::OpenOptions::new().create_new(true).write(true).open(dir.join("motion-issued.pack"))).transpose()?;
+        let mut pack_file=motion_stage.as_ref().or(theme_stage.as_ref()).map(|dir|std::fs::OpenOptions::new().create_new(true).write(true)
+            .open(dir.join(if theme_stage.is_some(){"theme-issued.pack"}else{"motion-issued.pack"}))).transpose()?;
         let mut pack_extent=0u64;
         let mut sink=|block:&[u8]|->Result<()>{
             use std::io::Write;
@@ -2119,6 +2204,8 @@ impl NativeSession{
         };
         let registry=Value::Null;
         let pack=if motion_stage.is_some(){q["motionRoster"]["packMaximum"].as_u64().filter(|n|*n>0).ok_or("E_RESOURCE_EXHAUSTED: held Motion pack storage grant")?.min(b.limits.output_bytes.saturating_sub(b.output_bytes))}
+            else if theme_stage.is_some(){q["themeSurveyRoster"]["packMaximum"].as_u64().filter(|n|*n>0)
+                .ok_or("E_RESOURCE_EXHAUSTED: held Theme generated pack storage grant")?.min(b.limits.output_bytes.saturating_sub(b.output_bytes))}
             else if profile=="K06"{(workspace/4).min(b.limits.output_bytes.saturating_sub(b.output_bytes))}else{1<<20};
         let mut em=new_emitter(target,&registry,pack,&mut sink,b)?;
         let mut chain=parents.iter().map(|r|json!({"op":"const","value":r})).collect::<Vec<_>>();
@@ -2216,13 +2303,15 @@ impl NativeSession{
             file.sync_all()?;
             if file.metadata()?.len()!=pack_extent||pack_extent==0{return Err("E_INTEGRITY: generated Motion pack extent".into())}
             b.output_bytes=b.output_bytes.checked_add(pack_extent).filter(|n|*n<=b.limits.output_bytes).ok_or("E_RESOURCE_EXHAUSTED: complete original Motion generated pack")?;
-            result["motionPack"]=json!({"rosterSha256":q["motionRoster"]["sha256"],"bytes":pack_extent});
+            if theme_stage.is_some(){result["themeSurveyPack"]=json!({"roster":q["themeSurveyRoster"],"bytes":pack_extent});}
+            else{result["motionPack"]=json!({"rosterSha256":q["motionRoster"]["sha256"],"bytes":pack_extent});}
         }
         for chunk in &mut chunks{
-            if motion_stage.is_some(){
+            if motion_stage.is_some()||theme_stage.is_some(){
                 let offset=chunk["offset"].as_u64().ok_or("E_INTEGRITY: Motion generated pack offset")?;
                 let length=chunk["length"].as_u64().filter(|n|*n>0&&offset.checked_add(*n).is_some_and(|end|end<=pack_extent)).ok_or("E_INTEGRITY: generated Motion pack range")?;
-                *chunk=json!({"kind":6,"motionPackOffset":offset,"length":length,"expectedDigest":chunk["expectedDigest"],"expectedSha256":chunk["expectedSha256"]});
+                *chunk=json!({"kind":6,(if theme_stage.is_some(){"themePackOffset"}else{"motionPackOffset"}):offset,"length":length,
+                    "expectedDigest":chunk["expectedDigest"],"expectedSha256":chunk["expectedSha256"]});
                 continue
             }
             let i=chunk["offset"].as_u64().ok_or("E_INTEGRITY: pack offset")? as usize;
@@ -2278,6 +2367,20 @@ impl NativeSession{
                 let prefix=if estimate>=4{estimate}else{0};
                 return Err(format!("E_RESOURCE_EXHAUSTED: complete Motion host materialization candidateBytes={} reportBytes={} requiredHeap={} grantedHeap={} suggestedPrefix={}",
                     candidate,report,needed,heap,prefix).into())
+            }
+        }
+        if theme_stage.is_some(){
+            use std::io::{self,Write};
+            struct Size(u64);
+            impl Write for Size{
+                fn write(&mut self,bytes:&[u8])->io::Result<usize>{self.0=self.0.checked_add(bytes.len()as u64).ok_or_else(||io::Error::other("Theme response extent"))?;Ok(bytes.len())}
+                fn flush(&mut self)->io::Result<()>{Ok(())}
+            }
+            let heap=q["themeHostHeapBytes"].as_u64().filter(|n|*n>0).ok_or("E_RESOURCE_EXHAUSTED: Theme host heap grant")?;
+            let mut size=Size(0);serde_json::to_writer(&mut size,&result)?;
+            let wire=size.0.checked_add(65536).ok_or("E_LIMIT: Theme host response envelope")?;
+            if wire>64u64<<20||wire.checked_mul(18).is_none_or(|n|n>heap){
+                return Err(format!("E_RESOURCE_EXHAUSTED: complete Theme signed-profile response bytes={} hostHeap={}; no reference omitted",wire,heap).into())
             }
         }
         b.output(&result)?;Ok(result)

@@ -32,7 +32,7 @@ class NexusDownloadV11AdaptiveIllustratedTest {
         fun windowDoc(url:String,root:String,start:Int,end:Int,body:String,extra:String="")=Jsoup.parse(
             "<main data-comic-reader data-total-pages='4' data-chapter-number='1' data-chapter-id='id-1' "+
                 "data-chapter-url='$root' data-chapter-revision='r4' data-page-window-start='$start' "+
-                "data-page-window-end='$end' data-page-window-complete='true' $extra>"+body+"</main>",url)
+                "data-page-window-end='$end' data-page-count='${end-start+1}' data-page-window-complete='true' $extra>"+body+"</main>",url)
         val first=windowDoc(address,address,1,2,page(1,"/one.png")+page(2,"/two.png"),
             "data-next-window-url='$secondUrl' data-has-more='true'")
         val a=NexusDownloadV11AdaptiveIllustrated.window(first,address,address,1.0,"r4","Chapter 1",emptyList(),true,null){false}

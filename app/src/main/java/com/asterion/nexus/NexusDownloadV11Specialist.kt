@@ -257,8 +257,13 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
      * Each target uses its own publisher authority and retrieval method. */
     private fun preferEnglish(c:Context,source:Source,origin:Work,stop:()->Boolean):Work{
         val data=metadata(origin.metadata)
-        if(english(data.optString("language")))return compareSelectedEnglish(c,source,origin,stop)
-        if(translationRows(data).isEmpty())return origin
+        if(NexusDownloadV11BookOrigin.originalEnglish(data))return origin.copy(metadata=data
+            .put("bookPublisherOriginAudit","publisher-original-english").toString())
+        if(NexusDownloadV11BookOrigin.declaredEnglish(data)||NexusDownloadV11BookOrigin.previousEnglishObservation(c,data))
+            return compareSelectedEnglish(c,source,origin,stop)
+        if(translationRows(data).isEmpty())return origin.copy(metadata=data
+            .put("bookPublisherOriginAudit",if(NexusDownloadV11BookLanguage.language(data.optString("language"))==null)
+                "source-language-unresolved" else "foreign-source-observed").toString())
         // A locally complete translated catalogue may omit source chapters.
         // Do not let it replace an unverified or incomplete original roster.
         if(!origin.completeInventory)return origin
@@ -292,7 +297,8 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
                 best=(selected to variantSource) to (declared to plan)
             if(plan.originalUnits>0&&plan.englishUnits==plan.originalUnits)break
         }
-        val chosen=best?:return origin
+        val chosen=best?:return origin.copy(metadata=data.put("bookPublisherOriginAudit",
+            if(NexusDownloadV11BookLanguage.language(data.optString("language"))==null)"source-language-unresolved"else "foreign-source-observed").toString())
         val (selected,variantSource)=chosen.first
         val (declared,plan)=chosen.second
         return completeBookRoster(NexusDownloadV11BookCoverage.compose(origin,source,origin,source,selected,variantSource,declared,plan))
@@ -302,14 +308,27 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
      * census too, rather than calling the English site's own roster complete. */
     private fun compareSelectedEnglish(c:Context,source:Source,englishWork:Work,stop:()->Boolean):Work{
         val data=metadata(englishWork.metadata)
+        val exactEnglish=NexusDownloadV11BookOrigin.exactPriorEnglish(c,englishWork)
+        if(NexusDownloadV11BookLanguage.language(data.optString("language"))==null){
+            if(NexusDownloadV11BookOrigin.declaredEnglish(data))data.put("language","en")
+            else if(exactEnglish!=null)data.put("language","en").put("englishLanguageObservedFromExactSource",exactEnglish)
+        }
+        val selectedEnglish=englishWork.copy(metadata=data.toString())
         val declaredOriginals=translationRows(data).filter{it.optString("relation")=="translationOfWork"}
-        val originals=declaredOriginals.filter{it.optString("language").isBlank()||!english(it.optString("language"))}
-        val translated=declaredOriginals.isNotEmpty()||data.optString("translator").isNotBlank()||data.optString("sourceLanguage").let{it.isNotBlank()&&!english(it)}
-        if(originals.isEmpty()&&!translated)return englishWork // no positive indication that this is a foreign translation
-        if(!englishWork.completeInventory)return englishWork
-        fun pending(reason:String)=englishWork.copy(completeInventory=false,metadata=JSONObject(data.toString())
-            .put("inventoryPending",reason).toString())
+        val originals=declaredOriginals.groupBy{it.optString("url")}.mapNotNull{(_,rows)->
+            val languages=rows.mapNotNull{NexusDownloadV11BookLanguage.language(it.optString("language"))}.distinct()
+            val editions=rows.map{it.optString("bookEdition")}.filter(String::isNotBlank).distinct()
+            if(languages.size>1||editions.size>1)null else rows.maxByOrNull{it.length()}
+        }
+        if(NexusDownloadV11BookOrigin.originalEnglish(data))return selectedEnglish.copy(metadata=data
+            .put("bookPublisherOriginAudit","publisher-original-english").toString())
+        if(!selectedEnglish.completeInventory)return selectedEnglish
+        fun pending(reason:String,search:JSONObject?=null)=selectedEnglish.copy(completeInventory=false,metadata=JSONObject(data.toString())
+            .put("bookPublisherOriginAudit","english-origin-unresolved").put("inventoryPending",reason).apply{
+                search?.let{put("originalSourceSearch",it)}
+            }.toString())
         var best:Triple<Work,Source,Pair<JSONObject,NexusDownloadV11BookCoverage.Plan>>?=null
+        val qualifiedOriginals=linkedSetOf<String>()
         for(reference in originals){
             active(stop)
             val url=reference.optString("url")
@@ -326,18 +345,48 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             catch(e:Exception){active(stop);continue}
             if(!original.completeInventory)continue
             val originMeta=metadata(original.metadata)
-            if(english(originMeta.optString("language")))continue
+            if(english(originMeta.optString("language"))&&!NexusDownloadV11BookOrigin.originalEnglish(originMeta))continue
             val reciprocal=translationRows(originMeta).singleOrNull{claim->
                 matchingEnglishVariant(originMeta,claim,data)
             }?:continue
-            val plan=NexusDownloadV11BookCoverage.plan(original,englishWork)?:continue
+            val plan=NexusDownloadV11BookCoverage.plan(original,selectedEnglish)?:continue
+            qualifiedOriginals+=originMeta.optString("workUrl")
+            if(qualifiedOriginals.size>1)return pending("Multiple distinct reciprocal original publisher editions require exact reconciliation")
             if(best==null||plan.donorIds.size>checkNotNull(best).third.second.donorIds.size)
                 best=Triple(original,originalSource,reciprocal to plan)
-            if(plan.originalUnits>0&&plan.englishUnits==plan.originalUnits)break
         }
-        val selected=best?:return pending("Original publisher chapter inventory and exact English correspondence remain unresolved")
-        return completeBookRoster(NexusDownloadV11BookCoverage.compose(englishWork,source,selected.first,selected.second,
-            englishWork,source,selected.third.first,selected.third.second))
+        val selected=best?:run{
+            val search=NexusDownloadV11BookOrigin.search(c,selectedEnglish,stop){url,hitTitle->
+                if(originals.any{AdaptiveProviderUrl.sameSelection(url,it.optString("url"))})return@search null
+                val candidateSource=Source(key("book-original-origin\u0000"+url),url,hitTitle,"Books",
+                    metadata=JSONObject().put("transient",true).put("oneOff",true).put("workUrl",url).toString())
+                try{
+                    val raw=NexusDownloadV11Web.discover(c,candidateSource,Scope.OBJECTIVE,null,url,stop).works.singleOrNull{
+                        AdaptiveProviderUrl.sameSelection(metadata(it.metadata).optString("workUrl"),url)
+                    }?:return@search null
+                    val original=metadata(raw.metadata)
+                    // A search-index match or similar title is never an
+                    // original inventory. Require actual exact reverse
+                    // publisher relation and the same distinct edition.
+                    val address=original.optString("workUrl")
+                    val reverse=translationRows(original).singleOrNull{row->row.optString("relation")=="workTranslation"&&
+                        row.optString("sourceWorkUrl")==address&&AdaptiveProviderUrl.sameSelection(data.optString("workUrl"),row.optString("url"))
+                    }?:return@search null
+                    if(publicationKind(original.optString("bookKind")).isBlank()||
+                        publicationKind(original.optString("bookKind"))!=publicationKind(data.optString("bookKind"))||
+                        data.optString("bookEdition").isBlank()||original.optString("bookEdition")!=data.optString("bookEdition"))return@search null
+                    val actual=bookInventory(c,candidateSource,raw,stop,false)
+                    JSONObject().put("publisherUrl",address).put("publisherReverseRelation",reverse)
+                        .put("observedOriginalInventory",actual.completeInventory).put("observedOriginalMemberCount",actual.members.size)
+                        .put("reciprocalEnglishAuthority",false)
+                }catch(e:InterruptedIOException){throw e}
+                 catch(e:java.util.concurrent.CancellationException){throw e}
+                 catch(e:Exception){active(stop);null}
+            }
+            return pending("Original publisher chapter inventory and exact reciprocal English correspondence remain unresolved",search)
+        }
+        return completeBookRoster(NexusDownloadV11BookCoverage.compose(selectedEnglish,source,selected.first,selected.second,
+            selectedEnglish,source,selected.third.first,selected.third.second))
     }
     private fun bookInventory(c:Context,source:Source,work:Work,stop:()->Boolean,allowEnglish:Boolean=true):Work{
         val inventory=bookInventoryOriginal(c,source,work,stop)

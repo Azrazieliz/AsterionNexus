@@ -663,6 +663,10 @@ internal object NexusDownloadV11Web : Adapter {
             NexusPublicRegionAnnotation.extract(selected,structured(doc))?.let{put(NexusPublicRegionAnnotation.FIELD,it)}
             opt(first,"episodeNumber")?.let{put("episode",it)}
             opt(first,"inLanguage")?.let{put("language",it)}
+            NexusDownloadV11BookOrigin.evidence(doc,selected)?.let{authority->
+                put("publisherBookOrigin",authority)
+                authority.optString("originalLanguage").takeIf{it.isNotBlank()&&it!="null"}?.let{put("sourceLanguage",it)}
+            }
             opt(first,"originalAudioLanguage")?.let{put("originalAudioLanguage",it)}
             opt(first,"datePublished")?.let{put("publishedAt",it)}
             opt(first,"dateModified")?.let{put("modifiedAt",it)}
@@ -688,7 +692,19 @@ internal object NexusDownloadV11Web : Adapter {
                     }
                 }
             }
-            if(related.isNotEmpty())put("related",JSONArray(related))
+            val exactBookRelations=if(types(first).any{it in setOf("Book","Novel","Manuscript","ComicStory","ComicIssue","GraphicNovel")}){
+                listOf("workTranslation","translationOfWork").flatMap{relation->
+                    val raw=when(val value=first.opt(relation)){
+                        is String->listOf(value)
+                        is JSONArray->(0 until value.length()).mapNotNull{value.opt(it) as? String}
+                        else->emptyList()
+                    }
+                    raw.mapNotNull{urlValue->stable(doc.location(),urlValue)?.takeUnless{AdaptiveProviderUrl.sameSelection(doc.location(),it)}
+                        ?.let{url->JSONObject().put("relation",relation).put("url",url).put("sourceWorkUrl",doc.location())}}
+                }+NexusDownloadV11BookOrigin.domRelations(doc)
+            }else emptyList()
+            val allRelated=(related+exactBookRelations).distinctBy{it.toString()}
+            if(allRelated.isNotEmpty())put("related",JSONArray(allRelated))
         }
     }
     private fun expectedCount(doc:Document,selected:List<JSONObject>,key:String):Int?=

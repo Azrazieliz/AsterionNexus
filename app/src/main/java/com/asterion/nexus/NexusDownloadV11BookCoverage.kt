@@ -322,7 +322,12 @@ internal object NexusDownloadV11BookCoverage{
      * certified publication simply because their bytes survived a restart. */
     fun requireCompleteComparison(work:Work){
         val current=json(work.metadata)
-        val route=current.optJSONObject("englishSourceVariant")?:return
+        val route=current.optJSONObject("englishSourceVariant")?:run{
+            require(work.module!="Books"||!NexusDownloadV11BookOrigin.declaredEnglish(current)||NexusDownloadV11BookOrigin.originalEnglish(current)){
+                "English publisher source lacks independently observed original chapter inventory or positive original-English authority"
+            }
+            return
+        }
         val retained=cache.get()
         if(retained!=null&&retained.first===work&&retained.second!=null)return
         cache.set(work to validate(work,current,route))

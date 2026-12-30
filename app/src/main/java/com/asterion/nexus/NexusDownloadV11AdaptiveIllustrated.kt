@@ -190,11 +190,23 @@ internal object NexusDownloadV11AdaptiveIllustrated {
         require(revisions.size<=1&&(chapterRevision==null||revisions.isEmpty()||revisions.single()==chapterRevision)){
             "Illustrated chapter revision changed during enumeration"
         }
-        val totals=listOfNotNull(number(root,listOf("data-page-count","data-total-pages","data-original-page-count")))+
-            typed.flatMap{row->listOf("numberOfPages","pageCount","totalPages").mapNotNull{jsonField(row,it)}}
-                .map{it.toLongOrNull()?:error("Invalid typed illustrated page total")}
-        val total=totals.firstOrNull()?:error("Illustrated reader has no positive page total")
-        require(total>0&&totals.all{it==total}){"Conflicting illustrated page totals"}
+        val explicitWindow=listOf("data-window-start-page","data-page-window-start","data-first-page-ordinal",
+            "data-window-end-page","data-page-window-end","data-last-page-ordinal").any(root::hasAttr)
+        val count=number(root,listOf("data-page-count"))
+        val windowCount=number(root,listOf("data-window-page-count","data-current-page-count"))
+        // A page count on an explicitly bounded current window is not
+        // automatically the entire chapter count. Whole totals must come
+        // from the actual root's separate total declaration or exact
+        // canonical Chapter metadata. Single unbounded complete readers
+        // retain their existing page-count authority.
+        val wholeCount=number(root,listOf("data-total-pages","data-original-page-count","data-chapter-page-count"))
+        val authorityRows=if(explicitWindow)rootTyped else typed
+        val totals=listOfNotNull(wholeCount)+authorityRows.flatMap{row->
+            listOf("numberOfPages","pageCount","totalPages").mapNotNull{jsonField(row,it)}
+        }.map{it.toLongOrNull()?:error("Invalid typed illustrated page total")}+
+            (if(!explicitWindow)listOfNotNull(count)else emptyList())
+        val total=totals.firstOrNull()?:error("Illustrated reader has no positive whole-chapter page total")
+        require(total>0&&totals.all{it==total}){"Conflicting illustrated whole-chapter page totals"}
         val found=linkedMapOf<Long,Original>()
         val candidates=root.select(ordinals).filter{it.closest(excluded)==null}
         require(candidates.isNotEmpty())
@@ -258,6 +270,9 @@ internal object NexusDownloadV11AdaptiveIllustrated {
         require(start in 1L..total&&(!first||start==1L)&&end in start..total&&pages.size.toLong()==end-start+1L&&
             pages.withIndex().all{(i,page)->page.ordinal==start+i.toLong()}){
             "Illustrated reader window has missing or conflicting page ordinals"
+        }
+        require(windowCount?.let{it==pages.size.toLong()}!=false&&count?.let{it==total||explicitWindow&&it==pages.size.toLong()}!=false){
+            "Illustrated window count contradicts its exact observed original page extent"
         }
         val specificallyNamed=listOf("data-next-window-url","data-page-window-next","data-chapter-next-page").any{field(root,it)?.lowercase(Locale.ROOT)
             ?.let{v->v !in setOf("false","0")}==true}

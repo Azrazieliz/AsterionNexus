@@ -67,6 +67,21 @@ internal object NexusDownloadV11EnglishAdmission {
             (inputMime!="text/plain"||certified.changed&&provenance.optString("sourceMappingKind")=="decoded-text-sections")&&
             (inputMime!="application/pdf"||certified.changed&&provenance.optString("sourceMappingKind")==pdfMapping&&
                 certified.file.canonicalFile!=output.file.canonicalFile&&provenance.optInt("readerUnits")>0))
+        // A source whose language was unclassified at discovery can reveal
+        // itself to be English during exact reader verification. That is
+        // not proof of original-title coverage. Keep the exact private
+        // stage and make subsequent ordinary discovery actively seek the
+        // reciprocal original inventory instead of publishing it as complete.
+        if(inputMeta.optString("bookPublisherOriginAudit")=="source-language-unresolved"&&
+            inputMeta.optJSONObject("englishSourceVariant")==null&&!NexusDownloadV11BookOrigin.originalEnglish(inputMeta)){
+            val languages=provenance.optJSONArray("actualSourceLanguages")?.let{a->
+                (0 until a.length()).map{a.optString(it)}.filter(String::isNotBlank).toSet()
+            }.orEmpty()
+            if(languages==setOf("en")&&com.azrael.galleryflow.GalleryListing.retainable(inputMeta.optString("workUrl"))){
+                NexusDownloadV11BookOrigin.noteEnglishObservation(c,inputMeta,sourceSha,output.file.length())
+                throw java.io.IOException("Actual English reading source still requires its original publisher inventory")
+            }
+        }
         if(inputMime=="application/pdf"&&pdfFormat=="written"){
             val pages=provenance.getJSONArray("memberMap")
             require(provenance.optBoolean("pdfWrittenVisualCoverage")&&provenance.optBoolean("pdfWrittenReadingOrderVerified")&&
