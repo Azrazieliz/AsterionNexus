@@ -120,7 +120,8 @@ internal object NexusWritingOriginal {
      * SHA while its passive text is projected; XML/HTML text may exceed any
      * DOM or JSON envelope and never becomes one chapter-sized String. */
     private fun projectMember(zip:ZipFile,entry:java.util.zip.ZipEntry,signal:CancellationSignal,
-                              sink:NexusHtmlTextStream.TextSink,proseOnly:Boolean):String{
+                              sink:NexusHtmlTextStream.TextSink,proseOnly:Boolean,state:NexusHtmlTextStream.State?,
+                              checkpoint:NexusHtmlTextStream.BoundarySink):String{
         val sha=MessageDigest.getInstance("SHA-256");val crc=CRC32();var count=0L;var eof=false
         zip.getInputStream(entry).use{member->
             val stream=object:FilterInputStream(member){
@@ -140,7 +141,7 @@ internal object NexusWritingOriginal {
                 override fun close(){} // asserted complete before underlying member closes
             }
             val reader=NexusHtmlTextStream.reader(stream)
-            if(proseOnly)NexusHtmlTextStream.projectProse(reader,sink)else NexusHtmlTextStream.project(reader,sink)
+            NexusHtmlTextStream.projectResumable(reader,sink,proseOnly,state,checkpoint)
             if(!eof&&stream.read()!=-1)throw IOException("EPUB text projection stopped before member EOF")
             require(count==entry.size&&crc.value==entry.crc){"EPUB source member extent or CRC changed"}
         }
@@ -157,7 +158,7 @@ internal object NexusWritingOriginal {
                         return name to checkNotNull(zip.getEntry(name))
                     }
                     journal.verify(::member)
-                    if(language!=null&&journal.bytes>0){
+                    if(language!=null&&journal.file.length()>0){
                         // Rebuild only the optional language summary from
                         // already verified derived text, not source EPUB.
                         val decoder=Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
@@ -167,7 +168,7 @@ internal object NexusWritingOriginal {
                     }
                     for(i in journal.next until book.chapterCount()){
                         signal.throwIfCanceled();val (name,entry)=member(i)
-                        journal.append(i,entry,name,language){sink->projectMember(zip,entry,signal,sink,journal.proseOnly)}
+                        journal.append(i,entry,name,language){sink,state,checkpoint->projectMember(zip,entry,signal,sink,journal.proseOnly,state,checkpoint)}
                     }
                     val completed=journal.complete()
                     val projection=completed.getString("sha256")

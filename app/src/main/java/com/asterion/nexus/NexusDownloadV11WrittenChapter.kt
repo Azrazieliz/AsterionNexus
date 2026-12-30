@@ -449,6 +449,19 @@ internal object NexusDownloadV11WrittenChapter {
         val paged=NexusDownloadV11ChapterPages.evidence(document)
         val selection=if(paged==null)selectBody(document,stop)else null
         val selected=selection?.element
+        if(selected!=null){
+            val extent=pageExtent(selected)
+            require(extent==null||extent.ordinal==1L&&extent.total==1L){
+                "A positively paged chapter requires its complete verified page roster before materialization"
+            }
+            require(!pendingReader(selected)&&selected.attr("data-chapter-next-page").lowercase() in setOf("","false","0")){
+                "Chapter declares unfinished or additional reader content"
+            }
+            val listing=JSONObject(member.metadata)
+            val listed=listing.optString("sourceRevision").takeIf{it.isNotBlank()&&listing.optString("sourceRevisionKind")=="version"}
+            val observed=selected.attr("data-chapter-revision").takeIf(String::isNotBlank)
+            require(listed==null||observed==null||listed==observed){"Actual chapter revision differs from its admitted title roster"}
+        }
         val mode=selection?.proof?:"publisher-declared-paged-chapter"
         val readerAuthority=JSONObject().put("schema","nexus.chapter-reader-source/1").put("sourceUrl",member.url)
             .put("mode",mode).put("positivePublisherCompleteness",paged!=null||mode.startsWith("rendered-"))

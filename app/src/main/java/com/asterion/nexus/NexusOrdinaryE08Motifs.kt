@@ -520,7 +520,6 @@ internal object NexusOrdinaryE08Motifs {
         if(keys.isEmpty())return@sequence
         val high=db.rawQuery("SELECT MAX(id) FROM nx_ordinary_motif WHERE scope=?",arrayOf(scope),signal)
             .use{if(it.moveToFirst())it.getString(0)else null}?:return@sequence
-        val ordered=keys.sortedWith(compareBy({it.first},{it.second}))
         fun read(key:Pair<Int,Int>,after:String,window:Int):List<String>{
             signal.throwIfCanceled()
             return db.rawQuery("""SELECT b.id FROM nx_ordinary_motif_band b
@@ -529,6 +528,15 @@ internal object NexusOrdinaryE08Motifs {
                 ORDER BY b.id LIMIT ?""",arrayOf(scope,key.first.toString(),key.second.toString(),after,high,window.toString()),signal)
                 .use{r->buildList{while(r.moveToNext())add(r.getString(0))}}
         }
+        yieldAll(mergeIndexedLocalityPages(keys,signal,::read))
+    }
+    /** Shared merge of separate exact indexed feature bins; the callback
+     * supplies an ordered, deduplicated-by-ID keyset page in its own signed
+     * feature space. No arbitrary candidate-count cutoff. */
+    internal fun mergeIndexedLocalityPages(keys:Set<Pair<Int,Int>>,signal:CancellationSignal,
+                                 read:(Pair<Int,Int>,String,Int)->List<String>):Sequence<List<String>> = sequence{
+        if(keys.isEmpty())return@sequence
+        val ordered=keys.sortedWith(compareBy({it.first},{it.second}))
         // One bounded buffer per indexed locality bin. Derive the optional
         // merge workspace from real process headroom; fall back to a serial
         // keyset merge if even one item per bin cannot safely fit. No models

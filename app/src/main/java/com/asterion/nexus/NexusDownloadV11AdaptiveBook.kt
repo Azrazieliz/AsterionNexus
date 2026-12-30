@@ -136,8 +136,8 @@ internal object NexusDownloadV11AdaptiveBook {
             if(key in setOf("offset","start")&&value.toLongOrNull()!=0L)return false
             if(key in setOf("cursor","after","before","next_cursor","page_cursor","page_token","pagetoken","continuation","continuation_token","startafter","start_after")&&value.isNotBlank())return false
         }
-        val pagers=".pagination,.chapter-pagination,.pager,.page-links,.wp-pagenavi,.pagination-links,nav[aria-label*=pagination],[data-pagination]"
-        val markers=doc.select("[aria-current=page],.pagination .active,.pagination .current,.chapter-pagination .active,.chapter-pagination .current,.pager .active,.pager .current,.page-numbers.current")
+        val pagers=".pagination,.chapter-pagination,.chapter-page-list,.pager,.page-links,.wp-pagenavi,.pagination-links,nav[aria-label*=pagination],[data-pagination]"
+        val markers=doc.select("[aria-current=page],.pagination .active,.pagination .current,.chapter-pagination .active,.chapter-pagination .current,.chapter-page-list .active,.chapter-page-list .current,.pager .active,.pager .current,.page-numbers.current")
             .filter{it.closest(excluded)==null}.mapNotNull{it.text().trim().toLongOrNull()}
         if(markers.any{it>1L})return false
         for(e in doc.select("a[href],link[rel]")){
@@ -151,7 +151,7 @@ internal object NexusDownloadV11AdaptiveBook {
         return true
     }
 
-    private fun positiveFirstPage(doc:Document):Boolean{
+    internal fun positiveFirstPage(doc:Document):Boolean{
         val path=java.net.URI(doc.location())
         val page=Regex("(?i)/(?:page|paged|p)/(1)$").find(path.rawPath.orEmpty().trimEnd('/'))
         if(page!=null)return true
@@ -162,10 +162,10 @@ internal object NexusDownloadV11AdaptiveBook {
         })return true
         val first=doc.select("[data-first-page=true],[data-chapter-start=0],[data-start-index=0]").any{it.closest(excluded)==null&&it.closest(regions)!=null}
         if(first)return true
-        val markers=doc.select("[aria-current=page],.pagination .active,.pagination .current,.chapter-pagination .active,.chapter-pagination .current,.pager .active,.pager .current,.page-numbers.current")
+        val markers=doc.select("[aria-current=page],.pagination .active,.pagination .current,.chapter-pagination .active,.chapter-pagination .current,.chapter-page-list .active,.chapter-page-list .current,.pager .active,.pager .current,.page-numbers.current")
             .filter{it.closest(excluded)==null}.mapNotNull{it.text().trim().toLongOrNull()}
         if(markers.isNotEmpty()&&markers.all{it==1L})return true
-        return doc.select(".pagination .prev.disabled,.pagination .previous.disabled,.chapter-pagination .prev.disabled,.pager .prev.disabled,[rel=prev][aria-disabled=true]")
+        return doc.select(".pagination .prev.disabled,.pagination .previous.disabled,.chapter-pagination .prev.disabled,.chapter-page-list .prev.disabled,.pager .prev.disabled,[rel=prev][aria-disabled=true]")
             .any{it.closest(excluded)==null}
     }
     /** Each reusable continuation page must positively echo the same

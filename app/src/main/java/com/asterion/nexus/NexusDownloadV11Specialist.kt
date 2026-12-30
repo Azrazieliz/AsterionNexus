@@ -593,14 +593,39 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         val languageTag=language.trim().takeIf{it.matches(Regex("[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*"))}
             ?:if(language.equals("English",true))"en" else "und"
         val seen=hashSetOf<String>();val chapters=linkedMapOf<String,NovelChapter>()
-        val revisions=mutableMapOf<String,String>()
-        var current:String?=address;var minimum=0
+        val revisions=mutableMapOf<String,Pair<String,String>>()
+        var current:String?=address;var expected:Long?=null
+        var firstPositive=false;var firstFull=false;var terminal=false
         while(current!=null){
             active(stop);val selected=current
             require(seen.add(selected)){"Repeated novel index"}
             val document=NovelEpubService.indexPage(c,selected,address,stop)
             require(NovelEpubParser.sameReaderPage(selected,document.location()))
-            minimum=maxOf(minimum,NovelEpubParser.chapterCountHint(document))
+            val coverage=NovelEpubParser.indexCoverage(document,address)
+            if(seen.size==1){
+                require(NexusDownloadV11AdaptiveBook.firstPage(document,document.location())){
+                    "Selected novel index exposes an earlier publisher page"
+                }
+                firstPositive=NexusDownloadV11AdaptiveBook.positiveFirstPage(document);firstFull=coverage.declaredFull
+            }
+            val structured=NexusDownloadV11Web.subjects(document).mapNotNull{row->
+                val kinds=row.opt("@type").let{value->when(value){
+                    is String->listOf(value)
+                    is JSONArray->(0 until value.length()).map{value.optString(it)}
+                    else->emptyList()
+                }}
+                if(kinds.none{it.substringAfterLast('/').substringAfterLast('#') in setOf("Book","Novel","Manuscript")})return@mapNotNull null
+                val url=row.optString("url").ifBlank{row.optString("@id")}
+                if(url.isBlank()||!com.azrael.galleryflow.AdaptiveProviderUrl.resolve(document.location(),url).let{
+                    it!=null&&(NovelEpubParser.sameReaderPage(address,it)||NovelEpubParser.sameReaderPage(document.location(),it))
+                })return@mapNotNull null
+                listOf("numberOfChapters","chapterCount","totalChapters").mapNotNull{key->row.optString(key).toLongOrNull()}
+            }.flatten()
+            val counts=(listOfNotNull(coverage.expected)+structured).distinct()
+            require(counts.size<=1&&counts.all{it>0}){"Conflicting publisher chapter totals"}
+            val actualCount=counts.singleOrNull()
+            require(actualCount==null||expected==null||actualCount==expected){"Publisher chapter total changed during enumeration"}
+            expected=expected?:actualCount
             val old=chapters.size
             for(chapter in NovelEpubParser.chapters(document,address)){
                 val exact=checkNotNull(NovelEpubParser.pageIdentity(chapter.url))
@@ -614,17 +639,26 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             for(anchor in document.select("a[href]")){
                 val href=NovelEpubParser.pageIdentity(anchor.absUrl("href"))?:continue
                 if(href !in chapters)continue
-                val revision=listOf("data-revision","data-updated","data-last-modified").firstNotNullOfOrNull{a->
+                val version=anchor.attr("data-revision").takeIf(String::isNotBlank)
+                val modified=listOf("data-updated","data-last-modified").firstNotNullOfOrNull{a->
                     anchor.attr(a).takeIf{it.isNotBlank()}
                 }?:anchor.selectFirst("time[datetime]")?.attr("datetime")?.takeIf{it.isNotBlank()}
+                val revision=version?.let{it to "version"}?:modified?.let{it to "modified"}
                 if(revision!=null){
-                    val previous=revisions.putIfAbsent(href,revision)
-                    require(previous==null||previous==revision){"Conflicting exact chapter revision"}
+                    val previous=revisions[href]
+                    require(previous==null||previous.second!=revision.second||previous.first==revision.first){"Conflicting exact chapter revision"}
+                    if(previous==null||previous.second!="version"&&revision.second=="version")revisions[href]=revision
                 }
             }
-            current=NovelEpubParser.nextIndex(document,address,seen)
+            require(expected?.let{chapters.size.toLong()<=it}!=false){"Novel roster exceeds the exact publisher count"}
+            val continuation=NovelEpubParser.indexContinuation(document,address,seen)
+            require(!coverage.declaredFull||continuation.address==null){"Publisher full novel roster contradicts its continuation"}
+            current=continuation.address
+            terminal=continuation.explicitEnd
         }
-        require(chapters.isNotEmpty()&&chapters.size>=minimum){"The complete novel index remains unavailable"}
+        require(chapters.isNotEmpty()&&(expected?.let{chapters.size.toLong()==it}?: (firstFull||firstPositive&&terminal))){
+            "The complete novel index remains unavailable; no exact count or first-to-terminal publisher roster"
+        }
         val ordered=chapters.values.sortedWith(compareBy<NovelChapter>{it.number}.thenBy{it.url})
         require(ordered.map{it.number}.distinct().size==ordered.size){"Conflicting chapter numbers require an exact volume/edition mapping"}
         return ordered.mapIndexed{i,ch->
@@ -633,7 +667,7 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             mime="application/epub+zip",method="novel-chapter",
             metadata=JSONObject().put("seriesUrl",address).put("chapterOrdinal",i+1).put("language",languageTag)
                 .put("number",ch.number).put("chapterTitle",ch.title).put("role","written-chapter").apply{
-                    NovelEpubParser.pageIdentity(ch.url)?.let{revisions[it]}?.let{put("sourceRevision",it)}
+                    NovelEpubParser.pageIdentity(ch.url)?.let{revisions[it]}?.let{put("sourceRevision",it.first);put("sourceRevisionKind",it.second)}
                 }.toString())}
     }
 

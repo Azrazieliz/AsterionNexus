@@ -18,6 +18,11 @@ object NexusArtworkCatalogBridge {
     fun install(context: Context) {
         val app = context.applicationContext
         StandaloneRuntime.installDuplicateRetention(NexusDuplicateRetention(app))
+        StandaloneRuntime.installNexusExactCloudRatingAuthority{pin->
+            NexusRegistry(app).selectedRatingDecisions(pin.sha256,checkNotNull(pin.account),checkNotNull(pin.remoteId),
+                checkNotNull(pin.bytes),checkNotNull(pin.modified),checkNotNull(pin.checksum).lowercase(java.util.Locale.ROOT))
+                .map{com.ailm.android.runtime.PersonalRating.Decision(it.score,it.observedAt)}
+        }
         StandaloneRuntime.installNativeJunkDelete{activity,pin,confirm,finish,changed->
             val uri=FgTeraboxDocumentsProvider.uriForAccountVersion(checkNotNull(pin.account),checkNotNull(pin.path),
                 checkNotNull(pin.bytes),checkNotNull(pin.remoteId).toString(),checkNotNull(pin.modified),checkNotNull(pin.checksum))

@@ -2536,10 +2536,19 @@ internal object NexusContentThumbnail {
         return produced
     }
 
+    private fun illustratedZip(c:android.content.Context,item:NexusRegistry.Item):Boolean{
+        if(item.mime.contains("comic")||item.mime=="application/x-cbz"||item.displayName.endsWith(".cbz",true))return true
+        if(!item.displayName.endsWith(".zip",true))return false
+        if(item.sourceKind=="nexus-comic-release")return true
+        if(item.sourceKind!="cloud-verified")return false
+        val exact=NexusRegistry(c).exactVerifiedCloudLocation(item)?:return false
+        return exact.account==item.accountKey&&exact.sha256==item.sha256&&exact.length==item.length&&
+            NexusFolderPolicy.visible("Books",exact.path,item.mime,false)
+    }
     /** Return null for absent artwork. A failed authorization or decode is not an empty cover. */
     internal fun loadChecked(context:android.content.Context,item:NexusRegistry.Item,regenerate:Boolean=false,retainedPin:Boolean=false,cachedOnly:Boolean=false):Bitmap?{
         if(!item.mime.startsWith("image/")&&!item.mime.startsWith("video/")&&!item.mime.startsWith("audio/")&&
-            !item.mime.contains("pdf")&&!item.mime.contains("comic")&&!item.mime.contains("epub")&&!NexusRarBook.supported(item.mime)&&!com.openlocal.office.core.FgEmbeddedPackagePreview.supported(item.displayName)&&!NexusMeshPreview.supports(item.displayName)&&!NexusFilamentPreview.supports(item.displayName)&&!NexusTextPagePreview.supports(item.displayName))return null
+            !item.mime.contains("pdf")&&!illustratedZip(context,item)&&!item.mime.contains("epub")&&!NexusRarBook.supported(item.mime)&&!com.openlocal.office.core.FgEmbeddedPackagePreview.supported(item.displayName)&&!NexusMeshPreview.supports(item.displayName)&&!NexusFilamentPreview.supports(item.displayName)&&!NexusTextPagePreview.supports(item.displayName))return null
         return try{
             val selected=NexusRegistry(context).findLocation(item.locationId,item.sha256)
                 ?:throw java.io.IOException("Selected catalogue location no longer exists")
@@ -2600,13 +2609,10 @@ internal object NexusContentThumbnail {
             }else if(NexusRarBook.supported(item.mime)){
                 (if(retainedPin)NexusRarBook.scopedDocument(context,uri)
                     else NexusCloudRetention.openRar(context,item,true)).use(NexusBookCovers::raster)
-            }else if(item.mime.contains("comic")){
-                com.openlocal.office.core.BookArchive(context,uri,false).use{archive->
-                    if(archive.imageCount()==0)null else{
-                        val first=Uri.parse(archive.archiveEntry(0)).encodedPath
-                        sampledImage(context){archive.response(first)?.data}
-                    }
-                }
+            }else if(illustratedZip(context,item)){
+                val archiveName=if(item.displayName.endsWith(".cbz",true)||item.displayName.endsWith(".zip",true))item.displayName
+                    else item.displayName+".cbz"
+                com.openlocal.office.core.ReaderCovers.generateBitmap(context,uri,archiveName,item.length)
             }else null
             remote?.let{client!!.requireScope(it.account)}
             com.openlocal.office.core.FgDerivedPreviewCache.Produced(image?:throw AbsentArtwork(),true)

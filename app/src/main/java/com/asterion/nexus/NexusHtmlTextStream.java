@@ -15,6 +15,20 @@ import org.jsoup.parser.Parser;
  * HTML's tolerable omitted end tags and entity syntax do not require a DOM. */
 final class NexusHtmlTextStream {
     interface TextSink { void write(String text)throws IOException; }
+    interface BoundarySink { void checkpoint(State state)throws IOException; }
+    /** A safe main-loop boundary, never inside a tag, entity or raw-text
+     * token. The offset is a logical decoded UTF-16 position, including
+     * pushback corrections. No decoder lookahead or HTML token is lost. */
+    static final class State {
+        final long position;
+        final boolean hasText,space,head;
+        final int breaks,pre,templates,svg;
+        State(long position,boolean hasText,boolean space,boolean head,int breaks,int pre,int templates,int svg){
+            if(position<0||breaks<0||breaks>1||pre<0||templates<0||svg<0)throw new IllegalArgumentException("Invalid passive HTML checkpoint");
+            this.position=position;this.hasText=hasText;this.space=space;this.head=head;
+            this.breaks=breaks;this.pre=pre;this.templates=templates;this.svg=svg;
+        }
+    }
     private static final Set<String> BLOCK=Set.of("address","article","aside","blockquote","caption","center","dd","details","dialog",
         "div","dl","dt","fieldset","figcaption","figure","footer","form","h1","h2","h3","h4","h5","h6",
         "header","hgroup","hr","li","main","menu","nav","ol","p","pre","section","summary","table","ul","tr","mbp:pagebreak");
@@ -29,7 +43,8 @@ final class NexusHtmlTextStream {
     private final StringBuilder pending=new StringBuilder(8192);
     private boolean hasText,space,head;
     private int breaks,pre,templates,svg;
-    private long reads;
+    private long reads,position,lastBoundary;
+    private BoundarySink boundary;
     private boolean selfClosed;
     private NexusHtmlTextStream(Reader input,TextSink output,boolean proseOnly){
         this.input=new PushbackReader(new BufferedReader(input,64*1024),4);this.output=output;this.proseOnly=proseOnly;
@@ -39,6 +54,29 @@ final class NexusHtmlTextStream {
      * a graphic for the author's textual continuation. The ordinary reader
      * keeps its existing image placeholder semantics. */
     static void projectProse(Reader input,TextSink output)throws IOException{new NexusHtmlTextStream(input,output,true).parse();}
+    /** Resume after independently re-reading the same source's decoded
+     * prefix through its charset decoder. This consumes/checks the original
+     * raw bytes again, but does not reparse HTML or rewrite its text prefix.
+     * Only safe main-loop states are accepted from the signed host journal. */
+    static void projectResumable(Reader input,TextSink output,boolean proseOnly,State state,BoundarySink checkpoint)throws IOException{
+        if(state!=null){
+            long left=state.position;char[] chars=new char[8192];
+            while(left>0){
+                NexusSpreadsheetStream.active();
+                int n=input.read(chars,0,(int)Math.min(chars.length,left));
+                if(n<=0)throw new IOException("HTML source ended before its retained projection boundary");
+                left-=n;
+            }
+        }
+        NexusHtmlTextStream parser=new NexusHtmlTextStream(input,output,proseOnly);
+        parser.boundary=checkpoint;
+        if(state!=null){
+            parser.position=parser.lastBoundary=state.position;
+            parser.hasText=state.hasText;parser.space=state.space;parser.head=state.head;
+            parser.breaks=state.breaks;parser.pre=state.pre;parser.templates=state.templates;parser.svg=state.svg;
+        }
+        parser.parse();
+    }
     /** HTML permits an encoding declaration within its first 1024 bytes.
      * Inspect only that bounded prefix; the remaining source is never parsed
      * into a DOM or replayed through the original stream. BOM takes priority.
@@ -80,8 +118,17 @@ final class NexusHtmlTextStream {
         return new InputStreamReader(new SequenceInputStream(new ByteArrayInputStream(prefix,skip,length-skip),original),
             charset.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT));
     }
-    private int get()throws IOException{if((++reads&8191L)==0)NexusSpreadsheetStream.active();return input.read();}
-    private void unread(int ch)throws IOException{if(ch!=-1)input.unread(ch);}
+    private int get()throws IOException{
+        if((++reads&8191L)==0)NexusSpreadsheetStream.active();
+        int c=input.read();if(c!=-1)position=Math.incrementExact(position);return c;
+    }
+    private void unread(int ch)throws IOException{if(ch!=-1){input.unread(ch);position--;}}
+    private void checkpoint()throws IOException{
+        if(boundary==null||position-lastBoundary<65536L)return;
+        flush();
+        boundary.checkpoint(new State(position,hasText,space,head,breaks,pre,templates,svg));
+        lastBoundary=position;
+    }
     private static boolean alpha(int c){return c>='a'&&c<='z'||c>='A'&&c<='Z';}
     private static boolean digit(int c){return c>='0'&&c<='9';}
     private static char lower(int c){return (char)(c>='A'&&c<='Z'?c+32:c);}
@@ -249,7 +296,9 @@ final class NexusHtmlTextStream {
     }
     private void parse()throws IOException{
         int c;
-        while((c=get())!=-1){
+        while(true){
+            checkpoint();
+            c=get();if(c==-1)break;
             if(c=='<'){
                 int first=get();
                 if(first=='!'){declaration();continue;}

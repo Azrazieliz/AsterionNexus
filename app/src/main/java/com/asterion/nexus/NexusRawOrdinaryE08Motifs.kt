@@ -231,6 +231,18 @@ internal object NexusRawOrdinaryE08Motifs {
         }
         return ranks.entries.sortedWith(compareByDescending<Map.Entry<String,Int>>{it.value}.thenBy{it.key}).map{it.key}
     }
+    private fun queryPages(db:SQLiteDatabase,scope:String,basis:String,buckets:Set<Pair<Int,Int>>,
+                           signal:CancellationSignal):Sequence<List<String>> = sequence{
+        val high=db.rawQuery("SELECT MAX(id) FROM nx_e08_raw_motif WHERE scope=? AND basis=? AND held IS NOT NULL",
+            arrayOf(scope,basis),signal).use{if(it.moveToFirst())it.getString(0)else null}?:return@sequence
+        yieldAll(common.mergeIndexedLocalityPages(buckets,signal){key,after,window->
+            db.rawQuery("""SELECT b.id FROM nx_e08_raw_motif_band b JOIN nx_e08_raw_motif m
+                ON m.scope=b.scope AND m.basis=b.basis AND m.id=b.id
+                WHERE b.scope=? AND b.basis=? AND b.band=? AND b.bucket=? AND b.id>? AND b.id<=? AND m.held IS NOT NULL
+                ORDER BY b.id LIMIT ?""",arrayOf(scope,basis,key.first.toString(),key.second.toString(),after,high,window.toString()),signal)
+                .use{r->buildList{while(r.moveToNext())add(r.getString(0))}}
+        })
+    }
     private fun run(c:Context,b:Basis,operation:String,originals:JSONArray,signal:CancellationSignal,extra:(JSONObject)->Unit={}):JSONObject{
         val payload=JSONObject().put("schema","asterion.e08-raw-ordinary-$operation/1").put("canonicalWrite",false).put("originals",originals)
         extra(payload)
@@ -549,28 +561,76 @@ internal object NexusRawOrdinaryE08Motifs {
                         val query=JSONObject().put("source",sha).put("group",StandaloneRuntime.e08ReviewSourceFamily(sha))
                             .put("raster",p.digest("raw-sampled-view:"+px)).put("location",p.digest("direct-original:"+sha))
                             .put("projectionDigest",p.digest(value)).put("partition","query").put("projection",value)
-                        val models=if(exists(db))modes(db,scope,b.key,common.bands(value),p.digest("raw-query:"+sha),true).asSequence()
-                            .mapNotNull{mode(db,scope,b.key,it)}.filter{liveMode(c,db,scope,b.key,it,true,signal)}.take(32).toList()else emptyList()
-                        val proposals=observe(c,b,query,"query",models,signal).hits.mapNotNull{hit->
-                            val m=models.singleOrNull{it.id==hit.getString("id")}?:return@mapNotNull null
-                            if(!common.validMatch(hit,m.id)||m.heldPin?.let{common.disjoint(query,it)}!=true||!liveMode(c,db,scope,b.key,m,true,signal))return@mapNotNull null
-                            val region=rows(value.getJSONArray("regions")).singleOrNull{it.getInt("region")==hit.getInt("region")}?:return@mapNotNull null
-                            p.copy(hit).put("sourceBounds",region.getJSONArray("sourceBounds")).put("heldTransferObserved",true)
-                                .put("semanticLabelEstablished",false).put("canonicalWrite",false)
+                        // The first-use learned bank uses the same exact
+                        // paged locality merge as the qualified feature bank.
+                        // A later eligible mode is no longer hidden behind a
+                        // rotating 16-per-bin / 32-total query sample.
+                        val strongest=linkedMapOf<Int,JSONObject>()
+                        val bestVotes=linkedMapOf<Pair<String,String>,JSONObject>()
+                        val runtime=Runtime.getRuntime()
+                        val allowance=(runtime.maxMemory()-(runtime.totalMemory()-runtime.freeMemory())).coerceAtLeast(0L)/8L
+                        var retainedBytes=0L;var compared=0L;var hold:String?=null
+                        fun admit(next:JSONObject,prior:JSONObject?){
+                            val delta=p.utf8(next.toString()).size.toLong()*3L+192L-
+                                (prior?.let{p.utf8(it.toString()).size.toLong()*3L+192L}?:0L)
+                            val total=Math.addExact(retainedBytes,delta)
+                            require(total<=allowance){"Actual raw motif result memory grant exhausted"}
+                            retainedBytes=total
                         }
-                        val contrastVotes=JSONArray()
-                        val candidateEvidence=try{
-                            for(id in proposals.map{it.getString("id")}.distinct()){
-                                val m=models.singleOrNull{it.id==id}?:continue
-                                for(vote in votes(c,db,scope,b,m,query,signal))contrastVotes.put(vote)
+                        try{
+                            if(exists(db))for(page in queryPages(db,scope,b.key,common.bands(value),signal)){
+                                signal.throwIfCanceled()
+                                require(scope==NexusE08VisualTraining.ordinaryRawScope(c)&&permitted(c,setOf(sha),signal))
+                                val models=page.mapNotNull{mode(db,scope,b.key,it)}.filter{m->
+                                    m.heldPin?.let{common.disjoint(query,it)}==true&&liveMode(c,db,scope,b.key,m,true,signal)}
+                                if(models.isEmpty())continue
+                                val observed=observe(c,b,query,"query",models,signal)
+                                compared=Math.addExact(compared,observed.tested.size.toLong())
+                                val supported=linkedSetOf<String>()
+                                for(hit in observed.hits){
+                                    val m=models.singleOrNull{it.id==hit.getString("id")}?:continue
+                                    if(!common.validMatch(hit,m.id)||!liveMode(c,db,scope,b.key,m,true,signal))continue
+                                    val region=rows(value.getJSONArray("regions")).singleOrNull{it.getInt("region")==hit.getInt("region")}?:continue
+                                    val row=p.copy(hit).put("sourceBounds",region.getJSONArray("sourceBounds"))
+                                        .put("heldTransferObserved",true).put("semanticLabelEstablished",false).put("canonicalWrite",false)
+                                    val regionId=row.getInt("region");val prior=strongest[regionId]
+                                    if(prior==null||row.getDouble("margin")>prior.getDouble("margin")){
+                                        admit(row,prior);strongest[regionId]=row
+                                    }
+                                    supported+=m.id
+                                }
+                                for(id in supported){
+                                    val m=models.single{it.id==id}
+                                    for(vote in votes(c,db,scope,b,m,query,signal)){
+                                        val kind=vote.getString("basis")
+                                        val label=if(kind=="owner-confirmed-single-identity-contrast")vote.optString("identity")else vote.optString("alias")
+                                        if(label.isBlank())continue
+                                        val key=kind to label;val prior=bestVotes[key]
+                                        // Correlated motif votes never add
+                                        // confidence for the same source-level
+                                        // hypothesis. Retain actual strongest.
+                                        if(prior==null||vote.getDouble("studyLogLikelihoodRatio")>prior.getDouble("studyLogLikelihoodRatio")){
+                                            admit(vote,prior);bestVotes[key]=vote
+                                        }
+                                    }
+                                }
                             }
-                            NexusCoreRecognitionNative(c).rawOrdinaryIdentityCandidates(contrastVotes,signal)
                         }catch(cancel:OperationCanceledException){throw cancel}
+                        catch(failed:Exception){signal.throwIfCanceled();hold=failed.javaClass.simpleName}
+                        require(scope==NexusE08VisualTraining.ordinaryRawScope(c)&&permitted(c,setOf(sha),signal))
+                        val proposals=strongest.values.filter{row->mode(db,scope,b.key,row.getString("id"))?.let{
+                            liveMode(c,db,scope,b.key,it,true,signal)}==true}.sortedBy{it.getInt("region")}
+                        val contrastVotes=JSONArray(bestVotes.values.filter{vote->mode(db,scope,b.key,vote.getString("motif"))?.let{
+                            liveMode(c,db,scope,b.key,it,true,signal)}==true})
+                        val candidateEvidence=try{NexusCoreRecognitionNative(c).rawOrdinaryIdentityCandidates(contrastVotes,signal)}
+                        catch(cancel:OperationCanceledException){throw cancel}
                         catch(_:Exception){signal.throwIfCanceled();null}
                         return@use JSONObject().put("original",source).put("interpretation","review-only-raw-ordinary-motifs")
                             .also{out->candidateEvidence?.put("source",sha)?.let{out.put("ordinaryIdentityCandidates",it)}}
                             .put("rawReview",JSONObject().put("edition",result.getString("edition")).put("rawCheckpointSha256",b.head.getString("checkpointSha256"))
-                                .put("ordinaryMotifs",JSONArray(proposals)).put("ordinaryRegionCount",value.getJSONArray("regions").length())
+                                 .put("ordinaryMotifs",JSONArray(proposals)).put("ordinaryRegionCount",value.getJSONArray("regions").length())
+                                .put("nativeComparisonsObserved",compared).put("localityQueryHold",hold?:JSONObject.NULL)
+                                .put("retrievalComplete",false)
                                 .put("heldEncoderUnseenEstablished",false).put("semanticLabelEstablished",false).put("canonicalWrite",false))
                             .put("canonicalWrite",false)
                     }catch(cancel:OperationCanceledException){throw cancel}

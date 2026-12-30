@@ -21,7 +21,7 @@ final class EpubPackageIndex implements Closeable {
         "application/font-woff","application/font-sfnt","application/vnd.ms-opentype","application/x-font-ttf","application/x-font-opentype");
     private final SeekableZip zip;private final SQLiteDatabase db;private final File workspace;
     private String title="",author="",cover,navPath,ncxPath,tocId,coverId;
-    private boolean fixed;
+    private boolean fixed,coverDeclared;
     private int count;private long manifestOrd,spineOrd,navOrd,writes;
     record Chapter(String path,String title,boolean fixed,boolean declared){}
     record TitleRow(int ordinal,String title){}
@@ -43,11 +43,24 @@ final class EpubPackageIndex implements Closeable {
         }catch(RuntimeException failure){if(opened!=null)opened.close();throw new IOException("Cannot create private EPUB package index",failure);}
         db=opened;
     }
-    static EpubPackageIndex open(SeekableZip zip,File file)throws Exception{
+    static EpubPackageIndex open(SeekableZip zip,File file)throws Exception{return open(zip,file,true);}
+    /** Preview requires the verified package manifest and real cover, but
+     * does not need to fetch optional navigation labels or resolve every
+     * unrelated spine member unless it actually needs a first text page. */
+    static EpubPackageIndex openPreview(SeekableZip zip,File file)throws Exception{return open(zip,file,false);}
+    private static EpubPackageIndex open(SeekableZip zip,File file,boolean reader)throws Exception{
         EpubPackageIndex index=new EpubPackageIndex(zip,file);boolean ok=false;
-        try{index.parse();ok=true;return index;}finally{if(!ok)index.close();}
+        try{index.parse(reader);ok=true;return index;}finally{if(!ok)index.close();}
+    }
+    void previewSpine()throws IOException{if(count==0)buildSpine();}
+    synchronized String chapterPath(int index){
+        if(index<0||index>=count)return null;
+        try(Cursor row=db.rawQuery("SELECT path FROM chapters WHERE pos=?",new String[]{Integer.toString(index)})){
+            return row.moveToFirst()?row.getString(0):null;
+        }
     }
     String title(){return title;}String author(){return author;}String cover(){return cover;}
+    boolean coverDeclared(){return coverDeclared;}
     int count(){return count;}
     synchronized List<String> languages(){
         ArrayList<String> result=new ArrayList<>();
@@ -171,7 +184,7 @@ final class EpubPackageIndex implements Closeable {
         if(length>Integer.MAX_VALUE-8L||length*6>free)throw new IOException("EPUB metadata field exceeds available working memory");
         out.append(part);
     }
-    private void parse()throws Exception{
+    private void parse(boolean reader)throws Exception{
         String[] opf={null};
         xml("META-INF/container.xml",(p,event)->{
             if(event==XmlPullParser.START_TAG&&"rootfile".equals(p.getName())&&opf[0]==null){
@@ -193,8 +206,8 @@ final class EpubPackageIndex implements Closeable {
                         else if(depth==2&&"spine".equals(name)){spine=depth;tocId=attr(p,"toc");}
                         else if(metadata>0&&depth==metadata+1){
                             if("meta".equals(name)&&"cover".equalsIgnoreCase(attr(p,"name")))coverId=attr(p,"content");
-                            if(("title".equals(name)&&title.isEmpty())||("creator".equals(name)&&author.isEmpty())||
-                                ("language".equals(name)&&DC.equals(p.getNamespace()))||
+                            if(reader&&(("title".equals(name)&&title.isEmpty())||("creator".equals(name)&&author.isEmpty())||
+                                ("language".equals(name)&&DC.equals(p.getNamespace())))||
                                 ("meta".equals(name)&&"rendition:layout".equals(attr(p,"property")))){
                                 capture=depth;captureKind=name;value=new StringBuilder();
                             }
@@ -233,9 +246,11 @@ final class EpubPackageIndex implements Closeable {
         }finally{db.endTransaction();}
         if(tocId!=null&&!tocId.isBlank()){Manifest toc=manifest(tocId);if(toc!=null&&toc.media().equals("application/x-dtbncx+xml"))ncxPath=toc.path();}
         covers();
-        if(navPath!=null)navigation(navPath,false);
-        if(ncxPath!=null&&!ncxPath.isBlank()&&labelCount()==0)navigation(ncxPath,true);
-        buildSpine();
+        if(reader){
+            if(navPath!=null)navigation(navPath,false);
+            if(ncxPath!=null&&!ncxPath.isBlank()&&labelCount()==0)navigation(ncxPath,true);
+            buildSpine();
+        }
     }
     private Manifest manifest(String id){
         try(Cursor row=db.rawQuery("SELECT path,media,properties,fallback FROM manifest WHERE id=?",new String[]{id})){
@@ -246,10 +261,14 @@ final class EpubPackageIndex implements Closeable {
         try(Cursor row=db.rawQuery("SELECT path,properties FROM manifest ORDER BY seq",null)){
             while(row.moveToNext()){
                 EpubMetadataLease.active();String path=row.getString(0);
-                if(token(row.getString(1),"cover-image")&&raster(path)&&zip.getEntry(path)!=null){cover=path;return;}
+                if(token(row.getString(1),"cover-image")){
+                    coverDeclared=true;
+                    if(raster(path)&&zip.getEntry(path)!=null){cover=path;return;}
+                }
             }
         }
         if(coverId!=null&&!coverId.isBlank()){
+            coverDeclared=true;
             Manifest m=manifest(coverId);if(m!=null&&raster(m.path())&&zip.getEntry(m.path())!=null)cover=m.path();
         }
     }

@@ -18,6 +18,7 @@ internal class FusionPreferenceReview(
     private val suggestionRevision:()->String = { "" },
     private val useIndexedSuggestions:Boolean=false,
     private val retainedOwnerJudgement:(SQLiteDatabase,Int,String)->CorePreferenceEvidence.OwnerJudgement? = { _,_,_ -> null },
+    private val retainedExactOwnerDecisions:(SQLiteDatabase,Int,String)->List<PersonalRating.Decision>? = { _,_,_ -> emptyList() },
     private val selectedEdition:()->CoreOwnerArtworkAnalysis.Selection,
 ) {
     private val resolution=FusionResolutionStore(database)
@@ -110,7 +111,8 @@ internal class FusionPreferenceReview(
                 AND replace(replace(replace(replace(metadata_json,' ',''),char(9),''),char(10),''),char(13),'') LIKE '%"precision_overall_set":true%'
             UNION SELECT image_id FROM core_preference_candidates WHERE score BETWEEN -100 AND ${threshold-1}
             UNION SELECT image_id FROM core_preference_candidates WHERE owner_score BETWEEN -100 AND ${threshold-1}
-            UNION SELECT image_id FROM core_preference_recompute)""" else ""
+            UNION SELECT image_id FROM core_preference_recompute
+            UNION SELECT image_id FROM core_auto_rating_pending)""" else ""
         db.rawQuery("""SELECT i.image_id,i.uri,i.filename,p.metadata_json,p.rating,k.rating_source,k.score,k.source_key,
                 i.size_bytes,COALESCE(i.modified_at_ms,i.last_modified_ms),f.sha256,b.account,b.path,b.remote_id,b.checksum,
                 ${FusionArtworkOrder.reviewedOriginal}
@@ -146,29 +148,18 @@ internal class FusionPreferenceReview(
                     score=prior.score
                 } else {
                     val metadata=runCatching { JSONObject(row.getString(3).orEmpty()) }.getOrNull() ?: continue
-                    val signedLocal=ArtworkAutomaticEvidence.hasCurrentOwnerScale(metadata)
-                    val hasLocal=signedLocal&&metadata.optBoolean("precision_overall_set",false)
-                    val reapproval=signedLocal&&metadata.optBoolean(ArtworkAutomaticEvidence.REAPPROVAL,false)
-                    val localScore=if(hasLocal&&row.getType(4)==Cursor.FIELD_TYPE_INTEGER&&row.getLong(4) in -100L..100L)
-                        ArtworkAutomaticEvidence.currentOwnerScore(metadata,row.getInt(4)) else null
-                    val localStamp=if(signedLocal)metadata.optLong("precision_overall_updated_at_ms",0) else 0L
-                    val local=if(!reapproval&&(localScore!=null||(!hasLocal&&localStamp>0)))
-                        CorePreferenceEvidence.OwnerJudgement(localScore,localStamp) else null
                     val shared=if(row.getString(10)?.matches(originalSha)==true)retainedOwnerJudgement(db,cursor,row.getString(1)) else null
-                    // A separately entered exact Library rating is just as
-                    // authoritative, even before adoption into this Core
-                    // profile; a newer explicit clear means unknown.
-                    val actual=if(shared!=null&&(local==null||shared.observedAt>local.observedAt))shared else local
-                    val personalScore=actual?.score
+                    val exact=retainedExactOwnerDecisions(db,cursor,row.getString(1))?:continue
+                    val stored=if(row.getType(4)==Cursor.FIELD_TYPE_INTEGER&&row.getLong(4) in -101L..100L)row.getInt(4)else null
+                    val authority=ArtworkPolicyRatingAuthority.resolve(metadata,stored,shared,exact)
+                    if(authority.conflicted)continue
+                    val personalScore=authority.decision?.score?.let(PersonalRating::value)
                     if(personalScore!=null){
                         score=personalScore
                         source="manual"
+                        suggestionEvidence="owner:${authority.decision?.observedAt}:${authority.local}:${authority.shared}:${authority.exact}"
                         if(!ArtworkDeletionSuggestionPolicy.eligible(score,threshold,samples,0,0,true))continue
                     } else {
-                        // A corrupt current signed claim must be resolved. An
-                        // obsolete imported rating is not a current claim and
-                        // cannot prevent an independently supported suggestion.
-                        if(hasLocal&&local==null&&shared==null)continue
                         val suggestion=if(row.getString(10)?.matches(originalSha)==true)
                             retainedSuggestion(db,cursor,row.getString(1),checkNotNull(edition)) else null
                         if(suggestion!=null){
@@ -178,7 +169,7 @@ internal class FusionPreferenceReview(
                             score=suggestion.score
                             if(score>=threshold)continue
                             source="automatic"
-                            suggestionEvidence=suggestion.evidence
+                            suggestionEvidence=suggestion.evidence+":owner:${authority.decision?.observedAt}:${authority.local}:${authority.shared}:${authority.exact}"
                             item["automatic_score"]=score
                             item["automatic_base_score"]=suggestion.base
                             item["visual_model_confidence"]=suggestion.visualConfidence

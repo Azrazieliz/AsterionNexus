@@ -25,7 +25,7 @@ internal object NexusLorePolicy {
             val source=line.substringBefore("=>").trim()
             val target=line.substringAfter("=>","").trim()
             require(source.isNotBlank()&&target.isNotBlank()&&source.length<=512&&target.length<=512){"Use one source => English entry per line"}
-            require(NexusTranslationQueue.hasCjk(source)){"Each source entry must contain original-language text"}
+            require(source.codePoints().anyMatch{Character.isLetter(it)}){"Each source entry must contain original-language wording"}
             require(!NexusTranslationQueue.hasCjk(target)){"Use English for the approved translation"}
             require(!result.containsKey(source)){"Duplicate source entry: "+source}
             result[source]=target
@@ -41,6 +41,13 @@ internal object NexusLorePolicy {
     }
     fun occurrences(source:String,terms:Map<String,String>,accept:(Int,Int,String)->Unit){
         val occupied=java.util.BitSet()
+        val joinedScripts=setOf(Character.UnicodeScript.HAN,Character.UnicodeScript.HIRAGANA,
+            Character.UnicodeScript.KATAKANA,Character.UnicodeScript.HANGUL)
+        fun word(cp:Int)=Character.isLetterOrDigit(cp)||Character.getType(cp) in setOf(
+            Character.NON_SPACING_MARK.toInt(),Character.COMBINING_SPACING_MARK.toInt(),Character.ENCLOSING_MARK.toInt())
+        fun joins(edge:Int,neighbor:Int)=word(edge)&&word(neighbor)&&
+            Character.UnicodeScript.of(edge) !in joinedScripts&&Character.UnicodeScript.of(neighbor) !in joinedScripts
+
         for((term,target) in terms.entries.sortedByDescending{it.key.length}){
             require(term.isNotEmpty())
             var from=0
@@ -49,7 +56,9 @@ internal object NexusLorePolicy {
                 if(i<0)break
                 val end=i+term.length
                 val next=occupied.nextSetBit(i)
-                if(next<0 || next>=end){
+                val startsWord=i==0||!joins(term.codePointAt(0),source.codePointBefore(i))
+                val endsWord=end==source.length||!joins(term.codePointBefore(term.length),source.codePointAt(end))
+                if(startsWord&&endsWord&&(next<0 || next>=end)){
                     occupied.set(i,end)
                     accept(i,end,target)
                 }

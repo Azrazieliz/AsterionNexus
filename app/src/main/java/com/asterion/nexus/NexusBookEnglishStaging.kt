@@ -131,6 +131,20 @@ internal object NexusBookEnglishStaging {
             throw Incomplete("A source numerical literal is missing from the completed English wording")
         return checked
     }
+    /** Exact owner-approved full literal is usable in every script without
+     * loading or pretending to possess an unsupported source-language model.
+     * Never extrapolate a phrase from partial glossary matches.
+     */
+    internal fun approvedReadableLiteral(source:String,terms:Map<String,String>):String?{
+        val literal=source.trim()
+        val approved=terms[literal]?:return null
+        if(literal.isEmpty()||literal==approved)return null
+        val target=visibleTarget(literal,approved,terms)
+        val start=source.indexOf(literal);check(start>=0)
+        return source.substring(0,start)+target+source.substring(start+literal.length)
+    }
+    internal fun requireEnglishReadableLiteral(value:String,inline:String?=null,approved:Set<String> = emptySet())=
+        checkReadingAttribute(value,if(value.trim() in approved)null else inline,"en",null)
     private fun map(sourcePath:String,sourceSha:String,sourceBytes:Long,outputPath:String,outputSha:String,outputBytes:Long)=
         JSONObject().put("sourcePath",sourcePath).put("sourceSha256",sourceSha).put("sourceBytes",sourceBytes)
             .put("outputPath",outputPath).put("outputSha256",outputSha).put("outputBytes",outputBytes)
@@ -267,6 +281,13 @@ internal object NexusBookEnglishStaging {
         /** Accessibility/metadata labels are not narrative neighbors.
          * Translate their exact source wording with the same terminology
          * and English admission, without contaminating retained body context. */
+        fun approvedAttribute(text:String):String?{
+            val actual=approvedReadableLiteral(text,terms.terms)?:return null
+            active(stop)
+            translations=Math.incrementExact(translations);approvedTranslations=Math.incrementExact(approvedTranslations)
+            authority.observe(actual,null,"en",isolatedAtom=true)
+            return actual
+        }
         fun translateAttribute(text:String,lang:String,address:String,sourceAttestation:String?,inlineLanguage:String?):String{
             val oldPrior=prior;val oldEarlier=earlier;val oldLanguage=priorLanguage
             reset()
@@ -334,6 +355,7 @@ internal object NexusBookEnglishStaging {
                                  passages:Passages?,address:String):String{
         if(value.isBlank())return value
         if(unreadable(value))throw Incomplete("A readable attribute contains invalid source wording")
+        passages?.approvedAttribute(value)?.let{return it}
         if(!NexusTranslationQueue.hasCjk(value)){
             checkReadingAttribute(value,inline,attestedEdition,passages?.authority)
             return value
@@ -704,8 +726,7 @@ internal object NexusBookEnglishStaging {
                 if(description||fixed){
                     field(if(description)"svg-reading-description" else "svg-fixed-advance-text")
                     val script=NexusTranslationQueue.scriptEvidence(text)
-                    if(script.mixed)throw Incomplete("A readable SVG description combines incompatible source scripts")
-                    script.language?.let(scripts::add)
+                    if(!script.mixed)script.language?.let(scripts::add)
                     val literalOrdinal=occurrence++
                     val kind=if(description)"svg-description" else "svg-fixed-advance"
                     val actual=if(passages!=null)englishAttribute(text,owner?.language,edition,attestedEdition,passages,
@@ -847,8 +868,7 @@ internal object NexusBookEnglishStaging {
                             field("literal-reading-slot")
                             attrSource.observe(element,n,k,v)
                             val script=NexusTranslationQueue.scriptEvidence(v)
-                            if(script.mixed&&!ordinary)throw Incomplete("A readable attribute combines incompatible source scripts")
-                            script.language?.let(scripts::add)
+                            if(!script.mixed)script.language?.let(scripts::add)
                             val declared=stack.lastOrNull()?.language
                             val actual=when{
                                 passages!=null->englishAttribute(v,declared,edition,attestedEdition,passages,
@@ -873,11 +893,22 @@ internal object NexusBookEnglishStaging {
                                 "svg"->stack.none{it.local in setOf("metadata","script","style")}
                                 else->true
                             }
+                            val translatedSvgScope=extension=="svg"&&(name.lowercase(Locale.ROOT) in setOf("title","desc")||fixedSvgText)
                             val value=if((scopedLanguage||translatedAttribute)&&(passages!=null||transform!=null)&&k=="lang"&&(n.isBlank()||n=="http://www.w3.org/XML/1998/namespace")&&
-                                (if(ordinary)NexusEpubLanguage.unspecified(v)||NexusEpubLanguage.matches(v,checkNotNull(edition)) else language(v) in supported)){
+                                (if(ordinary)NexusEpubLanguage.unspecified(v)||NexusEpubLanguage.matches(v,checkNotNull(edition)) else
+                                    language(v) in supported||(translatedAttribute||translatedSvgScope)&&language(v) !in setOf(null,"mul","en"))){
                                 if(v!="en")changed=true;"en"
                             }else attributeValues[n to k]?:v
                             writer.attribute(n,k,value)
+                        }
+                        // The source-language tag may be inherited from a
+                        // foreign edition rather than present on this exact
+                        // translated literal. Mark the local output only;
+                        // ordinary private drafts never relabel unrelated
+                        // content from a different selected language.
+                        if(!ordinary&&passages!=null&&lang==null&&language(stack.lastOrNull()?.language.orEmpty()) !in setOf(null,"en","mul")&&
+                            (translatedAttribute||extension=="svg"&&(name.lowercase(Locale.ROOT) in setOf("title","desc")||fixedSvgText))){
+                            writer.attribute("http://www.w3.org/XML/1998/namespace","lang","en");changed=true
                         }
                     }
                 }
@@ -966,14 +997,17 @@ internal object NexusBookEnglishStaging {
     /** Reopen an independently issued ordinary English EPUB, including its
      * actual Reader spine, navigation and every supported readable member.
      * This never invokes the translator or represents owner acceptance. */
-    internal fun verifyEnglishEpub(c:Context,file:File,stop:()->Boolean):Int{
+    internal fun verifyEnglishEpub(c:Context,file:File,stop:()->Boolean):Int=
+        verifyEnglishEpub(c,file,stop,emptySet())
+    internal fun verifyEnglishEpub(c:Context,file:File,stop:()->Boolean,approved:Set<String>):Int{
         NexusZipExtraction.openPaged(c,file){stop()}.use{archive->
             NexusEpubPagePlan.open(c,file,archive.roster,true,stop,repeatedSpine=true).use{plan->
                 var readable=0L
+                val actual=if(approved.isEmpty())null else NexusEnglishAuthority.Ledger(approved,NexusLatinLanguageLearning.verifier(c))
                 for(i in 0 until plan.count){
                     active(stop);val entry=plan.part(i);val sha=archive.proveOne(entry){stop()}
-                    val observed=if(entry.path().substringAfterLast('.').equals("svg",true))
-                        exactEpubInput(archive,entry,sha,stop).use{streamedEnglish(it,entry.originalPath(),stop)}
+                    val observed=if(actual!=null||entry.path().substringAfterLast('.').equals("svg",true))
+                        exactEpubInput(archive,entry,sha,stop).use{streamedEnglish(it,entry.originalPath(),stop,actual,"en")}
                     else if(entry.length()<=2L*1024*1024)
                         markup(strictUtf8(pagedMarkupBytes(archive,entry,sha,stop)),entry.originalPath(),"en",null,stop).bodyLatin.toLong()
                     else exactEpubInput(archive,entry,sha,stop).use{streamedEnglish(it,entry.originalPath(),stop)}
@@ -986,8 +1020,8 @@ internal object NexusBookEnglishStaging {
                         active(stop);val name=plan.spineMember(i)
                         if(reader.chapterMember(i)!=name||NexusTranslationQueue.hasCjk(reader.chapterTitle(i)))
                             throw Incomplete("The actual English reading navigation is unresolved")
-                        if(reader.chapterBytes(i)<=2L*1024*1024)markup(reader.chapter(i).getString("html"),name,"en",null,stop)
-                        else reader.chapterStream(i).use{streamedEnglish(it,name,stop)}
+                        if(actual==null&&reader.chapterBytes(i)<=2L*1024*1024)markup(reader.chapter(i).getString("html"),name,"en",null,stop)
+                        else reader.chapterStream(i).use{streamedEnglish(it,name,stop,actual,"en")}
                     }
                     return plan.readerSpineCount
                 }
@@ -1006,6 +1040,18 @@ internal object NexusBookEnglishStaging {
                 while(true){active(stop);val n=read(block);if(n<0)break;if(n==0)throw IOException("Verified EPUB member made no progress")}
             }}finally{super.close()}
         }
+    }
+    /** Independently re-open either retained literal digest codec from
+     * the actual paged output roster, without a whole ZIP directory in heap. */
+    internal fun verifyOrdinaryAttributeDigest(session:NexusZipExtraction.PagedSession,entry:NexusZipExtraction.PagedEntry,
+                                                expected:String,stop:()->Boolean):String?{
+        val sha=session.proveOne(entry){stop()}
+        val streamed=try{exactEpubInput(session,entry,sha,stop).use{
+            ordinaryStreamInspect(it,entry.originalPath(),null,stop,true).attributeDigest
+        }}catch(e:InterruptedIOException){throw e}catch(e:InterruptedException){throw e}catch(_:Exception){null}
+        if(streamed==expected)return streamed
+        return NexusEpubReadback.inspect(strictUtf8(pagedMarkupBytes(session,entry,sha,stop)),
+            stop=stop,readingAttributes=true).attributeDigest
     }
     private fun pagedMarkupBytes(session:NexusZipExtraction.PagedSession,entry:NexusZipExtraction.PagedEntry,sha:String,
                                  stop:()->Boolean):ByteArray{

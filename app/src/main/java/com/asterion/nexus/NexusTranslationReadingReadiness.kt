@@ -107,13 +107,44 @@ internal object NexusTranslationReadingReadiness {
         if(file.length()!=draft.length||file.inputStream().use{NexusTranslationCheckpoint.sha(it,stop)}!=draft.sha256)
             throw IOException("The exact translated draft changed")
         val terms=NexusLoreStore(c).snapshot(w.source)
-        var passages=0L
+        var passages=0L;var attributeParts=0L;var changedAttributeParts=0L
+        val approved=terms.terms.values.map(String::trim).toSet()
+        val observedWordMembers=hashSetOf<String>()
         NexusTranslationQueue.DB(c).use{helper->
             val db=helper.readableDatabase;val run=NexusProseReview.run(w.source,w.revision)
             val expected=db.rawQuery("""SELECT passages FROM prose_editions WHERE run=? AND draft=? AND source_sha=? AND revision=?
                     AND language=? AND mime=? AND policy=? AND parts=?""",
                 arrayOf(run,w.draft,w.source,w.revision,w.language,w.mime,terms.policy,w.total.toString())).use{r->check(r.moveToFirst());r.getLong(0)}
-            check(expected>0&&db.rawQuery("SELECT COUNT(*),MIN(part),MAX(part),SUM(count) FROM prose_parts WHERE run=?",arrayOf(run)).use{r->
+            db.rawQuery("""SELECT a.member,a.source_digest,a.target_digest,a.changed FROM prose_epub_attributes a
+                    JOIN prose_parts p ON p.run=a.run AND p.part=a.part WHERE a.run=? ORDER BY a.part""",arrayOf(run)).use{rows->
+                fun visit(read:(String,String)->String?){
+                    while(rows.moveToNext()){
+                        active(stop);val name=rows.getString(0);val source=rows.getString(1);val target=rows.getString(2)
+                        val changed=rows.getInt(3)==1
+                        NexusEpubReadableAttributes.Receipt(source,target,changed)
+                        check(read(name,target)==target){"Independently reopened readable attribute wording differs from its exact production receipt"}
+                        attributeParts=Math.incrementExact(attributeParts)
+                        if(changed)changedAttributeParts=Math.incrementExact(changedAttributeParts)
+                    }
+                }
+                if(rows.count>0)when(draft.mime){
+                    "application/epub+zip"->NexusZipExtraction.openPaged(c,file){stop()}.use{archive->
+                        visit{name,target->
+                            val member=archive.roster.find(name)?:throw NexusBookEnglishStaging.Incomplete("Missing exact reading attribute member")
+                            NexusBookEnglishStaging.verifyOrdinaryAttributeDigest(archive,member,target,stop)
+                        }
+                    }
+                    NexusDocxEdition.MIME->ZipFile(file).use{zip->
+                        visit{name,_->
+                            check(observedWordMembers.add(name)){"Duplicate Word reading attribute member"}
+                            val member=zip.getEntry(name)?:throw NexusBookEnglishStaging.Incomplete("Missing exact Word reading attribute member")
+                            zip.getInputStream(member).use{NexusWordReadableAttributes.verifyEnglish(it,stop,w.language,approved)}
+                        }
+                    }
+                    else->error("Unrecognized readable attribute edition")
+                }
+            }
+            check((expected>0||changedAttributeParts>0)&&db.rawQuery("SELECT COUNT(*),MIN(part),MAX(part),SUM(count) FROM prose_parts WHERE run=?",arrayOf(run)).use{r->
                 r.moveToFirst()&&r.getInt(0)==w.total&&r.getInt(1)==0&&r.getInt(2)==w.total-1&&r.getLong(3)==expected})
             db.rawQuery("SELECT part,sequence,member,address,original,english FROM prose_segments WHERE run=? ORDER BY part,sequence",arrayOf(run)).use{r->
                 while(r.moveToNext()){
@@ -125,7 +156,7 @@ internal object NexusTranslationReadingReadiness {
             check(passages==expected)
         }
         val units=when(draft.mime){
-            "application/epub+zip"->NexusBookEnglishStaging.verifyEnglishEpub(c,file,stop)
+            "application/epub+zip"->NexusBookEnglishStaging.verifyEnglishEpub(c,file,stop,approved)
             "text/plain"->{
                 var body=false
                 BufferedReader(InputStreamReader(file.inputStream(),Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
@@ -144,24 +175,25 @@ internal object NexusTranslationReadingReadiness {
                 w.total
             }
             NexusDocxEdition.MIME->{
-                // Independent textual readback of Word's actual body and
-                // textual header/footer parts; no claim about rendered Word geometry.
+                // Current attribute receipts already independently checked
+                // their complete XML parts above. Historical editions still
+                // get full streaming textual and literal accessibility
+                // verification, never a document-sized DOM or truncation.
                 ZipFile(file).use{zip->
                     val body=zip.getEntry("word/document.xml")?:throw NexusBookEnglishStaging.Incomplete("The English Word body is missing")
-                    val rows=zip.entries().toList().filter{it.name==body.name||it.name.matches(Regex("word/(header|footer)[0-9]+[.]xml"))}
-                    for(entry in rows){
-                        active(stop);val free=Runtime.getRuntime().let{it.maxMemory()-(it.totalMemory()-it.freeMemory())}
-                        if(entry.size !in 0..minOf(Int.MAX_VALUE.toLong(),free/12))throw InterruptedIOException("Waiting for Word markup memory")
-                        val xml=zip.getInputStream(entry).use{it.readBytes().toString(Charsets.UTF_8)}
-                        val doc=Jsoup.parse(xml,"",Parser.xmlParser())
-                        if(doc.getAllElements().filter{it.nodeName().substringAfter(':')=="t"}.any{NexusTranslationQueue.hasCjk(it.text())})
-                            throw NexusBookEnglishStaging.Incomplete("Untranslated Word body or header/footer text remains")
+                    val members=zip.entries()
+                    while(members.hasMoreElements()){
+                        active(stop);val entry=members.nextElement()
+                        if((entry.name==body.name||entry.name.matches(Regex("word/(header[0-9]+|footer[0-9]+|footnotes|endnotes|comments)[.]xml")))&&
+                            entry.name !in observedWordMembers)
+                            zip.getInputStream(entry).use{NexusWordReadableAttributes.verifyEnglish(it,stop,w.language,approved)}
                     }
                 };w.total
             }
             else->throw NexusBookEnglishStaging.Incomplete("No independent English reading adapter exists for the issued format")
         }
-        return proof(w,units,JSONObject().put("validatedPassages",passages).put("outputBytes",draft.length).put("policy",terms.policy))
+        return proof(w,units,JSONObject().put("validatedPassages",passages).put("validatedAttributeParts",attributeParts)
+            .put("changedAttributeParts",changedAttributeParts).put("outputBytes",draft.length).put("policy",terms.policy))
     }
 
     /** A native page check uses the exact original page, the actual sealed

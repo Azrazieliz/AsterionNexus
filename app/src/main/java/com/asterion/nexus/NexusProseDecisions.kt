@@ -122,8 +122,7 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
         val original=NexusTranslationCopies.selected(app,selected)
         check(original.locationId==request.location && original.sha256==sha)
         if(stop())throw InterruptedException()
-        if(selected.getQueryParameter("localPin")=="1")check(registry.verifyOriginal(original))
-        else NexusCloudRetention.requireProcessingSource(app,original)
+        NexusTranslationInput.verifyFinal(app,registry,original,stop)
         if(stop())throw InterruptedException()
         write { db ->
             check(source(db)==expected){"The passage, wording rules or selected original changed. Reopen it."}
@@ -578,9 +577,10 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
 internal object NexusEditionReadback {
     /** No materialized duplicate of a cloud book is needed for acceptance. */
     fun verify(app:Context,item: NexusRegistry.Item, stop: () -> Boolean) {
-        val uri = NexusLibraryProvider.uriForItem(app,item)
-        val input = app.contentResolver.openInputStream(uri) ?: error("Restore access to the selected edition.")
-        input.use{requireBytes(it,item,stop)}
+        // Exact selected local approval is sufficient for private
+        // readiness/acceptance, never for remote publication. The same
+        // final-source verifier fences the current pin and all actual bytes.
+        NexusTranslationInput.verifyFinal(app,NexusRegistry(app),item,stop)
     }
 
     fun requireBytes(input:java.io.InputStream,item:NexusRegistry.Item,stop:()->Boolean){

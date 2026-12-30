@@ -140,6 +140,10 @@ internal object NexusAutomaticRatingDeletion {
             for(event in registry.dueCloudRatingPolicyDirty(System.currentTimeMillis(),64)){
                 signal.throwIfCanceled();if(stop())return changed
                 if(event.md5.matches(Regex("[0-9a-f]{32}"))){
+                    // Independently queue the exact Core binding, if any,
+                    // before consuming its Registry event. Generic resolution
+                    // retains the non-Core path but cannot bypass Core Keep.
+                    com.ailm.android.runtime.StandaloneRuntime.enqueueCoreRatingPolicyCloud(c,event.account,event.fsId,event.bytes,event.modified,event.md5)
                     db.execSQL("""INSERT OR REPLACE INTO pending_cloud(account,object_id,bytes,modified,md5,retry_after)
                         VALUES(?,?,?,?,?,0)""",arrayOf(event.account,event.fsId,event.bytes,event.modified,event.md5))
                 }
@@ -205,7 +209,10 @@ internal object NexusAutomaticRatingDeletion {
                 val after=if(historical)state.after else state.cloudAfter?:"c:0"
                 val page=NexusFilePreferenceReview.page(c,scopes,threshold,after,signal,automatic=true)
                 for(sha in page.awaitingSources)db.execSQL("INSERT OR IGNORE INTO pending(sha,retry_after) VALUES(?,0)",arrayOf(sha))
-                for(work in page.awaitingCloud)retainCloud(db,work,0L)
+                for(work in page.awaitingCloud){
+                    com.ailm.android.runtime.StandaloneRuntime.enqueueCoreRatingPolicyCloud(c,work.account,work.id,work.bytes,work.modified,work.md5)
+                    retainCloud(db,work,0L)
+                }
                 for(row in page.rows){
                     signal.throwIfCanceled();if(stop())return changed
                     if(row.source.cloud==null)continue

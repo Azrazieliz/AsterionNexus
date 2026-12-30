@@ -32,7 +32,6 @@ internal object NexusCorpusSnapshots {
     private const val JOB=0x4e435031
     private const val MAX_SNAPSHOTS=64
     private const val MAX_OWNER_SNAPSHOTS=64
-    private const val MAX_SNAPSHOT_BYTES=4L*1024*1024*1024
     private val running=AtomicBoolean(false)
     data class Source(val ordinal:Long,val asset:JSONObject,val kind:String,val account:String,
                       val fsId:Long,val path:String,val md5:String,val locationId:Long)
@@ -333,7 +332,11 @@ internal object NexusCorpusSnapshots {
                     val n=P.utf8(raw).size
                     P.require(n<=256*1024-8192,"RESOURCE","An individual metadata record exceeds the v1 Binder page limit")
                     totalBytes=Math.addExact(totalBytes,n.toLong()+512)
-                    P.require(totalBytes<=MAX_SNAPSHOT_BYTES,"RESOURCE","Snapshot metadata storage budget exhausted")
+                    // The aggregate metadata observation is streamed into
+                    // the SQLite file. No arbitrary four-gigabyte population
+                    // limit; checked counters and actual free-space checks
+                    // prevent unbounded resource consumption. A compatible
+                    // single v1 Binder row still has its genuine wire limit.
                     if((assetCount+taxonomyCount+migrationCount+changeCount)%128L==0L){
                         stopIfNeeded(c,state,stop)
                         P.require(temporary.parentFile!!.usableSpace>32L*1024*1024,"RESOURCE","Insufficient phone storage for pinned metadata")

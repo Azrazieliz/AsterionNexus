@@ -7926,6 +7926,24 @@ object StandaloneRuntime {
             current!=null && (this==current || (sha256==null && copy(sha256=current.sha256)==current))
     }
 
+    @Volatile private var nexusExactCloudRatingAuthority:((NexusRatingSource)->List<PersonalRating.Decision>)?=null
+    fun installNexusExactCloudRatingAuthority(reader:(NexusRatingSource)->List<PersonalRating.Decision>){
+        nexusExactCloudRatingAuthority=reader
+    }
+    private fun exactCloudRatingDecisions(source:NexusRatingSource):List<PersonalRating.Decision>?{
+        if(source.account==null)return emptyList()
+        if(source.remoteId==null||source.remoteId<=0||source.path.isNullOrBlank()||source.bytes==null||source.bytes<=0||
+            source.modified==null||source.modified<=0||source.checksum?.matches(Regex("[0-9a-fA-F]{32}"))!=true)return null
+        return nexusExactCloudRatingAuthority?.invoke(source)
+    }
+    private fun coreCurrentOwnerAuthority(db:SQLiteDatabase,image:Int,source:NexusRatingSource,
+                                           shared:CorePreferenceEvidence.OwnerJudgement?):ArtworkPolicyRatingAuthority.Result?{
+        val exact=exactCloudRatingDecisions(source)?:return null
+        val profile=db.rawQuery("SELECT rating,metadata_json FROM fusion_image_profiles WHERE image_id=? AND source_uri=?",
+            arrayOf(image.toString(),source.uri)).use{r->if(r.moveToFirst())r.getInt(0) to JSONObject(r.getString(1).orEmpty().ifBlank{"{}"}) else null}
+        return ArtworkPolicyRatingAuthority.resolve(profile?.second,profile?.first,shared,exact)
+    }
+
     fun nexusRatingSource(imageId:Int):NexusRatingSource? {
         ensureInitialized()
         return readNexusRatingSource(database.readableDatabase,imageId)
@@ -8156,6 +8174,42 @@ object StandaloneRuntime {
             AND b.account=? AND b.remote_id=? AND b.path=? AND i.size_bytes=? AND COALESCE(i.modified_at_ms,i.last_modified_ms)=?
             AND LOWER(b.checksum)=? LIMIT 1""",arrayOf(sha,account,objectId.toString(),path,bytes.toString(),modified.toString(),md5)).use{it.moveToFirst()}
     }
+    /** Even before an original is fingerprinted, an exact provider-bound
+     * Core row must not be deleted by the generic route around its Keep,
+     * conflict and explicit owner authority. Unrelated SHA aliases are not
+     * considered Core by this lookup. */
+    fun hasExactCoreCloudRatingBinding(context:Context,account:String,objectId:Long,path:String,bytes:Long,modified:Long,md5:String):Boolean{
+        val db=libraryDatabase(context).readableDatabase
+        return db.rawQuery("""SELECT 1 FROM images i JOIN nexus_artwork_catalog_bindings b ON b.image_id=i.image_id
+            WHERE i.active=1 AND b.account=? AND b.remote_id=? AND b.path=? AND i.size_bytes=?
+            AND COALESCE(i.modified_at_ms,i.last_modified_ms)=? AND lower(b.checksum)=? LIMIT 1""",
+            arrayOf(account,objectId.toString(),path,bytes.toString(),modified.toString(),md5)).use{it.moveToFirst()}
+    }
+    /** Transfer one exact Registry dirty event before its acknowledgement.
+     * Queue only the current Core source identity and its derived projection.
+     * If fingerprinting is still pending, its existing completion trigger
+     * later requeues the projection with the same actual exact authority. */
+    fun enqueueCoreRatingPolicyCloud(context:Context,account:String,objectId:Long,bytes:Long,modified:Long,md5:String):Boolean{
+        if(objectId<=0||bytes<=0||modified<=0||!md5.matches(Regex("[0-9a-f]{32}")))return false
+        val db=libraryDatabase(context).writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            db.execSQL("""CREATE TABLE IF NOT EXISTS core_auto_rating_pending(
+                sequence INTEGER PRIMARY KEY AUTOINCREMENT,image_id INTEGER NOT NULL UNIQUE,retry_after INTEGER NOT NULL DEFAULT 0)""")
+            db.execSQL("CREATE INDEX IF NOT EXISTS core_auto_rating_due ON core_auto_rating_pending(retry_after,sequence)")
+            val image=db.rawQuery("""SELECT i.image_id FROM images i JOIN nexus_artwork_catalog_bindings b ON b.image_id=i.image_id
+                WHERE i.active=1 AND b.account=? AND b.remote_id=? AND i.size_bytes=? AND COALESCE(i.modified_at_ms,i.last_modified_ms)=?
+                AND lower(b.checksum)=? LIMIT 1""",
+                arrayOf(account,objectId.toString(),bytes.toString(),modified.toString(),md5)).use{r->if(r.moveToFirst())r.getInt(0)else null}
+            if(image!=null){
+                db.delete("core_auto_rating_pending","image_id=?",arrayOf(image.toString()))
+                db.execSQL("INSERT INTO core_auto_rating_pending(image_id,retry_after) VALUES(?,0)",arrayOf(image))
+                CorePreferenceEvidence.queueCandidate(db,image)
+            }
+            db.setTransactionSuccessful()
+            return image!=null
+        }finally{db.endTransaction()}
+    }
     fun coreRatingPolicyHashes(context:Context,after:String,threshold:Int,limit:Int):List<String>{
         val db=libraryDatabase(context).readableDatabase
         return db.rawQuery("""SELECT DISTINCT sha FROM core_preference_candidates WHERE sha>?
@@ -8319,19 +8373,29 @@ object StandaloneRuntime {
             // common richer model is being migrated/qualified. Its output is
             // personal evidence, not the technical Analysis aesthetic value.
             val legacy=if(projection?.prediction!=null||uri==null)null else runCatching{personalEstimate(context,db,image,uri)}.getOrNull()
-            val manual=work?.let{port.ownerJudgement(it.sha)}
+            val candidateSource=work?.let{readNexusRatingSource(db,image)?.takeIf{pin->pin.uri==uri&&pin.sha256==work.sha}}
+            val owner=work?.let{port.ownerJudgement(it.sha)}
+            val authority=try{candidateSource?.let{coreCurrentOwnerAuthority(db,image,it,owner)}}catch(error:Exception){
+                Log.w("CorePreferenceEvidence","Exact rating authority retained for retry",error)
+                null
+            }
+            if(work!=null&&(candidateSource==null||authority==null)){
+                db.execSQL("UPDATE core_preference_recompute SET retry_after=? WHERE image_id=? AND token=?",
+                    arrayOf(System.currentTimeMillis()+60000,image,token));continue
+            }
             db.beginTransactionNonExclusive()
             try {
                 val again=uri?.let{preferenceWork(db,image,it)}
                 val currentToken=db.rawQuery("SELECT token FROM core_preference_recompute WHERE image_id=?",arrayOf(image.toString())).use{r->
                     if(r.moveToFirst())r.getLong(0)else null}
                 if(again!=work||currentToken!=token||projection!=null&&!port.projectionCurrent(projection)||
-                    work!=null&&port.ownerJudgement(work.sha)!=manual){db.setTransactionSuccessful();continue}
+                    work!=null&&(port.ownerJudgement(work.sha)!=owner||readNexusRatingSource(db,image)!=candidateSource||
+                        candidateSource!=null&&coreCurrentOwnerAuthority(db,image,candidateSource,owner)!=authority)){db.setTransactionSuccessful();continue}
                 db.delete("core_preference_candidate_terms","image_id=?",arrayOf(image.toString()))
                 if(work!=null&&projection!=null){
                     val p=projection.prediction?.takeIf{!it.provisional&&it.confidence>=0.5}
                     db.execSQL("INSERT OR REPLACE INTO core_preference_candidates(image_id,sha,domain,score,confidence,evidence_revision,owner_score) VALUES(?,?,?,?,?,?,?)",
-                        arrayOf(image,work.sha,projection.domain,p?.score?:legacy?.score,p?.confidence?:legacy?.visualConfidence?:0.0,p?.revision?:current,manual?.score))
+                        arrayOf(image,work.sha,projection.domain,p?.score?:legacy?.score,p?.confidence?:legacy?.visualConfidence?:0.0,p?.revision?:current,authority?.takeUnless{it.conflicted}?.decision?.score?.let(PersonalRating::value)))
                     for(term in projection.terms)db.execSQL("INSERT OR IGNORE INTO core_preference_candidate_terms(image_id,domain,term) VALUES(?,?,?)",
                         arrayOf(image,projection.domain,term))
                 }else db.delete("core_preference_candidates","image_id=?",arrayOf(image.toString()))
@@ -8607,6 +8671,9 @@ object StandaloneRuntime {
             retainedOwnerJudgement={db,id,uri->
                 readNexusRatingSource(db,id)?.takeIf{it.uri==uri}?.sha256?.let{CorePreferenceEvidence.port?.ownerJudgement(it)}
             },
+            retainedExactOwnerDecisions={db,id,uri->
+                readNexusRatingSource(db,id)?.takeIf{it.uri==uri}?.let(::exactCloudRatingDecisions)
+            },
             suggestionRevision={
                 val selected=selectedArtworkRatingEdition() as? CoreOwnerArtworkAnalysis.Selection.Selected
                 "${CorePreferenceEvidence.port?.revision()}:${CorePreferenceEvidence.port?.predictionGeneration()}:${CorePreferenceEvidence.port?.calibrationRevision("artworks")}:${CorePreferenceEvidence.port?.calibrationRevision("cosplays")}:${personalLearner(appContext).revision()}:${legacy.revision()}:${selected?.let{nativeRatingLearner(appContext,it).revision()}}"
@@ -8617,13 +8684,13 @@ object StandaloneRuntime {
      * candidate index is only a search accelerator; final authority always
      * re-evaluates the actual original and latest independent owner evidence. */
     private data class AutomaticArtworkDiscard(val source:NexusRatingSource,val threshold:Int,
-        val local:PersonalRating.Decision?,val owner:CorePreferenceEvidence.OwnerJudgement?,
+        val authority:ArtworkPolicyRatingAuthority.Result,
         val work:CorePreferenceEvidence.Work?,val prediction:CorePreferenceEvidence.Prediction?,
         val generation:String,val calibration:Long,val score:Int) {
         fun proof():String = JSONObject().put("schema","asterion.auto-rating-artwork/1")
             .put("sha256",source.sha256).put("score",score).put("threshold",threshold)
             .put("source",if(prediction==null)"owner" else "prediction")
-            .put("ownerTime",maxOf(local?.observedAt?:0L,owner?.observedAt?:0L))
+            .put("ownerTime",authority.decision?.observedAt?:0L)
             .put("predictionRevision",prediction?.revision?:JSONObject.NULL)
             .put("confidence",prediction?.displayedConfidence?:JSONObject.NULL)
             .put("calibrationRevision",calibration).put("model",generation).toString()
@@ -8642,35 +8709,25 @@ object StandaloneRuntime {
         // An actual Keep is an owner exception to automation. Preserve old
         // dismissals conservatively rather than risking a deleted exception.
         if(db.rawQuery("SELECT 1 FROM fusion_low_rating_kept WHERE image_id=?",arrayOf(image.toString())).use{it.moveToFirst()})return null
-        data class Profile(val rating:Int,val raw:String)
-        fun profile()=db.rawQuery("SELECT rating,metadata_json FROM fusion_image_profiles WHERE image_id=? AND source_uri=?",
-            arrayOf(image.toString(),source.uri)).use{r->if(r.moveToFirst())Profile(r.getInt(0),r.getString(1).orEmpty())else null}
-        val saved=profile()
-        val metadata=saved?.let{JSONObject(it.raw.ifBlank{"{}"})}
-        val local=metadata?.let{ArtworkAutomaticEvidence.currentOwnerDecision(it,saved!!.rating)}
-        // Malformed current signed ratings and source replacements require
-        // clarification, not substitution with a low prediction.
-        if(metadata!=null&&ArtworkAutomaticEvidence.hasCurrentOwnerScale(metadata)&&
-            (metadata.optBoolean(ArtworkAutomaticEvidence.REAPPROVAL,false)||
-                metadata.optBoolean("precision_overall_set",false)&&local==null))return null
         val owner=port.ownerJudgement(sha)
-        if(owner?.score!=null&&!PersonalRating.isScore(owner.score))return null
-        if(local!=null&&owner!=null&&local.observedAt==owner.observedAt&&PersonalRating.value(local.score)!=owner.score)return null
-        val score=if(owner!=null&&(local==null||owner.observedAt>=local.observedAt))owner.score else local?.score?.let(PersonalRating::value)
+        val authority=coreCurrentOwnerAuthority(db,image,source,owner)?:return null
+        if(authority.conflicted)return null
+        val score=authority.decision?.score?.let(PersonalRating::value)
         val generation=port.predictionGeneration()
         val work=if(score==null)preferenceWork(db,image,source.uri)?.takeIf{it.sha==sha}?:return null else null
         val domain=if(work?.category=="cosplay")"cosplays" else "artworks"
         val calibration=if(work!=null)port.calibrationRevision(domain)else 0L
         val prediction=if(work!=null)port.prediction(work)?.takeIf{
-            !it.provisional&&PersonalRating.isScore(it.score)&&it.confidence.isFinite()&&
-                it.confidence>=0.5&&it.displayedConfidence.isFinite()&&it.displayedConfidence>=0.5
+            !it.provisional&&PersonalRating.isScore(it.score)&&it.examples>0&&it.confidence.isFinite()&&
+                it.confidence in 0.5..1.0&&it.displayedConfidence.isFinite()&&it.displayedConfidence in 0.5..1.0
         }?:return null else null
         val effective=score?:prediction?.score?:return null
-        if(effective>=threshold||readNexusRatingSource(db,image)!=source||profile()!=saved||
+        if(effective>=threshold||readNexusRatingSource(db,image)!=source||
+            coreCurrentOwnerAuthority(db,image,source,port.ownerJudgement(sha))!=authority||
             port.ownerJudgement(sha)!=owner||port.predictionGeneration()!=generation||
             work!=null&&(preferenceWork(db,image,source.uri)!=work||port.calibrationRevision(domain)!=calibration)||
             db.rawQuery("SELECT 1 FROM fusion_low_rating_kept WHERE image_id=?",arrayOf(image.toString())).use{it.moveToFirst()})return null
-        return AutomaticArtworkDiscard(source,threshold,local,owner,work,prediction,generation,calibration,effective)
+        return AutomaticArtworkDiscard(source,threshold,authority,work,prediction,generation,calibration,effective)
     }
 
     /** Ordinary Core catalogue maintenance. Initial/changed policy coverage
@@ -8712,7 +8769,7 @@ object StandaloneRuntime {
         val scopeKey=accounts.sorted().joinToString(",")
         val port=CorePreferenceEvidence.port?:return LibraryDuplicateSlice(false)
         val policy="$threshold:$scopeKey:"
-        val currentBasis=policy+"${port.predictionGeneration()}:${port.calibrationRevision("artworks")}:${port.calibrationRevision("cosplays")}"
+        val currentBasis=policy+"${port.predictionGeneration()}:${port.calibrationRevision("artworks")}:${port.calibrationRevision("cosplays")}:exact-owner/3"
         val savedBasis=state.getString("basis","").orEmpty()
         val savedAfter=state.getInt("after",0)
         // Model/calibration changes cannot rewind an unfinished sweep.
@@ -8724,7 +8781,26 @@ object StandaloneRuntime {
         fun live()=keepGoing()&&PersonalRatingReviewThreshold.read(context)==threshold&&SystemClock.elapsedRealtime()<deadline
         fun save(cursor:Int){check(state.edit().putString("basis",basis).putInt("after",cursor).commit())}
         fun candidate(image:Int):Boolean {
-            val candidate=synchronized(ratingEditLock){currentAutomaticArtworkDiscard(context,image,threshold)}?:return true
+            val candidate=synchronized(ratingEditLock){currentAutomaticArtworkDiscard(context,image,threshold)}
+            if(candidate==null){
+                // A direct owner rating can arrive before Core has a current
+                // fingerprint, or while its account/scope is temporarily
+                // unavailable. Do not acknowledge that exact work as done.
+                // Ordinary fingerprint preparation will supply the missing
+                // original proof; meanwhile no generic bypass/deletion.
+                val pin=readNexusRatingSource(db,image)
+                if(pin==null){
+                    val retained=db.rawQuery("""SELECT 1 FROM images i JOIN nexus_artwork_catalog_bindings b ON b.image_id=i.image_id
+                        WHERE i.image_id=? AND i.active=1 AND b.remote_id>0""",arrayOf(image.toString())).use{it.moveToFirst()}
+                    return !retained
+                }
+                if(pin.sha256==null&&pin.account!=null){
+                    val authority=coreCurrentOwnerAuthority(db,image,pin,null)?:return false
+                    val explicit=authority.decision?.score?.let(PersonalRating::value)
+                    if(!authority.conflicted&&explicit!=null&&explicit<threshold)return false
+                }
+                return true
+            }
             if(candidate.source.account?.let(accounts::contains)!=true||!live())return false
             return delete(candidate.source,candidate.proof()){
                 keepGoing()&&synchronized(ratingEditLock){currentAutomaticArtworkDiscard(context,image,threshold)==candidate}

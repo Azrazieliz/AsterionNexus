@@ -176,6 +176,22 @@ public final class SeekableZip implements Closeable {
         List<ZipEntry> rows=page("image_order",index,1);
         if(rows.size()!=1)throw new IOException("Image member unavailable");return rows.get(0);
     }
+    public record CoverCandidate(long ordinal,ZipEntry member){}
+    /** Actual reader natural ordering, with named covers queried first.
+     * The page is only a working window; there is no candidate count/size
+     * ceiling and no in-memory list of the archive's image roster. */
+    public synchronized List<CoverCandidate> coverCandidates(long after,int limit,boolean named)throws IOException{
+        if(disk==null||closed||after<0||limit<1||limit>256)throw new IOException("Invalid archive preview directory page");
+        List<CoverCandidate> result=new ArrayList<>(limit);
+        try(Cursor c=disk.rawQuery("SELECT e.name,e.local_off,e.packed,e.unpacked,e.flags,e.method,e.crc,p.pos FROM image_order p "+
+            "JOIN entry e ON e.id=p.entry WHERE p.pos>? AND (instr(e.folded,'cover')>0)=? "+
+            "AND (e.folded LIKE '%.jpg' OR e.folded LIKE '%.jpeg' OR e.folded LIKE '%.png' OR e.folded LIKE '%.webp' OR "+
+            "e.folded LIKE '%.gif' OR e.folded LIKE '%.avif' OR e.folded LIKE '%.bmp') ORDER BY p.pos LIMIT ?",
+            new String[]{Long.toString(after),named?"1":"0",Integer.toString(limit)})){
+            while(c.moveToNext())result.add(new CoverCandidate(c.getLong(7),diskRecord(c).entry));
+        }
+        return result;
+    }
     private List<ZipEntry> page(String table,long start,int limit)throws IOException{
         if(disk==null||closed||start<0||limit<1||limit>256)throw new IOException("Invalid archive page");
         List<ZipEntry> result=new ArrayList<>(limit);

@@ -847,6 +847,7 @@ class NexusTranslationQueue(context:Context){
 
     private fun translatedAttribute(value:String,declared:String?,p:Work,engine:NexusMarianEngine,
                                     memory:NexusLoreStore.Snapshot,stop:()->Boolean):String{
+        NexusBookEnglishStaging.approvedReadableLiteral(value,memory.terms)?.let{return it}
         if(!hasCjk(value))return value
         require(declared==null||!NexusEpubLanguage.mixedDeclaration(declared)){"Mixed readable attribute source language"}
         if(declared!=null&&!NexusEpubLanguage.unspecified(declared)&&!NexusEpubLanguage.matches(declared,p.language))return value
@@ -1380,7 +1381,8 @@ class NexusTranslationQueue(context:Context){
                     NexusDocxEdition.MIME->slice.input.file(app,registry,item,shouldStop){file->
                         NexusDocxEdition.step(file,work,current.next,job.sha,revision,shouldStop,
                             ::passage,::checkpoint,review::begin,review::seal,review::wordBlock,
-                            {value,declared->translatedAttribute(value,declared,current,engine,memory,shouldStop)},review::recordAttributes)?.also{
+                            {value,declared->translatedAttribute(value,declared,current,engine,memory,shouldStop)},review::recordAttributes,
+                            {value->hasCjk(value)||NexusBookEnglishStaging.approvedReadableLiteral(value,memory.terms)!=null})?.also{
                             NexusDocxEdition.verifyBody(it,review,shouldStop)
                         }
                     }

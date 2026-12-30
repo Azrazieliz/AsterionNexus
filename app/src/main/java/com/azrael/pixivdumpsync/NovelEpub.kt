@@ -118,7 +118,36 @@ object NovelEpubParser {
         }
         return found.values.map{it.first}.sortedWith(compareBy<NovelChapter>{it.number}.thenBy{it.url})
     }
-    fun nextIndex(doc:Document,source:String,visited:Set<String>):String?{
+    internal data class IndexCoverage(val expected:Long?,val declaredFull:Boolean)
+    /** Exact declared count is not the maximum printed chapter number.
+     * Fractional chapters, prologues and differently numbered publishers
+     * make the latter an unsuitable completeness proof. */
+    internal fun indexCoverage(doc:Document,source:String):IndexCoverage{
+        require(indexAddress(source,doc.location()))
+        val scope=doc.select("#chapter-list,.chapter-list,.chapter-list-container,.novel-chapters,#chapters,.chapters-list")
+            .filter{region->region.closest(NON_CHAPTER)==null&&region.select("a[href]").any{a->
+                a.closest(NON_CHAPTER)==null&&chapterAddress(source,a.absUrl("href"))
+            }}
+        val counts=linkedSetOf<Long>()
+        val exactCount=Regex("(?i)(?:\\btotal\\s+chapters?\\s*[:=]?\\s*([0-9][0-9,]*)\\b|\\b([0-9][0-9,]*)\\s+total\\s+chapters?\\b)")
+        val evidence=(scope+scope.mapNotNull{it.parent()}).distinct()
+        for(region in evidence){
+            for(key in listOf("data-total-chapters","data-chapter-count"))if(region.hasAttr(key))
+                counts+=region.attr(key).trim().toLongOrNull()?:error("Publisher chapter count cannot be interpreted")
+            // Restrict visible labelled totals to the roster's own heading
+            // or metadata, not all story text or a recommendation sidebar.
+            val labels=region.children().filter{it.closest(NON_CHAPTER)==null&&
+                (it.normalName() in setOf("h1","h2","h3","h4","legend","summary")||it.hasClass("chapter-count")||it.hasClass("total-chapters"))}
+            for(label in labels)for(match in exactCount.findAll(label.text())){
+                val value=match.groupValues[1].ifBlank{match.groupValues[2]}.replace(",","")
+                counts+=value.toLongOrNull()?:error("Invalid publisher chapter count")
+            }
+        }
+        require(counts.size<=1&&counts.all{it>0}){"Conflicting publisher chapter totals"}
+        val full=scope.any{it.attr("data-complete-inventory").equals("true",true)||it.attr("data-all-chapters").equals("true",true)}
+        return IndexCoverage(counts.singleOrNull(),full)
+    }
+    internal fun indexContinuation(doc:Document,source:String,visited:Set<String>):AdaptiveProviderEngine.Continuation{
         check(indexAddress(source,doc.location())){"The publisher returned another novel index"}
         // Use the existing exact-cursor checks: numeric gaps, competing Next
         // links and script-only load-more must not prove a complete book.
@@ -127,12 +156,13 @@ object NovelEpubParser {
             readerAddress(address)?.let{sameReaderHost(host,it.host)}==true
         },native=true)
         check(!proof.blocked){"The publisher’s chapter index continuation is incomplete; no EPUB was saved."}
-        val next=proof.address?:return null
-        check(indexAddress(source,next)&&visited.none{sameReaderPage(it,next)}){
+        val next=proof.address
+        if(next!=null)check(indexAddress(source,next)&&visited.none{sameReaderPage(it,next)}){
             "The publisher repeated or changed this novel’s index page; no EPUB was saved."
         }
-        return next
+        return proof
     }
+    fun nextIndex(doc:Document,source:String,visited:Set<String>):String?=indexContinuation(doc,source,visited).address
     /** Follow a provider's actual Next Chapter href rather than guessing IDs. */
     fun nextReader(doc:Document,source:String,current:String):String? {
         check(chapterAddress(source,current)&&sameReaderPage(current,doc.location())){

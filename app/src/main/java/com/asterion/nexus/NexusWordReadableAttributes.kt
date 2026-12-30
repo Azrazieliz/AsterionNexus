@@ -31,14 +31,16 @@ internal object NexusWordReadableAttributes {
         return owner.ns in drawing&&owner.name in setOf("docPr","cNvPr")&&a.ns.isEmpty()&&a.name in setOf("descr","title")
     }
     private data class Evidence(val structure:String,val source:String,val target:String,val changed:Boolean,val needsTranslation:Boolean)
-    private fun scan(input:InputStream,output:OutputStream?,stop:()->Boolean,translate:((String,String?)->String)?):Evidence{
+    private fun scan(input:InputStream,output:OutputStream?,stop:()->Boolean,translate:((String,String?)->String)?,
+                     needed:((String)->Boolean)?=null,requireEnglish:Boolean=false,
+                     selectedLanguage:String?=null,approved:Set<String> = emptySet()):Evidence{
         val parser=Xml.newPullParser()
         parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES,true);parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL,false)
         parser.setInput(input,null)
         val writer=output?.let{Xml.newSerializer().apply{setOutput(it,"UTF-8");startDocument("UTF-8",null)}}
         val shape=digest();val source=NexusEpubReadableAttributes.Proof();val target=NexusEpubReadableAttributes.Proof()
         val frames=ArrayList<Frame>();var pending:MessageDigest?=null;var ordinal=0L;var changed=false
-        var fields=0L;var uncertainField=false;var needsTranslation=false
+        var fields=0L;var uncertainField=false;var needsTranslation=false;var readingCarry=""
         fun field(value:String){
             val bytes=value.toByteArray(Charsets.UTF_8);shape.update(java.nio.ByteBuffer.allocate(8).putLong(bytes.size.toLong()).array());shape.update(bytes)
         }
@@ -82,7 +84,9 @@ internal object NexusWordReadableAttributes {
                         field("attr");field(a.ns);field(a.name);field(a.prefix)
                         val value=if(fields==0L&&!uncertainField&&literal(scope,parent,a)){
                             field("literal-reading-slot");source.observe(at,a.ns,a.name,a.value)
-                            if(NexusTranslationQueue.hasCjk(a.value))needsTranslation=true
+                            if(needed?.invoke(a.value)==true)needsTranslation=true
+                            if(requireEnglish)NexusBookEnglishStaging.requireEnglishReadableLiteral(a.value,
+                                scope.language?.takeUnless{NexusBookEnglishStaging.language(it)==selectedLanguage},approved)
                             val actual=translate?.invoke(a.value,scope.language)?:a.value
                             target.observe(at,a.ns,a.name,actual);if(actual!=a.value)changed=true
                             actual
@@ -94,11 +98,18 @@ internal object NexusWordReadableAttributes {
                 XmlPullParser.END_TAG->{
                     flush();field("end");field(parser.namespace.orEmpty());field(parser.name)
                     val scope=frames.removeAt(frames.lastIndex)
+                    if(requireEnglish&&scope.ns in word&&scope.name=="t")check(readingCarry.isEmpty()){"Incomplete Word reading scalar"}
                     check(scope.ns==parser.namespace.orEmpty()&&scope.name==parser.name){"Word metadata ancestry changed"}
                     writer?.endTag(scope.ns,scope.name)
                 }
                 XmlPullParser.TEXT,XmlPullParser.CDSECT,XmlPullParser.ENTITY_REF,XmlPullParser.IGNORABLE_WHITESPACE->{
                     val value=parser.text?:error("Unresolved Word metadata entity")
+                    if(requireEnglish&&frames.lastOrNull()?.let{it.ns in word&&it.name=="t"&&!it.excluded}==true){
+                        val combined=readingCarry+value
+                        val end=if(combined.lastOrNull()?.isHighSurrogate()==true)combined.length-1 else combined.length
+                        readingCarry=combined.substring(end)
+                        NexusBookEnglishStaging.requireEnglishReadableLiteral(combined.substring(0,end))
+                    }
                     text(value);writer?.text(value)
                 }
                 XmlPullParser.COMMENT->{flush();field("comment");field(parser.text.orEmpty());writer?.comment(parser.text.orEmpty())}
@@ -114,8 +125,10 @@ internal object NexusWordReadableAttributes {
         }
     }
     fun inspect(input:InputStream,stop:()->Boolean):String=scan(input,null,stop,null).source
-    fun rewrite(file:File,expectedSource:String,stop:()->Boolean,translate:(String,String?)->String):NexusEpubReadableAttributes.Receipt{
-        val original=file.inputStream().use{scan(it,null,stop,null)}
+    fun verifyEnglish(input:InputStream,stop:()->Boolean,selectedLanguage:String,approved:Set<String>):String=
+        scan(input,null,stop,null,requireEnglish=true,selectedLanguage=selectedLanguage,approved=approved).source
+    fun rewrite(file:File,expectedSource:String,stop:()->Boolean,needed:(String)->Boolean,translate:(String,String?)->String):NexusEpubReadableAttributes.Receipt{
+        val original=file.inputStream().use{scan(it,null,stop,null,needed)}
         check(original.source==expectedSource){"Word body rewrite altered an original accessibility literal"}
         if(!original.needsTranslation)return NexusEpubReadableAttributes.Receipt(original.source,original.source,false)
         val pending=File(file.parentFile,file.name+".reading-attributes")

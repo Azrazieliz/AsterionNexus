@@ -264,9 +264,14 @@ internal object NexusDocxEdition{
     }
     fun step(source:File,work:File,next:Int,sourceSha:String,model:String,stop:()->Boolean,
              translate:(String)->String,checkpoint:(Int,Int)->Unit,
+             begin:(Int,String)->Unit,seal:()->Unit,locate:(Block?)->Unit):File?=
+        step(source,work,next,sourceSha,model,stop,translate,checkpoint,begin,seal,locate,null,null,null)
+    fun step(source:File,work:File,next:Int,sourceSha:String,model:String,stop:()->Boolean,
+             translate:(String)->String,checkpoint:(Int,Int)->Unit,
              begin:(Int,String)->Unit,seal:()->Unit,locate:(Block?)->Unit,
-             translateAttribute:((String,String?)->String)?=null,
-             attributeReceipt:((NexusEpubReadableAttributes.Receipt)->Unit)?=null):File?{
+             translateAttribute:((String,String?)->String)?,
+             attributeReceipt:((NexusEpubReadableAttributes.Receipt)->Unit)?,
+             attributeNeeded:((String)->Boolean)?):File?{
         val plan=NexusZipExtraction.open(source){stop()}.use{it.plan}
         require(plan.files.none{it.path.startsWith("_xmlsignatures/",true)||it.path.endsWith("vbaProject.bin",true)}){"Signed or macro-enabled documents unsupported"}
         val selected=plan.files.filter{parts.matches(it.path)}
@@ -299,7 +304,7 @@ internal object NexusDocxEdition{
                 val attributes=translateAttribute?.let{transform->
                     val entry=zip.getEntry(part.originalPath)?:error("Missing original Word metadata member")
                     val expected=zip.getInputStream(entry).use{NexusWordReadableAttributes.inspect(it,stop)}
-                    NexusWordReadableAttributes.rewrite(file,expected,stop,transform).also{receipt->
+                    NexusWordReadableAttributes.rewrite(file,expected,stop,attributeNeeded?:{value->NexusTranslationQueue.hasCjk(value)},transform).also{receipt->
                         checkNotNull(attributeReceipt).invoke(receipt)
                     }
                 }

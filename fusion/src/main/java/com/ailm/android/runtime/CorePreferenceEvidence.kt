@@ -61,6 +61,9 @@ object CorePreferenceEvidence {
         // without treating the derived suggestion as owner evidence.
         db.execSQL("CREATE INDEX IF NOT EXISTS core_pref_alias_hash ON core_preference_candidates(sha)")
         db.execSQL("CREATE TABLE IF NOT EXISTS core_rating_policy_alias_dirty(sequence INTEGER PRIMARY KEY AUTOINCREMENT,sha TEXT NOT NULL UNIQUE)")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS core_auto_rating_pending(
+            sequence INTEGER PRIMARY KEY AUTOINCREMENT,image_id INTEGER NOT NULL UNIQUE,retry_after INTEGER NOT NULL DEFAULT 0)""")
+        db.execSQL("CREATE INDEX IF NOT EXISTS core_auto_rating_due ON core_auto_rating_pending(retry_after,sequence)")
         for(op in listOf("INSERT","UPDATE","DELETE")){
             val row=if(op=="DELETE")"OLD" else "NEW"
             val guard=if(op=="UPDATE")" WHEN OLD.sha IS NOT NEW.sha OR OLD.score IS NOT NEW.score OR OLD.owner_score IS NOT NEW.owner_score OR OLD.confidence IS NOT NEW.confidence OR OLD.evidence_revision IS NOT NEW.evidence_revision" else ""
