@@ -52,17 +52,13 @@ internal object NexusEpisodeSubtitleAssembly {
         val r=MediaExtractor()
         try{
             r.setDataSource(source.file.absolutePath)
-            val found=ArrayList<Embedded>();val languages=hashSetOf<String>()
+            val found=ArrayList<Embedded>()
             for(i in 0 until r.trackCount){
                 val f=r.getTrackFormat(i);val mime=f.getString(MediaFormat.KEY_MIME).orEmpty()
-                if(mime.startsWith("audio/")||mime.startsWith("video/"))continue
-                if(!plainTimedText(mime))throw IOException("Unsupported embedded subtitle/data track; original episodes retained.")
+                if(!plainTimedText(mime))continue
                 val language=NexusEpisodeLanguage.declared(f.getString(MediaFormat.KEY_LANGUAGE))
-                    ?:throw IOException("Embedded subtitle language is not independently specified.")
-                require(languages.add(language)){"Ambiguous same-language embedded subtitle variants"}
-                found.add(Embedded(source,i,language,mime))
+                if(language=="eng"||language=="en")found.add(Embedded(source,i,"eng",mime))
             }
-            require(found.size==source.otherTracks)
             return found
         }finally{r.release()}
     }
@@ -77,29 +73,25 @@ internal object NexusEpisodeSubtitleAssembly {
             if(remote==null){require(internal.isEmpty()){"Embedded subtitle assembly requires an exact publication folder"};continue}
             folders.add(remote.account to remote.path.substringBeforeLast('/').ifEmpty{"/"})
             val companions=FgVideoSubtitles.assemblyCompanions(c,remote.account,remote.path)
-            val keys=hashSetOf<String>()
             for(row in companions){
                 val mime=if(row.name.endsWith(".vtt",true))VTT_MIME else MIME
-                val key=FgVideoSubtitles.assemblyTextKey(remote.path,row.name,mime)
-                    ?:throw IOException("A subtitle companion needs an unsupported format or track mapping. Originals retained.")
-                check(keys.add("$key:$mime")){"Multiple subtitle tracks share one ambiguous language or version. Originals retained."}
+                val key=FgVideoSubtitles.assemblyTextKey(remote.path,row.name,mime)?:continue
+                if(key !in setOf("en","eng","ovest","en.embedded","eng.embedded"))continue
                 check(row.scope==remote.account&&row.size>0&&row.modified>0&&row.checksum!=null&&
-                    FgTeraboxDocumentsProvider.revisionForUri(row.uri())!=null){"Subtitle companion revision is not certified."}
+                    FgTeraboxDocumentsProvider.revisionForUri(row.uri())!=null){"English subtitle companion revision is not certified."}
                 all.add(Input(sha,remote.path,key,row,mime=mime))
             }
-            for(text in internal){
-                val key=text.language+".embedded"
-                check(keys.add("$key:$MIME")){"External and embedded subtitle editions cannot be distinguished safely."}
-                all.add(Input(sha,remote.path,key,null,text,remote.account))
-            }
+            for(text in internal)all.add(Input(sha,remote.path,"eng.embedded",null,text,remote.account))
         }
         if(all.isEmpty())return null
         val folder=folders.singleOrNull()?:throw IOException("Subtitle companions require one exact selected publication folder.")
-        // Preserve every discovered version. Never emit a language track
-        // presenting missing episodes as a complete subtitle edition.
-        if(all.groupBy{it.key to it.mime}.values.any{track->track.map{it.videoSha}!=ids})
-            throw IOException("A subtitle track does not cover every selected episode. Originals retained.")
-        return Plan(folder.first,folder.second,all)
+        // A single complete English rendition is wanted, preferably OVEST.
+        // An unrelated language/version cannot veto that rendition.
+        val complete=all.groupBy{it.key to it.mime}.values.filter{track->track.map{it.videoSha}==ids}
+        val chosen=complete.minByOrNull{track->when(track.first().key){
+            "ovest"->0;"en","eng"->1;else->2
+        }}?:throw IOException("No complete matching English subtitle rendition covers all selected episodes.")
+        return Plan(folder.first,folder.second,chosen)
     }
     /** Called before the renderer. Unknown inventories/unsupported companion
      * formats do not silently become a plain A/V-only assembly. */
@@ -211,7 +203,7 @@ internal object NexusEpisodeSubtitleAssembly {
         val origin:Long
         try{
             r.setDataSource(source.file.absolutePath)
-            r.selectTrack(source.videoTrack);source.audioTracks.forEach{r.selectTrack(it.index)}
+            r.selectTrack(source.videoTrack);source.audioTracks.firstOrNull()?.let{r.selectTrack(it.index)}
             require(r.sampleTrackIndex>=0){"Source presentation clock absent"}
             origin=r.sampleTime
         }finally{r.release()}
@@ -298,8 +290,7 @@ internal object NexusEpisodeSubtitleAssembly {
         check(proof.getString("state")=="INDEXED"&&NexusMediaOutputProof.read(proof).sha256()==output.sha256)
         NexusEpisodeJoinReview.requireLocations(proof,ids,ids.map{locations.getValue(it)},encoded)
         val internal=plan.inputs.filter{it.embedded!=null}.groupBy{it.videoSha}
-        if(internal.isNotEmpty()){
-            check(!encoded)
+        if(internal.isNotEmpty()&&!encoded){
             val rows=proof.getJSONArray("sources")
             for(i in 0 until rows.length()){
                 val row=rows.getJSONObject(i);val expected=internal[row.getString("sha256")]?.map{checkNotNull(it.embedded).track}?.toSet().orEmpty()
@@ -458,27 +449,15 @@ internal object NexusEpisodeSubtitleAssembly {
                     remote.fsId,remote.length,remote.sha256,remote.md5),stop)
         }
     }.getOrDefault(false)
-    fun coversEmbedded(c:Context,output:NexusRegistry.Item,source:NexusVideoExport.Source,row:JSONObject):Boolean=runCatching{
-        if(source.otherTracks==0)return@runCatching true
-        val expected=embedded(source)
-        val receipt=checkNotNull(receipt(c,output))
-        val pins=receipt.getJSONArray("inputs")
-        val actual=(0 until pins.length()).map(pins::getJSONObject).filter{it.has("embeddedTrack")&&it.getString("videoSha")==source.item.sha256}
-        val declared=row.getJSONArray("exported_text_tracks")
-        check(actual.size==expected.size&&declared.length()==expected.size&&
-            (0 until declared.length()).map(declared::getInt).toSet()==expected.map{it.track}.toSet())
-        check(expected.all{e->actual.count{it.getInt("embeddedTrack")==e.track&&it.getString("language")==e.language&&
-            it.getString("mime")==e.mime&&it.getLong("sourceLocation")==source.item.locationId}==1})
-        true
-    }.getOrDefault(false)
     fun covers(c:Context,output:NexusRegistry.Item,browser:String,path:String):Boolean{
         val rows=FgVideoSubtitles.assemblyCompanions(c,browser,path)
-        if(rows.isEmpty())return true
-        val saved=receipt(c,output)?:return false
+        val saved=receipt(c,output)?:return rows.none{row->
+            val mime=if(row.name.endsWith(".vtt",true))VTT_MIME else MIME
+            FgVideoSubtitles.assemblyTextKey(path,row.name,mime) in setOf("en","eng","ovest","en.embedded","eng.embedded")
+        }
         val pins=saved.getJSONArray("inputs")
         val selected=(0 until pins.length()).map{pins.getJSONObject(it)}.filter{it.has("path")&&it.getString("scope")==browser&&it.getString("videoPath")==path}
-        if(selected.size!=rows.size)return false
-        return rows.all{row->selected.count{p->p.getString("path")==row.path&&p.getString("id")==row.objectId&&
+        return selected.all{p->rows.count{row->p.getString("path")==row.path&&p.getString("id")==row.objectId&&
             p.getLong("size")==row.size&&p.getLong("modified")==row.modified&&p.getString("md5")==row.checksum}==1}
     }
 }

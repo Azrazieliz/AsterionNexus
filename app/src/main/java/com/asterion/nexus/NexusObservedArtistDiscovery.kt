@@ -390,33 +390,7 @@ internal object NexusObservedArtistDiscovery {
                 cursor=page.next
                 if(cursor==null)require(!page.incomplete)
             }while(cursor!=null)
-            val originals=group.rows.map{e->checkNotNull(uri(c,e)){"Exact attributed recording unavailable"} to e}
-            require(originals.size==3&&originals.map{it.second.receipt.sha256}.distinct().size==3)
-            fun current(){
-                signal.throwIfCanceled()
-                for((source,e) in originals)require(uri(c,e)==source){"Exact attributed recording changed"}
-            }
-            current()
-            val brief=JSONObject().put("kind","observed individual credited vocal performer")
-                .put("performer",group.name).put("publisherScopedIdentity",group.key)
-                .put("recordingEvidence",JSONArray(group.rows.map{it.credit})).toString()
-            // Distinct publisher recording IDs already agreed with the
-            // verified recording-level attribution; byte differences or
-            // filenames alone cannot establish independent acoustic works.
-            val recordings=JSONObject().put("schema","nexus.attributed-recording-fit-roster/1")
-                .put("artistIdentity",group.key).put("independentlyAccepted",false)
-                .put("recordings",JSONArray(originals.map{(_,e)->
-                    JSONObject().put("sourceSha256",e.receipt.sha256).put("recording",e.recording)
-                        .put("identity",e.group).put("publisherScope",e.credit.getString("publisher"))
-                        .put("attributionProof",p.digest(e.credit)).put("work",p.digest(JSONObject()
-                            .put("identity",e.group).put("recording",e.recording)))
-                }))
-            val row=NexusDirectReferenceCreator.run(c,"K05",group.name,brief,null,group.key,originals.map{it.first},
-                null,null,"",signal,originals.associate{it.first to it.second.receipt.sha256},
-                artistRecordingEvidence=recordings,recheck=::current)
-            require(row.optString("profile")=="K05"&&row.optString("directReferenceIdentity")==group.key)
-            store.mark(group.key,originals.map{it.second.receipt.sha256}.toSet())
-            store.finish(group.key,"candidate",row.getString("namespace"),"Native signed Artist closure; actual vocal utility not independently established",0)
+            store.finish(group.key,"observed-only",null,"Gallery recording attributions retained; no automatic Artist Knowledge creation",0)
             true
         }catch(cancel:OperationCanceledException){throw cancel}
         catch(e:Exception){

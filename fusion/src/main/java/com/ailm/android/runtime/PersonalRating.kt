@@ -8,6 +8,10 @@ object PersonalRating {
     const val MAX=100
     const val UNRATED=-101
     const val DEFAULT_LOW=-50
+    /** Owner's automatic deletion policy. This is intentionally independent
+     * of the arbitrary threshold used to inspect/filter Review candidates. */
+    const val AUTOMATIC_DELETE_BELOW=-50
+    @JvmStatic fun automaticallyLow(value:Int)=isScore(value)&&value<AUTOMATIC_DELETE_BELOW
     const val SCHEMA="asterion.personal-rating.signed/1"
     @JvmStatic fun isScore(value:Int)=value in MIN..MAX
     @JvmStatic fun isInput(value:Int)=isScore(value)||value==UNRATED

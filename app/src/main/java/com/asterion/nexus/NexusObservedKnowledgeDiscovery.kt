@@ -177,6 +177,10 @@ internal object NexusObservedKnowledgeDiscovery {
     fun runSlice(c:Context,signal:CancellationSignal):Boolean=Store(c).use{store->
         val task=store.task()?:return@use false
         val existing=NexusKnowledgeFiles.current(c,task.namespace)
+        if(existing==null){
+            store.finish(task,true,"observed-only","Media observations retained; no automatic new Knowledge file",0)
+            return@use true
+        }
         if(existing!=null){
             require(existing.optString("profile")==task.profile&&existing.optJSONObject("autonomousStudy")?.optString("group")==task.key)
             val recorded=existing.getJSONObject("autonomousStudy").getJSONArray("observations")

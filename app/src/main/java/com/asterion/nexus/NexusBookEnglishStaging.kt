@@ -1567,7 +1567,7 @@ internal object NexusBookEnglishStaging {
                                         var remaining=NexusPhoneBudget.spendable(work)
                                         override fun write(bytes:ByteArray,offset:Int,count:Int){
                                             active(stop);if(count>remaining||remaining<=0)throw Pending("Waiting for private SVG translation workspace")
-                                            this.raw.write(bytes,offset,count);remaining-=count
+                                            this.out.write(bytes,offset,count);remaining-=count
                                         }
                                         override fun write(value:Int){write(byteArrayOf(value.toByte()),0,1)}
                                     }
@@ -1605,7 +1605,7 @@ internal object NexusBookEnglishStaging {
                                             var remaining=NexusPhoneBudget.spendable(work)
                                             override fun write(bytes:ByteArray,offset:Int,count:Int){
                                                 active(stop);if(count>remaining||remaining<=0)throw Pending("Waiting for private EPUB translation workspace")
-                                                this.raw.write(bytes,offset,count);remaining-=count
+                                                this.out.write(bytes,offset,count);remaining-=count
                                             }
                                             override fun write(value:Int){write(byteArrayOf(value.toByte()),0,1)}
                                         }

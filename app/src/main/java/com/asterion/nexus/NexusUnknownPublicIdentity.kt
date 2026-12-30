@@ -256,7 +256,8 @@ internal object NexusUnknownPublicIdentity {
         val match=NexusK07Transfer.characterLookup(c,id,sid,s,exactIds=true).singleOrNull()?:return "character-binding-unavailable"
         val binding=NexusPublicCharacterEvidence.binding(match)
         if(binding!=null&&binding.work==pair.work&&binding.external==pair.character){
-            return constructOwned(c,db,cursor,ref,candidate,binding,watch,public,s,current,match)
+            NexusKnowledgeAutonomy.rosterRegistered(c,listOf(binding.series to binding.character))
+            return "canonical-roster-reference-requested"
         }
         // Existing associated K01 is never rebuilt/overwritten by this lead.
         val existing=match.getJSONObject("character")

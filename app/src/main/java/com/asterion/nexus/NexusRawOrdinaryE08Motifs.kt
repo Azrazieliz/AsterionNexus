@@ -732,8 +732,14 @@ internal object NexusRawOrdinaryE08Motifs {
                         val candidateEvidence=try{NexusCoreRecognitionNative(c).rawOrdinaryIdentityCandidates(contrastVotes,signal)}
                         catch(cancel:OperationCanceledException){throw cancel}
                         catch(_:Exception){signal.throwIfCanceled();null}
+                        val publication=try{NexusCoreRecognitionNative(c).rawPublicationCandidate(sha,source.getLong("size"),signal)}
+                        catch(cancel:OperationCanceledException){throw cancel}
+                        catch(_:Exception){signal.throwIfCanceled();null}
                         return@use JSONObject().put("original",source).put("interpretation","review-only-raw-ordinary-motifs")
-                            .also{out->candidateEvidence?.put("source",sha)?.let{out.put("ordinaryIdentityCandidates",it)}}
+                            .also{out->
+                                candidateEvidence?.put("source",sha)?.let{out.put("ordinaryIdentityCandidates",it)}
+                                publication?.let{out.put("publicationIdentityCandidate",it)}
+                            }
                             .put("rawReview",JSONObject().put("edition",result.getString("edition")).put("rawCheckpointSha256",b.head.getString("checkpointSha256"))
                                  .put("ordinaryMotifs",JSONArray(proposals)).put("ordinaryRegionCount",value.getJSONArray("regions").length())
                                 .put("nativeComparisonsObserved",compared).put("localityQueryHold",hold?:JSONObject.NULL)

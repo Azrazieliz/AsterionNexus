@@ -145,7 +145,7 @@ public final class FgMediaPlayer implements AutoCloseable {
             display.setControllerShowTimeoutMs(2600);
             // Media3's built-in skip/seek neighbours collide visually with
             // Rounder's own previous/next-folder-video controls.
-            // Keep exactly one playlist pair, plus Media3's central play/pause.
+            // Keep exactly one queue pair, plus Media3's central play/pause.
             display.setShowPreviousButton(false);
             display.setShowNextButton(false);
             display.setShowRewindButton(false);
@@ -369,7 +369,7 @@ public final class FgMediaPlayer implements AutoCloseable {
                 toggle.invalidate();
             });
             root.addView(transport,new FrameLayout.LayoutParams(-2,-2,Gravity.CENTER));
-            // Seek is separate from playlist navigation and never occluded.
+            // Seek is separate from queue navigation and never occluded.
             final LinearLayout footer=new LinearLayout(activity);
             footer.setOrientation(LinearLayout.VERTICAL);
             footer.setPadding((int)(8*dp),0,(int)(8*dp),(int)(5*dp));

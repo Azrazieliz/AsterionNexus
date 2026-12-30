@@ -35,74 +35,16 @@ internal object NexusEpisodeRetirement {
         return AtomicFile(f).openRead().use{NexusEpisodeResources.readReceipt(it,"Episode retirement journal")}
     }
     private fun fullTrackSource(source:NexusVideoExport.Source,encoded:Boolean):Boolean{
-        if(source.otherTracks!=0||source.audioTracks.size>1)return false
         if(!encoded)return true // exact remux already verifies every admitted packet
         // The editing clock is whole milliseconds. Reject a unique extra
         // audio tail, an unknown duration or a packet outside that clock.
         val end=Math.multiplyExact(source.duration,1000L);val r=MediaExtractor()
         try{r.setDataSource(source.file.absolutePath)
-            if(r.trackCount!=1+source.audioTracks.size)return false
-            for(i in 0 until r.trackCount){val f=r.getTrackFormat(i);if(!f.containsKey("durationUs")||f.getLong("durationUs")>end+999L)return false;r.selectTrack(i)}
+            for(i in listOf(source.videoTrack,source.audioTracks.firstOrNull()?.index?:-1).filter{it>=0}){val f=r.getTrackFormat(i);if(!f.containsKey("durationUs")||f.getLong("durationUs")>end+999L)return false;r.selectTrack(i)}
             while(r.sampleTrackIndex>=0){active{false};if(r.sampleTime>=end)return false;if(!r.advance())break}
             return true
         }finally{r.release()}
     }
-    /** New compatible alternate audio route requires an independent complete
-     * per-track byte/PTS readback and exact per-source mapping. A legacy
-     * sole-main-track receipt can never be promoted to this authority. */
-    private fun allAudioPreserved(source:NexusVideoExport.Source,proof:JSONObject,row:JSONObject,main:Int,
-                                  spans:List<NexusEpisodeRetirementProof.Span>,textCertified:Boolean):Boolean=runCatching{
-        check((source.otherTracks==0||textCertified)&&source.audioTracks.size>1&&spans.isNotEmpty())
-        val output=proof.getJSONObject("additional_audio_validation")
-        check(output.getString("method")=="all-extra-audio-payload-pts/1")
-        val verified=output.getJSONArray("tracks")
-        val declared=row.getJSONArray("additional_audio")
-        check(verified.length()==source.audioTracks.size-1&&declared.length()==verified.length()&&
-            source.audioTracks.any{it.index==main&&NexusEpisodeLanguage.declared(it.language)==row.getString("audio_language")})
-        val actualTracks=source.audioTracks.filter{it.index!=main}.associateBy{it.index}
-        val used=hashSetOf<Int>();val languages=hashSetOf<String>()
-        val sourceRows=proof.getJSONArray("sources")
-        for(i in 0 until verified.length()){
-            val extra=declared.getJSONObject(i);val completed=verified.getJSONObject(i)
-            val index=extra.getInt("track");val language=extra.getString("language")
-            check(used.add(index)&&languages.add(language)&&NexusEpisodeLanguage.declared(actualTracks.getValue(index).language)==language&&
-                completed.getString("language")==language&&extra.getLong("packets")>0&&completed.getLong("max_pts_delta_us") in 0L..1000L&&
-                NexusAssemblyRequest.HEX.matches(completed.getString("packet_sha256")))
-            var count=0L
-            for(j in 0 until sourceRows.length()){
-                val tracks=sourceRows.getJSONObject(j).getJSONArray("additional_audio")
-                val match=(0 until tracks.length()).map(tracks::getJSONObject).single{it.getString("language")==language}
-                count=Math.addExact(count,match.getLong("packets"))
-            }
-            check(count==completed.getLong("packets")&&count>0L)
-        }
-        check(used==actualTracks.keys)
-        // The global exact A/V complement is independently checked below.
-        // Every removed interval involving this source must additionally
-        // prove each actual language-specific packet and relative clock.
-        val repeats=proof.getJSONArray("exact_repeat_proofs")
-        val mapped=(0 until sourceRows.length()).map(sourceRows::getJSONObject).associateBy{it.getString("sha256")}
-        for(j in 0 until repeats.length()){
-            val repeat=repeats.getJSONObject(j)
-            val removed=repeat.getString("source_sha");val retained=repeat.getString("retained_source_sha")
-            if(source.item.sha256!=removed&&source.item.sha256!=retained)continue
-            val extraWitness=repeat.getJSONArray("additional_audio_witness")
-            val removedTracks=mapped.getValue(removed).getJSONArray("additional_audio")
-            val retainedTracks=mapped.getValue(retained).getJSONArray("additional_audio")
-            check(extraWitness.length()==languages.size&&removedTracks.length()==languages.size&&retainedTracks.length()==languages.size)
-            val witnessed=hashSetOf<String>()
-            for(k in 0 until extraWitness.length()){
-                val w=extraWitness.getJSONObject(k);val language=w.getString("language")
-                check(language in languages&&witnessed.add(language)&&w.getLong("packets")>0L&&
-                    NexusAssemblyRequest.HEX.matches(w.getString("packet_clock_sha256")))
-                val actualRemoved=(0 until removedTracks.length()).map(removedTracks::getJSONObject).single{it.getString("language")==language}
-                val actualRetained=(0 until retainedTracks.length()).map(retainedTracks::getJSONObject).single{it.getString("language")==language}
-                check(w.getInt("source_track")==actualRemoved.getInt("track")&&w.getInt("retained_track")==actualRetained.getInt("track"))
-            }
-            check(witnessed==languages)
-        }
-        true
-    }.getOrDefault(false)
     private data class MemberKey(val season:Int?,val number:Int,val sha:String,val location:Long,val name:String)
     private fun key(m:NexusEpisodeMembership.Member)=MemberKey(m.season,m.number,m.sha,m.location,m.name)
     /** Must be called while the exact automatic/reviewed-automatic sources
@@ -140,10 +82,7 @@ internal object NexusEpisodeRetirement {
             val rawDuration=exactRows?.getJSONObject(i)?.optLong("source_duration_us",0L)?:0L
             if(!encoded&&spans.any{it.from!=0L||it.until!=null}&&rawDuration<=1L)return false
             val duration=if(!encoded&&rawDuration>1L)rawDuration else Math.multiplyExact(s.duration,1000L)
-            val textCertified=!encoded&&exactRows!=null&&s.otherTracks>0&&
-                NexusEpisodeSubtitleAssembly.coversEmbedded(c,item,s,exactRows.getJSONObject(i))
-            val multi=!encoded&&exactRows!=null&&allAudioPreserved(s,proof,exactRows.getJSONObject(i),track,spans,textCertified)
-            val all=multi||(fullTrackSource(s,encoded)||textCertified&&s.audioTracks.size<=1)&&track==(s.audioTracks.singleOrNull()?.index?:-1)
+            val all=fullTrackSource(s,encoded)&&track==(s.audioTracks.firstOrNull()?.index?:-1)
             NexusEpisodeRetirementProof.Source(s.item.sha256,duration,track,all)
         }
         val covered=if(encoded)NexusEpisodeRetirementProof.encodedComplete(facts,intervals,proof.optJSONArray("review_evidence")?:JSONArray(),proof.getBoolean("mute"))

@@ -256,6 +256,11 @@ internal object NexusLibraryStyleDiscovery {
             .put("independentlyAccepted",false)
         val batch=p.digest(proof)
         val current=NexusKnowledgeFiles.current(c,ns)
+        if(current==null){
+            // Preserve the observations, but a media cohort is not authority
+            // to create a new Theme or Art Style Knowledge file.
+            state("observed-only",Long.MAX_VALUE,batch);return@use true
+        }
         if(current!=null&&current.optJSONObject("autonomousStudy")?.optString("group")!=cohort){
             state("namespace-conflict",Long.MAX_VALUE,batch);return@use changed
         }

@@ -233,8 +233,6 @@ internal object NexusEpisodeFallback {
                     throw ProfileReviewRequired("Episode "+(index+1)+" cannot be mapped: "+failure.message.orEmpty().take(180))
                 }
             }.also{loaded->
-                if(loaded.any{it.otherTracks!=0||it.audioTracks.size>1})throw ProfileReviewRequired(
-                    "Automatic assembly cannot preserve every embedded subtitle or alternate audio track; original episodes retained.")
                 admitted=loaded
             }
         }

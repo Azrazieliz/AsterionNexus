@@ -20,7 +20,7 @@ import java.util.UUID
  * transport outcomes are reconciled by remote identity, not replayed. */
 object NexusCloudOperations {
     data class Remote(val account:String,val fsId:Long,val path:String,val bytes:Long,val md5:String){
-        init{require(account.matches(Regex("[0-9a-f-]{36}"))&&fsId>0&&bytes>0)}
+        init{require(account.matches(Regex("[0-9a-f-]{36}"))&&fsId>0&&bytes>=0)}
         fun same(other:Remote)=account==other.account&&fsId==other.fsId&&bytes==other.bytes&&
             (md5.isEmpty()||md5==other.md5)
     }
@@ -46,8 +46,28 @@ object NexusCloudOperations {
     private fun inspect(client:FgTeraboxClient,account:String,location:String,
         revision:com.openlocal.office.core.FgCloudRevision.Selection?=null):Remote{
         val data=exactFileDetails(client,account,location)
-        revision?.requireDetails(data)
         val remote=observed(account,location,data)
+        if(remote.bytes==0L){
+            // Exact zero extent is a real original, not missing metadata.
+            // Provider may omit MD5 for an empty object, so verify its
+            // actual EOF under the same object/path/clock pin and use only
+            // the mathematical digest of the observed empty byte stream.
+            val modified=FgCloudRevision.fromProviderSeconds(data.optLong("server_mtime",-1))
+            val empty="d41d8cd98f00b204e9800998ecf8427e"
+            val pin=FgCloudRevision.Selection(location,remote.fsId,0L,modified)
+            if(revision!=null)check(revision.path==pin.path&&revision.objectId==pin.objectId&&
+                revision.size==0L&&revision.modified==pin.modified&&(revision.md5==null||revision.md5==empty)){"Selected empty original changed"}
+            pin.requireDetails(data)
+            check(remote.md5.isEmpty()||remote.md5==empty){"Empty original checksum differs"}
+            client.verifyEmptyOriginal(account,location,remote.fsId)
+            val after=exactFileDetails(client,account,location)
+            pin.requireDetails(after)
+            val latest=observed(account,location,after)
+            check(latest.bytes==0L&&(latest.md5.isEmpty()||latest.md5==empty))
+            client.requireScope(account)
+            return remote.copy(md5=empty)
+        }
+        revision?.requireDetails(data)
         client.requireScope(account)
         return remote
     }
@@ -591,7 +611,7 @@ object NexusCloudOperations {
                             if(latest!=null&&latest>entry.ratingAuthorizedAt){
                                 val values=judgements.filter{it.second==latest}.map{it.first}.distinct()
                                 val current=values.singleOrNull()
-                                if(current!=null&&current>=com.ailm.android.runtime.PersonalRatingReviewThreshold.read(context))
+                                if(current!=null&&current>=com.ailm.android.runtime.PersonalRating.AUTOMATIC_DELETE_BELOW)
                                     store.releaseRatingPolicyForOriginal(hash,latest)
                             }
                         }

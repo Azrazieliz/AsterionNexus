@@ -1212,8 +1212,26 @@ public final class FgTeraboxClient {
         if("/".equals(from))throw new IllegalArgumentException("Cannot delete cloud root");
         requireScope(scope);
         JSONObject details=fileDetails(from);
-        selection.requireDetails(details);
-        requireMovedIdentity(details,from,selection.size,selection.objectId,expectedMd5);
+        if(selection.size==0L){
+            // An empty object may omit its provider MD5. Authenticate the
+            // actual zero-byte stream and revalidate the exact revision;
+            // this narrow proof does not relax nonempty checksum checks.
+            final String empty="d41d8cd98f00b204e9800998ecf8427e";
+            if(!empty.equals(expectedMd5)||(selection.md5!=null&&!empty.equals(selection.md5)))
+                throw new IOException("Empty original checksum differs");
+            FgCloudRevision.Selection extent=new FgCloudRevision.Selection(from,selection.objectId,0L,selection.modified);
+            extent.requireDetails(details);
+            String observed=details.optString("md5");
+            if(!observed.isEmpty()&&!empty.equalsIgnoreCase(observed))throw new IOException("Empty original checksum differs");
+            verifyEmptyOriginal(scope,from,selection.objectId);
+            details=fileDetails(from);extent.requireDetails(details);
+            observed=details.optString("md5");
+            if(!observed.isEmpty()&&!empty.equalsIgnoreCase(observed))throw new IOException("Empty original changed during verification");
+            requireMovedIdentity(details,from,0L,selection.objectId,observed.isEmpty()?"":empty);
+        }else{
+            selection.requireDetails(details);
+            requireMovedIdentity(details,from,selection.size,selection.objectId,expectedMd5);
+        }
         requireScope(scope);
         try{manageCloudFile("delete",new JSONArray().put(from));}
         finally{invalidateCloudFolder(cloudParent(from));}

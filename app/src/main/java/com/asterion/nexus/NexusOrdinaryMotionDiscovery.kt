@@ -691,42 +691,9 @@ internal object NexusOrdinaryMotionDiscovery {
                             existing.optJSONObject("autonomousStudy")?.optJSONObject("libraryMotion")?.let{require(p.same(it,proof))}
                             store.retained(task,namespace,proof,trajectorySignature(observed,proof));pending.clear();return@use true
                         }
-                        val proposed=JSONObject().put("schema","nexus.observed-knowledge-study/1").put("profile","K06")
-                            .put("namespace",namespace).put("group",p.digest(proof)).put("qualityAccepted",false)
-                            .put("libraryMotion",proof).put("observations",JSONArray(listOf(proof)))
-                        fun current(){
-                            s.throwIfCanceled()
-                            require(selected(c,task).registeredSelectionKey()==item.registeredSelectionKey()){"Motion source revision changed"}
-                            require(NexusKnowledgeFiles.current(c,namespace)==null){"Motion successor already exists"}
-                        }
-                        var signature:JSONObject?=null
-                        try{
-                            store.result(task,"candidate",namespace=namespace)
-                            val result=NexusVisualKnowledge.create(c,"K06","Measured finite Library motion "+task.sha.take(10),
-                                obs.frames.map{it.uri},null,emptyList(),s,obs.fps,"",emptyList(),emptyList(),creator,
-                                autonomousStudy=proposed,exactOriginals=roots,beforeCommit=::current,motionNovelty={actual->
-                                    val measured=trajectorySignature(actual,proof)
-                                    store.equivalentTo(task,measured,s)?.let{throw Equivalent(it,p.digest(measured))}
-                                    signature=measured
-                                }){}
-                            require(result.optString("namespace")==namespace&&result.optBoolean("visual"))
-                            store.retained(task,namespace,proof,checkNotNull(signature));pending.clear()
-                        }catch(inconclusive:Inconclusive){advance("native-inconclusive")}
-                        catch(equivalent:Equivalent){advance("trajectory-equivalent",equivalent.namespace,equivalent.signature,capture)}
-                        catch(failure:Exception){
-                            s.throwIfCanceled()
-                            val message=failure.message.orEmpty()
-                            if(message.contains("E_RESOURCE_EXHAUSTED: complete Motion host materialization")){
-                                val prefix=Regex("suggestedPrefix=([0-9]+)").find(message)?.groupValues?.get(1)?.toIntOrNull()
-                                if(prefix!=null&&prefix in 4 until pending.count()){
-                                    pending.shortenForResource(prefix);store.defer(task);return@use true
-                                }
-                            }
-                            if(message.contains("E_INCONCLUSIVE: not enough reversible original-pixel Motion")||
-                                message.contains("E_INCONCLUSIVE: no measurable movement in original frames"))
-                                advance("native-inconclusive")
-                            else throw failure
-                        }
+                        // The measured capture remains ordinary analytic evidence.
+                        // A Gallery video is never authority for a new K06 file.
+                        advance("observed-only")
                         true
                     }
                 }

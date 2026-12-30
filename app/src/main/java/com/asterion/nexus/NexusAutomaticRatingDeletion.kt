@@ -4,7 +4,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.os.CancellationSignal
-import com.ailm.android.runtime.PersonalRatingReviewThreshold
+import com.ailm.android.runtime.PersonalRating
 import com.azrael.pixivdumpsync.AppPower
 import com.openlocal.office.core.FgTeraboxClient
 import org.json.JSONObject
@@ -75,7 +75,7 @@ internal object NexusAutomaticRatingDeletion {
      * actionable. Do not enqueue the entire unrated Library. */
     @JvmStatic fun sourceProofAvailable(c:Context,sha:String){
         if(!hash.matches(sha))return
-        val threshold=PersonalRatingReviewThreshold.read(c)
+        val threshold=PersonalRating.AUTOMATIC_DELETE_BELOW
         if(potential(c,sha,threshold))enqueue(c,sha)
     }
     private fun potential(c:Context,sha:String,threshold:Int):Boolean{
@@ -128,7 +128,7 @@ internal object NexusAutomaticRatingDeletion {
             .put("threshold",threshold).put("score",row.score).put("manual",row.manual).put("account",account).put("object",cloud.objectId)
             .put("modified",cloud.modified).put("bytes",cloud.size).put("md5",cloud.md5))
         val result=NexusCloudOperations.deleteAutomaticallyRated(c,s.uri,expected,proof,stop){
-            if(stop()||signal.isCanceled||PersonalRatingReviewThreshold.read(c)!=threshold||!allowed(c,row))false
+            if(stop()||signal.isCanceled||threshold!=PersonalRating.AUTOMATIC_DELETE_BELOW||!allowed(c,row))false
             else runCatching{NexusFilePreferenceReview.checked(c,row,threshold,scopes,signal,false,respectDismissal=true);true}.getOrDefault(false)
         }
         // Only provider-acknowledged and independently reconciled removal
@@ -182,8 +182,8 @@ internal object NexusAutomaticRatingDeletion {
         val accounts=FgTeraboxClient.accounts(c).filter{FgTeraboxClient.scopeActive(c,it.scope)}
         if(accounts.isEmpty())return false
         val scopes=accounts.mapTo(linkedSetOf()){it.scope}
-        val threshold=PersonalRatingReviewThreshold.read(c)
-        val basis="$threshold:"+NexusPersonalUnderstanding.PREDICTION_GENERATION+":exact-cloud-sha-dirty-alias-calibration/5:"+scopes.sorted().joinToString(",")
+        val threshold=PersonalRating.AUTOMATIC_DELETE_BELOW
+        val basis="$threshold:"+NexusPersonalUnderstanding.PREDICTION_GENERATION+":exact-cloud-sha-dirty-alias-calibration-fixed/6:"+scopes.sorted().joinToString(",")
         var changed=false
         for(account in accounts){
             if(stop())return changed

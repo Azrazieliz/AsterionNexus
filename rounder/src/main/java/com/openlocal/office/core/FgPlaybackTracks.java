@@ -38,7 +38,7 @@ final class FgPlaybackTracks implements Player.Listener, AutoCloseable {
         this.player = player;
         preferences = host.getSharedPreferences("nexus_video_tracks", Context.MODE_PRIVATE);
         sourceKey = sourceKey(host.getPackageName(), original, deviceTracks);
-        audioChoice = read(C.TRACK_TYPE_AUDIO);
+        audioChoice = null; // Never restore a previously selected alternate audio track.
         textChoice = read(C.TRACK_TYPE_TEXT);
         // Prefer English for the ordinary video without overriding a retained
         // exact source choice. Media3 also honours default/forced flags.
@@ -212,8 +212,7 @@ final class FgPlaybackTracks implements Player.Listener, AutoCloseable {
         if (closed || tracks.isEmpty()) return;
         // Exact matches only. On fallback/reopen an unavailable selection is not
         // mapped by row ordinal and does not change the default of another title.
-        Choice audio = unique(tracks, C.TRACK_TYPE_AUDIO, audioChoice);
-        if(audioChoice==null)audio=originalAudio(tracks);
+        Choice audio = originalAudio(tracks);
         Choice text = unique(tracks, C.TRACK_TYPE_TEXT, textChoice);
         if (audio != null) apply(C.TRACK_TYPE_AUDIO, false, audio);
         if (OFF.equals(textChoice) || text != null) apply(C.TRACK_TYPE_TEXT, OFF.equals(textChoice), text);
@@ -227,10 +226,7 @@ final class FgPlaybackTracks implements Player.Listener, AutoCloseable {
             inform("This player can’t change tracks for the current video.");
             return;
         }
-        show(new AlertDialog.Builder(host).setTitle("Playback tracks")
-            .setItems(new String[]{"Audio language", "Subtitles"}, (dialog, position) ->
-                pick(position == 0 ? C.TRACK_TYPE_AUDIO : C.TRACK_TYPE_TEXT))
-            .setNegativeButton("Close", null));
+        pick(C.TRACK_TYPE_TEXT);
     }
 
     private void pick(int type) {

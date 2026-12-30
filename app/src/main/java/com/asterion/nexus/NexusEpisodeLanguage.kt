@@ -99,15 +99,15 @@ internal object NexusEpisodeLanguage {
         when(available.size){
             0 -> index<0
             1 -> available.single().index==index
-            else -> available.singleOrNull{it.main}?.index==index
+            else -> (available.firstOrNull{it.main}?:available.first()).index==index
         }
 
     fun requireCoherent(sources:List<NexusVideoExport.Source>,tracks:List<Int>) {
         require(sources.size==tracks.size)
         val ambiguous=sources.indices.firstOrNull{!uniqueMain(sources[it].audioTracks,tracks[it])}
         if(ambiguous!=null)throw NexusEpisodeFallback.ProfileReviewRequired(
-            "Episode "+(ambiguous+1)+" has no unique matching main audio track. Choose the track in the timeline or mute the output.")
+            "Episode "+(ambiguous+1)+" does not use its original main audio.")
         if(mixed(selected(sources,tracks)))throw NexusEpisodeFallback.ProfileReviewRequired(
-            "The main audio changes language between episodes. Choose matching tracks, confirm the language change or mute the output.")
+            "The original main audio changes declared language between episodes.")
     }
 }

@@ -192,57 +192,10 @@ internal object NexusUnknownCharacterKnowledge {
             false
         }
     }
-    @Synchronized fun runSlice(c:Context,s:CancellationSignal):Boolean=LocalDatabase(c).use{local->
-        val db=local.writableDatabase;if(!install(db))return@use false
-        val seeded=seed(db)
-        val ref=(NexusCoreRecognitionNative(c).selection() as? CoreOwnerArtworkAnalysis.Selection.Selected)?.ref?:return@use seeded
-        val id=db.rawQuery("""SELECT t.group_id FROM nx_unknown_character_tasks t JOIN nx_unknown_group g ON g.id=t.group_id
-            WHERE t.namespace IS NULL AND t.due<=? AND g.member_count>=3 AND
-            EXISTS(SELECT 1 FROM fusion_native_recognition_evidence n WHERE n.image_id=g.anchor AND n.proof=g.anchor_proof AND n.edition=? AND n.authority=?)
-            ORDER BY t.due,t.group_id LIMIT 1""",arrayOf(System.currentTimeMillis().toString(),ref.edition,ref.authority.toString())).use{r->
-            if(r.moveToFirst())r.getString(0)else null
-        }?:return@use seeded
-        fun state(value:String,delay:Long,namespace:String?=null)=db.execSQL("UPDATE nx_unknown_character_tasks SET due=?,state=?,namespace=? WHERE group_id=?",
-            arrayOf<Any?>(if(delay==Long.MAX_VALUE)Long.MAX_VALUE else System.currentTimeMillis()+delay,value,namespace,id))
-        val work=group(db,id)?:run{state("cohort-unresolved",Long.MAX_VALUE);return@use seeded}
-        try{
-            val selected=candidates(c,db,work,ref,s)
-            if(selected.size<3){state("awaiting-independent-views",Long.MAX_VALUE);return@use seeded}
-            val sources=selected.map{it.sha}.toSet()
-            val old=prior(c,db,sources,s)
-            if(old!=null){
-                // Even if that earlier file was deliberately removed,
-                // overlapping observations do not silently recreate it.
-                state(if(old=="conflict")"overlapping-hypotheses" else "already-represented",Long.MAX_VALUE,old.takeUnless{it=="conflict"})
-                return@use true
-            }
-            val proof=JSONObject().put("schema",SCHEMA).put("group",work.group).put("scope",work.scope)
-                .put("identityRoot",sources.minOrNull()).put("sources",JSONArray(selected.map{it.wire()}))
-                .put("withinCohortLowerBound",work.lower).put("observedOutsideAlternative",work.outside)
-                .put("identityEstablished",false).put("independentlyAccepted",false).put("canonicalWrite",false)
-            require(roots(proof)==sources)
-            fun recheck(){
-                s.throwIfCanceled()
-                val current=group(db,id)
-                require(current!=null&&current.scope==work.scope&&selected.all{exact(c,db,current,ref,it,s)}&&
-                    (NexusCoreRecognitionNative(c).selection() as? CoreOwnerArtworkAnalysis.Selection.Selected)?.ref==ref){"Unresolved source cohort changed"}
-            }
-            recheck()
-            val row=NexusDirectReferenceCreator.run(c,"K01",title(proof),
-                "Conditional visual reference for recurring unresolved depictions. Preserve observed variants; withhold canonical identity, unseen appearance, and lore.",
-                series(),identity(proof),selected.map{it.uri},null,null,"unresolved-library:"+proof.getString("identityRoot"),s,
-                libraryRoots=selected.associate{it.uri to it.sha},unknownObservation=proof,recheck=::recheck)
-            require(row.getString("profile")=="K01"&&row.optBoolean("provisionalUnresolvedCharacter")&&
-                row.getString("directReferenceIdentity")==identity(proof)&&!row.optBoolean("independentCreatorAdmitted"))
-            val namespace=row.getString("namespace")
-            db.beginTransactionNonExclusive()
-            try{
-                for(sha in sources)db.execSQL("INSERT OR IGNORE INTO nx_unknown_character_roots VALUES(?,?)",arrayOf(sha,namespace))
-                state("working-visual-reference",Long.MAX_VALUE,namespace)
-                db.setTransactionSuccessful()
-            }finally{db.endTransaction()}
-            true
-        }catch(cancel:OperationCanceledException){throw cancel}
-        catch(_:Exception){s.throwIfCanceled();state("source-or-creator-deferred",30L*60*1000);seeded}
+    /** Historical hypotheses remain recoverable for recognition/correction.
+     * Automatic unresolved Gallery groups never issue a K01. */
+    @Synchronized fun runSlice(c:Context,s:CancellationSignal):Boolean{
+        s.throwIfCanceled()
+        return false
     }
 }

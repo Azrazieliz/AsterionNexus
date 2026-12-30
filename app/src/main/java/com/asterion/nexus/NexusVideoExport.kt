@@ -59,7 +59,7 @@ object NexusVideoExport {
                 val mime=format.getString("mime").orEmpty()
                 when{
                     mime.startsWith("video/")->{
-                        require(video<0){"Multiple video tracks require dedicated mapping"}
+                        if(video>=0)continue
                         video=i
                         duration=if(format.containsKey("durationUs"))format.getLong("durationUs")/1000 else 0
                         // Some extractors supply a Float here and others an Int.
@@ -72,7 +72,7 @@ object NexusVideoExport {
                         val rate=if(format.containsKey("sample-rate"))format.getInteger("sample-rate") else 0
                         val channels=if(format.containsKey("channel-count"))format.getInteger("channel-count") else 0
                         val track=AudioTrack(i,format.getString("language").orEmpty().ifBlank{"und"},mime,main,rate,channels)
-                        if(main)audio.add(0,track)else audio.add(track)
+                        audio.add(track)
                     }
                     else->other++
                 }
@@ -84,7 +84,7 @@ object NexusVideoExport {
             finally{retriever.release()}
         }
         require(video>=0&&duration>0){"One decodable video track required"}
-        return Source(item,file,duration,video,audio,other,fps)
+        return Source(item,file,duration,video,audio.sortedByDescending{it.main},other,fps)
     }
     /** Episode Assembly only: select a deterministic standard MP4 canvas
      * and main audio, without requiring the professional editing surface. */
@@ -92,7 +92,7 @@ object NexusVideoExport {
         // The automatic codec route cannot carry arbitrary secondary tracks.
         // Do not turn a review-only single-main-track export into certified
         // automatic assembly when distinct audio/subtitle data would be lost.
-        if(sources.isEmpty()||sources.any{it.otherTracks!=0||it.audioTracks.size>1})return null
+        if(sources.isEmpty())return null
         val layouts=sources.map{source->
             if(Thread.currentThread().isInterrupted)throw IOException("Assembly cancelled")
             val extractor=MediaExtractor()
@@ -305,8 +305,8 @@ object NexusVideoExport {
             }
         }
         val duration=timelineDuration(clips,sources)
-        require(requested.omitOtherTracks||sources.none{it.otherTracks>0}){"Explicitly acknowledge subtitles/other tracks retained in originals"}
-        val selected=clips.zip(sources).map{(clip,source)->NexusTrackMapping.resolve(source.audioTracks.map{it.index},clip.audioTrack,requested.mute)}
+
+        val selected=sources.map{source->if(requested.mute)-1 else source.audioTracks.firstOrNull()?.index?:-1}
         val profile=if(ownerEdit) selectedAudioProfile(requested,
             sources.zip(selected).mapNotNull{(source,track)->source.audioTracks.singleOrNull{it.index==track}})
             else requested
@@ -465,7 +465,7 @@ object NexusVideoExport {
             journal("PROCESSING")
             registry.job(identity,"RECEIVING",0,null)
             if(stageDir.exists())check(stageDir.deleteRecursively()){"Old staging files cannot be cleared"}
-            val stageKeys=clips.indices.filter{selected[it]>=0&&sources[it].audioTracks.size>1}
+            val stageKeys=clips.indices.filter{selected[it]>=0&&(sources[it].audioTracks.size>1||sources[it].otherTracks>0)}
                 .distinctBy{sources[it].item.sha256 to selected[it]}
             val stagingBytes=stageKeys.fold(0L){total,i->Math.addExact(total,sources[i].item.length)}
             room(dir,phaseBytes(estimate,stagingBytes,indexHeadroom))

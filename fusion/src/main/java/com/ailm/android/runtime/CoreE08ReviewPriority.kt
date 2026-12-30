@@ -56,6 +56,23 @@ object CoreE08ReviewPriority{
         val protected=consensus(members)
         return id.takeIf{protected==null||protected.identity==id}
     }
+    /** Exact current retained Download source context is image-level only.
+     * It never assigns an identity to any depicted subject. */
+    fun publicationHint(evidence:JSONObject):String?{
+        val row=evidence.optJSONObject("publicationIdentityCandidate")?:return null
+        if(row.optString("schema")!="nexus.e08-current-publication-candidate/1"||
+            row.optString("source")!=evidence.optJSONObject("original")?.optString("sha256")||
+            row.opt("reviewOrderingOnly")!=true||row.opt("sourceLevelOnly")!=true||
+            row.opt("identityAccepted")!=false||row.opt("confidenceCalibrated")!=false||
+            row.opt("canonicalWrite")!=false||row.opt("automaticFilingAuthority")!=false)return null
+        val id=row.optString("identity").takeIf{it.matches(Regex("CH[0-9]+(?:-[0-9]+)?"))}?:return null
+        val name=row.optString("name").takeIf{it.isNotBlank()}?:return null
+        val series=row.optString("seriesName").takeIf{it.isNotBlank()}?:return null
+        return "Download attribution · $name ($id) · $series · "+
+            (if(row.optBoolean("knowledgeAssociated"))"compare linked Character reference" else "canonical Character reference pending")+
+            " · not visually identified"
+    }
+
     fun consensus(members:JSONArray):Hint?{
         if(members.length()==0)return null
         var identity:String?=null

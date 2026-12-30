@@ -494,6 +494,7 @@ internal object CoreOwnerArtworkEvidence {
     fun nativeSuggestions(raw:String):List<String>{
         val evidence=JSONObject(raw)
         val result=mutableListOf<String>()
+        CoreE08ReviewPriority.publicationHint(evidence)?.let(result::add)
         fun rows(label:String,value:JSONObject?){
             val list=value?.optJSONArray("rows")?:return
             for(i in 0 until list.length()){

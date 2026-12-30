@@ -101,45 +101,31 @@ public final class NexusEpisodeAssembly {
         }
         return b.toString();
     }
-    private record AdditionalAudio(int track,String language,MediaFormat format){}
     private static final class Layout {
         final MediaFormat[] formats=new MediaFormat[2];
         final int[] tracks=new int[]{-1,-1};
-        final List<AdditionalAudio> additional=new ArrayList<>();
         final Set<Integer> exportedText=new TreeSet<>();
         int count;
-        List<String> additionalLanguages(){ArrayList<String> values=new ArrayList<>();for(AdditionalAudio a:additional)values.add(a.language());return values;}
     }
     private static Layout layout(MediaExtractor extractor)throws IOException{return layout(extractor,Collections.emptySet());}
     private static Layout layout(MediaExtractor extractor,Set<Integer> exported)throws IOException{
-        Layout l=new Layout();ArrayList<AdditionalAudio> audio=new ArrayList<>();
+        Layout l=new Layout();int firstAudio=-1,defaultAudio=-1;
         for(int i=0;i<extractor.getTrackCount();i++){
             MediaFormat f=extractor.getTrackFormat(i);
+            String mime=f.getString(MediaFormat.KEY_MIME);
             if(exported.contains(i)){
-                requireRemux(NexusEpisodeSubtitleAssembly.plainTimedText(f.getString(MediaFormat.KEY_MIME)),
-                    "Exported timed-text source identity changed");
+                requireRemux(NexusEpisodeSubtitleAssembly.plainTimedText(mime),"Exported timed-text source identity changed");
                 l.exportedText.add(i);continue;
             }
-            int k=kind(f);
-            if(k==0){
-                requireRemux(l.tracks[0]<0,"Multiple video tracks require explicit remapping");
-                l.tracks[0]=i;l.formats[0]=f;
-            }else audio.add(new AdditionalAudio(i,NexusEpisodeLanguage.declared(f.getString(MediaFormat.KEY_LANGUAGE)),f));
-            l.count++;
+            if(mime!=null&&mime.startsWith("video/")){
+                if(l.tracks[0]<0){l.tracks[0]=i;l.formats[0]=f;l.count++;}
+            }else if(mime!=null&&mime.startsWith("audio/")){
+                if(firstAudio<0)firstAudio=i;
+                if(defaultAudio<0&&f.containsKey("is-default")&&f.getInteger("is-default")==1)defaultAudio=i;
+            }
         }
-        if(audio.size()>1){
-            // Distinct declared languages make correspondence independent of
-            // source track index. Never guess between two same-language dubs,
-            // commentary, unidentified streams or a changing track roster.
-            HashSet<String> unique=new HashSet<>();
-            for(AdditionalAudio track:audio)requireRemux(track.language()!=null&&unique.add(track.language()),
-                "Alternate audio tracks require distinct declared languages");
-            audio.sort(Comparator.comparing(AdditionalAudio::language));
-        }
-        if(!audio.isEmpty()){
-            l.tracks[1]=audio.get(0).track();l.formats[1]=audio.get(0).format();
-            if(audio.size()>1)l.additional.addAll(audio.subList(1,audio.size()));
-        }
+        int audio=defaultAudio>=0?defaultAudio:firstAudio;
+        if(audio>=0){l.tracks[1]=audio;l.formats[1]=extractor.getTrackFormat(audio);l.count++;}
         require(l.exportedText.equals(exported),"Exported timed-text source roster changed");
         require(l.tracks[0]>=0,"Video track missing");return l;
     }
@@ -160,20 +146,11 @@ public final class NexusEpisodeAssembly {
         return l;
     }
     private static void compatible(Layout expected,Layout actual)throws IOException{
-        requireRemux(expected.count==actual.count&&expected.additional.size()==actual.additional.size(),"Track counts differ");
+        requireRemux(expected.count==actual.count,"Track counts differ");
         for(int k=0;k<2;k++){
             requireRemux((expected.tracks[k]>=0)==(actual.tracks[k]>=0),"Track types differ");
             if(expected.tracks[k]>=0)requireRemux(signature(expected.formats[k]).equals(signature(actual.formats[k])),
                 "Codec configuration differs; transcoding is required");
-        }
-        if(!expected.additional.isEmpty()){
-            requireRemux(Objects.equals(NexusEpisodeLanguage.declared(expected.formats[1].getString(MediaFormat.KEY_LANGUAGE)),
-                NexusEpisodeLanguage.declared(actual.formats[1].getString(MediaFormat.KEY_LANGUAGE))),"Main audio language differs");
-            for(int i=0;i<expected.additional.size();i++){
-                AdditionalAudio a=expected.additional.get(i),b=actual.additional.get(i);
-                requireRemux(a.language().equals(b.language())&&signature(a.format()).equals(signature(b.format())),
-                    "Alternate language track configuration differs");
-            }
         }
     }
     /** Complete per-packet PTS/flags witness, disk-backed rather than a
@@ -232,8 +209,6 @@ public final class NexusEpisodeAssembly {
         final NexusEpisodePacketClock clock;
         final NexusEpisodePacketReserve reserve;
         PacketTiming timing;
-        NexusEpisodeExtraAudio auxiliary;
-        long[] auxiliaryCountOnly;
         boolean timingReadback;
         long payload,reorderedVideoPackets;
         private final byte[] sizeBytes=new byte[4];
@@ -273,17 +248,6 @@ public final class NexusEpisodeAssembly {
                                  Evidence evidence,long keepFrom,long keepUntil,LongConsumer progress,
                                  boolean allowReorderedVideo)throws Exception{
         for(int k=0;k<2;k++)if(l.tracks[k]>=0)extractor.selectTrack(l.tracks[k]);
-        int extras=l.additional.size();
-        require(extras==0||evidence.auxiliary!=null||evidence.auxiliaryCountOnly!=null&&evidence.auxiliaryCountOnly.length==extras,"Missing auxiliary audio witness");
-        Map<Integer,Integer> extraIndex=new HashMap<>();
-        long[] extraFirst=new long[extras],extraLast=new long[extras],extraDelta=new long[extras];
-        long[] extraKeptFirst=new long[extras],extraKeptLast=new long[extras],extraKeptDelta=new long[extras];
-        Arrays.fill(extraFirst,-1L);Arrays.fill(extraLast,-1L);
-        Arrays.fill(extraKeptFirst,-1L);Arrays.fill(extraKeptLast,-1L);
-        for(int k=0;k<extras;k++){
-            int track=l.additional.get(k).track();
-            extraIndex.put(track,k);extractor.selectTrack(track);
-        }
         require(extractor.getSampleTrackIndex()>=0,"Empty media");
         // MP4 edit lists may expose AAC priming with a negative presentation
         // timestamp. The sample index determines presence; normalize the timeline.
@@ -309,32 +273,6 @@ public final class NexusEpisodeAssembly {
             require((flags&(MediaExtractor.SAMPLE_FLAG_ENCRYPTED|MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME))==0,
                 "Encrypted or partial samples require a different assembly engine");
             requireRemux(time>=0,"Negative presentation outside the admitted source timeline");
-            Integer auxiliaryIndex=extraIndex.get(index);
-            if(auxiliaryIndex!=null){
-                int a=auxiliaryIndex;
-                requireRemux(time>extraLast[a],"Auxiliary audio requires monotonically presented samples");
-                if(extraFirst[a]<0)extraFirst[a]=time;
-                if(extraLast[a]>=0)extraDelta[a]=time-extraLast[a];
-                extraLast[a]=time;
-                if(time>=keepFrom&&time<keepUntil){
-                    if(extraKeptFirst[a]<0)extraKeptFirst[a]=time;
-                    if(extraKeptLast[a]>=0)extraKeptDelta[a]=time-extraKeptLast[a];
-                    extraKeptLast[a]=time;
-                    data=sampleBuffer(data,size);data.clear();int read=extractor.readSampleData(data,0);require(read==size,"Auxiliary audio sample truncated");
-                    long pts=Math.addExact(offset,time-keepFrom);
-                    boolean sync=(flags&MediaExtractor.SAMPLE_FLAG_SYNC)!=0;
-                    evidence.payload=Math.addExact(evidence.payload,size);
-                    if(evidence.auxiliary!=null){
-                        if(evidence.reserve!=null)evidence.reserve.packet(size,pts,evidence.auxiliary.count(a));
-                        evidence.auxiliary.sample(a,data,read,pts,sync);
-                        if(muxer!=null){
-                            info.set(0,read,pts,sync?MediaCodec.BUFFER_FLAG_KEY_FRAME:0);
-                            data.position(0);data.limit(read);muxer.writeSampleData(evidence.auxiliary.output[a],data,info);
-                        }
-                    }else evidence.auxiliaryCountOnly[a]++;
-                }
-                extractor.advance();continue;
-            }
             if(time<=last[k]){
                 requireRemux(k==0&&full&&allowReorderedVideo&&reorderedCodec(l.formats[0])&&time<last[k]&&time>=first[k],
                     "Unproved reordered timestamps or edit range require transcoding");
@@ -391,15 +329,6 @@ public final class NexusEpisodeAssembly {
         }
         if(l.tracks[1]>=0)requireRemux(Math.abs(Math.subtractExact(trackEnd[0],trackEnd[1]))<=500000L,
             "Track durations differ excessively");
-        for(int a=0;a<extras;a++){
-            requireRemux(extraFirst[a]>=0&&extraDelta[a]>0,"Incomplete auxiliary audio track");
-            long terminal=Math.addExact(extraLast[a],extraDelta[a]);
-            MediaFormat f=l.additional.get(a).format();
-            long declared=f.containsKey(MediaFormat.KEY_DURATION)?f.getLong(MediaFormat.KEY_DURATION):terminal;
-            requireRemux(Math.abs(declared-terminal)<=500000L&&Math.abs(terminal-trackEnd[0])<=500000L,
-                "Alternative audio extends outside the independently verified episode clock");
-            end=Math.max(end,Math.max(terminal,declared));
-        }
         if(full)return end;
         long retainedEnd=0;
         for(int k=0;k<2;k++)if(l.tracks[k]>=0){
@@ -411,14 +340,6 @@ public final class NexusEpisodeAssembly {
         }
         if(l.tracks[1]>=0)require(Math.abs((keptLast[0]+keptDelta[0])-(keptLast[1]+keptDelta[1]))<=100000,
             "Repeated edge cut would change A/V synchronization");
-        for(int a=0;a<extras;a++){
-            require(extraKeptFirst[a]>=0&&extraKeptDelta[a]>0,"No usable auxiliary audio after cut");
-            require(extraKeptFirst[a]-keepFrom<=100000L,"Auxiliary audio start would desynchronize");
-            long measured=Math.addExact(extraKeptLast[a],extraKeptDelta[a]);
-            require(Math.abs(measured-(keptLast[0]+keptDelta[0]))<=100000L&&
-                (keepUntil==Long.MAX_VALUE||Math.abs(measured-keepUntil)<=100000L),"Auxiliary audio end would desynchronize");
-            retainedEnd=Math.max(retainedEnd,measured);
-        }
         return Math.max(retainedEnd,Math.min(end,keepUntil))-keepFrom;
     }
 
@@ -494,8 +415,6 @@ public final class NexusEpisodeAssembly {
         long duration=0;
         for(MediaFormat format:l.formats)if(format!=null&&format.containsKey(MediaFormat.KEY_DURATION))
             duration=Math.max(duration,format.getLong(MediaFormat.KEY_DURATION));
-        for(AdditionalAudio track:l.additional)if(track.format().containsKey(MediaFormat.KEY_DURATION))
-            duration=Math.max(duration,track.format().getLong(MediaFormat.KEY_DURATION));
         NexusRepeatedEdges.Episode uncertain=new NexusRepeatedEdges.Episode(Math.max(1,duration),Collections.emptyList());
         long edge=Math.min(NexusRepeatedEdges.MAX,duration/4);
         if(duration<=0||edge<NexusRepeatedEdges.MIN||l.tracks[1]<0)return uncertain;
@@ -503,7 +422,6 @@ public final class NexusEpisodeAssembly {
         MediaExtractor both=open(file);
         try{
             for(int track:l.tracks)if(track>=0)both.selectTrack(track);
-            for(AdditionalAudio track:l.additional)both.selectTrack(track.track());
             if(both.getSampleTrackIndex()<0)return uncertain;
             origin=both.getSampleTime();
         }finally{both.release();}
@@ -515,8 +433,8 @@ public final class NexusEpisodeAssembly {
         points.add(duration);
         ArrayList<Long> boundaries=new ArrayList<>(points);
         int n=boundaries.size()-1;
-        int mappedTracks=2+l.additional.size();
-        NexusEpisodeResources.rows(Math.multiplyExact(mappedTracks,n),128L,"Complete all-language repeat observations");
+        int mappedTracks=2;
+        NexusEpisodeResources.rows(Math.multiplyExact(mappedTracks,n),128L,"Complete main A/V repeat observations");
         MessageDigest[][] hash=new MessageDigest[mappedTracks][n];
         long[][] count=new long[mappedTracks][n];
         long prefixEnd=0,suffixStart=duration;
@@ -528,7 +446,7 @@ public final class NexusEpisodeAssembly {
             for(int k=0;k<mappedTracks;k++)hash[k][i]=MessageDigest.getInstance("SHA-256");
         }
         for(int k=0;k<mappedTracks;k++){
-            int track=k<2?l.tracks[k]:l.additional.get(k-2).track();
+            int track=l.tracks[k];
             if(prefixEnd>0&&!hashEdgeWindow(file,track,k,origin,0,prefixEnd,false,boundaries,hash,count))return uncertain;
             if(suffixStart<duration&&!hashEdgeWindow(file,track,k,origin,suffixStart,duration,true,boundaries,hash,count))return uncertain;
         }
@@ -540,13 +458,9 @@ public final class NexusEpisodeAssembly {
             for(int k=0;k<mappedTracks;k++)if(hash[k][i]==null||count[k][i]<=0){complete=false;break;}
             if(complete){
                 MessageDigest digest=MessageDigest.getInstance("SHA-256");
-                // All real language tracks must carry the same relative
+                // Both main A/V tracks must carry the same relative
                 // packet timestamps, flags, lengths and compressed payload.
                 for(MediaFormat format:l.formats)digest.update(signature(format).getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                for(AdditionalAudio extra:l.additional){
-                    digest.update(extra.language().getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                    digest.update(signature(extra.format()).getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                }
                 for(int k=0;k<mappedTracks;k++)digest.update(hash[k][i].digest());
                 fingerprint=android.util.Base64.encodeToString(digest.digest(),android.util.Base64.NO_WRAP);
             }
@@ -634,10 +548,6 @@ public final class NexusEpisodeAssembly {
         int samples=audio!=null&&audio.containsKey(MediaFormat.KEY_SAMPLE_RATE)?
             audio.getInteger(MediaFormat.KEY_SAMPLE_RATE):0;
         long packets=NexusEpisodePacketReserve.forecast(duration,fps,samples,audio!=null);
-        for(AdditionalAudio extra:layout.additional){
-            int rate=extra.format().containsKey(MediaFormat.KEY_SAMPLE_RATE)?extra.format().getInteger(MediaFormat.KEY_SAMPLE_RATE):48000;
-            packets=Math.addExact(packets,(long)Math.ceil(duration*(double)rate/512_000_000.0)+4L);
-        }
         return packets;
     }
 
@@ -678,46 +588,6 @@ public final class NexusEpisodeAssembly {
         final List<List<long[]>> bounds;
         final JSONArray proofs;
         ExactPlan(List<List<long[]>> bounds,JSONArray proofs){this.bounds=bounds;this.proofs=proofs;}
-    }
-    private record EdgeTrackProof(long packets,String sha256){}
-    private static long sourceOrigin(File input,Layout l)throws Exception{
-        MediaExtractor ex=open(input);
-        try{
-            for(int track:l.tracks)if(track>=0)ex.selectTrack(track);
-            for(AdditionalAudio a:l.additional)ex.selectTrack(a.track());
-            require(ex.getSampleTrackIndex()>=0,"Empty repeat source");return ex.getSampleTime();
-        }finally{ex.release();}
-    }
-    private static EdgeTrackProof repeatTrack(File input,int track,long origin,NexusRepeatedEdges.Cut range)throws Exception{
-        List<Long> bounds=List.of(range.start,range.end);
-        MessageDigest[][] hash={{MessageDigest.getInstance("SHA-256")}};long[][] count={{0L}};
-        require(hashEdgeWindow(input,track,0,origin,range.start,range.end,range.start>0L,bounds,hash,count)&&count[0][0]>0,
-            "Incomplete auxiliary repeat witness");
-        StringBuilder text=new StringBuilder();for(byte b:hash[0][0].digest())text.append(String.format(Locale.ROOT,"%02x",b&255));
-        return new EdgeTrackProof(count[0][0],text.toString());
-    }
-    private static List<JSONArray> verifyAuxiliaryRepeats(NexusRepeatedEdges.Plan plan,List<File> inputs,List<Layout> layouts)throws Exception{
-        List<JSONArray> receipts=new ArrayList<>();
-        Map<Integer,Long> origins=new HashMap<>();
-        for(NexusRepeatedEdges.Removal removal:plan.removals){
-            checkpoint();
-            Layout source=layouts.get(removal.source),witness=layouts.get(removal.witness);
-            long fromOrigin=origins.containsKey(removal.source)?origins.get(removal.source):sourceOrigin(inputs.get(removal.source),source);
-            long witnessOrigin=origins.containsKey(removal.witness)?origins.get(removal.witness):sourceOrigin(inputs.get(removal.witness),witness);
-            origins.put(removal.source,fromOrigin);origins.put(removal.witness,witnessOrigin);
-            JSONArray tracks=new JSONArray();
-            for(int k=0;k<source.additional.size();k++){
-                AdditionalAudio a=source.additional.get(k),b=witness.additional.get(k);
-                require(a.language().equals(b.language())&&signature(a.format()).equals(signature(b.format())),"Auxiliary repeat track mapping changed");
-                EdgeTrackProof removed=repeatTrack(inputs.get(removal.source),a.track(),fromOrigin,removal.removed);
-                EdgeTrackProof retained=repeatTrack(inputs.get(removal.witness),b.track(),witnessOrigin,removal.retained);
-                require(removed.equals(retained),"Auxiliary audio repeat differs from retained copy");
-                tracks.put(new JSONObject().put("language",a.language()).put("source_track",a.track())
-                    .put("retained_track",b.track()).put("packets",removed.packets()).put("packet_clock_sha256",removed.sha256()));
-            }
-            receipts.add(tracks);
-        }
-        return receipts;
     }
     private static JSONArray exactProofs(NexusRepeatedEdges.Plan plan,List<String> ids,List<Integer> mainAudio)throws Exception{
         JSONArray result=new JSONArray();
@@ -813,7 +683,7 @@ public final class NexusEpisodeAssembly {
     static String identity(String title,List<String> ids,JSONArray pins){
         String base="assembly-v2:"+title+":"+String.join(",",ids);
         if(pins==null||pins.length()==0)return base;
-        return base+":locations:"+NexusOriginalStore.sourceKey(NexusCorpusProtocol.INSTANCE.canonical(pins));
+        return base+":main-only:locations:"+NexusOriginalStore.sourceKey(NexusCorpusProtocol.INSTANCE.canonical(pins));
     }
     private static JSONArray sourcePins(Context app,NexusRegistry registry,List<String> ids,Map<String,Long> locations)throws Exception{
         JSONArray pins=new JSONArray();if(locations.isEmpty())return pins;
@@ -933,10 +803,10 @@ public final class NexusEpisodeAssembly {
         JSONArray sources=new JSONArray();ArrayList<File> inputs=new ArrayList<>();
         long bytes=0;
         JSONObject project=new JSONObject().put("project_id",projectId).put("title",name)
-            .put("policy","exact_repeated_edges_only").put("state","QUEUED").put("sources",sources);
+            .put("policy","exact_repeated_edges_only").put("audio_policy","original-main-only/1").put("state","QUEUED").put("sources",sources);
         if(!locations.isEmpty())project.put("source_locations",pins);
         journal(manifest,project);registry.job(identity,"QUEUED",0,null);
-        File output=null;MediaMuxer muxer=null;PacketTiming timing=null;NexusEpisodeExtraAudio auxiliary=null;boolean started=false,prepared=false;
+        File output=null;MediaMuxer muxer=null;PacketTiming timing=null;boolean started=false,prepared=false;
         NexusVideoInputs.begin(app);
         try{
             Layout expected=null;
@@ -972,11 +842,6 @@ public final class NexusEpisodeAssembly {
                 checkpoint();
                 JSONObject sourceRow=new JSONObject().put("sha256",sha).put("name",item.displayName).put("bytes",item.length)
                     .put("audio_track",sourceLayout.tracks[1]).put("audio_language",language==null?"und":language);
-                if(!sourceLayout.additional.isEmpty()){
-                    JSONArray alternate=new JSONArray();
-                    for(AdditionalAudio audio:sourceLayout.additional)alternate.put(new JSONObject().put("track",audio.track()).put("language",audio.language()));
-                    sourceRow.put("additional_audio",alternate);
-                }
                 if(!sourceLayout.exportedText.isEmpty())sourceRow.put("exported_text_tracks",new JSONArray(sourceLayout.exportedText));
                 sources.put(sourceRow);
             }
@@ -1012,18 +877,11 @@ public final class NexusEpisodeAssembly {
                     // This pass already walks each retained interval. Count
                     // its samples rather than budgeting removed material.
                     Evidence kept=new Evidence();
-                    if(!expected.additional.isEmpty())kept.auxiliaryCountOnly=new long[expected.additional.size()];
                     keptDuration[i]=transferTimeline(inputs.get(i),expected,null,null,0,kept,ranges,duration,null,null,sourceLayouts.get(i).exportedText);
                     keptBytes[i]=kept.payload;
                     keptPackets[i]=Math.addExact(kept.counts[0],kept.counts[1]);
-                    if(kept.auxiliaryCountOnly!=null)for(long count:kept.auxiliaryCountOnly)keptPackets[i]=Math.addExact(keptPackets[i],count);
                 }
                 catch(Exception uncertain){preserveOrCancel(uncertain);cutsVerified=false;break;}
-            }
-            List<JSONArray> auxiliaryRepeats=Collections.emptyList();
-            if(cutsVerified&&!expected.additional.isEmpty()){
-                try{auxiliaryRepeats=verifyAuxiliaryRepeats(exact,inputs,sourceLayouts);}
-                catch(Exception uncertain){preserveOrCancel(uncertain);cutsVerified=false;}
             }
             if(!cutsVerified){
                 timelines=new ArrayList<>();
@@ -1034,11 +892,7 @@ public final class NexusEpisodeAssembly {
             ArrayList<Integer> mainAudio=new ArrayList<>();
             for(Layout sourceLayout:sourceLayouts)mainAudio.add(sourceLayout.tracks[1]);
             JSONArray proofs=cutsVerified?exactProofs(exact,ids,mainAudio):new JSONArray();
-            if(!expected.additional.isEmpty()&&cutsVerified){
-                require(auxiliaryRepeats.size()==proofs.length(),"Incomplete alternate audio repeat proof");
-                for(int i=0;i<proofs.length();i++)proofs.getJSONObject(i).put("additional_audio_witness",auxiliaryRepeats.get(i));
-            }
-            if(expected.additional.isEmpty()&&exportedText.isEmpty()&&decoded!=null&&decoded.select(proofs))
+            if(exportedText.isEmpty()&&decoded!=null&&decoded.select(proofs))
                 throw new TranscodingRequiredException("Verified decoded A/V repeats require the retained transcode plan",null);
             project.put("exact_repeat_proofs",proofs);
             project.put("timeline_policy","exact-av-multiple-retained-intervals/1");
@@ -1077,16 +931,11 @@ public final class NexusEpisodeAssembly {
             muxer=new MediaMuxer(output.getAbsolutePath(),MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
             int[] tracks={-1,-1};
             for(int k=0;k<2;k++)if(expected.tracks[k]>=0)tracks[k]=muxer.addTrack(expected.formats[k]);
-            if(!expected.additional.isEmpty()){
-                int[] outputs=new int[expected.additional.size()];
-                for(int k=0;k<outputs.length;k++)outputs[k]=muxer.addTrack(expected.additional.get(k).format());
-                auxiliary=new NexusEpisodeExtraAudio(projects,projectId,expected.additionalLanguages(),outputs);
-            }
             if(expected.formats[0].containsKey(MediaFormat.KEY_ROTATION))
                 muxer.setOrientationHint(expected.formats[0].getInteger(MediaFormat.KEY_ROTATION));
             muxer.start();started=true;
             timing=new PacketTiming(projects,projectId);
-            Evidence evidence=new Evidence(null,budget);evidence.timing=timing;evidence.auxiliary=auxiliary;long offset=0;
+            Evidence evidence=new Evidence(null,budget);evidence.timing=timing;long offset=0;
             registry.job(identity,"RECEIVING",0,null);
             project.put("state","ASSEMBLING");journal(manifest,project);
             for(int i=0;i<inputs.size();i++){
@@ -1104,8 +953,6 @@ public final class NexusEpisodeAssembly {
                     }
                     long before=offset,reorderBefore=evidence.reorderedVideoPackets;
                     long videoBefore=evidence.counts[0],audioBefore=evidence.counts[1];
-                    long[] additionalBefore=auxiliary==null?new long[0]:new long[expected.additional.size()];
-                    for(int k=0;k<additionalBefore.length;k++)additionalBefore[k]=auxiliary.count(k);
                     offset=transferTimeline(inputs.get(i),expected,muxer,tracks,offset,evidence,ranges,duration,
                         time->progress.report("assembling",episode,ids.size(),time),
                         sources.getJSONObject(i).getJSONArray("source_keep_ranges_us"),sourceLayouts.get(i).exportedText);
@@ -1114,12 +961,6 @@ public final class NexusEpisodeAssembly {
                         .put("audio_packet_count",evidence.counts[1]-audioBefore)
                         .put("reordered_video_packets",evidence.reorderedVideoPackets-reorderBefore);
                     if(unchanged(ranges,duration))row.put("full_source_span_us",Math.subtractExact(offset,before));
-                    if(auxiliary!=null){
-                        JSONArray extraRows=row.getJSONArray("additional_audio");
-                        for(int k=0;k<additionalBefore.length;k++)extraRows.getJSONObject(k).put("packets",auxiliary.count(k)-additionalBefore[k]);
-                        if(unchanged(ranges,duration))row.put("source_duration_us",Math.subtractExact(offset,before));
-                    }
-
                 }catch(RemuxIncompatible mismatch){
                     // The partially muxed output is discarded in finally.
                     // Only input packet/layout incompatibility is eligible
@@ -1133,11 +974,11 @@ public final class NexusEpisodeAssembly {
             registry.job(identity,"BYTES_COMPLETE",output.length(),null);
             progress.report("verifying",ids.size(),ids.size(),0);
             timing.rewind();
-            if(auxiliary!=null)auxiliary.rewind();
             MediaExtractor check=open(output);
             try{
                 Layout l=layout(check);compatible(expected,l);
-                Evidence actual=new Evidence(evidence);actual.timing=timing;actual.timingReadback=true;actual.auxiliary=auxiliary;
+                require(check.getTrackCount()==l.count,"Output contains unexpected additional tracks");
+                Evidence actual=new Evidence(evidence);actual.timing=timing;actual.timingReadback=true;
                 long duration=transfer(check,l,null,null,0,actual,0,Long.MAX_VALUE,
                     time->progress.report("verifying",ids.size(),ids.size(),time),evidence.reorderedVideoPackets>0L);
                 evidence.verify(actual);
@@ -1148,10 +989,6 @@ public final class NexusEpisodeAssembly {
             project.put("packet_clock_validation",timing.complete())
                 .put("reordered_video_packets",evidence.reorderedVideoPackets);
             timing.close();timing=null;
-            if(auxiliary!=null){
-                project.put("additional_audio_validation",auxiliary.complete());
-                auxiliary.close();auxiliary=null;
-            }
             playbackCheck(output,offset,evidence.reorderedVideoPackets>0L);
             if(evidence.reorderedVideoPackets>0){
                 for(int i=0;i<sources.length();i++){
@@ -1199,7 +1036,6 @@ public final class NexusEpisodeAssembly {
         }finally{
             if(muxer!=null){if(started)try{muxer.stop();}catch(Exception ignored){}try{muxer.release();}catch(Exception ignored){}}
             if(timing!=null)try{timing.close();}catch(IOException ignored){}
-            if(auxiliary!=null)try{auxiliary.close();}catch(IOException ignored){}
             if(output!=null&&!prepared)output.delete();
             NexusVideoInputs.end(app);
         }

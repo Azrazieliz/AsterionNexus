@@ -286,6 +286,14 @@ internal object NexusDirectReferenceCreator {
             project:String,signal:CancellationSignal,libraryRoots:Map<Uri,String>?=null,originalDesign:JSONObject?=null,projectComposition:List<Pair<E04Original,String>>?=null,publicRoster:PublicRosterPlan?=null,publicRosterLocalProof:JSONObject?=null,previousPublicSourceSet:String?=null,originalArtist:JSONObject?=null,autonomousComposition:JSONObject?=null,attributedLibraryRoster:JSONObject?=null,pinnedRosterEvidence:NexusK07Wikidata.PinnedCharacter?=null,unknownObservation:JSONObject?=null,artistRecordingEvidence:JSONObject?=null,autonomousCharacterRoster:Boolean=false,recheck:()->Unit={}):JSONObject=NexusIntegratedExecutables.learningLease(c,"E09"){
         NexusPhoneBudget.exclusive(c,signal){
             require(profile in setOf("K01","K03","K04","K05")&&title.isNotBlank()&&(profile=="K01"||originals.isNotEmpty()||projectComposition!=null))
+            // Automatic Gallery media must never issue a Knowledge file.
+            // Independent project-authored identity/voice and exact public
+            // roster construction have separate non-Gallery authority.
+            require(unknownObservation==null&&!autonomousCharacterRoster&&attributedLibraryRoster==null&&
+                publicRosterLocalProof==null&&artistRecordingEvidence==null&&
+                (libraryRoots==null||originalDesign!=null||originalArtist!=null)){
+                "Gallery observations may teach recognition and existing Knowledge, not create Knowledge"
+            }
             if(autonomousCharacterRoster)require(profile=="K01"&&libraryRoots!=null&&character!=null&&selected!=null&&
                 publicRoster==null&&unknownObservation==null&&originalDesign==null)
             publicRoster?.let{plan->

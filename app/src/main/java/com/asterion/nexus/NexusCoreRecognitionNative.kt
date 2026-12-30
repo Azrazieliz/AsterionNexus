@@ -755,6 +755,12 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                 noKnownMatchStudy(native,pin,id,subjects,taxonomy,rows)?.let{evidence.put("openSetStudy",it)}
             }catch(cancel:android.os.OperationCanceledException){throw cancel}
             catch(failure:Exception){signal.throwIfCanceled();current();evidence.put("openSetStudyHold",failure.javaClass.simpleName)}
+            // Exact retained Download attribution is a source-level lead
+            // against live signed K07, never a visual identity or a local tag.
+            val publication=try{publisherCandidate(rows.single{it.profile=="K07"},original.sha,original.bytes,signal,current)}
+                catch(cancel:android.os.OperationCanceledException){throw cancel}
+                catch(_:Exception){signal.throwIfCanceled();current();null}
+            publication?.let{evidence.put("publicationIdentityCandidate",it)}
             val route=if(state=="grounded-interpretation")try{
                 route(native,pin,id,subjects,scene as? JSONObject,taxonomy,rows,recognized,signal,current)
             }catch(cancel:android.os.OperationCanceledException){throw cancel}
@@ -763,7 +769,11 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                 evidence.put("filingHold",failure.javaClass.simpleName)
                 null
             }else null
-            route?.let{evidence.put("filingTaxonomy",JSONObject().put("namespace",it.taxonomy.namespace)
+            val filing=if(route?.originalCharacter==true&&publication!=null){
+                evidence.put("filingHold","Exact current Download attribution names a known canonical Character; visual open-set result remains in Review")
+                null
+            }else route
+            filing?.let{evidence.put("filingTaxonomy",JSONObject().put("namespace",it.taxonomy.namespace)
                 .put("revision",it.taxonomy.revision).put("sha",it.taxonomy.sha))
                 .put("originalCharacter",it.originalCharacter).put("filingSubjects",JSONArray(it.subjects.map{subject->
                 JSONObject().put("identity",subject.identity).put("name",subject.name).put("series",subject.seriesName)
@@ -826,7 +836,7 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
             val tags=(0 until observedTags.length()).map{val row=observedTags.getJSONObject(it)
                 CoreOwnerArtworkAnalysis.Tag(row.getString("term"),row.getDouble("confidence"))}.distinct()
             CoreOwnerArtworkAnalysis.Result(ref.edition,original.sha,p.digest(evidence),tags,null,
-                state!="grounded-interpretation",evidence.toString(),route)
+                state!="grounded-interpretation",evidence.toString(),filing)
         }
         // The signed E08 session is closed before the separate acquired
         // raw encoder evaluates its already-qualified local contrasts.
@@ -850,6 +860,64 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
         provisional?.let{evidence.put("provisionalLocalAttributes",it)}
         named?.let{evidence.put("groundedOpenConcepts",it)}
         return base.copy(receiptSha=p.digest(evidence),nativeRecognition=evidence.toString())
+    }
+
+    /** A single signed indexed external identity is cheap to resolve on
+     * the already-owned source. Conflicting publishers, stale K07 source
+     * records and ambiguous roster entries abstain. No external lookup,
+     * visual assignment, confidence increase or K01 construction occurs. */
+    private fun publisherCandidate(catalog:NexusPrivateReviewSource.Binding,sha:String,bytes:Long,
+                                   signal:CancellationSignal,current:()->Unit):JSONObject?{
+        signal.throwIfCanceled();current()
+        val claims=NexusDownloadV11Store(c).use{it.publicIdentityClaims(sha,bytes)}
+        val pair=claims.map{it.pair}.distinct().singleOrNull()?:return null
+        return readCatalog(catalog,signal){reader->
+            fun ask(code:String,mode:String,field:String,value:String):List<JSONObject>{
+                signal.throwIfCanceled();current()
+                val request=JSONObject().put("method","nativeQuery").put("operation","canonicalCatalog")
+                    .put("namespace",catalog.namespace).put("revision",catalog.revision)
+                    .put("canonicalNamespace",code).put("mode",mode).put(field,value)
+                val response=JSONObject(reader.request(request.toString()))
+                require(response.getString("canonicalAuthority")=="pinned-signed-K07"&&
+                    response.getString("namespace")==catalog.namespace&&response.getString("revision")==catalog.revision&&
+                    response.getBoolean("complete")&&!response.getBoolean("ownerWrite"))
+                val entries=response.getJSONArray("entries")
+                return (0 until entries.length()).map(entries::getJSONObject).filter{it.optString("lifecycle")=="active"}
+            }
+            val key="wikidata-roster:"+pair.work+":"+pair.character
+            val entry=ask("CH","roster-source","sourceKey",key).singleOrNull()?:return@readCatalog null
+            val id=entry.optString("canonicalId")
+            if(!id.matches(Regex("CH[0-9]+(?:-[0-9]+)?"))||entry.optString("associationStatus")=="conflicted")return@readCatalog null
+            val relations=entry.optJSONArray("relationships")?:JSONArray()
+            val seriesCodes=(listOf(entry.optString("scope"),entry.optString("series_code"),entry.optString("series"))+
+                (0 until relations.length()).mapNotNull{j->relations.getJSONObject(j).optJSONObject("target")?.takeIf{it.optString("canonicalNamespace")=="SE"}?.optString("canonicalId")})
+                .filter{it.matches(Regex("SE[0-9]+(?:-[0-9]+)?"))}.distinct()
+            val series=seriesCodes.mapNotNull{code->ask("SE","get","canonicalId",code).singleOrNull()}
+                .singleOrNull{NexusK07Wikidata.signedWork(it)==pair.work}?:return@readCatalog null
+            val seriesId=series.getString("canonicalId")
+            val name=entry.optString("canonicalName").takeIf{it.isNotBlank()}?:return@readCatalog null
+            val seriesName=series.optString("canonicalName").takeIf{it.isNotBlank()}?:return@readCatalog null
+            val currentClaims=NexusDownloadV11Store(c).use{it.publicIdentityClaims(sha,bytes)}
+            if(currentClaims.toSet()!=claims.toSet())return@readCatalog null
+            current()
+            JSONObject().put("schema","nexus.e08-current-publication-candidate/1").put("source",sha)
+                .put("taxonomy",JSONObject().put("namespace",catalog.namespace).put("revision",catalog.revision).put("sha",catalog.sha))
+                .put("identity",id).put("name",name).put("series",seriesId).put("seriesName",seriesName)
+                .put("knowledgeAssociated",entry.optString("associationStatus")=="associated"&&entry.optJSONObject("character")!=null)
+                .put("publicIdentity",pair.json()).put("publications",JSONArray(claims.map{it.publication}.distinct()))
+                .put("reviewOrderingOnly",true).put("sourceLevelOnly",true).put("identityAccepted",false)
+                .put("confidenceCalibrated",false).put("canonicalWrite",false).put("automaticFilingAuthority",false)
+        }
+    }
+
+    /** Same exact source-context retrieval for initial raw E08 before a
+     * calibrated production edition is available. */
+    fun rawPublicationCandidate(sha:String,bytes:Long,signal:CancellationSignal):JSONObject?{
+        val indexed=NexusK07Transfer.catalogs(c,signal).map(NexusFirstFiles::binding)
+        val installed=knowledge.entries(c,signal).filter{it.optString("profile")=="K07"}.map(knowledge::binding)
+        val catalog=(installed.filter{a->indexed.none{it.namespace==a.namespace}}+indexed).singleOrNull()?:return null
+        NexusNativeHost.initialize(c)
+        return publisherCandidate(catalog,sha,bytes,signal,signal::throwIfCanceled)
     }
 
     /** Retrieve candidate IDs for novel portrayals from genuinely learned

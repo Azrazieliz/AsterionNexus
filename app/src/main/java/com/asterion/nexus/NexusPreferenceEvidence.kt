@@ -181,7 +181,7 @@ internal object NexusPreferenceEvidence {
                 if(current!=null&&current.score==score&&current.observedAt==time){
                     val released=NexusDownloadV11Store(c).use{
                         val restoreReleased=it.releaseRatingRestorationForOriginal(sha,time)
-                        if(score!=null&&score>=com.ailm.android.runtime.PersonalRatingReviewThreshold.read(c))
+                        if(score!=null&&score>=com.ailm.android.runtime.PersonalRating.AUTOMATIC_DELETE_BELOW)
                             it.releaseRatingPolicyForOriginal(sha,time)
                         restoreReleased
                     }

@@ -566,62 +566,9 @@ class NexusVideoEditActivity:ComponentActivity(){
     private fun trackScope(items:List<Row>)=NexusEpisodeLanguage.scope(
         items.map{it.source},items.map{it.audioTrack},mute.isChecked)
 
-    private fun chooseSharedAudio(){
-        if(!ready||running||draftProblem!=null)return
-        if(mute.isChecked){status.text="Turn off Remove audio in Output settings first.";return}
-        sync()
-        val choices=NexusEpisodeLanguage.sharedTracks(rows.map{it.source.audioTracks}).entries.toList()
-        if(choices.isEmpty()){
-            status.text="No language has one clear track in every clip. Use the individual track controls."
-            return
-        }
-        val previous=trackScope(rows)
-        val labels=choices.map{(language,selection)->
-            val label=java.util.Locale.forLanguageTag(language).displayLanguage
-            val code=language.uppercase(java.util.Locale.ROOT)
-            val title=if(label.isBlank()||label.equals(code,true))code else "$label ($code)"
-            if(rows.indices.all{rows[it].audioTrack==selection[it]})"$title · selected" else title
-        }
-        android.app.AlertDialog.Builder(this).setTitle("Apply one language to all ${rows.size} clips")
-            .setItems(labels.toTypedArray()){_,which->
-                if(running||isFinishing||isDestroyed||trackScope(rows)!=previous)return@setItems
-                val (language,indices)=choices[which]
-                sync()
-                // Never carry over evidence that depended on a different
-                // dub, or discard a joined scene to make a new choice fit.
-                if(reviewLog.length()>0){
-                    val valid=runCatching{
-                        val proposed=rows.mapIndexed{i,row->
-                            NexusVideoExport.Clip(row.source.item.sha256,row.start.toLong(),row.end.toLong(),indices[i])
-                        }
-                        NexusSceneCutReceipt.requireValid(proposed,reviewLog,false)
-                        NexusEpisodeProofReceipt.requireValid(proposed,rows.associate{
-                            it.source.item.sha256 to it.source.duration},reviewLog,false,true)
-                    }
-                    if(valid.isFailure){
-                        status.text="These tracks don’t match the reviewed cuts. Nothing changed. Restore the reviewed settings or reset the draft before choosing another language."
-                        return@setItems
-                    }
-                }
-                for(i in rows.indices)rows[i].audioTrack=indices[i]
-                acceptTrackSelection.isChecked=false
-                renderRows()
-                status.text=if(saveDraft(true))"Selected ${language.uppercase(java.util.Locale.ROOT)} for every clip. Check the preview before exporting."
-                    else draftProblem?:"Tracks changed here but the draft could not be saved."
-            }.setNegativeButton("Cancel",null).show()
-    }
-
     private fun refreshTrackScope():Boolean {
-        val mixed=!mute.isChecked && NexusEpisodeLanguage.mixed(
-            NexusEpisodeLanguage.selected(rows.map{it.source},rows.map{it.audioTrack}))
-        val ask=mixed || rows.any{it.source.otherTracks>0||it.source.audioTracks.size>1}
-        acceptTrackSelection.visibility=if(ask)android.view.View.VISIBLE else android.view.View.GONE
-        acceptTrackSelection.text=when{
-            mute.isChecked->"Export without audio. Subtitles and other tracks remain in the originals."
-            mixed->"Keep the language changes between selected audio tracks. Alternate tracks and subtitles stay in the originals."
-            else->"Keep the selected audio only. Alternate tracks and subtitles stay in the originals."
-        }
-        return ask
+        acceptTrackSelection.visibility=android.view.View.GONE
+        return false
     }
     private fun renderRows(){
         editor=null;timeline.removeAllViews()
@@ -683,29 +630,6 @@ class NexusVideoEditActivity:ComponentActivity(){
             action("Duplicate",rows.size<300,1){rows.add(i+1,row.copy())}
             action("Remove",rows.size>1,0){rows.removeAt(i)}
             entry.addView(controls)
-            if(row.source.audioTracks.isNotEmpty()){
-                val choices=listOf(-1)+row.source.audioTracks.map{it.index}
-                val names=listOf("No audio")+row.source.audioTracks.map{"Track "+it.index+" · "+it.language+" · "+it.mime}
-                entry.addView(TextView(this).apply{text="Clip audio";setTextColor(-1)})
-                entry.addView(Spinner(this).apply{
-                    adapter=ArrayAdapter(this@NexusVideoEditActivity,android.R.layout.simple_spinner_dropdown_item,names)
-                    setSelection(choices.indexOf(row.audioTrack).coerceAtLeast(0))
-                    isEnabled=!running
-                    onItemSelectedListener=object:AdapterView.OnItemSelectedListener{
-                        override fun onNothingSelected(parent:AdapterView<*>?){}
-                        override fun onItemSelected(parent:AdapterView<*>?,view:android.view.View?,position:Int,id:Long){
-                            val chosen=choices[position]
-                            if(editor?.row===row&&!running&&row.audioTrack!=chosen){
-                                row.audioTrack=chosen;acceptTrackSelection.isChecked=false;refreshTrackScope();saveDraft()
-                            }
-                        }
-                    }
-                })
-            }
-            if(rows.size>1&&rows.any{it.source.audioTracks.size>1})entry.addView(Button(this).apply{
-                text="Match audio language across clips";isAllCaps=false;isEnabled=!running&&draftProblem==null
-                setOnClickListener{chooseSharedAudio()}
-            })
             entry.addView(Button(this).apply{text="Preview / mark clip";isEnabled=!running;setOnClickListener{sync();preview(row)}})
             timeline.addView(entry)
         }
@@ -1036,6 +960,7 @@ class NexusVideoEditActivity:ComponentActivity(){
             status.text="Confirm which tracks this edited copy will retain before exporting";return
         }
         sync()
+        rows.forEach{it.audioTrack=it.source.audioTracks.firstOrNull()?.index?:-1}
         val clips=runCatching{rows.map{
             val start=it.start.toLong();val end=it.end.toLong()
             require(start>=0&&end>start&&end<=it.source.duration)
@@ -1055,7 +980,7 @@ class NexusVideoEditActivity:ComponentActivity(){
         }
         catch(e:Exception){status.text=e.message?:"Retained scene review invalid";return}
         val dims=listOf(1280 to 720,1920 to 1080,1080 to 1920,3840 to 2160,854 to 480)[resolution.selectedItemPosition]
-        val profile=NexusVideoExport.Profile(dims.first,dims.second,listOf(4000000,8000000,16000000,30000000)[bitrate.selectedItemPosition],codec.selectedItemPosition==1,mute.isChecked,acceptTrackSelection.isChecked)
+        val profile=NexusVideoExport.Profile(dims.first,dims.second,listOf(4000000,8000000,16000000,30000000)[bitrate.selectedItemPosition],codec.selectedItemPosition==1,mute.isChecked,true)
         val duration=runCatching{NexusVideoExport.timelineDuration(clips,rows.map{it.source})}
             .getOrElse{status.text=it.message?:"Check clip times";return}
         val withAudio=if(profile.mute)0 else clips.count{it.audioTrack>=0}
@@ -1063,11 +988,9 @@ class NexusVideoEditActivity:ComponentActivity(){
             append(android.text.format.DateUtils.formatElapsedTime(duration/1000L)).append(" · ")
             when(withAudio){
                 0->append("No audio")
-                clips.size->append("Selected audio")
+                clips.size->append("Original audio")
                 else->append("Selected audio in ").append(withAudio).append(" of ").append(clips.size).append(" clips")
             }
-            if(rows.any{it.source.otherTracks>0||it.source.audioTracks.size>1})
-                append("\nAlternate audio, subtitles and other tracks stay in the originals.")
         }
         val name=titleField.text.toString().trim()
         if(!NexusEpisodeOrder.validTitle(name)){titleField.error="Enter 1–150 characters without slashes or control characters";return}

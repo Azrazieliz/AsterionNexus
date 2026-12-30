@@ -106,6 +106,7 @@ internal object NexusE08DirectEvidence {
 
     fun lines(record:JSONObject):List<String> = buildList{
         val body=record.getJSONObject("evidence")
+        CoreE08ReviewPriority.publicationHint(body)?.let{add(it)}
         if(body.optString("interpretation")=="review-only-raw-ordinary-motifs"){
             val result=body.getJSONObject("rawReview")
             val motifs=result.getJSONArray("ordinaryMotifs")

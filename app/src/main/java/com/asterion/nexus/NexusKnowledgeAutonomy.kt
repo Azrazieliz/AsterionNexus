@@ -154,21 +154,14 @@ internal object NexusKnowledgeAutonomy {
         return NexusDirectReferenceCreator.PublicRosterPlan(binding,watch,opening.identity,row.optString("locale").ifBlank{"en"})
     }
     private fun buildPublic(c:Context,needs:NexusCharacterNeeds,need:NexusCharacterNeeds.Need,
-                            match:JSONObject,history:String,signal:CancellationSignal,owned:Pair<Uri,NexusCharacterNeeds.Source>?=null):Boolean{
+                            match:JSONObject,history:String,signal:CancellationSignal):Boolean{
         val plan=publicRoster(c,match,signal)?:return false
-        // Explicit current task and no source that could already meet it.
-        // Partial/uncertain local access must not authorize duplicate retrieval.
-        if(!needs.stillCurrent(need)||owned==null&&needs.sources(need,0,1,signal).isNotEmpty())return false
+        // A signed canonical K07 roster drives K01 construction. Gallery
+        // samples never become initial Character reference authorities.
+        if(!needs.stillCurrent(need))return false
         fun current(){
             signal.throwIfCanceled()
-            require(needs.stillCurrent(need)){"Character need or existing original changed"}
-            if(owned==null)require(needs.sources(need,0,1,signal).isEmpty()){"An existing original became available"}
-            else {
-                val (uri,source)=owned
-                val live=needs.current(source.image,signal)
-                require(live!=null&&live.sha==source.sha&&live.proof==source.proof&&live.series==need.series&&
-                    live.character==need.character&&original(c,live)==uri){"Exact existing source changed"}
-            }
+            require(needs.stillCurrent(need)){"Character need changed"}
             val exact=NexusK07Transfer.characterLookup(c,need.character,need.series,signal,exactIds=true).singleOrNull()
                 ?:error("Exact public roster association changed")
             require(publicRoster(c,exact,signal)==plan){"Roster source or permission changed"}
@@ -180,11 +173,9 @@ internal object NexusKnowledgeAutonomy {
             val previous=(0 until prior.length()).map(prior::getJSONObject).lastOrNull{it.has("incompletePublicSourceSet")}
                 ?.optString("incompletePublicSourceSet")?.takeIf(p.sha::matches)
             val member=NexusDirectCharacterLookup.Member(b.name,b.seriesName,b.character,null,indexed=match)
-            val localProof=owned?.second?.let{source->JSONObject().put("sha256",source.sha).put("proof",source.proof).put("imageId",source.image)
-                .put("series",source.series).put("character",source.character).put("ownerConfirmed",source.confirmed)}
             val row=NexusDirectReferenceCreator.run(c,"K01",b.name,"Current missing Character: construct from independently attributed roster visual evidence.",
-                b.seriesName,b.character,listOfNotNull(owned?.first),member,null,"autonomous-roster:"+b.series+":"+b.character,signal,
-                libraryRoots=owned?.let{mapOf(it.first to it.second.sha)},publicRoster=plan,publicRosterLocalProof=localProof,
+                b.seriesName,b.character,emptyList(),member,null,"autonomous-roster:"+b.series+":"+b.character,signal,
+                publicRoster=plan,
                 previousPublicSourceSet=previous,recheck=::current)
             require(row.optString("profile")=="K01"&&row.optString("directReferenceIdentity")==need.character&&
                 row.optBoolean("autonomousPublicRosterSource")&&!row.optBoolean("independentCreatorAdmitted"))
@@ -313,12 +304,8 @@ internal object NexusKnowledgeAutonomy {
                     if(work.indices.any{safe(work[(turn+it)%work.size])})return true
                 }
                 if(domainTurn==5){
-                    val workingTurn=turns.getBoolean("unknownWorkingTurn",false)
-                    check(turns.edit().putBoolean("unknownWorkingTurn",!workingTurn).commit())
-                    val first:()->Boolean=if(workingTurn){ {NexusUnknownCharacterKnowledge.runSlice(c,signal)} }else{ {NexusUnknownSubjectDiscovery.runSlice(c,signal)} }
-                    val second:()->Boolean=if(workingTurn){ {NexusUnknownSubjectDiscovery.runSlice(c,signal)} }else{ {NexusUnknownCharacterKnowledge.runSlice(c,signal)} }
-                    if(listOf(first,second).any{work->try{work()}catch(cancel:OperationCanceledException){throw cancel}
-                        catch(_:Exception){signal.throwIfCanceled();false}})return true
+                    // Unknown cohorts remain recognition evidence only.
+                    if(NexusUnknownSubjectDiscovery.runSlice(c,signal))return true
                 }
                 if(domainTurn==0&&LocalDatabase(c).use{db->
                     val needs=NexusCharacterNeeds(db);needs.install()
@@ -369,13 +356,17 @@ internal object NexusKnowledgeAutonomy {
                             ?.let{NexusKnowledgeFiles.current(c,it.getString("namespace"))}
                             ?.takeUnless{contradicted(c,it,signal)}
                         if(saved==null&&priorLink==null){
-                            val selection=try{NexusAutonomousCharacterSelection.scan(c,needs,need,prior,signal){original(c,it)}}
-                                catch(cancel:OperationCanceledException){throw cancel}
-                                catch(_:NexusApprovedCreateEdition.Unavailable){null}
-                            if(selection!=null){
-                                if(!selection.complete)return@use true
-                                selected=selection.sources;selectionPin=selection.pin
+                            val binding=exactCurrent?.let(NexusPublicCharacterEvidence::binding)
+                            val retained=binding?.let{existing(c,it.name,it.character,it.seriesName,signal)}
+                            if(retained!=null){
+                                needs.finish(need,"existing",retained.getString("namespace"),history,"Exact existing Character retained",null)
+                            }else if(exactCurrent!=null&&buildPublic(c,needs,need,exactCurrent,history,signal)){
+                                return@use true
+                            }else{
+                                needs.finish(need,"waiting-roster-reference",null,history,
+                                    "Missing K01 requires current canonical K07 and independent external reference information",24L*60*60*1000)
                             }
+                            return@use true
                         }
                         if(selectionPin==null){
                         var bestDistance=-1
@@ -419,7 +410,7 @@ internal object NexusKnowledgeAutonomy {
                                     "Current signed Character retained; additional exact view evidence unavailable",null)
                             }else if(exact!=null&&buildPublic(c,needs,need,exact,history,signal)){
                                 return@use true
-                            }else if(exact?.let(NexusPublicCharacterEvidence::binding)!=null&&needs.sources(need,0,1,signal).isEmpty()){
+                            }else if(exact?.let(NexusPublicCharacterEvidence::binding)!=null){
                                 needs.finish(need,"awaiting-public-authorization",null,history,
                                     "Exact public roster exists but no active matching watch grants reference discovery",24L*60*60*1000)
                             }else needs.finish(need,"awaiting-evidence",need.namespace,history,"No new exact usable original or existing signed association",null)
@@ -455,31 +446,10 @@ internal object NexusKnowledgeAutonomy {
                             }else needs.finish(need,"existing",ns,history,"Existing signed Character; independent teaching and distinct held-out recognition controls not yet available",null)
                             return@use true
                         }
-                        if(selected.size<2){
-                            val exact=NexusK07Transfer.characterLookup(c,need.character,need.series,signal,exactIds=true).singleOrNull()
-                            if(exact!=null&&buildPublic(c,needs,need,exact,history,signal,selected.entries.single().toPair()))return@use true
-                            needs.finish(need,"waiting-independent-original",null,history,"Insufficient distinct exact originals",null)
-                            return@use true
-                        }
-                        fun current(){
-                            signal.throwIfCanceled()
-                            require(selected.all{(uri,old)->
-                                val live=needs.current(old.image,signal)
-                                live!=null&&live.sha==old.sha&&live.character==need.character&&live.series==need.series&&
-                                    live.proof==old.proof&&live.confirmed==old.confirmed&&original(c,live)==uri
-                            }){"Source identity, original or authorization changed"}
-                        }
-                        current()
-                        val member=NexusDirectCharacterLookup.Member(first.name,first.seriesName,first.character,null,indexed=match)
-                        val row=NexusDirectReferenceCreator.run(c,"K01",first.name,"Corroborated current Library identity observations.",
-                            first.seriesName,first.character,selected.keys.toList(),member,selectionPin,"",signal,selected.mapValues{it.value.sha},
-                            autonomousCharacterRoster=selectionPin!=null,recheck=::current)
-                        require(row.optString("profile")=="K01"&&row.optString("directReferenceIdentity")==need.character)
-                        for(s in selected.values)prior.put(JSONObject().put("image",s.image).put("sha",s.sha).put("proof",s.proof)
-                            .put("ownerConfirmed",s.confirmed).put("independentlyAccepted",false)
-                            .put("fingerprint",s.fingerprint).put("width",s.width).put("height",s.height))
-                        needs.finish(need,"retained-native",row.getString("namespace"),prior.toString(),
-                            "Signed native closure; independent downstream acceptance remains separate",0L)
+                        // No Gallery-based K01 creation, even when multiple
+                        // independent photos agree on a suggested identity.
+                        needs.finish(need,"waiting-roster-reference",null,history,
+                            "Missing K01 requires independent external canonical references",24L*60*60*1000)
                         true
                     }catch(cancel:OperationCanceledException){throw cancel}
                     catch(e:Exception){

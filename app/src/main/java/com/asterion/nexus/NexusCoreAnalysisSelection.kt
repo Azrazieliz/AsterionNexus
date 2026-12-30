@@ -88,42 +88,23 @@ internal object NexusCoreAnalysisSelection {
         NexusPreferenceEvidence.install(c)
         val nativeRecognition = NexusCoreRecognitionNative(c)
         StandaloneRuntime.installOwnerArtworkAnalysis(object : CoreOwnerArtworkAnalysis {
-            private fun appRef(ref:CoreOwnerArtworkAnalysis.Ref) = Ref(ref.edition,ref.authority)
-            override fun selected(): CoreOwnerArtworkAnalysis.Selection = when(val value = state(c)) {
-                State.Unselected -> nativeRecognition.selection()
-                is State.Held -> CoreOwnerArtworkAnalysis.Selection.Held
-                is State.Selected -> CoreOwnerArtworkAnalysis.Selection.Selected(
-                    CoreOwnerArtworkAnalysis.Ref(value.ref.edition,value.ref.authority))
-            }
+            override fun selected(): CoreOwnerArtworkAnalysis.Selection = nativeRecognition.selection()
             override fun usesNativeRecognition(ref:CoreOwnerArtworkAnalysis.Ref):Boolean =
-                state(c)==State.Unselected&&nativeRecognition.selection()==CoreOwnerArtworkAnalysis.Selection.Selected(ref)
-            override fun recognitionRoster(ref:CoreOwnerArtworkAnalysis.Ref):String? =
-                if(state(c)==State.Unselected)nativeRecognition.recognitionRoster(ref) else null
+                nativeRecognition.selection()==CoreOwnerArtworkAnalysis.Selection.Selected(ref)
+            override fun recognitionRoster(ref:CoreOwnerArtworkAnalysis.Ref):String? = nativeRecognition.recognitionRoster(ref)
             override fun reviewedIdentities(ref:CoreOwnerArtworkAnalysis.Ref,values:List<String>):List<CoreOwnerArtworkAnalysis.CanonicalIdentity>? =
-                if(state(c)==State.Unselected)nativeRecognition.reviewedIdentities(ref,values) else null
-            override fun reviewedRating(ref:CoreOwnerArtworkAnalysis.Ref,term:String):String? =
-                if(state(c)==State.Unselected)nativeRecognition.reviewedRating(ref,term) else null
+                nativeRecognition.reviewedIdentities(ref,values)
+            override fun reviewedRating(ref:CoreOwnerArtworkAnalysis.Ref,term:String):String? = nativeRecognition.reviewedRating(ref,term)
             override fun routeCurrent(ref:CoreOwnerArtworkAnalysis.Ref,route:CoreOwnerArtworkAnalysis.NativeRoute):Boolean =
-                state(c)==State.Unselected&&nativeRecognition.routeCurrent(ref,route)
-            override fun verify(ref:CoreOwnerArtworkAnalysis.Ref, signal:CancellationSignal, current:()->Unit):Long {
-                if(state(c)==State.Unselected)return nativeRecognition.verify(ref,signal,current)
-                val live = liveSelection(c,appRef(ref))
-                NexusCoreAnalysisNative.verify(c,live.file,live.grant,signal,current)
-                return live.grant.maximumOriginalBytes
-            }
+                nativeRecognition.routeCurrent(ref,route)
+            override fun verify(ref:CoreOwnerArtworkAnalysis.Ref, signal:CancellationSignal, current:()->Unit):Long =
+                nativeRecognition.verify(ref,signal,current)
             override fun recoverNativeLearning(ref:CoreOwnerArtworkAnalysis.Ref,retained:CoreOwnerArtworkAnalysis.RetainedLearning,
-                                               signal:CancellationSignal,current:()->Unit):String? {
-                if(state(c)!=State.Unselected)return null
-                return nativeRecognition.recoverLearning(ref,retained,signal,current)
-            }
+                                               signal:CancellationSignal,current:()->Unit):String? =
+                nativeRecognition.recoverLearning(ref,retained,signal,current)
             override fun analyze(ref:CoreOwnerArtworkAnalysis.Ref, original:CoreOwnerArtworkAnalysis.Original,
-                                 signal:CancellationSignal, current:()->Unit):CoreOwnerArtworkAnalysis.Result {
-                if(state(c)==State.Unselected)return nativeRecognition.analyze(ref,original,signal,current)
-                val value = analyse(c,appRef(ref),original.file,
-                    NexusCoreAnalysisContract.Original(original.sha,original.bytes,original.mime),signal,current)
-                return CoreOwnerArtworkAnalysis.Result(value.editionIdentity,value.sourceSha,value.receiptSha,
-                    value.tags.map { CoreOwnerArtworkAnalysis.Tag(it.id,it.confidence) },value.aesthetic,value.abstained)
-            }
+                                 signal:CancellationSignal, current:()->Unit):CoreOwnerArtworkAnalysis.Result =
+                nativeRecognition.analyze(ref,original,signal,current)
         })
     }
 

@@ -328,7 +328,7 @@ internal object NexusLibraryPreferenceProjection {
                         db.setTransactionSuccessful();progress=true
                     }finally{db.endTransaction()}
                     if(work!=null&&terms!=null&&!stop()){
-                        val threshold=com.ailm.android.runtime.PersonalRatingReviewThreshold.read(c)
+                        val threshold=com.ailm.android.runtime.PersonalRating.AUTOMATIC_DELETE_BELOW
                         val manual=com.ailm.android.runtime.CorePreferenceEvidence.port?.ownerJudgement(sha)?.score
                         if((manual?:estimate?.rating)?.let{it<threshold}==true)
                             // Registry captured the actual changed forecast

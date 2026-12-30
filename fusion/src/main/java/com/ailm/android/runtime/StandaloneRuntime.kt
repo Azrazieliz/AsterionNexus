@@ -722,6 +722,7 @@ object StandaloneRuntime {
                     )
                     localAiManager.initialize()
                     cleanupLegacySettings()
+                    retireCoreLegacyAuthority()
                     // UI can open the existing gallery immediately. Heavy
                     // first-run backup, reconciliation and indexing are kept
                     // in the ordered background maintenance coroutine above.
@@ -763,12 +764,7 @@ object StandaloneRuntime {
      * transaction. Compose invokes this only after the existing Fusion gallery
      * can render; no gallery, schema or installed model data is reset.
      */
-    fun beginDeferredBundledModelSetup() {
-        if (!initialized) return
-        runCatching { localAiManager.requestBundledArtworkTaggerInstallation() }
-            .onFailure { Log.w("AsterionBundledTagger",
-                "Deferred visual model setup unavailable; gallery remains usable", it) }
-    }
+    fun beginDeferredBundledModelSetup() = Unit
 
     fun healthStatus(): Map<String, Any> {
         ensureInitialized()
@@ -3176,10 +3172,7 @@ object StandaloneRuntime {
     /** Explicit local Models action: use only the already shipped classifier.
      * Scheduling its existing installer does not verify/assign a user model,
      * run inference, or acquire a package from a network provider. */
-    internal fun requestBundledArtworkClassifierSetup(): Boolean {
-        ensureInitialized()
-        return localAiManager.requestBundledArtworkTaggerInstallation()
-    }
+    internal fun requestBundledArtworkClassifierSetup(): Boolean = false
 
     internal val localModelSetup get() = localAiManager.modelSetup
     internal fun installedModelChoices(): List<Map<String, Any>> {
@@ -3595,776 +3588,7 @@ object StandaloneRuntime {
             is CoreOwnerArtworkAnalysis.Selection.Selected ->
                 return runOwnerArtworkAnalysis(imageId, pinned, generation, completionStep, choice.ref)
         }
-        val authority = coreModelPrefs().all[CORE_WD_REV] as? Long
-            ?: return holdForCoreAnalysis(false)
-        val fallback = coreFallbackPin(includeHeldPass = generation != null, authority = authority)
-            ?: return holdForCoreAnalysis(coreModelPrefs().contains(CORE_WD_APPROVED))
-        if (generation != null) {
-            var pinnedModel = false
-            if (!registerAutomationWork(generation) {
-                    val prefs = coreModelPrefs()
-                    val state = prefs.all
-                    if (state[CORE_WD_REV] == authority &&
-                        CoreArtworkFallbackPolicy.resolve(state[CORE_WD_APPROVED], state[CORE_WD_RUN], fallback) == fallback) {
-                        if (!prefs.contains(CORE_WD_RUN))
-                            check(prefs.edit().putString(CORE_WD_RUN,fallback.encode()).commit())
-                        pinnedModel = true
-                    }
-                }) return interruptedAutomationResult()
-            if (!pinnedModel) return holdForCoreAnalysis(coreModelPrefs().contains(CORE_WD_APPROVED))
-        }
-        val ticket = CoreArtworkFallbackPolicy.Ticket(fallback, authority, generation)
-        var admittedSource = pinned
-        fun <T> commitOwnedResult(action: () -> T): T? = withCoreArtworkAuthority(ticket) {
-            if (Thread.currentThread().isInterrupted) null else action()
-        }
-        fun fallbackCurrent(): Boolean = coreArtworkAuthorityCurrent(ticket) &&
-            coreFallbackPin(includeHeldPass = generation != null, authority = authority) == fallback
-        // The cloud mover may ask at every streamed chunk. Check the
-        // live generation and retained authority without reopening the
-        // model registry on every cancellation checkpoint.
-        fun filingAuthorityCurrent():Boolean = !Thread.currentThread().isInterrupted&&coreArtworkAuthorityCurrent(ticket)
-        fun runCurrent(): Boolean = filingAuthorityCurrent() && fallbackCurrent() &&
-            (admittedSource?.matchesRevision(nexusRatingSource(imageId)) != false)
-        fun stage(message: String) { if (generation != null) updateAutomationStage(message, generation) }
-        if (!runCurrent()) return interruptedAutomationResult()
-
-        if (nexusArtworkCatalogStore().hasSourceConflict(imageId)) return mapOf(
-            "ok" to false, "status" to "source_identity_conflict", "automation_skipped" to 1,
-            "message" to "The cloud source identity changed or is ambiguous. Previous recognition is retained; no processing was attempted.",
-        )
-
-        // Remote images are materialized once per image, rather than opened
-        // separately for whole-file hashing, bitmap decoding, OCR and Qwen.
-        val startedAt = SystemClock.elapsedRealtime()
-        val source = repository.getImageRecordsByIds(listOf(imageId)).firstOrNull()
-        val admission = nexusRatingSource(imageId) ?: return automationFingerprintSourceChanged()
-        if (source == null || source.uri != admission.uri || source.sizeBytes != admission.bytes ||
-            (source.modifiedAtMs ?: source.lastModifiedMs) != admission.modified ||
-            pinned?.matchesRevision(admission) == false) return automationFingerprintSourceChanged()
-        admittedSource = admission
-        if (!runCurrent()) return interruptedAutomationResult()
-        stage("Opening source and validating fingerprint for image #$imageId")
-        // Every SAF/content image must be opened once and passed as a verified
-        // local file to OCR, ONNX and Qwen. A successful model probe alone did
-        // not prove that the catalog's original content:// URI was usable.
-        val sourceStage = source?.takeIf { requiresAiStaging(it.uri) }?.let { record ->
-            stageAiImageSource(imageId, record.uri, record.filename, record.sizeBytes ?: 0L)
-        }
-        val stagedRemote = sourceStage?.file
-        val digestMismatch = admission.sha256 != null && stagedRemote != null && sourceStage?.sha256 != admission.sha256
-        val sourceStillCurrent = runCurrent()
-        if ((!sourceStillCurrent || digestMismatch) && stagedRemote != null) {
-            cleanupPreparedRemoteImage(mapOf("_asterion_staged_remote_path" to stagedRemote.absolutePath))
-        }
-        if (!sourceStillCurrent) return interruptedAutomationResult()
-        if (sourceStage != null && (stagedRemote == null || digestMismatch)) {
-            val provider = Uri.parse(source?.uri.orEmpty()).authority.orEmpty().ifBlank { "local_file" }
-            // The provider may prove the same remote object even though
-            // Fusion has a different saved original digest. Retain the exact
-            // row for retry instead of counting an unwritten failure.
-            val errorCode = if (digestMismatch) AutomationSourcePolicy.INTEGRITY
-                else sourceStage.errorCode.ifBlank { "source_staging_failed" }
-            // The existing private-storage check declined to stage the
-            // original. No image was analyzed, so don't publish a per-image
-            // failure or let the caller cross this exact cursor position.
-            if (errorCode == AutomationSourcePolicy.STAGING_STORAGE) return mapOf(
-                "ok" to false, "status" to AutomationSourcePolicy.STAGING_STORAGE,
-                "message" to "Not enough private storage to stage this original. Free space to retry the same file.",
-            )
-            // A confirmed network outage says nothing about this artwork.
-            // Keep the exact original pending, without inserting a bogus Review
-            // decision or altering any prior recognition / approval.
-            if (AutomationSourcePolicy.unavailable(errorCode) &&
-                (errorCode == AutomationSourcePolicy.COOLDOWN ||
-                    (generation != null && payload["automation_generation"] == generation))) return mapOf(
-                "ok" to false, "status" to "source_offline", "source_failure_code" to errorCode,
-                "source_provider" to provider, "automation_skipped" to 1,
-                "source_retry_at_ms" to sourceStage.retryAtMs,
-                "message" to if (errorCode == AutomationSourcePolicy.COOLDOWN)
-                    "TeraBox asked us to wait before reading the original. No analysis was performed."
-                    else "TeraBox is unavailable. The original remains pending.")
-            val message = if (errorCode == AutomationSourcePolicy.INTEGRITY)
-                "The original did not match its saved fingerprint. No analysis or move was performed."
-            else "Image source unavailable (provider=$provider, code=$errorCode). " +
-                "Original retained for retry; no inference or organization attempted."
-            val stored = commitOwnedResult {
-                database.writableDatabase.transaction(exclusive = false) {
-                    if (nexusRatingSource(imageId) != admission) return@transaction false
-                    resolutionStore.recordProcessing(imageId,ReviewProcessing.Attempt("source_unavailable",
-                        ReviewProcessing.revision(imageId,admission),emptySet(),
-                        mapOf("source_open" to ReviewProcessing.stage(errorCode)),
-                        if (errorCode == AutomationSourcePolicy.INTEGRITY) message else "Original unavailable for analysis."))
-                    resolutionStore.markAutomationState(
-                        imageId = imageId, state = "retry_required",
-                        pipelineComplete = false, organizationComplete = false,
-                        needsReview = true, lastError = message,
-                    )
-                    true
-                }
-            } ?: return interruptedAutomationResult()
-            if (!stored) return automationFingerprintSourceChanged()
-            return mapOf(
-                "ok" to false, "status" to "retry_required", "message" to message,
-                "automation_state" to "retry_required", "automation_skipped" to 1,
-                "automation_stage_failures" to 0,
-                "source_provider" to provider, "source_failure_code" to errorCode,
-            )
-        }
-        val sourceReadyAt = SystemClock.elapsedRealtime()
-        val stagedPayload = if (stagedRemote != null) {
-            mapOf("_asterion_staged_remote_path" to stagedRemote.absolutePath)
-        } else emptyMap()
-
-        try {
-        val input = when (val preflight = automationImagePreflight(
-            imageId, admission, stagedRemote, sourceStage?.sha256, ticket, completionStep,
-        )) {
-            is AutomationImagePreflight.Ready -> preflight.original
-            is AutomationImagePreflight.Terminal -> {
-                if (stagedRemote != null && runCurrent() && preflight.outcome["automation_state"] == "review_pending")
-                    retainStagedReviewPreview(admission.uri, stagedRemote)
-                return preflight.outcome
-            }
-        }
-        admittedSource = input
-        if (!runCurrent()) return interruptedAutomationResult()
-
-        // Query the bounded local staging copy, not the cloud provider again.
-        // A textured, decodable photo must never become "broken", "blank",
-        // or "placeholder" just because Qwen emits those words.
-        // A local file:// artwork does not need SAF staging. Previously only
-        // stagedRemote was checked, so ALL ordinary local files were treated
-        // as unverified/blank for downstream triage, sending valid images to
-        // Review despite a successfully decoded native visual classifier.
-        val originalLocalImage = source?.uri?.let { raw ->
-            val uri = Uri.parse(raw)
-            if (uri.scheme.equals("file", ignoreCase = true))
-                uri.path?.let(::File)?.takeIf { it.isFile && it.length() > 0L }
-            else null
-        }
-        val verifiedNonblankImage = (stagedRemote ?: originalLocalImage)?.let { readable ->
-            runCatching { ImageVisualEvidence.verifiedNonblank(readable) }.getOrDefault(false)
-        } ?: false
-
-        if (!runCurrent()) return interruptedAutomationResult()
-        fun blocked(stageName:String,reason:String){
-            if(!runCurrent()||!input.matchesRevision(nexusRatingSource(imageId)))return
-            commitOwnedResult{
-                resolutionStore.recordProcessing(imageId,ReviewProcessing.Attempt("runtime_failure",
-                    ReviewProcessing.revision(imageId,input),emptySet(),mapOf(stageName to "unavailable"),reason))
-                resolutionStore.markAutomationState(imageId,"retry_required",false,false,true,reason)
-            }
-        }
-        val readiness = if (generation != null) automationReadiness() else computeAutomationReadiness(includeHeldPass = false)
-        if (readiness["status"] == CoreArtworkFallbackPolicy.HOLD) return readiness
-        if (readiness["ready"] != true) {
-            blocked("readiness","Required local models are not ready. Check Models before retrying.")
-            return mapOf(
-                "ok" to false,
-                "status" to "incompatible",
-                "message" to readiness["message"]?.toString().orEmpty().ifBlank { "Automation is not ready." },
-                "missing_stages" to (readiness["missing_stages"] ?: emptyList<String>()),
-            )
-        }
-
-        val haveIndexedCharacterSheets = resolutionStore.hasAnyValidatedCharacterEvidence()
-        val availableEarlyStages = resolvedAutonomousImageStages().filter {
-            // The 1.7GB aesthetic model cannot be mandatory during a 300K
-            // offline bulk run. Asterion Art's lightweight scorer below runs
-            // on the same verified local source instead. Image embeddings are
-            // only required for actual installed character reference sheets.
-            it in setOf("ocr", "nsfw_classification") ||
-                (it == "embedding_generation" && haveIndexedCharacterSheets)
-        }
-        val preparedBase = prepareAiPipelinePayload(
-            payload + mapOf("task_type" to "autonomous_image_workflow") +
-                (generation?.let { mapOf("automation_generation" to it) } ?: emptyMap()) + stagedPayload +
-                (CoreArtworkFallbackPolicy.TASK_AUTHORITY to ticket.encode()),
-            VerifiedAutomationInput(input.uri, stagedRemote, input.bytes),
-        ) ?: return mapOf(
-            "ok" to false, "status" to "verified_stage_unavailable",
-            "message" to "The verified original is no longer ready for analysis. Open the same original again.",
-        )
-        if (!runCurrent()) return interruptedAutomationResult()
-
-        // TAXONOMY FIRST. Build/reuse the live Fusion family catalog before
-        // dispatching any pixel model; each family will select its own
-        // candidates before comparing the scored image evidence.
-        val installedTaxonomy = fusionTaxonomy.allTags()
-        if (installedTaxonomy.isEmpty()) {
-            blocked("taxonomy","Fusion taxonomy is unavailable. Restore its local data before retrying.")
-            cleanupPreparedRemoteImage(preparedBase)
-            return mapOf(
-                "ok" to false, "status" to "missing_fusion_taxonomy",
-                "message" to "Native Fusion taxonomy has no candidate tags; original preserved.",
-                "automation_state" to "retry_required",
-            )
-        }
-        // Fixed-head specialist labels are the only model evidence admitted
-        // to the native Fusion taxonomy. No generative fallback exists.
-        val nativeTagger = resolvedNativeTaggerModel(fallback) ?: run {
-            cleanupPreparedRemoteImage(preparedBase)
-            return holdForCoreAnalysis(coreModelPrefs().contains(CORE_WD_APPROVED))
-        }
-        stage("Image #$imageId: native Fusion visual classification")
-        if (!runCurrent()) return interruptedAutomationResult()
-        val checkpoint = VisualStageCheckpoint.open(database, imageId, input.sha256, nativeTagger.packageHash,
-            nativeTagger.id, nativeTagger.version, FusionVisualLabelMapper.candidateHeadLabels(installedTaxonomy, nativeTagger.labels),
-            sourceCurrent = ::runCurrent,
-            mutateOwned = { operation ->
-                // The same control fence owns the explicit Force All reset.
-                // Keep already committed evidence readable on exact Resume,
-                // but an old worker may no longer change it after Pause/Stop.
-                commitOwnedResult { operation() }
-            },
-        )
-        val classifierResponse = runVisualStage(checkpoint, "image",
-            preparedBase + mapOf(
-                "task_type" to "tag_prediction",
-                "stages" to listOf("tag_prediction"),
-                "fusion_candidate_labels" to FusionVisualLabelMapper.candidateHeadLabels(
-                    fusionTaxonomy.allTags(), nativeTagger.labels),
-                "model_id" to nativeTagger.id,
-                "version" to nativeTagger.version,
-                "direct_automation_dispatch" to true,
-                "priority" to 1000,
-                "timeout_ms" to 6_000L,
-                "max_retries" to 0,
-            ),
-        )
-        if (!runCurrent()) return interruptedAutomationResult()
-        // A second compact ONNX model supplies real person boxes; WD ViT
-        // operates on individual crops only when the artwork requires it.
-        val subjectAnalysis = classifyDetectedSubjects(preparedBase, imageId, nativeTagger,
-                stopOnAutomationCancel = followsLibraryRun, deadlineElapsedMs = SystemClock.elapsedRealtime() + 10_000L,
-                checkpoint = checkpoint, coreAuthority = ticket)
-
-        if (!runCurrent()) return interruptedAutomationResult()
-        val fusionClassifier = mapNativeClassifierToFusion(
-            classifierResponse, nativeTagger, userEnabledSpecies(imageId),
-            sceneryOrder = subjectAnalysis["subject_detection_status"] == "no_person_detected",
-            imageId = imageId,
-        )
-        // Keep available content classification as optional metadata. Neither
-        // an absent specialist nor an uncertain rating blocks organization.
-        val earlyStages = AutomationContentRatingPolicy.stages(availableEarlyStages)
-
-        // Asterion Art technical rating on <=192px bounded decode. This
-        // cannot overwrite user stars and requires no multi-GB ONNX model.
-        val ratingPath = stagedRemote?.absolutePath ?: runCatching {
-            Uri.parse(source?.uri.orEmpty()).path
-        }.getOrNull().orEmpty()
-        val ratingAnalysis = ArtworkTechnicalScorer.analyzeFile(File(ratingPath))
-        val technicalRating = ratingAnalysis?.score
-        stage("Image #$imageId: OCR and content rating")
-        val earlyResponse = AutomationEnrichmentRunner.run(
-            stages = earlyStages,
-            elapsedMs = { SystemClock.elapsedRealtime() - startedAt },
-            isCurrent = ::runCurrent,
-        ) { modelStage, budget ->
-            localAiManager.runMultiStagePipeline(
-                preparedBase + mapOf(
-                    "stages" to listOf(modelStage),
-                    "direct_automation_dispatch" to true,
-                    "priority" to 1000,
-                    "continue_on_stage_error" to true,
-                    "timeout_ms" to budget,
-                    "max_retries" to 0,
-                ),
-            )
-        }
-        // Never accept an early pipeline failure merely because its failed_stages
-        // array was omitted by a timeout/incompatible/error return.
-        val earlyStageRecords = (earlyResponse["stages"] as? List<*>)
-            ?.mapNotNull { it as? Map<*, *> }.orEmpty()
-        val incompleteEarlyStages = earlyStages.filter { mandatory ->
-            earlyStageRecords.none { record ->
-                record["stage_type"]?.toString() == mandatory &&
-                    record["status"]?.toString() == "succeeded"
-            }
-        }
-        // OCR, aesthetic, embeddings and NSFW are independent enrichment
-        // stages. They must not abort visual tagging of a perfectly decodable
-        // image. Preserve their exact failures for Review, and prohibit file
-        // organization until a required specialist result is complete.
-        val earlyStageProblems = incompleteEarlyStages.map { stage ->
-            val record = earlyStageRecords.firstOrNull { it["stage_type"] == stage }
-            mapOf(
-                "stage_type" to stage,
-                "status" to (record?.get("status")?.toString() ?: "failed"),
-                "message" to (record?.get("message")?.toString()?.takeIf(String::isNotBlank)
-                    ?: earlyResponse["message"]?.toString().orEmpty().ifBlank { "Stage incomplete" }),
-            )
-        }
-        if (!runCurrent()) return interruptedAutomationResult()
-        val earlyStageReadyAt = SystemClock.elapsedRealtime()
-        val earlyOutputs = (earlyResponse["stage_outputs"] as? Map<*, *>)
-            ?.entries
-            ?.mapNotNull { (key, value) ->
-                val stage = key?.toString()?.trim().orEmpty()
-                val output = (value as? Map<*, *>)?.entries
-                    ?.mapNotNull { (nestedKey, nestedValue) ->
-                        nestedKey?.toString()?.let { text -> nestedValue?.let { text to it } }
-                    }
-                    ?.toMap()
-                    .orEmpty()
-                if (stage.isBlank()) null else stage to output
-            }
-            ?.toMap()
-            .orEmpty() + (
-                if (technicalRating == null) emptyMap<String, Map<String, Any>>()
-                else mapOf("aesthetic_scoring" to mapOf(
-                    "result" to mapOf(
-                        "aesthetic_score" to (technicalRating / 10.0),
-                        "visual_features" to ratingAnalysis!!.visualFeatures,
-                        "source" to "asterion_art_technical_v1",
-                    ),
-                ))
-            )
-
-        val ocrText = earlyOutputs["ocr"].orEmpty().resultMap()["text"]?.toString().orEmpty()
-        val nsfwResult = earlyOutputs["nsfw_classification"].orEmpty().resultMap()
-
-        // A small but important share of the gallery consists of paid-preview
-        // cards. Two independent access/offer OCR phrases provide sufficient
-        // evidence to route those cards without a 100+ second Qwen generation.
-        // No subject, species, clothing, setting or character tags are guessed.
-        if (ContentTriagePolicy.unequivocalPaidPreviewOcr(ocrText) &&
-            earlyStageProblems.none { AutomationStageFailurePolicy.isBlocking(it["stage_type"].toString(), true) }) {
-            stage("Image #$imageId: confirmed paid preview — review required")
-            val fastOutputs = earlyOutputs + mapOf(
-                "captioning" to mapOf(
-                    "result" to mapOf("caption" to "Paid-content promotional preview with explicit unlock offer."),
-                ),
-                "tag_prediction" to mapOf("result" to (fusionClassifier.filterKeys {
-                    it in setOf("model_id", "artwork_rating", "artwork_rating_head")
-                } + mapOf("tags" to emptyList<String>()))),
-                "character_recognition" to mapOf("result" to mapOf(
-                    "subjects" to emptyList<Map<String, Any>>(),
-                    "routing" to mapOf(
-                        "content_class" to "promotion",
-                        "people_count" to 0,
-                        "identifiable_character_count" to 0,
-                        "promotion_or_preview" to true,
-                        "scenery_or_environment" to false,
-                        "environment_dominant" to false,
-                        "quality_flags" to listOf("paywall", "promotional_overlay"),
-                    ),
-                )),
-            )
-            val fastWorkflow = commitOwnedResult { aiWorkflowCoordinator.applyImageWorkflow(
-                imageId,
-                mapOf(
-                    "ok" to true, "stage_outputs" to fastOutputs,
-                    "failed_stages" to emptyList<Any>(),
-                    // OCR-only promotional triage has no new trusted visual tags.
-                    // Never replace previously verified Fusion observations.
-                    "partial_tag_recovery" to true,
-                    "verified_nonblank_image" to verifiedNonblankImage,
-                ),
-                sourceCurrent={input.matchesRevision(nexusRatingSource(imageId))},
-            ) } ?: return interruptedAutomationResult()
-            // An actual verified destination is allowed only after multiple
-            // distinct owner-confirmed examples of this exact Junk evidence.
-            val trained = fastWorkflow["junk_routing_calibrated"] == true
-            val folders = (fastWorkflow["content_route_folders"] as? List<*>)
-                ?.mapNotNull { it?.toString() }.orEmpty()
-            val prefix = fastWorkflow["content_route_filename_prefix"]?.toString().orEmpty()
-            if (!runCurrent()) return interruptedAutomationResult()
-            val fastOrganize = if (!retainLocation && trained && folders.firstOrNull() == "Junk" &&
-                prefix.isNotBlank()) {
-                organizeContentCategory(imageId, folders, prefix,
-                    fastWorkflow["content_route"]?.toString().orEmpty(), generation,
-                    decisionCurrent=::filingAuthorityCurrent)
-            } else mapOf<String, Any>(
-                "ok" to true,
-                "status" to "deferred_review_required",
-                "message" to "Potential paid preview retained for owner-confirmation in Junk review.",
-            )
-            val organized = FusionOrganizationReceipt.committed(fastOrganize)
-            if (!organized && stagedRemote != null) {
-                retainStagedReviewPreview(source?.uri.orEmpty(), stagedRemote)
-            }
-            commitOwnedResult {
-                if (organized) resolutionStore.resolveAutomationReviews(imageId)
-                resolutionStore.markAutomationState(
-                    imageId = imageId,
-                    state = if (organized) "complete" else "review_pending",
-                    pipelineComplete = true,
-                    organizationComplete = organized,
-                    needsReview = !organized,
-                    lastError = "",
-                )
-            } ?: return interruptedAutomationResult()
-            val completedAt = SystemClock.elapsedRealtime()
-            val elapsed = completedAt - startedAt
-            commitOwnedResult {
-                appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE).edit()
-                    .putLong(AUTOMATION_LAST_TOTAL_MS, elapsed)
-                    .putInt(AUTOMATION_LAST_TIMED_IMAGE, imageId).apply()
-            }
-            Log.i("AsterionImageTiming",
-                "image=$imageId source_ms=${sourceReadyAt-startedAt} early_ai_ms=${earlyStageReadyAt-sourceReadyAt} " +
-                    "fusion_and_organization_ms=${completedAt-earlyStageReadyAt} total_ms=$elapsed " +
-                    "state=${if (organized) "complete" else "review_pending"} fastpath=paid_preview_ocr")
-            cleanupPreparedRemoteImage(preparedBase)
-            return mapOf(
-                "ok" to true, "status" to "paid_preview_processed",
-                "workflow" to (fastWorkflow + ("queued_for_review" to !organized)),
-                "organization" to fastOrganize,
-                "automation_state" to if (organized) "complete" else "review_pending",
-                "automation_completed_stages" to earlyStageRecords.count { it["status"] == "succeeded" },
-                "automation_stage_failures" to earlyStageProblems.size,
-                "automation_optional_failures" to earlyStageProblems.size,
-                "automation_stages" to (earlyStages + "paid_preview_ocr_fastpath"),
-            )
-        }
-
-        // Stop always wins over late model completion. No observations or
-        // file changes may be committed after an explicit cancellation.
-        if (!runCurrent()) return interruptedAutomationResult()
-        val nativeTagIds = (fusionClassifier["tags"] as? List<*>)
-            ?.mapNotNull { it?.toString()?.trim()?.takeIf(String::isNotBlank) }
-            .orEmpty().distinct()
-        // Only the specialist image classifier's native Fusion IDs can be saved.
-        val actualTags = nativeTagIds
-        val bundledCanonical = nativeTagIds.mapNotNull { raw ->
-            fusionKnowledge.resolveTag(raw)?.id?.takeIf { it.equals(raw, true) }
-        }.distinct()
-        Log.i("AsterionNativeTagResolution",
-            "image=$imageId verified_ids=${bundledCanonical.size}")
-
-        val syntheticOutputs = linkedMapOf<String, Map<String, Any>>()
-        syntheticOutputs.putAll(earlyOutputs)
-        if (nativeTagger != null && classifierResponse["ok"] == true) {
-            syntheticOutputs["tag_prediction"] = mapOf(
-                "result" to fusionClassifier,
-                "message" to "Fixed-head native Fusion visual classifier",
-            )
-        }
-        if (subjectAnalysis["subject_detection_status"] == "detected") {
-            val previous = syntheticOutputs["character_recognition"]?.resultMap().orEmpty()
-            syntheticOutputs["character_recognition"] = mapOf(
-                "result" to (previous + subjectAnalysis),
-                "message" to "Verified local anime-person regions and independent WD subject crops",
-            )
-        }
-
-        val earlyFailed = ((earlyResponse["failed_stages"] as? List<*>)
-            ?.mapNotNull { (it as? Map<*, *>)?.entries
-                ?.mapNotNull { (key, value) -> key?.toString()?.let { text -> value?.let { text to it } } }
-                ?.toMap()
-            }
-            .orEmpty() + earlyStageProblems).distinctBy { it["stage_type"]?.toString().orEmpty() }
-        val verifiedSubjectCropIds =
-            NativeSubjectEvidencePolicy.verifiedCropIds(subjectAnalysis)
-                .filter { id -> fusionTaxonomy.tagById(id) != null }
-                .toSet()
-        // Human species, hair and eye observations must NOT be attributed to
-        // a whole picture. A person-crop can nevertheless contain valid tags
-        // even when all whole-image candidate IDs were intentionally deferred.
-        // The old gate counted only nativeTagIds and falsely failed/Reviewed
-        // portraits with perfectly valid native subject-crop classifications.
-        val anyNativeVisualEvidence =
-            nativeTagIds.isNotEmpty() || verifiedSubjectCropIds.isNotEmpty()
-        val classifierFailed = nativeTagger != null && classifierResponse["ok"] != true
-        val semanticNoTags = nativeTagger != null &&
-            classifierResponse["ok"] == true && !anyNativeVisualEvidence
-        val taggingFailed = when {
-            classifierFailed -> listOf(mapOf(
-                "stage_type" to "native_visual_tagger",
-                "status" to classifierResponse["status"]?.toString().orEmpty().ifBlank { "failed" },
-                "message" to classifierResponse["message"]?.toString().orEmpty()
-                    .ifBlank { "Image-wide classification failed." },
-            ))
-            else -> emptyList()
-        }
-        // A person-detector failure is not a successful character analysis.
-        // Keep any valid WD image-wide tags but block unattended file moves,
-        // preserve Review evidence, and allow a later retry.
-        val subjectFailure = if ((subjectAnalysis["subject_detection_incomplete"] == true || subjectAnalysis["subject_detection_status"] in setOf(
-                "person_model_unavailable", "failed_review_required", "no_local_source"
-            ))
-        ) listOf(mapOf<String, Any>(
-            "stage_type" to "anime_person_detection",
-            "status" to "failed_review_required",
-            "message" to (subjectAnalysis["subject_failure_code"]?.toString()
-                ?: subjectAnalysis["subject_detection_status"]?.toString()
-                ?: "Person detection unavailable"),
-        )) else emptyList()
-        val failedStages = earlyFailed + taggingFailed + subjectFailure
-        val haveNativeTagEvidence = AutomationStageFailurePolicy.hasVisualEvidence(
-            classifierResponse["ok"] == true, nativeTagIds, verifiedSubjectCropIds,
-        )
-        val blockingStageFailures = AutomationStageFailurePolicy.blocking(
-            failedStages, verifiedNativeTags = haveNativeTagEvidence,
-        )
-        val optionalStageFailures = failedStages.filterNot { it in blockingStageFailures }
-
-        // Preserve fixed-head classifier tags even when an optional stage fails.
-        // The worker still records partial/failure state; nothing is moved.
-        val haveRecoverableTags = haveNativeTagEvidence && blockingStageFailures.isNotEmpty()
-        val combinedResponse = mapOf(
-            "knowledge_reconciliation_deferred" to (fusionMigrationProblem != null),
-            "verified_nonblank_image" to verifiedNonblankImage,
-            // Optional stage failures retain evidence but cannot authorize filing.
-            "ok" to (blockingStageFailures.isEmpty() || haveRecoverableTags),
-            // Optional OCR/embeddings can fail independently. A complete trusted
-            // WD+subject result may still replace its adjudicated machine
-            // tag families; otherwise old contradictory guesses survive
-            // every retry. Only BLOCKING visual failures require
-            // merge-only recovery to protect pre-existing evidence.
-            "partial_tag_recovery" to blockingStageFailures.isNotEmpty(),
-            "verified_native_tags" to haveNativeTagEvidence,
-            "optional_failed_stages" to optionalStageFailures,
-            "status" to if (failedStages.isEmpty()) "succeeded" else "partial",
-            "pipeline_type" to "autonomous_image_workflow",
-            "stage_outputs" to syntheticOutputs,
-            "failed_stages" to failedStages,
-            "stages" to ((earlyResponse["stages"] as? List<*>) ?: emptyList<Any>()),
-            "result" to emptyMap<String, Any>(),
-            "message" to when {
-                failedStages.isEmpty() -> "Autonomous image analysis completed."
-                else -> "Image #" + imageId + ": " +
-                    failedStages.first()["stage_type"].toString() + " — " +
-                    failedStages.first()["message"].toString()
-            },
-        )
-
-        if (!runCurrent()) return interruptedAutomationResult()
-        stage("Image #$imageId: validating and committing Fusion observations")
-        val stageFailuresByName=blockingStageFailures.associate { failure ->
-            ReviewProcessing.stage(failure["stage_type"]) to ReviewProcessing.stage(failure["status"])
-        }
-        val observedStages=buildSet {
-            add("readiness");add("taxonomy")
-            for(record in earlyStageRecords){
-                val name=record["stage_type"]?.toString()?:continue
-                if(record["status"]=="succeeded"&&name in earlyStages)add(name)
-            }
-            if(classifierResponse["ok"]==true)add("native_visual_tagger")
-            if(subjectFailure.isEmpty()&&subjectAnalysis["subject_detection_status"] in setOf("detected","no_person_detected"))
-                add("anime_person_detection")
-            if(FusionNsfwRatingPolicy.hasEvaluatedArtworkHead(fusionClassifier))add("nsfw_classification")
-        }-stageFailuresByName.keys
-        val attempt=ReviewProcessing.Attempt("runtime_failure",ReviewProcessing.revision(imageId,input),
-            observedStages,stageFailuresByName,"Required analysis stages did not finish. Original retained.",
-            retireContentRatingRequirement = haveNativeTagEvidence)
-        val workflow = commitOwnedResult {
-            if(!input.matchesRevision(nexusRatingSource(imageId)))return@commitOwnedResult null
-            aiWorkflowCoordinator.applyImageWorkflow(imageId,combinedResponse,attempt){
-                input.matchesRevision(nexusRatingSource(imageId))
-            }
-        } ?: return interruptedAutomationResult()
-        if (!runCurrent()) return interruptedAutomationResult()
-
-        val hasCharacterKnowledge = fusionMigrationProblem == null && fusionKnowledge.hasCharacters()
-        val terminalContentRoute = workflow["content_route_terminal"] == true
-        // A learned Junk route is independent of incomplete character
-        // appearance; it does not claim the missing canonical tags exist.
-        val trainedJunk = workflow["junk_routing_calibrated"] == true &&
-            workflow["content_route_terminal"] == true
-        val organization = when {
-            retainLocation -> mapOf("ok" to true, "status" to "unchanged", "message" to "Original location retained.")
-            combinedResponse["knowledge_reconciliation_deferred"] == true -> mapOf(
-                "ok" to true, "status" to "waiting_for_knowledge",
-                "message" to "Visual evidence retained; filing waits for Knowledge reconciliation.",
-            )
-            semanticNoTags -> mapOf("ok" to true, "status" to "review_no_visual_match")
-            trainedJunk && blockingStageFailures.isEmpty() ->
-                organizeAutonomousImage(imageId, workflow, generation,decisionCurrent=::filingAuthorityCurrent)
-            workflow["canonical_profile_complete"] == false -> mapOf(
-                "ok" to true, "status" to "deferred_incomplete_canonical_profile",
-                "message" to "Required primary-character appearance attributes await correction.",
-            )
-            blockingStageFailures.isNotEmpty() -> mapOf(
-                "ok" to true,
-                "status" to "deferred_incomplete_analysis",
-                "message" to "Original retained; organization waits for required visual stages.",
-            )
-            terminalContentRoute -> organizeAutonomousImage(imageId, workflow, generation,decisionCurrent=::filingAuthorityCurrent)
-            hasCharacterKnowledge -> organizeAutonomousImage(imageId, workflow, generation,decisionCurrent=::filingAuthorityCurrent)
-            else -> mapOf(
-                "ok" to true,
-                "status" to "waiting_for_knowledge",
-                "message" to "Analysis completed; character-based rename/move is deferred until Character Knowledge is available.",
-            )
-        }
-        val organizationStatus = organization["status"]?.toString().orEmpty()
-        val organized = FusionOrganizationReceipt.committed(organization)
-        // A successfully analyzed but unchanged picture is NOT organized.
-        // Keep it visibly actionable rather than declaring success because
-        // some Character Knowledge records happen to be installed.
-        val waitingForReference = workflow["content_route"] ==
-            ContentTriagePolicy.ROUTE_WAITING_FOR_KNOWLEDGE
-        val missingDestination = organizationStatus == "destination_missing"
-        val unresolvedRoute = !retainLocation && (missingDestination ||
-            (hasCharacterKnowledge && !waitingForReference && organizationStatus == "unchanged"))
-        val needsReview = semanticNoTags || workflow["queued_for_review"] == true || unresolvedRoute ||
-            (workflow["canonical_profile_complete"] != true && !trainedJunk)
-        if (needsReview && stagedRemote != null) {
-            retainStagedReviewPreview(source?.uri.orEmpty(), stagedRemote)
-        }
-        val organizationFailed = organization["ok"] == false &&
-            organizationStatus !in setOf("skipped", "unchanged", "waiting_for_knowledge")
-        val completedStages = syntheticOutputs.size
-        val stageFailures = failedStages.size
-        val pipelineFailed = blockingStageFailures.isNotEmpty()
-
-        val sourceCleanupPending = organization["source_cleanup_pending"] == true
-        val state = when {
-            sourceCleanupPending -> "review_pending"
-            pipelineFailed -> "retry_required"
-            organizationFailed -> "retry_required"
-            // Review has precedence over terminal routing: a promotion, junk,
-            // no-character or uncertain image must not be marked complete.
-            needsReview -> "review_pending"
-            waitingForReference && !terminalContentRoute -> "waiting_for_knowledge"
-            !hasCharacterKnowledge && !terminalContentRoute -> "waiting_for_knowledge"
-            organized -> "complete"
-            else -> "review_pending"
-        }
-        commitOwnedResult {
-            if (haveNativeTagEvidence) resolutionStore.resolveVisualAbstention(imageId)
-            if (semanticNoTags && blockingStageFailures.isEmpty()) resolutionStore.queueReview(imageId = imageId, reviewType = "visual_abstention",
-                reason = "Visual analysis finished without supported observations.",
-                payload = mapOf("stage" to "native_visual_tagger"))
-            if (unresolvedRoute && (missingDestination || workflow["queued_for_review"] != true)) {
-                resolutionStore.queueReview(
-                    imageId = imageId, reviewType = "organization_unresolved",
-                    reason = if (missingDestination) organization["message"].toString()
-                        else "No verified character or content route. Original retained for review.",
-                    payload = mapOf("organization" to organization),
-                )
-            }
-            if (organizationFailed) {
-                resolutionStore.queueReview(
-                    imageId = imageId,
-                    reviewType = "organization_failure",
-                    reason = organization["message"]?.toString().orEmpty().ifBlank { "File organization failed." },
-                    payload = mapOf("organization" to organization, "workflow" to workflow),
-                )
-            }
-            // A successful explicit Review referral is durable activity,
-            // not completed organization. Its exact cursor/counter handoff
-            // also has to survive death before the worker preference write.
-            val referred = state == "review_pending" && workflow["queued_for_review"] == true
-            val completionOwner = if ((state == "complete" || referred) && completionStep != null &&
-                generation != null && input.sha256 != null) completionPassOwner(generation, remember = true) else null
-            database.writableDatabase.transaction(exclusive = false) {
-                resolutionStore.markAutomationState(
-                    imageId = imageId,
-                    state = state,
-                    pipelineComplete = !pipelineFailed &&
-                        (workflow["canonical_profile_complete"] == true || trainedJunk),
-                    organizationComplete = !sourceCleanupPending && organized &&
-                        (workflow["canonical_profile_complete"] == true || trainedJunk),
-                    needsReview = needsReview || organizationFailed || pipelineFailed || sourceCleanupPending,
-                    lastError = when {
-                        organizationFailed -> organization["message"]?.toString().orEmpty()
-                        pipelineFailed -> combinedResponse["message"]?.toString().orEmpty()
-                        else -> ""
-                    },
-                )
-                if (state == "complete") resolutionStore.resolveAutomationReviews(imageId)
-                if (state == "complete" || referred) {
-                    if (completionStep != null && completionOwner != null) {
-                        val published = nexusRatingSource(imageId)
-                        val receiptUri = (organization["uri"] as? String)?.takeIf(String::isNotBlank) ?: input.uri
-                        if (published != null && published.uri == receiptUri &&
-                            (receiptUri != input.uri || input.matchesRevision(published)) &&
-                            published.sha256 == input.sha256 && published.bytes == input.bytes &&
-                            published.account == input.account && published.remoteId == input.remoteId &&
-                            published.checksum == input.checksum &&
-                            (!AutomationSourcePolicy.isCloud(input.uri) || !input.account.isNullOrBlank())) {
-                            val revision = ReviewProcessing.revision(imageId, published)
-                            if (revision != null) CoreAutomationCompletionStore.save(
-                                this, completionOwner, completionStep,
-                                CoreAutomationCompletionStore.bindRevision(revision, ticket, reviewed = referred),
-                            )
-                        }
-                    }
-                } else if (state == "waiting_for_knowledge" && haveNativeTagEvidence &&
-                    !needsReview && !pipelineFailed) {
-                    // An old false "native_visual_tagger" failure must not keep a
-                    // now-tagged image stuck in Review forever. Technical notices
-                    // require separate stage evidence. Only the unresolved name
-                    // can be retired by the pending-reference state here.
-                    resolutionStore.resolveRecoveredVisualReviews(imageId)
-                }
-            }
-        } ?: return interruptedAutomationResult()
-        if(state in setOf("complete","waiting_for_knowledge")&&input.sha256!=null&&runCurrent()){
-            // A completed organization may have moved the same verified
-            // original. A different target or digest is not a teaching input.
-            val published=nexusRatingSource(imageId)
-            val receiptUri=(organization["uri"] as? String)?.takeIf(String::isNotBlank)?:input.uri
-            if(published!=null&&published.uri==receiptUri&&
-                (receiptUri!=input.uri||input.matchesRevision(published))&&published.sha256==input.sha256&&
-                published.bytes==input.bytes&&published.account==input.account&&published.remoteId==input.remoteId&&
-                published.checksum==input.checksum){
-                refreshArtworkPreference(imageId,expected=published,stillCurrent=::runCurrent)
-            }
-        }
-        val finalCanonicalIds = (workflow["canonical_tag_ids"] as? List<*>)
-            ?.mapNotNull { it?.toString()?.takeIf(String::isNotBlank) }.orEmpty()
-        val subjectCount = (subjectAnalysis["subject_count"] as? Number)?.toInt() ?: 0
-        val onlyContentRating = finalCanonicalIds.isNotEmpty() &&
-            finalCanonicalIds.all { it.startsWith("RT", ignoreCase = true) }
-        val outcome = if (onlyContentRating) "Content Rating only — visual tags missing"
-            else "saved ${finalCanonicalIds.size} Fusion tags"
-        stage(
-            "Image #$imageId: $outcome; subjects=$subjectCount; state=$state"
-        )
-        Log.i("AsterionTaggingReceipt",
-            "image=$imageId visual_ids=${finalCanonicalIds.count { !it.startsWith("RT", true) }} " +
-                "rating_ids=${finalCanonicalIds.count { it.startsWith("RT", true) }} " +
-                "whole_image_ids=${nativeTagIds.size} crop_ids=${verifiedSubjectCropIds.size} subjects=$subjectCount " +
-                "subject_status=${subjectAnalysis["subject_detection_status"] ?: "not_executed"} " +
-                "state=$state failed_stages=${failedStages.joinToString(",") { it["stage_type"].toString() }}")
-
-        val finishedAt = SystemClock.elapsedRealtime()
-        val totalDurationMs = finishedAt - startedAt
-        commitOwnedResult {
-            appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE).edit()
-                .putLong(AUTOMATION_LAST_TOTAL_MS, totalDurationMs)
-                .putInt(AUTOMATION_LAST_TIMED_IMAGE, imageId)
-                .putInt("automation_last_visual_tags",
-                    finalCanonicalIds.count { !it.startsWith("RT", true) })
-                .putInt("automation_last_content_ratings",
-                    finalCanonicalIds.count { it.startsWith("RT", true) })
-                .putString("automation_last_tagging_state", state)
-                .apply()
-        }
-        Log.i("AsterionImageTiming",
-            "image=$imageId source_ms=${sourceReadyAt - startedAt} " +
-                "early_ai_ms=${earlyStageReadyAt - sourceReadyAt} " +
-                "fusion_and_organization_ms=${finishedAt - earlyStageReadyAt} " +
-                "total_ms=$totalDurationMs state=$state")
-        val result = combinedResponse + mapOf(
-            "ok" to (!pipelineFailed && !organizationFailed),
-            "automation_stages" to (earlyStages +
-                (if (nativeTagger != null) listOf("native_visual_tagger") else emptyList()) +
-                emptyList<String>()),
-            "automation_completed_stages" to completedStages,
-            "automation_stage_failures" to stageFailures,
-            "automation_blocking_failures" to blockingStageFailures.size,
-            "automation_failure_signature" to blockingStageFailures.map { failure ->
-                listOf(failure["stage_type"], failure["status"], failure["error_code"]).joinToString("/")
-            }.sorted().joinToString("|"),
-            "automation_optional_failures" to optionalStageFailures.size,
-            "workflow" to workflow,
-            "organization" to organization,
-            "automation_state" to state,
-        )
-        if (!pipelineFailed && !organizationFailed) checkpoint?.finish()
-        cleanupPreparedRemoteImage(preparedBase)
-        return result
-        } finally {
-            // Also executes for cancellation or exceptions during inference.
-            cleanupPreparedRemoteImage(stagedPayload)
-        }
+        return holdForCoreAnalysis()
     }
 
     /** Recover the owner's existing explicit ratings from retained current
@@ -6100,100 +5324,33 @@ object StandaloneRuntime {
 
     private fun coreModelPrefs() = appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE)
 
-    private fun coreFallbackPin(includeHeldPass: Boolean, authority: Long? = null): CoreArtworkFallbackPolicy.Pin? {
-        val values = coreModelPrefs().all
-        val revision = (values[CORE_WD_REV] as? Long) ?: return null
-        if (revision <= 0L || authority != null && revision != authority) return null
-        val installed = CoreArtworkFallbackPolicy.installed(localAiManager.bundledCoreFallbackRecord())
-        return CoreArtworkFallbackPolicy.resolve(values[CORE_WD_APPROVED],
-            if (includeHeldPass) values[CORE_WD_RUN] else null, installed)
-    }
+    /** Retired pre-E08 approvals cannot authorize any new process or write.
+     * Keep historical bytes, receipt rows and feedback; revoke only execution
+     * authority. Existing native receipts are rechecked against current E08. */
+    internal fun <T> withCoreArtworkAuthority(ticket: CoreArtworkFallbackPolicy.Ticket, action: () -> T): T? = null
+    internal fun coreArtworkAuthorityCurrent(ticket: CoreArtworkFallbackPolicy.Ticket): Boolean = false
 
-    // Read the saved approval and held pass under the same controller fence
-    // as owner Stop/Pause and model changes. Never call native cancellation or
-    // model verification while holding this fence.
-    internal fun <T> withCoreArtworkAuthority(ticket: CoreArtworkFallbackPolicy.Ticket, action: () -> T): T? =
-        automationRuns.inspect { state ->
-            if (ticket.generation != null && !state.isCurrent(ticket.generation)) return@inspect null
-            val prefs = coreModelPrefs().all
-            if (!CoreArtworkFallbackPolicy.permits(ticket, prefs[CORE_WD_REV], prefs[CORE_WD_APPROVED], prefs[CORE_WD_RUN]))
-                return@inspect null
-            action()
-        }
+    internal suspend fun setCoreWdFallback(expectedGeneration: Long, expectedAuthority: Long, enable: Boolean): String =
+        "The legacy classifier is retired. Automation uses E08 and its signed Knowledge."
 
-    internal fun coreArtworkAuthorityCurrent(ticket: CoreArtworkFallbackPolicy.Ticket): Boolean =
-        withCoreArtworkAuthority(ticket) { true } == true
-
-    internal suspend fun setCoreWdFallback(expectedGeneration: Long, expectedAuthority: Long, enable: Boolean): String {
-        ensureInitialized()
-        val prefs = coreModelPrefs()
-        val values = prefs.all
-        val observed = values[CORE_WD_APPROVED]
-        if (expectedAuthority != ((values[CORE_WD_REV] as? Long) ?: 0L) ||
-            automationGeneration() != expectedGeneration) return "Core’s model choice changed. No action was taken."
-        if (enable == (observed != null)) return "Core's fallback choice is unchanged."
-        val selected = if (enable) {
-            var installed = CoreArtworkFallbackPolicy.installed(localAiManager.bundledCoreFallbackRecord())
-            if (installed == null) {
-                if (automationGeneration() != expectedGeneration)
-                    return "Core’s model choice changed. No action was taken."
-                localAiManager.requestBundledArtworkTaggerInstallation()
-                // Complete this explicit confirmation on the same IO action.
-                // No future screen or process can silently inherit consent.
-                val prepared = withTimeoutOrNull(120_000L) {
-                    localAiManager.modelSetup.first { it != "installing" }
-                }
-                currentCoroutineContext().ensureActive()
-                if (automationGeneration() != expectedGeneration ||
-                    expectedAuthority != ((prefs.all[CORE_WD_REV] as? Long) ?: 0L))
-                    return "Core’s model choice changed. No action was taken."
-                if (prepared == null)
-                    return "WD ViT is still preparing. No fallback choice was saved."
-                installed = CoreArtworkFallbackPolicy.installed(localAiManager.bundledCoreFallbackRecord())
-            }
-            val model = installed ?: return "WD ViT could not be verified. Core kept its saved position."
-            val verified = localAiManager.verifyInstalledModel(mapOf("model_id" to CoreArtworkFallbackPolicy.MODEL_ID,
-                "version" to CoreArtworkFallbackPolicy.VERSION))
-            if (verified["ok"] != true || resolvedNativeTaggerModel(model) == null ||
-                CoreArtworkFallbackPolicy.installed(localAiManager.bundledCoreFallbackRecord()) != model)
-                return "WD ViT verification failed or changed. Core kept its saved position."
-            model
-        } else null
-        currentCoroutineContext().ensureActive()
-        val nextAuthority = Math.addExact(expectedAuthority, 1L)
-        var committed = false
-        finishAutomationControl(expectedGeneration) {
-            val live = prefs.all
-            if (expectedAuthority != ((live[CORE_WD_REV] as? Long) ?: 0L) ||
-                !CoreArtworkFallbackPolicy.approvalChange(observed, live[CORE_WD_APPROVED], selected))
-                return@finishAutomationControl
-            val change = prefs.edit().putLong(CORE_WD_REV, nextAuthority)
-            if (selected == null) change.remove(CORE_WD_APPROVED) else change.putString(CORE_WD_APPROVED,selected.encode())
-            check(change.commit()) { "Could not save this Core model choice." }
-            committed = true
-        }
-        if (!committed) return "Core changed while checking the fallback. No model choice changed."
-        if (!enable) NativeInferenceCancellation.cancelWithdrawnCoreArtwork(nextAuthority)
-        signalCoreModelDependency()
-        return if (enable) "Core’s WD ViT classifier is enabled for this exact edition."
-            else "Core’s WD ViT classifier is off. Saved work is unchanged."
+    /** One-time execution-authority retirement, not a catalogue reset. The
+     * persisted cursor, pending jobs, owner corrections and evidence survive. */
+    private fun retireCoreLegacyAuthority() {
+        val prefs=coreModelPrefs()
+        if(prefs.getBoolean("native_e08_only_v1",false))return
+        check(prefs.edit().remove(CORE_WD_APPROVED).remove(CORE_WD_RUN).remove(CORE_WD_REV)
+            .remove(CORE_OWNER_ANALYSIS_RUN).putBoolean("native_e08_only_v1",true).commit())
     }
 
     private fun ownerArtworkAnalysisSelection(includeHeldPass: Boolean): CoreOwnerArtworkAnalysis.Selection {
-        val picked = ownerArtworkAnalysis?.selected() ?: CoreOwnerArtworkAnalysis.Selection.Unselected
-        if (!includeHeldPass) return picked
-        val live = coreModelPrefs().all
-        val pinned = live[CORE_OWNER_ANALYSIS_RUN]
-        // A held pass cannot change its producer mid-sweep. An independently
-        // selected artwork can still use the owner choice immediately.
-        if (pinned != null) return picked.takeIf {
-            it is CoreOwnerArtworkAnalysis.Selection.Selected && it.ref.encode() == pinned
-        } ?: CoreOwnerArtworkAnalysis.Selection.Held
-        if (live[CORE_WD_RUN] != null && picked !is CoreOwnerArtworkAnalysis.Selection.Unselected)
-            return CoreOwnerArtworkAnalysis.Selection.Held
-        return picked
+        val port=ownerArtworkAnalysis ?: return CoreOwnerArtworkAnalysis.Selection.Unselected
+        val picked=port.selected()
+        return if(picked is CoreOwnerArtworkAnalysis.Selection.Selected && !port.usesNativeRecognition(picked.ref))
+            CoreOwnerArtworkAnalysis.Selection.Held else picked
     }
 
+    /** Pin each admitted original's exact producer. An accepted E08 successor
+     * can take the next original without resetting a multi-million-file pass. */
     private fun <T> withOwnerArtworkAnalysis(
         ref: CoreOwnerArtworkAnalysis.Ref, generation: Long?, remember: Boolean = false, action: () -> T,
     ): T? = automationRuns.inspect { state ->
@@ -6201,32 +5358,19 @@ object StandaloneRuntime {
         val selected = ownerArtworkAnalysisSelection(generation != null)
         if (selected !is CoreOwnerArtworkAnalysis.Selection.Selected || selected.ref != ref)
             return@inspect null
-        if (generation != null) {
-            val prefs = coreModelPrefs()
-            if (!prefs.contains(CORE_OWNER_ANALYSIS_RUN)) {
-                if (!remember) return@inspect null
-                check(prefs.edit().putString(CORE_OWNER_ANALYSIS_RUN,ref.encode()).commit())
-            }
-        }
         action()
     }
 
     private fun ownerArtworkAnalysisCurrent(ref: CoreOwnerArtworkAnalysis.Ref, generation: Long?): Boolean =
         withOwnerArtworkAnalysis(ref,generation) { true } == true
 
-    private fun holdForSelectedOwnerAnalysis() = mapOf(
-        "ok" to false, "status" to CoreArtworkFallbackPolicy.HOLD,
-        "missing_stages" to listOf("native_visual_tagger"),
-        "recognition_mode" to "owner_core_analysis",
-        "message" to "Core kept this run’s analysis edition and progress. Restore the exact approved file, or explicitly start a new pass in Automation settings.",
-    )
+    private fun holdForSelectedOwnerAnalysis() = holdForCoreAnalysis()
 
-    private fun holdForCoreAnalysis(approved: Boolean) = mapOf(
+    private fun holdForCoreAnalysis() = mapOf(
         "ok" to false, "status" to CoreArtworkFallbackPolicy.HOLD,
         "missing_stages" to listOf("native_visual_tagger"),
-        "message" to if (approved)
-            "Core is waiting for the same verified WD ViT fallback edition. Saved progress is unchanged."
-        else "Core Analysis has not been verified here. You can explicitly allow the bundled WD ViT fallback.",
+        "recognition_mode" to "native_e08",
+        "message" to "E08 Identification or signed Knowledge is unavailable. Saved originals and progress are retained for automatic retry.",
     )
 
     private val automationReadinessSnapshot = ReadinessSnapshotCache<Map<String, Any>>(5_000L) {
@@ -6267,20 +5411,15 @@ object StandaloneRuntime {
             computeAutomationReadiness(includeHeldPass = AutomationStartPolicy.retainsExistingPage(
                 automationProgress()["automation_status"].toString()))
         }
-        val fallback = coreModelPrefs().all
-        val resultWithChoice = result + mapOf(
-            "core_wd_fallback_allowed" to (fallback[CORE_WD_APPROVED] != null),
-            "core_wd_fallback_authority" to ((fallback[CORE_WD_REV] as? Long) ?: 0L),
-        )
         val missing=(result["missing_stages"] as? List<*>)?.filterIsInstance<String>()
             ?.filter{it.matches(Regex("[a-z_]{1,60}"))}?.take(16).orEmpty()
         appContext.getSharedPreferences(AUTOMATION_PREFS,Context.MODE_PRIVATE).edit()
             .putString("bridge_readiness_state",result["state"]?.toString()?.takeIf{it in setOf("ready","blocked","initializing")} ?: "unavailable")
             .putString("bridge_missing_stages",missing.joinToString(","))
             .putBoolean("bridge_character_knowledge_ready",result["character_knowledge_ready"]==true)
-            .putString("bridge_model_install_state",localAiManager.bundledArtworkTaggerState())
+            .putString("bridge_model_install_state",if(result["ready"]==true)"ready" else "waiting_e08")
             .putLong("bridge_readiness_observed_at_ms",System.currentTimeMillis()).apply()
-        return resultWithChoice
+        return result
     }
 
     /** Bounded read-only diagnostic snapshot; no model initialization, content
@@ -6346,74 +5485,18 @@ object StandaloneRuntime {
 
     private fun computeAutomationReadiness(includeHeldPass: Boolean): Map<String, Any> {
         ensureInitialized()
-        val migrationProblem = fusionMigrationProblem
+        retireCoreLegacyAuthority()
         val primary = ownerArtworkAnalysisSelection(includeHeldPass)
-        val nativeRecognition = primary is CoreOwnerArtworkAnalysis.Selection.Selected &&
-            ownerArtworkAnalysis?.usesNativeRecognition(primary.ref)==true
-        if (migrationProblem != null && (migrationProblem == "preparing" ||
-                (!nativeRecognition&&fusionTaxonomy.allTags().isEmpty()))) {
-            return mapOf(
-                "ready" to false,
-                "state" to if (migrationProblem == "preparing") "initializing" else "blocked",
-                "stages" to emptyList<String>(),
-                "missing_stages" to listOf("fusion_knowledge_reconciliation"),
-                "character_knowledge_ready" to false,
-                // A running non-destructive reconciliation is a prerequisite, not a failed image.
-                "deferred_knowledge_reconciliation" to (migrationProblem == "preparing"),
-                "message" to if (migrationProblem == "preparing") {
-                    "Library is usable. Knowledge reconciliation is running safely in the background."
-                } else {
-                    "Knowledge reconciliation needs attention: " + migrationProblem
-                },
-            )
-        }
-        val hasCharacterKnowledge = fusionMigrationProblem == null && fusionKnowledge.hasCharacters()
-        when (primary) {
-            CoreOwnerArtworkAnalysis.Selection.Unselected -> Unit
-            CoreOwnerArtworkAnalysis.Selection.Held -> return holdForSelectedOwnerAnalysis() + mapOf(
-                "ready" to false, "state" to "blocked", "character_knowledge_ready" to hasCharacterKnowledge,
-            )
-            is CoreOwnerArtworkAnalysis.Selection.Selected -> return mapOf(
-                "ready" to true, "state" to "ready", "stages" to listOf("owner_core_analysis"),
-                "missing_stages" to emptyList<String>(), "recognition_mode" to if(nativeRecognition)"native_e08" else "owner_core_analysis",
-                "character_knowledge_ready" to if(nativeRecognition)false else hasCharacterKnowledge,
-                "message" to if(nativeRecognition)"Using the current E08 Identification edition and its signed Knowledge. Native evidence is checked before filing."
-                    else "Using your selected Asterion Analysis edition; its verified observations are kept for Review.",
-            )
-        }
-        val stages = resolvedAutonomousImageStages()
-        // The restored Core model and owner Analysis hold separate exact pins.
-        val fallback = coreFallbackPin(includeHeldPass)
-        val nativeModel = fallback?.let { resolvedNativeTaggerModel(it) }
-        val nativeAvailable = nativeModel != null
-        val nativeContentHeadAvailable = nativeModel?.let {
-            FusionNsfwRatingPolicy.supportsArtworkHead(it.id, it.labels)
-        } == true
-        if (!nativeAvailable) return holdForCoreAnalysis(coreModelPrefs().contains(CORE_WD_APPROVED)) + mapOf(
-            "ready" to false, "state" to "blocked", "stages" to stages,
-            "character_knowledge_ready" to hasCharacterKnowledge,
-        )
-
-        return mapOf(
-                "ready" to true,
-                "state" to "ready",
-                "stages" to (stages + "native_visual_tagger"),
-                "content_rating_source" to when {
-                    nativeContentHeadAvailable -> "wd_dedicated_rating_head"
-                    "nsfw_classification" in stages -> "nsfw_classification"
-                    else -> "unavailable"
-                },
-                "recognition_mode" to "wd_vit_fallback",
-                "missing_stages" to emptyList<String>(),
-                "character_knowledge_ready" to hasCharacterKnowledge,
-                "message" to when {
-                    migrationProblem != null -> "Visual analysis ready. Character filing deferred: $migrationProblem"
-                    hasCharacterKnowledge ->
-                        "Using Core’s WD ViT classifier. Character filing still needs verified identity evidence."
-                    else ->
-                        "Using Core’s WD ViT classifier. Character filing waits for verified Character Knowledge."
-                },
-            )
+        if(primary !is CoreOwnerArtworkAnalysis.Selection.Selected)return holdForCoreAnalysis()+mapOf(
+            "ready" to false,"state" to "blocked","stages" to emptyList<String>(),
+            "character_knowledge_ready" to false)
+        val roster=ownerArtworkAnalysis?.recognitionRoster(primary.ref)
+        return if(roster==null)holdForCoreAnalysis()+mapOf("ready" to false,"state" to "blocked",
+            "stages" to emptyList<String>(),"character_knowledge_ready" to false)
+        else mapOf("ready" to true,"state" to "ready","stages" to listOf("owner_core_analysis"),
+            "missing_stages" to emptyList<String>(),"recognition_mode" to "native_e08",
+            "character_knowledge_ready" to true,
+            "message" to "Using E08 Identification and signed K07/K01 Knowledge. Exact evidence is checked before filing.")
     }
 
     /** A cold worker starts in the same process as reference reconciliation.
@@ -6664,23 +5747,6 @@ object StandaloneRuntime {
                     }
                     return@transaction
                 }
-                val receipt = CoreAutomationCompletionStore.pending(this, completionOwner, before) ?: return@transaction
-                val image = receipt.step.imageId
-                val authority = coreModelPrefs().all[CORE_WD_REV] as? Long ?: return@transaction
-                val installed = coreFallbackPin(includeHeldPass = true, authority = authority) ?: return@transaction
-                val ticket = CoreArtworkFallbackPolicy.Ticket(installed, authority, generation)
-                if (!coreArtworkAuthorityCurrent(ticket)) return@transaction
-                val comparison = pendingDuplicateReferral(this,receipt,CoreAutomationCompletionStore.duplicateProducer(ticket))
-                if (comparison != null) {
-                    publishRecoveredCoreStep(generation,comparison,reviewed = true)
-                    return@transaction
-                }
-                val published = nexusRatingSource(image) ?: return@transaction
-                if (published.sha256 == null) return@transaction
-                val revision = ReviewProcessing.revision(image, published) ?: return@transaction
-                if (receipt.revision != CoreAutomationCompletionStore.bindRevision(revision, ticket, reviewed = receipt.reviewed))
-                    return@transaction
-                publishRecoveredCoreStep(generation,receipt.step,reviewed = receipt.reviewed)
             }
         }
     }
@@ -6881,146 +5947,17 @@ object StandaloneRuntime {
      * Image-wide evidence cannot identify a specific person in a group; do
      * not fabricate subject boxes, identity confidence or automatic matches.
      */
-    fun runCharacterRecognitionPipeline(payload: Map<String, Any>): Map<String, Any> {
+    fun runCharacterRecognitionPipeline(payload: Map<String, Any>): Map<String, Any> = runNativeIdentificationRequest(payload)
+    fun runSeriesRecognitionPipeline(payload: Map<String, Any>): Map<String, Any> = runNativeIdentificationRequest(payload)
+    fun runArtistRecognitionPipeline(payload: Map<String, Any>): Map<String, Any> = runNativeIdentificationRequest(payload)
+    fun runTagPredictionPipeline(payload: Map<String, Any>): Map<String, Any> = runNativeIdentificationRequest(payload)
+
+    private fun runNativeIdentificationRequest(payload:Map<String,Any>):Map<String,Any>{
         ensureInitialized()
-        val tagInference = runTagPredictionPipeline(payload)
-        if (tagInference["ok"] != true) return tagInference
-        val tagger = resolvedNativeTaggerModel()
-            ?: return mapOf("ok" to false, "status" to "native_tagger_unavailable")
-        val fusionEvidence = (tagInference["result"] as? Map<*, *>)
-            ?.entries?.mapNotNull { (key, value) ->
-                key?.toString()?.let { text -> value?.let { text to it } }
-            }?.toMap().orEmpty()
-        val observed = FusionImageWideTagEvidence.scoredFeatures(fusionEvidence["scored_tags"])
-        val imageWideCandidates = FusionImageWideTagEvidence.reviewCandidateFeatures(observed) {
-            fusionKnowledge.observationDescriptor(it)
-        }
-        val prepared = prepareAiPipelinePayload(
-            payload + mapOf("task_type" to "character_recognition"),
-        )
-        try {
-            val id = payload["image_id"].toIntOrNullValue()
-            val detection = classifyDetectedSubjects(prepared, id, tagger)
-            val subjects = (detection["subjects"] as? List<*>).orEmpty()
-            val resolved = CharacterResolver(fusionKnowledge, resolutionStore).resolve(
-                recognitionResult = detection,
-                illustrationFeatureIds = imageWideCandidates,
-                imageEmbedding = emptyList(),
-                verifiedSpeciesBySubject = if (subjects.size == 1 && id != null &&
-                    CharacterSubjectEvidencePolicy.subjectCount(subjects.size, detection["detected_subject_count"]) == 1) {
-                    val index = ((subjects.single() as? Map<*, *>)?.get("subject_index") as? Number)?.toInt() ?: 0
-                    mapOf(index to userEnabledSpecies(id))
-                } else emptyMap(),
-            )
-            val personResults = resolved.map { subject ->
-                val region = subjects.filterIsInstance<Map<*, *>>().firstOrNull {
-                    it["subject_index"] == subject.subjectIndex
-                }.orEmpty()
-                mapOf<String, Any>(
-                    "subject_index" to subject.subjectIndex,
-                    "bbox" to (region["bbox"] ?: emptyList<Int>()),
-                    "detection_confidence" to (region["detection_confidence"] ?: 0.0),
-                    "prominence" to subject.prominence,
-                    "observed_attributes" to subject.observations.map { (tag, score) ->
-                        mapOf("tag" to tag, "score" to score)
-                    },
-                    "candidate_characters" to subject.candidates,
-                    "verified_character_id" to (subject.character?.characterId ?: ""),
-                    "requires_review" to !subject.resolved,
-                    "unverified_overlap" to (region["unverified_overlap"] == true),
-                )
-            }
-            val imageWideSuggestions = fusionKnowledge.rankByFeatures(
-                imageWideCandidates, limit = 8,
-            ).map { candidate ->
-                mapOf(
-                    "character_id" to candidate.character.characterId,
-                    "canonical_name" to candidate.character.canonicalName,
-                    "series_code" to candidate.character.primarySeriesCode,
-                    "attribute_score" to candidate.attributeScore,
-                    "verified_identity" to false,
-                )
-            }
-            return mapOf(
-                "ok" to true,
-                "status" to if (personResults.isEmpty() && imageWideSuggestions.isEmpty())
-                    "insufficient_identity_evidence" else "review_required",
-                "result" to mapOf(
-                    "subjects" to personResults,
-                    "image_wide_candidates" to imageWideSuggestions,
-                    "image_wide_evidence" to imageWideCandidates.map { (tag, score) ->
-                        mapOf("tag" to tag, "score" to score)
-                    },
-                    "verified_character_id" to "",
-                    "role_review_choices" to (fusionEvidence["role_review_choices"] ?: emptyList<Any>()),
-                    "family_coverage" to (fusionEvidence["family_coverage"] ?: emptyList<Any>()),
-                    "requires_review" to true,
-                    "source" to "native_anime_person_detector_and_wd_vit_v3",
-                    "subject_detection_status" to
-                        (detection["subject_detection_status"] ?: "not_available"),
-                    "detector_model" to (detection["subject_detector_id"] ?: ""),
-                    "subject_crop_inference_count" to
-                        (detection["subject_crop_inference_count"] ?: 0),
-                ),
-                "message" to "Pixel-detected subject crops ranked against Fusion. " +
-                    "No unverified character identity or image tags were changed.",
-            )
-        } finally {
-            cleanupPreparedRemoteImage(prepared)
-        }
-    }
-
-    fun runSeriesRecognitionPipeline(payload: Map<String, Any>): Map<String, Any> {
-        return runAiPipeline(payload + mapOf("task_type" to "series_recognition"))
-    }
-
-    fun runArtistRecognitionPipeline(payload: Map<String, Any>): Map<String, Any> {
-        return runAiPipeline(payload + mapOf("task_type" to "artist_recognition"))
-    }
-
-    /**
-     * Standalone model inspection uses the same fixed-head Fusion resolver as
-     * automation. Do not send taxonomy prompts or commit unreviewed predictions.
-     */
-    fun runTagPredictionPipeline(payload: Map<String, Any>): Map<String, Any> {
-        ensureInitialized()
-        val model = resolvedNativeTaggerModel() ?: return mapOf(
-            "ok" to false,
-            "status" to "native_tagger_unavailable",
-            "message" to "No installed visual classifier has verified label overlap with Fusion.",
-        )
-        val prepared = prepareAiPipelinePayload(
-            (payload - "illustration_taxonomy_context" - "character_taxonomy_context") + mapOf(
-                "task_type" to "tag_prediction",
-                "stages" to listOf("tag_prediction"),
-                "fusion_candidate_labels" to FusionVisualLabelMapper.candidateHeadLabels(
-                    fusionTaxonomy.allTags(), model.labels),
-                "model_id" to model.id,
-                "version" to model.version,
-                "direct_automation_dispatch" to true,
-                "max_retries" to 0,
-            ),
-        )
-        try {
-            val response = localAiManager.runPipeline(prepared)
-            if (response["ok"] != true) return response
-            val verifiedSpecies = payload["image_id"].toIntOrNullValue()
-                ?.let(::userEnabledSpecies).orEmpty()
-            val fusionEvidence = mapNativeClassifierToFusion(
-                response, model, verifiedSpecies,
-                imageId = payload["image_id"].toIntOrNullValue(),
-            )
-            val count = (fusionEvidence["accepted_count"] as? Number)?.toInt() ?: 0
-            return response + mapOf(
-                "result" to fusionEvidence,
-                "status" to if (count > 0) "review_required" else "no_supported_fusion_tags",
-                "message" to if (count > 0)
-                    "Native Fusion predictions are ready for review; no tags were changed."
-                else "No supported Fusion tags reached the evidence threshold; original tags were preserved.",
-            )
-        } finally {
-            cleanupPreparedRemoteImage(prepared)
-        }
+        val id=payload["image_id"].toIntOrNullValue() ?: return mapOf("ok" to false,"status" to "invalid",
+            "message" to "Identification requires an exact indexed original.")
+        val pinned=nexusRatingSource(id) ?: return automationFingerprintSourceChanged()
+        return runSelectedArtworkWorkflow(id,pinned)
     }
 
     /** Manually enabled SP does not become a fabricated classifier score. */
@@ -8061,7 +6998,7 @@ object StandaloneRuntime {
     }
 
     private fun selectedArtworkRatingEdition():CoreOwnerArtworkAnalysis.Selection =
-        ownerArtworkAnalysis?.selected()?:CoreOwnerArtworkAnalysis.Selection.Unselected
+        ownerArtworkAnalysisSelection(includeHeldPass=false)
 
     private data class OwnerRatingRead(val choice:CoreOwnerArtworkAnalysis.Selection,
                                        val evidence:CoreOwnerArtworkEvidence.Saved?){
@@ -8808,7 +7745,7 @@ object StandaloneRuntime {
     }
 
     private fun currentAutomaticArtworkDiscard(context:Context,image:Int,threshold:Int):AutomaticArtworkDiscard? {
-        if(PersonalRatingReviewThreshold.read(context)!=threshold||!PersonalRating.isScore(threshold))return null
+        if(PersonalRating.AUTOMATIC_DELETE_BELOW!=threshold||!PersonalRating.isScore(threshold))return null
         val db=database.readableDatabase
         val port=CorePreferenceEvidence.port?:return null
         val observed=readNexusRatingSource(db,image)?:return null
@@ -8860,7 +7797,7 @@ object StandaloneRuntime {
         db.execSQL("""CREATE TABLE IF NOT EXISTS core_auto_rating_pending(
             sequence INTEGER PRIMARY KEY AUTOINCREMENT,image_id INTEGER NOT NULL UNIQUE,retry_after INTEGER NOT NULL DEFAULT 0)""")
         db.execSQL("CREATE INDEX IF NOT EXISTS core_auto_rating_due ON core_auto_rating_pending(retry_after,sequence)")
-        val threshold=PersonalRatingReviewThreshold.read(context)
+        val threshold=PersonalRating.AUTOMATIC_DELETE_BELOW
         db.execSQL("CREATE TABLE IF NOT EXISTS core_auto_rating_policy(singleton INTEGER PRIMARY KEY CHECK(singleton=1),threshold INTEGER NOT NULL)")
         db.execSQL("INSERT OR REPLACE INTO core_auto_rating_policy VALUES(1,?)",arrayOf(threshold))
         for(table in listOf("core_preference_candidates","fusion_image_profiles","fusion_low_rating_kept","nexus_artwork_catalog_bindings")){
@@ -8887,7 +7824,7 @@ object StandaloneRuntime {
         val scopeKey=accounts.sorted().joinToString(",")
         val port=CorePreferenceEvidence.port?:return LibraryDuplicateSlice(false)
         val policy="$threshold:$scopeKey:"
-        val currentBasis=policy+"${port.predictionGeneration()}:${port.calibrationRevision("artworks")}:${port.calibrationRevision("cosplays")}:exact-owner/3"
+        val currentBasis=policy+"${port.predictionGeneration()}:${port.calibrationRevision("artworks")}:${port.calibrationRevision("cosplays")}:fixed-owner/4"
         val savedBasis=state.getString("basis","").orEmpty()
         val savedAfter=state.getInt("after",0)
         // Model/calibration changes cannot rewind an unfinished sweep.
@@ -8896,7 +7833,7 @@ object StandaloneRuntime {
         val basis=if(savedBasis.startsWith(policy)&&savedAfter>=0)savedBasis else currentBasis
         var after=if(savedBasis==basis)savedAfter else 0
         val deadline=SystemClock.elapsedRealtime()+30_000L
-        fun live()=keepGoing()&&PersonalRatingReviewThreshold.read(context)==threshold&&SystemClock.elapsedRealtime()<deadline
+        fun live()=keepGoing()&&PersonalRating.AUTOMATIC_DELETE_BELOW==threshold&&SystemClock.elapsedRealtime()<deadline
         fun save(cursor:Int){check(state.edit().putString("basis",basis).putInt("after",cursor).commit())}
         fun candidate(image:Int):Boolean {
             var candidate=synchronized(ratingEditLock){currentAutomaticArtworkDiscard(context,image,threshold)}
@@ -8926,7 +7863,7 @@ object StandaloneRuntime {
                         // sufficient reason to independently verify the
                         // exact original once, with no retained local bytes.
                         fun current():Boolean=synchronized(ratingEditLock){
-                            keepGoing()&&PersonalRatingReviewThreshold.read(context)==threshold&&
+                            keepGoing()&&PersonalRating.AUTOMATIC_DELETE_BELOW==threshold&&
                                 readNexusRatingSource(db,image)==pin&&coreCurrentOwnerAuthority(db,image,pin,null)==authority&&
                                 !db.rawQuery("SELECT 1 FROM fusion_low_rating_kept WHERE image_id=?",arrayOf(image.toString())).use{it.moveToFirst()}
                         }

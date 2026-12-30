@@ -63,7 +63,8 @@ internal object NexusGalleryBulkSelection{
             }
         }
     }catch(_:Exception){null}
-    fun create(c:Context,scope:String,folder:String,selectionKey:String,snapshot:String,filename:String):Ref{
+    class MixedFolder:IllegalStateException("Selected inventory also contains physical folders")
+    fun create(c:Context,scope:String,folder:String,selectionKey:String,snapshot:String,filename:String,requireLeafOnly:Boolean=false):Ref{
         val id=UUID.randomUUID().toString();val target=file(c,id)
         try{
             SQLiteDatabase.openOrCreateDatabase(target,null).use{db->
@@ -78,7 +79,11 @@ internal object NexusGalleryBulkSelection{
                     db.beginTransaction()
                     try{
                         for(row in page.rows){
-                            if(row.kind=="folder"||!query.matches(row.name))continue
+                            if(!query.matches(row.name))continue
+                            if(row.kind=="folder"){
+                                if(requireLeafOnly)throw MixedFolder()
+                                continue
+                            }
                             val fsId=row.objectId.toLongOrNull()?.takeIf{it>0}?:error("Index is missing an exact selected object identity")
                             require(row.size>=0&&row.modified>0&&row.scope==scope){"Index is missing an exact selected original revision"}
                             val checksum=row.checksum?.takeIf{it.matches(Regex("[0-9a-f]{32}"))}

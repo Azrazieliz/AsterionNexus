@@ -890,7 +890,8 @@ internal fun NexusCloudMediaPane(
         selectAllWhenReady=true
         // Every continuation must belong to one immutable retained
         // inventory. Provider offsets alone may shift during a long scan.
-        if(!metadataFilter.active&&directory.indexed[owner]?.snapshot!=null)return
+        val attemptLeaf=metadataFilter.active||folders.isEmpty()
+        if(!attemptLeaf&&directory.indexed[owner]?.snapshot!=null)return
         val priorCursor=directory.indexed[owner]?.snapshot
         selectionFreezePending=true
         selectionFreezeJob=scope.launch(start=kotlinx.coroutines.CoroutineStart.UNDISPATCHED){
@@ -908,10 +909,17 @@ internal fun NexusCloudMediaPane(
                         first
                     }
                 }
-                if(metadataFilter.active){
-                    val issued=runInterruptible(Dispatchers.IO){
-                        NexusGalleryBulkSelection.create(context,owner,path,bulkSelectionKey,checkNotNull(first.snapshotCursor),query)
+                // Ordinary file-only directories use the same disk manifest.
+                // A later matching physical folder aborts the manifest rather
+                // than silently substituting leaf-only selection for the
+                // existing mixed-folder operation semantics.
+                val issued=if(attemptLeaf)try{
+                    runInterruptible(Dispatchers.IO){
+                        NexusGalleryBulkSelection.create(context,owner,path,bulkSelectionKey,
+                            checkNotNull(first.snapshotCursor),query,requireLeafOnly=!metadataFilter.active)
                     }
+                }catch(_:NexusGalleryBulkSelection.MixedFolder){null}else null
+                if(issued!=null){
                     if(selectAllWhenReady){
                         try{NexusGalleryBulkSelection.activate(context,issued)}
                         catch(error:Exception){runInterruptible(Dispatchers.IO){NexusGalleryBulkSelection.clear(context,issued)};throw error}

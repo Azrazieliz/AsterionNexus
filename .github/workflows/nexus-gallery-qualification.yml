@@ -36,7 +36,7 @@ jobs:
       - name: Compile integrated Android and inherited reader sources
         run: >
           gradle --no-daemon --max-workers=1
-          -Dorg.gradle.jvmargs="-Xmx4g -Dfile.encoding=UTF-8"
+          -Dorg.gradle.jvmargs="-Xmx6g -Dfile.encoding=UTF-8"
           -Pkotlin.compiler.execution.strategy=in-process
           -PnexusSourceVerification=true
           :app:compileDebugKotlin :app:compileDebugJavaWithJavac
@@ -44,11 +44,23 @@ jobs:
       - name: Run actual JVM source regressions
         run: >
           gradle --no-daemon --max-workers=1 --continue
-          -Dorg.gradle.jvmargs="-Xmx4g -Dfile.encoding=UTF-8"
+          -Dorg.gradle.jvmargs="-Xmx6g -Dfile.encoding=UTF-8"
           -Pkotlin.compiler.execution.strategy=in-process
           -PnexusSourceVerification=true
           :rounder:testDebugUnitTest :fusion:testDebugUnitTest :app:testDebugUnitTest
           --stacktrace
+      - name: Run Gallery retained-inventory and evidence regressions
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/test_nexus_directory_order.py
+          python3 scripts/test_nexus_retained_order.py
+          python3 scripts/test_nexus_continuation_order.py
+          python3 scripts/test_nexus_gallery_provider_order.py
+          python3 scripts/test_nexus_federated_sql.py
+          python3 scripts/test_nexus_rating_source.py
+          python3 scripts/test_admit_asterion_runtime.py
       - name: Keep source and physical qualification distinct
         if: always()
         run: |
