@@ -36,7 +36,8 @@ internal object NexusPersonalUnderstanding {
     internal data class Example(val work:Work,val score:Int,val event:String,val observedAt:Long=0L)
     internal data class OrdinalExample(val preferred:Work,val other:Work,val event:String,val context:Map<String,String> = emptyMap())
     internal data class FeatureConstraint(val facet:Facet,val score:Int,val event:String,
-        val context:Map<String,String> = emptyMap(),val cohort:String?=null,val identity:String?=null,val observedAt:Long=0)
+        val context:Map<String,String> = emptyMap(),val cohort:String?=null,val identity:String?=null,val observedAt:Long=0,
+        val exactCount:Long=1,val scoreTotal:Long=score.toLong())
     private fun norm(s:String)=s.trim().lowercase(Locale.ROOT)
     private fun sha(s:String)=MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it)}
     private val rawSha=Regex("[0-9a-f]{64}")
@@ -1663,21 +1664,26 @@ internal object NexusPersonalUnderstanding {
                 contextApplies(f.context,query.context)&&f.cohort !in excluded&&f.identity!=query.identity}
             val values=mutableListOf<Double>();val refs=mutableListOf<String>();var explicit=false
             applicable.groupBy{it.facet}.values.forEach{group->
-                val statements=group.filter{it.cohort==null}
+                val statements=group.filter{it.cohort==null}.groupBy{it.context}.values.flatMap{sameScope->
+                    val latest=sameScope.maxOf{it.observedAt};sameScope.filter{it.observedAt==latest}
+                }
                 val maximal=statements.filter{candidate->statements.none{other->
                     other.context.size>candidate.context.size&&contextApplies(candidate.context,other.context)
                 }}
-                // Incomparable explicit scopes can both apply to this work.
-                // If their judgments conflict, leave that facet unresolved;
-                // do not silently make one a global winner.
-                if(maximal.map{it.score}.distinct().size>1&&maximal.map{it.context}.distinct().size>1)return@forEach
+                // Incomparable scopes OR truly simultaneous contradictory
+                // statements in one scope are unresolved, not a global winner.
+                if(maximal.map{it.score}.distinct().size>1)return@forEach
                 val statement=maximal.maxWithOrNull(compareBy({it.context.size},{it.observedAt}))
                 if(statement!=null){
                     values+=statement.score/100.0;refs+=statement.event;explicit=true
                 }else {
                     val cohorts=group.filter{it.cohort!=null}.groupBy{it.cohort}.values
                     if(cohorts.size>=2){
-                        values+=cohorts.map{items->items.map{it.score/100.0}.average()}.average()
+                        values+=cohorts.map{items->
+                            val total=items.fold(0L){n,item->Math.addExact(n,item.scoreTotal)}
+                            val count=items.fold(0L){n,item->Math.addExact(n,item.exactCount)}
+                            total.toDouble()/count/100.0
+                        }.average()
                         refs+=cohorts.map{it.maxBy{f->f.observedAt}.event}
                     }
                 }
@@ -1687,7 +1693,7 @@ internal object NexusPersonalUnderstanding {
         private fun fitFeature(rows:List<Example>,facts:List<FeatureConstraint>,q:Qualification):OrdinalFit? {
             if(facts.isEmpty())return null
             val key=sha("feature:"+q.mode+rows.joinToString("\u001e"){it.event+":"+sha(workJson(it.work).toString())+":"+it.score}
-                +facts.joinToString("\u001e"){it.event+":"+term(it.facet)+":"+it.score+":"+it.cohort+":"+it.identity+JSONObject(it.context)})
+                +facts.joinToString("\u001e"){it.event+":"+term(it.facet)+":"+it.score+":"+it.exactCount+":"+it.scoreTotal+":"+it.observedAt+":"+it.cohort+":"+it.identity+JSONObject(it.context)})
             return fitResidual(rows,q,key,requireCoverage=false){work,_,excluded->featureSignal(work,facts,excluded)}
         }
         // Both actual ordinal and explicit-feature residuals learn their
@@ -2110,12 +2116,17 @@ internal object NexusPersonalUnderstanding {
     }
 
     private fun ratedBucket(db:SQLiteDatabase,domain:String,key:String,w:Work,limit:Int):List<NexusPreferenceEvidenceSampling.RatedOriginal> =
-        db.rawQuery("""SELECT w.id,w.cohort,e.score,e.id,MAX(e.stamp) FROM facts f JOIN works w ON w.id=f.work
+        db.rawQuery("""SELECT w.id,w.cohort,e.score,e.id,e.stamp,w.descriptor FROM facts f JOIN works w ON w.id=f.work
             JOIN events e ON e.work=w.id AND e.kind='rating' AND e.active=1 AND e.score IS NOT NULL
             WHERE f.domain=? AND f.term=? AND w.cohort<>? AND w.id<>?
-            GROUP BY w.cohort ORDER BY MAX(e.stamp) DESC,w.cohort LIMIT ?""",
-            arrayOf(domain,key,w.cohort,workKey(w),limit.toString())).use{q->
-            buildList{while(q.moveToNext())add(NexusPreferenceEvidenceSampling.RatedOriginal(q.getString(0),q.getString(1),q.getInt(2),q.getString(3),q.getLong(4)))}
+            ORDER BY e.stamp DESC,w.cohort,w.id,e.id""",
+            arrayOf(domain,key,w.cohort,workKey(w))).use{q->
+            val cohorts=hashSetOf<String>()
+            buildList{while(size<limit&&q.moveToNext()){
+                val descriptor=work(JSONObject(q.getString(5)));val cohort=q.getString(1)
+                if(descriptor.identity==w.identity||descriptor.cohort!=cohort||!contextApplies(descriptor.context,w.context)||!cohorts.add(cohort))continue
+                add(NexusPreferenceEvidenceSampling.RatedOriginal(q.getString(0),cohort,q.getInt(2),q.getString(3),q.getLong(4)))
+            }}
         }
     private fun alternateTerms(db:SQLiteDatabase,domain:String,f:Facet):List<String> =
         db.rawQuery("""SELECT term FROM knowledge_terms WHERE domain=? AND family=? AND term<>?
@@ -2144,24 +2155,40 @@ internal object NexusPersonalUnderstanding {
             samples(db,w,same,alternatives,32)
         }.distinctBy{it.event}
     }
-    private fun ordinalExamples(db:SQLiteDatabase,w:Work):List<OrdinalExample> {
-        if(!db.rawQuery("SELECT 1 FROM events WHERE kind='comparison' AND active=1 LIMIT 1",null).use{it.moveToFirst()})return emptyList()
-        val found=linkedMapOf<String,JSONObject>()
-        keys(w).distinct().forEach{k->
-            if(found.size>=64)return@forEach
-            db.rawQuery("""SELECT DISTINCT e.id,e.payload FROM facts f JOIN comparison_works cw ON cw.work=f.work
-                JOIN events e ON e.id=cw.event AND e.kind='comparison' AND e.active=1
-                WHERE f.domain=? AND f.term=? ORDER BY e.stamp DESC LIMIT 32""",arrayOf(w.domain,k)).use{q->
-                while(q.moveToNext()&&found.size<64)found.putIfAbsent(q.getString(0),JSONObject(q.getString(1)))
+    private data class ComparisonCursor(val term:String,var stamp:Long=Long.MAX_VALUE,var id:String="",var exhausted:Boolean=false)
+    private fun comparisonCandidates(db:SQLiteDatabase,domain:String,context:Map<String,String>,terms:List<String>,budget:Int,
+                                     admit:(OrdinalExample)->Boolean={true}):List<OrdinalExample>{
+        val cursors=terms.distinct().map{ComparisonCursor(it)};val accepted=linkedMapOf<String,OrdinalExample>()
+        while(accepted.size<budget&&cursors.any{!it.exhausted}){
+            for(cursor in cursors){
+                if(cursor.exhausted||accepted.size>=budget)continue
+                val page=db.rawQuery("""SELECT DISTINCT e.id,e.payload,e.stamp FROM facts f JOIN comparison_works cw ON cw.work=f.work
+                    JOIN events e ON e.id=cw.event AND e.kind='comparison' AND e.active=1
+                    WHERE f.domain=? AND f.term=? AND (e.stamp<? OR (e.stamp=? AND e.id>?))
+                    ORDER BY e.stamp DESC,e.id LIMIT 16""",arrayOf(domain,cursor.term,cursor.stamp.toString(),cursor.stamp.toString(),cursor.id)).use{q->
+                    buildList{while(q.moveToNext())add(Triple(q.getString(0),q.getString(1),q.getLong(2)))}}
+                for((id,raw,stamp) in page){
+                    cursor.id=id;cursor.stamp=stamp
+                    if(id in accepted)continue
+                    val p=JSONObject(raw)
+                    val a=last(db,workKey(work(p.getJSONObject("preferred"))))?:continue
+                    val b=last(db,workKey(work(p.getJSONObject("other"))))?:continue
+                    val scope=p.optJSONObject("context")?.let{j->canonicalContext(j.keys().asSequence().associateWith{j.getString(it)})}.orEmpty()
+                    if(a.domain!=domain||b.domain!=domain||!contextApplies(scope,context)||!contextApplies(a.context,context)||!contextApplies(b.context,context)||a.cohort==b.cohort)continue
+                    val row=OrdinalExample(a,b,id,scope)
+                    if(admit(row))accepted[id]=row
+                    // Interleave actual eligible comparisons, not an arbitrary
+                    // raw prefix of one facet that may be out of context.
+                    if(accepted.size>=budget)break
+                }
+                if(page.size<16)cursor.exhausted=true
             }
         }
-        return found.mapNotNull{(id,p)->
-            val a=last(db,workKey(work(p.getJSONObject("preferred"))))?:return@mapNotNull null
-            val b=last(db,workKey(work(p.getJSONObject("other"))))?:return@mapNotNull null
-            val scope=p.optJSONObject("context")?.let{j->j.keys().asSequence().associateWith{j.getString(it)}}.orEmpty()
-            if(a.domain!=w.domain||b.domain!=w.domain||!contextApplies(scope,w.context))null
-            else OrdinalExample(a,b,id,scope)
-        }.sortedBy{it.event}
+        return accepted.values.toList()
+    }
+    private fun ordinalExamples(db:SQLiteDatabase,w:Work):List<OrdinalExample> {
+        if(!db.rawQuery("SELECT 1 FROM events WHERE kind='comparison' AND active=1 LIMIT 1",null).use{it.moveToFirst()})return emptyList()
+        return comparisonCandidates(db,w.domain,w.context,keys(w).distinct(),64).sortedBy{it.event}
     }
     /** A common query population for genuine ordinal-only inference. Unlike
      * absolute-rating residual fitting, this never needs numeric owner
@@ -2181,34 +2208,15 @@ internal object NexusPersonalUnderstanding {
             if(group.size<2)return@mapNotNull null
             val context=group.first().value.context;val domain=group.first().value.domain
             val terms=group.flatMap{(_,w)->keys(w.copy(facets=w.facets.filter{it.key!="title"&&it.role!="owner-quality-dimension"}))}.distinct()
-            val buckets=terms.map{k->db.rawQuery("""SELECT DISTINCT e.id,e.payload FROM facts f JOIN comparison_works cw ON cw.work=f.work
-                JOIN events e ON e.id=cw.event AND e.kind='comparison' AND e.active=1
-                WHERE f.domain=? AND f.term=? ORDER BY e.stamp DESC LIMIT 32""",arrayOf(domain,k)).use{q->
-                buildList{while(q.moveToNext())add(q.getString(0) to q.getString(1))}
-            }}
-            val eventIds=hashSetOf<String>();val choices=mutableListOf<NexusOrdinalPreferenceRanker.Choice>()
             val sourceCohorts=mutableSetOf<String>()
             val candidateCohorts=group.map{it.value.cohort}.toSet()
             val candidateIdentities=group.map{it.value.identity}.toSet()
-            // Cohort-first admission BEFORE the budget, not after. Use the
-            // existing exact correction-aware work descriptors and genuine
-            // comparison scope for both endpoints. No one-sided route.
-            for(i in 0 until (buckets.maxOfOrNull{it.size}?:0)){
-                for(bucket in buckets){
-                    if(choices.size>=64)break
-                    val (id,raw)=bucket.getOrNull(i)?:continue
-                    if(!eventIds.add(id))continue
-                    val p=JSONObject(raw)
-                    val a=last(db,workKey(work(p.getJSONObject("preferred"))))?:continue
-                    val b=last(db,workKey(work(p.getJSONObject("other"))))?:continue
-                    val scope=p.getJSONObject("context").let{j->canonicalContext(j.keys().asSequence().associateWith{j.getString(it)})}
-                    if(a.domain!=domain||b.domain!=domain||!contextApplies(scope,context)||!contextApplies(a.context,context)||!contextApplies(b.context,context)||
-                        a.cohort==b.cohort||a.cohort in sourceCohorts||b.cohort in sourceCohorts||a.cohort in candidateCohorts||b.cohort in candidateCohorts||
-                        a.identity in candidateIdentities||b.identity in candidateIdentities)continue
-                    choices+=NexusOrdinalPreferenceRanker.Choice(id,point(a.identity,a),point(b.identity,b));sourceCohorts+=a.cohort;sourceCohorts+=b.cohort
-                }
-                if(choices.size>=64)break
-            }
+            val choices=comparisonCandidates(db,domain,context,terms,64){row->
+                val a=row.preferred;val b=row.other
+                if(a.cohort in sourceCohorts||b.cohort in sourceCohorts||a.cohort in candidateCohorts||b.cohort in candidateCohorts||
+                    a.identity in candidateIdentities||b.identity in candidateIdentities)false
+                else{sourceCohorts+=a.cohort;sourceCohorts+=b.cohort;true}
+            }.map{row->NexusOrdinalPreferenceRanker.Choice(row.event,point(row.preferred.identity,row.preferred),point(row.other.identity,row.other))}
             Population(group.map{it.key},group.map{(id,w)->point(id,w)},choices)
         }}
         // Fit and sealed evaluation outside SQLite transactions. The caller
@@ -2234,35 +2242,59 @@ internal object NexusPersonalUnderstanding {
         return (source.context+scope).takeIf{source.domain==original.domain&&
             source.context.none{(key,value)->scope.containsKey(key)&&scope[key]!=value}}
     }
-    private fun featureConstraints(db:SQLiteDatabase,w:Work):List<FeatureConstraint> {
+    private data class FeaturePool(val constraints:List<FeatureConstraint>,val resourceLimited:Boolean=false)
+    private fun featureConstraints(db:SQLiteDatabase,w:Work):FeaturePool {
         if(!db.rawQuery("SELECT 1 FROM events WHERE kind IN ('statement','feature') AND active=1 AND score IS NOT NULL LIMIT 1",null).use{it.moveToFirst()})
-            return emptyList()
-        val out=mutableListOf<FeatureConstraint>()
+            return FeaturePool(emptyList())
+        data class Key(val facet:Facet,val context:Map<String,String>,val cohort:String,val identity:String)
+        val statements=mutableListOf<FeatureConstraint>();val grouped=linkedMapOf<Key,FeatureConstraint>()
+        val runtime=Runtime.getRuntime();val budget=(runtime.maxMemory()-(runtime.totalMemory()-runtime.freeMemory())).coerceAtLeast(0L)/8
+        var retained=0L
+        fun admit(f:FeatureConstraint):Boolean{
+            val extent=512L+2L*(f.event.length+f.facet.role.length+f.facet.key.length+f.facet.value.length+
+                f.cohort.orEmpty().length+f.identity.orEmpty().length)+f.context.entries.sumOf{64L+2L*(it.key.length+it.value.length)}
+            retained=Math.addExact(retained,extent);return retained<=budget
+        }
+        // Context is checked BEFORE any resource admission. Old LIMIT 32/64
+        // allowed unrelated contexts to hide an explicit older relevant
+        // judgement. Aggregate only identical exact work/cohort/context facts;
+        // the original event history stays in its existing authority.
         for(f in w.facets){
-            if(out.size>=64)break
             if(f.role=="owner-quality-dimension")continue
-            val k=term(f)
             db.rawQuery("""SELECT e.kind,e.id,e.score,e.stamp,e.payload,w.descriptor
                 FROM event_facts ef JOIN events e ON e.id=ef.event LEFT JOIN works w ON w.id=e.work
                 WHERE ef.term=? AND COALESCE(w.domain,e.domain)=? AND e.kind IN ('statement','feature')
-                AND e.active=1 AND e.score IS NOT NULL
-                ORDER BY CASE WHEN e.kind='statement' THEN 0 ELSE 1 END,e.stamp DESC LIMIT 32""",arrayOf(k,w.domain)).use{q->
-                while(q.moveToNext()&&out.size<64){
-                    val p=JSONObject(q.getString(4))
+                AND e.active=1 AND e.score IS NOT NULL""",arrayOf(term(f),w.domain)).use{q->
+                while(q.moveToNext()){
+                    val p=JSONObject(q.getString(4));val score=q.getInt(2);val event=q.getString(1);val stamp=q.getLong(3)
                     if(q.getString(0)=="statement"){
                         val ctx=p.getJSONObject("context").let{a->a.keys().asSequence().associateWith{a.getString(it)}}
-                        if(contextApplies(ctx,w.context))out+=FeatureConstraint(f,q.getInt(2),q.getString(1),ctx,observedAt=q.getLong(3))
+                        if(!contextApplies(ctx,w.context))continue
+                        val row=FeatureConstraint(f,score,event,ctx,observedAt=stamp)
+                        if(!admit(row))return FeaturePool(emptyList(),true)
+                        statements+=row
                     }else if(!q.isNull(5)){
                         val source=work(JSONObject(q.getString(5)));val original=work(p.getJSONObject("work"))
                         if(f in original.facets&&f !in source.facets)continue
                         val ctx=featureEventScope(p,source)?:continue
-                        if(contextApplies(ctx,w.context))out+=FeatureConstraint(f,q.getInt(2),q.getString(1),ctx,
-                            source.cohort,source.identity,q.getLong(3))
+                        if(!contextApplies(ctx,w.context))continue
+                        val key=Key(f,ctx,source.cohort,source.identity)
+                        val previous=grouped[key]
+                        if(previous==null){
+                            val row=FeatureConstraint(f,score,event,ctx,source.cohort,source.identity,stamp)
+                            if(!admit(row))return FeaturePool(emptyList(),true)
+                            grouped[key]=row
+                        }else{
+                            val newer=stamp>previous.observedAt||stamp==previous.observedAt&&event>previous.event
+                            grouped[key]=previous.copy(score=if(newer)score else previous.score,event=if(newer)event else previous.event,
+                                observedAt=max(previous.observedAt,stamp),exactCount=Math.addExact(previous.exactCount,1L),
+                                scoreTotal=Math.addExact(previous.scoreTotal,score.toLong()))
+                        }
                     }
                 }
             }
         }
-        return out.sortedBy{it.event}
+        return FeaturePool((statements+grouped.values).sortedBy{it.event})
     }
     internal fun currentDescriptor(stored:Work?,incoming:Work):Work {
         val w=canonical(incoming)
@@ -2325,17 +2357,18 @@ internal object NexusPersonalUnderstanding {
             }}}
         return ConsumptionStudy(report,trials)
     }
-    private data class PredictionInput(val work:Work,val rows:List<Example>,val rev:Long,val familiarity:Familiarity,val comparisons:List<OrdinalExample>,val features:List<FeatureConstraint>,val crossMedia:List<Example>,val consumption:ConsumptionStudy?)
+    private data class PredictionInput(val work:Work,val rows:List<Example>,val rev:Long,val familiarity:Familiarity,val comparisons:List<OrdinalExample>,val features:FeaturePool,val crossMedia:List<Example>,val consumption:ConsumptionStudy?)
     private fun predictionInput(db:SQLiteDatabase,query:Work,rev:Long,includeConsumption:Boolean=true):PredictionInput {
         val rows=examples(db,query)
         val useful=rows.map{it.work.cohort}.distinct().size>=8
         return PredictionInput(query,rows,rev,familiarity(db,query),
-            if(useful)ordinalExamples(db,query)else emptyList(),if(useful)featureConstraints(db,query)else emptyList(),
+            if(useful)ordinalExamples(db,query)else emptyList(),if(useful)featureConstraints(db,query)else FeaturePool(emptyList()),
             if(useful)crossMediaExamples(db,query)else emptyList(),if(includeConsumption&&useful)consumptionStudy(db,query)else null)
     }
     private fun predict(data:PredictionInput):Estimate? {
-        val base=Transfer.predict(data.work,data.rows,data.rev,data.comparisons,data.features,data.crossMedia)?.copy(
-            familiarSubject=data.familiarity.subject,familiarCreator=data.familiarity.creator,familiarSeries=data.familiarity.series)?:return null
+        val base=Transfer.predict(data.work,data.rows,data.rev,data.comparisons,data.features.constraints,data.crossMedia)?.let{estimate->estimate.copy(
+            familiarSubject=data.familiarity.subject,familiarCreator=data.familiarity.creator,familiarSeries=data.familiarity.series,
+            reason=estimate.reason+if(data.features.resourceLimited)"; scoped feature adjustment deferred by actual available workspace"else "")}?:return null
         val study=data.consumption?:return base
         val family=base.family?:return base
         val fit=NexusConsumptionPreference.fit(study.trials,family,base.confidence)?:return base

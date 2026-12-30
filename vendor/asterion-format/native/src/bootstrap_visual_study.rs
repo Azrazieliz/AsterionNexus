@@ -213,7 +213,111 @@ fn fit_ordinary_layout(rows:&[Study],prior:&Value,prior_model:&Value,b:&mut Budg
         "heldRoots":held,"freshRoot":fresh.root,"incumbentComparisons":comparisons,
         "candidateChannelMAE":next,"neutralChannelMAE":neutral},"independentQuality":"unevaluated"})))
 }
-fn fit(profile:&str,rows:&[Study],b:&mut Budget<'_>)->Result<(Transfer,Value)>{
+/// Actual original colour distributions, accumulated from the same exact
+/// native-resolution survey cores used for the contour/detail acquisition.
+/// No resized samples or other original's pixels enter the selected law.
+fn native_tone_quantiles(row:&Value,b:&mut Budget<'_>)->Result<Option<Vec<Rgb>>>{
+    let Some(hist)=row.get("nativeColourHistogram")else{return Ok(None)};
+    let pixels=row["width"].as_u64().and_then(|w|w.checked_mul(row["height"].as_u64()?)).ok_or("E_SHAPE: original histogram extent")?;
+    if pixels==0||row["covered"]!=pixels||hist["schema"]!="asterion.native-rgb-histogram/1"||
+        hist["corePixels"]!=pixels{return Err("E_EVIDENCE: incomplete original RGB histogram".into());}
+    let visible=hist["visible"].as_u64().filter(|&n|n<=pixels).ok_or("E_EVIDENCE: actual visible histogram coverage")?;
+    let counts=hist["counts"].as_array().filter(|v|v.len()==3).ok_or("E_SHAPE: native RGB histogram channels")?;
+    let mut quantiles=vec![[0.;3];33];
+    for(c,channel)in counts.iter().enumerate(){
+        let bins=channel.as_array().filter(|v|v.len()==256).ok_or("E_SHAPE: native channel bins")?;
+        let mut prefix=0u64;let mut k=0usize;
+        for(i,n)in bins.iter().enumerate(){
+            b.charge(32,0)?;
+            let n=n.as_u64().ok_or("E_TYPE: native channel count")?;
+            prefix=prefix.checked_add(n).filter(|&v|v<=visible).ok_or("E_EVIDENCE: native histogram count exceeds source")?;
+            while visible>0&&k<33&&(prefix as u128)>(k as u128*(visible-1)as u128/32){
+                quantiles[k][c]=i as f64/255.;k+=1;
+            }
+        }
+        if visible!=prefix||visible>0&&k!=33{return Err("E_EVIDENCE: incomplete original RGB channel population".into())}
+    }
+    if visible==0{return Ok(None)}
+    Ok(Some(quantiles))
+}
+
+fn tone_error(model:&Transfer,target:&[Rgb])->Rgb{
+    distance(&(0..target.len()).map(|i|model.predict([0.;3],0.,0.,[i as f64/32.;3])).collect::<Vec<_>>(),target)
+}
+
+/// Distinct native full-source teaching rows may nominate a richer colour
+/// law without choosing its resolution from either latest or prior controls.
+/// A proposal must transfer to the newly held original while preserving
+/// every older independently held source.
+fn native_tone_fit(bank:&Value,survey:&Value,coarse:&Transfer,predecessor:&Value,b:&mut Budget<'_>)->Result<Option<(Transfer,Value)>>{
+    let rows=bank.as_array().ok_or("E_EVIDENCE: original style bank")?;
+    let partition=&survey["styleDetailPartition"];
+    if partition["newDistinctControl"]!=true||partition["priorControlsUsedForFitting"]!=false{return Ok(None)}
+    let fresh=crate::operative::field(partition,"selectedRoot")?;
+    let fit=partition["fitRoots"].as_array().ok_or("E_EVIDENCE: native style tone teaching roster")?;
+    let held=partition["heldRoots"].as_array().ok_or("E_EVIDENCE: native style tone controls")?;
+    let as_roots=|arr:&[Value]|->Result<BTreeSet<String>>{
+        let mut set=BTreeSet::new();for root in arr{
+            let root=root.as_str().ok_or("E_TYPE: exact original style root")?;
+            if !set.insert(root.to_owned()){return Err("E_EVIDENCE: duplicate style original".into());}
+        }Ok(set)
+    };
+    let fit=as_roots(fit)?;let held=as_roots(held)?;
+    if fit.len()<2||!held.contains(fresh)||!fit.is_disjoint(&held){return Ok(None)}
+    let mut values=std::collections::BTreeMap::new();
+    for row in rows{
+        let root=crate::operative::field(row,"sha256")?;
+        if !fit.contains(root)&&!held.contains(root){continue}
+        let Some(measured)=native_tone_quantiles(row,b)? else{return Ok(None)};
+        if values.insert(root.to_owned(),measured).is_some(){return Err("E_EVIDENCE: duplicated native tone source".into());}
+    }
+    if values.len()!=fit.len()+held.len(){return Err("E_EVIDENCE: missing full-resolution style partition sources".into());}
+    let mut sums=vec![[0.;3];33];
+    for root in &fit{for(total,sample)in sums.iter_mut().zip(&values[root]){for c in 0..3{total[c]+=sample[c];}}}
+    let build=|k:usize,skip:Option<&[Rgb]>|{
+        let count=fit.len()-usize::from(skip.is_some());
+        Transfer::Tone{quantiles:(0..k).map(|i|{
+            let j=i*32/(k-1);
+            std::array::from_fn(|c|(sums[j][c]-skip.map_or(0.,|v|v[j][c]))/count as f64)
+        }).collect()}
+    };
+    let fit_count=fit.len();
+    let mut choices=Vec::new();let mut alternatives=Vec::new();
+    for k in [5,17,33]{
+        let mut errors=[0.;3];
+        for root in &fit{b.charge(4096,0)?;let target=&values[root];let fit=build(k,Some(target));
+            let measured=tone_error(&fit,target);
+            for c in 0..3{errors[c]+=measured[c]/(fit_count as f64);}
+        }
+        alternatives.push(json!({"knots":k,"heldTeachingChannelMAE":errors}));
+        choices.push((errors.iter().sum::<f64>(),k));
+    }
+    let(_,k)=choices.into_iter().min_by(|a,z|a.0.total_cmp(&z.0)).ok_or("E_INCONCLUSIVE: native tone candidates")?;
+    let candidate=build(k,None);candidate.validate()?;
+    let prior=if predecessor.is_null(){None}else{let p:Transfer=serde_json::from_value(predecessor.clone())?;p.validate()?;Some(p)};
+    let mut comparisons=Vec::new();let mut safe=true;let mut fresh_gain=false;
+    for root in &held{
+        b.charge(4096,0)?;
+        let target=&values[root];let candidate_error=tone_error(&candidate,target);let coarse_error=tone_error(coarse,target);
+        // For an older control, the actual predecessor is the incumbent.
+        // The current challenger did not fit any of the held originals.
+        let baseline=prior.as_ref().map(|p|tone_error(p,target)).unwrap_or(coarse_error);
+        let no_regression=(0..3).all(|c|candidate_error[c]<=baseline[c]+1./255.);
+        let gain=candidate_error.iter().sum::<f64>()+1./255.<baseline.iter().sum::<f64>();
+        safe&=no_regression;
+        if root==fresh{fresh_gain=gain&&(0..3).all(|c|candidate_error[c]<=coarse_error[c]+1./255.);}
+        comparisons.push(json!({"sourceRoot":root,"fresh":root==fresh,"candidateChannelMAE":candidate_error,
+            "baselineChannelMAE":baseline,"coarseProposalChannelMAE":coarse_error,"nonRegressed":no_regression,"improved":gain}));
+    }
+    let admitted=safe&&fresh_gain;
+    Ok(Some((candidate,json!({"schema":"asterion.k04-original-tone-study/1","activeFullResolutionModel":admitted,
+        "candidateAdmitted":admitted,"fitRoots":fit,"heldRoots":held,"freshRoot":fresh,"selectedKnots":k,
+        "alternatives":alternatives,"comparisons":comparisons,"finalControlConsumedBySelection":false,
+        "allNativeVisiblePixelsRepresented":true,"eachOriginalEqualWeight":true,"semanticStyleIdentityEstablished":false,
+        "independentlyAccepted":false}))))
+}
+
+fn fit(profile:&str,rows:&[Study],native_style_candidate:bool,b:&mut Budget<'_>)->Result<(Transfer,Value)>{
     let paired=profile=="K02";
     let split=rows.len()-if paired{2}else{1};
     let (train,check)=rows.split_at(split);
@@ -267,10 +371,11 @@ fn fit(profile:&str,rows:&[Study],b:&mut Budget<'_>)->Result<(Transfer,Value)>{
     let (index,(_,model,error))=choices.into_iter().min_by(|a,z|a.1.0.total_cmp(&z.1.0)).ok_or("E_INCOMPLETE: no operator")?;
     // K02 admission is made after fitting the contextual correction. A
     // colour-only gate would reject a pure change of edges or line weight.
-    if !paired&&error.iter().any(|x|*x>0.25){
+    let coarse_rejected=!paired&&error.iter().any(|x|*x>0.25);
+    if coarse_rejected&&!native_style_candidate{
         return Err("E_CONFLICT: independent example disagrees with the visual collection".into())
     }
-    Ok((model,json!({"alternatives":report,"selected":index,"identityChannelMAE":control,
+    Ok((model,json!({"alternatives":report,"selected":index,"identityChannelMAE":control,"coarseToneRejected":coarse_rejected,
         "selectionRoots":check.iter().map(|r|&r.root).collect::<Vec<_>>(),
         "fitRoots":train.iter().map(|r|&r.root).collect::<Vec<_>>(),
         "visualWeights":if paired{None}else{Some(weights)},"independentQuality":"unevaluated"})))
@@ -966,7 +1071,9 @@ impl NativeSession{
             (json!({"op":"record","fields":{"model":{"op":"const","value":law},"strength":{"op":"input","path":"/strength"}}}),report)
         }else{
         let ordinary_theme=profile=="K03"&&(q["ordinaryLibraryThemeStudy"]==true||previous_study["evaluation"]["ordinaryLibraryThemeStudy"]==true);
-        let (mut model,mut report)=if ordinary_theme{fit_ordinary_layout(&rows,&previous_study,&q["predecessor"]["model"],b)?}else{fit(profile,&rows,b)?};
+        let full_style_candidate=profile=="K04"&&q["surveys"].is_array();
+        let (mut model,mut report)=if ordinary_theme{fit_ordinary_layout(&rows,&previous_study,&q["predecessor"]["model"],b)?}
+            else{fit(profile,&rows,full_style_candidate,b)?};
         if independent&&!q["predecessor"].is_null(){
             let prior:Transfer=serde_json::from_value(q["predecessor"]["model"].clone())?;
             prior.validate()?;
@@ -1059,6 +1166,35 @@ impl NativeSession{
             let (field,study)=crate::visual_field::fit(bank,profile,&q["predecessor"],&previous_study,b)?;
             report["survey"]=study;
             structure.field=field;
+            if profile=="K04"{
+                let previous_full=previous_study["evaluation"]["fullResolutionTone"]["activeFullResolutionModel"]==true;
+                let proposal=native_tone_fit(bank,&report["survey"],&model,&q["predecessor"]["model"],b)?;
+                match proposal{
+                    Some((candidate,mut evidence))=>{
+                        if evidence["candidateAdmitted"]==true{
+                            model=candidate;
+                        }else if previous_full{
+                            model=serde_json::from_value(q["predecessor"]["model"].clone())?;
+                            evidence["activeFullResolutionModel"]=json!(true);
+                            evidence["retainedExactPredecessorTone"]=json!(true);
+                        }
+                        report["fullResolutionTone"]=evidence;
+                    },
+                    None if previous_full=>{
+                        model=serde_json::from_value(q["predecessor"]["model"].clone())?;
+                        report["fullResolutionTone"]=json!({"schema":"asterion.k04-original-tone-study/1","activeFullResolutionModel":true,
+                            "retainedExactPredecessorTone":true,"candidateAdmitted":false,"reason":"distinct full-resolution controls or exact native colour measurements not available"});
+                    },
+                    None=>{}
+                }
+                if report.get("fullResolutionTone").is_some(){
+                    if let Some(previous)=report.get_mut("previousColourLawComparison"){previous["scope"]=json!("coarse-proposal-before-original-tone-selection");}
+                }
+                if report["coarseToneRejected"]==true&&report["fullResolutionTone"]["activeFullResolutionModel"]!=true{
+                    return Err("E_CONFLICT: neither coarse projection nor independent original-resolution tone established transfer".into());
+                }
+                model.validate()?;
+            }
             if profile=="K02"{
                 let source=&images[images.len()-2];let truth=&images[images.len()-1];
                 let mut enhanced=source.iter().map(|p|model.predict(*p,0.,0.,[0.;3]).map(|v|v.clamp(0.,1.))).collect::<Vec<_>>();

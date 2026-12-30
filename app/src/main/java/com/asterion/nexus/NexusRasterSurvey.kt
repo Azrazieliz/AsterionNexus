@@ -230,7 +230,7 @@ internal object NexusRasterSurvey {
         RandomAccessFile(File(dir,"survey.lock"),"rw").use{lock->
             (lock.channel.tryLock()?:error("Original already under analysis")).use{
                 val done=File(dir,(if(landmarks)"summary-corners" else "summary")+if(chromatic)"-chroma" else "")
-                read(done)?.takeIf{it.has("lift")&&(!chromatic||it.has("chromaLift"))&&it.optString("sha256")==key&&it.optString("schema")=="asterion.raster-survey/1"}?.let{return it}
+                read(done)?.takeIf{it.has("lift")&&(!chromatic||it.has("chromaLift")&&it.has("nativeColourHistogram"))&&it.optString("sha256")==key&&it.optString("schema")=="asterion.raster-survey/1"}?.let{return it}
                 val decoder=checkNotNull(BitmapRegionDecoder.newInstance(file.path,false)){"Region decoder unavailable for this format"}
                 try{
                     val w=decoder.width
@@ -256,6 +256,8 @@ internal object NexusRasterSurvey {
                     val lift=Array(4){DoubleArray(28)}
                     val chroma=Array(2){Array(4){DoubleArray(28)}}
                     val nativeContour=Array(2){Array(8){LongArray(32)}}
+                    val colourCounts=Array(3){LongArray(256)}
+                    var colourVisible=0L
                     var nativeContourComplete=chromatic
 
                     val sums=Array(16){DoubleArray(14)}
@@ -270,7 +272,7 @@ internal object NexusRasterSurvey {
                         signal.throwIfCanceled()
                         val colorWindow=chromatic&&t.scale==1
                         val cache=File(dir,"r-${t.scale}-$edge-${t.x}-${t.y}"+(if(landmarks&&t.scale==1)"-corners" else "")+if(colorWindow)"-chroma" else "")
-                        read(cache)?.takeIf{it.has("lift")&&(!colorWindow||it.has("chromaLift"))&&it.optString("sha256")==key&&it.optInt("schema")==1&&it.optInt("x")==t.x&&
+                        read(cache)?.takeIf{it.has("lift")&&(!colorWindow||it.has("chromaLift")&&it.has("nativeColourHistogram"))&&it.optString("sha256")==key&&it.optInt("schema")==1&&it.optInt("x")==t.x&&
                             it.optInt("y")==t.y&&it.optInt("step")==t.scale&&it.optInt("cw")==t.w&&it.optInt("ch")==t.h}?.let{return it}
                         val x=max(0,t.x-4);val y=max(0,t.y-4)
                         val right=min((w+t.scale-1)/t.scale,t.x+t.w+4)
@@ -287,7 +289,7 @@ internal object NexusRasterSurvey {
                             .put("landmarks",landmarks).put("x",t.x).put("y",t.y).put("cw",t.w).put("ch",t.h).put("rgba",bytes)
                         if(colorWindow)q.put("chromaLift",true)
                         val result=JSONObject(session.request(q.toString()))
-                        require(result.getString("sha256")==key&&result.getString("pixelDigest")==p.digest(bytes)&&(!colorWindow||result.has("chromaLift")))
+                        require(result.getString("sha256")==key&&result.getString("pixelDigest")==p.digest(bytes)&&(!colorWindow||result.has("chromaLift")&&result.has("nativeColourHistogram")))
                         require(NexusPhoneBudget.spendable(dir)>p.utf8(result.toString()).size.toLong()+8192L){"Preserve room for the survey"}
                         save(cache,result)
                         return result
@@ -327,6 +329,18 @@ internal object NexusRasterSurvey {
                                     for(k in 0..27)lift[i][k]+=sample.getDouble(k)
                                 }
                                 if(chromatic){
+                                    val histogram=r.getJSONObject("nativeColourHistogram")
+                                    val pixels=t.w.toLong()*t.h;val visible=histogram.getLong("visible")
+                                    require(histogram.getString("schema")=="asterion.native-rgb-histogram/1"&&histogram.getLong("corePixels")==pixels&&visible in 0L..pixels)
+                                    val counts=histogram.getJSONArray("counts");require(counts.length()==3)
+                                    for(c in 0..2){
+                                        val row=counts.getJSONArray(c);require(row.length()==256)
+                                        var coverage=0L
+                                        for(k in 0..255){val n=row.getLong(k);require(n>=0)
+                                            coverage=Math.addExact(coverage,n);colourCounts[c][k]=Math.addExact(colourCounts[c][k],n)}
+                                        require(coverage==visible)
+                                    }
+                                    colourVisible=Math.addExact(colourVisible,visible)
                                     val contour=r.optJSONObject("nativeContourHistogram")
                                     if(contour==null)nativeContourComplete=false
                                     if(nativeContourComplete&&contour!=null){
@@ -366,7 +380,13 @@ internal object NexusRasterSurvey {
                     val result=JSONObject().put("schema","asterion.raster-survey/1").put("sha256",key)
                         .put("width",w).put("height",h).put("covered",covered).put("edge",edge).put("windows",count)
                         .put("cells",cells).put("lift",JSONArray(lift.map{a->JSONArray(a.map{it/covered.toDouble()})})).put("focus",focus).put("coverageDigest",p.hex(digest.digest()))
-                    if(chromatic)result.put("chromaLift",JSONArray(chroma.map{axis->JSONArray(axis.map{row->JSONArray(row.map{it/covered.toDouble()})})}))
+                    if(chromatic){
+                        require(colourVisible in 0L..covered&&colourCounts.all{it.sum()==colourVisible})
+                        result.put("chromaLift",JSONArray(chroma.map{axis->JSONArray(axis.map{row->JSONArray(row.map{it/covered.toDouble()})})}))
+                        result.put("nativeColourHistogram",JSONObject().put("schema","asterion.native-rgb-histogram/1")
+                            .put("corePixels",covered).put("visible",colourVisible)
+                            .put("counts",JSONArray(colourCounts.map{JSONArray(it.toList())})))
+                    }
                     if(nativeContourComplete)result.put("nativeContourHistogram",JSONObject().put("schema","asterion.native-contour-histogram/1")
                         .put("radiiPixels",JSONArray(listOf(1,2))).put("counts",JSONArray(nativeContour.map{axis->JSONArray(axis.map{row->JSONArray(row.toList())})})))
 

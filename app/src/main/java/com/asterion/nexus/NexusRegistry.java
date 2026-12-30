@@ -3639,12 +3639,19 @@ public final class NexusRegistry {
     boolean preserveMediaEditionState(String account,long oldId,long newId,String oldSha,String newSha,
             com.openlocal.office.core.FgCloudRevision.Selection oldRev,com.openlocal.office.core.FgCloudRevision.Selection newRev,
             long durationUs,String operation,boolean exactLosslessAudio,boolean exactWaveFlac){
-        if(exactWaveFlac&&!exactLosslessAudio)return false;
+        return preserveMediaEditionState(account,oldId,newId,oldSha,newSha,oldRev,newRev,durationUs,operation,exactLosslessAudio,exactWaveFlac,false);
+    }
+    boolean preserveMediaEditionState(String account,long oldId,long newId,String oldSha,String newSha,
+            com.openlocal.office.core.FgCloudRevision.Selection oldRev,com.openlocal.office.core.FgCloudRevision.Selection newRev,
+            long durationUs,String operation,boolean exactLosslessAudio,boolean exactWaveFlac,boolean exactPacketAudio){
+        if(exactWaveFlac&&!exactLosslessAudio||exactPacketAudio&&exactLosslessAudio)return false;
         requireRatingIdentity(oldSha);requireRatingIdentity(newSha);requireRatingIdentity(operation);
         if(oldSha.equals(newSha)||oldId==newId||durationUs<=0)return false;
         RemoteLocation oldRemote=remote(account,oldId),newRemote=remote(account,newId);
         if(oldRemote==null||newRemote==null||oldRemote.pinned||!hasVerifiedCloudLocation(oldRemote)||!hasVerifiedCloudLocation(newRemote)||
-            !oldSha.equals(oldRemote.sha256)||!newSha.equals(newRemote.sha256)||oldRev.objectId!=oldId||newRev.objectId!=newId)return false;
+            !oldSha.equals(oldRemote.sha256)||!newSha.equals(newRemote.sha256)||oldRev.objectId!=oldId||newRev.objectId!=newId||
+            !oldRemote.path.equals(oldRev.path)||!newRemote.path.equals(newRev.path)||oldRev.size!=oldRemote.length||newRev.size!=newRemote.length||
+            !oldRemote.md5.equals(oldRev.md5)||!newRemote.md5.equals(newRev.md5))return false;
         Item before=findSourceIdentity("cloud-verified",account,"terabox:"+account+":"+oldId);
         Item after=findSourceIdentity("cloud-verified",account,"terabox:"+account+":"+newId);
         if(before==null||after==null)return false;
@@ -3652,6 +3659,9 @@ public final class NexusRegistry {
             if(!(exactWaveFlac?java.util.Set.of("audio/wav","audio/x-wav","audio/wave","audio/vnd.wave"):
                  java.util.Set.of("audio/flac","audio/x-flac")).contains(before.mime)||
                !java.util.Set.of("audio/flac","audio/x-flac").contains(after.mime))return false;
+        }else if(exactPacketAudio){
+            java.util.Set<String> supported=java.util.Set.of("audio/mp4","audio/x-m4a","audio/m4a");
+            if(!supported.contains(before.mime)||!supported.contains(after.mime)||newRemote.length>=oldRemote.length)return false;
         }else if(!before.mime.startsWith("video/")||!after.mime.startsWith("video/"))return false;
         String oldCloud=NexusPlaybackHistory.cloudIdentity(account,Long.toString(oldId),oldRev.size,oldRev.modified/1000L);
         String newCloud=NexusPlaybackHistory.cloudIdentity(account,Long.toString(newId),newRev.size,newRev.modified/1000L);
@@ -3662,7 +3672,10 @@ public final class NexusRegistry {
             if(exists(db,"SELECT 1 FROM collection_members WHERE sha256=?",oldSha)||
                 exists(db,"SELECT 1 FROM locations WHERE sha256=? AND id<>?",oldSha,Long.toString(before.locationId))||
                 exists(db,"SELECT 1 FROM content_relations WHERE source_sha=? AND kind<>'media_edition_supersedes'",oldSha)||
-                exactLosslessAudio&&exists(db,"SELECT 1 FROM native_recognition_reviews WHERE source_sha=?",oldSha))return false;
+                (exactLosslessAudio||exactPacketAudio)&&exists(db,"SELECT 1 FROM native_recognition_reviews WHERE source_sha=?",oldSha)||
+                exists(db,"SELECT 1 FROM reading_progress WHERE sha256=?",oldSha)||
+                exists(db,"SELECT 1 FROM reader_bookmarks WHERE sha256=?",oldSha)||
+                exists(db,"SELECT 1 FROM cloud_progress WHERE scope=? AND kind<>'watch' AND identity LIKE ?",account,account+":"+oldId+":%"))return false;
             // Old provider ratings that cannot be bound to the exact
             // selected revision do not authorize a silent migration.
             String[] rated={account,Long.toString(oldId),Long.toString(oldRev.size),Long.toString(oldRev.modified),oldRemote.md5};
@@ -4132,6 +4145,27 @@ public final class NexusRegistry {
                 "LOWER(l.display_name) LIKE '%.sdocx' OR LOWER(l.display_name) LIKE '%.rtf' OR LOWER(l.display_name) LIKE '%.html' OR "+
                 "LOWER(l.display_name) LIKE '%.htm' OR LOWER(l.display_name) LIKE '%.xhtml' OR "+
                 "LOWER(l.display_name) LIKE '%.md' OR LOWER(l.display_name) LIKE '%.markdown' OR LOWER(l.display_name) LIKE '%.txt')))";
+            try(Cursor c=db.rawQuery("SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length FROM locations l "+
+                "JOIN originals o ON l.sha256=o.sha256 WHERE l.id>? AND l.id<=? AND "+candidate+" ORDER BY l.id LIMIT ?",
+                new String[]{Long.toString(after),Long.toString(ceiling),Integer.toString(limit)})){
+                while(c.moveToNext()){Item row=item(c);items.add(row);cursor=row.locationId;}
+            }
+            boolean more=items.size()==limit&&cursor<ceiling;
+            return new BookSeedPage(items,more?cursor:ceiling,more);
+        }
+    }
+    /** Separate metadata-only one-time catch-up for grid formats. This
+     * does not revisit the already indexed ordinary document populations. */
+    public BookSeedPage gridTextCandidatesAfter(long after,int limit){
+        if(after<0||limit<1||limit>200)throw new IllegalArgumentException("Invalid spreadsheet text seed cursor");
+        ArrayList<Item> items=new ArrayList<>();
+        try(Database helper=new Database(app)){
+            SQLiteDatabase db=helper.getReadableDatabase();long ceiling=after;
+            try(Cursor c=db.rawQuery("SELECT COALESCE(MAX(id),0) FROM locations",null)){if(c.moveToFirst())ceiling=Math.max(after,c.getLong(0));}
+            long cursor=after;
+            String candidate="(o.mime IN ('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','text/csv') OR "+
+                "(o.mime IN ('application/octet-stream','text/plain','application/zip','application/x-zip-compressed','*/*','application/vnd.ms-excel') "+
+                "AND (LOWER(l.display_name) LIKE '%.xlsx' OR LOWER(l.display_name) LIKE '%.csv')))";
             try(Cursor c=db.rawQuery("SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length FROM locations l "+
                 "JOIN originals o ON l.sha256=o.sha256 WHERE l.id>? AND l.id<=? AND "+candidate+" ORDER BY l.id LIMIT ?",
                 new String[]{Long.toString(after),Long.toString(ceiling),Integer.toString(limit)})){

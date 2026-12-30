@@ -175,6 +175,7 @@ public final class NexusSpreadsheetStream implements NexusSpreadsheetReading {
                     Math.min(c.getLong(5),Math.addExact(col,COL_BLOCK-1)),c.getLong(3),pageChars);
             }
         }
+        db.execSQL("CREATE INDEX page_coordinate ON page(s,r0,c0)");
         try(Cursor c=db.rawQuery("SELECT COUNT(*) FROM page",null)){c.moveToFirst();long n=c.getLong(0);if(n<1||n>Integer.MAX_VALUE)throw new IOException("Spreadsheet page count exceeds this reader's address space");count=(int)n;}
         db.setTransactionSuccessful();db.endTransaction();transaction=false;sharedCache.evictAll();available(directory);
     }
@@ -421,6 +422,91 @@ public final class NexusSpreadsheetStream implements NexusSpreadsheetReading {
             }
         }
         return result;
+    }
+    /** Each stored cell field contributes exact Unicode chunks. A short
+     * cell is read once, unusually long cells use bounded SQL substrings;
+     * neither cell count nor total text is capped. */
+    interface IndexCell {void accept(int chapter,NexusSpreadsheetTextIndex.Cell cell,String text)throws Exception;}
+    private static final int INDEX_POINTS=16384;
+    private String indexedField(int sheet,long row,long column,String field,long start,int points)throws IOException{
+        String sqlField=switch(field){case "value"->"txt";case "formula"->"f";default->throw new IOException("Unknown indexed spreadsheet field");};
+        try(Cursor c=db.rawQuery("SELECT substr("+sqlField+",?,?) FROM cell WHERE s=? AND r=? AND c=?",
+            new String[]{Long.toString(start),Integer.toString(points),Integer.toString(sheet),Long.toString(row),Long.toString(column)})){
+            if(!c.moveToFirst()||c.isNull(0))throw new IOException("Indexed cell field missing");
+            String raw=c.getString(0);
+            if(raw.codePointCount(0,raw.length())!=points)throw new IOException("Indexed cell range changed");
+            return field.equals("formula")&&start==1L?"="+raw:raw;
+        }
+    }
+    synchronized int indexCells(IndexCell target)throws Exception{
+        if(closed)throw new IOException("Spreadsheet projection closed");
+        int chapter=0;
+        String sql="SELECT cell.s,sheet.name,r,c,length(txt),length(f),"+
+            "CASE WHEN length(txt)<="+INDEX_POINTS+" THEN txt END,CASE WHEN length(f)<="+INDEX_POINTS+" THEN f END,"+
+            "instr(txt,char(0)),instr(f,char(0)) FROM cell JOIN sheet ON sheet.s=cell.s WHERE txt<>'' OR f<>'' ORDER BY cell.s,r,c";
+        try(Cursor c=db.rawQuery(sql,null)){
+            while(c.moveToNext()){
+                active();
+                if(c.getLong(8)!=0||c.getLong(9)!=0)throw new IOException("Spreadsheet contains embedded NUL text; no incomplete search index issued");
+                int sheet=c.getInt(0);String name=c.getString(1);long row=c.getLong(2),column=c.getLong(3);
+                for(int kind=0;kind<2;kind++){
+                    long length=c.getLong(4+kind);if(length==0)continue;
+                    String field=kind==0?"value":"formula";int part=0;
+                    for(long start=1;start<=length;){
+                        active();int points=(int)Math.min(INDEX_POINTS,length-start+1L);
+                        String body;
+                        if(length<=INDEX_POINTS){
+                            String text=c.getString(6+kind);
+                            if(text==null||text.codePointCount(0,text.length())!=points)throw new IOException("Spreadsheet text extent changed");
+                            body=kind==1?"="+text:text;
+                        }else body=indexedField(sheet,row,column,field,start,points);
+                        if(body.length()>NexusBookIndex.PLAIN_PAGE+1)throw new IOException("Spreadsheet text chunk outside reader address");
+                        NexusSpreadsheetTextIndex.Cell receipt=new NexusSpreadsheetTextIndex.Cell(sheet,name,row,column,field,part,start,points,
+                            NexusOriginalStore.sourceKey(body));
+                        target.accept(chapter,receipt,body);
+                        chapter=Math.addExact(chapter,1);part=Math.addExact(part,1);start=Math.addExact(start,(long)points);
+                    }
+                }
+            }
+        }
+        if(chapter==0){
+            try(Cursor c=db.rawQuery("SELECT s,name FROM sheet ORDER BY s LIMIT 1",null)){
+                if(!c.moveToFirst())throw new IOException("Spreadsheet has no sheet");
+                target.accept(0,new NexusSpreadsheetTextIndex.Cell(c.getInt(0),c.getString(1),1,1,"empty",0,1,0,NexusOriginalStore.sourceKey("")),"");
+                chapter=1;
+            }
+        }
+        return chapter;
+    }
+    private void verifyCell(NexusSpreadsheetTextIndex.Cell cell)throws IOException{
+        active();
+        try(Cursor s=db.rawQuery("SELECT name FROM sheet WHERE s=?",new String[]{Integer.toString(cell.sheet())})){
+            if(!s.moveToFirst()||!cell.sheetName().equals(s.getString(0)))throw new IOException("Indexed worksheet changed");
+        }
+        if(cell.field().equals("empty"))throw new IOException("An empty spreadsheet has no text match");
+        String actual=indexedField(cell.sheet(),cell.row(),cell.column(),cell.field(),cell.start(),cell.points());
+        if(!NexusOriginalStore.sourceKey(actual).equals(cell.digest()))throw new IOException("Actual spreadsheet cell text differs from private index");
+    }
+    synchronized int pageFor(NexusSpreadsheetTextIndex.Match match)throws IOException{
+        if(closed)throw new IOException("Spreadsheet is closed");
+        NexusSpreadsheetTextIndex.Cell cell=match.first();
+        verifyCell(cell);
+        if(match.continuation()!=null)verifyCell(match.continuation());
+        long rowBase=(cell.row()-1)/ROW_BLOCK*ROW_BLOCK+1L,colBase=(cell.column()-1)/COL_BLOCK*COL_BLOCK+1L;
+        // Pages split according to the current available working memory.
+        // Locate the verified cell inside today's actual occupied block,
+        // rather than replaying a historical temporary viewport ordinal.
+        try(Cursor p=db.rawQuery("SELECT id FROM page WHERE s=? AND r0 BETWEEN ? AND ? AND r1>=? AND c0 BETWEEN ? AND ? AND c1>=?",
+            new String[]{Integer.toString(cell.sheet()),Long.toString(rowBase),Long.toString(cell.row()),Long.toString(cell.row()),
+                Long.toString(colBase),Long.toString(cell.column()),Long.toString(cell.column())})){
+            if(!p.moveToFirst())throw new IOException("Indexed spreadsheet cell is not displayed");
+            long id=p.getLong(0);
+            if(id<1||id>count||p.moveToNext())throw new IOException("Ambiguous spreadsheet coordinate");
+            return (int)id-1;
+        }
+    }
+    synchronized String html(int index,NexusSpreadsheetTextIndex.Cell focus)throws IOException{
+        return NexusSpreadsheetGrid.html(page(index),this::window,focus);
     }
     @Override public synchronized String label(int index){try{return NexusSpreadsheetGrid.label(page(index));}catch(IOException e){return "Worksheet";}}
     @Override public synchronized String html(int index)throws IOException{return NexusSpreadsheetGrid.html(page(index),this::window);}

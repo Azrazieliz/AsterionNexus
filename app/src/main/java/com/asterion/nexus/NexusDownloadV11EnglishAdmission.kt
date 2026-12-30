@@ -87,7 +87,7 @@ internal object NexusDownloadV11EnglishAdmission {
                 projection.optString("exactOuterSourceSha256")==sourceSha&&projection.optLong("exactOuterSourceBytes")==output.file.length()&&
                 projection.optBoolean("readingMarkupPreserved")&&projection.has("ownerAccepted")&&!projection.optBoolean("ownerAccepted",true)&&
                 hash.matches(projection.optString("sourceProjectionSha256"))&&projection.optLong("sourceProjectionBytes")>0L)
-            verifyStandaloneMapping(projection,provenance,certified.file)
+            verifyStandaloneMapping(c,projection,provenance,certified.file,stop)
         }
         val metadata=JSONObject(output.metadata)
         // Whole document provenance is the exact incoming original, not
@@ -104,7 +104,7 @@ internal object NexusDownloadV11EnglishAdmission {
                     !raw.optBoolean("englishDerived")&&sourceProof(raw)==SourceProof(sourceSha,output.file.length()))
             }
             metadata.put("sourceArchiveMembers",JSONObject(original.toString()))
-            metadata.put("archiveMembers",mappedMembers(original,provenance,certified.file,certified.sha256,certified.bytes,certified.changed))
+            metadata.put("archiveMembers",mappedMembers(c,original,provenance,certified.file,certified.sha256,certified.bytes,certified.changed,stop))
         }
         metadata.put("englishReading",provenance).put("language","en").put("sourcePackageSha256",sourceSha)
         if(inputMime=="application/pdf"||standalone)metadata.put("destinationCategory",if(pdfFormat=="written")"books" else "comics")
@@ -113,23 +113,48 @@ internal object NexusDownloadV11EnglishAdmission {
         return output.copy(file=certified.file.canonicalFile,name=name,mime=mime,relativePath=relative,metadata=metadata.toString()) to certified.sha256
     }
 
+    private data class ReadingEntry(val size:Long,val method:Int,val crc:Long)
+    /** New exact indexes use the same paged archive roster as translation;
+     * no giant map or ZipFile central-directory list is materialized. Legacy
+     * inline certificates (including PDF/comic) retain their old semantics. */
+    private fun <T> withMapping(c:Context,provenance:JSONObject,english:File,stop:()->Boolean,
+                                use:(find:(String)->JSONObject?,count:Int,entry:(String)->ReadingEntry?)->T):T{
+        if(provenance.has("memberMapIndex")){
+            NexusEnglishMemberProofs.open(c,provenance,stop).use{index->
+                NexusZipExtraction.openPaged(c,english){stop()}.use{archive->
+                    require(archive.roster.fileCount()==index.count)
+                    return use(index::find,index.count){path->
+                        archive.roster.find(path)?.let{ReadingEntry(it.length(),it.method(),it.crc())}
+                    }
+                }
+            }
+        }
+        val members=provenance.getJSONArray("memberMap")
+        val map=(0 until members.length()).map(members::getJSONObject).associateBy{it.getString("sourcePath")}
+        require(map.size==members.length())
+        ZipFile(english).use{archive->
+            return use(map::get,map.size){path->
+                archive.getEntry(path)?.takeUnless{it.isDirectory}?.let{ReadingEntry(it.size,it.method,it.crc)}
+            }
+        }
+    }
+
     /** The generated canonical source EPUB's intermediate member hashes
      * are not the raw document hashes. Each actual reading member must
      * independently correspond to its certified final reading member. */
-    internal fun verifyStandaloneMapping(projection:JSONObject,provenance:JSONObject,english:File){
+    internal fun verifyStandaloneMapping(c:Context,projection:JSONObject,provenance:JSONObject,english:File,stop:()->Boolean){
         val generated=projection.getJSONArray("generatedSourceMembers")
-        val members=provenance.getJSONArray("memberMap")
-        val map=(0 until members.length()).map(members::getJSONObject).associateBy{it.getString("sourcePath")}
-        require(generated.length()>0&&map.size==members.length())
+        require(generated.length()>0)
         val seen=hashSetOf<String>();val outputs=hashSetOf<String>()
-        ZipFile(english).use{archive->
+        withMapping(c,provenance,english,stop){find,_,entry->
             for(i in 0 until generated.length()){
+                if(stop()||Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("English source mapping paused")
                 val source=generated.getJSONObject(i);val path=source.getString("path")
-                val row=map[path]?:throw java.io.IOException("A generated reading member lacks exact English provenance")
+                val row=find(path)?:throw java.io.IOException("A generated reading member lacks exact English provenance")
                 val target=row.getString("outputPath")
                 require(seen.add(path)&&outputs.add(target)&&hash.matches(source.getString("sha256"))&&source.getLong("bytes")>0L&&
                     row.getString("sourceSha256")==source.getString("sha256")&&row.getLong("sourceBytes")==source.getLong("bytes")&&
-                    hash.matches(row.getString("outputSha256"))&&archive.getEntry(target)?.let{!it.isDirectory&&it.size==row.getLong("outputBytes")}==true)
+                    hash.matches(row.getString("outputSha256"))&&entry(target)?.size==row.getLong("outputBytes"))
             }
         }
         require("EPUB/reading.xhtml" in seen)
@@ -138,14 +163,12 @@ internal object NexusDownloadV11EnglishAdmission {
     /** Retain direct pages and deterministic chapter containers with a
      * per-entry actual English proof; whole-archive reuse has its exact
      * outer receipt. Never leave a stale original CRC/hash after translation. */
-    internal fun mappedMembers(original:JSONObject,provenance:JSONObject,english:File,outputSha:String,
-                               outputBytes:Long,changed:Boolean):JSONObject{
-        val members=provenance.getJSONArray("memberMap")
-        val map=(0 until members.length()).map(members::getJSONObject).associateBy{it.getString("sourcePath")}
-        require(map.size==members.length())
+    internal fun mappedMembers(c:Context,original:JSONObject,provenance:JSONObject,english:File,outputSha:String,
+                               outputBytes:Long,changed:Boolean,stop:()->Boolean):JSONObject{
         val result=JSONObject()
-        ZipFile(english).use{zip->
+        withMapping(c,provenance,english,stop){find,_,entryFor->
             for(id in original.keys()){
+                if(stop()||Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("English publication mapping paused")
                 val row=original.getJSONObject(id)
                 val proof=sourceProof(row)?:continue
                 val kind=row.optString("kind")
@@ -153,11 +176,11 @@ internal object NexusDownloadV11EnglishAdmission {
                 when{
                     kind.isBlank()->{
                         val oldPath=row.getString("path")
-                        val translated=map[oldPath]?:continue
+                        val translated=find(oldPath)?:continue
                         require(translated.getString("sourceSha256")==row.getString("sha256")&&translated.getLong("sourceBytes")==row.getLong("bytes"))
                         val newPath=translated.getString("outputPath")
                         val bytes=translated.getLong("outputBytes")
-                        require(zip.getEntry(newPath)?.let{!it.isDirectory&&it.size==bytes}==true)
+                        require(entryFor(newPath)?.size==bytes)
                         actual.put("path",newPath).put("sha256",translated.getString("outputSha256")).put("bytes",bytes)
                         if(row.optBoolean("englishDerived")||translated.optBoolean("changed")||row.getString("sha256")!=translated.getString("outputSha256"))
                             actual.put("englishDerived",true).put("sourceSha256",proof.sha256).put("sourceBytes",proof.bytes)
@@ -174,11 +197,12 @@ internal object NexusDownloadV11EnglishAdmission {
                         val entries=org.json.JSONArray()
                         var transformed=row.optBoolean("englishDerived")||row.optBoolean("retainedVolumeResourceRoster")
                         for(i in 0 until prior.length()){
+                            if(stop()||Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("English chapter mapping paused")
                             val before=prior.getJSONObject(i);val path=prefix+before.getString("name")
-                            val mapped=map[path]?:throw java.io.IOException("English chapter resource mapping is incomplete")
+                            val mapped=find(path)?:throw java.io.IOException("English chapter resource mapping is incomplete")
                             val after=mapped.getString("outputPath")
                             require(after.startsWith(prefix)&&after.removePrefix(prefix)==before.getString("name"))
-                            val entry=checkNotNull(zip.getEntry(after));require(!entry.isDirectory&&entry.size==mapped.getLong("outputBytes"))
+                            val entry=checkNotNull(entryFor(after));require(entry.size==mapped.getLong("outputBytes"))
                             entries.put(JSONObject().put("name",before.getString("name")).put("method",entry.method)
                                 .put("bytes",entry.size).put("crc",entry.crc).put("sha256",mapped.getString("outputSha256")))
                             transformed=transformed||mapped.optBoolean("changed")||before.optLong("bytes")!=entry.size||before.optLong("crc")!=entry.crc

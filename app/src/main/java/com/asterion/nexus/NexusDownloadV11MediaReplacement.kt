@@ -21,6 +21,7 @@ internal object NexusDownloadV11MediaReplacement {
     private val eligibleModules=videoModules+"Audio"
     private val flacMime=setOf("audio/flac","audio/x-flac")
     private val waveMime=setOf("audio/wav","audio/x-wav","audio/wave","audio/vnd.wave")
+    private val m4aMime=setOf("audio/mp4","audio/x-m4a","audio/m4a")
     private fun active(stop:()->Boolean){if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Media edition paused")}
     private fun digest(s:String)=MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString(""){"%02x".format(it)}
     private fun root(c:Context,module:String)=File(c.noBackupFilesDir,"nexus-media-edition/"+digest(module)).canonicalFile.also{require(it.isDirectory||it.mkdirs()||it.isDirectory)}
@@ -38,15 +39,16 @@ internal object NexusDownloadV11MediaReplacement {
         val raster=w.module in setOf("Artworks","Cosplays")&&w.members.singleOrNull()?.mime in setOf("image/png","image/webp")&&w.members.singleOrNull()?.mime==output.mime
         val video=w.module in videoModules&&w.members.singleOrNull()?.mime?.startsWith("video/")==true&&output.mime=="video/mp4"
         val audio=w.module=="Audio"&&w.members.singleOrNull()?.mime in (flacMime+waveMime)&&output.mime in flacMime
+        val packetAudio=w.module=="Audio"&&w.members.singleOrNull()?.mime in m4aMime&&output.mime in m4aMime
         if(w.module !in eligibleModules||w.module!=output.module||!w.completeInventory||w.members.size!=1||output.memberIds!=listOf(w.members.single().id)||
-            (!video&&!raster&&!audio)||w.kind.lowercase() in setOf("preview","trailer","sample","thumbnail","excerpt","unknown","descriptor-pending"))return output
+            (!video&&!raster&&!audio&&!packetAudio)||w.kind.lowercase() in setOf("preview","trailer","sample","thumbnail","excerpt","unknown","descriptor-pending"))return output
         require(sha.matches(Regex("[0-9a-f]{64}"))&&output.file.length()>0)
         val member=w.members.single();val meta=JSONObject(output.metadata).put("mediaEditionCandidate",true).put("mediaSingleWork",true)
             .put("mediaSource",w.sourceId).put("mediaWork",w.id).put("mediaIdentity",w.identity).put("mediaEdition",w.edition)
         val prior=store.mediaPredecessors(w,member.id).filter{it.receipt.sha256!=sha&&
-            (!(raster||audio)||(JSONObject(it.metadata).optString("mediaPredecessorWork",w.id)==w.id&&it.memberIds==listOf(member.id)))}
+            (!(raster||audio||packetAudio)||(JSONObject(it.metadata).optString("mediaPredecessorWork",w.id)==w.id&&it.memberIds==listOf(member.id)))}
         if(prior.isEmpty())return output.copy(metadata=meta.toString())
-        val extension=when{raster->if(output.mime=="image/webp")"webp" else "png";audio->"flac";else->"mp4"}
+        val extension=when{raster->if(output.mime=="image/webp")"webp" else "png";audio->"flac";packetAudio->"m4a";else->"mp4"}
         val name=output.name.substringBeforeLast('.')+" ["+sha.take(16)+"]."+extension
         val prepared=output.copy(name=name,relativePath=output.relativePath.substringBeforeLast('/',"").let{if(it.isEmpty())name else "$it/$name"},metadata=meta.toString())
         if(prior.size!=1)return prepared.copy(metadata=meta.put("mediaEditionHold","Multiple possible predecessors").toString())
@@ -101,6 +103,25 @@ internal object NexusDownloadV11MediaReplacement {
                     .put("method",if(wavePrior)"same-member-exact-wav-flac-pcm-and-metadata-smaller-original/1"
                         else "same-member-exact-flac-pcm-and-metadata-smaller-original/1")
                     .put("durationUs",proof.durationUs).put("losslessAudio",proof.json())
+                save(c,w.module,key,row);return bound()
+            }
+            if(packetAudio){
+                // Unlike video publisher-version comparison, a recording
+                // must be the exact same canonical source member and edition.
+                if(oldWork!=w.id||oldMember!=member.id||output.file.length()>=old.receipt.bytes)
+                    return prepared.copy(metadata=meta.put("mediaEditionHold","No exact same-member smaller audio container").toString())
+                val next=NexusDownloadV11MediaEvidence.inspectAudioContainer(output.file,stop)
+                if(next.tracks.isEmpty()||next.tracks.any{it.handler!="soun"||!it.mime.startsWith("audio/")})
+                    return prepared.copy(metadata=meta.put("mediaEditionHold","Audio container contains unqualified non-audio tracks").toString())
+                NexusDownloadV11Publication.restore(c,old.receipt,file,stop)
+                val previous=NexusDownloadV11MediaEvidence.inspectAudioContainer(file,stop)
+                val method=NexusDownloadV11MediaEvidence.audioImprovementKind(previous,next,old.receipt.bytes,output.file.length())
+                    ?:return prepared.copy(metadata=meta.put("mediaEditionHold","No exact audio-packet and metadata-preserving size improvement").toString())
+                val row=JSONObject().put("state","prepared").put("module",w.module).put("work",w.id).put("member",member.id).put("source",w.sourceId)
+                    .put("identity",w.identity).put("edition",w.edition).put("oldWork",oldWork).put("oldMember",oldMember)
+                    .put("old",receipt(old.receipt)).put("newSha",sha).put("newBytes",output.file.length())
+                    .put("method",method).put("durationUs",previous.tracks.maxOf{it.clockUs}).put("packetAudio",true)
+                    .put("priorEvidence",previous.json()).put("nextEvidence",next.json())
                 save(c,w.module,key,row);return bound()
             }
             val next=NexusDownloadV11MediaEvidence.inspect(output.file,stop)
@@ -212,33 +233,45 @@ internal object NexusDownloadV11MediaReplacement {
                 if(step!=NexusDownloadV11RetirementRecovery.Step.INSPECT_EXACT_OLD&&step!=NexusDownloadV11RetirementRecovery.Step.CONFIRM_REQUEST_ABSENCE)return@withFolderLocks
                 if(!store.canRetireMediaPredecessor(work,member,old,next))return@withFolderLocks
                 if(NexusRounderPlaybackActivity.editionPlayerActive())return@withFolderLocks
+                val exactPacketAudio=j.optBoolean("packetAudio")&&module=="Audio"&&old.bytes>next.bytes&&
+                    j.optString("method")=="same-member-exact-audio-packets-smaller-mp4-container/1"&&
+                    j.optString("oldWork")==work&&j.optString("oldMember")==member&&
+                    j.optJSONObject("priorEvidence")?.toString()==j.optJSONObject("nextEvidence")?.toString()&&
+                    j.optJSONObject("priorEvidence")?.optJSONArray("tracks")?.let{tracks->
+                        tracks.length()>0&&(0 until tracks.length()).all{i->
+                            val track=tracks.optJSONObject(i)
+                            track!=null&&track.optString("handler")=="soun"&&track.optString("mime").startsWith("audio/")
+                        }
+                    }==true
+                if(j.optBoolean("packetAudio")&&!exactPacketAudio)return@withFolderLocks
                 val preserved=if(j.optBoolean("raster"))reg.preserveRasterEditionState(old.account,old.remoteId,next.remoteId,old.sha256,next.sha256,revision,newPin.qualifiedRevision(),key,
                     j.optString("method")=="png-webp-exact-opaque-lossless-smaller-storage/1"&&
                         j.optInt("priorWidth")==j.optInt("nextWidth")&&j.optInt("priorHeight")==j.optInt("nextHeight")&&
                         j.optString("metadataProof").matches(Regex("[0-9a-f]{64}"))&&next.bytes<old.bytes)
                     else reg.preserveMediaEditionState(old.account,old.remoteId,next.remoteId,old.sha256,next.sha256,revision,newPin.qualifiedRevision(),j.getLong("durationUs"),key,
                         j.has("losslessAudio"),j.optString("method")=="same-member-exact-wav-flac-pcm-and-metadata-smaller-original/1"&&
-                            j.optJSONObject("losslessAudio")?.optString("priorContainer")=="wav")
+                            j.optJSONObject("losslessAudio")?.optString("priorContainer")=="wav",exactPacketAudio)
                 if(!preserved){
                     if(step==NexusDownloadV11RetirementRecovery.Step.INSPECT_EXACT_OLD){j.put("state","held").put("reason","Ambiguous retained playback/track selection or related original");save(c,module,key,j)}
                     return@withFolderLocks
                 }
-                // Only the strict equal-size full-sample proofs establish
-                // that the prior still preview is the successor's exact
-                // source-derived projection. A high-resolution improvement
-                // needs its own preview, never the old lower-detail pixels.
+                // Only strict equal-size full-sample raster proofs or
+                // all-packet audio with exact authored metadata establish
+                // that the prior derived still/embedded cover is valid.
+                // A higher-resolution image needs its own preview.
                 val exactRaster=j.optBoolean("raster")&&j.optString("method") in
                     setOf("png-identical-pixels-smaller-storage","png-webp-exact-opaque-lossless-smaller-storage/1")&&
                     j.optInt("priorWidth")>0&&j.optInt("priorWidth")==j.optInt("nextWidth")&&
                     j.optInt("priorHeight")>0&&j.optInt("priorHeight")==j.optInt("nextHeight")&&
                     j.optString("metadataProof").matches(Regex("[0-9a-f]{64}"))&&next.bytes<old.bytes
-                if(exactRaster){
+                if(exactRaster||exactPacketAudio){
                     val newer=newPin.qualifiedRevision()
                     val oldSource=NexusCloudPreviewSource(old.account,revision.path,revision.path.substringAfterLast('/'),
                         old.bytes,revision.modified,old.remoteId.toString(),old.checksum,false)
                     val newSource=NexusCloudPreviewSource(next.account,newer.path,newer.path.substringAfterLast('/'),
                         next.bytes,newer.modified,next.remoteId.toString(),next.checksum,false)
-                    if(oldSource.kind=="original-still"&&newSource.kind==oldSource.kind){
+                    val previewKind=if(exactPacketAudio)"audio-cover" else "original-still"
+                    if(oldSource.kind==previewKind&&newSource.kind==previewKind){
                         try{
                             if(com.openlocal.office.core.FgDerivedPreviewCache.copyVerifiedDurable(c,oldSource.key,newSource.key))
                                 j.put("exactPriorPreviewPreserved",true)

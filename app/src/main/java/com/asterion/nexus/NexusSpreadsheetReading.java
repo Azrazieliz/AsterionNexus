@@ -18,10 +18,11 @@ final class NexusSpreadsheetGrid {
     record Cell(long row,long col,String text,String formula){}
     interface Source {List<Cell> read(Page page) throws IOException;}
     private NexusSpreadsheetGrid(){}
-    private static String column(long n){StringBuilder s=new StringBuilder();while(n>0){n--;s.append((char)('A'+n%26));n/=26;}return s.reverse().toString();}
+    static String column(long n){StringBuilder s=new StringBuilder();while(n>0){n--;s.append((char)('A'+n%26));n/=26;}return s.reverse().toString();}
     static String label(Page p){return p.name+" · "+column(p.firstCol)+p.firstRow+":"+column(p.lastCol)+p.lastRow;}
     private static String escape(String text){return text.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;");}
-    static String html(Page p,Source source)throws IOException{
+    static String html(Page p,Source source)throws IOException{return html(p,source,null);}
+    static String html(Page p,Source source,NexusSpreadsheetTextIndex.Cell selected)throws IOException{
         StringBuilder h=new StringBuilder("<html><meta name='viewport' content='width=device-width, initial-scale=1'><style>body{background:#16191e;color:#f2f4f6;font:14px sans-serif;margin:8px}table{border-collapse:collapse}th,td{border:1px solid #444b56;padding:7px;min-width:76px;max-width:320px;white-space:pre-wrap;overflow-wrap:anywhere;vertical-align:top}th{background:#282d35;color:#cdd3dd;min-width:34px}small{display:block;color:#9da8b8;margin-top:3px}</style><h3>");
         h.append(escape(label(p))).append("</h3><p>Read-only · stored values; formulas are not executed.</p><table><tr><th></th>");
         for(long col=p.firstCol;col<=p.lastCol;col++){h.append("<th>").append(column(col)).append("</th>");if(col==p.lastCol)break;}h.append("</tr>");
@@ -30,7 +31,8 @@ final class NexusSpreadsheetGrid {
         for(long row=p.firstRow;row<=p.lastRow;row++){
             NexusSpreadsheetStream.active();h.append("<tr><th>").append(row).append("</th>");
             for(long col=p.firstCol;col<=p.lastCol;col++){
-                h.append("<td>");
+                boolean focus=selected!=null&&p.sheet==selected.sheet()&&row==selected.row()&&col==selected.column();
+                h.append(focus?"<td style='outline:2px solid #91b9e1;background:#293747'>":"<td>");
                 if(at<cells.size()){
                     Cell cell=cells.get(at);
                     if(cell.row==row&&cell.col==col){

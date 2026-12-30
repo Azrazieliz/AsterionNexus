@@ -114,6 +114,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private int restoreGeneration=-1;
     private String canonicalSha;
     private volatile NexusBookIndex.Anchor indexedMatch;
+    private volatile NexusSpreadsheetTextIndex.Match indexedGridMatch;
+    private boolean restoredGridMatch;
     private int indexedChapter=-1;
     private boolean matchFocusPending;
     private boolean scopedCloud,scopedGeneratedWriting;
@@ -206,6 +208,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             restoredRasterOffset=saved.getInt("raster-offset",0);
             restoredRasterFraction=saved.getDouble("raster-fraction",-1);
             restoredMode=saved.getInt("reader-mode",-1);
+            restoredGridMatch=saved.getBoolean("grid-selected-match",false);
             restoredRevision=saved.getString("reader-revision");
             registeredSelection=saved.getString("reader-selection");
         }
@@ -655,6 +658,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         state.putInt("displayed-page",current);
         state.putInt("reader-layout",layoutMode);
         state.putInt("reader-mode",mode);
+        if(indexedGridMatch!=null&&current==indexedChapter&&getIntent().hasExtra("nexus_private_text_query"))
+            state.putBoolean("grid-selected-match",true);
         String revision=readerRevision();
         if(revision!=null){
             state.putString("reader-revision",revision);
@@ -713,11 +718,47 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         if(!ready||readerClosed||canonicalSha==null||count<1||findDialog!=null&&findDialog.isShowing())return;
         final Uri opened=source;
         final int total=count;
+        final String profile=NexusDocumentTextIndex.profile(getIntent().getType(),getIntent().getStringExtra("title"));
+        final boolean grid=mode==7&&NexusSpreadsheetTextIndex.grid(profile);
+        final boolean odsGrid=mode==7&&NexusSpreadsheet.ods(getIntent().getType(),getIntent().getStringExtra("title"));
         if(prefetchTask!=null)prefetchTask.cancel(true);
-        findDialog=new NexusReaderFind(this,opened,canonicalSha,registeredSelection,total,prefetch,(chapter,anchor)->{
-            if(readerClosed||!ready||isDestroyed()||!opened.equals(source)||total!=count||
-                chapter<0||chapter>=count||anchor.crossesSection()&&(mode!=4||chapter+1>=count))return;
-            indexedChapter=chapter;indexedMatch=anchor;
+        findDialog=new NexusReaderFind(this,opened,canonicalSha,registeredSelection,total,grid||odsGrid,prefetch,(item,hit,anchor,query)->{
+            if(readerClosed||!ready||isDestroyed()||!opened.equals(source)||total!=count||hit.chapter<0)return;
+            if(odsGrid){
+                // Existing ODS text offsets address its established native
+                // text projection, not its dynamic grid. Open that exact
+                // indexed result rather than jumping to an unrelated cell.
+                NexusFileOpen.openIndexedMatch(this,item,hit,query);return;
+            }
+            if(grid){
+                final NexusSpreadsheetReading active=spreadsheet.get();
+                final int generation=renderGeneration;
+                if(!(active instanceof NexusSpreadsheetStream exact))return;
+                prefetch.submit(()->{
+                    try{
+                        verifyOriginalRevision();verifyPageScope();
+                        NexusRegistry.Item selected=registeredOriginal(this,source,canonicalSha);
+                        if(!item.registeredSelectionKey().equals(selected.registeredSelectionKey()))throw new IOException("Spreadsheet selection changed");
+                        NexusSpreadsheetTextIndex.Match coordinate=new NexusBookIndex(this).gridMatch(selected,hit.chapter,anchor.crossesSection());
+                        int page=exact.pageFor(coordinate);
+                        verifyOriginalRevision();verifyPageScope();
+                        runOnUiThread(()->{
+                            if(readerClosed||isDestroyed()||!ready||renderGeneration!=generation||spreadsheet.get()!=active||
+                                !opened.equals(source)||mode!=7)return;
+                            indexedGridMatch=coordinate;indexedChapter=page;indexedMatch=anchor;
+                            restoreChapter=-1;restoreFraction=-1;wordFocus=-1;matchFocusPending=false;
+                            display(page);
+                        });
+                    }catch(Exception failure){runOnUiThread(()->{
+                        if(!readerClosed&&!isDestroyed()&&renderGeneration==generation)
+                            Toast.makeText(this,"The indexed spreadsheet cell no longer matches this original. Search again.",Toast.LENGTH_LONG).show();
+                    });}
+                });
+                return;
+            }
+            int chapter=hit.chapter;
+            if(chapter>=count||anchor.crossesSection()&&(mode!=4||chapter+1>=count))return;
+            indexedGridMatch=null;indexedChapter=chapter;indexedMatch=anchor;
             restoreChapter=-1;restoreFraction=-1;wordFocus=-1;
             matchFocusPending=!rasterMode()&&!anchor.matched().isBlank();
             display(chapter);
@@ -813,7 +854,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     heading.getText().toString(),getIntent().getType());return true;});
             if(indexedMatch!=null){
                 menu.getMenu().add("Indexed text match").setOnMenuItemClickListener(item->{showIndexedMatch();return true;});
-                if(current==indexedChapter&&!rasterMode()&&!indexedMatch.matched().isBlank())
+                if(indexedGridMatch==null&&current==indexedChapter&&!rasterMode()&&!indexedMatch.matched().isBlank())
                     menu.getMenu().add("Find matching text").setOnMenuItemClickListener(item->{focusIndexedText();return true;});
             }
             if(bookmarkSource())
@@ -851,20 +892,22 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private void showIndexedMatch(){
         NexusBookIndex.Anchor anchor=indexedMatch;
         if(anchor==null)return;
-        String description=(anchor.byteOffset()==-1?"Indexed title match":
+        NexusSpreadsheetTextIndex.Match grid=indexedGridMatch;
+        String description=(grid==null?"":"Exact worksheet cell: "+grid.first().label()+"\n")+(anchor.byteOffset()==-1?"Indexed title match":
             anchor.matched().isBlank()?"Indexed section match":"Indexed match: "+anchor.matched())+
             (anchor.byteOffset()>=0?"\nIndexed text · UTF-8 byte "+anchor.byteOffset()+" · "+anchor.byteLength()+" bytes":"")+
-            (anchor.crossesSection()?"\nStarts here and continues at the beginning of section "+(indexedChapter+2)+".":"")+
+            (anchor.crossesSection()?(grid==null?"\nStarts here and continues at the beginning of section "+(indexedChapter+2)+".":"\nContinues within the same stored cell field."):"")+
             "\n\n"+anchor.excerpt()+"\n\nEvidence: "+anchor.method().replace('_',' ')+" · "+anchor.coverage().replace('_',' ')+
-            (rasterMode()?"\nThe indexed page is exact; a pixel region has not been verified.":"\nThe private text index records the section and matched text, not a rendered layout coordinate.");
-        android.app.AlertDialog.Builder finding=new android.app.AlertDialog.Builder(this).setTitle("Indexed section "+(indexedChapter+1))
+            (grid!=null?"\nThe verified cell is marked in its current native grid page.":
+                rasterMode()?"\nThe indexed page is exact; a pixel region has not been verified.":"\nThe private text index records the section and matched text, not a rendered layout coordinate.");
+        android.app.AlertDialog.Builder finding=new android.app.AlertDialog.Builder(this).setTitle(grid==null?"Indexed section "+(indexedChapter+1):"Indexed spreadsheet cell")
             .setMessage(description).setNegativeButton("Close",null).setPositiveButton("Go to match",(d,w)->{
                 if(readerClosed||web==null)return;
                 if(rasterContinuous()){layoutMode=0;closeContinuous();}
                 if(current==indexedChapter&&!rasterMode()&&web.getVisibility()==View.VISIBLE)focusIndexedText();
-                else{matchFocusPending=!rasterMode()&&!anchor.matched().isBlank();display(indexedChapter);}
+                else{matchFocusPending=grid==null&&!rasterMode()&&!anchor.matched().isBlank();display(indexedChapter);}
             });
-        if(anchor.crossesSection() && indexedChapter+1<count)finding.setNeutralButton("Continuation",(d,w)->{
+        if(grid==null&&anchor.crossesSection() && indexedChapter+1<count)finding.setNeutralButton("Continuation",(d,w)->{
             if(readerClosed||web==null)return;
             if(rasterContinuous()){layoutMode=0;closeContinuous();}
             if(current==indexedChapter+1&&web.getVisibility()==View.VISIBLE)web.restore(proseHorizontal(),0);
@@ -875,7 +918,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private void focusIndexedText(){
         if(readerClosed||web==null)return;
         NexusBookIndex.Anchor anchor=indexedMatch;
-        if(anchor==null||anchor.matched().isBlank()||rasterMode()||current!=indexedChapter)return;
+        if(anchor==null||indexedGridMatch!=null||anchor.matched().isBlank()||rasterMode()||current!=indexedChapter)return;
         if(anchor.crossesSection()){
             // Mark only the exact suffix and prefix, not every shorter
             // same-named word elsewhere on either reading page.
@@ -973,6 +1016,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 registeredSelection=key;
             }else if(registeredSelection!=null)throw new IOException("Selected Library location changed");
             String privateQuery=getIntent().getStringExtra("nexus_private_text_query");
+            indexedGridMatch=null;
             if(privateQuery!=null){
                 if(canonicalSha==null||privateQuery.isBlank()||privateQuery.length()>180)
                     throw new IOException("Indexed selection has no verified source");
@@ -988,6 +1032,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 if(indexedMatch==null || getIntent().hasExtra("nexus_private_boundary") &&
                         indexedMatch.crossesSection()!=getIntent().getBooleanExtra("nexus_private_boundary",false))
                     throw new IOException("Indexed match changed; search the private Library again");
+                if(NexusSpreadsheetTextIndex.grid(NexusDocumentTextIndex.profile(exact.mime,exact.displayName)))
+                    indexedGridMatch=index.gridMatch(exact,indexedChapter,indexedMatch.crossesSection());
             }
             String revision=readerRevision();
             // URI-only legacy positions are retained for recovery, not
@@ -1052,6 +1098,10 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     // page coordinates or overwrite the existing text position.
                     if(ods)sourceKey=NexusOriginalStore.sourceKey("ods-grid/1:"+sourceKey);
                     count=opened.count();
+                    if(indexedGridMatch!=null){
+                        if(!(opened instanceof NexusSpreadsheetStream exact))throw new IOException("Indexed spreadsheet grid unavailable");
+                        indexedChapter=exact.pageFor(indexedGridMatch);
+                    }
                 }
                 verifyOriginalRevision();verifyPageScope();
             } else if(mode==4){
@@ -1172,8 +1222,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 book=opened;count=book.chapterCount();
             }
             if(count<=0)throw new IOException("No readable pages in this source");
-            if(indexedMatch!=null && (indexedChapter>=count || indexedMatch.crossesSection() &&
-                (mode!=4 || indexedChapter+1>=count)))throw new IOException("Indexed section no longer exists");
+            if(indexedMatch!=null && (indexedChapter<0||indexedChapter>=count || indexedMatch.crossesSection() &&
+                (indexedGridMatch==null&&(mode!=4 || indexedChapter+1>=count))))throw new IOException("Indexed section no longer exists");
             int saved=revision==null?-1:getPreferences(Context.MODE_PRIVATE).getInt(sourceKey,-1);
             if(cloudRevision!=null&&mode!=5&&mode!=7){
                 long retained=new NexusRegistry(this).cloudPosition(historySource,cloudRevision,false);
@@ -1197,7 +1247,9 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 }
                 if(registeredSelection==null?canonical<0:saved<0)bookmark=readerBookmark(registry);
             }
-            int requested=restoredSession?(restoredRevision!=null&&(restoredMode<0||restoredMode==mode)?restoredPage:-1):getIntent().getIntExtra("chapter",-1);
+            int requested=restoredSession?(restoredGridMatch&&indexedGridMatch!=null?indexedChapter:
+                restoredRevision!=null&&(restoredMode<0||restoredMode==mode)?restoredPage:-1):
+                indexedGridMatch!=null?indexedChapter:getIntent().getIntExtra("chapter",-1);
             boolean reviewed=!restoredSession&&canonicalSha!=null&&canonicalSha.equals(selected)&&
                 getIntent().hasExtra("review_text_start");
             if(mode==3&&restoredSession&&canonicalSha!=null&&canonicalSha.equals(selected)&&
@@ -1231,7 +1283,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     getPreferences(Context.MODE_PRIVATE).getInt(sourceKey+":layout",1);
                 boolean selectedMatch=indexedMatch!=null&&!restoredSession&&initial==indexedChapter;
                 layoutMode=selectedMatch&&rasterMode()?0:NexusReaderPagePolicy.restoreLayout(savedLayout,landscape());
-                matchFocusPending=selectedMatch&&!rasterMode()&&!indexedMatch.matched().isBlank();
+                matchFocusPending=selectedMatch&&indexedGridMatch==null&&!rasterMode()&&!indexedMatch.matched().isBlank();
                 var preferences=getPreferences(Context.MODE_PRIVATE);
                 int savedScrollLayout=preferences.getInt(sourceKey+":scroll-layout",-1);
                 double savedRasterFraction=preferences.getFloat(sourceKey+":raster-fraction",-1f);
@@ -2005,7 +2057,9 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     showHtml(listing.toString(),"https://fg-assets.invalid/",index,generation);
                 } else if(mode==7){
                     NexusSpreadsheetReading opened=spreadsheet.get();if(opened==null)throw new IOException("Spreadsheet is closed");
-                    String html=opened.html(index);verifyOriginalRevision();verifyPageScope();
+                    NexusSpreadsheetTextIndex.Match focus=index==indexedChapter?indexedGridMatch:null;
+                    String html=focus!=null&&opened instanceof NexusSpreadsheetStream exact?exact.html(index,focus.first()):opened.html(index);
+                    verifyOriginalRevision();verifyPageScope();
                     showHtml(html,"https://fg-assets.invalid/",index,generation);
                 } else if(mode==4){
                     String page;NexusOfficeTextStream office=officeTextFlow.get();

@@ -56,7 +56,7 @@ public final class NexusBookIndex {
         db.execSQL("ALTER TABLE books ADD COLUMN plain_stamp BLOB");
     }
     static final class DB extends SQLiteOpenHelper {
-        DB(Context c){super(c,"nexus_book_index_v1.sqlite",null,15);setWriteAheadLoggingEnabled(true);}
+        DB(Context c){super(c,"nexus_book_index_v1.sqlite",null,16);setWriteAheadLoggingEnabled(true);}
         @Override public void onCreate(SQLiteDatabase db){
             db.execSQL("CREATE TABLE books(sha TEXT PRIMARY KEY,title TEXT NOT NULL,mime TEXT NOT NULL,chapter_count INTEGER NOT NULL DEFAULT 0,next_chapter INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'queued',error TEXT,updated INTEGER NOT NULL)");
             db.execSQL("CREATE TABLE chapters(rowid INTEGER PRIMARY KEY AUTOINCREMENT,sha TEXT NOT NULL REFERENCES books(sha),chapter INTEGER NOT NULL,title TEXT NOT NULL,characters INTEGER NOT NULL,UNIQUE(sha,chapter))");
@@ -76,6 +76,7 @@ public final class NexusBookIndex {
             addEpubStreaming(db);
             NexusDocumentTextIndex.install(db);
             addWordProjection(db);
+            NexusSpreadsheetTextIndex.install(db);
         }
         private void addWordProjection(SQLiteDatabase db){
             db.execSQL("CREATE TABLE word_index_projection(sha TEXT PRIMARY KEY,location INTEGER NOT NULL,bytes INTEGER NOT NULL,mime TEXT NOT NULL,kind TEXT NOT NULL,account TEXT NOT NULL,blocks INTEGER NOT NULL,first_page INTEGER NOT NULL,page_count INTEGER NOT NULL)");
@@ -168,6 +169,7 @@ public final class NexusBookIndex {
                 if(!hash)db.execSQL("ALTER TABLE word_index_pages ADD COLUMN body_sha256 TEXT");
                 before=15;
             }
+            if(before==15&&after>=16){NexusSpreadsheetTextIndex.install(db);before=16;}
             if(before==after)return;
             throw new IllegalStateException("No destructive book-index migration");
         }
@@ -209,8 +211,8 @@ public final class NexusBookIndex {
         NexusRegistry.BookSeedPage page=new NexusRegistry(app).bookCandidatesAfter(prefs.getLong("cursor",0),100);
         for(NexusRegistry.Item item:page.items)enqueueRecord(item);
         if(!prefs.edit().putLong("cursor",page.cursor).commit())throw new IllegalStateException("Book seed cursor not saved");
-        boolean zip=seedZipBooks(),documents=seedDocuments();
-        return page.more||zip||documents;
+        boolean zip=seedZipBooks(),documents=seedDocuments(),grids=seedGridDocuments();
+        return page.more||zip||documents||grids;
     }
     private boolean seedZipBooks(){
         android.content.SharedPreferences prefs=app.getSharedPreferences("nexus_book_zip_seed_v1",0);
@@ -224,6 +226,14 @@ public final class NexusBookIndex {
         NexusRegistry.BookSeedPage page=new NexusRegistry(app).documentTextCandidatesAfter(prefs.getLong("cursor",0),100);
         for(NexusRegistry.Item item:page.items)if(NexusDocumentTextIndex.profile(item.mime,item.displayName)!=null)enqueueRecord(item);
         if(!prefs.edit().putLong("cursor",page.cursor).commit())throw new IllegalStateException("Document text seed cursor not saved");
+        return page.more;
+    }
+    private boolean seedGridDocuments(){
+        android.content.SharedPreferences prefs=app.getSharedPreferences("nexus_grid_text_seed_v1",0);
+        NexusRegistry.BookSeedPage page=new NexusRegistry(app).gridTextCandidatesAfter(prefs.getLong("cursor",0),100);
+        for(NexusRegistry.Item item:page.items)
+            if(NexusSpreadsheetTextIndex.grid(NexusDocumentTextIndex.profile(item.mime,item.displayName)))enqueueRecord(item);
+        if(!prefs.edit().putLong("cursor",page.cursor).commit())throw new IllegalStateException("Spreadsheet text seed cursor not saved");
         return page.more;
     }
     private boolean automaticBook(NexusRegistry.Item item){
@@ -256,7 +266,19 @@ public final class NexusBookIndex {
             db.beginTransactionNonExclusive();
             try{
                 db.insertWithOnConflict("books",null,row,SQLiteDatabase.CONFLICT_IGNORE);
-                if(profile!=null)NexusDocumentTextIndex.ensure(db,item,profile,false);
+                if(profile!=null){
+                    boolean bound=NexusDocumentTextIndex.ensure(db,item,profile,false);
+                    if(!bound&&NexusSpreadsheetTextIndex.grid(profile)){
+                        String previous=null;
+                        try(Cursor legacy=db.rawQuery("SELECT title FROM books WHERE sha=? AND source_location IS NULL",new String[]{item.sha256})){
+                            if(legacy.moveToFirst())previous=legacy.getString(0);
+                        }
+                        if(previous!=null){
+                            NexusRegistry.Item exact=sourceFor(new NexusRegistry(app),item.sha256,0L,previous);
+                            if(exact!=null&&exact.locationId==item.locationId)NexusDocumentTextIndex.ensure(db,item,profile,true);
+                        }
+                    }
+                }
                 db.setTransactionSuccessful();
             }finally{db.endTransaction();}
             boolean needsCertifiedUpgrade=false;
@@ -426,6 +448,35 @@ public final class NexusBookIndex {
         NexusDocumentTextIndex.Binding binding=work.binding();int count=binding.total();
         if(count<1||work.next()<0||work.next()>count)throw new IOException("Invalid projected document extent");
         Turn turn=turn();
+        if(NexusSpreadsheetTextIndex.grid(profile)){
+            // Ordinary spreadsheets can contain millions of small cells.
+            // Commit a bounded multi-field transaction rather than opening
+            // and syncing the private index once per cell. The exact cursor
+            // and each body's evidence still commit with every batch.
+            int page=work.next();
+            try(DB helper=new DB(app)){
+                SQLiteDatabase db=helper.getWritableDatabase();
+                while(page<count){
+                    if(yieldPage(turn,p,page,count,stop))return;
+                    int next=page;boolean deferred=false;
+                    db.beginTransactionNonExclusive();
+                    try{
+                        int end=(int)Math.min((long)count,(long)page+64L);
+                        for(;next<end;next++){
+                            if(interrupted(stop))throw new InterruptedIOException("Spreadsheet indexing cancelled");
+                            if(next>page&&!turn.admits(android.os.SystemClock.elapsedRealtime())){deferred=true;break;}
+                            String body=NexusDocumentTextIndex.page(db,p.sha,binding,next);
+                            recordInto(db,p.sha,next,"Text section "+(next+1),body,count,NexusDocumentTextIndex.METHOD,"","",
+                                body.isBlank()?"empty":"native_text",false,null,null,binding);
+                        }
+                        db.setTransactionSuccessful();
+                    }finally{db.endTransaction();}
+                    page=next;
+                    if(deferred){mark(p.sha,"queued","",page,count);return;}
+                }
+            }
+            finishCoverage(item,count,stop);return;
+        }
         for(int page=work.next();page<count;page++){
             if(yieldPage(turn,p,page,count,stop))return;
             String body;
@@ -918,6 +969,8 @@ public final class NexusBookIndex {
                 indexed=c.getInt(0);verified=c.getInt(1);
             }
             if(interrupted(stop))throw new InterruptedIOException("Book index cancelled before coverage commit");
+            if(NexusSpreadsheetTextIndex.grid(NexusDocumentTextIndex.profile(item.mime,item.displayName))&&
+                !NexusSpreadsheetTextIndex.complete(db,sha,count))throw new IOException("Incomplete spreadsheet coordinate coverage");
             int missing=count-indexed;
             int uncertain=indexed-verified;
             String detail=missing+" not indexed; "+uncertain+" indexed with unvalidated OCR or incomplete text";
@@ -1103,42 +1156,47 @@ public final class NexusBookIndex {
     }
     private void record(String sha,int chapter,String title,String body,int total,String method,String model,String version,
                         String coverage,boolean declaredTitle,String language,PlainWrite plain,NexusDocumentTextIndex.Binding document){
-        String indexedTitle=declaredTitle?title:"";
-        NexusCjkTerms.Builder terms=new NexusCjkTerms.Builder();
-        terms.append(indexedTitle);terms.append("\n");terms.append(body);
-        NexusCjkTerms.Terms projected=terms.finish();
         DB helper=new DB(app);
         SQLiteDatabase db=helper.getWritableDatabase();
         db.beginTransaction();
         try{
-            long headroom=indexHeadroom(plain!=null?plain.pageBytes():3L*body.length(),
-                title.length(),projected.text.length(),db.getPageSize());
-            if(NexusPhoneBudget.INSTANCE.spendable(app.getFilesDir())<headroom)throw new TextIndexStorage();
-            ContentValues row=new ContentValues();
-            row.put("sha",sha);row.put("chapter",chapter);
-            row.put("title",title);row.put("characters",body.length());
-            db.insertWithOnConflict("chapters",null,row,SQLiteDatabase.CONFLICT_IGNORE);
-            long id;
-            try(Cursor c=db.rawQuery("SELECT rowid FROM chapters WHERE sha=? AND chapter=?",
-                    new String[]{sha,String.valueOf(chapter)})){
-                if(!c.moveToFirst())throw new IllegalStateException("Chapter ledger insert failed");
-                id=c.getLong(0);
-            }
-            db.execSQL("INSERT OR REPLACE INTO book_text(docid,chapter_id,title,body) VALUES(?,?,?,?)",
-                new Object[]{id,id,indexedTitle,body});
-            db.execSQL("UPDATE chapters SET title=?,characters=?,source_method=?,model_id=?,model_version=?,coverage=?,declared_title=?,ocr_language=? WHERE rowid=?",
-                new Object[]{title,body.length(),method,model,version,coverage,declaredTitle?1:0,language,id});
-            writeCjk(db,id,projected);
-            if(plain!=null){
-                NexusPlainBoundary.capture(db,id);
-                commitPlain(db,sha,chapter,plain);
-            }else if(document!=null){
-                NexusPlainBoundary.capture(db,id);
-                NexusDocumentTextIndex.consume(db,sha,document,chapter,body);
-            }else db.execSQL("UPDATE books SET next_chapter=?,chapter_count=?,state='running',error=NULL,updated=? WHERE sha=?",
-                new Object[]{chapter+1,total,System.currentTimeMillis(),sha});
+            recordInto(db,sha,chapter,title,body,total,method,model,version,coverage,declaredTitle,language,plain,document);
             db.setTransactionSuccessful();
         }finally{db.endTransaction();helper.close();}
+    }
+    private void recordInto(SQLiteDatabase db,String sha,int chapter,String title,String body,int total,String method,String model,String version,
+                            String coverage,boolean declaredTitle,String language,PlainWrite plain,NexusDocumentTextIndex.Binding document){
+        if(!db.inTransaction())throw new IllegalStateException("Unbound private text transaction");
+        String indexedTitle=declaredTitle?title:"";
+        NexusCjkTerms.Builder terms=new NexusCjkTerms.Builder();
+        terms.append(indexedTitle);terms.append("\n");terms.append(body);
+        NexusCjkTerms.Terms projected=terms.finish();
+        long headroom=indexHeadroom(plain!=null?plain.pageBytes():3L*body.length(),
+            title.length(),projected.text.length(),db.getPageSize());
+        if(NexusPhoneBudget.INSTANCE.spendable(app.getFilesDir())<headroom)throw new TextIndexStorage();
+        ContentValues row=new ContentValues();
+        row.put("sha",sha);row.put("chapter",chapter);
+        row.put("title",title);row.put("characters",body.length());
+        db.insertWithOnConflict("chapters",null,row,SQLiteDatabase.CONFLICT_IGNORE);
+        long id;
+        try(Cursor c=db.rawQuery("SELECT rowid FROM chapters WHERE sha=? AND chapter=?",
+                new String[]{sha,String.valueOf(chapter)})){
+            if(!c.moveToFirst())throw new IllegalStateException("Chapter ledger insert failed");
+            id=c.getLong(0);
+        }
+        db.execSQL("INSERT OR REPLACE INTO book_text(docid,chapter_id,title,body) VALUES(?,?,?,?)",
+            new Object[]{id,id,indexedTitle,body});
+        db.execSQL("UPDATE chapters SET title=?,characters=?,source_method=?,model_id=?,model_version=?,coverage=?,declared_title=?,ocr_language=? WHERE rowid=?",
+            new Object[]{title,body.length(),method,model,version,coverage,declaredTitle?1:0,language,id});
+        writeCjk(db,id,projected);
+        if(plain!=null){
+            NexusPlainBoundary.capture(db,id);
+            commitPlain(db,sha,chapter,plain);
+        }else if(document!=null){
+            NexusPlainBoundary.capture(db,id);
+            NexusDocumentTextIndex.consume(db,sha,document,chapter,body);
+        }else db.execSQL("UPDATE books SET next_chapter=?,chapter_count=?,state='running',error=NULL,updated=? WHERE sha=?",
+            new Object[]{chapter+1,total,System.currentTimeMillis(),sha});
     }
     private static void writeCjk(SQLiteDatabase db,long id,NexusCjkTerms.Terms terms){
         db.execSQL("INSERT OR REPLACE INTO book_cjk(docid,terms) VALUES(?,?)",new Object[]{id,terms.text});
@@ -1397,6 +1455,17 @@ public final class NexusBookIndex {
             if(profile==null)return binding==null;
             return NexusDocumentTextIndex.same(binding,item,profile)&&binding.ready();
         }
+    }
+    int documentSections(NexusRegistry.Item item){
+        String profile=NexusDocumentTextIndex.profile(item.mime,item.displayName);
+        if(profile==null)return 0;
+        try(DB helper=new DB(app)){
+            NexusDocumentTextIndex.Binding binding=NexusDocumentTextIndex.binding(helper.getReadableDatabase(),item.sha256);
+            return NexusDocumentTextIndex.same(binding,item,profile)&&binding.ready()?binding.total():0;
+        }
+    }
+    NexusSpreadsheetTextIndex.Match gridMatch(NexusRegistry.Item item,int chapter,boolean crosses)throws IOException{
+        try(DB helper=new DB(app)){return NexusSpreadsheetTextIndex.match(helper.getReadableDatabase(),item,chapter,crosses);}
     }
     int completedDocumentPages(NexusRegistry.Item item){
         String profile=NexusDocumentTextIndex.profile(item.mime,item.displayName);if(profile==null)return 0;
@@ -1704,7 +1773,9 @@ public final class NexusBookIndex {
             (metadata?" JOIN registry.originals o ON o.sha256=c.sha":"")+
             " WHERE c.chapter>=0 AND (b.chapter_count<=0 OR c.chapter<b.chapter_count)"+
             " AND (c.source_method<>'native_projection_v1' OR (l.id=b.source_location AND EXISTS("+
-            "SELECT 1 FROM native_document_index d WHERE d.sha=c.sha AND d.location=l.id AND d.ready=1)))";
+            "SELECT 1 FROM native_document_index d WHERE d.sha=c.sha AND d.location=l.id AND d.ready=1 "+
+            "AND (d.profile NOT IN ('native_projection_v1:grid_xlsx','native_projection_v1:grid_csv') OR "+
+            "EXISTS(SELECT 1 FROM native_grid_locations g WHERE g.sha=c.sha AND g.chapter=c.chapter)))))";
         if(!literalName.isEmpty())args.add(com.openlocal.office.core.FgFilenameSearch.fold(literalName));
         if(minimum!=null){sql+=" AND o.byte_length>=CAST(? AS INTEGER)";args.add(minimum.toString());}
         if(maximum!=null){sql+=" AND o.byte_length<=CAST(? AS INTEGER)";args.add(maximum.toString());}
@@ -1753,7 +1824,9 @@ public final class NexusBookIndex {
         args.addAll(cjk?Arrays.asList(query,query,NexusCjkTerms.query(query),query,query):Arrays.asList(quoted,quoted,quoted));
         String sql=passageQuery(query,cjk,args,true)+"SELECT c.chapter,m.passage,m.boundary FROM reader_passages m "+
             "JOIN chapters c ON c.rowid=m.chapter_row JOIN books b ON c.sha=b.sha WHERE c.sha=? "+
-            "AND (b.chapter_count<=0 OR c.chapter<b.chapter_count) ORDER BY c.chapter "+(reverse?"DESC":"ASC")+" LIMIT ?";
+            "AND (b.chapter_count<=0 OR c.chapter<b.chapter_count) "+
+            (NexusSpreadsheetTextIndex.grid(profile)?"AND EXISTS(SELECT 1 FROM native_grid_locations g WHERE g.sha=c.sha AND g.chapter=c.chapter) ":"")+
+            "ORDER BY c.chapter "+(reverse?"DESC":"ASC")+" LIMIT ?";
         args.add(selected.sha256);args.add(Integer.toString(limit));
         ArrayList<Hit> rows=new ArrayList<>();
         try(Cursor c=db.rawQuery(sql,args.toArray(new String[0]),signal)){

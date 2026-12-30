@@ -28,8 +28,11 @@ final class NexusReaderFind {
     private final Uri original;
     private final String sha;
     private final int sections;
+    private volatile int searchSections;
+    private final boolean projected;
     private final ExecutorService worker;
-    private final BiConsumer<Integer,NexusBookIndex.Anchor> jump;
+    interface MatchJump {void accept(NexusRegistry.Item selected,NexusBookIndex.Hit hit,NexusBookIndex.Anchor anchor,String query);}
+    private final MatchJump jump;
     private final AlertDialog dialog;
     private final EditText input;
     private final TextView status;
@@ -42,7 +45,12 @@ final class NexusReaderFind {
 
     NexusReaderFind(Activity host,Uri original,String sha,String openedKey,int sections,ExecutorService worker,
                     BiConsumer<Integer,NexusBookIndex.Anchor> jump){
-        this.host=host;this.original=original;this.sha=sha;this.sections=sections;
+        this(host,original,sha,openedKey,sections,false,worker,(item,hit,anchor,query)->jump.accept(hit.chapter,anchor));
+    }
+    NexusReaderFind(Activity host,Uri original,String sha,String openedKey,int sections,boolean projected,ExecutorService worker,
+                    MatchJump jump){
+        this.host=host;this.original=original;this.sha=sha;this.sections=projected?Integer.MAX_VALUE:sections;
+        this.searchSections=this.sections;this.projected=projected;
         this.worker=worker;this.jump=jump;this.selectedKey=openedKey;
         int pad=Math.round(host.getResources().getDisplayMetrics().density*14);
         LinearLayout panel=new LinearLayout(host);panel.setOrientation(LinearLayout.VERTICAL);
@@ -124,18 +132,28 @@ final class NexusReaderFind {
                 String key=item.registeredSelectionKey();
                 if(expected!=null&&!expected.equals(key))throw new IOException();
                 NexusBookIndex index=new NexusBookIndex(host);
+                // The number of indexed cell-field chunks is independent
+                // of the current native grid viewport count.
+                int exactSections=projected?index.documentSections(item):sections;
+                if(exactSections<=0){
+                    String coverage=index.status(sha,signal);
+                    host.runOnUiThread(()->{if(current(signal))status.setText(coverage+"\nNo verified spreadsheet text sections yet.");});
+                    return;
+                }
                 if(chosen!=null){
                     if(chosen.location!=item.locationId||!item.sha256.equals(chosen.sha256)||!index.canOpenPrivateMatch(item))throw new IOException();
                     NexusBookIndex.Anchor exact=index.resolveHit(sha,chosen.chapter,query);
                     signal.throwIfCanceled();
-                    if(!same(chosen,exact,sections)||!key.equals(selected().registeredSelectionKey()))throw new IOException();
+                    if(!same(chosen,exact,exactSections)||!key.equals(selected().registeredSelectionKey()))throw new IOException();
                     host.runOnUiThread(()->{
                         if(!current(signal))return;
-                        active=null;running=null;dialog.dismiss();jump.accept(chosen.chapter,exact);
+                        active=null;running=null;dialog.dismiss();jump.accept(item,chosen,exact,query);
                     });
                     return;
                 }
-                List<NexusBookIndex.Hit> found=index.inside(item,query,first,until,reverse,PAGE+1,signal);
+                int end=Math.min(until,exactSections);
+                List<NexusBookIndex.Hit> found=first>=end?new java.util.ArrayList<>():
+                    index.inside(item,query,first,end,reverse,PAGE+1,signal);
                 boolean more=found.size()>PAGE;
                 if(more)found.remove(PAGE);
                 if(reverse)Collections.reverse(found);
@@ -144,8 +162,8 @@ final class NexusReaderFind {
                 if(!key.equals(selected().registeredSelectionKey()))throw new IOException();
                 host.runOnUiThread(()->{
                     if(!current(signal))return;
-                    selectedKey=key;
-                    showPage(found,reverse?more:first>0,reverse?until<sections:more,coverage,signal);
+                    selectedKey=key;searchSections=exactSections;
+                    showPage(found,reverse?more:first>0,reverse?end<exactSections:more,coverage,signal);
                 });
             }catch(Exception changed){
                 host.runOnUiThread(()->{
@@ -164,7 +182,7 @@ final class NexusReaderFind {
         }
         if(later){
             after.setVisibility(View.VISIBLE);
-            after.setOnClickListener(v->{if(current(signal))run(hits.get(hits.size()-1).chapter+1,sections,false,null);});
+            after.setOnClickListener(v->{if(current(signal))run(hits.get(hits.size()-1).chapter+1,searchSections,false,null);});
         }
         for(NexusBookIndex.Hit hit:hits){
             Button choice=new Button(host);

@@ -18,6 +18,9 @@ final class NexusPlainBoundary {
     private NexusPlainBoundary(){}
 
     static void install(SQLiteDatabase db){
+        // The same boundary query also handles exact chunks of one
+        // spreadsheet cell field. Never concatenate different coordinates.
+        NexusSpreadsheetTextIndex.install(db);
         db.execSQL("CREATE TABLE book_plain_edges(left_id INTEGER PRIMARY KEY,right_id INTEGER UNIQUE NOT NULL,"+
             "pair TEXT NOT NULL,tail TEXT NOT NULL,head TEXT NOT NULL)");
         db.execSQL("CREATE INDEX book_plain_pair ON book_plain_edges(pair,left_id)");
@@ -33,7 +36,11 @@ final class NexusPlainBoundary {
 
     private static final String LINK=" JOIN chapters r ON r.sha=c.sha AND r.chapter=c.chapter+1 "+
         "JOIN books b ON b.sha=c.sha AND (lower(b.mime)='text/plain' OR "+
-        "(c.source_method='native_projection_v1' AND r.source_method='native_projection_v1')) ";
+        "(c.source_method='native_projection_v1' AND r.source_method='native_projection_v1')) "+
+        "AND (NOT EXISTS(SELECT 1 FROM native_grid_locations g WHERE g.sha=c.sha) OR EXISTS("+
+        "SELECT 1 FROM native_grid_locations g JOIN native_grid_locations h ON h.sha=g.sha AND h.chapter=r.chapter "+
+        "WHERE g.sha=c.sha AND g.chapter=c.chapter AND h.sheet=g.sheet AND h.r=g.r AND h.c=g.c AND h.field=g.field "+
+        "AND h.part=g.part+1 AND h.start_cp=g.start_cp+g.points)) ";
     /** Update either neighbor on a resumed or replaced page. Both inputs
      * are read inside the same writer snapshot as the full text row. */
     static void capture(SQLiteDatabase db,long row){

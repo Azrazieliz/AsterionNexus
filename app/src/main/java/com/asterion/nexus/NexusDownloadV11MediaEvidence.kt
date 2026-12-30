@@ -40,6 +40,15 @@ internal object NexusDownloadV11MediaEvidence {
             "same-publisher-exact-packets-smaller-original-container/1"
         else->null
     }
+    /** Ordinary M4A already contains a compressed recording. A strictly
+     * smaller self-contained container is an improvement only when every
+     * audio packet, track, presentation clock and authored field is exact.
+     * This is lossless container compaction, not a claim that AAC is PCM
+     * lossless or that a different encode sounds similar. */
+    fun audioImprovementKind(old:Proof,new:Proof,oldBytes:Long,newBytes:Long):String?=
+        if(newBytes in 1 until oldBytes&&old.metadata==new.metadata&&old.tracks==new.tracks&&
+            old.tracks.isNotEmpty()&&old.tracks.all{it.handler=="soun"&&it.mime.startsWith("audio/")})
+            "same-member-exact-audio-packets-smaller-mp4-container/1" else null
     private fun english(s:String)=s.equals("en",true)||s.equals("eng",true)||s.startsWith("en-",true)
     private fun active(stop:()->Boolean){if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Media edition assessment paused")}
     private fun digest()=MessageDigest.getInstance("SHA-256")
@@ -63,15 +72,72 @@ internal object NexusDownloadV11MediaEvidence {
         field(d,b.type);number(d,b.size);f.seek(b.data);var left=b.size;val buf=ByteArray(128*1024)
         while(left>0){active(stop);val n=minOf(left,buf.size.toLong()).toInt();f.readFully(buf,0,n);d.update(buf,0,n);left-=n}
     }
+    /** Ignorable container padding really must be padding. A nonzero
+     * free/skip/wide payload may contain authored or private data; retain
+     * its exact bytes/structure in the equivalence proof. */
+    private fun paddingIsZero(f:RandomAccessFile,b:Box,stop:()->Boolean):Boolean{
+        f.seek(b.data);var left=b.size;val bytes=ByteArray(64*1024)
+        while(left>0){active(stop);val n=minOf(left,bytes.size.toLong()).toInt();f.readFully(bytes,0,n)
+            if((0 until n).any{bytes[it]!=0.toByte()})return false;left-=n}
+        return true
+    }
+    private fun meaningful(f:RandomAccessFile,b:Box,d:MessageDigest,stop:()->Boolean){
+        if(b.type !in setOf("free","skip","wide")||!paddingIsZero(f,b,stop))raw(f,b,d,stop)
+    }
+    /** All sample tables interpreted here must refer to the actual selected
+     * original file, not a URL or another data reference. */
+    private fun requireLocalData(f:RandomAccessFile,minf:List<Box>,stop:()->Boolean){
+        val dinf=minf.single{it.type=="dinf"}
+        val dref=child(f,dinf,stop).single();require(dref.type=="dref"&&dref.size>=8)
+        f.seek(dref.data);require(f.readInt()==0&&f.readInt()==1)
+        val ref=boxes(f,dref.data+8,dref.end,stop).single();require(ref.type=="url "&&ref.size==4L)
+        f.seek(ref.data);require(f.readInt()==1){"Nonlocal media reference"}
+    }
+    /** Interpret either standard uint32 stsz or ISO compact 4/8/16-bit
+     * stz2. Both carry the same exact ordered sample sizes, with validated
+     * FullBox flags, reserved bits, count, extent and terminal nibble. */
+    private class SampleSizes(private val f:RandomAccessFile,table:List<Box>){
+        private val box=table.single{it.type=="stsz"||it.type=="stz2"}
+        val count:Long
+        private val fixed:Long
+        private val bits:Int
+        init{
+            require(box.size>=12L);f.seek(box.data);require(f.readInt()==0)
+            val layout=f.readInt();count=Integer.toUnsignedLong(f.readInt());require(count>0)
+            if(box.type=="stsz"){
+                fixed=Integer.toUnsignedLong(layout);bits=32
+                require(box.size==12L+if(fixed==0L)Math.multiplyExact(count,4L)else 0L)
+            }else{
+                fixed=0L;require((layout ushr 8)==0);bits=layout and 255
+                require(bits in setOf(4,8,16))
+                val packed=Math.addExact(Math.multiplyExact(count,bits.toLong()),7L)/8L
+                require(box.size==Math.addExact(12L,packed))
+                if(bits==4&&count%2L!=0L){
+                    f.seek(box.end-1L);require((f.readUnsignedByte() and 15)==0){"Nonzero compact sample padding"}
+                }
+            }
+        }
+        fun extent(index:Long):Long{
+            require(index>=0L&&index<count)
+            if(fixed!=0L)return fixed
+            val at=box.data+12L
+            return when(bits){
+                32->{f.seek(at+Math.multiplyExact(index,4L));Integer.toUnsignedLong(f.readInt())}
+                16->{f.seek(at+Math.multiplyExact(index,2L));f.readUnsignedShort().toLong()}
+                8->{f.seek(at+index);f.readUnsignedByte().toLong()}
+                else->{f.seek(at+index/2L);val byte=f.readUnsignedByte();(if(index%2L==0L)byte ushr 4 else byte and 15).toLong()}
+            }
+        }
+    }
     /** Only timestamps and movie next-track counter are bookkeeping fields.
      * Preserve exact durations, transforms, media timescale, languages and
      * track-id/flags. Unknown versions fail closed. */
-    private fun header(f:RandomAccessFile,b:Box,d:MessageDigest,stop:()->Boolean,spatial:Boolean=false):ByteBuffer{
+    private fun header(f:RandomAccessFile,b:Box,d:MessageDigest,stop:()->Boolean,spatial:Boolean=false,preserveClocks:Boolean=false):ByteBuffer{
         active(stop);require(b.size in 20..512);val bytes=ByteArray(b.size.toInt());f.seek(b.data);f.readFully(bytes)
         val v=bytes[0].toInt() and 255;require(v==0||v==1)
         require(bytes.size==when(b.type){"mvhd"->if(v==0)100 else 112;"tkhd"->if(v==0)84 else 96;"mdhd"->if(v==0)24 else 36;else->error("Unknown MP4 header")})
         val normalized=bytes.clone();val clockBytes=if(v==0)8 else 16;require(bytes.size>=4+clockBytes)
-        normalized.fill(0,4,4+clockBytes)
+        if(!preserveClocks)normalized.fill(0,4,4+clockBytes)
         if(b.type=="mvhd")normalized.fill(0,normalized.size-4,normalized.size)
         if(spatial){require(b.type=="tkhd");normalized.fill(0,normalized.size-8,normalized.size)}
         field(d,b.type);number(d,b.size);d.update(normalized)
@@ -108,13 +174,13 @@ internal object NexusDownloadV11MediaEvidence {
     private fun sampleExtents(f:RandomAccessFile,table:List<Box>,packetDigest:MessageDigest,stop:()->Boolean,spatial:Boolean=false,
                               segments:List<Long>?=null,segmentResults:MutableList<String>?=null):Pair<Long,List<Extent>>{
         fun uint()=f.readInt().toLong() and 0xffffffffL
-        fun entryCount(b:Box,width:Int,header:Int):Long{require(b.size>=header);f.seek(b.data+header-4);val n=uint()
+        fun entryCount(b:Box,width:Int,header:Int):Long{require(b.size>=header);f.seek(b.data);require(f.readInt()==0);f.seek(b.data+header-4);val n=uint()
             require(Math.addExact(header.toLong(),Math.multiplyExact(n,width.toLong()))==b.size);return n}
-        val descriptions=table.single{it.type=="stsd"};require(descriptions.size>=8);f.seek(descriptions.data+4);require(uint()==1L)
-        // Compact stz2 size tables require a different exact parser. Do not
-        // claim completeness for them with guessed sample sizes.
-        require(table.none{it.type=="stz2"});val sizes=table.single{it.type=="stsz"};require(sizes.size>=12)
-        f.seek(sizes.data+4);val fixed=uint();val sampleCount=uint();require(sampleCount>0&&sizes.size==12L+if(fixed==0L)Math.multiplyExact(sampleCount,4L)else 0L)
+        val descriptions=table.single{it.type=="stsd"};require(descriptions.size>=8);f.seek(descriptions.data);require(f.readInt()==0&&uint()==1L)
+        val description=boxes(f,descriptions.data+8,descriptions.end,stop).single();require(description.size>=8L)
+        f.seek(description.data);repeat(6){require(f.readUnsignedByte()==0)}
+        require(f.readUnsignedShort()==1){"Nonlocal sample description"}
+        val sizes=SampleSizes(f,table);val sampleCount=sizes.count
         val chunkMap=table.single{it.type=="stsc"};val mapCount=entryCount(chunkMap,12,8);require(mapCount in 1..Int.MAX_VALUE.toLong())
         val vm=Runtime.getRuntime()
         fun heapRoom()=vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())
@@ -138,7 +204,7 @@ internal object NexusDownloadV11MediaEvidence {
             var at=start;var k=0L
             while(k<n){
                 active(stop)
-                val extent=if(fixed!=0L)fixed else{f.seek(sizes.data+12+(cursor+k)*4L);uint()}
+                val extent=sizes.extent(cursor+k)
                 require(extent>0&&extent<=f.length()-at)
                 if(segments!=null&&cursor+k==segmentEnd){segmentIndex++;segmentEnd=Math.addExact(segmentEnd,segments[segmentIndex])}
                 val sampleHash=segmentHashes?.get(segmentIndex)?:packetDigest
@@ -165,29 +231,30 @@ internal object NexusDownloadV11MediaEvidence {
             padding(cursor,box.end)
         };require(index==sorted.size)
     }
-    private fun structure(file:File,stop:()->Boolean,spatial:Boolean=false):Structure=RandomAccessFile(file,"r").use{f->
+    private fun structure(file:File,stop:()->Boolean,spatial:Boolean=false,preserveClocks:Boolean=false):Structure=RandomAccessFile(file,"r").use{f->
         val top=boxes(f,0,f.length(),stop);require(top.count{it.type=="moov"}==1&&top.count{it.type=="ftyp"}==1&&top.any{it.type=="mdat"}&&top.none{it.type=="moof"||it.type=="mfra"})
-        val global=digest();top.filter{it.type !in setOf("moov","mdat","free","skip","wide")}.forEach{raw(f,it,global,stop)}
+        val global=digest();top.filter{it.type !in setOf("moov","mdat")}.forEach{meaningful(f,it,global,stop)}
         val movie=child(f,top.single{it.type=="moov"},stop);require(movie.count{it.type=="mvhd"}==1)
-        movie.filter{it.type !in setOf("trak","free","skip")}.forEach{if(it.type=="mvhd")header(f,it,global,stop)else raw(f,it,global,stop)}
+        movie.filter{it.type!="trak"}.forEach{if(it.type=="mvhd")header(f,it,global,stop,preserveClocks=preserveClocks)else meaningful(f,it,global,stop)}
         val tracks=movie.filter{it.type=="trak"}.map{track->
             val d=digest();val parts=child(f,track,stop);val tk=parts.single{it.type=="tkhd"}
             val mdia=parts.single{it.type=="mdia"}
             val media=child(f,mdia,stop);val handler=media.single{it.type=="hdlr"};require(handler.size>=12);f.seek(handler.data+8)
             val type=String(ByteArray(4).also{f.readFully(it)},Charsets.ISO_8859_1);require(type in setOf("vide","soun","text","sbtl","subt"))
             val spatialVideo=spatial&&type=="vide"
-            val h=header(f,tk,d,stop,spatialVideo)
+            val h=header(f,tk,d,stop,spatialVideo,preserveClocks)
             val id=h.getInt(if(h.get(0).toInt()==0)12 else 20);require(id>0)
-            parts.filter{it.type !in setOf("tkhd","mdia","free","skip")}.forEach{raw(f,it,d,stop)}
-            media.filter{it.type !in setOf("minf","free","skip")}.forEach{if(it.type=="mdhd")header(f,it,d,stop)else raw(f,it,d,stop)}
+            parts.filter{it.type !in setOf("tkhd","mdia")}.forEach{meaningful(f,it,d,stop)}
+            media.filter{it.type!="minf"}.forEach{if(it.type=="mdhd")header(f,it,d,stop,preserveClocks=preserveClocks)else meaningful(f,it,d,stop)}
             val minf=child(f,media.single{it.type=="minf"},stop)
-            minf.filter{it.type !in setOf("stbl","free","skip")}.forEach{raw(f,it,d,stop)}
+            requireLocalData(f,minf,stop)
+            minf.filter{it.type!="stbl"}.forEach{meaningful(f,it,d,stop)}
             val samples=child(f,minf.single{it.type=="stbl"},stop);require(samples.count{it.type=="stsd"}==1)
             // File offsets/chunk layout may change. The actual complete
             // sample stream proves sizes, timing and extents independently.
             var geometry:NexusAvcSpatialEvidence.Geometry?=null
-            samples.filter{it.type !in setOf("stco","co64","stsc","stsz","stz2","free","skip")}.forEach{
-                if(spatialVideo&&it.type=="stsd")geometry=spatialDescription(f,it,d,stop) else raw(f,it,d,stop)
+            samples.filter{it.type !in setOf("stco","co64","stsc","stsz","stz2")}.forEach{
+                if(spatialVideo&&it.type=="stsd")geometry=spatialDescription(f,it,d,stop) else meaningful(f,it,d,stop)
             }
             if(spatialVideo){
                 val g=checkNotNull(geometry)
@@ -243,7 +310,7 @@ internal object NexusDownloadV11MediaEvidence {
             val reference=boxes(f,dref.data+8,dref.end,stop).single();require(reference.type=="url "&&reference.size==4L)
             f.seek(reference.data);require(f.readInt()==1){"Nonlocal media reference"};raw(f,dinf,d,stop)
             val table=child(f,minf.single{it.type=="stbl"},stop)
-            permitted(table,setOf("stsd","stts","ctts","stss","stsc","stsz","stco","co64","free","skip"))
+            permitted(table,setOf("stsd","stts","ctts","stss","stsc","stsz","stz2","stco","co64","free","skip"))
             val description=table.single{it.type=="stsd"}
             if(video){require(geometry==null);val g=spatialDescription(f,description,d,stop);geometry=g
                 require((tk.getInt(tk.limit()-8).toLong() and 0xffffffffL)==g.width.toLong()*65536L&&
@@ -303,10 +370,14 @@ internal object NexusDownloadV11MediaEvidence {
         }catch(_:Exception){null}
     }
     fun inspect(file:File,stop:()->Boolean):Proof=inspectInternal(file,stop,false).proof
+    // A recording may carry authored creation/modification dates. Unlike
+    // historical publisher video comparisons, retain those exact header
+    // clocks for this narrow same-member audio compaction route.
+    fun inspectAudioContainer(file:File,stop:()->Boolean):Proof=inspectInternal(file,stop,false,true).proof
     data class SpatialInspection(val proof:Proof,val geometry:NexusAvcSpatialEvidence.Geometry?,val videoTrack:Int,val frames:Long)
     fun inspectSpatial(file:File,stop:()->Boolean):SpatialInspection=inspectInternal(file,stop,true)
-    private fun inspectInternal(file:File,stop:()->Boolean,spatial:Boolean):SpatialInspection{
-        val structural=structure(file,stop,spatial);val reader=MediaExtractor()
+    private fun inspectInternal(file:File,stop:()->Boolean,spatial:Boolean,preserveClocks:Boolean=false):SpatialInspection{
+        val structural=structure(file,stop,spatial,preserveClocks);val reader=MediaExtractor()
         try{
             reader.setDataSource(file.absolutePath);require(reader.trackCount==structural.tracks.size)
             val states=(0 until reader.trackCount).map{i->

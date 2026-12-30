@@ -29,7 +29,8 @@ import java.io.InterruptedIOException
 internal object NexusNonvisualMediaObservation {
     private const val SCHEMA="nexus.native-container-observation/1"
     fun supported(kind:String,extension:String)=kind=="audio"||kind=="video"||kind=="midi"||
-        extension in setOf("epub","cbz","pdf")||extension in NexusOfficeContainerObservation.extensions
+        extension in setOf("epub","cbz","pdf")||extension in NexusOfficeContainerObservation.extensions||
+        extension in NexusLegacyContainerObservation.extensions
     data class Observation(val body:JSONObject){
         fun agrees(kind:String,extension:String):Boolean=when{
             kind=="audio"->body.optInt("audioTracks")>0&&body.optInt("videoTracks")==0
@@ -41,6 +42,9 @@ internal object NexusNonvisualMediaObservation {
                 body.optBoolean("completeMidiEventFraming")
             extension in NexusOfficeContainerObservation.extensions->body.optString("container")==extension&&
                 body.optBoolean("requiredPackageXmlVerified")&&body.optBoolean("documentPackageVerified")
+            extension in NexusLegacyContainerObservation.extensions->body.optString("container")==extension&&
+                body.optBoolean("fullOriginalMd5Verified")&&body.optBoolean("legacyDocumentStructureObserved")&&
+                (extension !in setOf("cbr","cb7")||body.optBoolean("archiveRosterVerified")&&body.optLong("archiveImageNamedMembers")>0)
             else->false
         }
     }
@@ -130,6 +134,13 @@ internal object NexusNonvisualMediaObservation {
                     }else descriptor(c,uri,pin.size).use{fd->
                         NexusOfficeContainerObservation.inspect(c,fd,pin.size,extension,stop)
                     }
+                    val keys=observed.keys()
+                    while(keys.hasNext()){
+                        val key=keys.next();facts.put(key,observed.get(key))
+                    }
+                }
+                extension in NexusLegacyContainerObservation.extensions->{
+                    val observed=NexusLegacyContainerObservation.inspect(c,account,pin,extension,stop)
                     val keys=observed.keys()
                     while(keys.hasNext()){
                         val key=keys.next();facts.put(key,observed.get(key))

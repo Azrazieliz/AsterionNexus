@@ -1206,7 +1206,7 @@ internal object NexusBookEnglishStaging {
         return output
     }
 
-    private data class Edition(val file:File,val units:Int,val maps:JSONArray,val models:Set<String>,val languages:Set<String>,val comparisons:Long,val translated:Long,val changed:Boolean,val standalone:JSONObject?=null,val languageAuthority:JSONObject)
+    private data class Edition(val file:File,val units:Int,val maps:JSONArray,val models:Set<String>,val languages:Set<String>,val comparisons:Long,val translated:Long,val changed:Boolean,val standalone:JSONObject?=null,val languageAuthority:JSONObject,val mapIndex:JSONObject?=null)
     private fun written(c:Context,source:File,work:File,sourceSha:String,declared:String?,terms:NexusLoreStore.Snapshot,
                         stop:()->Boolean,archiveSha:String=sourceSha):Edition{
         NexusZipExtraction.openPaged(c,source){stop()}.use{archive->
@@ -1407,26 +1407,28 @@ internal object NexusBookEnglishStaging {
                     }
                     if(!passages.languageReceipt().optBoolean("qualifiedSourceOrTargetAuthority"))
                         throw Incomplete("An English reading edition has no positive source-attested or native English-target authority")
-                    val maps=JSONArray();var mapBytes=0L
-                    fun addProof(row:JSONObject){
-                        // The existing certificate contract still carries a
-                        // complete inspectable JSON member map. Bound its
-                        // real materialization/serialization workspace; do
-                        // not silently publish only a prefix of that proof.
-                        mapBytes=Math.addExact(mapBytes,p.utf8(row.toString()).size.toLong()+128L)
-                        val vm=Runtime.getRuntime();val free=vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())
-                        if(mapBytes>free/4L)throw Pending("Waiting for complete English EPUB provenance working memory")
-                        maps.put(row)
-                    }
-                    fun verifyReader(result:File){
+                    // Written EPUB provenance lives in a complete disk index;
+                    // inline maps remain only for the other existing routes.
+                    var mapIndex:JSONObject?=null
+                    val verifyRevision=POLICY+":english-readback/2:"+latinRevision
+                    fun proofStage(result:File)=NexusEnglishMemberProofs.Stage(c,work,sourceSha,archiveSha,hash(result,stop),
+                        result.length(),terms.policy,verifyRevision,roster.fileCount(),plan.readerSpineCount,stop)
+                    fun verifyReader(result:File,stage:NexusEnglishMemberProofs.Stage){
                         BookArchive(c,Uri.fromFile(result),true).use{reader->
                             if(reader.chapterCount()!=plan.readerSpineCount)throw Incomplete("English EPUB reading spine coverage changed")
+                            val deadline=SystemClock.elapsedRealtime()+180_000L
                             for(i in 0 until plan.readerSpineCount){
                                 active(stop);val name=plan.spineMember(i)
-                                if(reader.chapterMember(i)!=name||NexusTranslationQueue.hasCjk(reader.chapterTitle(i)))
+                                val title=reader.chapterTitle(i)
+                                if(reader.chapterMember(i)!=name||NexusTranslationQueue.hasCjk(title))
                                     throw Incomplete("English EPUB reading order or navigation changed")
-                                if(reader.chapterBytes(i)<=2L*1024*1024)markup(reader.chapter(i).getString("html"),name,"en",null,stop)
+                                val bytes=reader.chapterBytes(i)
+                                val proof=JSONObject().put("member",name).put("title",title).put("bytes",bytes)
+                                if(stage.reader(i,proof))continue
+                                if(SystemClock.elapsedRealtime()>=deadline)throw Pending("English EPUB Reader verification will resume at its next chapter")
+                                if(bytes<=2L*1024*1024)markup(reader.chapter(i).getString("html"),name,"en",null,stop)
                                 else reader.chapterStream(i).use{streamedEnglish(it,name,stop)}
+                                stage.rememberReader(i,proof)
                             }
                         }
                     }
@@ -1454,41 +1456,56 @@ internal object NexusBookEnglishStaging {
                                 writer.finish()
                             }catch(e:NexusTranslationCheckpoint.Invalid){writer.discard();throw Pending("An English EPUB markup checkpoint must be recovered")}
                             try{
-                                NexusZipExtraction.openPaged(c,writer.file){stop()}.use{readback->
-                                    if(readback.roster.fileCount()!=roster.fileCount())throw Incomplete("The English EPUB member inventory differs from the original")
-                                    val first=readback.roster.file(0)
-                                    if(first.originalPath()!="mimetype"||first.method()!=ZipEntry.STORED||readback.proveOne(first){stop()}!=mimeSha)
-                                        throw Incomplete("The reopened English EPUB mimetype changed")
-                                    writer.proofs().use{proofs->
-                                        for(i in 0 until readback.roster.fileCount()){
-                                            active(stop)
-                                            val emitted=readback.roster.file(i);val name=emitted.originalPath()
-                                            val original=roster.find(name)?:throw Incomplete("Unexpected English EPUB reading member")
-                                            val sha=readback.proveOne(emitted){stop()}
-                                            val proof=plan.proof(original.ordinal())
-                                            val row=when{
-                                                name=="mimetype"->map(name,mimeSha,original.length(),name,mimeSha,emitted.length())
-                                                proof?.getBoolean("changed")==true->{
+                                proofStage(writer.file).use{stage->
+                                    NexusZipExtraction.openPaged(c,writer.file){stop()}.use{readback->
+                                        if(readback.roster.fileCount()!=roster.fileCount())throw Incomplete("The English EPUB member inventory differs from the original")
+                                        val first=readback.roster.file(0)
+                                        if(first.originalPath()!="mimetype"||first.method()!=ZipEntry.STORED||first.length()!=mime.length())
+                                            throw Incomplete("The reopened English EPUB mimetype changed")
+                                        val deadline=SystemClock.elapsedRealtime()+180_000L
+                                        writer.proofs().use{proofs->
+                                            for(i in 0 until readback.roster.fileCount()){
+                                                active(stop)
+                                                val emitted=readback.roster.file(i);val name=emitted.originalPath()
+                                                val original=roster.find(name)?:throw Incomplete("Unexpected English EPUB reading member")
+                                                val proof=plan.proof(original.ordinal())
+                                                val row=when{
+                                                    name=="mimetype"->map(name,mimeSha,original.length(),name,mimeSha,emitted.length())
+                                                    proof?.getBoolean("changed")==true->checkNotNull(proof)
+                                                    else->{
+                                                        val expected=proofs.sha(original)
+                                                        if(emitted.length()!=original.length()||emitted.crc()!=original.crc()||
+                                                            emitted.method()!=original.method()||emitted.packed()!=original.packed())
+                                                            throw Incomplete("An independently reopened English EPUB resource changed")
+                                                        if(proof!=null&&(proof.getString("sourceSha256")!=expected||proof.getString("outputSha256")!=expected))
+                                                            throw Incomplete("The retained EPUB resource proof differs from assembly")
+                                                        proof?:map(name,expected,original.length(),name,expected,emitted.length())
+                                                    }
+                                                }
+                                                if(row.getString("sourcePath")!=name||row.getString("outputPath")!=name||
+                                                    row.getLong("sourceBytes")!=original.length()||row.getLong("outputBytes")!=emitted.length())
+                                                    throw Incomplete("The reopened EPUB member differs from the independently prepared output")
+                                                if(proof?.getBoolean("changed")==true){
                                                     val index=checkNotNull(plan.partForArchive(original.ordinal()))
-                                                    NexusTranslationCheckpoint.verifyDecodedProof(work,NexusTranslationCheckpoint.Identity(sourceSha,POLICY+":"+terms.policy,index,name),emitted.length(),sha)
-                                                    checkNotNull(proof)
+                                                    NexusTranslationCheckpoint.verifyDecodedProof(work,NexusTranslationCheckpoint.Identity(sourceSha,POLICY+":"+terms.policy,index,name),
+                                                        emitted.length(),row.getString("outputSha256"))
                                                 }
-                                                else->{
-                                                    val expected=proofs.sha(original)
-                                                    if(expected!=sha||emitted.length()!=original.length()||emitted.crc()!=original.crc()||
-                                                        emitted.method()!=original.method()||emitted.packed()!=original.packed())
-                                                        throw Incomplete("An independently reopened English EPUB resource changed")
-                                                    proof?:map(name,expected,original.length(),name,sha,emitted.length())
-                                                }
+                                                // The retained receipt is tied to the entire exact
+                                                // output bytes and current source/terms. Compare
+                                                // every expected row and source proof chain again;
+                                                // do not repeat an already observed decompression.
+                                                if(stage.member(i)?.let{p.canonical(it)==p.canonical(row)}==true)continue
+                                                if(SystemClock.elapsedRealtime()>=deadline)throw Pending("English EPUB member verification will resume at its next original")
+                                                if(readback.proveOne(emitted){stop()}!=row.getString("outputSha256"))
+                                                    throw Incomplete("The independently reopened EPUB member digest changed")
+                                                stage.rememberMember(i,row)
                                             }
-                                            if(row.getLong("outputBytes")!=emitted.length()||row.getString("outputSha256")!=sha)
-                                                throw Incomplete("The reopened EPUB member differs from the independently prepared output")
-                                            addProof(row)
+                                            proofs.finish()
                                         }
-                                        proofs.finish()
                                     }
+                                    verifyReader(writer.file,stage)
+                                    mapIndex=stage.seal()
                                 }
-                                verifyReader(writer.file)
                             }catch(e:InterruptedIOException){throw e}
                             catch(e:InterruptedException){throw e}
                             catch(e:NexusTranslationCheckpoint.Invalid){writer.discard();throw Pending("An English EPUB markup checkpoint must be recovered")}
@@ -1496,20 +1513,29 @@ internal object NexusBookEnglishStaging {
                             writer.promote(output)
                         }
                     }else{
-                        for(i in 0 until roster.fileCount()){
-                            active(stop);val entry=roster.file(i);val name=entry.originalPath()
-                            val sha=archive.proveOne(entry){stop()}
-                            val row=plan.proof(i)?:map(name,sha,entry.length(),name,sha,entry.length())
-                            if(row.getLong("sourceBytes")!=entry.length()||row.getString("sourceSha256")!=sha||row.getBoolean("changed"))
-                                throw Incomplete("An exact English source member changed")
-                            addProof(row)
+                        proofStage(source).use{stage->
+                            val deadline=SystemClock.elapsedRealtime()+180_000L
+                            for(i in 0 until roster.fileCount()){
+                                active(stop);val entry=roster.file(i);val name=entry.originalPath()
+                                val prior=stage.member(i);val prepared=plan.proof(i)
+                                if(prior!=null&&prior.getString("sourcePath")==name&&prior.getString("outputPath")==name&&
+                                    prior.getLong("sourceBytes")==entry.length()&&prior.getLong("outputBytes")==entry.length()&&
+                                    !prior.getBoolean("changed")&&(prepared==null||p.canonical(prepared)==p.canonical(prior)))continue
+                                if(SystemClock.elapsedRealtime()>=deadline)throw Pending("English source member verification will resume at its next original")
+                                val sha=archive.proveOne(entry){stop()}
+                                val row=prepared?:map(name,sha,entry.length(),name,sha,entry.length())
+                                if(row.getLong("sourceBytes")!=entry.length()||row.getString("sourceSha256")!=sha||row.getBoolean("changed"))
+                                    throw Incomplete("An exact English source member changed")
+                                stage.rememberMember(i,row)
+                            }
+                            verifyReader(source,stage);mapIndex=stage.seal()
                         }
-                        verifyReader(source);source
+                        source
                     }
                     if(archiveSha!=sourceSha&&hash(source,stop)!=archiveSha)
                         throw Incomplete("The exact canonical source projection changed during English edition construction")
-                    return Edition(result,plan.readerSpineCount,maps,passages.models,passages.languages,passages.comparisons,
-                        passages.translations,changed,languageAuthority=passages.languageReceipt())
+                    return Edition(result,plan.readerSpineCount,JSONArray(),passages.models,passages.languages,passages.comparisons,
+                        passages.translations,changed,languageAuthority=passages.languageReceipt(),mapIndex=checkNotNull(mapIndex))
                 }
             }
         }
@@ -2160,7 +2186,13 @@ internal object NexusBookEnglishStaging {
             if(!result.file.renameTo(final))throw IOException("Cannot retain independently verified English prose edition")
         }
         check(final.isFile)
-        if(verifyEnglishEpub(c,final,stop)!=result.units)throw Incomplete("The actual standalone English EPUB reader coverage changed")
+        // The exact canonical projection has already undergone complete
+        // independent Reader verification by the written route. The rename
+        // must retain precisely those bytes, not trigger a second full parse.
+        val binding=checkNotNull(result.mapIndex).getJSONObject("binding")
+        if(binding.getInt("readerCount")!=result.units||binding.getLong("outputBytes")!=final.length()||
+            binding.getString("outputSha256")!=hash(final,stop))
+            throw Incomplete("The actual standalone English EPUB bytes changed")
         return result.copy(file=final,changed=true,standalone=projection.evidence)
     }
 
@@ -2205,6 +2237,12 @@ internal object NexusBookEnglishStaging {
             val changed=row.getBoolean("changed")
             val result=if(changed)File(work,if(certifiedMime==epub)"english.epub"else "english.zip")else source
             if(!result.isFile||result.length()!=row.getLong("outputBytes")||hash(result,stop)!=row.getString("outputSha256"))return null
+            if(row.has("memberMapIndex")){
+                try{NexusEnglishMemberProofs.open(c,row,stop).close()}
+                catch(e:InterruptedIOException){throw e}
+                catch(e:InterruptedException){throw e}
+                catch(_:Exception){active(stop);return null}
+            }else if(row.optJSONArray("memberMap")==null)return null
             return Certified(result,certifiedMime,row.getString("outputSha256"),result.length(),sourceSha,row,changed)
         }
         retained()?.let{return it}
@@ -2225,7 +2263,7 @@ internal object NexusBookEnglishStaging {
             val outputLength=edition.file.length()
             val row=JSONObject().put("schema",SCHEMA).put("policy",POLICY).put("sourceSha256",sourceSha).put("sourceBytes",sourceLength)
                 .put("terms",terms.policy).put("outputSha256",outputHash).put("outputBytes",outputLength).put("mime",certifiedMime)
-                .put("readerUnits",edition.units).put("sourceMappingKind",when(mime){"text/plain"->"decoded-text-sections";"application/pdf"->if(pdfAdmission=="written")"rendered-written-pdf-pages" else "rendered-pdf-pages";"text/html","application/xhtml+xml",NexusStandaloneProse.DOCX,NexusStandaloneProse.ODT->"standalone-prose-projection";else->"exact-archive-members"}).put("memberMap",edition.maps).put("language","en").put("changed",edition.changed)
+                .put("readerUnits",edition.units).put("sourceMappingKind",when(mime){"text/plain"->"decoded-text-sections";"application/pdf"->if(pdfAdmission=="written")"rendered-written-pdf-pages" else "rendered-pdf-pages";"text/html","application/xhtml+xml",NexusStandaloneProse.DOCX,NexusStandaloneProse.ODT->"standalone-prose-projection";else->"exact-archive-members"}).put("language","en").put("changed",edition.changed)
                 .put("actualSourceLanguages",JSONArray((edition.languages+listOfNotNull(declared?.takeUnless{it=="mul"})).sorted()))
                 .put("sourceLanguageAuthorityConflict",declared=="mul")
                 .put("models",JSONArray(edition.models.sorted())).put("contextualComparisons",edition.comparisons).put("translatedPassages",edition.translated)
@@ -2234,6 +2272,12 @@ internal object NexusBookEnglishStaging {
                 .put("arbitraryLatinLanguageIndependentlyIdentified",false)
                 .put("englishLanguageAuthority",edition.languageAuthority)
             edition.standalone?.let{row.put("standaloneSourceProjection",it)}
+            val memberIndex=edition.mapIndex
+            if(memberIndex==null)row.put("memberMap",edition.maps)
+            else{
+                row.put("memberMapIndex",memberIndex)
+                NexusEnglishMemberProofs.open(c,row,stop).close()
+            }
             if(certifiedMime==zipMime){
                 val indexed=try{NexusCertifiedComicText.sealDownload(c,sourceSha,terms.policy,outputHash,outputLength,edition.maps,work,::load,stop)}
                     catch(e:InterruptedIOException){throw e}
@@ -2261,7 +2305,7 @@ internal object NexusBookEnglishStaging {
             // until the actual remote publication has succeeded.
             for(file in work.listFiles().orEmpty()){
                 if(file==edition.file||file==receipt)continue
-                if(file.name.startsWith("part-")||file.name.startsWith("page-")||file.name.startsWith("passages.sqlite"))
+                if(file.name.startsWith("part-")||file.name.startsWith("page-")||file.name.startsWith("passages.sqlite")||file.name.startsWith("english-member-readback.sqlite"))
                     file.delete()
             }
             checkNotNull(retained()){ "The independently verified English readiness receipt could not be recovered" }

@@ -63,11 +63,16 @@ impl NativeSession{
         let mut stats=[[0f64;14];16];
         let mut activity=0.;let mut detail=0.;
         let mut focus=[0f64;16];
+        let mut colour_counts=[[0u64;256];3];let mut visible=0u64;
         for j in y..y+ch{
             b.check()?;
             for i in x..x+cw{
                 let p=pixels[(j-top)*nx+i-left];
                 if p[4]==0.{continue}
+                if chromatic{
+                    visible+=1;
+                    for c in 0..3{colour_counts[c][(p[c]*255.).round()as usize]+=1;}
+                }
                 let at=|dx:isize,dy:isize|{
                     let a=(i as isize+dx).clamp(0,w as isize-1)as usize;
                     let z=(j as isize+dy).clamp(0,h as isize-1)as usize;
@@ -106,7 +111,13 @@ impl NativeSession{
             "lift":lift,"pixelDigest":format!("{:x}",Sha256::digest(s.as_bytes())),"cells":stats,
             "energy":activity/(cw*ch)as f64,"detail":detail/(cw*ch)as f64,
             "focus":[(x+cw*(2*(best%4)+1)/8)*step,(y+ch*(2*(best/4)+1)/8)*step]});
-        if chromatic{result["chromaLift"]=json!(chroma_lift);}
+        if chromatic{
+            result["chromaLift"]=json!(chroma_lift);
+            // Exact visible source colours, each native core pixel once.
+            // Halo samples contribute only to derivatives, never this CDF.
+            result["nativeColourHistogram"]=json!({"schema":"asterion.native-rgb-histogram/1",
+                "corePixels":cw*ch,"visible":visible,"counts":colour_counts.iter().map(|r|r.as_slice()).collect::<Vec<_>>()});
+        }
         if step==1&&q["landmarks"]==true{
             // Reserve the actual incumbent survey output before optional
             // chromatic acquisition, including its signed representation.
