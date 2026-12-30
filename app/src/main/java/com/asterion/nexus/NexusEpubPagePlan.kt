@@ -104,7 +104,7 @@ internal class NexusEpubPagePlan(private val scratch:NexusSpreadsheetStream.Scra
                     }
                     for(i in 0 until roster.fileCount()){
                         active();val entry=roster.file(i)
-                        if(markup(entry))admit(entry,false)
+                        if(markup(entry)||repeatedSpine&&entry.path().substringAfterLast('.',"").equals("svg",true))admit(entry,false)
                     }
                     require(plan.count>0){"EPUB contains no supported markup"}
                     sql.setTransactionSuccessful()

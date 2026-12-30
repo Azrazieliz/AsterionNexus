@@ -164,7 +164,7 @@ internal object NexusLegacyContainerObservation {
         }
         return count to charset.name()
     }
-    private class VerifiedInput(input:InputStream,private val expected:Long,private val stop:()->Boolean):FilterInputStream(input){
+    internal class VerifiedInput(input:InputStream,private val expected:Long,private val stop:()->Boolean):FilterInputStream(input){
         private val md5=MessageDigest.getInstance("MD5")
         private val sha=MessageDigest.getInstance("SHA-256")
         private var bytes=0L

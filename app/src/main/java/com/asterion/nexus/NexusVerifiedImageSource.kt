@@ -42,6 +42,7 @@ internal class NexusVerifiedImageSource(
 
     fun open(whole: Boolean, byParts: Boolean = false, analysis: Boolean = false,
              verifiedRemoteSha: ((String)->Unit)?=null,
+             verifiedRemoteEof: (() -> Unit)?=null,
              confirm: () -> Unit): InputStream {
         active()
         if (byParts && (!selected.hasChecksum || whole)) throw IOException("Missing recovery checksum")
@@ -74,6 +75,7 @@ internal class NexusVerifiedImageSource(
             return NexusImageRead.checked(raw, revision.size, selected.md5, row?.sha256, ::active, {
                 confirm()
                 confirmReceipt()
+                if(local==null&&selected.hasChecksum)verifiedRemoteEof?.invoke()
             },verifiedSha=verifiedRemoteSha?.takeIf{local==null&&selected.hasChecksum}) { error ->
                 if (analysis) com.ailm.android.runtime.ArtworkOriginalIntegrityException(error) else error
             }

@@ -495,12 +495,16 @@ internal object NexusStandaloneProse {
                     this.event(parser,event)
             }
         }
-        fun wrapper(markup:String){
+        fun wrapper(markup:String,caption:String?=null,description:String?=null){
             fun open(name:String,vararg attrs:Pair<String,String>)=start(xhtml,name,attrs.map{Triple("",it.first,it.second)})
             fun close(name:String)=end(xhtml,name)
             when(markup){
                 "<div class=\"fg-docx-table-scroll\"><table class=\"fg-docx-table\"><tbody>"->{
-                    open("div","class" to "fg-docx-table-scroll");open("table","class" to "fg-docx-table");open("tbody")
+                    open("div","class" to "fg-docx-table-scroll")
+                    val attrs=mutableListOf("class" to "fg-docx-table")
+                    caption?.let{attrs.add("aria-label" to it)}
+                    description?.let{attrs.add("aria-description" to it)}
+                    open("table",*attrs.toTypedArray());open("tbody")
                 }
                 "</tbody></table></div>"->{close("tbody");close("table");close("div")}
                 "<tr>"->open("tr")
@@ -555,7 +559,7 @@ internal object NexusStandaloneProse {
             "b","i","u","strike","vertAlign","lang","tab","br","cr","noBreakHyphen","softHyphen","sectPr","pgSz","pgMar","docGrid","cols",
             // Structural table boundaries are preserved exactly; spacing,
             // borders and print dimensions may reflow as ordinary Reader HTML.
-            "tbl","tr","tc","tblPr","tblGrid","gridCol","tblW","tblLayout","tblBorders","tblCellMar","tblInd","tblCellSpacing",
+            "tbl","tr","tc","tblPr","tblGrid","gridCol","tblW","tblLayout","tblBorders","tblCellMar","tblInd","tblCellSpacing","tblCaption","tblDescription",
             "tcPr","tcW","gridSpan","tcBorders","tcMar","trPr","trHeight","tblHeader","cantSplit","shd","vAlign","tblLook","tblStyle",
             "top","bottom","left","right","start","end","insideH","insideV")
         ZipFile(source).use{zip->
@@ -571,13 +575,22 @@ internal object NexusStandaloneProse {
                 var body=-1;var paragraph=-1;var block=-1;var textDepth=-1;var expected="p";var digest=MessageDigest.getInstance("SHA-256")
                 var seenBody=false;var hasText=false
                 data class Frame(val kind:String,val depth:Int,var opened:Boolean=false,var any:Boolean=false,
-                    var propertiesDepth:Int=-1,var seenProperties:Boolean=false,var span:Int=1)
+                    var propertiesDepth:Int=-1,var seenProperties:Boolean=false,var span:Int=1,
+                    var caption:String?=null,var description:String?=null)
                 val tables=ArrayList<Frame>()
                 val names=ArrayList<String>()
-                fun wrapper(value:String){
+                fun wrapper(value:String,caption:String?=null,description:String?=null){
                     if(block<0)incomplete("Word table outside a reading block")
-                    writer.write(JSONObject().put("block",block).put("kind","wrapper").put("markup",value).toString())
-                    writer.write("\n")
+                    val entry=JSONObject().put("block",block).put("kind","wrapper").put("markup",value)
+                    caption?.let{entry.put("caption",it)}
+                    description?.let{entry.put("description",it)}
+                    writer.write(entry.toString());writer.write("\n")
+                }
+                fun openTable(table:Frame){
+                    if(table.opened)return
+                    wrapper("<div class=\"fg-docx-table-scroll\"><table class=\"fg-docx-table\"><tbody>",
+                        table.caption,table.description)
+                    table.opened=true
                 }
                 fun openCell(cell:Frame){
                     if(cell.opened)return
@@ -602,14 +615,33 @@ internal object NexusStandaloneProse {
                                         if(tables.count{it.kind=="tbl"}>=6)incomplete("Nested Word table exceeds actual Reader layout support")
                                         openCell(outer);outer.any=true
                                     }else incomplete("Word table outside a direct reading cell")
-                                    wrapper("<div class=\"fg-docx-table-scroll\"><table class=\"fg-docx-table\"><tbody>")
                                     tables.add(Frame("tbl",depth));tableCount++
                                 }
                                 "tr"->{
                                     val outer=tables.lastOrNull()
                                     if(parent!="tbl"||outer==null||outer.kind!="tbl"||depth!=outer.depth+1||paragraph>=0)
                                         incomplete("Word row outside a direct table")
-                                    wrapper("<tr>");tables.add(Frame("tr",depth));rowCount++
+                                    openTable(outer);wrapper("<tr>");tables.add(Frame("tr",depth));rowCount++
+                                }
+                                "tblPr"->{
+                                    val table=tables.lastOrNull()
+                                    if(parent!="tbl"||table==null||table.kind!="tbl"||depth!=table.depth+1||table.opened||table.seenProperties)
+                                        incomplete("Ambiguous Word table properties")
+                                    table.seenProperties=true;table.propertiesDepth=depth
+                                }
+                                "tblCaption","tblDescription"->{
+                                    val table=tables.lastOrNull()
+                                    if(parent!="tblPr"||table==null||table.kind!="tbl"||table.opened||
+                                        table.propertiesDepth<0||depth!=table.propertiesDepth+1)
+                                        incomplete("Word table reading description outside its exact table")
+                                    val literal=attr("val")?:incomplete("Missing Word table reading description")
+                                    if(name=="tblCaption"){
+                                        if(table.caption!=null)incomplete("Duplicate Word table caption")
+                                        table.caption=literal
+                                    }else{
+                                        if(table.description!=null)incomplete("Duplicate Word table description")
+                                        table.description=literal
+                                    }
                                 }
                                 "tc"->{
                                     val outer=tables.lastOrNull()
@@ -686,7 +718,7 @@ internal object NexusStandaloneProse {
                                 when(name){
                                     "tc"->{openCell(frame);if(!frame.any)wrapper("&nbsp;");wrapper("</td>")}
                                     "tr"->wrapper("</tr>")
-                                    "tbl"->wrapper("</tbody></table></div>")
+                                    "tbl"->{openTable(frame);wrapper("</tbody></table></div>")}
                                 }
                                 tables.removeAt(tables.lastIndex)
                                 if(tables.isEmpty())block=-1
@@ -772,10 +804,21 @@ internal object NexusStandaloneProse {
                             }else{
                                 if(binding.getString("kind")!="wrapper"||binding.getString("markup")!=html)
                                     incomplete("Native Word Reader changed table, row, cell or span structure")
-                                shape.wrapper(html)
-                                // Native HTML's named nonbreaking space is
-                                // written as the identical XHTML scalar.
-                                writer.write(if(html=="&nbsp;")"&#160;" else html)
+                                val caption=binding.optString("caption").takeIf{binding.has("caption")}
+                                val description=binding.optString("description").takeIf{binding.has("description")}
+                                // Native Reader confirms the original table
+                                // structure; the exact source table metadata
+                                // is separately projected into its literal
+                                // accessibility slots, rather than lost.
+                                shape.wrapper(html,caption,description)
+                                if(caption!=null||description!=null){
+                                    fun attr(value:String)=esc(value).replace("\t","&#9;").replace("\r","&#13;").replace("\n","&#10;")
+                                    val attrs=buildString{
+                                        caption?.let{append(" aria-label=\"").append(attr(it)).append('"')}
+                                        description?.let{append(" aria-description=\"").append(attr(it)).append('"')}
+                                    }
+                                    writer.write(html.replace("<table class=\"fg-docx-table\">","<table class=\"fg-docx-table\""+attrs+">"))
+                                }else writer.write(if(html=="&nbsp;")"&#160;" else html)
                             }
                         }
                     }
@@ -792,7 +835,7 @@ internal object NexusStandaloneProse {
             .put("sourceBodyTextSha256",sourceText).put("actualReaderBlocks",count).put("actualReaderParagraphs",paragraphCount)
             .put("actualReaderTables",tableCount).put("actualReaderRows",rowCount).put("actualReaderCells",cellCount)
             .put("exactReadingStructureSha256",expectedShape).put("readingMarkupPreserved",true)
-            .put("editableSourceLayoutFidelityProven",false).put("title","Reading document") to emptyMap()
+            .put("editableSourceLayoutFidelityProven",false).put("sourceTableReadingMetadataPreserved",true).put("title","Reading document") to emptyMap()
     }
 
     /** Basic OpenDocument prose uses real paragraph/heading structure; the

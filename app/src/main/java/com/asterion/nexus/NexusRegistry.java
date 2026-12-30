@@ -1924,6 +1924,14 @@ public final class NexusRegistry {
      * and MD5 verified against a freshly revalidated scoped object. No bytes
      * are fabricated or removed; the original is registered as cloud-only. */
     Item registerVerifiedRemote(String sha,String account,long fsId,String path,long bytes,String md5,String mime,String displayName)throws IOException{
+        return registerVerifiedRemoteFromReadback(sha,account,fsId,path,bytes,md5,mime,displayName,System.currentTimeMillis());
+    }
+    /** A caller with an exact retained full-byte receipt may transfer its
+     * actual readback time (zero for an older exact receipt that did not
+     * record it), without pretending today was another independent read. The caller must first
+     * revalidate the same current provider revision and all content evidence. */
+    Item registerVerifiedRemoteFromReadback(String sha,String account,long fsId,String path,long bytes,String md5,
+                                          String mime,String displayName,long proofAt)throws IOException{
         requireRatingIdentity(sha);remoteIdentity(account,fsId,path,bytes,md5);
         if(!md5.matches("[0-9a-f]{32}"))throw new IOException("Verified cloud checksum required");
         String type=canonicalComicMime(displayName,label(mime,"application/octet-stream").toLowerCase(Locale.ROOT));
@@ -1931,6 +1939,7 @@ public final class NexusRegistry {
         Database helper=new Database(app);
         SQLiteDatabase db=helper.getWritableDatabase();
         long now=System.currentTimeMillis();
+        if(proofAt<0||proofAt>now){helper.close();throw new IOException("Invalid complete-readback time");}
         db.beginTransaction();
         try{
             try(Cursor c=db.rawQuery("SELECT byte_length FROM originals WHERE sha256=?",new String[]{sha})){
@@ -1956,8 +1965,12 @@ public final class NexusRegistry {
             remote.put("account",account);remote.put("fs_id",fsId);remote.put("path",path);remote.put("bytes",bytes);
             remote.put("remote_md5",md5);remote.put("sha256",sha);remote.put("pinned",pinned?1:0);remote.put("verified_at",now);
             if(db.insertWithOnConflict("remote_locations",null,remote,SQLiteDatabase.CONFLICT_REPLACE)<0)throw new IOException("Cloud location not stored");
+            try(Cursor c=db.rawQuery("SELECT verified_at FROM remote_content_proofs WHERE account=? AND fs_id=? AND sha256=? AND bytes=? AND md5=?",
+                new String[]{account,Long.toString(fsId),sha,Long.toString(bytes),md5})){
+                if(c.moveToFirst())proofAt=Math.max(proofAt,c.getLong(0));
+            }
             ContentValues proof=new ContentValues();
-            proof.put("account",account);proof.put("fs_id",fsId);proof.put("sha256",sha);proof.put("bytes",bytes);proof.put("md5",md5);proof.put("verified_at",now);
+            proof.put("account",account);proof.put("fs_id",fsId);proof.put("sha256",sha);proof.put("bytes",bytes);proof.put("md5",md5);proof.put("verified_at",proofAt);
             if(db.insertWithOnConflict("remote_content_proofs",null,proof,SQLiteDatabase.CONFLICT_REPLACE)<0)throw new IOException("Cloud proof not stored");
             db.setTransactionSuccessful();
         }finally{db.endTransaction();helper.close();}

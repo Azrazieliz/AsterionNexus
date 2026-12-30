@@ -1796,6 +1796,29 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         }catch(android.database.SQLException|IllegalArgumentException unavailable){return null;}
     }
 
+    /** A unique positive catalogue locator for a narrowly selected rating
+     * revalidation. A missing cached checksum is not a current content proof
+     * and this result NEVER authorizes mutation or publication. The caller
+     * must obtain fresh provider ID, extent, clock and matching MD5. */
+    public static FgCloudRevision.Selection ratingRevalidationCandidate(Context context,String scope,long fsId,long length,String md5){
+        if(fsId<=0||length<=0||md5==null||!md5.matches("[0-9a-f]{32}")||
+            !FgTeraboxClient.retainedScopeActive(context,scope))return null;
+        java.io.File file=context.getDatabasePath("rounder-terabox-search-v1.db");
+        if(!file.isFile())return null;
+        try(SQLiteDatabase db=SQLiteDatabase.openDatabase(file.getAbsolutePath(),null,SQLiteDatabase.OPEN_READONLY);
+            Cursor rows=db.rawQuery("SELECT o.path,o.modified,o.size,o.checksum FROM objects o JOIN accounts a ON a.scope=o.scope "+
+                "WHERE o.scope=? AND o.generation=CASE WHEN a.active>0 THEN a.active ELSE a.building END AND o.fs_id=? AND o.folder=0 "+
+                "AND NOT EXISTS(SELECT 1 FROM suspect_locations z WHERE z.scope=o.scope AND z.generation=o.generation AND z.path=o.path) LIMIT 2",
+                new String[]{scope,Long.toString(fsId)})){
+            if(!rows.moveToFirst())return null;
+            String path=rows.getString(0);long modified=rows.getLong(1);
+            String observed=FgCloudRevision.checksum(rows.getString(3));
+            if(modified<=0||rows.getLong(2)!=length||observed!=null&&!observed.equals(md5))return null;
+            if(rows.moveToNext()||!FgTeraboxClient.retainedScopeActive(context,scope))return null;
+            return new FgCloudRevision.Selection(path,fsId,length,modified,observed);
+        }catch(android.database.SQLException|IllegalArgumentException unavailable){return null;}
+    }
+
     /** Pending relocation can wait for an ambiguous/suspect candidate to
      * settle without probing the provider. If no alternative observation
      * exists, stop retrying; a later live delta will nominate it again. */

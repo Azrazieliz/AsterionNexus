@@ -112,6 +112,43 @@ internal object NexusNonvisualMediaObservation {
         return Observation(value)
     }
 
+    /** Legacy and MIDI fully consume the selected stream with independent
+     * provider MD5/extent and measured SHA. Unlike native metadata/seekable
+     * container probes, that is sufficient to retain cloud-only content
+     * custody. A previously retained legacy fact has no wall-clock readback
+     * timestamp, so retain the exact evidence with an unknown readback
+     * clock (zero). Chronological/staging consumers still require real
+     * readback time; never imply a repeated full read. */
+    private fun retainFullProof(c:Context,account:String,pin:FgCloudRevision.Selection,facts:JSONObject,
+                                actualReadAt:Long?):JSONObject{
+        val sha=facts.optString("observedOriginalSha256")
+        val md5=pin.md5?:return facts
+        val valid=facts.optBoolean("providerRevisionVerified")&&facts.optBoolean("fullOriginalMd5Verified")&&
+            (facts.optBoolean("legacyDocumentStructureObserved")||facts.optBoolean("completeMidiEventFraming"))&&
+            NexusCorpusProtocol.sha.matches(sha)
+        if(!valid)return facts
+        val proofAt=actualReadAt?:facts.optLong("completeReadbackAt",0L)
+        if(proofAt<0||proofAt>System.currentTimeMillis())return facts
+        val checked=NexusCorpusProtocol.copy(facts).put("fullOriginalShaVerified",true)
+        checked.remove("cloudContentProofRetained")
+        try{
+            val registry=NexusRegistry(c)
+            val prior=registry.remote(account,pin.objectId)
+            if(prior!=null&&(prior.length!=pin.size||prior.sha256!=sha||prior.md5.isNotBlank()&&prior.md5!=md5))
+                return checked
+            if(prior==null||prior.path!=pin.path||!registry.hasVerifiedCloudLocation(prior)){
+                registry.registerVerifiedRemoteFromReadback(sha,account,pin.objectId,pin.path,pin.size,md5,
+                    FgTeraboxClient.mime(pin.path),pin.path.substringAfterLast('/'),proofAt)
+            }
+            registry.resolveCloudObjectRating(account,pin.objectId,pin.size,pin.modified,md5,sha)
+            return checked.put("cloudContentProofRetained",true)
+        }catch(failure:Exception){
+            if(Thread.currentThread().isInterrupted||failure is InterruptedIOException||failure is java.util.concurrent.CancellationException)throw failure
+            android.util.Log.w("NexusContainerEvidence","Exact structural evidence retained; Registry proof deferred",failure)
+            return checked
+        }
+    }
+
     /** Must be called only after the actual source is inspected and the
      * existing destination route is admitted. On cache hit the live revision
      * is still checked; the native parser need not reread unchanged metadata. */
@@ -120,7 +157,7 @@ internal object NexusNonvisualMediaObservation {
         require(supported(kind,extension)&&pin.md5!=null&&pin.size>0)
         live(provider,account,pin,stop)
         Store(c).use{store->
-            store.read(account,pin)?.let{return withTextEvidence(c,account,pin,it.body)}
+            store.read(account,pin)?.let{return withTextEvidence(c,account,pin,retainFullProof(c,account,pin,it.body,null))}
             val facts=JSONObject().put("schema",SCHEMA).put("providerRevisionVerified",true)
                 .put("fullOriginalShaVerified",false).put("embeddedAttributionVerified",false)
             when {
@@ -128,8 +165,14 @@ internal object NexusNonvisualMediaObservation {
                 kind=="midi"||extension in NexusOfficeContainerObservation.extensions->{
                     val uri=FgTeraboxDocumentsProvider.uriForAccountSelection(account,pin)
                     val observed=if(kind=="midi"){
-                        ParcelFileDescriptor.AutoCloseInputStream(descriptor(c,uri,pin.size)).use{input->
+                        // The MIDI grammar consumes the full file including
+                        // skipped chunks and exact EOF. Digest these bytes on
+                        // the same provider stream; no event list is retained.
+                        NexusLegacyContainerObservation.VerifiedInput(
+                            provider.openCompleteVerificationStream(pin.path,pin),pin.size,stop).use{input->
                             NexusMidiContainerObservation.inspect(input,pin.size,stop)
+                                .put("observedOriginalSha256",input.finish(checkNotNull(pin.md5)))
+                                .put("fullOriginalMd5Verified",true)
                         }
                     }else descriptor(c,uri,pin.size).use{fd->
                         NexusOfficeContainerObservation.inspect(c,fd,pin.size,extension,stop)
@@ -172,8 +215,11 @@ internal object NexusNonvisualMediaObservation {
                 }
             }
             live(provider,account,pin,stop)
-            store.write(account,pin,facts)
-            return withTextEvidence(c,account,pin,facts)
+            val observedAt=System.currentTimeMillis()
+            if(facts.optBoolean("fullOriginalMd5Verified"))facts.put("completeReadbackAt",observedAt)
+            val retained=retainFullProof(c,account,pin,facts,observedAt)
+            store.write(account,pin,retained)
+            return withTextEvidence(c,account,pin,retained)
         }
     }
 

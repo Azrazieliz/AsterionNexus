@@ -9,6 +9,33 @@ use sha2::{Digest,Sha256};
 #[path="knowledge_observation_set.rs"]mod observations;
 #[path="knowledge_scene_language.rs"]mod scene_language;
 use observations::Mask;
+/// Exact document reader. The visitor always receives complete UTF-8 lines
+/// (including their original terminator) with absolute byte offsets. A
+/// successful scan certifies the complete original before its results may
+/// become source evidence. Text and physical-file routes use identical
+/// lexical, scene, semantic and contextual mechanisms.
+pub(crate) struct WrittenScan{pub(crate) root:String,pub(crate) bytes:u64}
+pub(crate) trait WrittenReader{
+    fn count(&self)->usize;
+    fn scan(&mut self,i:usize,b:&mut Budget<'_>,visit:&mut dyn FnMut(&str,u64,&str,&mut Budget<'_>)->Result<()>)->Result<WrittenScan>;
+}
+pub(crate) struct InlineWritten<'a>(pub(crate) &'a [Value]);
+impl WrittenReader for InlineWritten<'_>{
+    fn count(&self)->usize{self.0.len()}
+    fn scan(&mut self,i:usize,b:&mut Budget<'_>,visit:&mut dyn FnMut(&str,u64,&str,&mut Budget<'_>)->Result<()>)->Result<WrittenScan>{
+        let row=self.0.get(i).ok_or("E_SCOPE: written source ordinal")?;
+        let text=row["text"].as_str().filter(|s|!s.trim().is_empty()).ok_or("E_TYPE: exact written original")?;
+        let sha=crate::operative::field(row,"sha256")?;
+        let mut offset=0u64;let mut full=Sha256::new();
+        for line in text.split_inclusive('\n'){
+            b.check()?;full.update(line.as_bytes());visit(sha,offset,line,b)?;
+            offset=offset.checked_add(line.len()as u64).ok_or("E_LIMIT: exact written offset")?;
+        }
+        if format!("{:x}",full.finalize())!=sha{return Err("E_INTEGRITY: exact written original changed".into())}
+        Ok(WrittenScan{root:sha.to_owned(),bytes:offset})
+    }
+}
+
 fn terms(text:&str)->BTreeSet<String>{
     text.split(|c:char|!c.is_alphanumeric()).filter(|s|(2..=48).contains(&s.len()))
         .map(str::to_lowercase).filter(|s|s.len()<=48).collect()
@@ -17,11 +44,12 @@ pub(crate) fn discover(rows:&Value,brief:&str,b:&mut Budget<'_>)->Result<Value>{
     if rows.is_null(){return Ok(Value::Null)}
     let originals=rows.as_array().ok_or("E_TYPE: written originals")?;
     if originals.is_empty(){return Ok(Value::Null)}
-    discover_loaded(originals.len(),brief,b,&mut |i,_|Ok(std::borrow::Cow::Borrowed(&originals[i])))
+    discover_loaded(brief,b,&mut InlineWritten(originals))
 }
-pub(crate) fn discover_loaded<'a>(document_count:usize,brief:&str,b:&mut Budget<'_>,load:&mut impl FnMut(usize,&mut Budget<'_>)->Result<std::borrow::Cow<'a,Value>>)->Result<Value>{
+pub(crate) fn discover_loaded(brief:&str,b:&mut Budget<'_>,load:&mut impl WrittenReader)->Result<Value>{
+    let document_count=load.count();
     if document_count==0{return Ok(Value::Null)}
-    let (hashes,vocabulary,document_terms)=observations::index(document_count,brief,b,load)?;
+    let (hashes,vocabulary,document_terms)=observations::index(brief,b,load)?;
     let n=document_count as u64;
     let rate=|premise:u64,outcome:u64|(outcome as f64+1.)/(premise as f64+2.);
     let sizes=vocabulary.iter().map(|(_,ids)|ids.len()as u64).collect::<Vec<_>>();
@@ -85,8 +113,8 @@ pub(crate) fn discover_loaded<'a>(document_count:usize,brief:&str,b:&mut Budget<
     }
     let examined=vocabulary.len();
     drop(vocabulary);drop(document_terms);
-    let geometry=spatial_loaded(document_count,b,load)?;
-    let semantic=crate::native_program::semantic_memory::from_written_loaded(document_count,b,load)?;
+    let geometry=spatial_loaded(b,load)?;
+    let semantic=crate::native_program::semantic_memory::from_written_loaded(b,load)?;
     Ok(json!({"geometry":geometry,"schema":observations::schema(document_count),"originals":hashes,"rules":rules,
         "semanticMemory":semantic["memory"],"semanticReasoning":semantic,
         "searched":count,"searchedTerms":examined,"omittedTerms":0,"canonical":false,"causality":"unknown"}))
@@ -337,9 +365,10 @@ impl Guidance{
 // scene. Infer conditional constraints only where all endpoints co-occur.
 // Missing endpoints are unknown, not negative observations.
 fn spatial(originals:&[Value],b:&mut Budget<'_>)->Result<Value>{
-    spatial_loaded(originals.len(),b,&mut |i,_|Ok(std::borrow::Cow::Borrowed(&originals[i])))
+    spatial_loaded(b,&mut InlineWritten(originals))
 }
-fn spatial_loaded<'a>(count:usize,b:&mut Budget<'_>,load:&mut impl FnMut(usize,&mut Budget<'_>)->Result<std::borrow::Cow<'a,Value>>)->Result<Value>{
+fn spatial_loaded(b:&mut Budget<'_>,load:&mut impl WrittenReader)->Result<Value>{
+    let count=load.count();
     type Edge=scene_language::Relation;
     let mut present=BTreeMap::<String,Mask>::new();
     let mut observations=BTreeMap::<Edge,Mask>::new();
@@ -357,9 +386,8 @@ fn spatial_loaded<'a>(count:usize,b:&mut Budget<'_>,load:&mut impl FnMut(usize,&
         Ok(())
     };
     for i in 0..count{
-        let row=load(i,b)?;
-        let text=row["text"].as_str().ok_or("E_TYPE: written observation")?;
-        for line in text.lines().map(str::trim) {
+        load.scan(i,b,&mut |_,_,line,b|{
+            let line=line.trim();
             if let Some(line)=line.strip_prefix("@scene "){
                 let fields=line.split_whitespace().take(4).collect::<Vec<_>>();
                 if fields.len()!=3||!matches!(fields[1],"above"|"left"|"touch"|"inside"|"larger"|"focus")||
@@ -379,7 +407,8 @@ fn spatial_loaded<'a>(count:usize,b:&mut Budget<'_>,load:&mut impl FnMut(usize,&
                     }
                 }
             }
-        }
+            Ok(())
+        })?;
     }
     let mut constraints=Vec::new();let mut unresolved=Vec::new();let absent=Mask::new(count);
     for ((a,op,z),mask) in &observations{

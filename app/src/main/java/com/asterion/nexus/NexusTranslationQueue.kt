@@ -319,7 +319,44 @@ class NexusTranslationQueue(context:Context){
     fun schedule(){NexusBookWake.TRANSLATION.request(app)}
     /** Recover only already admitted work after app/OS process restart.
      * User-paused, cancelled, and review-held jobs remain held. */
-    fun resumePersisted(){if(hasPending())schedule()}
+    fun resumePersisted(){
+        rearmLocalSources()
+        if(hasPending())schedule()
+    }
+
+    /** Called after an explicitly selected original becomes locally
+     * available. No network or media read is performed here; the worker
+     * reauthenticates bytes and exact selection before actual translation. */
+    internal fun sourceAvailableLocally(sha:String){
+        if(rearmLocalSources(sha)>0)schedule()
+    }
+
+    private fun rearmLocalSources(onlySha:String?=null):Int{
+        var changed=0;var after=""
+        DB(app).use{helper->
+            val db=helper.writableDatabase
+            while(true){
+                val filter=if(onlySha==null)"sha>?" else "sha=? AND sha>?"
+                val arguments=if(onlySha==null)arrayOf(after)else arrayOf(onlySha,after)
+                val page=db.rawQuery("SELECT sha,source_location,mime FROM jobs WHERE state='waiting_remote' "+
+                    "AND language IN ('ja','ko') AND $filter ORDER BY sha LIMIT 256",arguments).use{rows->
+                    buildList{while(rows.moveToNext())add(Triple(rows.getString(0),rows.getLong(1),rows.getString(2)))}
+                }
+                if(page.isEmpty())break
+                for((sha,location,mime)in page){
+                    after=sha
+                    val item=registry.findLocation(location,sha)?:continue
+                    if(item.mime!=mime||!NexusTranslationInput.locallyAvailable(registry,item))continue
+                    changed=Math.addExact(changed,db.update("jobs",ContentValues().apply{
+                        put("state","queued");putNull("error");putNull("run_token")
+                    },"sha=? AND source_location=? AND mime=? AND state='waiting_remote'",
+                        arrayOf(sha,location.toString(),mime)))
+                }
+                if(onlySha!=null)break
+            }
+        }
+        return changed
+    }
     data class ActivityEntry(val sha:String,val name:String,val language:String,val state:String,
         val next:Int,val total:Int,val detail:String,val location:Long=0L,val review:String="")
     /** A bounded view of the existing durable translation queue. */
@@ -1186,6 +1223,7 @@ class NexusTranslationQueue(context:Context){
         if(stop.get())return false
         if(!runLock.tryLock())return true
         try{
+            rearmLocalSources()
             // Same cooperative scheduling window as private book indexing.
             // Never interrupt a publication just because this deadline passed.
             val until=android.os.SystemClock.elapsedRealtime()+WINDOW_MS

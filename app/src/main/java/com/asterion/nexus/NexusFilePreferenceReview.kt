@@ -37,8 +37,23 @@ internal object NexusFilePreferenceReview {
             StandaloneRuntime.retainedPreferenceWork(c,s.sha)==null
         }.getOrDefault(false)
     private fun cloudSource(c:Context,account:String,objectId:Long,bytes:Long,md5:String,expectedModified:Long?=null,
-                            sha:String?=null,mime:String?=null):Source?{
-        val selected=FgTeraboxSearchIndex.currentExactObjectLocation(c,account,objectId,bytes,md5)?:return null
+                            sha:String?=null,mime:String?=null,liveFallback:Boolean=false,knownPath:String?=null):Source?{
+        val selected=FgTeraboxSearchIndex.currentExactObjectLocation(c,account,objectId,bytes,md5)?:run{
+            if(!liveFallback)return null
+            val candidate=FgTeraboxSearchIndex.ratingRevalidationCandidate(c,account,objectId,bytes,md5)
+            val path=candidate?.path?:knownPath?:return null
+            val client=FgTeraboxClient.forScope(c,account)
+            val actual=try{NexusCloudOperations.exactFileDetails(client,account,path)}catch(e:Exception){
+                if(Thread.currentThread().isInterrupted)throw e
+                return null
+            }
+            val modified=FgCloudRevision.fromProviderSeconds(FgCloudRevision.number(actual,"server_mtime",-1))
+            if(actual.optString("path")!=path||FgCloudRevision.number(actual,"isdir",-1)!=0L||
+                FgCloudRevision.number(actual,"fs_id",-1)!=objectId||FgCloudRevision.number(actual,"size",-1)!=bytes||modified<=0L||
+                FgCloudRevision.checksum(actual.optString("md5"))!=md5)return null
+            client.requireScope(account)
+            FgCloudRevision.Selection(path,objectId,bytes,modified,md5)
+        }
         if(expectedModified!=null&&selected.modified!=FgCloudRevision.canonicalMillis(expectedModified))return null
         val name=selected.path.substringAfterLast('/')
         return Source(sha,FgTeraboxDocumentsProvider.uriForAccountSelection(account,selected),
@@ -56,7 +71,7 @@ internal object NexusFilePreferenceReview {
                 // A private temporary upload source is not a Library location.
                 val item=registry.findSourceIdentity("cloud-verified",account,"terabox:$account:$id")?:continue
                 if(item.sha256!=sha||item.length!=bytes)continue
-                val selected=cloudSource(c,account,id,bytes,md5,sha=sha,mime=q.getString(5))
+                val selected=cloudSource(c,account,id,bytes,md5,sha=sha,mime=q.getString(5),liveFallback=automatic,knownPath=q.getString(2))
                 if(selected!=null)return selected
             }
         }
@@ -121,7 +136,7 @@ internal object NexusFilePreferenceReview {
     }
     private fun visible(row:Row,db:SQLiteDatabase)=db.rawQuery("SELECT 1 FROM dismissals WHERE k=? AND witness=?",
         arrayOf(row.key,row.witness)).use{!it.moveToFirst()}
-    fun page(c:Context,scopes:Set<String>,threshold:Int,after:String?,signal:CancellationSignal):Page{
+    fun page(c:Context,scopes:Set<String>,threshold:Int,after:String?,signal:CancellationSignal,automatic:Boolean=false):Page{
         require(PersonalRating.isScore(threshold))
         val registry=NexusRegistry(c);val rows=mutableListOf<Row>();var scanned=0
         Decisions(c).use{dismissed->registry.retainedResultIndex().use{h->
@@ -145,7 +160,7 @@ internal object NexusFilePreferenceReview {
                     buildList{while(q.moveToNext())add(q.getString(0))}}
                 for((index,sha) in keys.withIndex()){
                     signal.throwIfCanceled();scanned++
-                    if(shaPattern.matches(sha))add(sourceForSha(c,registry,db,sha,scopes,signal))
+                    if(shaPattern.matches(sha))add(sourceForSha(c,registry,db,sha,scopes,signal,automatic))
                     if(rows.size>=12)return Page(rows,if(index+1<keys.size||keys.size==64)"s:$sha"else "c:0",scanned)
                 }
                 if(keys.size==64)return Page(rows,"s:"+keys.last(),scanned)
@@ -164,7 +179,7 @@ internal object NexusFilePreferenceReview {
                     val account=q.getString(1);if(account !in scopes)continue
                     val remote=registry.remote(account,q.getLong(2))
                     val exactSha=remote?.takeIf{it.length==q.getLong(3)&&it.md5==q.getString(5)&&registry.hasVerifiedCloudLocation(it)}?.sha256
-                    val source=cloudSource(c,account,q.getLong(2),q.getLong(3),q.getString(5),q.getLong(4),exactSha)
+                    val source=cloudSource(c,account,q.getLong(2),q.getLong(3),q.getString(5),q.getLong(4),exactSha,liveFallback=automatic,knownPath=remote?.path)
                     // The SHA phase owns byte-verified works, except where
                     // the exact cloud-revision judgement has not yet joined
                     // the content authority. Its current decision is still
@@ -202,7 +217,8 @@ internal object NexusFilePreferenceReview {
                     require(remote!=null&&remote.sha256==old.sha&&remote.length==cloud.size&&remote.md5==cloud.md5&&
                         registry.hasVerifiedCloudLocation(remote)){"The exact original receipt changed"}
                 }
-                cloudSource(c,account,cloud.objectId,cloud.size,checkNotNull(cloud.md5),cloud.modified,old.sha,old.mime)
+                cloudSource(c,account,cloud.objectId,cloud.size,checkNotNull(cloud.md5),cloud.modified,old.sha,old.mime,
+                    liveFallback=live,knownPath=cloud.path)?:old.takeIf{respectDismissal&&!live}
             }else if(old.cloud==null&&old.sha!=null)sourceForSha(c,registry,h.readableDatabase,old.sha,scopes,signal)else null
         }?:error("The selected original is no longer available")
         require(source.uri==row.source.uri&&source.sha==row.source.sha&&source.mime==row.source.mime){"The selected original changed"}

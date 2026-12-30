@@ -14,7 +14,8 @@ import java.security.MessageDigest
 
 /** Source for both selecting Knowledge and training from Library. The page is
  * provider metadata, never a pixel source. A stage is private to the caller
- * and has no import, publication, catalogue or offline-pin side effects. */
+ * and has no import, publication or offline-pin side effects. A complete
+ * authenticated provider read can retain cloud-only integrity custody. */
 internal object NexusCloudOriginals {
     data class Entry(
         val name: String, val path: String, val directory: Boolean, val uri: Uri,
@@ -132,12 +133,13 @@ internal object NexusCloudOriginals {
         val reader = NexusVerifiedImageSource(context, client, selection)
         val scratch = File.createTempFile("verified-", ".part", dir)
         try {
-            fun transfer(complete:Boolean,parts:Boolean):String {
+            fun transfer(complete:Boolean,parts:Boolean):Pair<String,Boolean> {
                 val sha = MessageDigest.getInstance("SHA-256")
+                var remoteEof=false
                 scratch.outputStream().use { out ->
                     if (source.size > NexusPhoneBudget.spendable(dir))
                         throw IOException("Free space to read this original")
-                    reader.open(whole = complete, byParts = parts) { current() }.use { input ->
+                    reader.open(whole = complete, byParts = parts,verifiedRemoteEof={remoteEof=true}) { current() }.use { input ->
                         val buffer = ByteArray(256 * 1024)
                         var received=0L
                         while (true) {
@@ -153,7 +155,7 @@ internal object NexusCloudOriginals {
                     }
                     out.fd.sync()
                 }
-                return sha.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+                return sha.digest().joinToString("") { "%02x".format(it.toInt() and 255) } to remoteEof
             }
             val result = if(selection.hasChecksum &&
                 source.size<=com.openlocal.office.core.FgRounderOriginalPreviews.MAX_ORIGINAL_PREVIEW_BYTES) {
@@ -161,8 +163,27 @@ internal object NexusCloudOriginals {
             } else NexusCloudReadback.retryFresh(true,stop,{current()}){complete->transfer(complete,false)}
             active()
             check(scratch.length() == requested.size) { "Original size changed while staging" }
+            // The same successful stream supplied the staged SHA and the
+            // provider checksum/EOF proof. No second source read or local
+            // Registry original. A pinned local read may not create proof.
+            if(result.second&&selection.hasChecksum){
+                try{
+                    val registry=NexusRegistry(context)
+                    val revision=selection.qualifiedRevision()
+                    val prior=registry.remote(source.scope,revision.objectId)
+                    if(prior==null||prior.path!=revision.path||!registry.hasVerifiedCloudLocation(prior)){
+                        registry.registerVerifiedRemote(result.first,source.scope,revision.objectId,revision.path,
+                            revision.size,selection.md5,FgTeraboxClient.mime(revision.path),revision.path.substringAfterLast('/'))
+                    }
+                    registry.resolveCloudObjectRating(source.scope,revision.objectId,revision.size,revision.modified,selection.md5,result.first)
+                }catch(e:Exception){
+                    if(stop()||Thread.currentThread().isInterrupted||e is java.io.InterruptedIOException||e is java.util.concurrent.CancellationException)throw e
+                    android.util.Log.w("NexusCloudOriginals","Exact temporary read verified; Registry receipt deferred",e)
+                }
+            }
+            active()
             Os.link(scratch.path, File(dir, destination.name).path)
-            return result
+            return result.first
         } finally {
             scratch.delete()
         }

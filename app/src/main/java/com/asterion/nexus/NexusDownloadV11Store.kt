@@ -1893,8 +1893,9 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     }
     /** A local-only Books preparation candidate has every current original
      * durably staged. It is never a new retrieval request or a remote
-     * publication reservation. User-transfer and current-reference
-     * obligations cannot be converted to this ordinary local operation. */
+     * publication reservation. An exact complete explicit reservation may
+     * lend its existing nonce to the local operation without changing it.
+     * Current-reference-only and Control-only requests remain separate. */
     private fun exactStagedBook(db:SQLiteDatabase,id:String):Boolean=query(db,"""SELECT w.id FROM works w
         WHERE w.id=? AND w.module='Books' AND w.inventory=1 AND w.removed=0
         AND EXISTS(SELECT 1 FROM members m WHERE m.work_id=w.id AND m.active=1 AND m.removed=0)
@@ -1907,7 +1908,15 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     private fun stagedBookCandidates(offset:Int,includeDeferred:Boolean):List<String>{
         val now=System.currentTimeMillis()
         val sql="""SELECT w.id FROM works w WHERE w.module='Books' AND w.inventory=1 AND w.removed=0
-            AND NOT EXISTS(SELECT 1 FROM user_transfer_requests u WHERE u.work_id=w.id)
+            AND (NOT EXISTS(SELECT 1 FROM user_transfer_requests u WHERE u.work_id=w.id)
+                OR EXISTS(SELECT 1 FROM user_transfer_requests u WHERE u.work_id=w.id AND u.held=0
+                    AND u.revision=w.revision AND u.account=? AND u.account<>''
+                    AND NOT EXISTS(SELECT 1 FROM members m WHERE m.work_id=w.id AND m.active=1 AND
+                        NOT EXISTS(SELECT 1 FROM user_transfer_members um WHERE um.nonce=u.nonce
+                            AND um.member_id=m.id AND um.version=m.version))
+                    AND NOT EXISTS(SELECT 1 FROM user_transfer_members um WHERE um.nonce=u.nonce AND
+                        NOT EXISTS(SELECT 1 FROM members m WHERE m.work_id=w.id AND m.active=1 AND m.removed=0
+                            AND m.id=um.member_id AND m.version=um.version))))
             AND (w.explicit=1 OR w.auto_allowed=1 OR EXISTS(SELECT 1 FROM members m WHERE m.work_id=w.id AND m.active=1 AND m.explicit=1)
                 OR EXISTS(SELECT 1 FROM objective_works a JOIN objectives o ON o.id=a.objective_id
                     AND o.revision=a.objective_revision WHERE a.work_id=w.id AND o.enabled=1 AND o.action='maintain'))
@@ -1923,7 +1932,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             ORDER BY w.retry_at,w.changed,w.id LIMIT 32 OFFSET ?"""
         val db=readableDatabase
         val flag=if(includeDeferred)"1"else "0"
-        return query(db,sql,listOf(flag,now.toString(),now.toString(),flag,now.toString(),now.toString(),offset.toString())){it.s("id")}
+        return query(db,sql,listOf(currentBrowser(),flag,now.toString(),now.toString(),flag,now.toString(),now.toString(),offset.toString())){it.s("id")}
     }
     fun stagedBookSources(workId:String):Map<String,Stage> = query(readableDatabase,
         """SELECT s.member_id,s.path,s.bytes,s.sha FROM stages s JOIN members m ON m.work_id=s.work_id
@@ -1952,9 +1961,16 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             for(id in rows){
                 val work=work(id)?:continue
                 if(skip(work))continue
-                val projected=runCatching{updatePreference(work.id)}
+                val request=userTransfer(work.id)
+                // Keep the platform reservation and its cancellation
+                // fencing. No ordinary local worker may steal a UIDT,
+                // including a held request or a partial selection.
+                if(request!=null&&(request.account!=currentBrowser()||
+                        userTransferState(request)!=UserTransferState.READY))continue
+                val projected=if(request==null)runCatching{updatePreference(work.id)}else Result.success(false)
                 if(projected.getOrDefault(false))changed=true
-                val claim=tryClaim("Books",worker,leaseMs,work.id,projected.isSuccess,false,stagedBookOnly=true)
+                val claim=tryClaim("Books",if(request==null)worker else "uidt:"+request.nonce,leaseMs,work.id,
+                    projected.isSuccess,false,request,stagedBookOnly=true)
                 if(claim!=null)return claim
             }
             if(changed){offset=0;continue}
@@ -2018,7 +2034,9 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                     !(ordinaryObjective&&(m.destinationModule?:w.module)!="Games")
             }
             val controlOnly=user==null&&control&&!w.explicit&&claimable.any{!current.getValue(it.id).explicit}
-            if(stagedBookOnly&&(user!=null||referenceOnly||controlOnly||claimable.size!=w.members.size||!exactStagedBook(db,w.id)))return@tx null
+            if(stagedBookOnly&&(referenceOnly||controlOnly||claimable.size!=w.members.size||!exactStagedBook(db,w.id)||
+                user!=null&&(user.account!=currentBrowser()||requested?.size!=w.members.size||
+                    claimable.any{m->requested?.get(m.id)!=current.getValue(m.id).version})))return@tx null
             val token=UUID.randomUUID().toString();val expiry=Math.addExact(now,leaseMs)
             db.insertOrThrow("claims",null,values("work_id" to w.id,"token" to token,"worker" to worker,
                 "module" to module,"revision" to revision,"expires" to expiry,"identity" to w.identity,"edition" to w.edition))

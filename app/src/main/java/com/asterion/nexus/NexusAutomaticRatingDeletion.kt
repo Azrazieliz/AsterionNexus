@@ -122,7 +122,7 @@ internal object NexusAutomaticRatingDeletion {
             if(!state.complete||!state.cloudComplete){
                 val historical=!state.complete
                 val after=if(historical)state.after else state.cloudAfter?:"c:0"
-                val page=NexusFilePreferenceReview.page(c,scopes,threshold,after,signal)
+                val page=NexusFilePreferenceReview.page(c,scopes,threshold,after,signal,automatic=true)
                 for(row in page.rows){
                     signal.throwIfCanceled();if(stop())return changed
                     if(row.source.cloud==null)continue

@@ -30,6 +30,11 @@ internal object NexusTranslationInput {
             registry.exactOfflinePin(item)?.takeIf{it.pinned && it.sha256==item.sha256 &&
                 it.length==item.length && it.account==item.accountKey} else null
 
+    /** Availability is only a wake-up hint. The worker must independently
+     * verify all exact bytes and the selected object's current custody. */
+    fun locallyAvailable(registry:NexusRegistry,item:NexusRegistry.Item):Boolean=
+        exactPin(registry,item)!=null||mayHold(item,registry.localPresent(item),registry.isPublicationStaging(item.sha256))
+
     fun selectedUri(app:Context,registry:NexusRegistry,item:NexusRegistry.Item)=
         NexusLibraryProvider.uriForCollection(app,item.sha256,item.locationId,exactPin(registry,item)!=null)
 

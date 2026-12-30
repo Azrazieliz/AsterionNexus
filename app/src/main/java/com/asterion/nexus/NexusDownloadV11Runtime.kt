@@ -1348,7 +1348,7 @@ internal object NexusDownloadV11Runtime {
                     val lost=AtomicBoolean(false)
                     val renewal=Executors.newSingleThreadScheduledExecutor()
                     val pulse=renewal.scheduleAtFixedRate({try{
-                        if(!store.refreshClaimAuthority(claim)||!store.renew(claim,LEASE_MS))lost.set(true)
+                        if((claim.userTransfer==null&&!store.refreshClaimAuthority(claim))||!store.renew(claim,LEASE_MS))lost.set(true)
                     }catch(_:Exception){lost.set(true)}},30,30,TimeUnit.SECONDS)
                     val nextClaimCheck=AtomicLong(0L)
                     val stop={
@@ -1359,7 +1359,7 @@ internal object NexusDownloadV11Runtime {
                     }
                     try{
                         NexusPublicationLock.withObjectLock(c.filesDir,"v11-work",digest(claim.work.id),stop){
-                            check(store.isCurrent(claim)&&store.refreshClaimAuthority(claim))
+                            check(store.isCurrent(claim)&&(claim.userTransfer!=null||store.refreshClaimAuthority(claim)))
                             prepareStagedBook(c,claim,store,stop);Unit
                         }
                         store.release(claim,0L,null)
@@ -1379,7 +1379,10 @@ internal object NexusDownloadV11Runtime {
     }
     private fun prepareStagedBook(c:Context,claim:NexusDownloadV11Store.Claim,store:NexusDownloadV11Store,stop:()->Boolean){
         val w=claim.work
-        require(w.module=="Books"&&w.completeInventory&&!claim.referenceOnly&&!claim.controlOnly&&claim.userTransfer==null)
+        require(w.module=="Books"&&w.completeInventory&&!claim.referenceOnly&&!claim.controlOnly)
+        if(claim.userTransfer!=null)require(store.userTransfer(w.id)?.let{
+            it.nonce==claim.userTransfer&&store.userTransferState(it)==NexusDownloadV11Store.UserTransferState.READY
+        }==true)
         NexusDownloadV11BookCoverage.requireCompleteComparison(w)
         val dir=workspace(c,w)
         val group=stagedBookGroup(c,w)

@@ -384,14 +384,11 @@ pub(crate) fn compose(sources:&Value,request:&Value,b:&mut Budget<'_>)->Result<V
 /// Source-authored typed observations in retained original text can seed
 /// operational Knowledge. Their exact original bytes remain the evidence;
 /// the annotation is attributed source content, never independent truth.
-pub(crate) fn from_written_loaded<'a>(count:usize,b:&mut Budget<'_>,load:&mut impl FnMut(usize,&mut Budget<'_>)->Result<std::borrow::Cow<'a,Value>>)->Result<Value>{
+pub(crate) fn from_written_loaded(b:&mut Budget<'_>,load:&mut impl crate::knowledge_relations::WrittenReader)->Result<Value>{
+    let count=load.count();
     let mut signatures=Map::new();let mut facts=Vec::new();let mut rules=Vec::new();let mut held=0;
     for i in 0..count{
-        let original=load(i,b)?;
-        let literal=original["text"].as_str().filter(|s|!s.is_empty()).ok_or("E_TYPE: exact written semantic original")?;
-        let root=text(&original,"sha256")?;let mut offset=0usize;
-        if format!("{:x}",Sha256::digest(literal.as_bytes()))!=root{return Err("E_INTEGRITY: written semantic source bytes changed".into());}
-        for line in literal.split_inclusive('\n'){
+        load.scan(i,b,&mut |root,offset,line,b|{
             b.charge(line.len()as u64+1,0)?;
             if let Some(serialized)=line.trim().strip_prefix("@semantic "){
                 let declaration:Value=serde_json::from_str(serialized)?;
@@ -404,13 +401,13 @@ pub(crate) fn from_written_loaded<'a>(count:usize,b:&mut Budget<'_>,load:&mut im
                         if !row.is_object(){return Err("E_TYPE: written semantic declaration record".into());}
                         let mut record=row.clone();record["id"]=json!(format!("{root}:{offset}:{key}:{index}"));
                         record["origin"]=json!(if record["origin"]=="hypothesis"{"hypothesis"}else{"source-assertion"});
-                        record["sources"]=json!([root,format!("{root}:utf8-bytes:{offset}:{}",offset+line.len())]);
+                        record["sources"]=json!([root,format!("{root}:utf8-bytes:{offset}:{}",offset.checked_add(line.len()as u64).ok_or("E_LIMIT: written semantic span")?)]);
                         account(&record,&mut held,b)?;destination.push(record);
                     }}else if !declaration[key].is_null(){return Err("E_TYPE: written semantic facts or rules".into());}
                 }
             }
-            offset=offset.checked_add(line.len()).ok_or("E_LIMIT: written semantic span")?;
-        }
+            Ok(())
+        })?;
     }
     if signatures.is_empty()&&facts.is_empty()&&rules.is_empty(){return Ok(Value::Null);}
     reason(&Value::Null,&json!({"signatures":signatures,"addFacts":facts,"addRules":rules}),b)

@@ -643,7 +643,11 @@ object NexusCloudOperations {
         }
         fun retain(sha:String):NexusRegistry.Item {
             confirm()
-            return registry.adoptOfflinePin(title,mime,remote.bytes,sha,approval){current()}
+            val item=registry.adoptOfflinePin(title,mime,remote.bytes,sha,approval){current()}
+            runCatching{NexusTranslationQueue(context).sourceAvailableLocally(sha)}.onFailure{
+                android.util.Log.w("NexusTranslation","Local original retained; translation wake deferred",it)
+            }
+            return item
         }
         // An existing independently verified remote proof can save the network
         // trip, but the result must still create this object's exact local

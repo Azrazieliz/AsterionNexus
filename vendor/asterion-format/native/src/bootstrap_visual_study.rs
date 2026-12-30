@@ -79,32 +79,52 @@ fn written_input(q:&Value,creator:&std::path::Path,b:&mut Budget<'_>)->Result<(V
     if sources.is_empty(){return Err("E_TYPE: empty held written source study".into())}
     Ok((hydrated,sources))
 }
-// Load exactly one checked original for a complete local analytic pass.
-// The native signature and page roots refer to the same immutable source;
-// every reread independently verifies that exact whole-original digest.
-fn read_written_document(source:&WrittenSource,b:&mut Budget<'_>)->Result<Value>{
-    use std::io::Read;
-    let bytes=source.descriptor["bytes"].as_u64().filter(|v|*v>0&&*v<=b.limits.memory_bytes/4)
-        .ok_or("E_RESOURCE_EXHAUSTED: one exact written source workspace")?;
-    if !std::fs::symlink_metadata(&source.path)?.file_type().is_file()||source.path.canonicalize()?!=source.path{
-        return Err("E_PATH: held written original changed".into())
+// The staged source may exceed the live native memory grant. Read only
+// complete UTF-8 lines, never the entire document. The longest genuinely
+// indivisible typed declaration/prose line still needs a live workspace;
+// the total document length is constrained only by physical read/work.
+struct FileWritten<'a>{sources:&'a [&'a WrittenSource]}
+impl crate::knowledge_relations::WrittenReader for FileWritten<'_>{
+    fn count(&self)->usize{self.sources.len()}
+    fn scan(&mut self,i:usize,b:&mut Budget<'_>,visit:&mut dyn FnMut(&str,u64,&str,&mut Budget<'_>)->Result<()>)->Result<crate::knowledge_relations::WrittenScan>{
+        use std::io::{BufRead,BufReader};
+        let source=self.sources.get(i).ok_or("E_SCOPE: exact written source ordinal")?;
+        let bytes=source.descriptor["bytes"].as_u64().filter(|v|*v>0).ok_or("E_TYPE: exact written source extent")?;
+        let sha=nonempty(&source.descriptor,"sha256")?;
+        if !std::fs::symlink_metadata(&source.path)?.file_type().is_file()||source.path.canonicalize()?!=source.path{
+            return Err("E_PATH: held written original changed".into())
+        }
+        let file=std::fs::File::open(&source.path)?;let before=file.metadata()?;
+        if before.len()!=bytes{return Err("E_INTEGRITY: held written source extent".into())}
+        let capacity=65536usize.min(usize::try_from(b.limits.memory_bytes/32)?.max(1));
+        let mut reader=BufReader::with_capacity(capacity,file);let mut hash=Sha256::new();
+        let mut line=Vec::new();let mut consumed=0u64;let mut start=0u64;let mut nonblank=false;
+        loop{
+            b.check()?;
+            let block=reader.fill_buf()?;
+            if block.is_empty(){break}
+            let end=block.iter().position(|ch|*ch==b'\n').map_or(block.len(),|n|n+1);
+            let newline=block[end-1]==b'\n';
+            if (line.len() as u64).checked_add(end as u64).is_none_or(|n|n>b.limits.memory_bytes/8){
+                return Err("E_RESOURCE_EXHAUSTED: one complete written line workspace".into())
+            }
+            consumed=consumed.checked_add(end as u64).filter(|n|*n<=bytes).ok_or("E_INTEGRITY: held source byte coverage")?;
+            b.charge(end as u64*8,end as u64)?;hash.update(&block[..end]);
+            line.try_reserve(end)?;line.extend_from_slice(&block[..end]);reader.consume(end);
+            if newline{
+                let text=std::str::from_utf8(&line)?;nonblank|=!text.trim().is_empty();
+                visit(sha,start,text,b)?;start=consumed;line.clear();
+            }
+        }
+        if !line.is_empty(){
+            let text=std::str::from_utf8(&line)?;nonblank|=!text.trim().is_empty();
+            visit(sha,start,text,b)?;start=consumed;
+        }
+        let after=reader.get_ref().metadata()?;
+        if !nonblank||consumed!=bytes||start!=bytes||after.len()!=bytes||before.modified()?!=after.modified()?||
+            format!("{:x}",hash.finalize())!=sha{return Err("E_INTEGRITY: complete exact written source scan".into())}
+        Ok(crate::knowledge_relations::WrittenScan{root:sha.to_owned(),bytes})
     }
-    let mut file=std::fs::File::open(&source.path)?;
-    if file.metadata()?.len()!=bytes{return Err("E_INTEGRITY: held written source extent".into())}
-    let mut raw=Vec::new();raw.try_reserve_exact(usize::try_from(bytes)?)?;let mut hash=Sha256::new();
-    let mut block=vec![0;WRITTEN_PAGE.min(bytes as usize)];let mut at=0u64;
-    while at<bytes{
-        b.check()?;let n=usize::try_from((bytes-at).min(WRITTEN_PAGE as u64))?;
-        b.charge(n as u64*8,n as u64)?;file.read_exact(&mut block[..n])?;
-        hash.update(&block[..n]);raw.extend_from_slice(&block[..n]);at+=n as u64;
-    }
-    let mut extra=[0];if file.read(&mut extra)?!=0||file.metadata()?.len()!=bytes||
-        format!("{:x}",hash.finalize())!=nonempty(&source.descriptor,"sha256")?{
-        return Err("E_INTEGRITY: held written source changed during analysis".into())
-    }
-    let text=String::from_utf8(raw)?;
-    if text.trim().is_empty(){return Err("E_TYPE: nonempty exact UTF-8 study original".into())}
-    Ok(json!({"sha256":source.descriptor["sha256"],"text":text}))
 }
 fn written_output(em:&mut Emitter<'_>,sources:&[WrittenSource],role:&str,evidence:&mut BTreeSet<String>,b:&mut Budget<'_>)->Result<Value>{
     let mut rows=Vec::new();
@@ -1531,8 +1551,7 @@ impl NativeSession{
         }
         let paged_writing=held_sources.as_ref().map(|(_,sources)|sources.iter().filter(|s|s.role=="written").collect::<Vec<_>>()).unwrap_or_default();
         let mut relations=if paged_writing.is_empty(){crate::knowledge_relations::discover(&q["written"],brief,b)?}
-            else{crate::knowledge_relations::discover_loaded(paged_writing.len(),brief,b,&mut |i,b|
-                read_written_document(paged_writing[i],b).map(std::borrow::Cow::Owned))?};
+            else{crate::knowledge_relations::discover_loaded(brief,b,&mut FileWritten{sources:&paged_writing})?};
         if !relations.is_null()&&!matches!(profile,"K01"|"K02"|"K03"){
             return Err("E_TYPE: unsupported written study role".into())
         }
@@ -1555,13 +1574,13 @@ impl NativeSession{
             // as these projections. Exclude authored directives and record
             // the runner-up. A positive margin conveys no identity authority.
             for (i,document) in q["written"].as_array().into_iter().flatten().enumerate().filter(|_|!independent){
-                let held=if paged_writing.is_empty(){std::borrow::Cow::Borrowed(document)}
-                    else{std::borrow::Cow::Owned(read_written_document(paged_writing[i],b)?)};
-                let link=survey.compare(&held,&rows[..train],limit,b,|part,b|{
+                let encode=|part:&str,b:&mut Budget<'_>|{
                     let goal=self.invoke_metered(&json!({"operation":context,"inputs":{"text":part}}),b,cancel.clone())?;
                     let tokens=goal["result"]["tokenCount"].as_u64().ok_or("E_INTEGRITY: written observation tokens")?;
                     mean_feature(&goal["result"]["context"],Some(usize::try_from(tokens)?),b)
-                })?;
+                };
+                let link=if paged_writing.is_empty(){survey.compare(document,&rows[..train],limit,b,encode)?}
+                    else{survey.compare_loaded(i,&mut FileWritten{sources:&paged_writing},&rows[..train],limit,b,encode)?};
                 if let Some(link)=link{links.push(link);}
             }
             let control=if ordinary_theme{

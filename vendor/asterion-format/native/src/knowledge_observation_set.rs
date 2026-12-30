@@ -74,25 +74,41 @@ fn metered_terms(text:&str,prose_only:bool,held:u64,b:&mut Budget<'_>)->Result<B
 /// with the same normalized prose cannot create another independent vote by
 /// changing punctuation or adding a machine declaration. A directive-only
 /// document contributes to its own typed mechanism but never suggests prose.
-pub(super) fn index<'a>(count:usize,brief:&str,b:&mut Budget<'_>,load:&mut impl FnMut(usize,&mut Budget<'_>)->Result<std::borrow::Cow<'a,Value>>)->Result<(Vec<String>,Vec<(String,Vec<usize>)>,Vec<Vec<usize>>)>{
+pub(super) fn index(brief:&str,b:&mut Budget<'_>,load:&mut impl WrittenReader)->Result<(Vec<String>,Vec<(String,Vec<usize>)>,Vec<Vec<usize>>)>{
+    let count=load.count();
     let mut roots=BTreeSet::new();let mut documents=BTreeSet::new();
     let mut postings=BTreeMap::<String,Vec<usize>>::new();
     let mut hashes=Vec::new();
     let mut held=(count as u64).checked_mul(768).ok_or("E_LIMIT: observation root count")?;
     for i in 0..count{
-        let row=load(i,b)?;
-        let text=row["text"].as_str().filter(|s|!s.trim().is_empty()).ok_or("E_TYPE: written original")?;
-        let length=text.len()as u64;
-        b.charge(length.checked_mul(128).ok_or("E_LIMIT: lexical scan work")?,0)?;
-        let root=format!("{:x}",Sha256::digest(text.as_bytes()));
-        let words=metered_terms(text,true,held,b)?;
+        let mut words=BTreeSet::new();let mut fallback=BTreeSet::new();let mut scratch=0u64;
+        let scan=load.scan(i,b,&mut |_,_,line,b|{
+            b.charge((line.len()as u64).checked_mul(128).ok_or("E_LIMIT: lexical scan work")?,0)?;
+            let directive=line.trim_start().starts_with('@');
+            if directive&&!words.is_empty(){return Ok(())}
+            for token in line.split(|c:char|!c.is_alphanumeric()).filter(|s|(2..=48).contains(&s.len())){
+                b.check()?;let term=token.to_lowercase();if term.len()>48{continue}
+                if !directive&&words.is_empty()&&!fallback.is_empty(){
+                    fallback.clear();scratch=0;
+                }
+                let destination=if directive{&mut fallback}else{&mut words};
+                if destination.contains(&term){continue}
+                scratch=scratch.checked_add(384+term.len()as u64).ok_or("E_LIMIT: lexical scratch")?;
+                if held.checked_add(scratch).is_none_or(|n|n>b.limits.memory_bytes/8){
+                    return Err("E_RESOURCE_EXHAUSTED: distinct lexical frontier".into())
+                }
+                destination.insert(term);
+            }
+            Ok(())
+        })?;
+        let root=scan.root;
         let mut fingerprint=Sha256::new();
-        let fallback=if words.is_empty(){Some(metered_terms(text,false,held,b)?)}else{None};
+        let fallback=if words.is_empty(){Some(fallback)}else{None};
         fingerprint.update([u8::from(fallback.is_some())]);
         for term in fallback.as_ref().unwrap_or(&words){
             fingerprint.update((term.len()as u64).to_le_bytes());fingerprint.update(term.as_bytes());
         }
-        if root!=row["sha256"]||!roots.insert(root.clone())||!documents.insert(fingerprint.finalize()){
+        if !roots.insert(root.clone())||!documents.insert(fingerprint.finalize()){
             return Err("E_EVIDENCE: repeated, equivalent or altered written observations".into())
         }
         hashes.push(root);

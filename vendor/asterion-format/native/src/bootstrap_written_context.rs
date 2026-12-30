@@ -39,22 +39,24 @@ impl Survey{
             "identityVerified":false,"wholeDocumentJointContext":false})
     }
     pub(super) fn compare(&mut self,document:&Value,images:&[Study],limit:usize,b:&mut Budget<'_>,
+                          encode:impl FnMut(&str,&mut Budget<'_>)->Result<Vec<f64>>)->Result<Option<Value>>{
+        self.compare_loaded(0,&mut crate::knowledge_relations::InlineWritten(std::slice::from_ref(document)),images,limit,b,encode)
+    }
+    pub(super) fn compare_loaded(&mut self,index:usize,source:&mut impl crate::knowledge_relations::WrittenReader,images:&[Study],limit:usize,b:&mut Budget<'_>,
                           mut encode:impl FnMut(&str,&mut Budget<'_>)->Result<Vec<f64>>)->Result<Option<Value>>{
-        let text=nonempty(document,"text")?;
         if images.len()<2{return Err("E_EVIDENCE: context affinity needs competing teaching images".into())}
         let mut totals=vec![Score::default();images.len()];
         let mut ranked=Vec::with_capacity(images.len());
-        let mut start=0usize;let mut measured=0u64;let mut decisive=0u64;let mut windows=0u64;
-        let mut first=None;let mut last=[0usize;2];
+        let mut measured=0u64;let mut decisive=0u64;let mut windows=0u64;
+        let mut first=None;let mut last=[0u64;2];
         let mut digest=Sha256::new();digest.update(b"asterion.observed-context-utf8-ranges/1");
-        for line in text.split_inclusive('\n'){
-            let offset=start;start+=line.len();
+        let scan=source.scan(index,b,&mut |_,offset,line,b|{
             b.charge(line.len()as u64+1,0)?;
-            if line.trim().is_empty()||line.trim_start().starts_with('@'){continue}
+            if line.trim().is_empty()||line.trim_start().starts_with('@'){return Ok(())}
             let mut at=0;
             while at<line.len(){
                 let bytes=window(&line[at..],limit)?;
-                let range=[offset+at,offset+at+bytes];
+                let range=[offset.checked_add(at as u64).ok_or("E_LIMIT: context offset")?,offset.checked_add(at as u64).and_then(|n|n.checked_add(bytes as u64)).ok_or("E_LIMIT: context extent")?];
                 let part=&line[at..at+bytes];at+=bytes;
                 b.charge(bytes as u64*4+256,0)?;
                 if part.trim().is_empty(){continue}
@@ -76,8 +78,9 @@ impl Survey{
                 digest.update(part.as_bytes());
                 first.get_or_insert(range);last=range;windows+=1;measured+=bytes as u64;
             }
-        }
-        self.documents+=1;self.windows+=windows;self.bytes+=measured;self.excluded+=text.len()as u64-measured;
+            Ok(())
+        })?;
+        self.documents+=1;self.windows+=windows;self.bytes+=measured;self.excluded+=scan.bytes-measured;
         let Some(first)=first else{self.empty+=1;return Ok(None)};
         ranked.clear();
         for (i,score) in totals.iter().enumerate(){ranked.push((score.sum/measured as f64,i));}
@@ -87,7 +90,7 @@ impl Survey{
         if best<=0.||best<=second||support<=decisive-support{
             self.unresolved+=1;return Ok(None)
         }
-        let mut link=json!({"document":document["sha256"],"image":images[index].root,
+        let mut link=json!({"document":scan.root,"image":images[index].root,
             "alternative":images[alternative].root,"cosine":best,"margin":best-second,
             "identityVerified":false,"measuredWindows":windows,"observedUtf8Bytes":measured,
             "supportingBytes":support,"competingBytes":decisive-support,"unresolvedBytes":measured-decisive,
@@ -113,13 +116,13 @@ mod tests{
         let mut b=Budget::new(operative::Limits::default(),&cancel);
         let mut survey=Survey::default();let mut seen=String::new();
         let text="@scene hidden left label\nleft\n星星星星星星星星星星";
-        let link=survey.compare(&json!({"sha256":"document","text":text}),&images,7,&mut b,|part,_|{
+        let link=survey.compare(&json!({"sha256":format!("{:x}",Sha256::digest(text.as_bytes())),"text":text}),&images,7,&mut b,|part,_|{
             seen.push_str(part);Ok(if part.starts_with("left"){vec![1.,0.]}else{vec![0.,1.]})
         })?.ok_or("expected complete comparison")?;
         assert_eq!(seen,"left\n星星星星星星星星星星");
         assert_eq!(link["image"],"right");assert_eq!(link["competingBytes"],5);
         assert_eq!(link["supportingBytes"],30);assert!(link["utf8Range"].is_null());
-        let tie=survey.compare(&json!({"sha256":"other","text":"a\nb\n"}),&images,7,&mut b,
+        let tie=survey.compare(&json!({"sha256":format!("{:x}",Sha256::digest(b"a\nb\n")),"text":"a\nb\n"}),&images,7,&mut b,
             |part,_|Ok(if part.starts_with('a'){vec![1.,0.]}else{vec![0.,1.]}))?;
         assert!(tie.is_none());assert_eq!(survey.coverage()["unresolved"],1);
         Ok(())

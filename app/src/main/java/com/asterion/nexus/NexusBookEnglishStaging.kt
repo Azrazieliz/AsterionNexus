@@ -501,10 +501,12 @@ internal object NexusBookEnglishStaging {
                     val readable=when(extension){
                         "opf"->stack.lastOrNull()?.name in setOf("title","description","subject")
                         "ncx"->stack.lastOrNull()?.name=="text"&&stack.any{it.name=="navlabel"||it.name=="doctitle"}
+                        "svg"->stack.none{it.name in setOf("script","style","metadata")}&&
+                            stack.any{it.name in setOf("title","desc","text","tspan","textpath")}
                         else->stack.none{it.name in setOf("script","style","code","rt","rp")}
                     }
                     if(readable){
-                        val label=stack.lastOrNull()?.name in setOf("title","subject","h1","h2","h3","h4","h5","h6")||
+                        val label=stack.lastOrNull()?.name in setOf("title","desc","subject","h1","h2","h3","h4","h5","h6")||
                             stack.any{it.name in setOf("nav","navlabel","doctitle","cite","abbr","dfn","var","kbd","samp")}
                         if(unreadable(value)||NexusTranslationQueue.hasCjk(value)||foreignLetterRun(value))
                             throw Incomplete("Readable untranslated or unsupported-language text remains in the proposed English edition")
@@ -675,6 +677,43 @@ internal object NexusBookEnglishStaging {
                 writer?.text(value)
                 return
             }
+            if(extension=="svg"){
+                // Only descriptive title/desc wording is freely replaceable.
+                // Visible positioned text requires a genuinely supported visual
+                // lettering/layout adapter; it cannot be switched to new
+                // glyphs by an accessibility metadata transform.
+                val supported=owner?.excluded!=true&&stack.none{it.local=="metadata"}
+                val description=supported&&stack.any{it.local in setOf("title","desc")}
+                val visible=supported&&stack.any{it.local in setOf("text","tspan","textpath")}
+                if(description){
+                    field("svg-reading-description")
+                    val script=NexusTranslationQueue.scriptEvidence(text)
+                    if(script.mixed)throw Incomplete("A readable SVG description combines incompatible source scripts")
+                    script.language?.let(scripts::add)
+                    val literalOrdinal=occurrence++
+                    val actual=if(passages!=null)englishAttribute(text,owner?.language,edition,attestedEdition,passages,
+                        "svg-description:"+path+":"+literalOrdinal)else text
+                    // Reopening must recover the exact planned literal,
+                    // not merely a shape with a text slot at this position.
+                    attrSource.observe(literalOrdinal,"urn:nexus:svg-description","#text",text)
+                    attrOutput.observe(literalOrdinal,"urn:nexus:svg-description","#text",actual)
+                    if(actual!=text)changed=true
+                    writer?.text(actual)
+                }else{
+                    field("protected");field(text)
+                    if(visible){
+                        val script=NexusTranslationQueue.scriptEvidence(text)
+                        script.language?.let(scripts::add)
+                        if(passages!=null){
+                            if(NexusTranslationQueue.hasCjk(text)||foreignLetterRun(text))
+                                throw Incomplete("Visible SVG lettering requires a layout-preserving translator")
+                            passages.preserve(text,owner?.language,attestedEdition,isolatedAtom=true)
+                        }
+                    }
+                    writer?.text(text)
+                }
+                return
+            }
             val readable=when(extension){
                 "opf"->owner?.local in setOf("title","description","subject")
                 "ncx"->owner?.local=="text"&&stack.any{it.local in setOf("navlabel","doctitle")}
@@ -792,6 +831,7 @@ internal object NexusBookEnglishStaging {
                             val scopedLanguage=when(extension){
                                 "opf"->name.lowercase(Locale.ROOT) in setOf("package","metadata","title","description","subject")
                                 "ncx"->name.lowercase(Locale.ROOT) in setOf("ncx","navmap","navpoint","navlabel","doctitle","text")
+                                "svg"->stack.none{it.local in setOf("metadata","script","style")}
                                 else->true
                             }
                             val value=if((scopedLanguage||translatedAttribute)&&(passages!=null||transform!=null)&&k=="lang"&&(n.isBlank()||n=="http://www.w3.org/XML/1998/namespace")&&
@@ -887,7 +927,9 @@ internal object NexusBookEnglishStaging {
                 var readable=0L
                 for(i in 0 until plan.count){
                     active(stop);val entry=plan.part(i);val sha=archive.proveOne(entry){stop()}
-                    val observed=if(entry.length()<=2L*1024*1024)
+                    val observed=if(entry.path().substringAfterLast('.').equals("svg",true))
+                        exactEpubInput(archive,entry,sha,stop).use{streamedEnglish(it,entry.originalPath(),stop)}
+                    else if(entry.length()<=2L*1024*1024)
                         markup(strictUtf8(pagedMarkupBytes(archive,entry,sha,stop)),entry.originalPath(),"en",null,stop).bodyLatin.toLong()
                     else exactEpubInput(archive,entry,sha,stop).use{streamedEnglish(it,entry.originalPath(),stop)}
                     if(i<plan.spineCount)readable=Math.addExact(readable,observed)
@@ -1007,65 +1049,11 @@ internal object NexusBookEnglishStaging {
             }
             return
         }
-        if(extension!="svg"){
-            // The current technical XML/JSON contract checks the complete
-            // literal source for unresolved CJK, not the syntax as prose.
-            pagedScalars(session,entry,sha,stop,::checkCjkResource)
-            return
-        }
-        if(entry.length()<=2L*1024*1024){
-            val data=strictUtf8(pagedMarkupBytes(session,entry,sha,stop))
-            if(NexusTranslationQueue.hasCjk(data))throw Incomplete("Original-language wording remains in an EPUB SVG resource")
-            val svg=Jsoup.parse(data,"",Parser.xmlParser())
-            for(node in svg.getAllElements().filter{NexusEpubReadback.local(it) in setOf("text","title","desc")}){
-                active(stop)
-                val value=node.wholeText()
-                val inline=generateSequence(node){it.parent()}.mapNotNull{it.attr("xml:lang").ifBlank{it.attr("lang")}.takeIf(String::isNotBlank)}.firstOrNull()
-                if(unreadable(value)||NexusTranslationQueue.hasCjk(value)||foreignLetterRun(value))
-                    throw Incomplete("Unsupported readable SVG source wording")
-                passages.preserve(value,inline,edition,NexusEpubReadback.local(node)=="title")
-            }
-            return
-        }
-        // All original SVG bytes retain the previous CJK rejection rule.
-        // Independently parse actual visible text/title/description elements
-        // in a second exact stream without retaining geometry in heap.
+        // Technical XML/JSON remains an exact source resource. The
+        // dedicated SVG reading route is handled with the complete markup
+        // roster above, not by scanning geometry/IDs as foreign prose.
+        check(extension!="svg"){"SVG requires the complete reading markup plan"}
         pagedScalars(session,entry,sha,stop,::checkCjkResource)
-        data class Scope(val name:String,val language:String?)
-        data class Capture(val depth:Int,val name:String,val language:String?,val value:StringBuilder=StringBuilder())
-        val stack=ArrayList<Scope>();val captured=ArrayList<Capture>()
-        pagedXml(session,entry,stop,expectedSha=sha){parser,event->
-            when(event){
-                org.xmlpull.v1.XmlPullParser.START_TAG->{
-                    val name=parser.name.lowercase(Locale.ROOT)
-                    val inline=(parser.getAttributeValue("http://www.w3.org/XML/1998/namespace","lang")
-                        ?:parser.getAttributeValue("","lang"))?.takeIf{it.isNotBlank()}?:stack.lastOrNull()?.language
-                    stack.add(Scope(name,inline))
-                    if(name in setOf("text","title","desc"))captured.add(Capture(parser.depth,name,inline))
-                }
-                org.xmlpull.v1.XmlPullParser.TEXT,org.xmlpull.v1.XmlPullParser.CDSECT,org.xmlpull.v1.XmlPullParser.ENTITY_REF->{
-                    val value=parser.text?:throw Incomplete("Unresolved readable SVG entity")
-                    for(node in captured){
-                        val vm=Runtime.getRuntime()
-                        if((node.value.length.toLong()+value.length)*4L>vm.maxMemory()-(vm.totalMemory()-vm.freeMemory()))
-                            throw Pending("Waiting for one complete SVG text occurrence's working memory")
-                        node.value.append(value)
-                    }
-                }
-                org.xmlpull.v1.XmlPullParser.END_TAG->{
-                    if(captured.lastOrNull()?.depth==parser.depth){
-                        val node=captured.removeAt(captured.lastIndex)
-                        val value=node.value.toString()
-                        if(unreadable(value)||NexusTranslationQueue.hasCjk(value)||foreignLetterRun(value))
-                            throw Incomplete("Unsupported readable SVG source wording")
-                        passages.preserve(value,node.language,edition,node.name=="title")
-                    }
-                    if(stack.isEmpty()||stack.removeAt(stack.lastIndex).name!=parser.name.lowercase(Locale.ROOT))
-                        throw Incomplete("Malformed SVG reading structure")
-                }
-            }
-        }
-        if(stack.isNotEmpty()||captured.isNotEmpty())throw Incomplete("Incomplete SVG reading structure")
     }
 
     /** A generated multipage reader can attest a language only through the
@@ -1438,7 +1426,37 @@ internal object NexusBookEnglishStaging {
                             val sha=archive.proveOne(entry){stop()}
                             var proof:JSONObject?=null
                             var count=0L
-                            if(memberEdition=="en"&&entry.length()>2L*1024*1024){
+                            if(name.substringAfterLast('.').equals("svg",true)){
+                                // Always stream complete XML, including original
+                                // geometry and all ID/URI/reference literals. No
+                                // resource-size cutoff and no silent CJK filter on
+                                // technical identifiers or metadata.
+                                val first=exactEpubInput(archive,entry,sha,stop).use{streamingXhtml(it,null,name,memberEdition,null,stop)}
+                                val actualLanguage=if(memberEdition==null||memberEdition=="en")first.languages.singleOrNull()?:memberEdition else memberEdition
+                                var transformed:StreamMarkup?=null
+                                val length=NexusTranslationCheckpoint.writeBlock(work,part){out->
+                                    val guarded=object:FilterOutputStream(out){
+                                        var remaining=NexusPhoneBudget.spendable(work)
+                                        override fun write(bytes:ByteArray,offset:Int,count:Int){
+                                            active(stop);if(count>remaining||remaining<=0)throw Pending("Waiting for private SVG translation workspace")
+                                            this.out.write(bytes,offset,count);remaining-=count
+                                        }
+                                        override fun write(value:Int){write(byteArrayOf(value.toByte()),0,1)}
+                                    }
+                                    transformed=exactEpubInput(archive,entry,sha,stop).use{
+                                        streamingXhtml(it,guarded,name,actualLanguage,passages,stop,attestedEdition=memberEdition)
+                                    }
+                                }
+                                val actual=checkNotNull(transformed);val file=File(work,"part-"+index)
+                                val reopened=file.inputStream().use{streamingXhtml(it,null,name,"en",null,stop)}
+                                if(actual.shape!=first.shape||reopened.shape!=first.shape||actual.sourceAttributes!=first.sourceAttributes||
+                                    reopened.sourceAttributes!=actual.outputAttributes)
+                                    throw Incomplete("The translated SVG changed source geometry, references or exact attribute wording")
+                                file.inputStream().use{streamedEnglish(it,name,stop)}
+                                proof=if(actual.changed)map(name,sha,entry.length(),name,hash(file,stop),length)
+                                    else map(name,sha,entry.length(),name,sha,entry.length())
+                            }
+                            if(proof==null&&memberEdition=="en"&&entry.length()>2L*1024*1024){
                                 val localAuthority=NexusEnglishAuthority.Ledger(passages.authority.approved,passages.authority.verifier)
                                 val observed=try{exactEpubInput(archive,entry,sha,stop).use{streamedEnglish(it,name,stop,localAuthority,memberEdition)}}
                                     catch(e:Incomplete){null}
@@ -1504,7 +1522,7 @@ internal object NexusBookEnglishStaging {
                         if(plan.partForArchive(i)!=null)continue
                         val entry=roster.file(i);val name=entry.originalPath()
                         val extension=entry.path().substringAfterLast('.').lowercase(Locale.ROOT)
-                        if(extension !in setOf("txt","md","xml","json","svg")||entry.path().startsWith("META-INF/")||
+                        if(extension !in setOf("txt","md","xml","json")||entry.path().startsWith("META-INF/")||
                             entry.path().endsWith("/META-INF/container.xml"))continue
                         val expected=binding(entry,i,"resource-stream-v2")
                         val checkpoint=File(work,"epub-resource-"+i+".json")
