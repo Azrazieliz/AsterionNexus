@@ -183,7 +183,7 @@ fn aliases(payload:&Value)->Result<BTreeSet<Alias>>{
     let loc=payload["locale"].as_str().unwrap_or("und");let scope=payload["scope"].as_str().unwrap_or("");
     if !locale(loc)||scope.len()>256||scope.contains('\0'){return Err("E_TYPE: canonical name scope/locale".into());}
     let mut result=BTreeSet::from([Alias{text:name.into(),locale:loc.into(),scope:scope.into()}]);
-    let values=payload["aliases"].as_array().filter(|a|a.len()<=MAX_LINKS).ok_or("E_TYPE: canonical aliases")?;
+    let values=payload["aliases"].as_array().ok_or("E_TYPE: canonical aliases")?;
     for value in values{
         let alias=if let Some(text)=value.as_str(){Alias{text:text.into(),locale:loc.into(),scope:scope.into()}}
             else{serde_json::from_value::<Alias>(value.clone())?};
@@ -1008,9 +1008,10 @@ pub(crate) fn maintain(writer:&mut Writer,baseline:&BTreeMap<String,Digest>,root
                 if !found{return Err("E_UNAVAILABLE: retained canonical revision not found".into());}
             }
             validate_record(&def,&next,namespace)?;
+            let retained_aliases=aliases(&old["payload"])?;
             for alias in aliases(&next["payload"])?{
                 let mut owners=catalog.resolve(&store,&def.code,&alias.text,&alias.locale,&alias.scope,cancel)?;owners.remove(&reference.canonical_id);
-                if !owners.is_empty()&&action["allowAmbiguousAliases"]!=true&&!aliases(&old["payload"])?.contains(&alias){return Err("E_CONFLICT: canonical alias belongs to another identity".into());}
+                if !owners.is_empty()&&action["allowAmbiguousAliases"]!=true&&!retained_aliases.contains(&alias){return Err("E_CONFLICT: canonical alias belongs to another identity".into());}
             }
             catalog.validate_links(&store,taxonomy,&next,false,&store.budget)?;
             let previous=ChunkRef::from_chunk(&store.get(hash)?);
@@ -1088,7 +1089,7 @@ fn conversation_schema(reader:&Reader,q:&Value,lease:&operative::leases::Lease,n
     for row in rows{
         if row["state"]!="active"{continue;}
         let code=operative::field(row,"canonicalNamespace")?;
-        let mut fields=json!({"canonicalName":text_schema(2048),"aliases":{"type":"array","maxItems":64,"items":text_schema(2048)}});
+        let mut fields=json!({"canonicalName":text_schema(2048),"aliases":{"type":"array","items":text_schema(2048)}});
         if code!="SE"||row["definition"].get("relationships").is_some(){
             let def:Definition=serde_json::from_value(row["definition"].clone())?;
             if code=="SE"{def.validate_series()?;}else{def.validate()?;fields["locale"]=text_schema(64);fields["scope"]=json!({"type":"string","maxLength":256});}

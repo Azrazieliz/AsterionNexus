@@ -54,16 +54,17 @@ internal object NexusAutomaticRatingDeletion {
     private data class Frontier(val basis:String,val after:String?,val complete:Boolean,val cloudClock:Long,
                                 val cloudAfter:String?,val cloudComplete:Boolean,val cloudChecked:Long)
     private val hash=Regex("[0-9a-f]{64}")
+    @JvmStatic fun nudge(c:Context){
+        if(c.applicationContext is android.app.Application)runCatching{NexusInitiativeWorker.nudge(c,"rating-removal")}
+    }
     fun enqueue(c:Context,sha:String){
         if(!hash.matches(sha))return
         Store(c).use{h->h.writableDatabase.execSQL("INSERT OR REPLACE INTO pending(sha,retry_after) VALUES(?,0)",arrayOf(sha))}
-        NexusInitiativeWorker.nudge(c,"rating-removal")
+        nudge(c)
     }
     private fun frontier(db:SQLiteDatabase):Frontier=db.rawQuery("SELECT basis,after_key,complete,cloud_clock,cloud_after,cloud_complete,cloud_checked FROM frontier WHERE slot=1",null).use{q->
         check(q.moveToFirst());Frontier(q.getString(0),q.getString(1),q.getInt(2)!=0,q.getLong(3),q.getString(4),q.getInt(5)!=0,q.getLong(6))}
-    private fun clock(c:Context):Long=NexusRegistry(c).retainedResultIndex().use{h->
-        h.readableDatabase.rawQuery("SELECT COALESCE(MAX(updated_at),0) FROM cloud_object_ratings",null).use{q->q.moveToFirst();q.getLong(0)}}
-    /** Automatic source custody is only the canonical cloud Library. A
+        /** Automatic source custody is only the canonical cloud Library. A
      * caller-owned device original, explicit offline pin, executable/
      * Knowledge package or independently active processing reference is
      * never a substitute deletion target. */
@@ -102,7 +103,7 @@ internal object NexusAutomaticRatingDeletion {
         if(accounts.isEmpty())return false
         val scopes=accounts.mapTo(linkedSetOf()){it.scope}
         val threshold=PersonalRatingReviewThreshold.read(c)
-        val basis="$threshold:"+NexusPersonalUnderstanding.PREDICTION_GENERATION
+        val basis="$threshold:"+NexusPersonalUnderstanding.PREDICTION_GENERATION+":exact-cloud-dirty/1"
         var changed=false
         for(account in accounts){
             if(stop())return changed
@@ -113,10 +114,19 @@ internal object NexusAutomaticRatingDeletion {
             val current=frontier(db)
             if(current.basis!=basis)db.execSQL("""UPDATE frontier SET basis=?,after_key=NULL,complete=0,cloud_after=NULL,
                 cloud_complete=0,cloud_clock=-1 WHERE slot=1""",arrayOf(basis))
-            val cloudClock=clock(c)
-            val f=frontier(db)
-            if(f.cloudClock!=cloudClock||f.cloudComplete&&System.currentTimeMillis()-f.cloudChecked>=24L*60*60*1000){
-                db.execSQL("UPDATE frontier SET cloud_clock=?,cloud_after=NULL,cloud_complete=0 WHERE slot=1",arrayOf(cloudClock))
+            // Transfer transactionally captured exact Registry changes to
+            // the local retry ledger before acknowledging their sequence.
+            // Registry replay after a crash is idempotent; a newer event
+            // cannot be acknowledged by an older worker.
+            val registry=NexusRegistry(c)
+            for(event in registry.dueCloudRatingPolicyDirty(System.currentTimeMillis(),64)){
+                signal.throwIfCanceled();if(stop())return changed
+                if(event.md5.matches(Regex("[0-9a-f]{32}"))){
+                    db.execSQL("""INSERT OR REPLACE INTO pending_cloud(account,object_id,bytes,modified,md5,retry_after)
+                        VALUES(?,?,?,?,?,0)""",arrayOf(event.account,event.fsId,event.bytes,event.modified,event.md5))
+                }
+                registry.ackCloudRatingPolicyDirty(event.sequence)
+                changed=true
             }
             val pending=db.rawQuery("SELECT sequence,sha,attempts FROM pending WHERE retry_after<=? ORDER BY sequence LIMIT 6",
                 arrayOf(System.currentTimeMillis().toString())).use{q->buildList{while(q.moveToNext())add(Candidate(q.getLong(0),q.getString(1),q.getInt(2)))}}
@@ -196,8 +206,8 @@ internal object NexusAutomaticRatingDeletion {
                     val finished=page.next==null||page.next.startsWith("c:")
                     db.execSQL("UPDATE frontier SET after_key=?,complete=? WHERE slot=1 AND basis=?",
                         arrayOf(if(finished)null else page.next,if(finished)1 else 0,basis))
-                }else db.execSQL("UPDATE frontier SET cloud_after=?,cloud_complete=?,cloud_checked=? WHERE slot=1 AND cloud_clock=?",
-                    arrayOf(page.next,if(page.next==null)1 else 0,System.currentTimeMillis(),cloudClock))
+                }else db.execSQL("UPDATE frontier SET cloud_after=?,cloud_complete=?,cloud_checked=? WHERE slot=1 AND basis=?",
+                    arrayOf(page.next,if(page.next==null)1 else 0,System.currentTimeMillis(),basis))
                 changed=true
             }
         }

@@ -25,7 +25,7 @@ public final class NexusRegistry {
     public static boolean cloudOutputKind(String kind){return CLOUD_OUTPUTS.contains(kind);}
 
     private static final class Database extends SQLiteOpenHelper {
-        Database(Context app){super(app,DB_NAME,null,29);setWriteAheadLoggingEnabled(true);}
+        Database(Context app){super(app,DB_NAME,null,30);setWriteAheadLoggingEnabled(true);}
         @Override public void onConfigure(SQLiteDatabase db){
             super.onConfigure(db);db.setForeignKeyConstraintsEnabled(true);
             db.setCustomScalarFunction("nexus_fold_name",FgFilenameSearch::fold);
@@ -38,7 +38,7 @@ public final class NexusRegistry {
             }
             if(!db.isReadOnly()&&!sourceLinks)db.execSQL("CREATE TABLE IF NOT EXISTS acquisition_sources(source_key TEXT NOT NULL CHECK(length(source_key)=64),location_id INTEGER NOT NULL REFERENCES locations(id) ON DELETE CASCADE,sha256 TEXT NOT NULL CHECK(length(sha256)=64),PRIMARY KEY(source_key,location_id))");
             if(!db.isReadOnly())db.execSQL("CREATE TABLE IF NOT EXISTS cloud_object_ratings(account TEXT NOT NULL,fs_id INTEGER NOT NULL,bytes INTEGER NOT NULL,modified INTEGER NOT NULL,md5 TEXT NOT NULL,score INTEGER NOT NULL CHECK(score BETWEEN -101 AND 100),updated_at INTEGER NOT NULL,PRIMARY KEY(account,fs_id,bytes,modified,md5))");
-            if(!db.isReadOnly())createPreferenceEvidence(db);
+            if(!db.isReadOnly()){createPreferenceEvidence(db);createCloudRatingPolicyDirty(db);}
             if(!db.isReadOnly()&&!NexusCollectionRevision.installed(db)){
                 db.beginTransactionNonExclusive();
                 try{
@@ -82,7 +82,7 @@ public final class NexusRegistry {
             db.execSQL("CREATE INDEX idx_nexus_library_names ON locations(display_name COLLATE NOCASE)");
             db.execSQL("CREATE INDEX idx_nexus_library_sources ON locations(source_kind,account_key)");
             db.execSQL("CREATE TABLE jobs(job_key TEXT PRIMARY KEY,stage TEXT NOT NULL,received INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,error_code TEXT)");
-            createFileRatings(db);createRemoteLocations(db);createCollections(db);createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);createCloudProgress(db);createOrganizationReview(db);createCleanupAttempts(db);createGalleryRoutes(db);createDeviceProgress(db);createDeviceContentProofs(db);createPreferenceEvidence(db);createPdfSourceReceipts(db);NexusRelationRevision.install(db);NexusRegistryInventoryRevision.install(db);NexusCorpusProofRevision.install(db);createRecognitionReviews(db);
+            createFileRatings(db);createRemoteLocations(db);createCollections(db);createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);createCloudProgress(db);createOrganizationReview(db);createCleanupAttempts(db);createGalleryRoutes(db);createDeviceProgress(db);createDeviceContentProofs(db);createPreferenceEvidence(db);createPdfSourceReceipts(db);NexusRelationRevision.install(db);NexusRegistryInventoryRevision.install(db);NexusCorpusProofRevision.install(db);createRecognitionReviews(db);createCloudRatingPolicyDirty(db);
         }
         private void createRecognitionReviews(SQLiteDatabase db){
             // Owner observations only, never a new taxonomy, canonical
@@ -206,8 +206,9 @@ public final class NexusRegistry {
             db.execSQL("CREATE TABLE IF NOT EXISTS local_evictions(sha256 TEXT PRIMARY KEY REFERENCES originals(sha256),account TEXT NOT NULL,fs_id INTEGER NOT NULL,remote_md5 TEXT NOT NULL,bytes INTEGER NOT NULL,verified_at INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('PREPARED','EVICTED')))");
         }
         @Override public void onUpgrade(SQLiteDatabase db,int old,int current){
-            if(old<1||current!=29||old>=current)throw new IllegalStateException("Unsupported Nexus registry migration");
-            if(old==28){resetObsoleteRatings(db);return;}
+            if(old<1||current!=30||old>=current)throw new IllegalStateException("Unsupported Nexus registry migration");
+            if(old==29){createCloudRatingPolicyDirty(db);return;}
+            if(old==28){resetObsoleteRatings(db);createCloudRatingPolicyDirty(db);return;}
             if(old==1)createFileRatings(db);
             if(old<3)createRemoteLocations(db);
             else db.execSQL("CREATE INDEX IF NOT EXISTS idx_content_relation_source ON content_relations(source_sha,output_sha)");
@@ -225,11 +226,17 @@ public final class NexusRegistry {
                 "JOIN publication_staging s ON s.sha256=l.sha256 WHERE l.source_kind IN ("+CLOUD_OUTPUT_SQL+") "+
                 "AND NOT EXISTS(SELECT 1 FROM local_evictions e WHERE e.sha256=l.sha256 AND e.state='EVICTED')");
             resetObsoleteRatings(db);
+            createCloudRatingPolicyDirty(db);
         }
         /** One versioned, transactional reset: no old label is reinterpreted
          * as a signed appreciation. Preserve exact originals, memberships,
          * reading progress and other factual evidence. */
         private void resetObsoleteRatings(SQLiteDatabase db){
+            // Any incomplete additive policy ledger from a previously
+            // interrupted legacy upgrade cannot become signed evidence.
+            for(String trigger:new String[]{"cloud_rating_policy_proof_insert","cloud_rating_policy_proof_update","cloud_rating_policy_rating_insert","cloud_rating_policy_rating_update","cloud_rating_policy_rating_delete"})
+                db.execSQL("DROP TRIGGER IF EXISTS "+trigger);
+            db.execSQL("DROP TABLE IF EXISTS cloud_rating_policy_dirty");
             for(String table:new String[]{"file_ratings","cloud_object_ratings","preference_owner_events","preference_cloud_owner_events"})
                 db.execSQL("DROP TABLE IF EXISTS "+table);
             createFileRatings(db);
@@ -247,6 +254,46 @@ public final class NexusRegistry {
             db.execSQL("UPDATE preference_library_candidates SET score=NULL,estimate_json=NULL,uncertain=1,dependency_revision=-1");
             NexusCollectionRevision.install(db);
             db.execSQL("UPDATE collection_view_revision SET revision=revision+1 WHERE id=1");
+        }
+        /** Exact pre-SHA rating changes are transactional work, not a
+         * reason to rescan the entire historical rating table. A later
+         * event replaces only the same five-field revision with a new
+         * sequence; a racing old acknowledgement cannot consume it.
+         * Initial policy/migration coverage remains the worker's keyset. */
+        private void createCloudRatingPolicyDirty(SQLiteDatabase db){
+            db.execSQL("CREATE TABLE IF NOT EXISTS cloud_object_ratings(account TEXT NOT NULL,fs_id INTEGER NOT NULL,bytes INTEGER NOT NULL,modified INTEGER NOT NULL,md5 TEXT NOT NULL,score INTEGER NOT NULL CHECK(score BETWEEN -101 AND 100),updated_at INTEGER NOT NULL,PRIMARY KEY(account,fs_id,bytes,modified,md5))");
+            db.execSQL("CREATE TABLE IF NOT EXISTS cloud_rating_policy_dirty(sequence INTEGER PRIMARY KEY AUTOINCREMENT,account TEXT NOT NULL,fs_id INTEGER NOT NULL CHECK(fs_id>0),bytes INTEGER NOT NULL CHECK(bytes>0),modified INTEGER NOT NULL CHECK(modified>0),md5 TEXT NOT NULL,retry_after INTEGER NOT NULL DEFAULT 0,UNIQUE(account,fs_id,bytes,modified,md5))");
+            db.execSQL("CREATE INDEX IF NOT EXISTS cloud_rating_policy_due ON cloud_rating_policy_dirty(retry_after,sequence)");
+            String fields="account,fs_id,bytes,modified,md5";
+            String oldKey="account=OLD.account AND fs_id=OLD.fs_id AND bytes=OLD.bytes AND modified=OLD.modified AND md5=OLD.md5";
+            String newKey="account=NEW.account AND fs_id=NEW.fs_id AND bytes=NEW.bytes AND modified=NEW.modified AND md5=NEW.md5";
+            String oldValues="OLD.account,OLD.fs_id,OLD.bytes,OLD.modified,OLD.md5";
+            String newValues="NEW.account,NEW.fs_id,NEW.bytes,NEW.modified,NEW.md5";
+            String same="OLD.account IS NEW.account AND OLD.fs_id IS NEW.fs_id AND OLD.bytes IS NEW.bytes AND OLD.modified IS NEW.modified AND OLD.md5 IS NEW.md5";
+            db.execSQL("CREATE TRIGGER IF NOT EXISTS cloud_rating_policy_rating_insert AFTER INSERT ON cloud_object_ratings BEGIN "+
+                "DELETE FROM cloud_rating_policy_dirty WHERE "+newKey+"; INSERT INTO cloud_rating_policy_dirty("+fields+") VALUES("+newValues+"); END");
+            db.execSQL("CREATE TRIGGER IF NOT EXISTS cloud_rating_policy_rating_update AFTER UPDATE ON cloud_object_ratings "+
+                "WHEN NOT ("+same+") OR OLD.score IS NOT NEW.score OR OLD.updated_at IS NOT NEW.updated_at BEGIN "+
+                "DELETE FROM cloud_rating_policy_dirty WHERE "+oldKey+"; INSERT INTO cloud_rating_policy_dirty("+fields+") VALUES("+oldValues+"); "+
+                "DELETE FROM cloud_rating_policy_dirty WHERE "+newKey+"; INSERT INTO cloud_rating_policy_dirty("+fields+") VALUES("+newValues+"); END");
+            db.execSQL("CREATE TRIGGER IF NOT EXISTS cloud_rating_policy_rating_delete AFTER DELETE ON cloud_object_ratings BEGIN "+
+                "DELETE FROM cloud_rating_policy_dirty WHERE "+oldKey+"; INSERT INTO cloud_rating_policy_dirty("+fields+") VALUES("+oldValues+"); END");
+            // A proof arrival can enable resolution of an already rated
+            // exact revision. The proof table has no modification clock;
+            // nominate only existing rated matching content revisions for
+            // subsequent exact live revalidation, never manufacture a pin.
+            // Identical re-verification is not another dirty event.
+            String proofMatch="account=NEW.account AND fs_id=NEW.fs_id AND bytes=NEW.bytes AND md5=NEW.md5";
+            String affected="DELETE FROM cloud_rating_policy_dirty WHERE "+proofMatch+
+                " AND EXISTS(SELECT 1 FROM cloud_object_ratings r WHERE r.account=cloud_rating_policy_dirty.account AND r.fs_id=cloud_rating_policy_dirty.fs_id "+
+                "AND r.bytes=cloud_rating_policy_dirty.bytes AND r.modified=cloud_rating_policy_dirty.modified AND r.md5=cloud_rating_policy_dirty.md5); "+
+                "INSERT INTO cloud_rating_policy_dirty("+fields+") SELECT "+fields+" FROM cloud_object_ratings WHERE "+proofMatch+";";
+            db.execSQL("CREATE TRIGGER IF NOT EXISTS cloud_rating_policy_proof_insert BEFORE INSERT ON remote_content_proofs "+
+                "WHEN NOT EXISTS(SELECT 1 FROM remote_content_proofs p WHERE p.account=NEW.account AND p.fs_id=NEW.fs_id AND p.bytes=NEW.bytes "+
+                "AND p.sha256=NEW.sha256 AND p.md5=NEW.md5 AND (p.verified_at>0 OR NEW.verified_at=0)) BEGIN "+affected+" END");
+            db.execSQL("CREATE TRIGGER IF NOT EXISTS cloud_rating_policy_proof_update AFTER UPDATE OF sha256,bytes,md5,verified_at ON remote_content_proofs "+
+                "WHEN OLD.sha256 IS NOT NEW.sha256 OR OLD.bytes IS NOT NEW.bytes OR OLD.md5 IS NOT NEW.md5 OR (OLD.verified_at=0 AND NEW.verified_at>0) "+
+                "BEGIN "+affected+" END");
         }
         private void createPdfSourceReceipts(SQLiteDatabase db){
             // A converted edition does not invent a registered local copy
@@ -4464,6 +4511,46 @@ public final class NexusRegistry {
     private static void requireRatingIdentity(String sha){
         if(sha==null||!sha.matches("[0-9a-f]{64}"))throw new IllegalArgumentException("Verified content identity required");
     }
+    /** Bounded exact policy work page. The score itself must always be
+     * resolved against current authority, not inferred from this locator. */
+    public static final class CloudRatingPolicyDirty{
+        public final long sequence,fsId,bytes,modified,retryAfter;
+        public final String account,md5;
+        CloudRatingPolicyDirty(Cursor c){
+            sequence=c.getLong(0);account=c.getString(1);fsId=c.getLong(2);bytes=c.getLong(3);
+            modified=c.getLong(4);md5=c.getString(5);retryAfter=c.getLong(6);
+        }
+    }
+    public List<CloudRatingPolicyDirty> dueCloudRatingPolicyDirty(long now,int limit){
+        if(now<0||limit<=0)throw new IllegalArgumentException("Invalid rating policy work page");
+        Database helper=new Database(app);List<CloudRatingPolicyDirty> rows=new ArrayList<>();
+        try(Cursor c=helper.getReadableDatabase().rawQuery("SELECT sequence,account,fs_id,bytes,modified,md5,retry_after "+
+            "FROM cloud_rating_policy_dirty WHERE retry_after<=? ORDER BY retry_after,sequence LIMIT ?",new String[]{Long.toString(now),Integer.toString(limit)})){
+            while(c.moveToNext())rows.add(new CloudRatingPolicyDirty(c));return rows;
+        }finally{helper.close();}
+    }
+    /** Only this captured work sequence can be acknowledged or deferred. */
+    public boolean ackCloudRatingPolicyDirty(long sequence){
+        if(sequence<=0)throw new IllegalArgumentException("Invalid rating policy event");
+        Database helper=new Database(app);
+        try{return helper.getWritableDatabase().delete("cloud_rating_policy_dirty","sequence=?",new String[]{Long.toString(sequence)})==1;}
+        finally{helper.close();}
+    }
+    public boolean deferCloudRatingPolicyDirty(long sequence,long retryAfter){
+        if(sequence<=0||retryAfter<0)throw new IllegalArgumentException("Invalid rating policy retry");
+        Database helper=new Database(app);
+        try{
+            ContentValues values=new ContentValues();values.put("retry_after",retryAfter);
+            return helper.getWritableDatabase().update("cloud_rating_policy_dirty",values,"sequence=?",new String[]{Long.toString(sequence)})==1;
+        }finally{helper.close();}
+    }
+    public Long nextCloudRatingPolicyDirtyAt(){
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery("SELECT MIN(retry_after) FROM cloud_rating_policy_dirty",null)){
+            return c.moveToFirst()&&!c.isNull(0)?c.getLong(0):null;
+        }finally{helper.close();}
+    }
+
     /** A personal rating belongs to the exact observed cloud revision even
      * before its bytes have been acquired. It is not a content-digest proof. */
     Integer cloudObjectRating(String account,long fsId,long bytes,long modified,String md5){
@@ -4520,6 +4607,7 @@ public final class NexusRegistry {
             db.setTransactionSuccessful();
         }finally{db.endTransaction();helper.close();}
         NexusPreferenceEvidence.nudge(app);
+        NexusAutomaticRatingDeletion.nudge(app);
     }
     /** Only an independently verified digest can join this metadata to the
      * existing content rating. Preserve a newer rating of an identical copy. */

@@ -1724,7 +1724,7 @@ internal object NexusKnowledgeFiles {
                                 .put("motionCycle",!finite).put("motionEvidence",schema)
                         }else if(profile=="K06"){
                             val motion=comparison.getJSONObject("motion")
-                            row.put("clockHz",motion.getInt("clockHz")).put("motionFrames",motion.getJSONArray("phase").length())
+                            row.put("clockHz",motion.getInt("clockHz")).put("motionFrames",if(motion.has("phaseFrames"))motion.getInt("phaseFrames")else motion.getJSONArray("phase").length())
                                 .put("motionRegions",motion.optInt("regionMask",65535))
                                 .put("motionCycle",motion.optJSONObject("cycle")?.optBoolean("allDriversPeriodic")==true)
                             if(motion.optJSONObject("correspondence")?.optString("schema")==NexusOriginalMotionRasters.TRANSPORT)

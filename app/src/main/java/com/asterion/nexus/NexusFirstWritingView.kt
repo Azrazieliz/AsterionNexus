@@ -52,13 +52,15 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
     var composing by draft.editor
     var authored by draft.authored
     var reopened by draft.reopened
+    var course by draft.course
     var reviewedHashes by draft.reviewedHashes
     var limits by draft.limits
     var storageMiB by draft.storageMiB
     var limitsVisible by remember{mutableStateOf(false)}
-    val scopeLimits=limits.trim().ifBlank{
+    val plainLimits=limits.trim().ifBlank{
         if(integrated)"Use these four exact examples for private on-phone learning only. This consent does not allow evaluation, sharing or publication." else ""
     }
+    val scopeLimits=plainLimits+(course?.marker()?: "")
     var picking by draft.picking
     var consent by remember { mutableStateOf<WritingConsent?>(null) }
     var checked by remember { mutableStateOf<WritingReview?>(null) }
@@ -89,6 +91,7 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                     documents = documents.toMutableList().apply { set(role.ordinal, uri) }
                     authored = authored - role
                     reopened = null
+                    course = null
                     reviewedHashes = reviewedHashes - role
                     protect(uri)
                     error = ""
@@ -97,9 +100,10 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
         }
     }
 
-    fun selectAuthored(saved: List<NexusWrittenOriginal>) {
+    fun selectAuthored(saved: List<NexusWrittenOriginal>,page:NexusAuthoredWritingCourse.Selection?=null) {
         require(saved.size == Role.entries.size)
         documents = saved.map { it.uri }
+        course=page
         authored = Role.entries.associateWith { saved[it.ordinal] }
         reopened = null
         reviewedHashes = emptyMap()
@@ -110,13 +114,13 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
     val editor = composing
     if (editor != null) {
         NexusWritingComposer(editor, documents.filterNotNull()) { saved ->
-            if (saved.size == Role.entries.size) selectAuthored(saved)
+            if (saved.size == Role.entries.size) selectAuthored(saved,editor.course.value)
             composing = null
         }
         return
     }
 
-    fun reopenAuthored() {
+    fun reopenAuthored(at:Int?=null) {
         if (active != null || consent != null || picking != null || checked != null ||
             !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
         val signal = CancellationSignal()
@@ -125,11 +129,14 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
         error = ""
         scope.launch {
             try {
-                val saved = withContext(Dispatchers.IO) { NexusPrivateWritingOriginals.reopenLesson(app, signal) }
+                val (page,saved) = withContext(Dispatchers.IO) {
+                    val selected=if(at==null)NexusAuthoredWritingCourse.reopen(app,signal) else NexusAuthoredWritingCourse.select(app,at,signal)
+                    selected to (selected?.originals?:NexusPrivateWritingOriginals.reopenLesson(app, signal))
+                }
                 signal.throwIfCanceled()
                 if (active === signal) {
                     if (saved == null) error = "No private Writing examples have been saved in Nexus yet."
-                    else selectAuthored(saved)
+                    else selectAuthored(saved,page)
                 }
             } catch (cancel: CancellationException) { signal.cancel(); throw cancel }
             catch (_: Exception) {
@@ -158,6 +165,7 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                     authored=emptyMap()
                     reviewedHashes=Role.entries.associateWith{saved.hashes[it.ordinal]}
                     reopened=saved
+                    course=null
                     refs.forEach(protect)
                 }else if(active===lookup)error="No Writing selection has been reviewed and retained yet."
             }catch(cancel:CancellationException){lookup.cancel();throw cancel}
@@ -220,6 +228,7 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                                 " original changed. To review a different revision, select it explicitly.")
                         val source = Source(selection.job, selection.hashes.toList(), selection.records, selection.binding)
                         val retainedProgress=statusOf(source,signal)
+                        if(retainedProgress?.complete==true)NexusCreatorTraining.fullWritingStatus(app,source.job,signal)?.let{NexusAuthoredWritingCourse.terminal(app,selection,it,signal)}
                         var saved=true
                         if(integrated)try{NexusWritingReviewLocator.save(app,selection,signal)}
                         catch(cancelled:CancellationException){throw cancelled}
@@ -312,8 +321,15 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                         TextButton(enabled = idle && consent == null, onClick = ::reopenReview) {
                             Text("Reopen last reviewed Writing run")
                         }
-                        TextButton(enabled = idle && consent == null, onClick = ::reopenAuthored) {
+                        TextButton(enabled = idle && consent == null, onClick = {reopenAuthored()}) {
                             Text("Reopen saved Nexus examples")
+                        }
+                        course?.let{selected->
+                            Text("Saved course · page ${selected.page+1} of ${selected.pages} · aligned records ${selected.first+1}–${selected.end} of ${selected.total}",style=type.bodySmall)
+                            Row {
+                                TextButton(enabled=idle&&consent==null&&selected.page>0,onClick={reopenAuthored(selected.page-1)}){Text("Previous course page")}
+                                TextButton(enabled=idle&&consent==null&&selected.page+1<selected.pages,onClick={reopenAuthored(selected.page+1)}){Text("Next course page")}
+                            }
                         }
                         if(reopened!=null)Text("Selection restored. Review its original documents before continuing.",
                             style=type.bodySmall)
@@ -376,7 +392,7 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                         Text(when {
                             progress?.complete != true -> "Seven stages: plan, revise a plan, write, edit, repair, recover a plan from text and check continuity. This does not issue a file."
                             progress.candidate() == null -> "Training ended without a verified production source. This run cannot supply a first edition."
-                            else -> "Training finished. Check Results for preparation and trial status. A saved checkpoint does not establish independent qualification."
+                            else -> if((course?.pages?:0)>1) "This course page finished. Prepare and independently retain its edition before continuing to the next page. This is not completion or qualification of the whole course." else "Training finished. Check Results for preparation and trial status. A saved checkpoint does not establish independent qualification."
                         }, style = type.bodyMedium)
                         if (progress?.complete == true)
                             Button(enabled = idle, onClick = { exit(progress.candidate()) }) {

@@ -42,6 +42,7 @@ internal class NexusWritingDraft : androidx.lifecycle.ViewModel() {
     val editor = mutableStateOf<Editor?>(null)
     val authored = mutableStateOf<Map<Role, NexusWrittenOriginal>>(emptyMap())
     val reopened = mutableStateOf<NexusWritingReviewLocator.Saved?>(null)
+    val course = mutableStateOf<NexusAuthoredWritingCourse.Selection?>(null)
     val reviewedHashes = mutableStateOf<Map<Role, String>>(emptyMap())
     val limits = mutableStateOf("")
     val storageMiB = mutableStateOf((NexusCreatorSpans.LEGACY_BYTES / (1L shl 20)).toString())
@@ -51,6 +52,7 @@ internal class NexusWritingDraft : androidx.lifecycle.ViewModel() {
         val page = mutableIntStateOf(0)
         val reviewed = mutableStateOf<List<String>?>(null)
         val saved = mutableStateOf<List<NexusWrittenOriginal>>(emptyList())
+        val course = mutableStateOf<NexusAuthoredWritingCourse.Selection?>(null)
         val picking = mutableStateOf<Role?>(null)
     }
 }
@@ -69,6 +71,7 @@ internal fun NexusWritingComposer(
     var page by draft.page
     var reviewed by draft.reviewed
     var saved by draft.saved
+    var course by draft.course
     var picking by draft.picking
     var active by remember { mutableStateOf<CancellationSignal?>(null) }
     var problem by remember { mutableStateOf("") }
@@ -123,9 +126,9 @@ internal fun NexusWritingComposer(
         problem = ""
         scope.launch {
             try {
-                val originals = withContext(Dispatchers.IO) { NexusPrivateWritingOriginals.saveLesson(app, files, signal) }
+                val selected = withContext(Dispatchers.IO) { NexusAuthoredWritingCourse.save(app, files, signal) }
                 signal.throwIfCanceled()
-                if (active === signal && reviewed === files) saved = originals
+                if (active === signal && reviewed === files) { course=selected;saved=selected.originals }
             } catch (cancel: CancellationException) { signal.cancel(); throw cancel }
             catch (_: Exception) {
                 problem = if (signal.isCanceled) "Saving stopped. Any previously saved examples are still available."
@@ -168,7 +171,6 @@ internal fun NexusWritingComposer(
                 Text("Example " + (page + 1) + " of " + examples.size, style = MaterialTheme.typography.titleMedium)
                 val row = examples[page]
                 fun update(field: Int, value: String) {
-                    if (value.length > 512) return
                     examples = examples.toMutableList().apply {
                         set(page, get(page).toMutableList().apply { set(field, value) })
                     }
@@ -229,7 +231,7 @@ internal fun NexusWritingComposer(
                         catch (_: Exception) { picking = null; problem = "The system document picker is unavailable." }
                     }) { Text("Save " + next.title + " as a new text file") }
                 } else {
-                    Text("All four documents reopened with the exact text. Next, enter limits and approve inspection separately.")
+                    Text(if((course?.pages?:0)>1) "All aligned examples retained. This selects the first independently reviewable page; later saved pages remain available." else "All four documents reopened with the exact text. Next, enter limits and approve inspection separately.")
                     Button(onClick = { exit(saved) }) { Text("Select these originals") }
                 }
                 if (active != null) LinearProgressIndicator(Modifier.fillMaxWidth())

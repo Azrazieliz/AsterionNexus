@@ -644,7 +644,9 @@ internal object NexusBookEnglishStaging {
         fun field(text:String){val bytes=p.utf8(text);digest.update(p.utf8(bytes.size.toString()+":"));digest.update(bytes)}
         val extension=path.substringAfterLast('.').lowercase(Locale.ROOT)
         data class Scope(val local:String,val language:String?,val excluded:Boolean,val packageLanguage:Boolean,
-                         var languageTextSeen:Boolean=false,var readableNodes:Int=0,var uncertainAtom:String?=null)
+                         var languageTextSeen:Boolean=false,var readableNodes:Int=0,var uncertainAtom:String?=null,
+                         val svgFixedText:Boolean=false,var svgChild:Boolean=false,var svgTranslated:Boolean=false,
+                         val svgGeometrySafe:Boolean=true)
         val blockNames=setOf("p","li","dd","dt","td","th","blockquote","div","section","article","body",
             "h1","h2","h3","h4","h5","h6","title","text")
         val stack=ArrayList<Scope>();val scripts=linkedSetOf<String>()
@@ -653,6 +655,13 @@ internal object NexusBookEnglishStaging {
         var elementOrdinal=0L
         var phrase=expected?.invoke();var matched=0
         var declarations=0;var englishDeclarations=0
+        var svgStyles=false;var svgFixedTranslated=false
+        fun subdivideSvg(owner:Scope?){
+            if(extension=="svg"&&owner?.svgFixedText==true){
+                if(owner.svgTranslated)throw Incomplete("Positioned SVG lettering mixes independently laid out text runs")
+                owner.svgChild=true
+            }
+        }
         fun flush(){
             if(pending.isEmpty())return
             active(stop)
@@ -678,26 +687,36 @@ internal object NexusBookEnglishStaging {
                 return
             }
             if(extension=="svg"){
-                // Only descriptive title/desc wording is freely replaceable.
-                // Visible positioned text requires a genuinely supported visual
-                // lettering/layout adapter; it cannot be switched to new
-                // glyphs by an accessibility metadata transform.
+                // Descriptive title/desc wording is freely replaceable.
+                // Visible lettering is admitted only with its own explicit,
+                // preserved fixed layout witness; other cases cannot be
+                // switched to arbitrary glyphs as accessibility metadata.
+                if(owner?.local=="style"&&text.isNotBlank())svgStyles=true
                 val supported=owner?.excluded!=true&&stack.none{it.local=="metadata"}
                 val description=supported&&stack.any{it.local in setOf("title","desc")}
                 val visible=supported&&stack.any{it.local in setOf("text","tspan","textpath")}
-                if(description){
-                    field("svg-reading-description")
+                // A genuinely authored fixed advance can retain the exact
+                // drawing placement while replacing one simple horizontal
+                // text occurrence. Never invent a width, resize the artwork
+                // or assume transformed/nested positioning is equivalent.
+                val fixed=visible&&owner?.svgFixedText==true&&owner.svgChild==false&&
+                    text.none{it=='\r'||it=='\n'}
+                if(description||fixed){
+                    field(if(description)"svg-reading-description" else "svg-fixed-advance-text")
                     val script=NexusTranslationQueue.scriptEvidence(text)
                     if(script.mixed)throw Incomplete("A readable SVG description combines incompatible source scripts")
                     script.language?.let(scripts::add)
                     val literalOrdinal=occurrence++
+                    val kind=if(description)"svg-description" else "svg-fixed-advance"
                     val actual=if(passages!=null)englishAttribute(text,owner?.language,edition,attestedEdition,passages,
-                        "svg-description:"+path+":"+literalOrdinal)else text
+                        kind+":"+path+":"+literalOrdinal)else text
+                    if(fixed&&actual.any{it=='\r'||it=='\n'})
+                        throw Incomplete("A single authored SVG text advance cannot retain multiline wording")
                     // Reopening must recover the exact planned literal,
                     // not merely a shape with a text slot at this position.
-                    attrSource.observe(literalOrdinal,"urn:nexus:svg-description","#text",text)
-                    attrOutput.observe(literalOrdinal,"urn:nexus:svg-description","#text",actual)
-                    if(actual!=text)changed=true
+                    attrSource.observe(literalOrdinal,"urn:nexus:"+kind,"#text",text)
+                    attrOutput.observe(literalOrdinal,"urn:nexus:"+kind,"#text",actual)
+                    if(actual!=text){changed=true;if(fixed){checkNotNull(owner).svgTranslated=true;svgFixedTranslated=true}}
                     writer?.text(actual)
                 }else{
                     field("protected");field(text)
@@ -791,11 +810,31 @@ internal object NexusBookEnglishStaging {
                     val lang=attrs.firstOrNull{(n,k,_)->k=="lang"&&(n.isBlank()||n=="http://www.w3.org/XML/1998/namespace")}?.third
                     val parent=stack.lastOrNull()
                     if(parent?.packageLanguage==true)throw Incomplete("Nested EPUB package language declaration")
+                    subdivideSvg(parent)
+                    fun svgValue(key:String)=attrs.singleOrNull{it.first.isEmpty()&&it.second==key}?.third
+                    // A simple numeric viewport length, not a percentage,
+                    // em-based guess or per-glyph coordinate list.
+                    fun length(raw:String?,positive:Boolean=false):Boolean{
+                        if(raw==null||!Regex("[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?(?:px)?").matches(raw.trim()))return false
+                        val n=raw.trim().removeSuffix("px").toDoubleOrNull()?:return false
+                        return n.isFinite()&&(!positive||n>0.0)
+                    }
+                    val svgGeometrySafe=parent?.svgGeometrySafe!=false&&svgValue("style").isNullOrBlank()&&
+                        svgValue("direction") in setOf(null,"ltr")&&svgValue("writing-mode") in setOf(null,"lr","lr-tb","horizontal-tb")&&
+                        listOf("dx","dy","rotate","text-orientation","glyph-orientation-horizontal","glyph-orientation-vertical").none{svgValue(it)!=null}
+                    val fixedSvgText=extension=="svg"&&ns=="http://www.w3.org/2000/svg"&&name=="text"&&
+                        svgGeometrySafe&&parent?.excluded!=true&&stack.none{it.local in setOf("metadata","text","tspan","textpath")}&&
+                        svgValue("lengthAdjust")=="spacingAndGlyphs"&&length(svgValue("textLength"),true)&&
+                        length(svgValue("x"))&&length(svgValue("y"))&&length(svgValue("font-size"),true)&&
+                        listOf("dx","dy","rotate","text-orientation","glyph-orientation-horizontal","glyph-orientation-vertical")
+                            .none{svgValue(it)!=null}&&
+                        svgValue("direction") in setOf(null,"ltr")&&svgValue("writing-mode") in setOf(null,"lr","lr-tb","horizontal-tb")&&
+                        svgValue("style").isNullOrBlank()
                     val packageLanguage=extension=="opf"&&ns=="http://purl.org/dc/elements/1.1/"&&name=="language"&&
                         stack.any{it.local=="metadata"}
                     stack.add(Scope(name.lowercase(Locale.ROOT),lang?:parent?.language,
                         parent?.excluded==true||name.lowercase(Locale.ROOT) in setOf("script","style","code","rt","rp")||
-                            ordinary&&name.equals("pre",true),packageLanguage))
+                            ordinary&&name.equals("pre",true),packageLanguage,svgFixedText=fixedSvgText,svgGeometrySafe=svgGeometrySafe))
                     val attributeValues=HashMap<Pair<String,String>,String>()
                     val element=elementOrdinal++
                     val type=attrs.firstOrNull{it.first.isEmpty()&&it.second=="type"}?.third.orEmpty()
@@ -860,8 +899,12 @@ internal object NexusBookEnglishStaging {
                     if(pending.length>=64*1024&&stack.lastOrNull()?.excluded!=true&&
                         !Character.isHighSurrogate(pending.last()))flush()
                 }
-                org.xmlpull.v1.XmlPullParser.COMMENT->{flush();field("comment");field(parser.text.orEmpty());writer?.comment(parser.text.orEmpty())}
-                org.xmlpull.v1.XmlPullParser.PROCESSING_INSTRUCTION->{flush();field("pi");field(parser.text.orEmpty());writer?.processingInstruction(parser.text.orEmpty())}
+                org.xmlpull.v1.XmlPullParser.COMMENT->{flush();subdivideSvg(stack.lastOrNull());field("comment");field(parser.text.orEmpty());writer?.comment(parser.text.orEmpty())}
+                org.xmlpull.v1.XmlPullParser.PROCESSING_INSTRUCTION->{
+                    flush();subdivideSvg(stack.lastOrNull());val value=parser.text.orEmpty()
+                    if(extension=="svg"&&value.trimStart().startsWith("xml-stylesheet",true))svgStyles=true
+                    field("pi");field(value);writer?.processingInstruction(value)
+                }
                 org.xmlpull.v1.XmlPullParser.DOCDECL->{
                     flush();val text=parser.text.orEmpty()
                     if(text.contains('[')||text.contains("ENTITY",true))throw Incomplete("Unsupported entity declarations")
@@ -870,6 +913,8 @@ internal object NexusBookEnglishStaging {
                 org.xmlpull.v1.XmlPullParser.END_DOCUMENT->{
                     flush()
                     if(stack.isNotEmpty())throw Incomplete("Incomplete reading markup")
+                    if(svgFixedTranslated&&svgStyles)
+                        throw Incomplete("Positioned SVG lettering depends on unresolved stylesheet geometry")
                     context?.finish()
                     writer?.endDocument();writer?.flush()
                     check(phrase==null){"Some translated wording was not found in the reopened chapter"}
@@ -2349,7 +2394,7 @@ internal object NexusBookEnglishStaging {
         val source=original.canonicalFile;val root=stage.canonicalFile
         require(source==original.absoluteFile&&source.isFile&&source.length()>0&&root==stage.absoluteFile&&(root.isDirectory||root.mkdirs()||root.isDirectory))
         require(source!=root&&(mime in setOf(epub,"text/plain",zipMime,"application/vnd.comicbook+zip","application/x-cbz","application/x-zip-compressed")||mime=="application/pdf"&&pdfAdmission in setOf("illustrated","written")||
-            pdfAdmission=="standalone"&&mime in setOf("text/html","application/xhtml+xml",NexusStandaloneProse.DOCX,NexusStandaloneProse.ODT,NexusStandaloneProse.FB2)))
+            pdfAdmission=="standalone"&&mime in setOf("text/html","application/xhtml+xml",NexusStandaloneProse.DOCX,NexusStandaloneProse.ODT,NexusStandaloneProse.FB2,NexusStandaloneProse.MOBI)))
         val sourceLength=source.length();val sourceSha=hash(source,stop)
         val declared=language(declaredLanguage)
         val terms=NexusLoreStore(c).snapshot(sourceSha)
@@ -2387,7 +2432,7 @@ internal object NexusBookEnglishStaging {
             val edition=when(mime){epub->written(c,source,work,sourceSha,declared,terms,stop)
                 "text/plain"->plainText(c,source,work,sourceSha,declared,terms,stop)
                 "application/pdf"->if(pdfAdmission=="written")writtenPdf(c,source,work,sourceSha,declared,terms,stop) else illustratedPdf(c,source,work,sourceSha,declared,terms,stop)
-                "text/html","application/xhtml+xml",NexusStandaloneProse.DOCX,NexusStandaloneProse.ODT,NexusStandaloneProse.FB2->standaloneProse(c,source,work,sourceSha,declared,mime,terms,stop)
+                "text/html","application/xhtml+xml",NexusStandaloneProse.DOCX,NexusStandaloneProse.ODT,NexusStandaloneProse.FB2,NexusStandaloneProse.MOBI->standaloneProse(c,source,work,sourceSha,declared,mime,terms,stop)
                 else->comic(c,source,work,sourceSha,declared,terms,stop)}
             active(stop)
             if(source.length()!=sourceLength||hash(source,stop)!=sourceSha||NexusLoreStore(c).snapshot(sourceSha).policy!=terms.policy)
@@ -2399,7 +2444,7 @@ internal object NexusBookEnglishStaging {
             val outputLength=edition.file.length()
             val row=JSONObject().put("schema",SCHEMA).put("policy",POLICY).put("sourceSha256",sourceSha).put("sourceBytes",sourceLength)
                 .put("terms",terms.policy).put("outputSha256",outputHash).put("outputBytes",outputLength).put("mime",certifiedMime)
-                .put("readerUnits",edition.units).put("sourceMappingKind",when(mime){"text/plain"->"decoded-text-sections";"application/pdf"->if(pdfAdmission=="written")"rendered-written-pdf-pages" else "rendered-pdf-pages";"text/html","application/xhtml+xml",NexusStandaloneProse.DOCX,NexusStandaloneProse.ODT,NexusStandaloneProse.FB2->"standalone-prose-projection";else->"exact-archive-members"}).put("language","en").put("changed",edition.changed)
+                .put("readerUnits",edition.units).put("sourceMappingKind",when(mime){"text/plain"->"decoded-text-sections";"application/pdf"->if(pdfAdmission=="written")"rendered-written-pdf-pages" else "rendered-pdf-pages";"text/html","application/xhtml+xml",NexusStandaloneProse.DOCX,NexusStandaloneProse.ODT,NexusStandaloneProse.FB2,NexusStandaloneProse.MOBI->"standalone-prose-projection";else->"exact-archive-members"}).put("language","en").put("changed",edition.changed)
                 .put("actualSourceLanguages",JSONArray((edition.languages+listOfNotNull(declared?.takeUnless{it=="mul"})).sorted()))
                 .put("sourceLanguageAuthorityConflict",declared=="mul")
                 .put("models",JSONArray(edition.models.sorted())).put("contextualComparisons",edition.comparisons).put("translatedPassages",edition.translated)

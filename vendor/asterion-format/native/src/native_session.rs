@@ -2238,8 +2238,11 @@ impl NativeSession {
                     return Err("E_PERMISSION: select the exact self-contained signed Motion study".into())
                 }
                 let root=signed.manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: K06 profile")?;
-                let profile=self.source.record("objects",&root.object.to_string(),&mut b)?
+                let mut profile=self.source.record("objects",&root.object.to_string(),&mut b)?
                     .ok_or("E_INCOMPLETE: K06 profile record")?;
+                if let Some(report)=self.read_motion_temporal_report(&profile["payload"]["data"]["visualStudy"]["evaluation"],&mut b)?{
+                    profile["payload"]["data"]["visualStudy"]["evaluation"]=report;
+                }
                 let bytes=crate::native_program::value_bytes(&profile,b.limits.memory_bytes,0)?;
                 let _held=self.reserve_external(bytes)?;
                 let cap=b.limits.memory_bytes.checked_sub(bytes).filter(|v|*v>=1<<20)

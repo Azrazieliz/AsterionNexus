@@ -66,7 +66,81 @@ internal class NexusOriginalMotionRasters private constructor(
             }
             require(offset==bytes&&input.read()==-1&&seen==declared)
         }
+        verifyPreviewRoster(candidate,file,assembled,signal)
         return assembled
+    }
+    /** Verify the native compact source roster against the exact staged
+     * observed preview, including the resource-wide hash and the original
+     * per-frame byte order. No preview is substituted for raw tracking. */
+    private fun verifyPreviewRoster(candidate:JSONObject,file:File,chunks:org.json.JSONArray,signal:CancellationSignal){
+        val p=NexusCorpusProtocol
+        val records=candidate.getJSONObject("records").getJSONObject("objects")
+        val profileId=candidate.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")
+        val study=records.getJSONObject(profileId).getJSONObject("payload").getJSONObject("data").getJSONObject("visualStudy")
+        val roster=study.getJSONArray("originals");val binding=study.getJSONObject("previewRoster")
+        val bytes=Math.multiplyExact(roster.length().toLong(),4096L)
+        require(binding.getString("schema")=="asterion.motion-preview-roster/1"&&roster.length()==next&&
+            binding.getInt("frames")==next&&binding.getLong("bytes")==bytes&&binding.getInt("stride")==4096&&
+            binding.get("sourceTrackingEvidence")==false)
+        val resource=records.getJSONObject(binding.getString("resource"));val data=resource.getJSONObject("payload")
+        require(resource.getString("type")=="native:resource"&&data.getString("mime")=="application/octet-stream"&&data.getLong("size")==bytes&&data.getString("sha256")==binding.getString("sha256"))
+        val payload=data.getJSONArray("chunks");val ranges=HashMap<String,JSONObject>()
+        for(i in 0 until chunks.length()){val r=chunks.getJSONObject(i);ranges.putIfAbsent(r.getString("expectedDigest"),r)}
+        val hash=MessageDigest.getInstance("SHA-256");var ordinal=0;var total=0L
+        RandomAccessFile(file,"r").use{pack->
+            rosterFile.bufferedReader(Charsets.UTF_8).use{source->
+                val raw=ByteArray(4096)
+                for(i in 0 until payload.length()){
+                    val page=payload.getJSONObject(i);val range=checkNotNull(ranges[page.getString("chunk")])
+                    val n=page.getLong("bytes");require(n>0&&n%4096==0L&&page.getInt("kind")==6&&range.getLong("length")==n)
+                    pack.seek(range.getLong("offset"))
+                    repeat((n/4096).toInt()){
+                        signal.throwIfCanceled();pack.readFully(raw);hash.update(raw)
+                        val old=JSONObject(checkNotNull(source.readLine())).getJSONObject("preview")
+                        val retained=roster.getJSONObject(ordinal++)
+                        val hex=old.getString("rgba");require(hex.length==8192)
+                        for(j in raw.indices)require((raw[j].toInt() and 255)==(hex[2*j].digitToInt(16)*16+hex[2*j+1].digitToInt(16)))
+                        require(retained.getString("sha256")==old.getString("sha256")&&retained.getInt("width")==old.getInt("width")&&retained.getInt("height")==old.getInt("height")&&
+                            retained.getString("previewSha256")==NexusCreatorIntake.hash(raw))
+                        total=Math.addExact(total,4096L)
+                    }
+                }
+                require(source.readLine()==null)
+            }
+        }
+        require(ordinal==next&&total==bytes&&p.hex(hash.digest())==binding.getString("sha256"))
+    }
+    /** Reopen the complete generated report from the exact signed-resource
+     * page map before ordinary evaluation or novelty decisions. The JNI
+     * response contains only a compact summary and SHA-bound descriptor. */
+    fun report(candidate:JSONObject,signal:CancellationSignal):JSONObject{
+        val p=NexusCorpusProtocol;val summary=candidate.getJSONObject("comparison")
+        val binding=summary.getJSONObject("motionReport")
+        val records=candidate.getJSONObject("records").getJSONObject("objects")
+        val resource=records.getJSONObject(binding.getString("resource"))
+        val data=resource.getJSONObject("payload");val bytes=binding.getLong("bytes")
+        require(binding.getString("schema")=="asterion.motion-temporal-report/1"&&resource.getString("type")=="native:resource"&&
+            data.getString("mime")=="application/json"&&data.getLong("size")==bytes&&data.getString("sha256")==binding.getString("sha256")&&
+            bytes in 1..NexusJournalWire.residentLimit(16).toLong())
+        val ranges=HashMap<String,JSONObject>();val chunks=candidate.getJSONArray("chunks")
+        for(i in 0 until chunks.length()){val row=chunks.getJSONObject(i);ranges.putIfAbsent(row.getString("expectedDigest"),row)}
+        val file=File(directory,"motion-issued.pack");require(file.canonicalFile==file&&file.isFile&&file.length()==candidate.getJSONObject("motionPack").getLong("bytes"))
+        val output=ByteArray(bytes.toInt());var at=0
+        val pages=data.getJSONArray("chunks")
+        RandomAccessFile(file,"r").use{pack->
+            for(i in 0 until pages.length()){
+                signal.throwIfCanceled();val page=pages.getJSONObject(i);val range=checkNotNull(ranges[page.getString("chunk")])
+                val n=page.getLong("bytes")
+                require(page.getInt("kind")==6&&range.getInt("kind")==6&&range.getLong("length")==n&&n in 1..minOf(1L shl 20,bytes-at))
+                val offset=range.getLong("motionPackOffset");require(offset>=0&&offset<=file.length()-n)
+                pack.seek(offset);pack.readFully(output,at,n.toInt())
+                val raw=output.copyOfRange(at,at+n.toInt())
+                require(NexusCreatorIntake.hash(raw)==range.getString("expectedSha256")&&NexusDirectWrittenCreator.chunkHash(raw)==page.getString("chunk"))
+                at+=n.toInt()
+            }
+        }
+        require(at.toLong()==bytes&&NexusCreatorIntake.hash(output)==binding.getString("sha256"))
+        return JSONObject(output.toString(Charsets.UTF_8)).also{verifyReportSummary(summary,it)}
     }
     fun witness():JSONObject=JSONObject().put("capsule",lease.directory.name).put("source",directory.name)
 
@@ -168,6 +242,32 @@ internal class NexusOriginalMotionRasters private constructor(
 
     companion object{
         const val TRANSPORT="asterion.motion-original-raster/2"
+        internal fun verifyReportSummary(summary:JSONObject,value:JSONObject){
+            val a=summary.getJSONObject("motion");val b=value.getJSONObject("motion")
+            require(a.getInt("clockHz")==b.getInt("clockHz")&&a.getInt("phaseFrames")==b.getJSONArray("phase").length()&&
+                a.optInt("regionMask",65535)==b.optInt("regionMask",65535)&&
+                a.getJSONObject("cycle").optBoolean("allDriversPeriodic")==b.getJSONObject("cycle").optBoolean("allDriversPeriodic"))
+            val x=a.getJSONObject("correspondence");val y=b.getJSONObject("correspondence")
+            require(x.getString("schema")==y.getString("schema")&&x.getBoolean("previewUsedAsEvidence")==y.getBoolean("previewUsedAsEvidence")&&
+                NexusCorpusProtocol.canonical(x.getJSONArray("sourceExtent"))==NexusCorpusProtocol.canonical(y.getJSONArray("sourceExtent")))
+            if(summary.has("independentEvolution"))require(NexusCorpusProtocol.same(summary.getJSONObject("independentEvolution"),value.getJSONObject("independentEvolution")))
+        }
+        internal fun reopenReport(native:org.asterion.runtime.NativePackage,summary:JSONObject,signal:CancellationSignal):JSONObject{
+            val binding=summary.optJSONObject("motionReport")?:return summary
+            val bytes=binding.getLong("bytes")
+            require(binding.getString("schema")=="asterion.motion-temporal-report/1"&&bytes in 1..NexusJournalWire.residentLimit(16).toLong())
+            val id=binding.getString("resource")
+            val info=JSONObject(native.request(JSONObject().put("method","resourceInfo").put("id",id).toString()))
+            require(info.getString("mime")=="application/json"&&info.getLong("size")==bytes&&info.getString("sha256")==binding.getString("sha256"))
+            val output=ByteArray(bytes.toInt());var at=0
+            while(at<output.size){
+                signal.throwIfCanceled();val end=minOf(output.size,at+(1 shl 20))
+                val block=native.range(id,at.toLong(),end.toLong());require(block.size==end-at);block.copyInto(output,at);at=end
+            }
+            require(NexusCreatorIntake.hash(output)==binding.getString("sha256"))
+            return JSONObject(output.toString(Charsets.UTF_8)).also{verifyReportSummary(summary,it)}
+        }
+
         fun open(c:Context,creator:NexusPrivateReviewSource.Binding,admission:NexusNativeTaskOptions.Admission,
                  signal:CancellationSignal):NexusOriginalMotionRasters{
             val ceiling=NexusNativeTaskOptions.positiveInteger(admission.resources,"read_bytes")

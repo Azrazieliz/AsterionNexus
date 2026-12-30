@@ -159,7 +159,7 @@ internal object NexusWritingIntake {
         }
         val hashes = texts.map { p.digest(it) }
         valid(hashes.distinct().size == studies.size, "Each role must be a different original.")
-        val records = studies.mapIndexed { i, role -> lines(role, decode(role, p.utf8(texts[i]))) }
+        val records = studies.mapIndexed { i, role -> lines(role, texts[i]) }
         pages(records, hashes, validateOnly = true)
         return texts
     }

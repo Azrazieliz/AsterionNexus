@@ -262,7 +262,7 @@ class NexusK07RosterWatchWorker(context:Context,parameters:WorkerParameters):Wor
                     active()
                     if(canonical==null){
                         request(JSONObject().put("operation","add-series").put("name",entered)
-                            .put("aliases",JSONArray((listOf(work.name)+work.aliases).filter{it!=entered}.distinct().take(64)))
+                            .put("aliases",JSONArray((listOf(work.name)+work.aliases).filter{it!=entered}.distinct()))
                             .put("source",work.evidence))
                         val registered=request(JSONObject().put("operation","resolve-series").put("series",entered)).getJSONArray("entries")
                         require(registered.length()==1&&registered.getJSONObject(0).optString("lifecycle")!="retired"){"New series registration needs review"}

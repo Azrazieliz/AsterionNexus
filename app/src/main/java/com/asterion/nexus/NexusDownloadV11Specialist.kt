@@ -477,6 +477,7 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         val order=volumes.sortedBy{it.optString("position",it.optString("volumeNumber")).toBigDecimal()}
         require(order.map{it.optString("position",it.optString("volumeNumber")).toBigDecimal().stripTrailingZeros()}.distinct().size==order.size)
         if(selectedVolume!=null)require(order.any{AdaptiveProviderUrl.sameSelection(it.optString("url"),selectedVolume)}){"Selected volume is not in this parent edition"}
+        val frontier=NexusDownloadV11VolumeInventory.open(c,source,m,parent,order,stop)
         val editionFacts=listOf("language","bookEdition","translationEdition","translator")
         val expected=editionFacts.associateWith{m.optString(it).trim()}
         val observed=editionFacts.associateWith{linkedSetOf<String>()}
@@ -493,7 +494,7 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             // website registration nor another acquisition objective.
             val volumeSource=if(samePublisher)source else Source(key("book-volume-origin\u0000"+url),url,
                 declared.optString("title",work.title),"Books")
-            val exact=NexusDownloadV11Web.discover(c,volumeSource,Scope.OBJECTIVE,null,url,stop).works.singleOrNull{
+            val exact=frontier?.read(volumeSource,declared)?:NexusDownloadV11Web.discover(c,volumeSource,Scope.OBJECTIVE,null,url,stop).works.singleOrNull{
                 AdaptiveProviderUrl.sameSelection(metadata(it.metadata).optString("workUrl"),url)&&it.completeInventory
             }?:error("Required volume inventory remains incomplete")
             val facts=metadata(exact.metadata)
@@ -510,6 +511,7 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             }
             val member=exact.members.singleOrNull{ext(it.name) in setOf("epub","zip","cbz")}
                 ?:error("Required volume is not a single complete supported book original")
+            frontier?.write(volumeSource,declared,exact)
             val attested=NexusDownloadV11BookLanguage.singleVolumeEvidence(exact,member)
             attested.copy(metadata=metadata(attested.metadata)
                 .put("volumeOrdinal",i+1).put("originalVolumeLabel",declared.optString("volumeNumber",declared.optString("position")))
@@ -534,6 +536,7 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             val name="volume-"+stableMember.take(24)+"."+ext(member.name)
             NexusDownloadV11BookLanguage.rekey(member,stableMember).copy(name=name,relativePath=name)
         }
+        frontier?.finish()
         return completeBookRoster(stable.copy(completeInventory=true,members=roster,kind=mode,
             metadata=metadata(stable.metadata).put("bookFormat",mode)
                 .put("destinationCategory",if(written)"books" else "comics")
@@ -947,19 +950,67 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
             .put("destinationCategory",if(written)"books" else "comics")
         val archiveCoverage=m.optJSONObject("originalChapterCoverage")
         if(archiveCoverage?.optBoolean("archiveComparisonRequired")==true){
-            require(retainedPages.isEmpty()&&context!=null&&members.size==2)
-            val original=archiveCoverage.getString("originalArchiveMember")
-            val english=archiveCoverage.getString("englishArchiveMember")
-            val originalFile=files.getValue(original);val englishFile=files.getValue(english)
-            verifyArchive(originalFile,stop,written);verifyArchive(englishFile,stop,written)
-            val selected=NexusDownloadV11ArchiveChapters.select(context,originalFile,englishFile,written,directory,
-                key(work.id+"\n"+work.edition),stop,work.title)
-            facts.put("actualArchiveChapterComparison",selected.proof)
-            verifyArchive(selected.file,stop,written)
-            if(selected.file==originalFile||selected.file==englishFile)facts.put("archiveMembers",JSONObject().put(
-                if(selected.file==originalFile)original else english,JSONObject().put("kind","whole-archive-v1")))
-            return listOf(Output(selected.file,filename,if(written)"application/epub+zip" else "application/zip",
-                "Books",members.map{it.id},metadata=facts.toString()))
+            require(retainedPages.isEmpty()&&context!=null)
+            val declared=archiveCoverage.optJSONArray("archiveVolumes")?:JSONArray().put(JSONObject()
+                .put("volumeOrdinal",1).put("originalVolumeLabel","single")
+                .put("originalArchiveMember",archiveCoverage.getString("originalArchiveMember"))
+                .put("englishArchiveMember",archiveCoverage.getString("englishArchiveMember")))
+            require(declared.length()>0)
+            val consumed=linkedSetOf<String>();val selected=mutableListOf<Pair<String,File>>();val comparison=JSONArray()
+            for(i in 0 until declared.length()){
+                active(stop);val volume=declared.getJSONObject(i)
+                require(volume.getInt("volumeOrdinal")==i+1)
+                val original=volume.getString("originalArchiveMember")
+                val english=volume.optString("englishArchiveMember").takeIf{it.isNotBlank()&&it!="null"}
+                require(consumed.add(original)&&english?.let(consumed::add)!=false)
+                val originalFile=files.getValue(original);verifyArchive(originalFile,stop,written)
+                val chosen=if(english!=null){
+                    val englishFile=files.getValue(english);verifyArchive(englishFile,stop,written)
+                    NexusDownloadV11ArchiveVolumePreparation.select(context,originalFile,englishFile,written,directory,
+                        key(work.id+"\n"+work.edition+"\n"+original),stop,work.title)
+                }else NexusDownloadV11ArchiveChapters.Selection(originalFile,JSONObject()
+                    .put("schema","nexus.archive-chapter-comparison/1")
+                    .put("selection","original-only-translation").put("reason","no-comparable-english-volume")
+                    .put("chapterCorrespondenceEstablished",false))
+                verifyArchive(chosen.file,stop,written)
+                val label=volume.getString("originalVolumeLabel")
+                selected+=label to chosen.file
+                comparison.put(JSONObject().put("volumeOrdinal",i+1).put("originalVolumeLabel",label)
+                    .put("originalArchiveMember",original).put("englishArchiveMember",english?:JSONObject.NULL)
+                    .put("chapterComparison",chosen.proof))
+                if(declared.length()==1&&(chosen.file==originalFile||english!=null&&chosen.file==files.getValue(english)))
+                    facts.put("archiveMembers",JSONObject().put(if(chosen.file==originalFile)original else checkNotNull(english),
+                        JSONObject().put("kind","whole-archive-v1")))
+            }
+            require(consumed==files.keys)
+            facts.put("actualArchiveChapterComparison",JSONObject().put("schema","nexus.multi-volume-archive-comparison/1")
+                .put("completeOriginalVolumeRoster",true).put("volumeCount",selected.size).put("volumes",comparison))
+            if(selected.size==1)return listOf(Output(selected.single().second,filename,
+                if(written)"application/epub+zip" else "application/zip","Books",members.map{it.id},metadata=facts.toString()))
+            val identity=assemblyIdentity?:key(work.id+"\n"+work.edition)
+            val output=File(directory,"ordered-physical-book-"+identity+(if(written)".epub"else ".zip"))
+            val partial=File(directory,"ordered-physical-book-"+identity+".part")
+            require(output.canonicalFile.parentFile==directory.canonicalFile&&partial.canonicalFile.parentFile==directory.canonicalFile)
+            try{
+                NexusBookJoiner(partial,work.title,written,stop,{NexusPhoneBudget.spendable(directory)},java.time.Instant.parse("1980-01-01T00:00:00Z")).use{join->
+                    for((label,file) in selected){
+                        active(stop)
+                        val labels=if(written)com.openlocal.office.core.BookArchive(context,android.net.Uri.fromFile(file),true).use{reader->
+                            linkedMapOf<String,String>().apply{
+                                for(i in 0 until reader.chapterCount()){
+                                    active(stop);require(put(checkNotNull(reader.chapterMember(i)),reader.chapterTitle(i))==null)
+                                }
+                            }
+                        }else null
+                        join.add(file,"Volume "+label,labels)
+                    }
+                    join.finish()
+                }
+                verifyArchive(partial,stop,written);active(stop)
+                if(output.exists())require(output.delete());require(partial.renameTo(output))
+                return listOf(Output(output,filename,if(written)"application/epub+zip"else "application/zip",
+                    "Books",members.map{it.id},metadata=facts.toString()))
+            }finally{partial.delete()}
         }
         // A verified, explicitly selected single written text input goes
         // to the B04 converter in private staging. It is not published as

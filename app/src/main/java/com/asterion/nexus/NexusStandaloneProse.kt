@@ -31,6 +31,7 @@ internal object NexusStandaloneProse {
     const val DOCX="application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     const val ODT="application/vnd.oasis.opendocument.text"
     const val FB2=NexusFb2ProseProjection.MIME
+    const val MOBI="application/x-mobipocket-ebook"
     private const val EPUB="application/epub+zip"
     private const val W="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
     private const val OF="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
@@ -99,11 +100,11 @@ internal object NexusStandaloneProse {
      * external resources remain visible references; external styles,
      * images, scripts/navigation/media dependencies cannot be represented
      * as a complete acquired reading document. */
-    private fun html(c:Context,source:File,work:File,declared:String?,stop:()->Boolean):Pair<JSONObject,Map<String,File>>{
+    private fun html(c:Context,source:File,work:File,declared:String?,stop:()->Boolean,legacyMobi:Boolean=false):Pair<JSONObject,Map<String,File>>{
         val vm=Runtime.getRuntime();val room=vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())
         if(source.length()<=0)incomplete("Empty standalone HTML source")
         if(source.length()>minOf(Int.MAX_VALUE.toLong(),room/16))
-            return streamingHtml(c,source,work,declared,stop)
+            return streamingHtml(c,source,work,declared,stop,legacyMobi)
         val bytes=source.readBytes()
         if(bytes.size.toLong()!=source.length())incomplete("HTML source changed during projection")
         val head=String(bytes,0,minOf(8192,bytes.size),Charsets.ISO_8859_1)
@@ -124,6 +125,24 @@ internal object NexusStandaloneProse {
         doc.outputSettings().syntax(Document.OutputSettings.Syntax.xml).escapeMode(Entities.EscapeMode.xhtml).prettyPrint(false)
         if(doc.select("script,iframe,frame,frameset,object,embed,canvas,math,video,audio,source,picture,svg,base,form,link[rel=stylesheet],link[rel=next],link[rel=prev],meta[http-equiv=refresh]").isNotEmpty())
             incomplete("Standalone HTML has active, multimedia or required external reading dependencies")
+        if(legacyMobi){
+            // Record-indexed images and byte-offset hyperlinks are not
+            // equivalent to self-contained HTML. Do not silently erase them.
+            if(doc.select("[recindex],[filepos],[mediarecindex]").isNotEmpty())
+                incomplete("Legacy MOBI has reading dependencies requiring a native record/offset adapter")
+            for(node in doc.getAllElements().filter{it.tagName().equals("mbp:pagebreak",true)}){
+                if(node.childNodeSize()!=0||node.attributes().size()!=0)
+                    incomplete("Unresolved legacy MOBI pagination structure")
+                node.tagName("div").attr("class","mobi-pagebreak").attr("style","break-before:page")
+            }
+            val targets=doc.select("[id],a[name]").flatMap{node->listOf(node.id(),node.attr("name"))}.filter{it.isNotBlank()}.toSet()
+            for(link in doc.select("a[href]")){
+                val ref=link.attr("href")
+                if(ref.startsWith("#")&&ref.length>1&&ref.substring(1) !in targets)
+                    incomplete("Legacy MOBI hyperlink target is unavailable")
+            }
+            for(meta in doc.select("meta[http-equiv=content-type]"))meta.attr("content","text/html; charset=UTF-8")
+        }
         val root=doc.selectFirst("html")?:incomplete("No standalone HTML document root")
         val languageTags=mutableSetOf<String>()
         NexusBookEnglishStaging.language(root.attr("lang").ifBlank{root.attr("xml:lang")})?.let(languageTags::add)
@@ -196,7 +215,7 @@ internal object NexusStandaloneProse {
      * path remains available for tolerant HTML and ordinary documents. This
      * path never flattens an inaccessible reading dependency, and preserves
      * all actual text/formatting through an independently parsed output. */
-    private fun streamingHtml(c:Context,source:File,work:File,declared:String?,stop:()->Boolean):Pair<JSONObject,Map<String,File>>{
+    private fun streamingHtml(c:Context,source:File,work:File,declared:String?,stop:()->Boolean,legacyMobi:Boolean=false):Pair<JSONObject,Map<String,File>>{
         val xhtml="http://www.w3.org/1999/xhtml"
         val xml="http://www.w3.org/XML/1998/namespace"
         val deps=setOf("script","iframe","frame","frameset","object","embed","canvas","math","video","audio","source","picture","svg","base","form")
@@ -324,6 +343,8 @@ internal object NexusStandaloneProse {
                             val attrs=(0 until parser.attributeCount).map{i->
                                 Triple(parser.getAttributeNamespace(i).orEmpty(),parser.getAttributeName(i),parser.getAttributeValue(i))
                             }
+                            if(legacyMobi&&attrs.any{it.second.lowercase(Locale.ROOT) in setOf("recindex","filepos","mediarecindex")})
+                                incomplete("Legacy MOBI has unresolved record/offset reading dependencies")
                             val values=attrs.filter{it.first.isEmpty()}.associate{it.second to it.third}
                             fun language(raw:String?){raw?.split(',')?.forEach{tag->NexusBookEnglishStaging.language(tag)?.let(languages::add)}}
                             if(parser.depth==1){
@@ -941,6 +962,86 @@ internal object NexusStandaloneProse {
             .put("editableSourceLayoutFidelityProven",false).put("title","Reading document") to emptyMap()
     }
 
+    /** Clear legacy Mobipocket/PalmDOC only. The existing native decoder
+     * verifies declared text record lengths and every original byte; the
+     * independently paged native reader subsequently verifies all projected
+     * reading wording. No DRM, KF8 or incomplete dependency conversion. */
+    private fun mobi(c:Context,source:File,work:File,sourceSha:String,declared:String?,stop:()->Boolean):Pair<JSONObject,Map<String,File>>{
+        class Wording {
+            val digest=MessageDigest.getInstance("SHA-256");var count=0L
+            fun add(value:String){
+                for(ch in value){
+                    if(ch=='\u0000'||ch=='\ufffd')incomplete("Invalid MOBI reading scalar")
+                    if(Character.isWhitespace(ch)||Character.isSpaceChar(ch))continue
+                    digest.update((ch.code ushr 8).toByte());digest.update(ch.code.toByte());count=Math.incrementExact(count)
+                }
+            }
+            fun seal()=hex(digest)
+        }
+        val decoded=File(work,"mobi-decoded.html")
+        var markup=false;var encoding=""
+        val sourcePlain=Wording()
+        source.inputStream().use{original->
+            val book=NexusMobiText(original,source.length())
+            markup=book.html();encoding=book.charset().name()
+            val reader=InputStreamReader(book,book.charset().newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT))
+            val chars=CharArray(8192)
+            if(markup){
+                // The actual native header determines encoding. An UTF-8
+                // BOM makes the decoded private HTML unambiguous even if
+                // its historic in-band charset declaration used CP1252.
+                withOutput(decoded,stop){writer->
+                    writer.write("\uFEFF")
+                    while(true){active(stop);val n=reader.read(chars);if(n<0)break;if(n==0)throw IOException("Incomplete MOBI text");writer.write(chars,0,n)}
+                }
+            }else withOutput(bodyFile(work),stop){writer->
+                writer.write(markupStart("Mobipocket reading document"));writer.write("<p>")
+                var cr=false
+                while(true){
+                    active(stop);val n=reader.read(chars);if(n<0)break;if(n==0)throw IOException("Incomplete MOBI text")
+                    val block=String(chars,0,n);sourcePlain.add(block)
+                    var from=0
+                    for(i in 0 until n){
+                        val ch=chars[i]
+                        if(ch=='\r'||ch=='\n'){
+                            if(i>from)writer.write(esc(String(chars,from,i-from)))
+                            if(ch=='\r'||!cr)writer.write("</p><p>")
+                            cr=ch=='\r';from=i+1
+                        }else cr=false
+                    }
+                    if(from<n)writer.write(esc(String(chars,from,n-from)))
+                }
+                writer.write("</p></body></html>")
+            }
+            book.completeOriginal()
+        }
+        val (evidence,assets)=if(markup)html(c,decoded,work,declared,stop,true)
+            else JSONObject().put("sourceFormat","mobi-native-plain-records").put("language",declared?:JSONObject.NULL)
+                .put("readingMarkupPreserved",true).put("title","Mobipocket reading document") to emptyMap()
+        val native=Wording()
+        NexusOfficeTextStream.mobiReader(c,NexusSpreadsheetStream.StreamSource{source.inputStream()},source.length(),sourceSha,null).use{reader->
+            for(i in 0 until reader.count()){active(stop);native.add(reader.page(i))}
+        }
+        val reopened=Wording()
+        bodyFile(work).inputStream().use{input->
+            NexusHtmlTextStream.project(InputStreamReader(input,Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT))){value->
+                active(stop);reopened.add(value)
+            }
+        }
+        val actual=native.seal()
+        if(native.count<=0||native.count!=reopened.count||actual!=reopened.seal()||
+            !markup&&(sourcePlain.count!=native.count||sourcePlain.seal()!=actual))
+            incomplete("Native MOBI Reader wording differs from independently reopened complete reading projection")
+        evidence.put("decodedProjectionFormat",evidence.getString("sourceFormat")).put("sourceFormat","mobi-native-reader-projection")
+            .put("actualSourceEncoding",encoding).put("sourceHtmlRecords",markup)
+            .put("sourceBodyTextSha256",actual).put("nativeReaderWordingVerified",true).put("completeClearOriginalRead",true)
+            .put("bodySha256",sha(bodyFile(work),stop)).put("printLayoutFidelityProven",false)
+        if(decoded.exists())decoded.delete()
+        return evidence to assets
+    }
+
     fun project(c:Context,source:File,mime:String,declared:String?,work:File,sourceSha:String,stop:()->Boolean):Source{
         active(stop)
         val output=File(work,"source-projection.epub")
@@ -966,6 +1067,7 @@ internal object NexusStandaloneProse {
             DOCX->docx(c,source,work,declared,stop)
             ODT->odt(c,source,work,declared,stop)
             FB2->NexusFb2ProseProjection.project(c,source,work,bodyFile(work),declared,stop)
+            MOBI->mobi(c,source,work,sourceSha,declared,stop)
             else->incomplete("Standalone prose format unsupported")
         }
         val body=bodyFile(work);val title=evidence.getString("title")

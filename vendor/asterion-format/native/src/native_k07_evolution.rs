@@ -15,14 +15,22 @@ fn qid(v:&Value,key:&str)->Result<String>{
     }
     Ok(s)
 }
-fn aliases(v:&Value)->Result<Vec<String>>{
+fn aliases(v:&Value,b:&mut Budget<'_>)->Result<Vec<String>>{
     if v.is_null(){return Ok(vec![])}
-    let rows=v.as_array().filter(|a|a.len()<=64).ok_or("E_TYPE: canonical aliases")?;
-    let mut out=Vec::new();
+    let rows=v.as_array().ok_or("E_TYPE: canonical aliases")?;
+    let mut out=Vec::new();let mut seen=std::collections::BTreeSet::new();let mut live=0u64;
     for row in rows{
         let text=row.as_str().ok_or("E_TYPE: canonical alias")?.trim();
         if text.is_empty()||text.len()>2048||text.chars().any(char::is_control){return Err("E_TYPE: canonical alias".into());}
-        if !out.iter().any(|a|a==text){out.push(text.to_owned());}
+        b.charge(1,0)?;
+        // Exact order is preserved; membership lookup is logarithmic, not
+        // a quadratic duplicate scan. Real live metadata/work grants govern.
+        if !seen.contains(text){
+            live=live.checked_add((text.len() as u64).checked_mul(2).ok_or("E_RESOURCE: canonical aliases")?)
+                .and_then(|v|v.checked_add(128)).ok_or("E_RESOURCE: canonical aliases")?;
+            if live>b.limits.memory_bytes{return Err("E_RESOURCE: canonical alias working set".into());}
+            seen.insert(text.to_owned());out.push(text.to_owned());
+        }
     }
     Ok(out)
 }
@@ -229,13 +237,13 @@ impl NativeSession{
                     return Err("E_SCOPE: select a signed active taxonomy tag family".into());
                 }
                 action["canonicalNamespace"]=json!(family);
-                action["entry"]=json!({"canonicalName":label(request,"name")?,"aliases":aliases(&request["aliases"])?,
+                action["entry"]=json!({"canonicalName":label(request,"name")?,"aliases":aliases(&request["aliases"],b)?,
                     "attributes":{},"scope":"","locale":"und","relationships":[],"range":null});
                 // Optional owner-declared broader subject concepts. Terms
                 // are resolved in the actual active same family, never by
                 // an app-created ontology or guessed string similarity.
                 if let Some(broader)=request.get("broader").filter(|v|!v.is_null()){
-                    let names=aliases(broader)?;
+                    let names=aliases(broader,b)?;
                     if !names.is_empty(){
                         let subject=taxonomy["families"].as_object().and_then(|v|v.get(&family))
                             .or_else(||taxonomy["families"].as_array().and_then(|rows|rows.iter().find(|row|row["canonicalID"]==family||row["id"]==family)));
@@ -340,7 +348,7 @@ impl NativeSession{
                 let source=&request["source"];
                 if request["requireExactProviderIdentity"]==true{
                     let (work,_)=living_work_source(source)?;
-                    let mut names=aliases(&request["aliases"])?;names.push(label(request,"name")?);
+                    let mut names=aliases(&request["aliases"],b)?;names.push(label(request,"name")?);
                     let mut candidates=std::collections::BTreeMap::<String,Value>::new();
                     for name in names{
                         let found=resolve_series(self,&name,b)?;
@@ -359,7 +367,7 @@ impl NativeSession{
                     }
                 }
                 action["canonicalNamespace"]=json!("SE");action["evidence"]=json!(evidence(source,false)?);
-                action["entry"]=json!({"canonicalName":label(request,"name")?,"aliases":aliases(&request["aliases"])?});
+                action["entry"]=json!({"canonicalName":label(request,"name")?,"aliases":aliases(&request["aliases"],b)?});
             },
             "refresh-series-source"=>{
                 let series=label(request,"series")?;
@@ -372,7 +380,7 @@ impl NativeSession{
                     if prior!=work{return Ok(json!({"state":"series-source-conflict","canonicalId":series,"published":false}));}
                     if revision<current{return Ok(json!({"state":"source-revision-stale","canonicalId":series,"published":false}));}
                 }
-                let mut names=aliases(&request["aliases"])?;
+                let mut names=aliases(&request["aliases"],b)?;
                 let observed_name=label(source,"workLabel")?;
                 if !names.contains(&observed_name){names.push(observed_name);}
                 let mut kept=row["aliases"].as_array().ok_or("E_TYPE: retained series aliases")?.clone();
@@ -411,7 +419,7 @@ impl NativeSession{
                     return Ok(json!({"state":"series-source-conflict","canonicalId":series,"published":false}));
                 }
                 action["evidence"]=json!(evidence(source,true)?);
-                let mut labels=aliases(&request["aliases"])?;
+                let mut labels=aliases(&request["aliases"],b)?;
                 labels.retain(|a|a!=&name);
                 let mut candidates=std::collections::BTreeMap::<String,Value>::new();
                 let exact_key=roster_source_key(&source_work,&source_id);

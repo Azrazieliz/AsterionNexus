@@ -1324,7 +1324,7 @@ class NexusTranslationQueue(context:Context){
             checkStop(shouldStop)
             val memory=lore.snapshot(job.sha)
             val comic=if(NexusComicEdition.supports(job.mime))comicCorrections(job.sha) else null
-            val baseRevision=engine.identity+":lore-v1:"+memory.policy+(if(comic!=null)":comic-page-dialogue-v8:review:"+comic.fingerprint else if(job.mime=="application/epub+zip")":epub-reading-order-v7-readable-attributes" else if(job.mime=="text/plain")":utf8-ranges-v5" else if(job.mime=="application/pdf")":pdf-reflow-v5" else ":prose-paragraph-v4")
+            val baseRevision=engine.identity+":lore-v1:"+memory.policy+(if(comic!=null)":comic-page-dialogue-v8:review:"+comic.fingerprint else if(job.mime=="application/epub+zip")":epub-reading-order-v7-readable-attributes" else if(job.mime=="text/plain")":utf8-ranges-v5" else if(job.mime=="application/pdf")":pdf-reflow-v5" else if(job.mime==NexusDocxEdition.MIME)":prose-paragraph-v5-word-attributes" else ":prose-paragraph-v4")
             fun dialogueEpoch()=DB(app).use{h->
                 NexusComicDialogueHistory.epoch(h.readableDatabase,job.sha,job.language)
             }
@@ -1379,7 +1379,8 @@ class NexusTranslationQueue(context:Context){
                     "text/plain"->txt(item,work,current,engine,memory,shouldStop,review)
                     NexusDocxEdition.MIME->slice.input.file(app,registry,item,shouldStop){file->
                         NexusDocxEdition.step(file,work,current.next,job.sha,revision,shouldStop,
-                            ::passage,::checkpoint,review::begin,review::seal,review::wordBlock)?.also{
+                            ::passage,::checkpoint,review::begin,review::seal,review::wordBlock,
+                            {value,declared->translatedAttribute(value,declared,current,engine,memory,shouldStop)},review::recordAttributes)?.also{
                             NexusDocxEdition.verifyBody(it,review,shouldStop)
                         }
                     }

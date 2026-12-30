@@ -123,6 +123,34 @@ pub(crate) fn retain_adaptive_prefix(law:&mut Motion,previous:&Value,report:&mut
 }
 pub(crate) const MOTION_RASTER_TRANSPORT:&str=motion_raster::TRANSPORT;
 pub(crate) const MOTION_RASTER_WORKSPACE:u64=motion_raster::WORKSPACE;
+/// A paged preview row is exact custody of the original 32x32 RGBA
+/// projection, not evidence of motion. Legacy inline rows may migrate only
+/// if the actual old preview hash, source root and original extent match.
+pub(crate) fn compact_motion_preview(row:&Value)->Result<Value>{
+    use sha2::{Digest,Sha256};
+    let fields=row.as_object().ok_or("E_TYPE: exact Motion preview row")?;
+    let root=crate::operative::field(row,"sha256")?;
+    if root.len()!=64||!root.bytes().all(|v|v.is_ascii_digit()||matches!(v,b'a'..=b'f'))||
+        fields.len()!=4||row["width"].as_u64().is_none_or(|v|v==0)||row["height"].as_u64().is_none_or(|v|v==0){
+        return Err("E_TYPE: exact Motion preview source identity".into())
+    }
+    let digest=if let Some(raw)=row.get("rgba"){
+        let raw=crate::native_session::decode_hex::<4096>(raw.as_str().ok_or("E_TYPE: exact RGBA preview")?)?;
+        format!("{:x}",Sha256::digest(raw))
+    }else{
+        let sha=crate::operative::field(row,"previewSha256")?;
+        if sha.len()!=64||!sha.bytes().all(|v|v.is_ascii_digit()||matches!(v,b'a'..=b'f')){
+            return Err("E_TYPE: exact compact preview digest".into())
+        }
+        sha.to_owned()
+    };
+    Ok(json!({"sha256":root,"width":row["width"],"height":row["height"],"previewSha256":digest}))
+}
+pub(crate) fn same_motion_preview(a:&Value,z:&Value)->Result<bool>{
+    if a==z{return Ok(true)}
+    Ok(compact_motion_preview(a)?==compact_motion_preview(z)?)
+}
+
 pub(crate) fn original_motion_stage(creator:&std::path::Path,stage:&Value)->Result<std::path::PathBuf>{motion_raster::scope(creator,stage)}
 pub(crate) use motion_raster::VideoProjection;
 pub(crate) fn observe_projected_original_rasters(input:&[Value],rasters:&[Value],creator:&std::path::Path,stage:&Value,

@@ -13,20 +13,23 @@ internal object NexusDownloadV11WrittenProse {
     const val DOCX="application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     const val ODT="application/vnd.oasis.opendocument.text"
     const val FB2="application/x-fictionbook+xml"
+    const val MOBI="application/x-mobipocket-ebook"
+    private val mobiAliases=setOf("application/x-mobi","application/vnd.amazon.ebook")
     private val fb2Aliases=setOf("application/x-fictionbook","application/fb2+xml")
-    val mimes=setOf("text/html","application/xhtml+xml",DOCX,ODT,FB2)
-    val extensions=setOf("html","htm","xhtml","docx","odt","fb2")
+    val mimes=setOf("text/html","application/xhtml+xml",DOCX,ODT,FB2,MOBI)
+    val extensions=setOf("html","htm","xhtml","docx","odt","fb2","mobi","azw")
     fun fromName(name:String)=when(name.substringAfterLast('.',"").lowercase(Locale.ROOT)){
-        "html","htm"->"text/html";"xhtml"->"application/xhtml+xml";"docx"->DOCX;"odt"->ODT;"fb2"->FB2;else->null
+        "html","htm"->"text/html";"xhtml"->"application/xhtml+xml";"docx"->DOCX;"odt"->ODT;"fb2"->FB2;"mobi","azw"->MOBI;else->null
     }
-    fun extension(mime:String)=when(mime){"text/html"->"html";"application/xhtml+xml"->"xhtml";DOCX->"docx";ODT->"odt";FB2->"fb2";else->null}
-    fun format(mime:String)=when(mime){"text/html","application/xhtml+xml"->"standalone-html";DOCX->"docx-rich-reader-projection";ODT->"odt-native-reader-projection";FB2->"fb2-native-reader-projection";else->null}
+    fun extension(mime:String)=when(mime){"text/html"->"html";"application/xhtml+xml"->"xhtml";DOCX->"docx";ODT->"odt";FB2->"fb2";MOBI->"mobi";else->null}
+    fun format(mime:String)=when(mime){"text/html","application/xhtml+xml"->"standalone-html";DOCX->"docx-rich-reader-projection";ODT->"odt-native-reader-projection";FB2->"fb2-native-reader-projection";MOBI->"mobi-native-reader-projection";else->null}
     fun matches(name:String,mime:String)=mime in mimes&&fromName(name)==mime
     fun declaredMime(name:String,locatorName:String,hint:String?):String?{
         val raw=hint?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
         val named=fromName(name);val located=fromName(locatorName)
         val typed=when{
             raw in fb2Aliases->FB2
+            raw in mobiAliases->MOBI
             raw in setOf("application/xml","text/xml")&&listOfNotNull(named,located).contains(FB2)->FB2
             else->raw
         }
@@ -40,7 +43,8 @@ internal object NexusDownloadV11WrittenProse {
         val response=actual.orEmpty().substringBefore(';').trim().lowercase(Locale.ROOT)
         return response in setOf(mime,"application/octet-stream")||
             mime in setOf(DOCX,ODT)&&response=="application/zip"||
-            mime==FB2&&(response in fb2Aliases||response in setOf("application/xml","text/xml"))
+            mime==FB2&&(response in fb2Aliases||response in setOf("application/xml","text/xml"))||
+            mime==MOBI&&response in mobiAliases
     }
     /** Structural transport preflight only. No raw file is published as
      * English or accepted as a full reading result on this basis. */
@@ -54,6 +58,10 @@ internal object NexusDownloadV11WrittenProse {
                 require(required.all{archive.getEntry(it)?.let{entry->!entry.isDirectory&&entry.size>0L}==true}){"Selected written package subtype is incomplete"}
                 if(mime==ODT)require(archive.getInputStream(archive.getEntry("mimetype")).use{String(it.readNBytes(128),Charsets.US_ASCII)}==ODT){"Wrong ODT subtype"}
             }
+        }else if(mime==MOBI){
+            // Native clear-header admission rejects encryption, unknown
+            // compression and KF8 before any reading record is exposed.
+            file.inputStream().use{input->NexusMobiText(input,file.length()).close()}
         }else if(mime==FB2){
             // Positive exact root only; full native and structural coverage
             // remains the independently checked English stage.

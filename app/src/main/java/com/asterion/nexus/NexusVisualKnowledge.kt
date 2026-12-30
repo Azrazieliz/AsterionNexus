@@ -441,6 +441,7 @@ internal object NexusVisualKnowledge {
             val rule=rule(native,pin.profile,wires?.let{map->{raw:String->map[pin.sha]=raw}},learnedStrength?:1.0).put("profile",pin.profile).put("namespace",pin.namespace)
                 .put("revision",pin.revision).put("sha256",pin.sha).put("manifestChunk",metadata.getString("manifestChunk"))
             if(pin.profile=="K06"){
+                data.optJSONObject("evaluation")?.let{summary->data.put("evaluation",NexusOriginalMotionRasters.reopenReport(native,summary,signal))}
                 val motion=data.optJSONObject("evaluation")?.optJSONObject("motion")
                 NexusMotionAcquiredEvidence.context(motion,data.optString("revision"))?.let{rule.put("motionAcquiredContext",it)}
             }
@@ -457,6 +458,16 @@ internal object NexusVisualKnowledge {
      * each history row. Historical rows retain their original projection. */
     fun evaluation(c:Context,row:JSONObject,signal:CancellationSignal):JSONObject{
         val exact=files.metadata(c,files.binding(row))
+        val pin=files.binding(exact)
+        if(pin.profile=="K06")return read(c,pin,signal){native->
+            fun query(op:String)=JSONObject().put("method","nativeQuery").put("namespace",pin.namespace).put("revision",pin.revision).put("operation",op)
+            val meta=JSONObject(native.request(query("manifestMetadata").put("manifestChunk",exact.getString("manifestChunk")).toString()))
+            require(meta.getBoolean("complete")&&meta.getString("namespace")==pin.namespace&&meta.getString("revision")==pin.revision&&meta.getString("manifestChunk")==exact.getString("manifestChunk"))
+            val id=meta.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")
+            val reply=JSONObject(native.request(query("get").put("kind","objects").put("id",id).put("pointer","/payload/data/visualStudy/evaluation").put("limit",1).toString()))
+            val rows=reply.getJSONArray("records");require(reply.getBoolean("complete")&&rows.length()==1&&rows.getJSONObject(0).getString("id")==id&&rows.getJSONObject(0).getBoolean("present"))
+            NexusOriginalMotionRasters.reopenReport(native,rows.getJSONObject(0).getJSONObject("value"),signal)
+        }
         return study(c,exact,signal).record.getJSONObject("evaluation")
     }
 
@@ -949,15 +960,17 @@ internal object NexusVisualKnowledge {
         val candidate=Json.parseToJsonElement(raw).jsonObject.toMutableMap()
         require(candidate.getValue("namespace").jsonPrimitive.content==namespace&&
             candidate.getValue("derivative").jsonPrimitive.content=="K06")
-        val report=candidate.getValue("comparison").jsonObject.getValue("motion").jsonObject.getValue("correspondence").jsonObject
-        require(report.getValue("schema").jsonPrimitive.content==NexusOriginalMotionRasters.TRANSPORT&&
-            report.getValue("previewUsedAsEvidence").jsonPrimitive.content=="false")
+        val complete=held.report(JSONObject(candidate.toString()),signal)
+        val motionReport=complete.getJSONObject("motion")
+        val report=motionReport.getJSONObject("correspondence")
+        require(report.getString("schema")==NexusOriginalMotionRasters.TRANSPORT&&
+            report.get("previewUsedAsEvidence")==false)
         autonomousStudy?.optJSONObject("observedCycle")?.let{proof->
-            val actual=JSONObject(candidate.getValue("comparison").jsonObject.getValue("motion").toString())
+            val actual=motionReport
             NexusObservedAnimationCycle.requireNative(actual,proof)
         }
         autonomousStudy?.optJSONObject("libraryMotion")?.let{proof->
-            val observed=JSONObject(candidate.getValue("comparison").jsonObject.getValue("motion").toString())
+            val observed=motionReport
             require(NexusCorpusProtocol.same(observed.getJSONObject("ordinaryLibraryCapture"),proof))
             NexusOrdinaryMotionDiscovery.requireNative(observed,proof)
             motionNovelty?.invoke(observed)

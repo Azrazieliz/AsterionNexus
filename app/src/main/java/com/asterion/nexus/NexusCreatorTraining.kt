@@ -1176,7 +1176,13 @@ internal object NexusCreatorTraining {
             val journal = Journal(c, job, fullWriting = true,signal=signal)
             if ((journal.head() ?: 0) == 0) return@exclusive null
             NexusNativeHost.initialize(c)
-            writingResult(journal, writingHead(journal, job, null, signal), signal)
+            val head=writingHead(journal,job,null,signal)
+            writingResult(journal,head,signal).apply{
+                head.previous?.json()?.optJSONObject("refinementBase")?.optString("checkpointSha256")?.takeIf{p.sha.matches(it)}?.let{parent->
+                    val selected=journal.retainedRefinementState()?.optJSONObject("parent")
+                    if(selected?.optString("checkpointSha256")==parent)put("parentCheckpoint",parent)
+                }
+            }
         }
     }
 

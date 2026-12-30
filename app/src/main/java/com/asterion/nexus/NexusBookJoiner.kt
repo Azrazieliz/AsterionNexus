@@ -86,7 +86,7 @@ internal class NexusBookJoiner(private val output:File,private val title:String,
         return ext in setOf("jpg","jpeg","png","gif","webp","avif","bmp","svg")&&
             name.split('/').none{it.startsWith(".")||it.equals("__MACOSX",true)}
     }
-    fun add(original:File,caption:String){
+    fun add(original:File,caption:String,readingLabels:Map<String,String>?=null){
         active();volumes++
         ZipFile(original).use{source->
             val entries=source.entries().toList().filterNot{it.isDirectory}
@@ -144,12 +144,20 @@ internal class NexusBookJoiner(private val output:File,private val title:String,
             spineElement?.getAttribute("page-progression-direction")?.takeIf{it in setOf("ltr","rtl")}?.let{progression.add(it)}
             val refs=packageDoc.getElementsByTagNameNS("*","itemref")
             check(refs.length>0){"EPUB has no authored spine"}
+            val seenLabels=linkedSetOf<String>()
             for(i in 0 until refs.length){
                 val ref=refs.item(i) as Element
                 val item=checkNotNull(byId[ref.getAttribute("idref")]){"EPUB spine resource missing"}
-                if(i==0)nav.add(caption to item.href)
+                if(readingLabels==null){if(i==0)nav.add(caption to item.href)}
+                else{
+                    val actual=URI(item.href).path.removePrefix(prefix)
+                    val label=checkNotNull(readingLabels[actual]){"Joined volume reader member changed"}
+                    require(seenLabels.add(actual))
+                    nav.add((caption+" / "+label) to item.href)
+                }
                 spine.add(Spine(item.id,ref.getAttribute("linear"),ref.getAttribute("properties")))
             }
+            if(readingLabels!=null)require(seenLabels==readingLabels.keys){"Joined volume reader coverage changed"}
             // All local assets, including original navigation and styles,
             // keep their exact folder relationships and binary content.
             for(entry in entries)copy(source,entry,prefix+safePath(entry.name))
@@ -157,7 +165,8 @@ internal class NexusBookJoiner(private val output:File,private val title:String,
     }
     private fun readXml(source:ZipFile,name:String):org.w3c.dom.Document{
         val member=checkNotNull(source.getEntry(name)){"Missing EPUB package metadata"}
-        check(member.size in 1..8L*1024*1024){"Invalid EPUB package metadata extent"}
+        val heap=Runtime.getRuntime().let{it.maxMemory()-it.totalMemory()+it.freeMemory()}
+        check(member.size in 1..minOf(Int.MAX_VALUE.toLong(),heap/32)){"EPUB package metadata exceeds currently available parsing memory"}
         val raw=source.getInputStream(member).use{input->
             val content=java.io.ByteArrayOutputStream(member.size.toInt())
             val buffer=ByteArray(32*1024)

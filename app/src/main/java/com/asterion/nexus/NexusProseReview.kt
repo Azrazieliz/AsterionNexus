@@ -238,6 +238,9 @@ internal object NexusProseReview {
                 }
             }
         }
+        // Same exact literal slot receipt is also used for editable
+        // Word accessibility metadata; the persisted table name is legacy.
+        fun hasChangedReadableAttributes()=hasChangedEpubAttributes()
         fun hasChangedEpubAttributes():Boolean{
             current()
             return db.rawQuery("""SELECT 1 FROM prose_epub_attributes a JOIN prose_parts p ON p.run=a.run AND p.part=a.part
@@ -346,7 +349,7 @@ internal object NexusProseReview {
             check(row.moveToFirst() && row.getInt(0)==job.third && row.getInt(1)==0 && row.getInt(2)==job.third-1)
             row.getLong(3)
         }
-        val changedAttributes=job.second=="application/epub+zip"&&db.rawQuery("""SELECT 1 FROM prose_epub_attributes a
+        val changedAttributes=job.second in setOf("application/epub+zip",NexusDocxEdition.MIME)&&db.rawQuery("""SELECT 1 FROM prose_epub_attributes a
             JOIN prose_parts p ON p.run=a.run AND p.part=a.part
             WHERE a.run=? AND a.changed=1 AND a.source_digest<>a.target_digest LIMIT 1""",arrayOf(key)).use{it.moveToFirst()}
         check((count>0||changedAttributes) && source!=draft) { "No translated passages or readable attributes were recorded. Original retained." }

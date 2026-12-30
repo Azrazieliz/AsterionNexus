@@ -34,6 +34,8 @@ internal object NexusDocxEdition{
         private var seen=0
         private var matched=0
         private var activeBlock=-1
+        private var attributeOnlyAllowed=false
+        fun permitIndependentlyVerifiedAttributeOnly(){attributeOnlyAllowed=true}
         fun begin(index:Int){
             check(activeBlock<0&&index==seen&&index<extent){"Word reading order changed."}
             activeBlock=index;seen++
@@ -74,7 +76,7 @@ internal object NexusDocxEdition{
         }
         fun visit(index:Int,html:String){begin(index);fragment(html);end()}
         fun finish(){
-            check(activeBlock<0&&seen==extent&&target==null&&matched>0){
+            check(activeBlock<0&&seen==extent&&target==null&&(matched>0||attributeOnlyAllowed)){
                 "The Word draft did not reopen with the captured body wording. The original was retained."
             }
         }
@@ -89,6 +91,7 @@ internal object NexusDocxEdition{
             val count=reader.blockCount()
             review.readWordBody{next->
                 val visible=VisibleBody(count,next)
+                if(review.hasChangedReadableAttributes())visible.permitIndependentlyVerifiedAttributeOnly()
                 for(index in 0 until count){
                     if(stop())throw InterruptedException()
                     visible.begin(index)
@@ -261,13 +264,17 @@ internal object NexusDocxEdition{
     }
     fun step(source:File,work:File,next:Int,sourceSha:String,model:String,stop:()->Boolean,
              translate:(String)->String,checkpoint:(Int,Int)->Unit,
-             begin:(Int,String)->Unit,seal:()->Unit,locate:(Block?)->Unit):File?{
+             begin:(Int,String)->Unit,seal:()->Unit,locate:(Block?)->Unit,
+             translateAttribute:((String,String?)->String)?=null,
+             attributeReceipt:((NexusEpubReadableAttributes.Receipt)->Unit)?=null):File?{
         val plan=NexusZipExtraction.open(source){stop()}.use{it.plan}
         require(plan.files.none{it.path.startsWith("_xmlsignatures/",true)||it.path.endsWith("vbaProject.bin",true)}){"Signed or macro-enabled documents unsupported"}
         val selected=plan.files.filter{parts.matches(it.path)}
         require(selected.any{it.path=="word/document.xml"}&&next in 0..selected.size){"Word document part missing"}
         fun retained(i:Int)=NexusTranslationCheckpoint.retainedPage(File(work,"docx-"+i+".json"),64*1024,stop,{j->
-            j.getString("source")==sourceSha&&j.getString("model")==model&&j.getString("part")==selected[i].path
+            j.getString("source")==sourceSha&&j.getString("model")==model&&j.getString("part")==selected[i].path&&
+                (translateAttribute==null||j.optString("sourceAttributeDigest").matches(Regex("[0-9a-f]{64}"))&&
+                    j.optString("targetAttributeDigest").matches(Regex("[0-9a-f]{64}"))&&j.has("changedAttributes"))
         },mapOf("sha256" to File(work,"docx-"+i+".xml")))
         ZipFile(source).use{zip->
             val end=(next+1).coerceAtMost(selected.size)
@@ -289,19 +296,31 @@ internal object NexusDocxEdition{
                 }else{
                     NexusDocxStreaming.rewrite(zip,part,file,stop,if(part.path==BODY)locate else null,translate)
                 }
+                val attributes=translateAttribute?.let{transform->
+                    val entry=zip.getEntry(part.originalPath)?:error("Missing original Word metadata member")
+                    val expected=zip.getInputStream(entry).use{NexusWordReadableAttributes.inspect(it,stop)}
+                    NexusWordReadableAttributes.rewrite(file,expected,stop,transform).also{receipt->
+                        checkNotNull(attributeReceipt).invoke(receipt)
+                    }
+                }
                 seal()
                 val digest=file.inputStream().use{NexusTranslationCheckpoint.sha(it,stop)}
-                atomic(File(work,"docx-"+i+".json"),JSONObject().put("source",sourceSha).put("model",model)
-                    .put("part",part.path).put("sha256",digest).toString().toByteArray(Charsets.UTF_8))
+                val proof=JSONObject().put("source",sourceSha).put("model",model).put("part",part.path).put("sha256",digest)
+                attributes?.let{
+                    proof.put("sourceAttributeDigest",it.source).put("targetAttributeDigest",it.target).put("changedAttributes",it.changed)
+                }
+                atomic(File(work,"docx-"+i+".json"),proof.toString().toByteArray(Charsets.UTF_8))
                 checkpoint(i+1,selected.size)
             }
             if(end<selected.size)return null
             val changes=linkedMapOf<String,File>()
             val hashes=linkedMapOf<String,String>()
+            val attributeTargets=linkedMapOf<String,String>()
             for((i,p) in selected.withIndex()){
                 val j=retained(i)
                 if(j==null){checkpoint(i,selected.size);return null}
                 changes[p.path]=File(work,"docx-"+i+".xml");hashes[p.path]=j.getString("sha256")
+                if(translateAttribute!=null)attributeTargets[p.path]=j.getString("targetAttributeDigest")
             }
             val out=File(work,"edition.docx")
             NexusDraftHandoff.archive(out,stop).use{dest->
@@ -329,6 +348,11 @@ internal object NexusDocxEdition{
                     check(part.originalPath==sourcePart.originalPath&&part.length==length){"Word package member changed"}
                     val actual=member(result,part,stop){_,_->}
                     require(actual==hashes.getValue(part.path)){"Word package readback mismatch"}
+                    if(translateAttribute!=null&&part.path in changes){
+                        val emitted=result.getEntry(part.originalPath)?:error("Missing output Word metadata member")
+                        val actualAttributes=result.getInputStream(emitted).use{NexusWordReadableAttributes.inspect(it,stop)}
+                        check(actualAttributes==attributeTargets.getValue(part.path)){"Reopened Word accessibility wording differs from verified output"}
+                    }
                 }
             }
             return out

@@ -74,19 +74,56 @@ internal object NexusDownloadV11BookCoverage{
      * authority. Two whole archives must be acquired as private inputs
      * before their actual reading rosters can be compared. */
     private fun archivePlan(origin:Work,english:Work,format:String):Plan?{
-        if(!origin.completeInventory||!english.completeInventory||origin.members.size!=1||english.members.size!=1||
+        if(!origin.completeInventory||!english.completeInventory||origin.members.isEmpty()||english.members.isEmpty()||
             json(english.metadata).optString("bookFormat")!=format)return null
-        val a=origin.members.single();val b=english.members.single()
         val types=if(format=="written")setOf("epub")else setOf("zip","cbz")
-        if(a.id==b.id||listOf(a,b).any{it.method!="direct"||
+        if((origin.members+english.members).any{it.method !in setOf("direct","web-refresh","browser-blob")||
             it.name.substringAfterLast('.',"").lowercase() !in types||!GalleryListing.retainable(it.url)})return null
+        if((origin.members+english.members).map(Member::id).distinct().size!=origin.members.size+english.members.size)return null
+        fun roster(work:Work):List<Pair<String,Member>>?{
+            if(json(work.metadata).optString("inventorySource")!="typed-complete-publisher-volume-roster")return null
+            val rows=work.members.mapIndexed{i,m->
+                val facts=json(m.metadata)
+                if(facts.optInt("volumeOrdinal")!=i+1||!GalleryListing.retainable(facts.optString("volumeSource"))||
+                    facts.optString("volumeIdentity").isBlank()||facts.optString("volumeEdition").isBlank())return null
+                val label=decimal(text(facts,"originalVolumeLabel"))?:return null
+                label to m
+            }
+            if(rows.map{it.first}.distinct().size!=rows.size||
+                rows.map{it.first.toBigDecimal()}!=rows.map{it.first.toBigDecimal()}.sorted())return null
+            return rows
+        }
+        val a=roster(origin);val b=roster(english)
+        val single=a==null&&b==null&&origin.members.size==1&&english.members.size==1&&
+            json(origin.members.single().metadata).optString("originalVolumeLabel").isBlank()&&
+            json(english.members.single().metadata).optString("originalVolumeLabel").isBlank()
+        val originalRows=if(single)listOf("single" to origin.members.single())else a?:return null
+        val englishRows=if(single)listOf("single" to english.members.single())else b
+        val originalLabels=originalRows.map{it.first};val donors=englishRows.orEmpty().toMap()
+        val comparable=englishRows!=null&&englishRows.all{it.first in originalLabels}&&
+            originalLabels.filter{it in donors}==englishRows.map{it.first}
+        val chosen=if(comparable)donors else emptyMap()
+        val selected=mutableListOf<Member>();val donorIds=linkedSetOf<String>()
+        val volumes=JSONArray()
+        for((i,row) in originalRows.withIndex()){
+            val (label,member)=row;val donor=chosen[label]
+            selected+=member
+            donor?.let{selected+=it;donorIds.add(it.id)}
+            volumes.put(JSONObject().put("volumeOrdinal",i+1).put("originalVolumeLabel",label)
+                .put("originalArchiveMember",member.id).put("englishArchiveMember",donor?.id?:JSONObject.NULL)
+                .put("originalArchiveUrl",member.url).put("englishArchiveUrl",donor?.url?:JSONObject.NULL))
+        }
         val proof=JSONObject().put("schema",schema).put("format",format)
             .put("archiveComparisonRequired",true).put("originalPublisherInventoryComplete",true)
             .put("englishPublisherInventoryComplete",true).put("englishChapterInventoryComparable",false)
-            .put("originalArchiveMember",a.id).put("englishArchiveMember",b.id)
-            .put("alignmentAuthority","reciprocal-edition-paired-archive-intake")
+            .put("volumeLabelsComparable",comparable).put("archiveVolumes",volumes)
+            .put("alignmentAuthority",if(single)"reciprocal-edition-paired-archive-intake"else "reciprocal-edition-complete-numbered-volume-rosters")
             .put("independentSemanticEquivalence",false)
-        return Plan(listOf(a,b),proof,0,0,setOf(b.id))
+        if(single)proof.put("originalArchiveMember",originalRows.single().second.id)
+            .put("englishArchiveMember",checkNotNull(englishRows).single().second.id).apply{
+                remove("archiveVolumes");remove("volumeLabelsComparable")
+            }
+        return Plan(selected,proof,0,0,donorIds)
     }
     /** Exact same edition and ordered chapter positions are the positive
      * source roster authority. They do not independently establish that

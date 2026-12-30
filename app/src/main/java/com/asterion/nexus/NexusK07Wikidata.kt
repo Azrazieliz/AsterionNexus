@@ -97,7 +97,7 @@ internal object NexusK07Wikidata {
             for(i in 0 until entries.length())label(entries.getJSONObject(i).optString("value"))?.let{all.add(it)}
         }
         all.remove(name)
-        return name to all.take(64)
+        return name to all.toList()
     }
     /** Recover the exact signed work even for older canonical roster
      * entries which predate livingRosterSource. Never search a potentially
@@ -120,11 +120,25 @@ internal object NexusK07Wikidata {
     fun work(c:Context,terms:Set<String>,locale:String,pinned:String?,signal:CancellationSignal):Work{
         val id=if(!pinned.isNullOrBlank())checkedId(pinned)else{
             val hits=linkedMapOf<String,String>()
-            for(term in terms.filter{!it.isBlank()}.distinct().take(12)){
+            for(term in terms.filter{!it.isBlank()}.distinctBy(::normalized)){
                 for(language in listOf(lang(locale),"en").distinct()){
-                    val result=api(c,mapOf("action" to "wbsearchentities","search" to term,"language" to language,"uselang" to language,
-                        "type" to "item","limit" to "50"),signal)
-                    for((item,name)in exactSearch(result.json,terms))hits[item]=name
+                    var next:Int?=null
+                    do{
+                        signal.throwIfCanceled()
+                        val parameters=linkedMapOf("action" to "wbsearchentities","search" to term,"language" to language,
+                            "uselang" to language,"type" to "item","limit" to "50")
+                        next?.let{parameters["continue"]=it.toString()}
+                        val result=api(c,parameters,signal)
+                        for((item,name)in exactSearch(result.json,terms))hits[item]=name
+                        // Do not certify uniqueness from the first search
+                        // response or discard aliases beyond a fixed count.
+                        // Provider continuation is authoritative and every
+                        // complete page is charged to the actual request.
+                        val previous=next?:-1
+                        next=if(result.json.has("search-continue"))result.json.getInt("search-continue").also{
+                            require(it>previous){"Public series search continuation did not advance"}
+                        }else null
+                    }while(next!=null)
                 }
             }
             require(hits.isNotEmpty()){"No exact Wikidata series item found. Add its source item if known."}

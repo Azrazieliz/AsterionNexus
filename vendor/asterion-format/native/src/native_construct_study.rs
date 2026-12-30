@@ -45,6 +45,23 @@ pub(super) fn originals(profile:Profile,prev:&Value,next:&Value,before:&[Value],
             z.get("regionMask").map_or(Some(65535),Value::as_u64){
             return Err("E_CONFLICT: preserve the original Motion study clock and regions".into())
         }
+        if next.get("previewRoster").is_some(){
+            let resource=&next["previewRoster"];
+            if prev.get("previewRoster").is_some()&&prev["previewRoster"]["resource"]!=resource["resource"]{
+                return Err("E_CONFLICT: preserve the signed Motion preview resource identity".into())
+            }
+            if resource["schema"]!="asterion.motion-preview-roster/1"||resource["frames"]!=after.len()||
+                resource["stride"]!=4096||resource["sourceTrackingEvidence"]!=false||
+                resource["bytes"].as_u64()!=Some((after.len()as u64).checked_mul(4096).ok_or("E_LIMIT: Motion preview resource")?)||
+                after.len()<before.len(){return Ok(false)}
+            for (i,row) in after.iter().enumerate(){
+                budget.charge(4096,0)?;
+                if crate::knowledge_media::compact_motion_preview(row)?!=*row{return Ok(false)}
+                if i<before.len()&&!crate::knowledge_media::same_motion_preview(&before[i],row)?{return Ok(false)}
+            }
+            return Ok(true)
+        }
+        if prev.get("previewRoster").is_some(){return Ok(false)}
     }
     if profile!=Profile::Knowledge(5)||prev["schema"]!="asterion.artist-contrast/1"{
         if next["independentStudy"]==true&&matches!(profile,Profile::Knowledge(2..=4)){

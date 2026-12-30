@@ -682,7 +682,7 @@ internal object NexusDownloadV11Web : Adapter {
                             .put("types",JSONArray(declaredTypes.toList()))
                             .put("identifier",opt(row,"identifier")?:row.optJSONObject("identifier")?.optString("value"))
                             .put("language",opt(row,"inLanguage")).put("sourceWorkUrl",doc.location()).apply{
-                                for(field in listOf("position","volumeNumber","bookEdition","bookKind","translationEdition","gamePlatform"))opt(row,field)?.let{put(field,it)}
+                                for(field in listOf("position","volumeNumber","bookEdition","bookKind","translationEdition","gamePlatform","version"))opt(row,field)?.let{put(field,it)}
                                 tagged(row,"translator")?.let{put("translator",it)}
                             }
                     }
@@ -766,6 +766,19 @@ internal object NexusDownloadV11Web : Adapter {
         // A selected publisher's explicit stable work identifier and exact
         // version, not a local recipe's edition string or a title match.
         val publisherWitness=entities.filter{opt(it,"version")==publisherVersion}.mapNotNull{opt(it,"identifier")}.distinct().singleOrNull()
+        if(source.module=="Books"){
+            // An explicit unique currently observed direct Book identity
+            // and revision, not a recipe/local edition value or an
+            // unrelated selected graph child, may fence volume metadata.
+            val direct=entities.filter{row->subject(row)?.let{raw->
+                AdaptiveProviderUrl.resolve(first.location(),raw)?.let{AdaptiveProviderUrl.sameSelection(first.location(),it)}==true
+            }==true}
+            val ids=direct.mapNotNull{opt(it,"identifier")}.distinct()
+            val revisions=direct.mapNotNull{opt(it,"version")}.distinct()
+            if(ids.size==1&&revisions.size==1&&direct.any{opt(it,"identifier")==ids.single()&&opt(it,"version")==revisions.single()})
+                data.put("publisherBookRevision",JSONObject().put("schema","nexus.publisher-book-revision/1")
+                    .put("workUrl",first.location()).put("identifier",ids.single()).put("version",revisions.single()))
+        }
         if(publisherVersion!=null&&!publisherWitness.isNullOrBlank()&&source.module in setOf("Artworks","Cosplays","Porn","Hentai"))
             data.put("publisherMediaEdition",JSONObject().put("schema","nexus.publisher-media-edition/1").put("sourceId",source.id)
                 .put("landingUrl",declared).put("publisherIdentity",publisherWitness).put("version",publisherVersion))
@@ -1180,11 +1193,11 @@ internal object NexusDownloadV11Web : Adapter {
             val sourceFormat=meta(source).optString("bookFormat")
             val proseDirect=if(source.module=="Books"&&sourceFormat!="illustrated")
                 NexusDownloadV11WrittenProse.fromName(pathLeaf(address))?.takeIf{mime->
-                    // A literal .fb2 locator is a distinct written package
-                    // candidate; exact positive FictionBook root preflight
-                    // still gates actual retrieval. Ordinary XML/HTML pages
-                    // never become downloadable reading editions by suffix.
-                    mime=="application/x-fictionbook+xml"||
+                    // Literal FB2 or clear legacy MOBI/AZW locators are
+                    // distinct written package candidates; actual format
+                    // and clear header/root preflight still gate retrieval.
+                    // Generic XML/HTML and KF8/AZW3 are not inferred.
+                    mime in setOf(NexusDownloadV11WrittenProse.FB2,NexusDownloadV11WrittenProse.MOBI)||
                         sourceFormat=="written"&&mime in setOf(NexusDownloadV11WrittenProse.DOCX,NexusDownloadV11WrittenProse.ODT)
                 } else null
             val direct=proseDirect?:mime(address)

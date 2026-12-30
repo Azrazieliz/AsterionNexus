@@ -160,9 +160,11 @@ internal object NexusCreatorWriting {
         }
         return NexusIntegratedExecutables.learningLease(c,"E07") {
             checkCampaign()
+            NexusAuthoredWritingCourse.authorize(c,selection,signal)
             NexusIntegratedExecutables.learning(c,"E07",selection.job,"running","Learning from approved Writing originals")
             try {
                 val result=NexusPhoneBudget.exclusive(c,signal){advance(c,selection,signal,backgroundRequest,choice,::checkCampaign,progress)}
+                NexusAuthoredWritingCourse.terminal(c,selection,result,signal)
                 NexusIntegratedExecutables.learning(c,"E07",selection.job,
                     if(result.getBoolean("complete"))"learned" else "paused",
                     if(result.getBoolean("complete"))"Learned checkpoint retained" else "Paused at a signed checkpoint",result)
@@ -208,6 +210,7 @@ internal object NexusCreatorWriting {
                 // URI permission alone is insufficient: a retained URI may
                 // now point at different bytes. Check each sample source.
                 checkCampaign()
+                NexusAuthoredWritingCourse.authorize(c,selection,signal)
                 selection.libraryTeacher?.let{NexusWritingLibraryTeacher.requireLive(c,it,signal)}
                 if(backgroundRequest!=null)requireExternalReads(c, selection.originals)
                 val current = read(c, selection.originals, signal).map { checkNotNull(it.sample) }

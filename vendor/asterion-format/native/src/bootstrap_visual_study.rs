@@ -557,8 +557,76 @@ fn fit(profile:&str,rows:&[Study],native_style_candidate:bool,b:&mut Budget<'_>)
         "fitRoots":train.iter().map(|r|&r.root).collect::<Vec<_>>(),
         "visualWeights":if paired{None}else{Some(weights)},"independentQuality":"unevaluated"})))
 }
+/// Keep exact raw preview bytes in the signed resource pack. The
+/// profile lists only full source SHA / extent and per-frame preview SHA.
+/// The APNG presentation is separate and may omit a duplicate endpoint;
+/// this resource always includes every original frame in exact order.
+fn motion_preview_roster(em:&mut Emitter<'_>,input:&[Value],rows:&[Study],evidence:&mut BTreeSet<String>,b:&mut Budget<'_>)->Result<(Value,Value)>{
+    if input.len()!=rows.len(){return Err("E_INTEGRITY: exact Motion preview roster".into())}
+    let mut buffer=Vec::new();buffer.try_reserve_exact(1<<20)?;
+    let mut full=Sha256::new();let mut chunks=Vec::new();let mut roster=Vec::new();let mut n=0u64;
+    for (source,row) in input.iter().zip(rows){
+        b.check()?;let compact=crate::knowledge_media::compact_motion_preview(source)?;
+        if row.raw.len()!=4096||compact["previewSha256"]!=hash(&row.raw)||compact["sha256"]!=row.root{
+            return Err("E_INTEGRITY: retained Motion preview bytes".into())
+        }
+        full.update(&row.raw);n=n.checked_add(4096).ok_or("E_LIMIT: Motion preview resource extent")?;
+        buffer.extend_from_slice(&row.raw);roster.push(compact);
+        if buffer.len()==1<<20{
+            let chunk=em.chunk(&buffer,b)?;evidence.insert(nonempty(&chunk,"chunk")?.to_owned());chunks.push(chunk);buffer.clear();
+        }
+    }
+    if !buffer.is_empty(){let chunk=em.chunk(&buffer,b)?;evidence.insert(nonempty(&chunk,"chunk")?.to_owned());chunks.push(chunk);}
+    let sha=format!("{:x}",full.finalize());
+    let id=em.object("motion-observation-previews","native:resource",json!({"chunks":chunks,"size":n,"mime":"application/octet-stream","sha256":sha}),b)?;
+    Ok((Value::Array(roster),json!({"schema":"asterion.motion-preview-roster/1","resource":id,"frames":rows.len(),"bytes":n,"sha256":sha,"stride":4096,"frameExtent":[32,32],"sourceTrackingEvidence":false})))
+}
+// Serialize the complete structured temporal report through signed
+// resource pages. No duplicate full JSON string/hex transport or full
+// serialized byte vector is needed at issuance.
+fn motion_report_resource(em:&mut Emitter<'_>,report:&Value,b:&mut Budget<'_>)->Result<(Value,BTreeSet<String>)>{
+    use std::io::{self,Write};
+    struct Pages<'a>{consume:&'a mut dyn FnMut(&[u8])->Result<()>,buffer:Vec<u8>,hash:Sha256,bytes:u64}
+    impl Write for Pages<'_>{
+        fn write(&mut self,data:&[u8])->io::Result<usize>{
+            self.hash.update(data);self.bytes=self.bytes.checked_add(data.len()as u64).ok_or_else(||io::Error::other("Motion report extent"))?;
+            let mut rest=data;
+            while !rest.is_empty(){
+                let n=rest.len().min((1<<20)-self.buffer.len());self.buffer.extend_from_slice(&rest[..n]);rest=&rest[n..];
+                if self.buffer.len()==1<<20{self.flush()?}
+            }
+            Ok(data.len())
+        }
+        fn flush(&mut self)->io::Result<()>{
+            if !self.buffer.is_empty(){
+                (self.consume)(&self.buffer).map_err(|e|io::Error::other(e.to_string()))?;self.buffer.clear();
+            }
+            Ok(())
+        }
+    }
+    let tree=crate::native_program::value_bytes(report,b.limits.memory_bytes,0)?;
+    let mut chunks=Vec::new();let mut roots=BTreeSet::new();
+    let (bytes,sha)={
+        let mut consume=|page:&[u8]|->Result<()>{
+            let chunk=em.chunk(page,b)?;roots.insert(nonempty(&chunk,"chunk")?.to_owned());chunks.push(chunk);Ok(())
+        };
+        let mut output=Pages{consume:&mut consume,buffer:Vec::with_capacity(1<<20),hash:Sha256::new(),bytes:0};
+        serde_json::to_writer(&mut output,report)?;output.flush()?;
+        (output.bytes,format!("{:x}",output.hash.finalize()))
+    };
+    let id=em.object("motion-complete-temporal-observation","native:resource",json!({"chunks":chunks,"size":bytes,"mime":"application/json","sha256":sha}),b)?;
+    Ok((json!({"schema":"asterion.motion-temporal-report/1","resource":id,"bytes":bytes,"sha256":sha,"treeBytes":tree}),roots))
+}
+fn motion_report_summary(report:&Value,receipt:&Value)->Result<Value>{
+    let motion=&report["motion"];let phase=motion["phase"].as_array().ok_or("E_INTEGRITY: exact Motion phase roster")?;
+    let mut summary=json!({"motionReport":receipt,"motion":{"clockHz":motion["clockHz"],"phaseFrames":phase.len(),
+        "regionMask":motion["regionMask"],"cycle":{"allDriversPeriodic":motion["cycle"]["allDriversPeriodic"]},
+        "correspondence":{"schema":motion["correspondence"]["schema"],"previewUsedAsEvidence":motion["correspondence"]["previewUsedAsEvidence"],"sourceExtent":motion["correspondence"]["sourceExtent"]}}});
+    if let Some(evolution)=report.get("independentEvolution"){summary["independentEvolution"]=evolution.clone();}
+    Ok(summary)
+}
 fn image_content(em:&mut Emitter<'_>,profile:&str,brief:&str,rows:&[Study],report:&Value,
-    mechanism:&str,b:&mut Budget<'_>)->Result<(Value,Value,BTreeSet<String>)>{
+    mechanism:&str,motion_receipt:Option<&Value>,b:&mut Budget<'_>)->Result<(Value,Value,BTreeSet<String>)>{
     let mut examples=Vec::new();let mut roots=BTreeSet::new();
     if profile=="K06"{
         // A repeated closing observation is evidence at precisely T. Do not
@@ -580,11 +648,13 @@ fn image_content(em:&mut Emitter<'_>,profile:&str,brief:&str,rows:&[Study],repor
         let loop_id=em.object("loop","native:representation",json!({"title":loop_title,"resource":res,"durations":durations,
             "periodic":closed,"sourceFrames":rows.len(),"duplicateEndpointFrame":false}),b)?;
         let id=em.object("identity","native:representation",json!({"title":brief,"purpose":brief,"mechanism":mechanism}),b)?;
-        let dynamics=em.object("dynamics","native:representation",json!({"title":"Action phase","motion":report["motion"],"mechanism":mechanism}),b)?;
+        let dynamics=em.object("dynamics","native:representation",json!({"title":"Action phase","motion":match motion_receipt{
+            Some(receipt)=>motion_report_summary(report,receipt)?["motion"].clone(),None=>report["motion"].clone()},"completeMotionReport":motion_receipt,"mechanism":mechanism}),b)?;
         let links=em.object("tracked","native:representation",json!({"title":"Reversible local displacements","grid":[4,4],"regionMask":report["motion"]["regionMask"],
             "samples":rows.iter().map(|r|json!({"sha256":r.root,"briefAffinity":r.alignment})).collect::<Vec<_>>(),
             "operation":"motion.condition","unknown":report["motion"]["unresolvedTiles"],
-            "adaptiveOriginalAnchors":report["motion"]["adaptiveOriginalAnchors"]}),b)?;
+            "adaptiveOriginalAnchors":if motion_receipt.is_some(){Value::Null}else{report["motion"]["adaptiveOriginalAnchors"].clone()},
+            "completeMotionReport":motion_receipt}),b)?;
         let range=em.object("transfer","native:representation",json!({"title":"Transfer timing to observed target activity",
             "minimumFrames":3,"preserves":["endpoints"],"unknown":["physical scale","joint identity","contact"],
             "combination":"Shared frame rate and length, identical overlapping observations, one target clock."}),b)?;
@@ -864,6 +934,39 @@ impl NativeSession{
     }
 }
 impl NativeSession{
+    pub(in crate::native_session) fn read_motion_temporal_report(&self,summary:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+        let Some(pin)=summary.get("motionReport")else{return Ok(None)};
+        if pin["schema"]!="asterion.motion-temporal-report/1"{return Err("E_TYPE: signed Motion report resource".into())}
+        let id=nonempty(pin,"resource")?;let info=self.resource_info_bounded(id,b)?;
+        let bytes=pin["bytes"].as_u64().filter(|n|*n>0&&*n<=b.limits.memory_bytes/4).ok_or("E_RESOURCE_EXHAUSTED: exact native Motion report workspace")?;
+        if info["size"]!=bytes||info["sha256"]!=pin["sha256"]||info["mime"]!="application/json"{return Err("E_INTEGRITY: signed Motion report extent".into())}
+        let tree=pin["treeBytes"].as_u64().filter(|n|*n>0).ok_or("E_TYPE: signed Motion report decoded extent")?;
+        let workspace=tree.checked_mul(2).filter(|n|*n<=b.limits.memory_bytes).ok_or("E_RESOURCE_EXHAUSTED: signed Motion report tree workspace")?;
+        let _tree=self.reserve_external(workspace)?;
+        // Native resource pages are verified before they reach the parser.
+        // Stream through serde's reader, retaining the parsed report only.
+        use std::io::{self,Read};
+        struct Resource<'a,'b,'c>{session:&'a NativeSession,id:&'a str,b:&'b mut Budget<'c>,at:u64,size:u64,hash:Sha256,buffer:Vec<u8>,pos:usize}
+        impl Read for Resource<'_,'_,'_>{
+            fn read(&mut self,out:&mut [u8])->io::Result<usize>{
+                if out.is_empty(){return Ok(0)}
+                if self.pos==self.buffer.len(){
+                    if self.at==self.size{return Ok(0)}
+                    let end=self.at+(self.size-self.at).min(1<<20);
+                    self.buffer=self.session.resource_bounded(self.id,self.at,end,self.b).map_err(|e|io::Error::other(e.to_string()))?;
+                    if self.buffer.len()as u64!=end-self.at{return Err(io::Error::other("Motion report range extent"))}
+                    self.hash.update(&self.buffer);self.at=end;self.pos=0;
+                }
+                let n=out.len().min(self.buffer.len()-self.pos);out[..n].copy_from_slice(&self.buffer[self.pos..self.pos+n]);self.pos+=n;Ok(n)
+            }
+        }
+        let mut input=Resource{session:self,id,b,at:0,size:bytes,hash:Sha256::new(),buffer:vec![],pos:0};
+        let report:Value=serde_json::from_reader(&mut input)?;
+        if input.at!=bytes||input.pos!=input.buffer.len()||format!("{:x}",input.hash.finalize())!=nonempty(pin,"sha256")?||
+            !same_measured_value(&motion_report_summary(&report,pin)?,summary){return Err("E_INTEGRITY: complete signed Motion report/summary".into())}
+        crate::native_program::value_bytes(&report,workspace,0)?;
+        Ok(Some(report))
+    }
     pub(in crate::native_session) fn visual_study(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let manifest=&self.source.reader.manifest().manifest;
         let independent=q["independentStudy"]==true;
@@ -934,6 +1037,7 @@ impl NativeSession{
                 }
             }else if !measurement_only{
                 previous_study=root["payload"]["data"]["visualStudy"].clone();
+                if profile=="K06"{if let Some(report)=self.read_motion_temporal_report(&previous_study["evaluation"],b)?{previous_study["evaluation"]=report;}}
                 // A fully constructed file may also carry a study. Its
                 // richer native mechanisms cannot be replaced by a small
                 // measured study export. Its own signed evolution law is
@@ -951,7 +1055,10 @@ impl NativeSession{
                 let next=q["originals"].as_array().ok_or("E_TYPE: successor observations")?;
                 // Artist streaming upgrades legacy inline rows; the existing
                 // native writer verifies that exact byte-preserving upgrade.
-                if profile!="K05"&&!preserves_owned_roster(profile,old,next){return Err("E_CONFLICT: earlier teaching and held-out examples changed".into())}
+                if profile=="K06"&&previous_study["schema"]==crate::knowledge_media::MOTION_RASTER_TRANSPORT{
+                    if next.len()<old.len(){return Err("E_CONFLICT: earlier Motion previews missing".into())}
+                    for (a,z) in old.iter().zip(next){if !crate::knowledge_media::same_motion_preview(a,z)?{return Err("E_CONFLICT: retained original Motion preview changed".into())}}
+                }else if profile!="K05"&&!preserves_owned_roster(profile,old,next){return Err("E_CONFLICT: earlier teaching and held-out examples changed".into())}
                 for key in ["surveys","meshes","written"]{
                     if previous_study[key].as_array().is_some_and(|rows|q[key].as_array().is_none_or(|v|v.len()<rows.len()||!rows.iter().zip(v).all(|(a,z)|same_measured_value(a,z)))){
                         return Err("E_CONFLICT: retained measured evidence changed".into())
@@ -1782,6 +1889,9 @@ impl NativeSession{
             let contract=finish::contract("visual",name,&inputs,&[out]);
             em.mechanism(name,program,"native.program",contract,true,b)?;
         }
+        let report_resource=if motion_stage.is_some(){Some(motion_report_resource(&mut em,&report,b)?)}else{None};
+        let report_pin=report_resource.as_ref().map(|(pin,_)|pin);
+        let summary=report_pin.map(|pin|motion_report_summary(&report,pin)).transpose()?;
         let evidence=if character{
             let mut data=json!({"schema":"asterion.character-regions/1","instruction":brief,"creator":self.source.namespace(),
                 "revision":self.source.revision(),"feature":feature,"context":context,"originals":input,
@@ -1802,11 +1912,15 @@ impl NativeSession{
         }else{
         let mechanism=nonempty(&em.ops,apply)?.to_owned();
         let (content,mut data,mut evidence)=if artist{artist_content(&mut em,input,brief,&report,&mechanism,&tracks,audition,b)?}
-            else{image_content(&mut em,profile,brief,&rows,&report,&mechanism,b)?};
+            else{image_content(&mut em,profile,brief,&rows,&report,&mechanism,report_pin,b)?};
+        if let Some((_,roots))=report_resource.as_ref(){evidence.extend(roots.iter().cloned());}
+        let preview_roster=if motion_stage.is_some(){Some(motion_preview_roster(&mut em,input,&rows,&mut evidence,b)?)}else{None};
+        let originals=preview_roster.as_ref().map(|(rows,_)|rows.clone()).unwrap_or_else(||json!(input));
         data["visualStudy"]=json!({"schema":if artist{"asterion.artist-contrast/1"}else if original_motion{crate::knowledge_media::MOTION_RASTER_TRANSPORT}
             else if profile=="K06"{"asterion.motion-phase/1"}else{"asterion.visual-transfer/1"},"instruction":brief,"creator":self.source.namespace(),
-             "revision":self.source.revision(),"feature":feature,"context":context,"originals":input,
-             "parents":parents,"previousRevision":q["predecessor"]["revision"],"evaluation":report,"accepted":false,"independentStudy":independent});
+             "revision":self.source.revision(),"feature":feature,"context":context,"originals":originals,
+             "parents":parents,"previousRevision":q["predecessor"]["revision"],"evaluation":summary.as_ref().unwrap_or(&report),"accepted":false,"independentStudy":independent});
+        if let Some((_,resource))=preview_roster{data["visualStudy"]["previewRoster"]=resource;}
         if let Some(surveys)=q.get("surveys"){data["visualStudy"]["surveys"]=surveys.clone();}
         if let Some((_,sources))=held_sources.as_ref(){
             data["visualStudy"]["writtenStudyTransport"]=json!(WRITTEN_TRANSPORT);
@@ -1824,7 +1938,7 @@ impl NativeSession{
         };
         let mut chunks=em.chunks;
         let mut result=json!({"derivative":profile,"namespace":target.to_string(),"records":em.records,"exports":em.exports,
-            "ownedRoots":em.roots,"evidenceRoots":evidence,"dependencies":dependencies,"comparison":report});
+            "ownedRoots":em.roots,"evidenceRoots":evidence,"dependencies":dependencies,"comparison":summary.as_ref().unwrap_or(&report)});
         if let Some(file)=pack_file.as_ref(){
             file.sync_all()?;
             if file.metadata()?.len()!=pack_extent||pack_extent==0{return Err("E_INTEGRITY: generated Motion pack extent".into())}

@@ -27,8 +27,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal object NexusCorpusInventory{
     private val P=NexusCorpusProtocol
     private const val JOB=0x4e435032
-    private const val MAX_ENTRIES=1_000_000L
-    private const val MAX_FOLDERS=100_000L
+    // Work windows do not cap a retained population. SQLite long
+    // ordinals, duplicate constraints and actual available storage govern.
+    private const val CATALOGUE_PAGE=1024
     private const val MAX_ACTIVE_JOURNALS=64
     private const val PROVIDER_PAGE=100
     private val worker=AtomicBoolean(false)
@@ -309,6 +310,7 @@ internal object NexusCorpusInventory{
                     db.execSQL("INSERT INTO inventory(id,pkg,signer,collection_id,purpose,operation_key,secret,created,expires,connection_epoch,state) VALUES(?,?,?,?,?,?,?,?,?,?,'PENDING')",
                         arrayOf(id,p.pkg,p.signer,collection,"library_read",key,UUID.randomUUID().toString()+UUID.randomUUID().toString(),System.currentTimeMillis(),Long.MAX_VALUE,s.connectionEpoch))
                     val copied=NexusDeviceInventoryDelta.seed(db,id,baseline,target,prior.count)
+                    P.require(c.filesDir.usableSpace>64L*1024*1024,"RESOURCE","Inventory metadata storage exhausted")
                     db.execSQL("UPDATE inventory SET next_ordinal=? WHERE id=?",arrayOf(copied,id))
                     scope(c,p,get(db,id));val result=get(db,id);db.setTransactionSuccessful();result
                 }
@@ -357,7 +359,8 @@ internal object NexusCorpusInventory{
                     val id=UUID.randomUUID().toString()
                     db.execSQL("INSERT INTO inventory(id,pkg,signer,collection_id,purpose,operation_key,secret,created,expires,connection_epoch,state) VALUES(?,?,?,?,?,?,?,?,?,?,'PENDING')",
                         arrayOf(id,p.pkg,p.signer,collection,"library_read",key,UUID.randomUUID().toString()+UUID.randomUUID().toString(),System.currentTimeMillis(),Long.MAX_VALUE,s.connectionEpoch))
-                    val copied=NexusDeviceDirectoryDelta.seed(db,id,collection,baseline,target,probeKey,prior.count,MAX_ENTRIES,MAX_FOLDERS)
+                    val copied=NexusDeviceDirectoryDelta.seed(db,id,collection,baseline,target,probeKey,prior.count,Long.MAX_VALUE,Long.MAX_VALUE)
+                    P.require(c.filesDir.usableSpace>64L*1024*1024,"RESOURCE","Inventory metadata storage exhausted")
                     db.execSQL("UPDATE inventory SET next_ordinal=? WHERE id=?",arrayOf(copied,id))
                     scope(c,p,get(db,id));val result=get(db,id);db.setTransactionSuccessful();result
                 }
@@ -866,7 +869,7 @@ internal object NexusCorpusInventory{
                     var ordinal=current.count
                     for(e in rows){
                         if(stop())throw InterruptedIOException()
-                        P.require(ordinal<MAX_ENTRIES,"RESOURCE","Inventory entry budget exceeded")
+                        P.require(ordinal in 0 until Long.MAX_VALUE,"RESOURCE","Inventory ordinal overflow")
                         db.execSQL("INSERT INTO inventory_entries(inventory_id,"+ENTRY_COLUMNS+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",arrayOf(i.id,ordinal,e.id,e.fsId,e.path,e.bytes,e.md5,e.mime,e.revision,e.name,e.modified,e.registeredDonor))
                         ordinal++
                     }
@@ -1251,7 +1254,12 @@ internal object NexusCorpusInventory{
                         val bytes=changed.getLong(2);val modified=if(changed.isNull(3)||changed.getLong(3)<=0)-1L else FgCloudRevision.canonicalMillis(changed.getLong(3))/1000L
                         val fsId=changed.getLong(4)
                         val md5=if(changed.isNull(5))"" else changed.getString(5).lowercase(java.util.Locale.ROOT).takeIf{it.matches(Regex("^[0-9a-f]{32}$"))}.orEmpty()
-                        P.require(P.inside(s.root,path)&&fsId>0&&bytes>=0&&staged++<MAX_ENTRIES,"INTEGRITY","Invalid catalogue delta")
+                        P.require(P.inside(s.root,path)&&fsId>0&&bytes>=0,"INTEGRITY","Invalid catalogue delta")
+                        staged=Math.addExact(staged,1L)
+                        if(staged%512L==0L){
+                            P.require(c.filesDir.usableSpace>64L*1024*1024,"RESOURCE","Inventory metadata storage exhausted")
+                            FgTeraboxClient.forScope(c,s.account).requireScope(s.account)
+                        }
                         val id=prefix+fsId;val mime=NexusRegistry.canonicalComicMime(name,FgTeraboxClient.mime(path))
                         val rev=P.digest(id+":"+bytes+":"+md5+":"+modified+":"+path)
                         insert.clearBindings();insert.bindString(1,id);insert.bindLong(2,fsId);insert.bindString(3,path)
@@ -1282,48 +1290,58 @@ internal object NexusCorpusInventory{
     }
     private fun captureCatalogue(c:Context,db:SQLiteDatabase,i:Inventory,s:NexusCorpusConsent.Scope,
                                  folder:Folder,stop:()->Boolean):Boolean{
-        if(i.count!=0L||folder.page!=1||folder.path!="/"||s.root!="/")return false
+        if(folder.path!="/"||s.root!="/")return false
+        val resumed=folder.boundary.takeIf{it.startsWith("{")}?.let{runCatching{JSONObject(it)}.getOrNull()}
+            ?.takeIf{it.optString("method")=="retained-catalogue-page/1"}
+        if(resumed==null&&(i.count!=0L||folder.page!=1))return false
         val client=FgTeraboxClient.forScope(c,s.account)
         return FgTeraboxSearchIndex(c,client,s.account,null).use{index->
             db.beginTransactionNonExclusive()
             try{
                 val current=get(db,i.id);scope(c,partner(i),current)
-                P.require(current.count==0L&&current.state in setOf("PENDING","SCANNING"),"STALE","Inventory capture already advanced")
+                P.require(current.count==i.count&&current.state in setOf("PENDING","SCANNING"),"STALE","Inventory capture already advanced")
                 val identity=index.corpusCatalogueIdentity()
-                val captured=captureDelta(c,db,i,s,index,identity,stop)||
-                    (retainedRefreshBase(db,i.id)==null&&index.copyCorpusCatalogue{generation,revision,completed,rows->
-                    var ordinal=0L
-                    val prefix="terabox:"+P.digest(s.account)+":"
-                    db.compileStatement(INSERT_ENTRY).use{insert->
-                        while(rows.moveToNext()){
-                            if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Catalogue capture cancelled")
-                            val path=P.root(rows.getString(0))
-                            val name=rows.getString(1).takeIf{it.isNotBlank()}?:path.substringAfterLast('/')
-                            val bytes=rows.getLong(2)
-                            val modified=if(rows.isNull(3)||rows.getLong(3)<=0)-1L else FgCloudRevision.canonicalMillis(rows.getLong(3))/1000L
-                            val fsId=rows.getLong(4)
-                            val md5=if(rows.isNull(5))"" else rows.getString(5).lowercase(java.util.Locale.ROOT).takeIf{it.matches(Regex("^[0-9a-f]{32}$"))}.orEmpty()
-                            P.require(P.inside(s.root,path)&&ordinal<MAX_ENTRIES&&fsId>0&&bytes>=0,"INTEGRITY","Invalid retained catalogue row")
-                            val id=prefix+fsId
-                            val mime=NexusRegistry.canonicalComicMime(name,FgTeraboxClient.mime(path))
-                            val sourceRevision=P.digest(id+":"+bytes+":"+md5+":"+modified+":"+path)
-                            insert.clearBindings();insert.bindString(1,i.id);insert.bindLong(2,ordinal);insert.bindString(3,id)
-                            insert.bindLong(4,fsId);insert.bindString(5,path);insert.bindLong(6,bytes);insert.bindString(7,md5)
-                            insert.bindString(8,mime);insert.bindString(9,sourceRevision);insert.bindString(10,name);insert.bindLong(11,modified)
-                            insert.executeInsert()
-                            ordinal++
-                            if(ordinal%512L==0L){
-                                P.require(c.filesDir.usableSpace>64L*1024*1024,"RESOURCE","Inventory metadata storage exhausted")
-                                client.requireScope(s.account)
+                if(resumed!=null)P.require(resumed.getString("identity")==identity&&resumed.getLong("ordinal")==current.count,
+                    "STALE","Retained catalogue continuation changed")
+                val captured=(resumed==null&&captureDelta(c,db,i,s,index,identity,stop))||
+                    (retainedRefreshBase(db,i.id)==null&&index.copyCorpusCataloguePage(identity,resumed?.getInt("generation")?:0,
+                        resumed?.getLong("revision")?:-1L,resumed?.getString("after").orEmpty(),CATALOGUE_PAGE){generation,revision,completed,rows->
+                        var ordinal=current.count;var count=0
+                        var last=resumed?.getString("after").orEmpty()
+                        val prefix="terabox:"+P.digest(s.account)+":"
+                        db.compileStatement(INSERT_ENTRY).use{insert->
+                            while(rows.moveToNext()){
+                                if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Catalogue capture cancelled")
+                                val path=P.root(rows.getString(0))
+                                val name=rows.getString(1).takeIf{it.isNotBlank()}?:path.substringAfterLast('/')
+                                val bytes=rows.getLong(2)
+                                val modified=if(rows.isNull(3)||rows.getLong(3)<=0)-1L else FgCloudRevision.canonicalMillis(rows.getLong(3))/1000L
+                                val fsId=rows.getLong(4)
+                                val md5=if(rows.isNull(5))"" else rows.getString(5).lowercase(java.util.Locale.ROOT).takeIf{it.matches(Regex("^[0-9a-f]{32}$"))}.orEmpty()
+                                P.require(P.inside(s.root,path)&&fsId>0&&bytes>=0&&ordinal in 0 until Long.MAX_VALUE,"INTEGRITY","Invalid retained catalogue row")
+                                val id=prefix+fsId
+                                val mime=NexusRegistry.canonicalComicMime(name,FgTeraboxClient.mime(path))
+                                val sourceRevision=P.digest(id+":"+bytes+":"+md5+":"+modified+":"+path)
+                                insert.clearBindings();insert.bindString(1,i.id);insert.bindLong(2,ordinal);insert.bindString(3,id)
+                                insert.bindLong(4,fsId);insert.bindString(5,path);insert.bindLong(6,bytes);insert.bindString(7,md5)
+                                insert.bindString(8,mime);insert.bindString(9,sourceRevision);insert.bindString(10,name);insert.bindLong(11,modified)
+                                insert.executeInsert();ordinal++;count++;last=path
                             }
                         }
-                    }
-                    P.require(!stop(),"REVOKED","Catalogue capture cancelled")
-                    scope(c,partner(i),get(db,i.id))
-                    db.execSQL("INSERT INTO inventory_capture VALUES(?,?,?,?,?,?)",arrayOf(i.id,"retained-terabox-catalogue",generation,revision,completed,identity))
-                    db.execSQL("UPDATE folders SET complete=1 WHERE inventory_id=?",arrayOf(i.id))
-                    db.execSQL("UPDATE inventory SET state='READY',next_ordinal=?,error='' WHERE id=?",arrayOf(ordinal,i.id))
-                })
+                        P.require(!stop(),"REVOKED","Catalogue capture cancelled")
+                        P.require(c.filesDir.usableSpace>64L*1024*1024,"RESOURCE","Inventory metadata storage exhausted")
+                        scope(c,partner(i),get(db,i.id))
+                        val done=count<CATALOGUE_PAGE
+                        if(done)db.execSQL("INSERT INTO inventory_capture VALUES(?,?,?,?,?,?)",
+                            arrayOf(i.id,"retained-terabox-catalogue",generation,revision,completed,identity))
+                        val checkpoint=JSONObject().put("method","retained-catalogue-page/1").put("identity",identity)
+                            .put("generation",generation).put("revision",revision).put("ordinal",ordinal).put("after",last)
+                        db.execSQL("UPDATE folders SET complete=?,page=?,boundary=? WHERE id=? AND inventory_id=?",
+                            arrayOf(if(done)1 else 0,Math.addExact(folder.page,1),checkpoint.toString(),folder.id,i.id))
+                        db.execSQL("UPDATE inventory SET state=?,next_ordinal=?,error='' WHERE id=?",
+                            arrayOf(if(done)"READY" else "SCANNING",ordinal,i.id))
+                    })
+                if(resumed!=null&&!captured)throw NexusCorpusProtocol.Denied("STALE","Exact retained catalogue revision changed during paged observation")
                 if(captured){
                     db.delete("inventory_scan_retry","inventory_id=?",arrayOf(i.id))
                     db.setTransactionSuccessful()
@@ -1354,7 +1372,7 @@ internal object NexusCorpusInventory{
         if(captureCatalogue(c,db,i,s,folder,stop))return true
         P.require(!catalogueOnly(db,i.id),"UNAVAILABLE","Wait for a complete compatible cloud catalogue; no second provider traversal was started")
         P.require(retainedRefreshBase(db,i.id)==null,"STALE","Tracked cloud delta unavailable; establish a new baseline explicitly")
-        P.require(folder.page in 1..100000&&P.inside(s.root,folder.path),"INTEGRITY","Invalid provider traversal continuation")
+        P.require(folder.page>0&&folder.page<Int.MAX_VALUE&&P.inside(s.root,folder.path),"INTEGRITY","Invalid provider traversal continuation")
         val client=FgTeraboxClient.forScope(c,s.account);client.requireScope(s.account)
         if(folder.page>1){
             P.require(P.sha.matches(folder.boundary),"STALE","Retained traversal has no previous page receipt")
@@ -1372,7 +1390,6 @@ internal object NexusCorpusInventory{
             val current=get(db,i.id);scope(c,p,current)
             P.require(current.state in setOf("PENDING","SCANNING"),"REVOKED","Inventory cancelled")
             var ordinal=current.count
-            var folderCount=db.rawQuery("SELECT COUNT(*) FROM folders WHERE inventory_id=?",arrayOf(i.id)).use{it.moveToFirst();it.getLong(0)}
             for(n in 0 until rows.length()){
                 if(stop())throw InterruptedIOException()
                 val raw=rows.getJSONObject(n);val path=P.root(raw.getString("path"))
@@ -1380,12 +1397,11 @@ internal object NexusCorpusInventory{
                 val type=FgCloudRevision.number(raw,"isdir",-1L)
                 P.require(type==0L||type==1L,"INTEGRITY","Provider entry type missing")
                 if(type==1L){
-                    P.require(folderCount++<MAX_FOLDERS,"RESOURCE","Folder budget exceeded")
                     // Repeated paths indicate page drift or provider loops;
                     // fail explicitly rather than falsely finish a collection.
                     db.execSQL("INSERT INTO folders(inventory_id,path) VALUES(?,?)",arrayOf(i.id,path))
                 }else{
-                    P.require(ordinal<MAX_ENTRIES,"RESOURCE","Inventory entry budget exceeded")
+                    P.require(ordinal in 0 until Long.MAX_VALUE,"RESOURCE","Inventory ordinal overflow")
                     val fsId=FgCloudRevision.number(raw,"fs_id",-1L)
                     val bytes=FgCloudRevision.number(raw,"size",-1L)
                     val modified=FgCloudRevision.number(raw,"server_mtime",-1L)
@@ -1421,15 +1437,13 @@ internal object NexusCorpusInventory{
             val current=get(db,i.id);scope(c,partner(i),current)
             P.require(current.state in setOf("PENDING","SCANNING"),"REVOKED","Inventory cancelled")
             var ordinal=current.count
-            var folderCount=db.rawQuery("SELECT COUNT(*) FROM folders WHERE inventory_id=?",arrayOf(i.id)).use{it.moveToFirst();it.getLong(0)}
             for(e in page.entries){
                 if(stop())throw InterruptedIOException()
                 NexusDeviceInventoryDelta.member(db,i.id,folder.path,e.id,e.directory)
                 if(e.directory){
-                    P.require(folderCount++<MAX_FOLDERS,"RESOURCE","Folder budget exceeded")
                     db.execSQL("INSERT INTO folders(inventory_id,path) VALUES(?,?)",arrayOf(i.id,e.id))
                 }else{
-                    P.require(ordinal<MAX_ENTRIES,"RESOURCE","Inventory entry budget exceeded")
+                    P.require(ordinal in 0 until Long.MAX_VALUE,"RESOURCE","Inventory ordinal overflow")
                     db.execSQL(INSERT_ENTRY,arrayOf(i.id,ordinal,
                         NexusCorpusDevice.assetId(s.root,e.id),0L,e.id,e.bytes,"",e.mime,
                         NexusCorpusDevice.revision(s.root,e),e.name,e.modified))
