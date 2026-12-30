@@ -2512,7 +2512,9 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         try(Cursor c=db.rawQuery("SELECT path,name,kind,size,modified,fs_id,parent,listing_page,checksum FROM objects "+
             "WHERE scope=? AND generation=? AND parent=? AND substr(name,1,?)=? COLLATE NOCASE "+
             "AND (lower(name) LIKE '%.srt' OR lower(name) LIKE '%.ass' OR lower(name) LIKE '%.ssa' "+
-            "OR lower(name) LIKE '%.vtt' OR lower(name) LIKE '%.ttml') ORDER BY path",
+            "OR lower(name) LIKE '%.vtt' OR lower(name) LIKE '%.ttml' OR lower(name) LIKE '%.sub' "+
+            "OR lower(name) LIKE '%.idx' OR lower(name) LIKE '%.sup' OR lower(name) LIKE '%.smi' "+
+            "OR lower(name) LIKE '%.scc' OR lower(name) LIKE '%.ttxt') ORDER BY path",
             new String[]{scope,Integer.toString(gen),directory,Integer.toString(prefix.length()),prefix})){
             while(c.moveToNext()){
                 if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Subtitle discovery interrupted");
@@ -2579,6 +2581,10 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
      * complete coherent view. No provider request or original read. */
     public RetainedDirectoryPage retainedGalleryRows(String directory,String after,int limit,
             int generation,long revision,boolean descendants)throws java.io.IOException{
+        return retainedGalleryRows(directory,after,limit,generation,revision,descendants,"");
+    }
+    public RetainedDirectoryPage retainedGalleryRows(String directory,String after,int limit,
+            int generation,long revision,boolean descendants,String filenameQuery)throws java.io.IOException{
         if(limit<1||limit>256||generation<=0||revision<0||!directory.startsWith("/")||after==null)
             throw new IllegalArgumentException("Invalid Gallery projection");
         final String scope=connectedScope();cloud.requireScope(scope);
@@ -2591,7 +2597,12 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         ArrayList<HomeMedia> result=new ArrayList<>(limit);boolean more=false;
         String where=descendants?"((path>=? AND path<? AND folder=0) OR (parent=? AND folder=1))":"parent=?";
         ArrayList<String> args=new ArrayList<>();args.add(scope);args.add(Integer.toString(generation));args.add(after);
-        if(descendants){args.add(prefix);args.add(upper);}args.add(directory);args.add(Integer.toString(limit+1));
+        if(descendants){args.add(prefix);args.add(upper);}args.add(directory);
+        if(filenameQuery!=null&&!filenameQuery.isBlank()){
+            FgFilenameSearch.Field column=android.os.Build.VERSION.SDK_INT>=30?FgFilenameSearch.Field.DOCUMENT:FgFilenameSearch.Field.LEGACY_DIRECTORY;
+            where+=" AND "+column.match(filenameQuery,args);
+        }
+        args.add(Integer.toString(limit+1));
         try(Cursor rows=db.rawQuery("SELECT path,name,kind,size,modified,fs_id,parent,listing_page,checksum FROM objects WHERE scope=? AND generation=? AND path>? AND "+where+" ORDER BY path LIMIT ?",args.toArray(new String[0]))){
             while(rows.moveToNext()){
                 if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Gallery projection cancelled");

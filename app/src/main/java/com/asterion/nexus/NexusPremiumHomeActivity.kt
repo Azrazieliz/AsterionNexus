@@ -1380,7 +1380,7 @@ private fun NexusHome(
                         }else{
                             val delta=point.position-down.position
                             if(point.isConsumed)horizontalAvailable=false
-                            if(horizontalAvailable&&startedVisible&&!switched&&!point.pressed&&kotlin.math.abs(delta.x)>96.dp.toPx()&&kotlin.math.abs(delta.x)>2*kotlin.math.abs(delta.y)){
+                            if(horizontalAvailable&&(startedVisible||down.position.x in 24.dp.toPx()..(size.width-24.dp.toPx()))&&!switched&&!point.pressed&&kotlin.math.abs(delta.x)>96.dp.toPx()&&kotlin.math.abs(delta.x)>2*kotlin.math.abs(delta.y)){
                                 val next=destinations.indexOf(destination)+(if(delta.x<0)1 else -1)
                                 destinations.getOrNull(next)?.let{point.consume();switched=true;switchTo(it)}
                             }
@@ -1425,7 +1425,7 @@ private fun NexusHome(
                 revealFolderActions();showMore=false;toolGroup="";showTools=true;true
             })
         }}){
-        val stackedChrome=destination!="Astra"&&maxWidth<(if(hasSearchAction)312.dp else 264.dp)
+        val stackedChrome=maxWidth<520.dp
         // In immersive workspaces the pills float, without resizing content
         // during a gesture. Library instead reserves a permanent bottom row.
         Column(Modifier.fillMaxSize().nestedScroll(scrollObserver)){
@@ -1462,16 +1462,17 @@ private fun NexusHome(
             }else if(cloudContent){
                 var seriesFolder by rememberSaveable(effectiveCloudScope){mutableStateOf<String?>(null)}
                 var seriesAccount by rememberSaveable(effectiveCloudScope){mutableStateOf(effectiveCloudScope)}
+                var seriesFilter by rememberSaveable(effectiveCloudScope){mutableStateOf("")}
                 val physicalState=rememberSaveableStateHolder()
                 Box(Modifier.weight(1f).fillMaxWidth()){
                     if(seriesFolder!=null){
                         androidx.activity.compose.BackHandler { seriesFolder=null }
                         NexusSeriesLibrary(Modifier.fillMaxSize(),seriesAccount,previewEnabled,onWorkspaceOpen,
-                            folderPath=seriesFolder, onClose={seriesFolder=null})
+                            folderPath=seriesFolder, onClose={seriesFolder=null},filterDraft=seriesFilter,filenameQuery=query)
                     }else physicalState.SaveableStateProvider("physical"){NexusCloudMediaPane(category,query,previewEnabled,effectiveCloudScope,onWorkspaceOpen,
                         handoff=homeHandoff,onCategory=onCategory,onAccount={scope->onStorage(true,scope)},requestedFolder=requestedFolder,
                         onFolderRequestConsumed={requestedFolderState=emptyList()},
-                        searchVisible=searchSession,onClearQuery=::closeFolderSearch,onSeries={scope,path->seriesAccount=scope;seriesFolder=path}){onRoute("Cloud")}}
+                        searchVisible=searchSession,onClearQuery=::closeFolderSearch,onSeries={scope,path,filter->seriesAccount=scope;seriesFolder=path;seriesFilter=filter}){onRoute("Cloud")}}
                 }
             }else if(section=="Library:DeviceFolders"){
             if(deviceRequest.restoring)LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -1711,9 +1712,9 @@ private fun NexusHome(
         AnimatedVisibility(visible=immersiveChrome&&!showSearch&&chromeVisible,
             modifier=Modifier.align(Alignment.BottomStart).padding(8.dp),
             enter=fadeIn(tween(100)),exit=androidx.compose.animation.ExitTransition.None){DestinationNavigation()}
-        AnimatedVisibility(visible=immersiveChrome&&!showSearch&&chromeVisible&&destination!="Astra",
+        AnimatedVisibility(visible=immersiveChrome&&!showSearch&&chromeVisible,
             modifier=Modifier.align(Alignment.BottomEnd)
-                .padding(start=8.dp,end=8.dp,bottom=if(stackedChrome)64.dp else 8.dp),
+                .padding(start=8.dp,end=8.dp,bottom=if(stackedChrome)78.dp else 8.dp),
             enter=fadeIn(tween(100)),exit=androidx.compose.animation.ExitTransition.None){ContextActions()}
     }
     }

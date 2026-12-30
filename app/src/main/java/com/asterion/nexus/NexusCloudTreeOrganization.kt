@@ -702,6 +702,60 @@ internal object NexusCloudTreeOrganization {
             return write(c,j.put("state","COMPLETED").put("error","").put("verifiedAt",System.currentTimeMillis()))
         }catch(e:Exception){return write(c,j.put("state","UNKNOWN").put("error",e.message.orEmpty().take(240)))}
     }
+    internal data class Deletion(val scope:String,val path:String,val id:Long,val folder:Boolean,
+                                 val bytes:Long,val modified:Long,val md5:String,val parentId:Long){
+        fun uri()=FgTeraboxDocumentsProvider.uriForAccountSelection(scope,
+            FgCloudRevision.Selection(path,id,bytes,modified,md5))
+    }
+
+    /** Freeze every descendant before the owner confirms the operation.
+     * Each file must have an exact revision; directory deletion is leaf-first
+     * and cannot silently include material appearing after this review. */
+    fun prepareDeletion(c:Context,picks:List<Pick>,originals:List<android.net.Uri>,stop:AtomicBoolean):List<Deletion>{
+        validatePicks(picks)
+        val scope=picks.first().scope
+        val client=FgTeraboxClient.forScope(c,scope)
+        val exact=originals.associateBy{uri->
+            val file=FgTeraboxDocumentsProvider.scopedFile(uri)
+            check(file.scope==scope)
+            checkNotNull(FgTeraboxDocumentsProvider.revisionForUri(uri)).objectId
+        }
+        val reviewed=ArrayList<Deletion>()
+        for(pick in picks){
+            active(stop,client,scope)
+            if(!pick.folder){
+                val uri=checkNotNull(exact[pick.id]){"Refresh the exact selected file"}
+                val revision=checkNotNull(FgTeraboxDocumentsProvider.revisionForUri(uri))
+                val remote=NexusCloudOperations.inspectSelected(c,uri)
+                check(remote.fsId==pick.id&&remote.path==pick.path&&remote.bytes==pick.bytes&&remote.md5.isNotEmpty())
+                reviewed.add(Deletion(scope,pick.path,pick.id,false,pick.bytes,revision.modified,remote.md5,
+                    client.directoryIdentity(scope,parent(pick.path))))
+                continue
+            }
+            val root=locate(c,client,scope,pick.path,stop)?:error("Selected folder unavailable")
+            check(root.folder&&root.id==pick.id){"Selected folder changed"}
+            val tree=snapshot(client,scope,root,false,stop)
+            val identities=tree.filter{it.folder}.associate{it.relative to it.id}
+            val parentId=client.directoryIdentity(scope,parent(pick.path))
+            // Review the whole tree but operate only on exact positively
+            // identified leaf originals. No recursive folder delete.
+            for(node in tree.sortedWith(compareByDescending<Node>{it.relative.count{ch->ch=='/'}+(if(it.relative.isEmpty())0 else 1)}
+                .thenBy{it.folder}.thenBy{it.relative})){
+                val path=crossPath(pick.path,node.relative)
+                val directoryId=if(node.relative.isEmpty())parentId else checkNotNull(identities[node.relative.substringBeforeLast('/',"")])
+                check(node.folder||node.modified>0&&node.md5.isNotEmpty()){"A descendant requires fresh checksum and revision evidence"}
+                reviewed.add(Deletion(scope,path,node.id,node.folder,node.bytes,node.modified,node.md5,directoryId))
+            }
+        }
+        check(reviewed.map{it.id}.distinct().size==reviewed.size&&reviewed.map{it.path}.distinct().size==reviewed.size){"Ambiguous selection"}
+        return reviewed.filterNot{it.folder}+reviewed.filter{it.folder}
+    }
+
+    /* TeraBox's available path-based delete can recursively remove a
+     * folder. A final list() is not an atomic "delete only if empty" grant;
+     * an external writer could add an unreviewed original before dispatch.
+     * Do not send that operation. Verified selected leaf files may still be
+     * removed independently and the containing directory remains intact. */
     @Synchronized fun reconcile(c:Context,id:String,stop:AtomicBoolean):JSONObject{
         val j=read(c,id);val scope=j.getString("scope");val client=FgTeraboxClient.forScope(c,scope)
         check(j.getString("state") in setOf("REQUESTED","UNKNOWN","UNDO_REQUESTED","UNDO_UNKNOWN"))
@@ -869,11 +923,11 @@ internal object NexusCloudTreeActions{
         }
         val options=buildList{
             add("Copy");add("Move")
-            if(originals.size==items.size&&items.none{it.folder})add("Delete")
+            if(originals.size==items.count{!it.folder})add("Delete")
         }.toTypedArray()
         AlertDialog.Builder(a).setTitle("${items.size} selected").setItems(options){_,which->
             when(val mode=options[which]){
-                "Delete"->deleteFiles(a,originals,changed)
+                "Delete"->if(items.any{it.folder})deleteTree(a,items,originals,changed) else deleteFiles(a,originals,changed)
                 else->destination(a,items,mode,changed)
             }
         }.setNegativeButton("Cancel",null).show()
@@ -885,6 +939,43 @@ internal object NexusCloudTreeActions{
                 AlertDialog.Builder(a).setMessage("Choose a folder in your connected storage.").setPositiveButton("Close",null).show()
             }else review(a,items,mode,folder,null,changed)
         }
+    }
+
+    private fun deleteTree(a:Activity,picks:List<NexusCloudTreeOrganization.Pick>,
+                           originals:List<android.net.Uri>,changed:()->Unit){
+        task(a,"Review selection",{stop->NexusCloudTreeOrganization.prepareDeletion(a.applicationContext,picks,originals,stop)},{rows->
+            val files=rows.filterNot{it.folder}
+            val folders=rows.count{it.folder}
+            if(files.isEmpty()){
+                AlertDialog.Builder(a).setTitle("Directory removal unavailable")
+                    .setMessage("TeraBox does not expose a verified empty-only directory deletion. The selected folder was not removed.")
+                    .setPositiveButton("Close",null).show()
+            }else AlertDialog.Builder(a).setTitle("Delete ${files.size} reviewed files?")
+                .setAdapter(lines(a,files.size+1){index->
+                    if(index==0)"$folders containing folders will remain: the provider cannot safely guarantee an empty-only directory deletion."
+                    else literal(files[index-1].path)
+                },null)
+                .setNegativeButton("Cancel",null).setPositiveButton("Delete files"){_,_->
+                    running(a,"Delete reviewed files",{stop,progress->
+                        var count=0;var note:String?=null
+                        for(row in files){
+                            if(stop.get()){note="Stopped before the next item";break}
+                            progress("Verified $count / ${files.size}")
+                            val outcome=runCatching{
+                                val client=FgTeraboxClient.forScope(a.applicationContext,row.scope)
+                                check(client.directoryIdentity(row.scope,NexusCloudTreeOrganization.parent(row.path))==row.parentId){"Selected folder changed"}
+                                val expected=NexusCloudOperations.Remote(row.scope,row.id,row.path,row.bytes,row.md5)
+                                NexusCloudOperations.deleteSelected(a.applicationContext,row.uri(),expected).state=="DELETED"
+                            }.getOrDefault(false)
+                            if(!outcome){note="Deletion not verified; later files were not submitted";break}
+                            count++
+                        }
+                        Batch(count,note)
+                    },{result->AlertDialog.Builder(a).setTitle("${result.complete} / ${files.size} verified")
+                        .setMessage((result.note?:"Reviewed files deleted.")+" $folders folders retained.")
+                        .setPositiveButton("Close",null).show()},changed)
+                }.show()
+        },{})
     }
 
     internal fun deleteFiles(a:Activity,originals:List<android.net.Uri>,changed:()->Unit){

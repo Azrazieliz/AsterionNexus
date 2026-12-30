@@ -24,13 +24,14 @@ import kotlinx.coroutines.withContext
 object NexusCardOpen {
     internal data class Resolution(val reading:NexusCardMarker.Reading,
                                    val registered:NexusRegistry.Item?,
-                                   val rendered:NexusRegistry.Item?)
+                                   val rendered:NexusCardRenderCache.Model?)
 
-    internal fun resolve(c:Context,uri:Uri):Resolution{
+    internal fun resolve(c:Context,uri:Uri,title:String):Resolution{
         val read=NexusCardMarker.inspect(c,uri,null,false)
         if(read.evidence==null||read.card==null)return Resolution(read,null,null)
         val card=if(read.uri.authority==FgTeraboxDocumentsProvider.AUTHORITY){
-            NexusCloudIdentity.verifiedSelectedItem(c,read.uri)
+            NexusCloudIdentity.verifiedSelectedItem(c,read.uri)?:
+                NexusCloudIdentity.verify(c,read.uri,title,"image/png",{Thread.currentThread().isInterrupted}){_,_->}
         }else if(read.uri.authority==c.packageName+".library"){
             NexusLibraryProvider.selectedOriginal(c,read.uri)
         }else null
@@ -40,11 +41,15 @@ object NexusCardOpen {
         return Resolution(read,card,verifiedModel)
     }
 
-    internal fun launchModel(activity:Activity,item:NexusRegistry.Item,title:String,cardUri:Uri){
-        val uri=NexusLibraryProvider.uriForItem(activity,item)
-        activity.startActivity(Intent(activity,NexusGltfActivity::class.java)
-            .setDataAndType(uri,item.mime).putExtra("title",title).putExtra("nexus_card_source",cardUri.toString())
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+    internal fun launchModel(activity:Activity,item:NexusCardRenderCache.Model,title:String,cardUri:Uri){
+        NexusCardRenderCache.claim(item.uri)
+        try{
+            activity.startActivity(Intent(activity,NexusGltfActivity::class.java)
+                .setDataAndType(item.uri,"model/gltf-binary").putExtra("title",title)
+                .putExtra("nexus_card_source",cardUri.toString()).putExtra("nexus_card_model_sha",item.sha))
+        }catch(failure:Exception){
+            NexusCardRenderCache.release(activity,item.uri);throw failure
+        }
     }
 
     /** Gallery may first classify the selected PNG while preserving its
@@ -86,7 +91,7 @@ class NexusCardOpenActivity:ComponentActivity(){
             .setNegativeButton("Cancel"){_,_->finish()}.create()
         progress.setOnCancelListener{finish()};dialog=progress;progress.show()
         lifecycleScope.launch{
-            val result=try{Result.success(runInterruptible(Dispatchers.IO){NexusCardOpen.resolve(applicationContext,source)})}
+            val result=try{Result.success(runInterruptible(Dispatchers.IO){NexusCardOpen.resolve(applicationContext,source,titleText)})}
                 catch(cancelled:CancellationException){throw cancelled}
                 catch(failure:Exception){Result.failure(failure)}
             if(isDestroyed||isFinishing)return@launch

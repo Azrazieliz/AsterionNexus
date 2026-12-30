@@ -225,6 +225,8 @@ internal object NexusTranslationReadingReadiness {
                 val receipt=JSONObject(String(bytes,Charsets.UTF_8))
                 check(receipt.getString("source")==w.source&&receipt.getString("revision")==w.revision&&receipt.getInt("page")==w.next&&
                     receipt.getString("sha256")==page.image&&receipt.getInt("width")==page.width&&receipt.getInt("height")==page.height)
+                if(receipt.optString("lettering_policy")!=NexusComicEdition.LETTERING_POLICY)
+                    throw NexusBookEnglishStaging.Incomplete("This unfinished lettering draft predates the required speech-only policy; regenerate it")
                 if(!NexusComicDialogue.permitsAutomatic(receipt))
                     throw NexusBookEnglishStaging.Incomplete("Comic page ${w.next+1} has ambiguous source dialogue order; exact owner order or new source-layout evidence required")
                 val entries=NexusComicReviewPolicy.entries(receipt)
@@ -259,6 +261,8 @@ internal object NexusTranslationReadingReadiness {
         val book=stored.report
         check(book.count==w.total&&book.replaced>0&&book.unresolved==0&&book.source==w.source&&book.revision==w.revision)
         NexusEditionReadback.verify(c,original,stop);NexusEditionReadback.verify(c,draft,stop)
+        if(!w.revision.contains(":comic-page-dialogue-v9-enclosed-only:"))
+            throw NexusBookEnglishStaging.Incomplete("This unfinished lettering draft predates the required speech-only policy; regenerate it")
         val identity=w.identity(stored.chain)
         val work=File(File(c.noBackupFilesDir.canonicalFile,"nexus-comic-releases"),NexusOriginalStore.sourceKey(identity))
         check(work.canonicalFile==work.absoluteFile&&(work.mkdirs()||work.isDirectory))

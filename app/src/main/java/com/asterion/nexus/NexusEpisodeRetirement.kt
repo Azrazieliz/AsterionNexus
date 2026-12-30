@@ -142,6 +142,8 @@ internal object NexusEpisodeRetirement {
                 requiresFidelity&&encodedFidelity==null->entry.put("reason",if(reordered)REORDERED_RETIREMENT_HELD else ENCODED_RETIREMENT_HELD)
                 remote==null->entry.put("reason","Not an exact selected TeraBox original")
                 remote.pinned->entry.put("reason","Original has an independent offline pin")
+                runCatching{com.openlocal.office.core.FgVideoSubtitles.unresolvedAssemblyCompanions(c,remote.account,remote.path)}.getOrDefault(true)->
+                    entry.put("reason","External subtitle companions or their inventory are not certified in the assembled timeline")
                 !priorFull->entry.put("reason","Previous assembly's full membership mapping is not certified")
                 else->{
                     val cloud=FgTeraboxClient.forScope(c,remote.account);val pin=NexusViewerOriginalPin().bind(remote.account,remote.path,remote.length,null,cloud.selectedFileMetadata(remote.path))
@@ -304,6 +306,16 @@ internal object NexusEpisodeRetirement {
                         // A previously requested encoded deletion may be reconciled
                         // if absence was proved above, but must not be reissued.
                         if(requiresFidelity&&!fullCertified){entry.put("state","held").put("reason",if(reordered)REORDERED_RETIREMENT_HELD else ENCODED_RETIREMENT_HELD);save(c,j);return@withFolderLocks}
+                        // Older admitted receipts did not include sidecar
+                        // custody. Recheck under the actual folder lock before
+                        // requesting a new deletion or retrying one still present.
+                        val companions=runCatching{
+                            com.openlocal.office.core.FgVideoSubtitles.unresolvedAssemblyCompanions(c,old.account,old.path)
+                        }.getOrNull()
+                        if(companions==null)return@withFolderLocks
+                        if(companions){
+                            entry.put("state","held").put("reason","External subtitle timeline not certified");save(c,j);return@withFolderLocks
+                        }
                         if(!reg.preserveEpisodeRetirement(source,item,actual,currentOutput,revision,outPin.qualifiedRevision(),certificate,entry.toString())){
                             if(phase==NexusDownloadV11RetirementRecovery.Step.INSPECT_EXACT_OLD){entry.put("state","held").put("reason","Independent source history or derivative must remain available");save(c,j)}
                             return@withFolderLocks

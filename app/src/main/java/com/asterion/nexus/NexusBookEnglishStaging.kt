@@ -1872,7 +1872,7 @@ internal object NexusBookEnglishStaging {
                         val raw=zip.getEntry(path)?:throw Incomplete("Missing exact comic page")
                         val bitmap=NexusRasterEdition.raster(c,true){zip.getInputStream(raw)}
                         try {
-                            val ocr=zip.getInputStream(raw).use{NexusBookOcr.recognize(c,it,declared?.takeIf{l->l!="en"&&l!="mul"})}
+                            val ocr=zip.getInputStream(raw).use{NexusBookOcr.recognize(c,it,declared?.takeIf{l->l!="en"})}
                             ocrCoverage(ocr,bitmap.width,bitmap.height)
                             val foreign=ocr.regions.filter{NexusTranslationQueue.hasCjk(it.text)}
                             if(ocr.regions.any{!NexusTranslationQueue.hasCjk(it.text)&&foreignLetterRun(it.text)})
@@ -1890,18 +1890,26 @@ internal object NexusBookEnglishStaging {
                             var outputSha=sha;var outputBytes=entry.length
                             var lettering=0;var outputModel="";var reading:JSONObject?=null;var dialogueMethod=""
                             if(foreign.isNotEmpty()){
-                                val languages=foreign.map{sourceLanguage(it.text,null,declared)}.toSet()
-                                if(languages.size!=1)throw Incomplete("One illustrated page contains incompatible source languages; its exact lettering remains unresolved")
-                                val lang=languages.single();var occurrence=0
+                                val observed=foreign.mapNotNull{NexusTranslationQueue.scriptEvidence(it.text).language}.toSet()
+                                val mixed=declared=="mul"||observed.size>1
+                                val lang=if(mixed)"zh" else declared?.takeIf{it in supported}?:observed.singleOrNull()?:"zh"
+                                var occurrence=0;var priorLanguage:String?=null
+                                fun localLanguage(literal:String):String{
+                                    val exact=NexusTranslationQueue.scriptEvidence(literal)
+                                    if(exact.mixed)throw Incomplete("One speech bubble has unresolved mixed script")
+                                    return sourceLanguage(literal,exact.language,declared)
+                                }
                                 val (image,receipt)=NexusComicEdition.render(bitmap,ocr,lang,{literal->
-                                    // Ambiguous source schedule cannot supply
-                                    // an admitted neighbor; this draft is held.
                                     passages.reset()
-                                    passages.translate(literal,lang,"comic:$i:"+(occurrence++),sourceAttestation=declared)
+                                    val local=localLanguage(literal);priorLanguage=local
+                                    passages.translate(literal,local,"comic:$i:"+(occurrence++),sourceAttestation=local)
                                 },stop,contextual={literal,prior,following,leading->
-                                    if(prior==null&&!leading)passages.reset()
-                                    passages.translate(literal,lang,"comic:$i:"+(occurrence++),following,sourceAttestation=declared)
-                                }){_,_->null}
+                                    val local=localLanguage(literal)
+                                    if(priorLanguage!=null&&priorLanguage!=local||prior==null&&!leading)passages.reset()
+                                    priorLanguage=local
+                                    val next=following?.takeIf{runCatching{localLanguage(it)==local}.getOrDefault(false)}
+                                    passages.translate(literal,local,"comic:$i:"+(occurrence++),next,sourceAttestation=local)
+                                },allowMixedLanguages=mixed){_,_->null}
                                 try{
                                     if(receipt.getJSONArray("unresolved").length()!=0)
                                         throw Incomplete("Comic page ${i+1} still has unresolved source lettering or artwork overlap")
@@ -1928,7 +1936,7 @@ internal object NexusBookEnglishStaging {
                                         image.recycle()
                                         val pixels=NexusComicOutputProof.verify(bitmap,rendered,receipt,planned,stop)
                                         if(pixels.getInt("outside_changes")!=0)throw Incomplete("Comic page artwork changed outside the admitted lettering areas")
-                                        val readback=rendered.inputStream().use{NexusBookOcr.recognize(c,it,lang)}
+                                        val readback=rendered.inputStream().use{NexusBookOcr.recognize(c,it,if(mixed)"mul" else lang)}
                                         letteringReadback(readback,receipt,bitmap.width,bitmap.height)
                                         outputModel=readback.modelId+":"+readback.modelVersion;lettering=regions.size
                                         outputSha=hash(rendered,stop);outputBytes=rendered.length()
@@ -2521,14 +2529,14 @@ internal object NexusBookEnglishStaging {
                                     throw Incomplete("Native PDF page geometry disagrees with source render")
                                 orderedNative(page)
                             }
-                            val sourceOcr=foreign.getInputStream(sourceMember).use{NexusBookOcr.recognize(c,it,declared?.takeIf{l->l!="en"&&l!="mul"})}
+                            val sourceOcr=foreign.getInputStream(sourceMember).use{NexusBookOcr.recognize(c,it,declared?.takeIf{l->l!="en"})}
                             val exactUnchanged=row.getInt("letteringRegions")==0&&row.getString("sourceSha256")==row.getString("outputSha256")
                             // Native source text supplies independent wording
                             // evidence for unchanged pages. Scanned pages
                             // instead explicitly require recognition of the
                             // reopened clean output, even for equal bytes.
                             val nativePresent=native.text.any{it.isNotBlank()}
-                            val outputOcr=if(exactUnchanged&&nativePresent)sourceOcr else english.getInputStream(englishMember).use{NexusBookOcr.recognize(c,it,declared?.takeIf{l->l!="en"&&l!="mul"})}
+                            val outputOcr=if(exactUnchanged&&nativePresent)sourceOcr else english.getInputStream(englishMember).use{NexusBookOcr.recognize(c,it,declared?.takeIf{l->l!="en"})}
                             ocrCoverage(sourceOcr,w,h);ocrCoverage(outputOcr,w,h)
                             for(observation in listOf(sourceOcr,outputOcr)){
                                 if(compact(observation.text)!=compact(observation.regions.joinToString("\n"){it.text})||
@@ -2682,7 +2690,7 @@ internal object NexusBookEnglishStaging {
         android.graphics.BitmapFactory.decodeFile(file.path,options)
         if(options.outWidth<=0||options.outHeight<=0||options.outMimeType!=mime)
             throw Incomplete("Embedded reading illustration does not match its actual encoded format")
-        val observed=file.inputStream().use{NexusBookOcr.recognize(c,it,declared?.takeIf{lang->lang!="en"&&lang!="mul"})}
+        val observed=file.inputStream().use{NexusBookOcr.recognize(c,it,declared?.takeIf{lang->lang!="en"})}
         ocrCoverage(observed,options.outWidth,options.outHeight)
         if(observed.regions.any{NexusTranslationQueue.hasCjk(it.text)||foreignLetterRun(it.text)})
             throw Incomplete("Embedded illustration contains unresolved original-language lettering")

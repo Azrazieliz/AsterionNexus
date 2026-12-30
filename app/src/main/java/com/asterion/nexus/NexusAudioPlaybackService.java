@@ -11,6 +11,7 @@ import android.os.*;
 import androidx.media3.common.*;
 import androidx.media3.exoplayer.ExoPlayer;
 import com.openlocal.office.core.FgActiveOriginalUse;
+import com.openlocal.office.core.FgApplicationAudio;
 import com.openlocal.office.core.FgMediaPlayer;
 import com.openlocal.office.core.FgTeraboxDocumentsProvider;
 import java.util.List;
@@ -30,6 +31,9 @@ public final class NexusAudioPlaybackService extends Service {
     private ExoPlayer player;
     private FgActiveOriginalUse.Lease lease;
     private NexusPlaybackHistory.Binding binding;
+    private NexusPlaybackHistory.Info openedInfo;
+    private AutoCloseable audioPolicy;
+    private boolean appMuted=true;
     private NexusFileOpen.PlaybackItem selected;
     private List<NexusFileOpen.PlaybackItem> queue=List.of();
     private NexusCloudPlaybackCursor cursor;
@@ -135,9 +139,19 @@ public final class NexusAudioPlaybackService extends Service {
                 final FgActiveOriginalUse.Lease admitted=active;
                 main.post(()->{
                     if(request!=generation){if(admitted!=null)admitted.close();return;}
-                    lease=admitted;binding=opened.binding();
+                    lease=admitted;binding=opened.binding();openedInfo=opened.info(item);
                     try{
                         player=new ExoPlayer.Builder(this).build();
+                        // Retain the existing application-wide audio policy,
+                        // including changes made on another Nexus screen.
+                        player.setVolume(0f);
+                        try{
+                            audioPolicy=FgApplicationAudio.observe(this,muted->{
+                                appMuted=muted;
+                                if(player!=null&&request==generation)player.setVolume(FgApplicationAudio.volume(muted,false));
+                                publish();
+                            });
+                        }catch(RuntimeException unavailable){appMuted=true;}
                         player.setAudioAttributes(new AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
                             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),true);
                         player.setHandleAudioBecomingNoisy(true);
@@ -230,9 +244,11 @@ public final class NexusAudioPlaybackService extends Service {
     String title(){return title;} String artist(){return artist;} String error(){return error;} Bitmap artwork(){return artwork;}
     long position(){return player==null?0:Math.max(0,player.getCurrentPosition());}
     long duration(){return player==null?0:Math.max(0,player.getDuration());}
-    NexusPlaybackHistory.Info info(){if(binding==null||selected==null)return null;
-        Uri uri=binding.resolvedCloudUri()==null?selected.uri():binding.resolvedCloudUri();
-        return new NexusPlaybackHistory.Info(uri,selected.mime(),selected.name());}
+    NexusPlaybackHistory.Info info(){return openedInfo;}
+    boolean muted(){return appMuted;}
+    void toggleMuted(){FgApplicationAudio.requestMuted(this,!appMuted,ok->{
+        if(!ok){error="Could not save audio setting.";publish();}
+    });}
     private void save(boolean ended){
         if(player==null||binding==null||selected==null||binding.sessionOnly()||io.isShutdown())return;
         final long d=duration(),p=ended?0:position();
@@ -243,7 +259,12 @@ public final class NexusAudioPlaybackService extends Service {
         io.execute(()->{try{NexusPlaybackHistory.save(this,item,b,p,d);NexusPlaybackQueueStore.rememberHistory(this,t,at,item,b);}catch(RuntimeException ignored){main.post(()->{if(selected==item){savedPosition=-1;savedDuration=-1;}});}});
     }
     private void fail(String message){save(false);disposePlayer();busy=false;error=message;publish();}
-    private void disposePlayer(){if(player!=null){player.release();player=null;}if(lease!=null){lease.close();lease=null;}binding=null;}
+    private void disposePlayer(){
+        if(audioPolicy!=null){try{audioPolicy.close();}catch(Exception ignored){}audioPolicy=null;}
+        if(player!=null){player.release();player=null;}
+        if(lease!=null){lease.close();lease=null;}
+        binding=null;openedInfo=null;
+    }
     private void stopPlayback(){save(false);generation++;disposePlayer();selected=null;busy=false;foreground=false;session.setActive(false);
         stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();}
     private PendingIntent command(String name){return PendingIntent.getService(this,name.hashCode(),new Intent(this,getClass()).setAction(name),

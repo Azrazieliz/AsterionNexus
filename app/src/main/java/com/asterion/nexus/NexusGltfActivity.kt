@@ -331,6 +331,9 @@ class NexusGltfActivity : Activity() {
                 val report=NexusGltfSurvey.read(document,glb,signal,budget.renderBytes)
                 val mmd=document.json().optJSONObject("extras")?.optJSONObject("nexusMmd")
                 val digest=direct?.sha?:NexusCorpusProtocol.hex(java.security.MessageDigest.getInstance("SHA-256").digest(checkNotNull(bytes)))
+                intent.getStringExtra("nexus_card_model_sha")?.let{expected->
+                    require(expected==digest){"Verified character model bytes changed"}
+                }
                 signal.throwIfCanceled()
                 val projection=NexusPivotStudy.project(document,glb,selectedPose.takeIf{previousDigest==digest})
                 signal.throwIfCanceled()
@@ -797,6 +800,8 @@ class NexusGltfActivity : Activity() {
     override fun onDestroy(){
         openingGeneration++;reading?.cancel();reading=null;opening?.cancel(true);opening=null;worker.shutdownNow()
         if(::headerScroll.isInitialized)releaseRenderer()
+        if(isFinishing&&intent.hasExtra("nexus_card_source"))
+            intent.data?.let{NexusCardRenderCache.release(this,it)}
         super.onDestroy()
     }
 }

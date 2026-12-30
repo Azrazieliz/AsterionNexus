@@ -127,6 +127,7 @@ internal object NexusComicEdition {
     internal fun render(original:Bitmap,result:NexusBookOcr.Result,language:String,translate:(String)->String,stop:()->Boolean,
                         order:NexusComicDialogue.Choice?=null,
                         contextual:((String,NexusProseContext.Prior?,String?,Boolean)->String)?=null,
+                        allowMixedLanguages:Boolean=false,
                         corrected:(String,String)->String?):Pair<Bitmap,JSONObject>{
         val w=original.width;val h=original.height
         NexusComicResources.estimate(w,h) // guard bitmap extent even for direct render callers
@@ -185,7 +186,7 @@ internal object NexusComicEdition {
                 val safe=bubble(line,w,h,pixel,stop)
                 if(safe==null){retainedOutside.add(line);continue}
                 val detectedLanguage=NexusTranslationQueue.scriptEvidence(region.text)
-                if(detectedLanguage.mixed||detectedLanguage.language!=null&&detectedLanguage.language!=language){
+                if(detectedLanguage.mixed||!allowMixedLanguages&&detectedLanguage.language!=null&&detectedLanguage.language!=language){
                     unresolved.put(evidence(line).put("reason","Conflicting source language inside a speech bubble; confirm original wording"));continue
                 }
                 val existing=groups.getOrPut(safe.box){safe to mutableListOf()}
@@ -194,7 +195,7 @@ internal object NexusComicEdition {
             if(result.boxesDetected>result.regions.size)unresolved.put(JSONObject().put("reason","Unrecognized text regions").put("count",result.boxesDetected-result.regions.size))
             // The complete dialogue schedule includes ONLY enclosed
             // speech regions; open lettering cannot authorize inpainting.
-            fun vertical(line:Line)=language in setOf("ja","zh")&&line.box.height()>line.box.width()*1.5
+            fun vertical(line:Line)=line.box.height()>line.box.width()*1.5
             data class Dialogue(val safe:Bubble,val lines:List<Line>,val block:NexusComicDialogue.Block)
             fun dialogue(safe:Bubble,lines:List<Line>):Dialogue {
                 val bounds=safe.box
@@ -227,18 +228,21 @@ internal object NexusComicEdition {
                 .put("untouched",JSONArray(untouched.map{(key,line)->JSONObject().put("key",key)
                     .put("rect",rect(line.box)).put("source",line.text)
                     .put("outside_dialogue",line in retainedOutside)}))
+            fun observedLanguages(d:Dialogue)=d.lines.mapNotNull{NexusTranslationQueue.scriptEvidence(it.text).language}.toSet()
+            fun dialogueLanguage(d:Dialogue)=observedLanguages(d).singleOrNull()?:language
             fun readingLines(d:Dialogue):List<Line>{
                 val lines=d.lines
-                val verticalOrder=language in setOf("ja","zh")&&lines.count(::vertical)*2>=lines.size
+                val verticalOrder=dialogueLanguage(d) in setOf("ja","zh")&&lines.count(::vertical)*2>=lines.size
                 return if(verticalOrder)lines.sortedWith(compareByDescending<Line>{it.box.centerX()}.thenBy{it.box.top})
                     else lines.sortedWith(compareBy<Line>{it.box.top}.thenBy{it.box.left})
             }
-            fun literal(d:Dialogue)=readingLines(d).joinToString(if(language in setOf("ja","zh"))"" else " "){it.text}
+            fun literal(d:Dialogue)=readingLines(d).joinToString(if(dialogueLanguage(d) in setOf("ja","zh"))"" else " "){it.text}
             // Multiple Chinese vertical columns need an independently
             // observed in-bubble reading direction. An owner panel-order
             // choice does not certify the order of its internal lines.
             fun chineseLinesUnresolved(d:Dialogue):Boolean{
-                if(language!="zh"||d.lines.size<=1)return false
+                if(observedLanguages(d).size>1)return true
+                if(dialogueLanguage(d)!="zh"||d.lines.size<=1)return false
                 if(d.lines.any(::vertical)){
                     if(!d.lines.all(::vertical))return true
                     val columns=d.lines.sortedByDescending{it.box.centerX()}
@@ -256,7 +260,7 @@ internal object NexusComicEdition {
             val ambiguousLines=byKey.filterValues(::chineseLinesUnresolved).keys
             val sources=schedule.keys.associateWith{literal(byKey.getValue(it))}
             val layoutRanks=completeLayout.keys.withIndex().associate{it.value to it.index}
-            fun adjacent(a:String,b:String)=schedule.confirmed&&a !in ambiguousLines&&b !in ambiguousLines&&(untouched.isEmpty()||
+            fun adjacent(a:String,b:String)=schedule.confirmed&&a !in ambiguousLines&&b !in ambiguousLines&&dialogueLanguage(byKey.getValue(a))==dialogueLanguage(byKey.getValue(b))&&(untouched.isEmpty()||
                 completeLayout.confirmed&&layoutRanks.getValue(b)==layoutRanks.getValue(a)+1)
             var preceding:NexusProseContext.Prior?=null
             for((ordinal,dialogueKey) in schedule.keys.withIndex()){
@@ -274,7 +278,7 @@ internal object NexusComicEdition {
                 val (safe,lines)=byKey.getValue(dialogueKey)
                 if(dialogueKey in ambiguousLines){
                     for(line in lines)unresolved.put(evidence(line).put("dialogue_key",dialogueKey)
-                        .put("reason","Chinese in-bubble reading line direction is unresolved"))
+                        .put("reason","In-bubble language or reading line direction is unresolved"))
                     continue
                 }
                     fun reject(reason:String){for(line in lines)unresolved.put(evidence(line).put("dialogue_key",dialogueKey).put("reason",reason))}

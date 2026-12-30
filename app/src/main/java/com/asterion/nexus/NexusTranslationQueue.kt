@@ -321,8 +321,22 @@ class NexusTranslationQueue(context:Context){
      * User-paused, cancelled, and review-held jobs remain held. */
     fun resumePersisted(){
         reconcileChineseModelAvailability()
+        rearmPriorComicDrafts()
         rearmLocalSources()
         if(hasPending())schedule()
+    }
+    /** A pre-policy unfinished comic draft may contain translated signage.
+     * Preserve it, but never publish it as a new finished edition. Requeue
+     * only unreviewed, unreleased old drafts; prior accepted/released output
+     * and deliberate user holds remain untouched. */
+    private fun rearmPriorComicDrafts(){
+        DB(app).use{h->h.writableDatabase.execSQL("""UPDATE jobs SET state='queued',next=0,error=NULL,
+            updated=?,run_token=NULL WHERE state='draft_verified' AND source_location IS NOT NULL AND
+            model LIKE '%:comic-page-dialogue-v8:%' AND
+            EXISTS(SELECT 1 FROM reading_readiness r WHERE r.source=jobs.sha AND r.revision=jobs.model AND r.draft=jobs.output AND r.state IN ('pending','blocked')) AND
+            NOT EXISTS(SELECT 1 FROM reading_readiness r WHERE r.source=jobs.sha AND r.revision=jobs.model AND r.draft=jobs.output AND (r.state='ready' OR r.release_sha IS NOT NULL)) AND
+            NOT EXISTS(SELECT 1 FROM comic_review_events e WHERE e.source_sha=jobs.sha AND e.revision=jobs.model AND e.draft_sha=jobs.output) AND
+            NOT EXISTS(SELECT 1 FROM comic_acceptance a WHERE a.draft_sha=jobs.output)""",arrayOf(System.currentTimeMillis()))}
     }
     private fun supportedQueueLanguages()=if(NexusMarianEngine.chineseModelAvailable(app))"('ja','ko','zh')" else "('ja','ko')"
     /** Positive selected source authority only. Never resurrect the historical
@@ -1364,7 +1378,7 @@ class NexusTranslationQueue(context:Context){
             checkStop(shouldStop)
             val memory=lore.snapshot(job.sha)
             val comic=if(NexusComicEdition.supports(job.mime))comicCorrections(job.sha) else null
-            val baseRevision=engine.identity+":lore-v1:"+memory.policy+(if(comic!=null)":comic-page-dialogue-v8:review:"+comic.fingerprint else if(job.mime=="application/epub+zip")":epub-reading-order-v7-readable-attributes" else if(job.mime=="text/plain")":utf8-ranges-v5" else if(job.mime=="application/pdf")":pdf-reflow-v5" else if(job.mime==NexusDocxEdition.MIME)":prose-paragraph-v5-word-attributes" else ":prose-paragraph-v4")
+            val baseRevision=engine.identity+":lore-v1:"+memory.policy+(if(comic!=null)":comic-page-dialogue-v9-enclosed-only:review:"+comic.fingerprint else if(job.mime=="application/epub+zip")":epub-reading-order-v7-readable-attributes" else if(job.mime=="text/plain")":utf8-ranges-v5" else if(job.mime=="application/pdf")":pdf-reflow-v5" else if(job.mime==NexusDocxEdition.MIME)":prose-paragraph-v5-word-attributes" else ":prose-paragraph-v4")
             fun dialogueEpoch()=DB(app).use{h->
                 NexusComicDialogueHistory.epoch(h.readableDatabase,job.sha,job.language)
             }

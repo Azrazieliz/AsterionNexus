@@ -31,6 +31,32 @@ internal object NexusGltfSources {
     }
     fun load(context:Context,uri:Uri,chosenTree:Uri?=null,motionUri:Uri?=null,signal:CancellationSignal?=null,title:String?=null,roster:((List<com.openlocal.office.core.FgCloudRevision.Selection>)->Unit)?=null):ByteArray{
         signal?.throwIfCanceled()
+        // A registered cloud file opened through Library history or an
+        // internal search still belongs to its actual cloud directory.
+        // Do not feed that location to the SAF resolver and lose relative
+        // texture/buffer dependencies. Retained local-only pins must not
+        // escape to the network.
+        if(uri.authority==context.packageName+".library"&&!NexusLibraryProvider.retainedPin(context,uri)){
+            val item=NexusLibraryProvider.selectedOriginal(context,uri)
+            if(item.sourceKind=="cloud-verified"){
+                val registry=NexusRegistry(context)
+                val remote=registry.exactVerifiedCloudLocation(item)?:error("Verified model location unavailable")
+                val client=com.openlocal.office.core.FgTeraboxClient.forScope(context,remote.account)
+                val row=NexusCloudOperations.exactFileDetails(client,remote.account,remote.path)
+                val pin=NexusViewerOriginalPin().bind(remote.account,remote.path,remote.length,null,row)
+                pin.requireRetained(remote.account,remote.path,remote.fsId,remote.length,remote.md5)
+                val exact=FgTeraboxDocumentsProvider.uriForAccountVersion(remote.account,remote.path,remote.length,
+                    remote.fsId.toString(),pin.revision.modified,remote.md5)
+                val result=load(context,exact,chosenTree,motionUri,signal,title?:item.displayName,roster)
+                val latest=NexusLibraryProvider.selectedOriginal(context,uri)
+                check(latest.locationId==item.locationId&&latest.sha256==item.sha256&&latest.accountKey==item.accountKey&&latest.length==item.length){
+                    "Registered model location changed"
+                }
+                check(NexusCloudOperations.inspectSelected(context,exact)==NexusCloudOperations.Remote(remote.account,
+                    remote.fsId,remote.path,remote.length,remote.md5)){"Model revision changed"}
+                return result
+            }
+        }
         val motion=motionUri?.let{motionBytes(context,it,signal)}
         NexusGltfPackageSources.load(context,uri,title,motion,signal)?.let{return it}
         if(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY){

@@ -242,7 +242,7 @@ internal fun NexusCloudMediaPane(
     onFolderRequestConsumed:()->Unit={},
     searchVisible:Boolean,
     onClearQuery: () -> Unit,
-    onSeries:(String,String)->Unit = {_,_->},
+    onSeries:(String,String,String)->Unit = {_,_,_->},
     onManageSources: () -> Unit
 ) {
     val context = LocalContext.current
@@ -861,7 +861,7 @@ internal fun NexusCloudMediaPane(
     // Back first cancels this preparation, even at the Library root
     // where it would otherwise only open the Sections popup.
     BackHandler(enabled=preparingQueue!=null||selectionState.active){
-        if(preparingQueue!=null)cancelPlaylist() else selectedKeys=emptyList()
+        if(preparingQueue!=null)cancelPlaylist() else {selectAllWhenReady=false;selectedKeys=emptyList()}
     }
 
     // Keep the directory/grid composed beneath the viewer, including scroll
@@ -910,8 +910,10 @@ internal fun NexusCloudMediaPane(
                         NexusCloudTreeOrganization.Pick(it.scope,it.path,it.objectId.toLong(),it.folder,it.size,it.modified)
                     }
                     NexusCloudTreeActions.show(activity,targets,
-                        if(selectedFiles.size==selectedItems.size)selectedFiles.map{it.uri}else emptyList()){
-                        if(currentSelection(selectedItems))selectedKeys=emptyList()
+                        selectedFiles.map{it.uri}){
+                        // A cancelled or failed mutation can have an
+                        // unresolved receipt. Retain the selected versions
+                        // until the refreshed inventory proves their status.
                         refreshAfterAction=true
                     }
                 }
@@ -943,7 +945,7 @@ internal fun NexusCloudMediaPane(
                         })
                         if(exact&&selectedItems.any{it.objectId.toLongOrNull()?.let{v->v>0}!=true})
                             add(NexusSelectionAction("Refresh to check TeraBox file IDs",!busy&&browse.available){requestMore(refresh=true)})
-                    },onClear={selectedKeys=emptyList()})
+                    },onClear={selectAllWhenReady=false;selectedKeys=emptyList()})
             }
             failedQueue?.let{(item,position)->
                 val same=sameRow(item)
@@ -1260,7 +1262,7 @@ internal fun NexusCloudMediaPane(
                             }
                             if(viewOrder=="Random")DropdownMenuItem(text={Text("Refresh shuffle")},onClick={shuffleSeed=java.security.SecureRandom().nextLong();mediaMenu=false})
                             if(directory.files.any{it.mime.startsWith("image/")}||path.split('/').any{it.equals("Artwork",true)||it.equals("Artworks",true)})
-                                DropdownMenuItem(text={Text("Series")},onClick={mediaMenu=false;onSeries(activeAccount.ifBlank{selectedIds.singleOrNull().orEmpty()},path)})
+                                DropdownMenuItem(text={Text("Series")},onClick={mediaMenu=false;onSeries(activeAccount.ifBlank{selectedIds.singleOrNull().orEmpty()},path,filterDraft)})
                             HorizontalDivider()
                             if(cloudQuery.eligible)DropdownMenuItem(text={Text("Search all folders")},onClick={mediaMenu=false;searchAllFolders=true})
                             if(bookEligible)DropdownMenuItem(text={Text(if(bookLayout)"Show book files" else "Book cover deck")},onClick={
@@ -1303,22 +1305,13 @@ private fun folderPreview(
         NexusCorpusProtocol.digest(folder.scope+":"+folder.objectId+":"+folder.path)
     }
     val banner by produceState<Bitmap?>(null,folder.version,week,samples){
-        // No listing, thumbnail request or original read. Keep a working
-        // representative until the next period and check cache integrity.
+        // A bounded scan is a working window, not a limit on eligible folder
+        // content. Preserve its cursor across retries; use current indexed
+        // revision instead of trusting a stale sampled object's old URI.
+        var after=prefs.getString(identity+":path","").orEmpty()
+        if(prefs.getLong(identity+":week",-1L)==week&&after.isNotEmpty())after=after.dropLast(1)
         while(true){
             val result=try{runInterruptible(listingDispatcher){
-                var after=prefs.getString(identity+":path","").orEmpty()
-                val sameWeek=prefs.getLong(identity+":week",-1L)==week
-                if(sameWeek){
-                    val candidate=samples.get(identity)
-                    if(candidate!=null){
-                        NexusMediaPreviews.cachedCloudDisk(context,candidate.uri,
-                            NexusFolderPolicy.visible("Books",candidate.path,candidate.mime,false),candidate.size,candidate.modified,candidate.objectId)
-                            ?.let{return@runInterruptible it}
-                    }
-                    // Restore by exact retained catalogue row, not by stale bytes.
-                    if(after.isNotEmpty())after=after.dropLast(1)
-                }
                 var wrapped=false
                 var scanned=0
                 while(scanned<8){

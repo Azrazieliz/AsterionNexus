@@ -61,7 +61,7 @@ object NexusBookOcr {
         if(language=="ko")return korean(app,file)?:throw EngineUnavailable("Verified Korean OCR model unavailable")
         StandaloneRuntime.initialize(app)
         val bundled=StandaloneRuntime.ensureBundledBookOcr()
-        if(language=="zh"&&!bundled)throw EngineUnavailable("The verified Chinese recognizer is unavailable")
+        if(language in setOf("zh","mul")&&!bundled)throw EngineUnavailable("The verified Chinese recognizer is unavailable")
         val preferred=if(bundled)mapOf<String,Any>("model_id" to "asterion-ppocrv5-cjk","version" to "5.0.1") else emptyMap()
         val answer=StandaloneRuntime.runOcrPipeline(preferred+mapOf(
             "image_path" to file.absolutePath,
@@ -83,7 +83,7 @@ object NexusBookOcr {
         val model=stage["model_id"]?.toString().orEmpty()
         val version=stage["model_version"]?.toString().orEmpty()
         if(model.isBlank()||version.isBlank())throw IOException("OCR model identity unavailable")
-        if(language=="zh" && (model!="asterion-ppocrv5-cjk"||version!="5.0.1"))
+        if(language in setOf("zh","mul") && (model!="asterion-ppocrv5-cjk"||version!="5.0.1"))
             throw EngineUnavailable("Chinese OCR requires the admitted CJK recognizer")
         val lines=result["lines"] as? List<*>?:throw IOException("OCR region receipt unavailable")
         val boxes=(result["boxes_detected"] as? Number)?.toInt()
@@ -104,6 +104,10 @@ object NexusBookOcr {
             Region(value,x/width,y/height,w/width,h/height,score)
         }else emptyList()
         val cjk=Result(text,model,version,boxes,lines.size,regions,width,height)
+        if(language=="mul"){
+            val k=korean(app,file)?:throw EngineUnavailable("Verified Korean OCR model unavailable for mixed page")
+            return reconcileMixed(cjk,k)
+        }
         // Unknown page language: only prefer Korean on strong Hangul evidence.
         // Japanese/Chinese explicitly selected pages retain their original recognizer.
         if(language==null&&scriptCount(text,Character.UnicodeScript.HIRAGANA)+scriptCount(text,Character.UnicodeScript.KATAKANA)<2) {
@@ -114,4 +118,47 @@ object NexusBookOcr {
         }
         return cjk
     }
+    /** Both actual offline recognizers study the same source. Only an
+     * independent one-to-one region correspondence can support combining
+     * languages. Competing recognitions or unmatched regions remain a
+     * source-evidence failure, not fabricated readable text. */
+    internal fun reconcileMixed(cjk:Result,korean:Result):Result {
+        fun complete(r:Result)=r.sourceWidth>0&&r.sourceHeight>0&&r.regions.size==r.boxesDetected&&
+            r.regions.size==r.linesRecognized
+        fun norm(s:String)=java.text.Normalizer.normalize(s,java.text.Normalizer.Form.NFKC).filterNot(Char::isWhitespace)
+        fun overlap(a:Region,b:Region):Double{
+            val intersection=(minOf(a.x+a.width,b.x+b.width)-maxOf(a.x,b.x)).coerceAtLeast(0.0)*
+                (minOf(a.y+a.height,b.y+b.height)-maxOf(a.y,b.y)).coerceAtLeast(0.0)
+            return intersection/(a.width*a.height+b.width*b.height-intersection)
+        }
+        if(!complete(cjk)||!complete(korean)||cjk.regions.size!=korean.regions.size||
+            kotlin.math.abs(cjk.sourceWidth.toLong()*korean.sourceHeight-cjk.sourceHeight.toLong()*korean.sourceWidth)>
+            maxOf(cjk.sourceWidth,cjk.sourceHeight,korean.sourceWidth,korean.sourceHeight))
+            throw IOException("Mixed-script OCR coverage does not agree")
+        val used=HashSet<Int>()
+        val lines=cjk.regions.map{a->
+            val candidates=korean.regions.withIndex().filter{overlap(a,it.value)>=0.65}
+            val match=candidates.singleOrNull()?:throw IOException("Mixed-script OCR region geometry is ambiguous")
+            if(!used.add(match.index))throw IOException("Mixed-script OCR regions overlap")
+            val b=match.value
+            val left=NexusTranslationQueue.scriptEvidence(a.text)
+            val right=NexusTranslationQueue.scriptEvidence(b.text)
+            val chosen=when{
+                norm(a.text)==norm(b.text)->if(a.confidence>=b.confidence)a else b
+                left.mixed||right.mixed->null
+                left.language=="ja"&&right.language!="ko"&&a.confidence>=0.85->a
+                right.language=="ko"&&left.language!="ja"&&b.confidence>=0.90&&
+                    (left.language=="ko"||b.confidence>a.confidence+0.07)->b
+                left.language=="ja"&&a.confidence>=0.90&&a.confidence>b.confidence+0.10->a
+                NexusTranslationQueue.hasCjk(a.text)&&right.language==null&&a.confidence>=0.90&&a.confidence>b.confidence+0.10->a
+                else->null
+            }?:throw IOException("Mixed-script OCR wording is not independently resolved")
+            // Preserve the region geometry from the CJK full-page receipt;
+            // both recognizers already established correspondence.
+            chosen.copy(x=a.x,y=a.y,width=a.width,height=a.height)
+        }
+        return Result(lines.joinToString("\n"){it.text},cjk.modelId+"+"+korean.modelId,
+            cjk.modelVersion+"+"+korean.modelVersion,lines.size,lines.size,lines,cjk.sourceWidth,cjk.sourceHeight)
+    }
+
 }

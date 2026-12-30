@@ -15,7 +15,7 @@ public final class NexusAudioPlaybackActivity extends Activity {
     private final Handler handler=new Handler(Looper.getMainLooper());
     private TextView title,artist,status,timing;
     private ImageView cover;
-    private Button play,repeat,shuffle;
+    private Button play,repeat,shuffle,mute;
     private SeekBar seek;
     private android.graphics.Bitmap shownArtwork;
     private final Runnable tick=new Runnable(){public void run(){refresh();handler.postDelayed(this,500L);}};
@@ -51,7 +51,7 @@ public final class NexusAudioPlaybackActivity extends Activity {
             if(audio==null)return;var info=audio.info();
             if(info!=null)NexusFileDetails.show(this,info.uri(),info.mime(),info.title());
         });root.addView(extras);
-        LinearLayout bottom=row();button(bottom,"Back",this::finish);root.addView(bottom);
+        LinearLayout bottom=row();mute=button(bottom,"Mute",()->{if(audio!=null)audio.toggleMuted();});button(bottom,"Back",this::finish);root.addView(bottom);
         NexusViewRoles.install(this,root);
     }
     private TextView text(int size){TextView v=new TextView(this);v.setTextColor(NexusViewRoles.TEXT);v.setTextSize(size);return v;}
@@ -71,6 +71,7 @@ public final class NexusAudioPlaybackActivity extends Activity {
         play.setText(audio.playing()?"Pause":"Play");
         repeat.setText(audio.repeating()?"Repeat · On":"Repeat");
         shuffle.setText(audio.shuffling()?"Shuffle · On":"Shuffle");
+        mute.setText(audio.muted()?"Unmute":"Mute");
         if(!dragging){
             long d=audio.duration(),p=audio.position();
             seek.setProgress(d>0?(int)Math.min(10000,10000.0*p/d):0);

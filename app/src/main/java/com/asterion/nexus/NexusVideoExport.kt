@@ -89,7 +89,10 @@ object NexusVideoExport {
     /** Episode Assembly only: select a deterministic standard MP4 canvas
      * and main audio, without requiring the professional editing surface. */
     internal fun automaticAssemblyProfile(sources:List<Source>):Profile? {
-        if(sources.isEmpty())return null
+        // The automatic codec route cannot carry arbitrary secondary tracks.
+        // Do not turn a review-only single-main-track export into certified
+        // automatic assembly when distinct audio/subtitle data would be lost.
+        if(sources.isEmpty()||sources.any{it.otherTracks!=0||it.audioTracks.size>1})return null
         val layouts=sources.map{source->
             if(Thread.currentThread().isInterrupted)throw IOException("Assembly cancelled")
             val extractor=MediaExtractor()

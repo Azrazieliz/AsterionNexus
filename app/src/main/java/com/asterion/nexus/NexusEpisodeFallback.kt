@@ -218,6 +218,23 @@ internal object NexusEpisodeFallback {
      * the worker thread and the codec keeps its own lease while draining. */
     fun assemble(context:Context,title:String,ids:List<String>,locations:Map<String,Long>,
                  progress:NexusEpisodeAssembly.ProgressListener,onJournal:(String)->Unit,onPercent:(Int)->Unit):NexusRegistry.Item{
+        // The current MP4 remux/transcode pipeline does not yet carry
+        // external subtitle clocks into the output. Do not silently publish
+        // an assembled episode which drops those distinct companion works.
+        val registry=NexusRegistry(context)
+        ids.forEach { sha->
+            val location=locations[sha]?:0L
+            val remote=registry.findLocation(location,sha)?.let(registry::exactVerifiedCloudLocation)
+            if(remote!=null){
+                val companions=try{
+                    com.openlocal.office.core.FgVideoSubtitles.unresolvedAssemblyCompanions(context,remote.account,remote.path)
+                }catch(failure:java.io.IOException){
+                    if(Thread.currentThread().isInterrupted)throw failure
+                    throw ProfileReviewRequired("Subtitle inventory is not yet reconciled; original episodes retained.")
+                }
+                if(companions)throw ProfileReviewRequired("External subtitle timeline preservation is not available for this assembly; original episodes retained.")
+            }
+        }
         var admitted:List<NexusVideoExport.Source>?=null
         fun sources():List<NexusVideoExport.Source>{
             admitted?.let{return it}
@@ -229,13 +246,18 @@ internal object NexusEpisodeFallback {
                     if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Assembly cancelled")
                     throw ProfileReviewRequired("Episode "+(index+1)+" cannot be mapped: "+failure.message.orEmpty().take(180))
                 }
-            }.also{admitted=it}
+            }.also{loaded->
+                if(loaded.any{it.otherTracks!=0||it.audioTracks.size>1})throw ProfileReviewRequired(
+                    "Automatic assembly cannot preserve every embedded subtitle or alternate audio track; original episodes retained.")
+                admitted=loaded
+            }
         }
         fun retained():Plan?=load(context,title,ids)?.also{plan->
             // Earlier automatic profiles could mute every clip merely because
             // rates, channels or stageability disagreed. Keep those outputs and
             // receipts, but never silently replay the loss on a new run.
-            if(plan.profile.mute&&sources().any{it.audio})throw ProfileReviewRequired(
+            val current=sources()
+            if(plan.profile.mute&&current.any{it.audio})throw ProfileReviewRequired(
                 "This older timeline removed source audio. Review the tracks before exporting again.")
         }
         retained()?.let{return export(context,title,it,locations,onJournal,onPercent)}

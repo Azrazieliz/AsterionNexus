@@ -14,6 +14,7 @@ import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.C;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.exoplayer.ExoPlayer;
@@ -163,6 +164,9 @@ public final class FgMediaPlayer implements AutoCloseable {
         player=new ExoPlayer.Builder(activity).build();
         try {
         player.setSeekParameters(SeekParameters.EXACT);
+        player.setAudioAttributes(new androidx.media3.common.AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA).setContentType(video?C.AUDIO_CONTENT_TYPE_MOVIE:C.AUDIO_CONTENT_TYPE_MUSIC).build(),true);
+        player.setHandleAudioBecomingNoisy(true);
         display.setPlayer(player);
         final Button audioToggle=new Button(activity);
         audioToggle.setAllCaps(false);audioToggle.setTextColor(-1);

@@ -521,16 +521,19 @@ object StandaloneRuntime {
     /** Exact canonical filter facts for a retained, already verified image.
      * K07 character/series membership and current original tags share the
      * existing accepted recognition and manual correction authority. */
+    data class GalleryMembership(val seriesId:String?,val seriesName:String?,
+                                 val characterId:String?,val characterName:String?)
     data class GalleryFacts(val characters:Set<String>,val series:Set<String>,val tags:Set<String>,
-                            val subjectTags:List<Set<String>>,val subjectCharacters:List<String?> = emptyList())
-    fun nexusGalleryFacts(context:Context,imageId:Int,sourceUri:String):GalleryFacts? {
+                            val subjectTags:List<Set<String>>,val subjectCharacters:List<String?> = emptyList(),
+                            val memberships:List<GalleryMembership> = emptyList())
+    fun nexusGalleryFacts(context:Context,imageId:Int,sourceUri:String,includeTags:Boolean=true):GalleryFacts? {
         val db=libraryDatabase(context).readableDatabase
         val args=arrayOf(imageId.toString(),sourceUri)
         if(!db.rawQuery("SELECT 1 FROM images i WHERE i.image_id=? AND i.uri=? AND i.active=1 AND (${NexusArtworkCatalogStore.ELIGIBLE_SCOPE})",args).use{it.moveToFirst()})return null
         // Scope every arm to this exact original; do not materialize the
         // entire Library membership CTE once per Gallery image.
         val relations=db.rawQuery("""WITH native AS (
-            SELECT n.character_id,n.series_code FROM fusion_native_series_membership n
+            SELECT n.character_id,n.series_code,n.character_name,n.series_name FROM fusion_native_series_membership n
             JOIN images i ON i.image_id=n.image_id JOIN fusion_image_fingerprints f ON f.image_id=n.image_id AND f.sha256=n.source_sha
             WHERE n.image_id=? AND i.active=1 AND (${FusionArtworkOrder.currentFingerprint})
         ), accepted(character_id) AS (
@@ -541,11 +544,21 @@ object StandaloneRuntime {
             AND NOT EXISTS (SELECT 1 FROM fusion_native_series_membership n WHERE n.image_id=s.image_id AND n.subject_index=s.subject_index)
             AND (s.status='corrected' OR NOT EXISTS(SELECT 1 FROM fusion_native_recognition_evidence e WHERE e.image_id=s.image_id))
             UNION SELECT character_id FROM fusion_image_characters WHERE image_id=? AND source='manual'
-        ) SELECT character_id,series_code FROM native
+        ), relation(character_id,series_code) AS (
+          SELECT character_id,series_code FROM native
           UNION SELECT a.character_id,c.primary_series_code FROM accepted a LEFT JOIN fusion_characters c USING(character_id)
           UNION SELECT a.character_id,c.series_code FROM accepted a JOIN fusion_character_series c USING(character_id)
-          UNION SELECT NULL,series_code FROM fusion_image_series WHERE image_id=? AND source='manual'""",
-            Array(4){imageId.toString()}).use{rows->buildList{while(rows.moveToNext())add(rows.getString(0) to rows.getString(1))}}
+          UNION SELECT NULL,series_code FROM fusion_image_series WHERE image_id=? AND source='manual'
+        ) SELECT r.character_id,r.series_code,
+            COALESCE((SELECT MAX(n.character_name) FROM native n WHERE n.character_id=r.character_id),
+                (SELECT canonical_name FROM fusion_characters WHERE character_id=r.character_id)),
+            COALESCE((SELECT MAX(n.series_name) FROM native n WHERE n.series_code=r.series_code),
+                (SELECT canonical_title FROM fusion_series WHERE series_code=r.series_code)) FROM relation r""",
+            Array(4){imageId.toString()}).use{rows->buildList{while(rows.moveToNext())add(
+                GalleryMembership(rows.getString(1),rows.getString(3),rows.getString(0),rows.getString(2)))}}
+        val chars=relations.mapNotNull{it.characterId}.toSet()
+        val series=relations.mapNotNull{it.seriesId}.toSet()
+        if(!includeTags)return GalleryFacts(chars,series,emptySet(),emptyList(),memberships=relations)
         val current=db.rawQuery("""SELECT 1 FROM fusion_automation_state s JOIN images i ON i.image_id=s.image_id
             WHERE i.image_id=? AND s.source_modified_at_ms=COALESCE(i.modified_at_ms,i.last_modified_ms,0)
             AND s.pipeline_complete=1 AND s.needs_review=0 AND s.state!='failed'""",arrayOf(imageId.toString())).use{it.moveToFirst()}
@@ -556,8 +569,11 @@ object StandaloneRuntime {
             val grouped=linkedMapOf<Long,Pair<MutableSet<String>,String?>>()
             while(rows.moveToNext())grouped.getOrPut(rows.getLong(0)){linkedSetOf<String>() to rows.getString(2)}.first.add(rows.getString(1))
             grouped.values.map{it.first.toSet() to it.second}}
-        val chars=relations.mapNotNull{it.first}.toSet()
-        return GalleryFacts(chars,relations.mapNotNull{it.second}.toSet(),tags,subjects.map{it.first},subjects.map{it.second?.takeIf(chars::contains)})
+        return GalleryFacts(chars,series,tags,subjects.map{it.first},subjects.map{it.second?.takeIf(chars::contains)},relations)
+    }
+    fun nexusGallerySeriesRevision(context:Context):String {
+        val db=libraryDatabase(context).readableDatabase
+        return FusionCollectionRevision.seriesStamp(db)+":"+FusionCollectionRevision.stamp(db)
     }
     fun nexusPrepareGallerySubjectFacts(context:Context,signal:android.os.CancellationSignal?=null){FusionSubjectTraits.refresh(libraryDatabase(context).writableDatabase,signal)}
 

@@ -80,11 +80,12 @@ internal data class NexusGalleryFilter(val terms:List<NexusGalleryTerm> = emptyL
         catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
         catch(_:Exception){error=true}
     }
+    val neutralColor=MaterialTheme.colorScheme.surfaceVariant
     fun color(mode:NexusGalleryCondition?)=when(mode){
         NexusGalleryCondition.AND->Color(0xff3f8755)
         NexusGalleryCondition.OR->Color(0xffb16b29)
         NexusGalleryCondition.NOT->Color(0xffa43e43)
-        null->MaterialTheme.colorScheme.surfaceVariant
+        null->neutralColor
     }
     fun cycle(k:String,id:String,title:String){
         val prior=draft.terms.firstOrNull{it.kind==k&&it.id==id}
@@ -210,32 +211,54 @@ internal object NexusGalleryProjection {
     fun page(c:Context,index:FgTeraboxSearchIndex,scope:String,path:String,after:String,generation:Int,limit:Int,
              order:String,filter:NexusGalleryFilter,seed:Long):FgTeraboxSearchIndex.RetainedDirectoryPage? {
         if(after.isNotEmpty())return read(c,scope,path,after,limit)
+        val id=build(c,index,scope,path,generation,order,filter,seed,series=false,filename="")
+            ?:return null
+        return read(c,scope,path,JSONObject().put("galleryView",id).put("offset",0).toString(),limit)
+    }
+    data class SeriesSnapshot(val id:String,val complete:Boolean,val inventoryRevision:Long,val knowledgeRevision:String)
+    data class SeriesGroup(val id:String,val name:String)
+    data class SeriesPage<T>(val rows:List<T>,val hasMore:Boolean)
+    fun buildSeries(c:Context,index:FgTeraboxSearchIndex,scope:String,path:String,
+                    filter:NexusGalleryFilter,filename:String):SeriesSnapshot? {
+        val id=build(c,index,scope,path,0,"Folder order",filter,0L,series=true,filename=filename)?:return null
+        return SQLiteDatabase.openDatabase(file(c,id).path,null,SQLiteDatabase.OPEN_READONLY).use{db->
+            db.rawQuery("SELECT complete,revision,knowledge FROM binding WHERE scope=? AND folder=?",arrayOf(scope,path)).use{r->
+                check(r.moveToFirst());SeriesSnapshot(id,r.getInt(0)==1,r.getLong(1),r.getString(2))
+            }
+        }
+    }
+    private fun build(c:Context,index:FgTeraboxSearchIndex,scope:String,path:String,generation:Int,
+                     order:String,filter:NexusGalleryFilter,seed:Long,series:Boolean,filename:String):String? {
         require(order in orders)
         val baseline=index.retainedDirectoryPage(path,"",1,generation)?:return null
         val frontier=index.previewFrontier()
+        val knowledgeRevision=if(series)StandaloneRuntime.nexusGallerySeriesRevision(c) else ""
         check(frontier.generation==baseline.generation)
         prune(c)
         val coreRevision=if(filter.active||order.startsWith("Rating"))StandaloneRuntime.nexusSmartCollections(c).viewStamp() else ""
         val preferenceRevision=if(order.startsWith("Rating"))NexusPersonalUnderstanding.revision(c) else 0L
         val signature=JSONArray(listOf(scope,path,frontier.generation,frontier.revision,order,filter.encode(),seed,coreRevision,preferenceRevision,NexusFileDetails.ratingRevision.intValue)).toString()
-        snapshots[signature]?.let{cached->if(file(c,cached).isFile)return read(c,scope,path,JSONObject().put("galleryView",cached).put("offset",0).toString(),limit)}
+        if(!series)snapshots[signature]?.let{cached->if(file(c,cached).isFile)return cached}
         val id=UUID.randomUUID().toString();val target=file(c,id)
         try{
             SQLiteDatabase.openOrCreateDatabase(target,null).use{db->
                 db.execSQL("CREATE TABLE rows(path TEXT PRIMARY KEY, name TEXT, kind TEXT, bytes INTEGER, modified INTEGER, object_id TEXT, parent TEXT, page INTEGER, checksum TEXT, folder INTEGER, sort TEXT, rating INTEGER)")
-                db.execSQL("CREATE TABLE binding(scope TEXT,folder TEXT,generation INTEGER,revision INTEGER,ordering TEXT)")
-                db.execSQL("INSERT INTO binding VALUES(?,?,?,?,?)",arrayOf(scope,path,frontier.generation,frontier.revision,order))
+                db.execSQL("CREATE TABLE binding(scope TEXT,folder TEXT,generation INTEGER,revision INTEGER,ordering TEXT,complete INTEGER,knowledge TEXT)")
+                db.execSQL("INSERT INTO binding VALUES(?,?,?,?,?,?,?)",arrayOf(scope,path,frontier.generation,frontier.revision,order,if(frontier.complete)1 else 0,knowledgeRevision))
+                if(series)db.execSQL("CREATE TABLE membership(path TEXT NOT NULL,series TEXT NOT NULL,series_name TEXT NOT NULL,character TEXT NOT NULL,character_name TEXT NOT NULL,series_fold TEXT NOT NULL,character_fold TEXT NOT NULL,PRIMARY KEY(path,series,character))")
+                val filenameQuery=NexusCloudFilenameQuery(filename)
                 if(filter.sameSubject)StandaloneRuntime.nexusPrepareGallerySubjectFacts(c)
                 var edge=""
                 do{
                     if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Gallery view cancelled")
-                    val source=index.retainedGalleryRows(path,edge,256,frontier.generation,frontier.revision,filter.active)
+                    val source=index.retainedGalleryRows(path,edge,256,frontier.generation,frontier.revision,filter.active||series)
                     db.beginTransaction()
                     try{
                         for(row in source.rows){
                             val folder=row.kind=="folder"
-                            val artwork=if(!folder&&(filter.active||order.startsWith("Rating")))bound(c,row)else null
-                            val facts=artwork?.let{StandaloneRuntime.nexusGalleryFacts(c,it.imageId,it.uri)}
+                            if(series&&(folder||row.kind!="image"||!filenameQuery.matches(row.name)))continue
+                            val artwork=if(!folder&&(series||filter.active||order.startsWith("Rating")))bound(c,row)else null
+                            val facts=artwork?.let{StandaloneRuntime.nexusGalleryFacts(c,it.imageId,it.uri,includeTags=filter.active)}
                             val contextual=if(!folder&&filter.terms.any{it.id.startsWith("media:")}){
                                 val md5=row.checksum;val remoteId=row.objectId.toLongOrNull()
                                 val work=if(md5!=null&&remoteId!=null&&remoteId>0&&row.size>0)
@@ -245,6 +268,19 @@ internal object NexusGalleryProjection {
                                 if(tags.isNotEmpty())(facts?:StandaloneRuntime.GalleryFacts(emptySet(),emptySet(),emptySet(),emptyList())).let{it.copy(tags=it.tags+tags)} else facts
                             }else facts
                             if(!folder&&!filter.accepts(contextual))continue
+                            if(series){
+                                val memberships=facts?.memberships.orEmpty()
+                                if(memberships.isEmpty())db.execSQL("INSERT INTO membership VALUES(?,?,?,?,?,?,?)",
+                                    arrayOf(row.path,"~unassigned","Unassigned illustrations","~unidentified","Unidentified / original subjects","unassigned illustrations","unidentified / original subjects"))
+                                else for(m in memberships){
+                                    val seriesId=m.seriesId?:"~unassigned"
+                                    val seriesName=m.seriesName?:m.seriesId?:"Unassigned illustrations"
+                                    val charId=m.characterId?:"~unidentified"
+                                    val charName=m.characterName?:m.characterId?:"Unidentified / original subjects"
+                                    db.execSQL("INSERT OR REPLACE INTO membership VALUES(?,?,?,?,?,?,?)",
+                                        arrayOf(row.path,seriesId,seriesName,charId,charName,foldSeries(seriesName),foldSeries(charName)))
+                                }
+                            }
                             val score=if(!folder&&order.startsWith("Rating"))rating(c,row,artwork)else null
                             val sort=when(order){"Random"->shuffle(seed,row.objectId.ifBlank{row.path});"Name A–Z","Name Z–A"->naturalKey(row.name);else->row.path}
                             db.execSQL("INSERT INTO rows VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",arrayOf(row.path,row.name,row.kind,row.size,row.modified,row.objectId,row.parent,row.page,row.checksum,if(folder)1 else 0,sort,score))
@@ -262,11 +298,59 @@ internal object NexusGalleryProjection {
                 }
                 db.execSQL("CREATE TABLE sequence(position INTEGER PRIMARY KEY,path TEXT NOT NULL UNIQUE)")
                 db.execSQL("INSERT INTO sequence(path) SELECT path FROM rows ORDER BY $orderBy")
+                if(series){
+                    db.execSQL("CREATE INDEX series_members ON membership(series,character,path)")
+                    check(StandaloneRuntime.nexusGallerySeriesRevision(c)==knowledgeRevision){"Series knowledge changed; retry"}
+                }
             }
-            snapshots[signature]=id
-            return read(c,scope,path,JSONObject().put("galleryView",id).put("offset",0).toString(),limit)
+            if(!series)snapshots[signature]=id
+            return id
         }catch(failure:Throwable){SQLiteDatabase.deleteDatabase(target);throw failure}
     }
+    private fun foldSeries(value:String)=java.text.Normalizer.normalize(value,java.text.Normalizer.Form.NFKC).lowercase(java.util.Locale.ROOT)
+    fun seriesGroups(c:Context,snapshot:SeriesSnapshot,scope:String,path:String,series:String?,
+                     query:String,after:SeriesGroup?,limit:Int):SeriesPage<SeriesGroup> {
+        require(limit in 1..256)
+        return withSeries(c,snapshot,scope,path){db->
+            val id=if(series==null)"series" else "character"
+            val name=if(series==null)"series_name" else "character_name"
+            val fold=if(series==null)"series_fold" else "character_fold"
+            val where=if(series==null)"" else "WHERE series=?"
+            val args=mutableListOf<String>()
+            series?.let{args+=it}
+            val cursor=if(after==null)"" else " AND (name COLLATE NOCASE>? OR (name COLLATE NOCASE=? AND id>?))"
+            args+=foldSeries(query.trim())
+            after?.let{args+=listOf(it.name,it.name,it.id)}
+            args+=(limit+1).toString()
+            val rows=db.rawQuery("SELECT id,name FROM (SELECT $id AS id,MAX($name) AS name,MAX($fold) AS folded FROM membership $where GROUP BY $id) "+
+                "WHERE instr(folded,?)>0"+cursor+" ORDER BY name COLLATE NOCASE,id LIMIT ?",args.toTypedArray()).use{r->
+                buildList{while(r.moveToNext())add(SeriesGroup(r.getString(0),r.getString(1)))}
+            }
+            SeriesPage(rows.take(limit),rows.size>limit)
+        }
+    }
+    fun seriesOriginals(c:Context,snapshot:SeriesSnapshot,scope:String,path:String,series:String,character:String,after:String,
+                        limit:Int):SeriesPage<FgTeraboxSearchIndex.HomeMedia> {
+        require(limit in 1..256)
+        return withSeries(c,snapshot,scope,path){db->
+            val rows=db.rawQuery("SELECT r.path,r.name,r.kind,r.bytes,r.modified,r.object_id,r.parent,r.page,r.checksum "+
+                "FROM membership m JOIN rows r ON r.path=m.path WHERE m.series=? AND m.character=? AND m.path>? "+
+                "ORDER BY m.path LIMIT ?",arrayOf(series,character,after,(limit+1).toString())).use{r->
+                buildList{while(r.moveToNext())add(FgTeraboxSearchIndex.HomeMedia(scope,r.getString(0),r.getString(1),r.getString(2),
+                    r.getLong(3),r.getLong(4),r.getString(5),r.getString(6),r.getInt(7),r.getString(8)))}
+            }
+            SeriesPage(rows.take(limit),rows.size>limit)
+        }
+    }
+    private fun <T> withSeries(c:Context,snapshot:SeriesSnapshot,scope:String,path:String,read:(SQLiteDatabase)->T):T {
+        val target=file(c,snapshot.id)
+        if(!target.isFile)throw IOException("Series view expired; reopen folder")
+        return SQLiteDatabase.openDatabase(target.path,null,SQLiteDatabase.OPEN_READONLY).use{db->
+            check(db.rawQuery("SELECT 1 FROM binding WHERE scope=? AND folder=? AND revision=?",arrayOf(scope,path,snapshot.inventoryRevision.toString())).use{it.moveToFirst()})
+            read(db)
+        }
+    }
+    fun closeSeries(c:Context,snapshot:SeriesSnapshot){SQLiteDatabase.deleteDatabase(file(c,snapshot.id))}
     fun read(c:Context,scope:String,path:String,encoded:String,limit:Int):FgTeraboxSearchIndex.RetainedDirectoryPage {
         val cursor=JSONObject(encoded);val id=cursor.getString("galleryView");val offset=cursor.getLong("offset")
         require(offset>=0&&limit in 1..256)

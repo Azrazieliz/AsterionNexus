@@ -422,18 +422,10 @@ internal fun NexusFolderSearch(
     val context = LocalContext.current
     val selectedAccounts=accounts.distinctBy{it.scope}
     val scopes=selectedAccounts.map{it.scope}
-    val viewPrefs=remember(context){context.getSharedPreferences("nexus_library_search_views",Context.MODE_PRIVATE)}
-    var order by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf(viewPrefs.getString("order","Relevance")?.takeIf{it=="Relevance"||it in NexusFolderViewPolicy.orders.drop(1)}?:"Relevance")}
-    var filterName by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf(viewPrefs.getString("name","").orEmpty())}
-    var filterMinimum by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf(viewPrefs.getString("minimum","").orEmpty())}
-    var filterMaximum by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf(viewPrefs.getString("maximum","").orEmpty())}
-    val filter=NexusFolderMetadataFilter(filterName,filterMinimum.toLongOrNull(),filterMaximum.toLongOrNull())
-    var filterDialog by remember(scopes,category){mutableStateOf(false)}
-    if(filterDialog)key(scopes,category){NexusFolderMetadataFilterDialog(filter,{filterDialog=false}){value->
-        filterName=value.name;filterMinimum=value.minimum?.toString().orEmpty();filterMaximum=value.maximum?.toString().orEmpty()
-    }}
-    LaunchedEffect(order,filter){viewPrefs.edit().putString("order",order).putString("name",filterName)
-        .putString("minimum",filterMinimum).putString("maximum",filterMaximum).apply()}
+    // Filename search is a separate, single-purpose operation. Its old
+    // size/name-range and date/source menus no longer belong to Gallery.
+    val order="Relevance"
+    val filter=remember{NexusFolderMetadataFilter()}
     var connectionRetry by remember(context,scopes,category){mutableIntStateOf(0)}
     val searches = remember(context, scopes, category,connectionRetry,order,filter) {
         selectedAccounts.mapNotNull { account ->
@@ -527,13 +519,9 @@ internal fun NexusFolderSearch(
     val displayedRows=remember(results){results.mapTo(HashSet()){it.selectionRow}}
     val latestRows by rememberUpdatedState(displayedRows)
     var opening by remember(query.term,searches){mutableStateOf(false)}
-    var choosingEpisodes by remember(query.term,searches){mutableStateOf(false)}
-    var selectedEpisodes by remember(query.term,searches){mutableStateOf(emptyList<NexusSearchSelection.Row>())}
-    var assemblyError by remember(query.term,searches){mutableStateOf("")}
-    fun leaveEpisodeSelection(){choosingEpisodes=false;selectedEpisodes=emptyList();assemblyError=""}
-    androidx.activity.compose.BackHandler(enabled=opening||choosingEpisodes){
-        if(opening)selectionTasks.coroutineContext.cancelChildren() else leaveEpisodeSelection()
-    }
+    var selectedImage by androidx.compose.runtime.saveable.rememberSaveable(query.term){mutableStateOf<String?>(null)}
+    val imageSequence=remember(query.term,searches){mutableStateListOf<FolderMatch>()}
+    androidx.activity.compose.BackHandler(enabled=opening){selectionTasks.coroutineContext.cancelChildren()}
     fun returnToFolder(){
         selectionTasks.coroutineContext.cancelChildren()
         onBackToFolder()
@@ -592,17 +580,6 @@ internal fun NexusFolderSearch(
             }){Text("Refresh")}
             else if(!showCoverage&&incomplete)TextButton(enabled=!searching,onClick={retry()}){Text("Retry")}
         }
-        if(filter.active||order!="Relevance")Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),
-            verticalAlignment=Alignment.CenterVertically){
-            val applied=buildList{
-                if(filter.name.isNotEmpty())add("Filename")
-                if(filter.minimum!=null||filter.maximum!=null)add("File size")
-            }
-            Text(listOfNotNull(applied.takeIf{it.isNotEmpty()}?.joinToString(" and ")?.let{"Filtered by "+it},
-                order.takeUnless{it=="Relevance"}).joinToString(" · "),modifier=Modifier.weight(1f),
-                color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall)
-            if(filter.active)TextButton(onClick={filterName="";filterMinimum="";filterMaximum=""}){Text("Clear filters")}
-        }
         // Retry only refreshes a catalogue. Make sign-in independently reachable
         // for prior persisted errors, failed account readers and partial matches.
         BrowseReconnectAction(selectedAccounts){previous,verified->
@@ -647,74 +624,33 @@ internal fun NexusFolderSearch(
                 color=NexusVisual.muted,modifier=Modifier.padding(12.dp))
         }
         val more:@Composable ()->Unit={
-            if(if(batchedOrder)orderCanExpand else current.any{it.canPage})TextButton(onClick=::page){
-                Text("Load more results")
-            }
+            val canPage=if(batchedOrder)orderCanExpand else current.any{it.canPage}
+            LaunchedEffect(query.term,canPage,current.map{it.rows.size},wanted){if(canPage)page()}
+            if(canPage||searching)LinearProgressIndicator(Modifier.fillMaxWidth().padding(8.dp))
             Spacer(Modifier.height(64.dp))
         }
         val activity=context as? android.app.Activity
-        fun chooseEpisode(match:FolderMatch){
-            if(!isCurrent()||!choosingEpisodes||opening)return
-            selectedEpisodes=NexusSearchEpisodes.toggle(selectedEpisodes,match.selectionRow,latestRows)
-            assemblyError=""
-        }
-        fun assemble(){
-            val owner=activity?:return
-            if(!isCurrent()||!choosingEpisodes||opening)return
-            val pinned=NexusSearchEpisodes.capture(selectedEpisodes,latestRows)?:return
-            val selectionKeys=pinned.toHashSet()
-            val displayed=results.asSequence().filter{it.selectionRow in selectionKeys}.groupBy{it.selectionRow}
-            val entries=pinned.map{row->displayed[row]?.singleOrNull()?:return}
-            val scopes=pinned.map{it.scope}.toSet()
-            val readers=searches.filter{it.account.scope in scopes}
-            fun current()=isCurrent()&&choosingEpisodes&&!owner.isFinishing&&!owner.isDestroyed&&
-                lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)&&
-                NexusSearchEpisodes.stillSelected(pinned,selectedEpisodes,latestRows)&&
-                readers.map{it.account.scope}.toSet()==scopes&&readers.all{it.recheckAccess()}
-            if(!current())return
-            selectionTasks.launch(start=kotlinx.coroutines.CoroutineStart.UNDISPATCHED){
-                opening=true;assemblyError=""
-                try{
-                    val originals=runInterruptible(Dispatchers.IO){
-                        entries.map{match->
-                            if(Thread.currentThread().isInterrupted)throw InterruptedException()
-                            val exact=match.selection(context) as NexusSearchTarget.Original
-                            NexusFileOpen.PlaybackItem(exact.uri,match.mime,match.name,exact.uri.toString())
-                        }
-                    }
-                    if(!current()){
-                        if(isCurrent()&&choosingEpisodes)assemblyError="Selected originals changed. Review the selection and try again."
-                        return@launch
-                    }
-                    NexusVideoCloudEdit.openAssembly(owner,originals,entries.map{it.account.label+" · "+it.parent}){
-                        selectionTasks.isActive&&current()
-                    }
-                }catch(cancelled:CancellationException){throw cancelled}
-                catch(_:Exception){
-                    if(isCurrent()&&choosingEpisodes)assemblyError="Could not verify every selected video. Check TeraBox access and try again."
-                }finally{opening=false}
+        // The image viewer owns a frozen exact sequence. Further indexed
+        // search pages extend it without reordering already visited results.
+        LaunchedEffect(selectedImage,results){
+            if(selectedImage!=null){
+                val known=imageSequence.mapTo(hashSetOf()){it.version}
+                imageSequence.addAll(results.filter{it.mime.startsWith("image/")&&!it.directory&&known.add(it.version)})
             }
         }
-        if(choosingEpisodes){
-            val missing=selectedEpisodes.count{it !in displayedRows}
-            NexusSelectionBar("search-episodes:"+query.term,
-                if(missing>0)"$missing selections changed or are unavailable" else "${selectedEpisodes.size} videos selected",
-                Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),
-                NexusSelectionAction("Assemble episodes",!opening&&NexusSearchEpisodes.capture(selectedEpisodes,displayedRows)!=null,::assemble),
-                options=buildList{
-                    if(missing>0)add(NexusSelectionAction("Keep only visible selections",!opening){
-                        if(isCurrent()&&choosingEpisodes){selectedEpisodes=selectedEpisodes.filter{it in latestRows};assemblyError=""}
-                    })
-                    if(opening)add(NexusSelectionAction("Cancel checking originals"){
-                        selectionTasks.coroutineContext.cancelChildren()
-                    })
-                },onClear={if(opening)selectionTasks.coroutineContext.cancelChildren() else leaveEpisodeSelection()})
-            if(assemblyError.isNotBlank())Text(assemblyError,Modifier.padding(horizontal=8.dp),color=MaterialTheme.colorScheme.error)
+        selectedImage?.let{chosen->
+            val items=imageSequence.map{m->NexusGalleryItem(m.version,m.uri,m.mime,m.name,m.version,cloudChanged={
+                if(isCurrent())searches.firstOrNull{it.account.scope==m.account.scope&&it.serves(query)}?.search(query.term)
+            })}
+            val entries=remember(imageSequence.toList()){imageSequence.associateBy{it.version}}
+            NexusGalleryDialog(items,chosen,current.any{it.hasMore},searching,failed,
+                onMore=::page,onRetry=::retry,onClose={selectedImage=null},pageProgress=current.map{it.rows.size},
+                preview={entry->entries[entry.key]?.let{searchPreview(it)}})
         }
         fun open(match:FolderMatch,action:NexusSearchSelection.Action=NexusSearchSelection.Action.OPEN){
             val source=searches.firstOrNull{it.account.scope==match.account.scope}?:return
             val row=match.selectionRow
-            if(!isCurrent()||choosingEpisodes||opening||!action.accepts(row,latestRows)||
+            if(!isCurrent()||opening||!action.accepts(row,latestRows)||
                 !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)||!source.recheckAccess())return
             if(action==NexusSearchSelection.Action.FILE_ACTIONS&&activity==null)return
             selectionTasks.launch(start=kotlinx.coroutines.CoroutineStart.UNDISPATCHED){
@@ -726,7 +662,15 @@ internal fun NexusFolderSearch(
                     when(exact){
                         is NexusSearchTarget.Folder->onFolder(match.path,match.account.scope,exact.objectId)
                         is NexusSearchTarget.Original->if(action==NexusSearchSelection.Action.OPEN){
-                            onOpen(exact.uri,match.mime,match.name,-1)
+                            if(match.mime.startsWith("image/")){
+                                imageSequence.clear();imageSequence.addAll(results.filter{!it.directory&&it.mime.startsWith("image/")})
+                                selectedImage=match.version
+                            }else if(activity!=null&&(match.mime.startsWith("audio/")||match.mime.startsWith("video/"))){
+                                val prepared=runInterruptible(Dispatchers.IO){NexusSearchPlayback.prepare(context,match,exact.uri,query,results)}
+                                check(isCurrent()&&source.recheckAccess()&&action.accepts(row,latestRows)&&
+                                    lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
+                                NexusFileOpen.openDeviceSnapshot(activity,prepared.item,prepared.token,-1L)
+                            }else onOpen(exact.uri,match.mime,match.name,-1)
                         }else if(activity!=null&&!activity.isFinishing&&!activity.isDestroyed){
                             NexusFileDetails.showCloud(activity,exact.uri,match.mime,match.name){
                                 if(isCurrent()){
@@ -751,20 +695,20 @@ internal fun NexusFolderSearch(
                 page()
             }
         }
-        if(!choosingEpisodes&&category=="Videos"&&results.none{it.directory}){
+        if(category=="Videos"&&results.none{it.directory}){
             NexusTwoColumnVideoGrid(results,Modifier.weight(1f),keyOf={it.version},onVisible=onVisible,footer=more){match,_->
                 NexusCloudVideoTile(match.name,match.uri,match.version,match.size,match.modified,
                     match.parent,match.page,match.objectId,false,{open(match)},{
                         open(match,NexusSearchSelection.Action.FILE_ACTIONS)
                     })
             }
-        }else if(!choosingEpisodes&&category=="Images"&&results.none{it.directory}){
+        }else if(category=="Images"&&results.none{it.directory}){
             var density by remember{mutableIntStateOf(3)}
             NexusAdaptiveGallery(results,density,{density=it},Modifier.weight(1f),keyOf={it.version},
                 onVisible=onVisible,footer=more,
                 animationCandidate={match->NexusAnimatedTile.isGif(match.mime,match.name)&&
                     match.size>0&&match.modified>0&&(match.objectId.toLongOrNull()?:0L)>0L},
-                allowAnimation=!opening&&!filterDialog&&!options&&!showCoverage){match,cell,ratio->
+                allowAnimation=!opening&&!options&&!showCoverage){match,cell,ratio->
                 val animate=LocalNexusAnimatedTile.current
                 val preview=if(animate)null else searchPreview(match)
                 preview?.let{bitmap->SideEffect{ratio(bitmap.width.toFloat()/bitmap.height)}}
@@ -778,16 +722,16 @@ internal fun NexusFolderSearch(
             LazyVerticalGrid(columns=GridCells.Adaptive(150.dp),modifier=Modifier.weight(1f),
                 contentPadding=PaddingValues(start=5.dp,end=5.dp,bottom=14.dp),horizontalArrangement=Arrangement.spacedBy(8.dp),
                 verticalArrangement=Arrangement.spacedBy(8.dp)){
-                val displayed=if(choosingEpisodes)results.filter{NexusSearchEpisodes.isEpisode(it.selectionRow)} else results
+                val displayed=results
                 items(displayed,key={it.version},span={match->GridItemSpan(if(NexusFederationPolicy.contentKind(match.directory,match.mime,match.book) in setOf("Image","Video","Book"))1 else maxLineSpan)}){match->
                     val preview=searchPreview(match)
                     val kind=NexusFederationPolicy.contentKind(match.directory,match.mime,match.book)
                     NexusSearchOriginal(match.name,kind,match.account.label,match.parent,match.mime,match.size,
                         FgCloudRevision.canonicalMillis(match.modified),preview,true,
-                        onOpen={if(choosingEpisodes)chooseEpisode(match) else open(match)},
-                        fileActions=if(choosingEpisodes||match.directory||activity==null)null else ({
+                        onOpen={open(match)},
+                        fileActions=if(match.directory||activity==null)null else ({
                             open(match,NexusSearchSelection.Action.FILE_ACTIONS)
-                        }),selection=if(choosingEpisodes)match.selectionRow in selectedEpisodes else null)
+                        }))
                 }
                 item(span={GridItemSpan(maxLineSpan)}){Column{more()}}
             }
@@ -796,20 +740,8 @@ internal fun NexusFolderSearch(
     NexusFloatingPill(Modifier.align(Alignment.BottomStart).padding(6.dp)){
         NexusFloatingAction("Folder","Return to current folder",::returnToFolder)
         Box{
-            NexusFloatingAction("More","Sort and filter search"){options=true}
+            NexusFloatingAction("More","Search actions"){options=true}
             androidx.compose.material3.DropdownMenu(expanded=options,onDismissRequest={options=false}){
-                if(!choosingEpisodes&&context is android.app.Activity&&results.any{NexusSearchEpisodes.isEpisode(it.selectionRow)})
-                    DropdownMenuItem(text={Text("Select videos to assemble")},enabled=!opening,onClick={
-                        options=false
-                        if(isCurrent())choosingEpisodes=true
-                    })
-                androidx.compose.material3.DropdownMenuItem(text={Text(if(filter.active)"Edit active filter" else "Filter results")},onClick={options=false;filterDialog=true})
-                if(filter.active)androidx.compose.material3.DropdownMenuItem(text={Text("Clear filter")},onClick={options=false;filterName="";filterMinimum="";filterMaximum=""})
-                (listOf("Relevance")+NexusFolderViewPolicy.orders.drop(1)).forEach{choice->
-                    androidx.compose.material3.DropdownMenuItem(text={Text(choice)},
-                        trailingIcon=if(order==choice){{NexusActionMark("Review",NexusVisual.silver,18)}}else null,
-                        onClick={order=choice;options=false})
-                }
                 if(current.any{it.catalogueChanged})androidx.compose.material3.DropdownMenuItem(
                     text={Text("Update results")},onClick={options=false;if(isCurrent())current.forEach{if(it.serves(query))it.search(query.term)}})
                 androidx.compose.material3.DropdownMenuItem(text={Text(if(failed||blocked>0)"Retry" else "Refresh catalogue")},

@@ -192,18 +192,15 @@ object NexusPartnerBridge {
      * ordinary import/reference output. Reopen only an exact card binding,
      * a single actual GLB and an independently reverified output. Legacy
      * receipts lacking the typed render intent are never adopted. */
-    internal fun renderedCard(c:Context,item:NexusRegistry.Item):NexusRegistry.Item?{
-        val registry=NexusRegistry(c)
+    internal fun renderedCard(c:Context,item:NexusRegistry.Item):NexusCardRenderCache.Model?{
         return allReceipts(c).filter{op->
             op.status=="VERIFIED"&&op.intent=="character.render"&&op.manifest.isNotBlank()&&
                 op.sha==item.sha256&&op.length==item.length&&op.locationId==item.locationId&&op.account==item.accountKey&&
-                op.outputs.size==1&&op.outputs.single().mime=="model/gltf-binary"
+                op.outputs.size==1&&op.outputs.single().mime=="model/gltf-binary"&&op.outputs.single().locationId==0L
         }.mapNotNull{op->runCatching{
             approved(c,op.pkg,op.signer)
             val out=op.outputs.single()
-            val model=registry.findLocation(out.locationId,out.sha)?:return@runCatching null
-            check(model.length==out.length&&model.mime==out.mime&&registry.verifyOriginal(model))
-            model
+            NexusCardRenderCache.verified(c,op.id,out.sha,out.length)
         }.getOrNull()}.firstOrNull()
     }
 
@@ -314,6 +311,25 @@ object NexusPartnerBridge {
         fun checkApproval(){
             check(prefs(c).getString("allow:"+op.pkg,"")==op.signer){"Local approval revoked"}
             if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Output readback interrupted")
+        }
+        if(op.intent=="character.render"){
+            // This branch must never ingest the derived GLB as a second
+            // original. The ephemeral exact result belongs only to the
+            // current character viewer, even if the operation is retried.
+            checkApproval();approved(c,op.pkg,op.signer)
+            val ref=returned.single()
+            val retained=current.outputs.singleOrNull()?.takeIf{it.sha==ref.sha&&it.locationId==0L}
+            val model=retained?.let{NexusCardRenderCache.verified(c,op.id,it.sha,it.length)}?:run{
+                check(c.checkUriPermission(ref.uri,Process.myPid(),Process.myUid(),Intent.FLAG_GRANT_READ_URI_PERMISSION)==PackageManager.PERMISSION_GRANTED){"Partner model read grant unavailable"}
+                val length=c.contentResolver.openFileDescriptor(ref.uri,"r")?.use{it.statSize}?:-1L
+                require(length>0&&(ref.length<0||length==ref.length)){"Partner model extent unavailable or changed"}
+                require(c.contentResolver.getType(ref.uri)=="model/gltf-binary"){"Partner model type changed"}
+                val input=c.contentResolver.openInputStream(ref.uri)?:error("Partner model unavailable")
+                input.use{NexusCardRenderCache.stage(c,op.id,ref.sha,length,it,::checkApproval)}
+            }
+            checkApproval();approved(c,op.pkg,op.signer)
+            current=saveManifest(c,op.id,manifest,Output(ref.key,model.sha,0,model.length,"model/gltf-binary"))
+            return finish(c,current,"VERIFIED","Independent SHA-256 verified temporary character model")
         }
         for(ref in returned){
             checkApproval();approved(c,op.pkg,op.signer)

@@ -41,6 +41,26 @@ public final class FgVideoSubtitles {
         if(!suffix.isEmpty()&&language==null)return null;
         return new Label(mime,language,suffix.contains("ovest")?"English · OVEST":suffix.isEmpty()?"External subtitles":suffix);
     }
+    /** Retirement cannot discard an episode whose distinct external text
+     * has not been carried into its new timeline. Unlike ordinary playback,
+     * this checks the full potential companion extension set, not just
+     * currently decodable labels. An incomplete catalogue is not a negative. */
+    public static boolean unresolvedAssemblyCompanions(Context context,String scope,String path)throws java.io.IOException{
+        int slash=path.lastIndexOf('/');
+        String name=path.substring(slash+1);
+        int dot=name.lastIndexOf('.');
+        if(slash<0||dot<=0)throw new java.io.IOException("Video location unavailable");
+        String directory=slash==0?"/":path.substring(0,slash),stem=name.substring(0,dot);
+        var client=FgTeraboxClient.forScope(context,scope);client.requireScope(scope);
+        try(var index=new FgTeraboxSearchIndex(context,client,scope,null)){
+            if(index.retainedDirectoryPage(directory,"",1,0)==null)
+                throw new java.io.IOException("Companion inventory has not been reconciled");
+            boolean potential=!index.subtitleSiblings(directory,stem).isEmpty();
+            client.requireScope(scope);
+            return potential;
+        }
+    }
+
     public static List<MediaItem.SubtitleConfiguration> discover(Context context,Uri video){
         if(!FgTeraboxDocumentsProvider.AUTHORITY.equals(video.getAuthority()))return List.of();
         try{

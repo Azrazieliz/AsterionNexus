@@ -25,17 +25,16 @@ import androidx.compose.ui.unit.dp
 import com.ailm.android.runtime.StandaloneRuntime
 import com.ailm.android.runtime.NexusSeriesLibraryQuery
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
+import com.openlocal.office.core.FgTeraboxClient
+import com.openlocal.office.core.FgTeraboxSearchIndex
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 
-private fun NexusSeriesLibraryQuery.Original.originalUri():Uri =
-    if(account==null)Uri.parse(uri) else FgTeraboxDocumentsProvider.uriForAccountVersion(
-        account,checkNotNull(path),bytes,remoteId.toString(),modified,checkNotNull(checksum))
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable internal fun NexusSeriesLibrary(modifier:Modifier,account:String,refresh:Boolean,
-    onOpen:(Uri,String,String,Int)->Unit,folderPath:String?=null,onClose:()->Unit={}){
+    onOpen:(Uri,String,String,Int)->Unit,folderPath:String?=null,onClose:()->Unit={},
+    filterDraft:String="",filenameQuery:String=""){
     val activity=LocalContext.current as Activity
     var seriesId by rememberSaveable(account,folderPath){mutableStateOf("")}
     var seriesName by rememberSaveable(account,folderPath){mutableStateOf("")}
@@ -50,48 +49,81 @@ private fun NexusSeriesLibraryQuery.Original.originalUri():Uri =
         else {seriesId="";seriesName=""}
     }
     BackHandler(enabled=series!=null){up()}
-    data class Page(val groups:List<NexusSeriesLibraryQuery.Group> = emptyList(),
-        val photos:List<NexusSeriesLibraryQuery.Original> = emptyList(),val moreGroups:Boolean=false,
+    val path=folderPath?:return
+    val metadataFilter=remember(filterDraft){NexusGalleryFilter.decode(filterDraft)}
+    var snapshot by remember(account,path,filterDraft,filenameQuery){mutableStateOf<NexusGalleryProjection.SeriesSnapshot?>(null)}
+    var snapshotFailed by remember(account,path){mutableStateOf(false)}
+    var snapshotBuilding by remember(account,path){mutableStateOf(true)}
+    var selectedPhoto by rememberSaveable(account,path,seriesId,characterId){mutableStateOf<String?>(null)}
+    val latestSnapshot by rememberUpdatedState(snapshot)
+    val viewing by rememberUpdatedState(selectedPhoto!=null)
+    DisposableEffect(account,path,filterDraft,filenameQuery){
+        onDispose{latestSnapshot?.let{NexusGalleryProjection.closeSeries(activity,it)}}
+    }
+    fun openIndex()=FgTeraboxSearchIndex(activity,FgTeraboxClient.forScope(activity,account),account,null)
+    LaunchedEffect(account,path,filterDraft,filenameQuery,revision){
+        snapshotBuilding=true;snapshotFailed=false
+        try{
+            val next=runInterruptible(Dispatchers.IO){
+                openIndex().use{NexusGalleryProjection.buildSeries(activity,it,account,path,metadataFilter,filenameQuery)}
+            }
+            if(next==null)snapshotFailed=true
+            else if(viewing&&snapshot!=null){
+                // A background index correction cannot replace the viewer's
+                // exact issued sequence after the user opened an original.
+                runInterruptible(Dispatchers.IO){NexusGalleryProjection.closeSeries(activity,next)}
+            }else{
+                val prior=snapshot;snapshot=next
+                prior?.let{runInterruptible(Dispatchers.IO){NexusGalleryProjection.closeSeries(activity,it)}}
+            }
+        }catch(cancelled:CancellationException){throw cancelled}
+        catch(_:Exception){snapshotFailed=true}
+        finally{snapshotBuilding=false}
+    }
+    // Preserve the frozen sequence while the original is being viewed. New
+    // inventory and corrected identities update automatically after closing.
+    val autoRefresh by rememberUpdatedState(selectedPhoto==null&&!snapshotBuilding)
+    LaunchedEffect(account,path,filterDraft,filenameQuery){
+        while(true){
+            kotlinx.coroutines.delay(5000L)
+            val current=latestSnapshot
+            if(!autoRefresh)continue
+            val changed=runCatching{runInterruptible(Dispatchers.IO){
+                openIndex().use{index->
+                    val frontier=index.previewFrontier()
+                    current==null||current.inventoryRevision!=frontier.revision||
+                        current.complete!=frontier.complete||
+                        current.knowledgeRevision!=StandaloneRuntime.nexusGallerySeriesRevision(activity)
+                }
+            }}.getOrDefault(false)
+            if(changed)revision++
+        }
+    }
+    data class Page(val groups:List<NexusGalleryProjection.SeriesGroup> = emptyList(),
+        val photos:List<FgTeraboxSearchIndex.HomeMedia> = emptyList(),val moreGroups:Boolean=false,
         val morePhotos:Boolean=false,val error:Boolean=false,val loading:Boolean=true)
-    val pageKey=listOf(account,folderPath,seriesId,characterId,filter,revision)
+    val pageKey=listOf(snapshot?.id,seriesId,characterId,filter)
     var page by remember(pageKey){mutableStateOf(Page())}
     var request by remember(pageKey){mutableStateOf("initial")}
     var sequence by remember(pageKey){mutableIntStateOf(0)}
     LaunchedEffect(pageKey,sequence){
+        val retained=snapshot?:return@LaunchedEffect
         if(filter.isNotEmpty()&&sequence==0)kotlinx.coroutines.delay(240L)
         val previous=page
-        val nextRequest=request
         page=previous.copy(loading=true,error=false)
         try{
             page=runInterruptible(Dispatchers.IO){
-                StandaloneRuntime.initialize(activity.applicationContext)
-                val q=StandaloneRuntime.nexusSeriesLibraryQuery()
-                run{
-                    val readGroups=character==null&&nextRequest!="photos"
-                    val readPhotos=character!=null&&nextRequest!="groups"
-                    val groups=if(readGroups)q.groups(account,series,filter,previous.groups.lastOrNull(),41,folderPath=folderPath) else emptyList()
-                    val photos=if(readPhotos)q.originals(account,checkNotNull(series),character,previous.photos.lastOrNull()?.imageId?:0,61,folderPath=folderPath) else emptyList()
-                    Page(previous.groups+groups.take(40),previous.photos+photos.take(60),
-                        if(readGroups)groups.size>40 else previous.moreGroups,
-                        if(readPhotos)photos.size>60 else previous.morePhotos,loading=false)
+                if(character==null){
+                    val next=NexusGalleryProjection.seriesGroups(activity,retained,account,path,series,filter,previous.groups.lastOrNull(),40)
+                    previous.copy(groups=previous.groups+next.rows,moreGroups=next.hasMore,loading=false,error=false)
+                }else{
+                    val next=NexusGalleryProjection.seriesOriginals(activity,retained,account,path,checkNotNull(series),character,
+                        previous.photos.lastOrNull()?.path.orEmpty(),60)
+                    previous.copy(photos=previous.photos+next.rows,morePhotos=next.hasMore,loading=false,error=false)
                 }
             }
-        }catch(e:CancellationException){throw e}
-        catch(_:Exception){page=previous.copy(error=true,loading=false)}
-    }
-    var selectedPhoto by rememberSaveable(account,folderPath,seriesId,characterId){mutableStateOf<String?>(null)}
-    val autoRefresh by rememberUpdatedState(!page.loading&&selectedPhoto==null)
-    LaunchedEffect(account,folderPath,seriesId,characterId,filter){
-        var stamp:String?=null
-        while(true){
-            val next=runCatching{runInterruptible(Dispatchers.IO){
-                StandaloneRuntime.initialize(activity.applicationContext)
-                StandaloneRuntime.nexusSeriesLibraryQuery().revision()
-            }}.getOrNull()
-            if(next!=null&&stamp!=null&&next!=stamp&&autoRefresh){revision++;stamp=next}
-            else if(stamp==null)stamp=next
-            kotlinx.coroutines.delay(5000L)
-        }
+        }catch(cancelled:CancellationException){throw cancelled}
+        catch(_:Exception){page=previous.copy(loading=false,error=true)}
     }
     fun more(){
         if(!page.loading&&!page.error){
@@ -106,11 +138,19 @@ private fun NexusSeriesLibraryQuery.Original.originalUri():Uri =
     LaunchedEffect(lastVisible,page.groups.size,page.photos.size,page.loading,page.error){
         if(lastVisible>=page.groups.size+page.photos.size-12)more()
     }
-    selectedPhoto?.let{chosen->
-        val items=page.photos.map{photo->NexusGalleryItem("series:"+photo.imageId,photo.originalUri(),photo.mime,photo.filename)}
+    // After process death, rejoin the exact saved original by fetching pages
+    // until its version witness is present, never substituting another file.
+    LaunchedEffect(selectedPhoto,page.photos.size,page.loading,page.error,page.morePhotos){
+        val chosen=selectedPhoto?:return@LaunchedEffect
+        if(!page.loading&&!page.error&&page.photos.none{galleryWitness(it.uri().toString())==chosen}){
+            if(page.morePhotos)more() else if(snapshot!=null)selectedPhoto=null
+        }
+    }
+    selectedPhoto?.takeIf{chosen->page.photos.any{galleryWitness(it.uri().toString())==chosen}}?.let{chosen->
+        val items=page.photos.map{photo->NexusGalleryItem(galleryWitness(photo.uri().toString()),photo.uri(),"image/*",photo.name)}
         NexusGalleryDialog(items,chosen,page.morePhotos,page.loading,page.error,
             onMore=::more,onRetry={sequence++},onClose={selectedPhoto=null},
-            pageProgress=page.photos.lastOrNull()?.imageId,preview={item->
+            pageProgress=page.photos.lastOrNull()?.path,preview={item->
                 seriesPreview(activity,item.uri)
             })
     }
@@ -123,9 +163,12 @@ private fun NexusSeriesLibraryQuery.Original.originalUri():Uri =
         }
         if(character==null)OutlinedTextField(filter,{filter=it},Modifier.fillMaxWidth().padding(horizontal=12.dp),
             singleLine=true,label={Text(if(series==null)"Find series" else "Find character")})
-        if(page.loading)LinearProgressIndicator(Modifier.fillMaxWidth())
+        if(page.loading||snapshotBuilding)LinearProgressIndicator(Modifier.fillMaxWidth())
+        if(metadataFilter.active)Text("Active Gallery filters",Modifier.padding(horizontal=12.dp),style=MaterialTheme.typography.labelSmall)
+        if(snapshot?.complete==false)Text("Library indexing continues; newly indexed illustrations will appear automatically.",Modifier.padding(12.dp),style=MaterialTheme.typography.labelSmall)
+        if(snapshotFailed)Text("The retained inventory is unavailable or changed during preparation. Retrying automatically.",Modifier.padding(12.dp))
         if(page.error)Text("Could not read the accepted Library index. Refresh to retry.",Modifier.padding(12.dp))
-        if(!page.loading&&!page.error&&page.groups.isEmpty()&&page.photos.isEmpty())
+        if(snapshot!=null&&!page.loading&&!page.error&&page.groups.isEmpty()&&page.photos.isEmpty())
             Text("No accepted originals in this view yet.",Modifier.padding(12.dp))
         LazyVerticalGrid(GridCells.Adaptive(124.dp),Modifier.weight(1f).fillMaxWidth(),state=grid,
             contentPadding=PaddingValues(8.dp),horizontalArrangement=Arrangement.spacedBy(6.dp),
@@ -137,16 +180,16 @@ private fun NexusSeriesLibraryQuery.Original.originalUri():Uri =
                 },modifier=Modifier.fillMaxWidth().heightIn(min=64.dp)){Text(g.name,maxLines=3,overflow=TextOverflow.Ellipsis)}
             }
             if(page.photos.isNotEmpty()&&character==null)item(span={GridItemSpan(maxLineSpan)}){Text("All originals in $seriesName",style=MaterialTheme.typography.titleMedium)}
-            items(page.photos,key={"original:"+it.imageId}){original->
-                val uri=remember(original){original.originalUri()}
+            items(page.photos,key={galleryWitness(it.uri().toString())}){original->
+                val uri=remember(original){original.uri()}
                 val bitmap=seriesPreview(activity,uri)
                 Column(Modifier.fillMaxWidth().combinedClickable(
-                    onClickLabel="Open original",onClick={selectedPhoto="series:"+original.imageId})){
+                    onClickLabel="Open original",onClick={selectedPhoto=galleryWitness(uri.toString())})){
                     Box(Modifier.fillMaxWidth().aspectRatio(.85f),contentAlignment=Alignment.Center){
-                        if(bitmap!=null)Image(bitmap.asImageBitmap(),original.filename,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+                        if(bitmap!=null)Image(bitmap.asImageBitmap(),original.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
                         else Text("Preview pending",style=MaterialTheme.typography.labelSmall)
                     }
-                    Text(original.filename,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.labelSmall)
+                    Text(original.name,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.labelSmall)
                 }
             }
         }
