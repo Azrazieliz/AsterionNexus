@@ -13,7 +13,7 @@ class NexusCharacterNeeds(private val store:LocalDatabase){
                       val fingerprint:String,val width:Int,val height:Int,val confirmed:Boolean)
     fun install(){
         val db=store.writableDatabase
-        if(db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nexus_character_downstream_witness'",null).use{it.moveToFirst()})return
+        if(db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nexus_character_downstream_witness'",null).use{it.moveToFirst()}){ensureWitnessQueue();return}
         db.beginTransactionNonExclusive()
         try{
             db.execSQL("""CREATE TABLE IF NOT EXISTS nexus_character_need(sequence INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -53,6 +53,79 @@ class NexusCharacterNeeds(private val store:LocalDatabase){
                 SELECT series_code,character_id FROM fusion_native_series_membership WHERE image_id=NEW.image_id; END""")
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
+        ensureWitnessQueue()
+    }
+    /** Actual recognition completions are independent of how many new
+     * teaching views the Character worker needs. A separate image-keyed
+     * frontier preserves every changed receipt and reviews old source
+     * metadata once; it never reopens or decodes the original. */
+    data class WitnessWork(val sequence:Long,val image:Int)
+    data class WitnessPin(val namespace:String,val revision:String,val sha:String)
+    private fun ensureWitnessQueue(){
+        val db=store.writableDatabase
+        if(db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nexus_character_witness_dirty'",null).use{it.moveToFirst()})return
+        db.beginTransactionNonExclusive()
+        try{
+            db.execSQL("""CREATE TABLE IF NOT EXISTS nexus_character_witness_dirty(sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                image_id INTEGER NOT NULL UNIQUE,retry_after INTEGER NOT NULL DEFAULT 0)""")
+            db.execSQL("CREATE INDEX IF NOT EXISTS nx_chr_witness_due ON nexus_character_witness_dirty(retry_after,sequence)")
+            db.execSQL("""CREATE TABLE IF NOT EXISTS nexus_character_witness_frontier(slot INTEGER PRIMARY KEY CHECK(slot=1),
+                last_image INTEGER NOT NULL,complete INTEGER NOT NULL)""")
+            db.execSQL("INSERT OR IGNORE INTO nexus_character_witness_frontier VALUES(1,0,0)")
+            for(table in listOf("fusion_native_recognition_evidence","fusion_native_series_membership","fusion_image_fingerprints",
+                "fusion_image_subjects","nexus_artwork_catalog_bindings"))for(event in listOf("INSERT","UPDATE","DELETE")){
+                val ref=if(event=="DELETE")"OLD"else "NEW"
+                // Explicit UPSERT replacement sequence is needed even under an
+                // outer INSERT OR REPLACE/IGNORE trigger conflict policy.
+                // DELETE+INSERT are in the same original mutation transaction.
+                db.execSQL("""CREATE TRIGGER IF NOT EXISTS nx_chr_witness_${table}_$event AFTER $event ON $table
+                    WHEN EXISTS(SELECT 1 FROM fusion_native_series_membership WHERE image_id=$ref.image_id)
+                    BEGIN DELETE FROM nexus_character_witness_dirty WHERE image_id=$ref.image_id;
+                    INSERT INTO nexus_character_witness_dirty(image_id) VALUES($ref.image_id); END""")
+            }
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
+    fun bootstrapWitnesses(limit:Int):Boolean{
+        val db=store.writableDatabase;db.beginTransactionNonExclusive()
+        try{
+            val cursor=db.rawQuery("SELECT last_image,complete FROM nexus_character_witness_frontier WHERE slot=1",null).use{q->
+                check(q.moveToFirst());q.getInt(0) to (q.getInt(1)!=0)}
+            if(cursor.second){db.setTransactionSuccessful();return false}
+            val rows=db.rawQuery("""SELECT DISTINCT image_id FROM fusion_native_series_membership
+                WHERE image_id>? ORDER BY image_id LIMIT ?""",arrayOf(cursor.first.toString(),limit.toString())).use{q->
+                buildList{while(q.moveToNext())add(q.getInt(0))}}
+            for(image in rows)db.execSQL("INSERT OR IGNORE INTO nexus_character_witness_dirty(image_id) VALUES(?)",arrayOf(image))
+            db.execSQL("UPDATE nexus_character_witness_frontier SET last_image=?,complete=? WHERE slot=1",
+                arrayOf(rows.lastOrNull()?:cursor.first,if(rows.size<limit)1 else 0))
+            db.setTransactionSuccessful();return rows.isNotEmpty()
+        }finally{db.endTransaction()}
+    }
+    fun nextWitnesses(limit:Int):List<WitnessWork> = store.readableDatabase.rawQuery(
+        "SELECT sequence,image_id FROM nexus_character_witness_dirty WHERE retry_after<=? ORDER BY sequence LIMIT ?",arrayOf(System.currentTimeMillis().toString(),limit.toString())).use{q->
+        buildList{while(q.moveToNext())add(WitnessWork(q.getLong(0),q.getInt(1)))}}
+    fun finishWitness(work:WitnessWork){store.writableDatabase.delete("nexus_character_witness_dirty","sequence=? AND image_id=?",
+        arrayOf(work.sequence.toString(),work.image.toString()))}
+    fun deferWitness(work:WitnessWork,delay:Long){
+        store.writableDatabase.execSQL("UPDATE nexus_character_witness_dirty SET retry_after=? WHERE sequence=? AND image_id=?",
+            arrayOf(System.currentTimeMillis()+delay,work.sequence,work.image))
+    }
+    fun witnessPin(source:Source):WitnessPin?{
+        val evidence=store.readableDatabase.rawQuery("SELECT proof,evidence FROM fusion_native_recognition_evidence WHERE image_id=?",
+            arrayOf(source.image.toString())).use{q->
+            if(!q.moveToFirst()||q.getString(0)!=source.proof)return null
+            runCatching{JSONObject(q.getString(1))}.getOrNull()?:return null
+        }
+        if(evidence.optJSONObject("original")?.optString("sha256")!=source.sha)return null
+        val accepted=evidence.optJSONArray("acceptedSeriesSubjects")?:return null
+        val match=(0 until accepted.length()).map(accepted::getJSONObject).singleOrNull{
+            it.optString("identity")==source.character&&it.optString("seriesCode")==source.series}?:return null
+        val subject=evidence.optJSONArray("subjects")?.optJSONObject(match.optInt("subjectIndex",-1))?:return null
+        if(subject.optString("identity")!=source.character||subject.optString("status")!="identified-inferred")return null
+        val pin=match.optJSONObject("knowledge")?:return null
+        val namespace=pin.optString("namespace");val revision=pin.optString("revision");val sha=pin.optString("sha")
+        if(!namespace.matches(Regex("[0-9a-fA-F-]{36}"))||revision.isBlank()||!sha.matches(Regex("[0-9a-f]{64}")))return null
+        return WitnessPin(namespace,revision,sha)
     }
     /** A signed roster registration is a concrete identity gap candidate,
      * not evidence of its appearance. Existing resolved work stays resolved. */
@@ -291,7 +364,8 @@ class NexusCharacterNeeds(private val store:LocalDatabase){
         try{
             db.execSQL("""INSERT OR REPLACE INTO nexus_character_knowledge_task(series,character,namespace,state,next_attempt,evidence,detail)
                 VALUES(?,?,?,?,?,?,?)""",arrayOf<Any?>(need.series,need.character,namespace,state,
-                if(delay==null)0L else System.currentTimeMillis()+delay,evidence,detail))
+                if(delay==null||!db.rawQuery("SELECT 1 FROM nexus_character_need WHERE sequence=?",arrayOf(need.event.toString())).use{it.moveToFirst()})0L
+                else System.currentTimeMillis()+delay,evidence,detail))
             if(delay==null)db.delete("nexus_character_need","sequence=?",arrayOf(need.event.toString()))
             else if(delay==0L&&db.delete("nexus_character_need","sequence=?",arrayOf(need.event.toString()))>0)
                 db.execSQL("INSERT OR IGNORE INTO nexus_character_need(series,character) VALUES(?,?)",arrayOf(need.series,need.character))

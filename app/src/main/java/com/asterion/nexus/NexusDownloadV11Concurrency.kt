@@ -68,9 +68,20 @@ internal object NexusDownloadV11Concurrency {
     fun runAdmittedModules(admission:WakeAdmission,modules:()->Collection<String>,enabled:(String)->Boolean,
                            stop:()->Boolean,cancel:()->Unit,onFailure:(String,Throwable)->Unit={_,_->},
                            run:(String,FirstTurns)->Boolean):Boolean{
+        return runAdmittedModules(admission,modules,enabled,stop,cancel,onFailure,{_,_->null},run)
+    }
+    /** A settled agent can independently re-enter a still-running OS wake
+     * at its own retained deadline. Deadline calculation happens on that
+     * agent's worker, never in the admission coordinator. A live long
+     * transfer in another module is not a prerequisite for releasing it. */
+    fun runAdmittedModules(admission:WakeAdmission,modules:()->Collection<String>,enabled:(String)->Boolean,
+                           stop:()->Boolean,cancel:()->Unit,onFailure:(String,Throwable)->Unit={_,_->},
+                           rearmAfter:(String,Boolean)->Long?,run:(String,FirstTurns)->Boolean):Boolean{
+        data class Turn(val result:Result<Boolean>,val rearmAt:Long?)
         val first=FirstTurns(emptyList())
         val pool=Executors.newCachedThreadPool{r->Thread(r,"nexus-v11-module").apply{isDaemon=true}}
-        val active=linkedMapOf<String,java.util.concurrent.Future<Result<Boolean>>>()
+        val active=linkedMapOf<String,java.util.concurrent.Future<Turn>>()
+        val rearm=hashMapOf<String,Long>()
         val launched=hashMapOf<String,Long>()
         val deferred=hashMapOf<String,Pair<Long,Long>>()
         var available=emptyList<String>();var loaded=Long.MIN_VALUE
@@ -81,14 +92,24 @@ internal object NexusDownloadV11Concurrency {
                 // module or collection-wide transfer result.
                 for((module,task) in active.entries.toList())if(task.isDone){
                     active.remove(module)
-                    val result=runCatching{task.get()}.fold({it},{Result.failure<Boolean>(it)})
-                    if(result.getOrDefault(false))progress=true
-                    result.exceptionOrNull()?.let{onFailure(module,it)}
+                    val turn=runCatching{task.get()}.fold({it},{Turn(Result.failure<Boolean>(it),null)})
+                    if(turn.result.getOrDefault(false))progress=true
+                    turn.result.exceptionOrNull()?.let{onFailure(module,it)}
+                    turn.rearmAt?.let{rearm[module]=it}
                 }
                 if(stop()&&!stopping){stopping=true;cancel();admission.close()}
                 if(stopping){
                     if(active.isEmpty())return progress
                 }else{
+                    // A future deadline never prolongs an otherwise
+                    // completed OS job. While another independent agent
+                    // remains active, however, due modules re-enter now
+                    // rather than waiting for that transfer to finish.
+                    val now=System.nanoTime()
+                    for((module,deadline) in rearm.entries.toList())if(now-deadline>=0L){
+                        rearm.remove(module)
+                        admission.request(module)
+                    }
                     val requested=admission.snapshot()
                     if(loaded!=requested.sequence){
                         val observed=runCatching{modules().distinct()}
@@ -114,12 +135,22 @@ internal object NexusDownloadV11Concurrency {
                             if(!admitted.getOrThrow())continue
                             first.admitted(module)
                             try{
-                                active[module]=pool.submit<Result<Boolean>>{
-                                    try{runCatching{run(module,first)}}finally{
+                                active[module]=pool.submit<Turn>{
+                                    try{
+                                        val result=runCatching{run(module,first)}
+                                        val next=if(stop())null else runCatching{rearmAfter(module,result.getOrDefault(false))}
+                                            .onFailure{onFailure(module,it)}.getOrNull()?.let{delay->
+                                                val nanos=java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(delay.coerceAtLeast(1L))
+                                                // nanoTime arithmetic is intentionally relative and
+                                                // the duration remains shorter than signed wrap.
+                                                System.nanoTime()+nanos.coerceAtMost(Long.MAX_VALUE/2)
+                                            }
+                                        Turn(result,next)
+                                    }finally{
                                         first.attempted(module);admission.signalCompletion()
                                     }
                                 }
-                                launched[module]=generation;deferred.remove(module)
+                                launched[module]=generation;deferred.remove(module);rearm.remove(module)
                             }catch(t:Throwable){
                                 first.attempted(module)
                                 // Resource admission for one module is not

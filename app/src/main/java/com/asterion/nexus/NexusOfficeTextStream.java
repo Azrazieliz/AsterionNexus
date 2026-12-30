@@ -27,6 +27,7 @@ public final class NexusOfficeTextStream implements Closeable {
     private RandomAccessFile pages;
     private long chars,checked;
     private long firstSourceText=-1L;
+    private String rawSourceSha;
     private int count;
     private boolean closed;
     private NexusOfficeTextStream(Context c)throws IOException{scratch=new NexusSpreadsheetStream.Scratch(c,"office-text-sessions");}
@@ -59,6 +60,17 @@ public final class NexusOfficeTextStream implements Closeable {
      * original; prefer its exact completed index when already available. */
     public static NexusOfficeTextStream raw(Context c,NexusSpreadsheetStream.StreamSource source,
             long expected,String expectedSha,String kind)throws Exception{
+        return raw(c,source,expected,expectedSha,kind,false);
+    }
+    /** An independently selected archive text member accepts its genuine
+     * UTF BOM and empty text. Ordinary plain-file offset contracts retain
+     * their historical strict UTF-8 behavior. */
+    static NexusOfficeTextStream archiveText(Context c,NexusSpreadsheetStream.StreamSource source,
+            long expected,String kind)throws Exception{
+        return raw(c,source,expected,null,kind,true);
+    }
+    private static NexusOfficeTextStream raw(Context c,NexusSpreadsheetStream.StreamSource source,
+            long expected,String expectedSha,String kind,boolean member)throws Exception{
         NexusOfficeTextStream result=new NexusOfficeTextStream(c);
         boolean ok=false;
         try{
@@ -73,7 +85,7 @@ public final class NexusOfficeTextStream implements Closeable {
                     else {
                         // Closing the outer original handles both paths.
                         boolean html="html".equals(kind)||"htm".equals(kind)||"xhtml".equals(kind);
-                        Reader text=html?NexusHtmlTextStream.reader(verified):
+                        Reader text=html?NexusHtmlTextStream.reader(verified):member?memberReader(verified):
                             new InputStreamReader(verified,StandardCharsets.UTF_8.newDecoder()
                                 .onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT));
                         if(html)NexusHtmlTextStream.project(text,value->result.append(out,value));
@@ -85,11 +97,11 @@ public final class NexusOfficeTextStream implements Closeable {
                             }
                         }
                     }
-                    verified.verify(expectedSha);
+                    result.rawSourceSha=verified.verify(expectedSha);
                     out.flush();file.getFD().sync();
                 }
             }
-            result.openProjection(projection);ok=true;return result;
+            result.openProjection(projection,member);ok=true;return result;
         }finally{if(!ok)result.close();}
     }
     /** POI requires a local seekable file for its file-backed legacy model.
@@ -124,21 +136,25 @@ public final class NexusOfficeTextStream implements Closeable {
             result.openProjection(projection);ok=true;return result;
         }finally{if(!ok)result.close();}
     }
-    private void openProjection(File projection)throws IOException{
-        if(chars<=0)throw new IOException("No readable text in this document");
-        long countLong=(chars-1)/NexusBookIndex.PLAIN_PAGE+1;
+    private void openProjection(File projection)throws IOException{openProjection(projection,false);}
+    private void openProjection(File projection,boolean allowEmpty)throws IOException{
+        if(chars<=0&&!allowEmpty)throw new IOException("No readable text in this document");
+        long countLong=chars==0?1L:(chars-1)/NexusBookIndex.PLAIN_PAGE+1;
         if(countLong>Integer.MAX_VALUE||projection.length()!=Math.multiplyExact(chars,2L))
             throw new IOException("Text projection exceeds reader address space or is incomplete");
         pages=new RandomAccessFile(projection,"r");count=(int)countLong;
     }
     private static final class CountedInput extends FilterInputStream{
-        private final MessageDigest digest;private final long expected;private long bytes;
+        private final MessageDigest digest;private final long expected;private long bytes;private boolean eof;
         CountedInput(InputStream original,MessageDigest digest,long expected){super(original);this.digest=digest;this.expected=expected;}
         private void record(int n)throws IOException{bytes=Math.addExact(bytes,n);if(expected>=0&&bytes>expected)throw new IOException("Selected original extent changed");}
-        @Override public int read()throws IOException{NexusSpreadsheetStream.active();int b=in.read();if(b!=-1){record(1);digest.update((byte)b);}return b;}
-        @Override public int read(byte[] b,int off,int len)throws IOException{NexusSpreadsheetStream.active();int n=in.read(b,off,len);if(n==0&&len>0)throw new IOException("Incomplete selected original");if(n>0){record(n);digest.update(b,off,n);}return n;}
-        void verify(String sha)throws IOException{
+        @Override public int read()throws IOException{NexusSpreadsheetStream.active();int b=in.read();if(b!=-1){record(1);digest.update((byte)b);}else eof=true;return b;}
+        @Override public int read(byte[] b,int off,int len)throws IOException{NexusSpreadsheetStream.active();int n=in.read(b,off,len);if(n==0&&len>0)throw new IOException("Incomplete selected original");if(n>0){record(n);digest.update(b,off,n);}else if(n<0)eof=true;return n;}
+        String verify(String sha)throws IOException{
             if(expected>=0&&bytes!=expected)throw new IOException("Selected original extent changed");
+            // A verified compressed member certifies its CRC/extent at EOF,
+            // not merely after a decoder happened to fill the last buffer.
+            if(!eof&&read()!=-1)throw new IOException("Text projection did not consume the complete original");
             byte[] actual=digest.digest();
             if(sha!=null){
                 if(sha.length()!=actual.length*2)throw new IOException("Invalid selected original digest");
@@ -150,7 +166,26 @@ public final class NexusOfficeTextStream implements Closeable {
                 }
                 if(!MessageDigest.isEqual(wanted,actual))throw new IOException("Selected original digest changed");
             }
+            StringBuilder hex=new StringBuilder(actual.length*2);
+            for(byte x:actual){int n=x&255;hex.append(Character.forDigit(n>>>4,16)).append(Character.forDigit(n&15,16));}
+            return hex.toString();
         }
+    }
+    String rawSourceSha(){return rawSourceSha;}
+    private static Reader memberReader(InputStream verified)throws IOException{
+        PushbackInputStream input=new PushbackInputStream(verified,4);
+        byte[] prefix=input.readNBytes(4);int start=0;
+        Charset charset=StandardCharsets.UTF_8;
+        if(prefix.length>=4&&((prefix[0]&255)==255&&(prefix[1]&255)==254&&prefix[2]==0&&prefix[3]==0||
+            prefix[0]==0&&prefix[1]==0&&(prefix[2]&255)==254&&(prefix[3]&255)==255)){
+            try{charset=Charset.forName((prefix[0]&255)==255?"UTF-32LE":"UTF-32BE");}
+            catch(IllegalArgumentException unsupported){throw new IOException("Unsupported declared member text encoding",unsupported);}
+            start=4;
+        }else if(prefix.length>=3&&(prefix[0]&255)==239&&(prefix[1]&255)==187&&(prefix[2]&255)==191)start=3;
+        else if(prefix.length>=2&&(prefix[0]&255)==255&&(prefix[1]&255)==254){charset=StandardCharsets.UTF_16LE;start=2;}
+        else if(prefix.length>=2&&(prefix[0]&255)==254&&(prefix[1]&255)==255){charset=StandardCharsets.UTF_16BE;start=2;}
+        input.unread(prefix,start,prefix.length-start);
+        return new InputStreamReader(input,charset.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT));
     }
     private void append(DataOutputStream out,String value)throws IOException{
         if(value==null||value.isEmpty())return;

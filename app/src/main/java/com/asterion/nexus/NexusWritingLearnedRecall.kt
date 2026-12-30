@@ -1,12 +1,12 @@
 package com.asterion.nexus
 
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
 import android.os.CancellationSignal
 import android.os.OperationCanceledException
 import android.util.AtomicFile
 import org.asterion.runtime.NativePackage
 import org.json.JSONObject
-import org.json.JSONArray
 import java.io.File
 import kotlin.math.*
 
@@ -66,21 +66,25 @@ internal class NexusWritingLearnedRecall(
             for(query in queries){
                 val cohort=windows.mapNotNull{(section,rows)->rows.mapNotNull{(f,v)->similarity(query,v)?.let{Triple(section,f,it)}}
                     .maxWithOrNull(compareBy<Triple<Int,Focus,Double>>{it.third}.thenByDescending{it.second.start})}
-                if(cohort.size<2)continue
-                val ordered=cohort.map{it.third}.sorted();val k=ordered.size/2
-                val median=if(ordered.size%2==0)(ordered[k-1]+ordered[k])/2 else ordered[k]
-                if(ordered.last()-median<=1e-9)continue
-                for((section,focus,score) in cohort){
-                    if(score<=0||score-median<=1e-9)continue
-                    val margin=((score-median)/(1-median).coerceAtLeast(1e-9)).coerceIn(0.0,1.0)
-                    if(margin>(scores[section]?:0.0)){scores[section]=margin;anchors[section]=focus}
-                }
+                contrast(cohort,scores,anchors)
             }
             return Match(scores,anchors)
         }
-        internal data class Vector(val content:DoubleArray,val transition:DoubleArray){
+        private fun contrast(cohort:List<Triple<Int,Focus,Double>>,scores:MutableMap<Int,Double>,anchors:MutableMap<Int,Focus>){
+            if(cohort.size<2)return
+            val ordered=cohort.map{it.third}.sorted();val k=ordered.size/2
+            val median=if(ordered.size%2==0)(ordered[k-1]+ordered[k])/2 else ordered[k]
+            if(ordered.last()-median<=1e-9)return
+            for((section,focus,score) in cohort){
+                if(score<=0||score-median<=1e-9)continue
+                val margin=((score-median)/(1-median).coerceAtLeast(1e-9)).coerceIn(0.0,1.0)
+                if(margin>(scores[section]?:0.0)){scores[section]=margin;anchors[section]=focus}
+            }
+        }
+        internal data class Vector(val content:DoubleArray,val transition:DoubleArray,val executedRows:Int=0,val admittedRows:Int=0){
             val bytes get()=16L*content.size+256
-            init{require(content.isNotEmpty()&&transition.size==content.size&&content.all(Double::isFinite)&&transition.all(Double::isFinite))}
+            init{require(content.isNotEmpty()&&transition.size==content.size&&content.all(Double::isFinite)&&transition.all(Double::isFinite)&&
+                executedRows>=0&&admittedRows>=executedRows)}
         }
         private fun cosine(a:DoubleArray,b:DoubleArray):Double?{
             if(a.size!=b.size)return null
@@ -99,6 +103,9 @@ internal class NexusWritingLearnedRecall(
                 val direction=cosine(query.transition,vector.transition)
                 section to if(direction==null)content else .8*content+.2*direction
             }
+            return rankScores(scores)
+        }
+        private fun rankScores(scores:List<Pair<Int,Double>>):Map<Int,Double>{
             if(scores.size<2)return emptyMap()
             val ordered=scores.map{it.second}.sorted();val middle=ordered.size/2
             val median=if(ordered.size%2==0)(ordered[middle-1]+ordered[middle])/2 else ordered[middle]
@@ -142,7 +149,7 @@ internal class NexusWritingLearnedRecall(
             val rows=value.getJSONArray(name);require(rows.length()==n)
             return DoubleArray(n){rows.getDouble(it).also{v->require(v.isFinite())}}
         }
-        return Vector(vector("content"),vector("transition"))
+        return Vector(vector("content"),vector("transition"),value.getInt("executedEncoderRows"),value.getInt("admittedEncoderRows"))
     }
     private fun resize(grant:Long){
         val cursor=retained.entries.iterator()
@@ -159,7 +166,8 @@ internal class NexusWritingLearnedRecall(
     }
     private fun path(sha:String):AtomicFile{
         require(p.sha.matches(sha))
-        return AtomicFile(File(directory,sha+".latent"))
+        require(p.sha.matches(pin.sha))
+        return AtomicFile(File(directory,pin.sha+"-"+sha+".latent"))
     }
     private fun maximum()=(available()/32).coerceIn(1,Int.MAX_VALUE.toLong())
     private fun cached(sha:String):Vector?{
@@ -167,14 +175,29 @@ internal class NexusWritingLearnedRecall(
         if(sha in rejected)return null
         retained[sha]?.let{return it}
         val file=path(sha)
-        val raw=try{NexusPhoneReview.load(file,maximumBytes=maximum(),checkCapacity=true)}
-            catch(stop:OperationCanceledException){throw stop}catch(_:Exception){signal.throwIfCanceled();rejected.add(sha);return null}
+        val legacy=AtomicFile(File(directory,sha+".latent"))
+        val raw=try{NexusPhoneReview.load(file,maximumBytes=maximum(),checkCapacity=true)
+            ?:NexusPhoneReview.load(legacy,maximumBytes=maximum(),checkCapacity=true)}
+            catch(stop:OperationCanceledException){throw stop}
+            catch(_:NexusResidentBudget.MemoryPressure){signal.throwIfCanceled();return null}
+            catch(_:Exception){signal.throwIfCanceled();rejected.add(sha);return null}
             ?:return null
         return try{
-            require(raw.getString("producer")==pin.sha)
+            // A legacy source-only pathname may belong to a different
+            // signed Writer. Leave it intact; a new edition has not yet
+            // acquired this exact activation.
+            if(raw.getString("producer")!=pin.sha)return null
             val actual=raw.getJSONObject("activation")
             require(p.digest(actual)==raw.getString("digest"))
-            parse(actual,sha)?.let{memo(sha,it)}
+            parse(actual,sha)?.let{vector->
+                if(!file.baseFile.isFile){
+                    val bytes=p.utf8(p.canonical(raw)).size
+                    if(bytes.toLong()<=maximum()&&NexusPhoneBudget.spendable(directory)>=bytes+8192L)
+                        try{NexusPhoneReview.save(file,raw,maximumBytes=maximum().toInt())}
+                        catch(stop:OperationCanceledException){throw stop}catch(_:Exception){signal.throwIfCanceled()}
+                }
+                memo(sha,vector)
+            }
         }catch(stop:OperationCanceledException){throw stop}catch(_:Exception){signal.throwIfCanceled();rejected.add(sha);null}
     }
     private fun acquire(literal:String,sha:String,persist:Boolean,retriable:Boolean=false):Vector?{
@@ -214,14 +237,13 @@ internal class NexusWritingLearnedRecall(
     fun evidence(query:String,candidates:List<NexusWritingMemory.Passage>,typed:Map<Int,Map<String,Double>>,
                  literal:(NexusWritingMemory.Passage)->String):Map<Int,Double>{
         if(candidates.size<2||query.isBlank()||methodUnavailable)return emptyMap()
-        val vectors=linkedMapOf<Int,Vector>();val missing=ArrayList<NexusWritingMemory.Passage>()
-        var resident=0L;val grant=(available()/12).coerceAtLeast(0L)
+        val probe=acquire(query,p.digest(query),persist=false)?:return emptyMap()
+        val scores=ArrayList<Pair<Int,Double>>();val missing=ArrayList<NexusWritingMemory.Passage>()
         for(passage in candidates){
             signal.throwIfCanceled()
             val value=cached(passage.sha)
             if(value==null){if(passage.sha !in rejected)missing.add(passage);continue}
-            if(value.bytes>grant-resident)continue
-            resident+=value.bytes;vectors[passage.section]=value
+            similarity(probe,value)?.let{scores.add(passage.section to it)}
         }
         val next=missing.maxWithOrNull(compareBy<NexusWritingMemory.Passage>{
             // Existing typed/lexical relevance orders *measurement* only.
@@ -232,27 +254,90 @@ internal class NexusWritingLearnedRecall(
         if(next!=null){
             val value=try{acquire(literal(next),next.sha,persist=true)}
                 catch(stop:OperationCanceledException){throw stop}catch(_:Exception){signal.throwIfCanceled();null}
-            if(value!=null&&value.bytes<=grant-resident)vectors[next.section]=value
+            value?.let{similarity(probe,it)}?.let{scores.add(next.section to it)}
         }
-        if(vectors.size<2)return emptyMap()
-        val probe=acquire(query,p.digest(query),persist=false)?:return emptyMap()
-        return rank(probe,vectors)
+        return rankScores(scores)
     }
     private fun frontier(passage:NexusWritingMemory.Passage)=AtomicFile(File(directory,passage.sha+".regions"))
     private fun loadRegions(passage:NexusWritingMemory.Passage):List<Focus>{
         val row=NexusPhoneReview.load(frontier(passage),maximumBytes=maximum(),checkCapacity=true)?:return emptyList()
-        require(row.getString("schema")==SPAN_POLICY&&row.getString("source")==passage.sha&&row.getLong("size")==passage.bytes&&
-            row.getString("producer")==pin.sha&&row.getString("closure")==manifestClosure())
+        require(row.getString("schema")==SPAN_POLICY&&row.getString("source")==passage.sha&&row.getLong("size")==passage.bytes)
+        if(row.getString("producer")!=pin.sha||row.getString("closure")!=manifestClosure())return emptyList()
         val raw=row.getJSONArray("regions");val regions=(0 until raw.length()).map{Focus.read(raw.getJSONObject(it))}
         require(regions.zipWithNext().all{(a,z)->a.end==z.start}&&(regions.isEmpty()||regions.first().start==0&&regions.last().end<=passage.bytes))
         return regions
     }
-    private fun saveRegions(passage:NexusWritingMemory.Passage,regions:List<Focus>){
-        val row=JSONObject().put("schema",SPAN_POLICY).put("source",passage.sha).put("size",passage.bytes)
-            .put("producer",pin.sha).put("closure",manifestClosure()).put("regions",JSONArray(regions.map(Focus::state)))
-        val bytes=p.utf8(p.canonical(row)).size
-        if(bytes.toLong()<=maximum()&&NexusPhoneBudget.spendable(directory)>=bytes+8192L)
-            NexusPhoneReview.save(frontier(passage),row,maximumBytes=maximum().toInt())
+    private data class Frontier(val count:Long,val end:Int)
+    private fun spanDb():SQLiteDatabase{
+        val file=File(directory,"regions.sqlite")
+        require(file.canonicalFile==file.absoluteFile)
+        return SQLiteDatabase.openOrCreateDatabase(file,null).also{db->
+            db.execSQL("CREATE TABLE IF NOT EXISTS source_frontier(source TEXT,producer TEXT,closure TEXT,source_bytes INTEGER NOT NULL,next_byte INTEGER NOT NULL,regions INTEGER NOT NULL,PRIMARY KEY(source,producer,closure))")
+            db.execSQL("CREATE TABLE IF NOT EXISTS source_regions(source TEXT,producer TEXT,closure TEXT,start_byte INTEGER,end_byte INTEGER NOT NULL,sha TEXT NOT NULL,blank INTEGER NOT NULL,PRIMARY KEY(source,producer,closure,start_byte))")
+        }
+    }
+    private fun keys(passage:NexusWritingMemory.Passage)=arrayOf(passage.sha,pin.sha,manifestClosure())
+    private fun state(db:SQLiteDatabase,passage:NexusWritingMemory.Passage):Frontier?=
+        db.rawQuery("SELECT source_bytes,next_byte,regions FROM source_frontier WHERE source=? AND producer=? AND closure=?",keys(passage)).use{cursor->
+            if(!cursor.moveToFirst())null else{
+                require(cursor.getLong(0)==passage.bytes)
+                val end=cursor.getInt(1);val count=cursor.getLong(2)
+                require(end>=0&&end.toLong()<=passage.bytes&&count>=0&&(count==0L)==(end==0))
+                Frontier(count,end)
+            }
+        }
+    private fun writeSpan(db:SQLiteDatabase,passage:NexusWritingMemory.Passage,focus:Focus){
+        val k=keys(passage)
+        db.execSQL("INSERT INTO source_regions(source,producer,closure,start_byte,end_byte,sha,blank) VALUES(?,?,?,?,?,?,?)",
+            arrayOf<Any>(k[0],k[1],k[2],focus.start,focus.end,focus.sha,if(focus.blank)1 else 0))
+    }
+    private fun ensureState(db:SQLiteDatabase,passage:NexusWritingMemory.Passage):Frontier{
+        state(db,passage)?.let{return it}
+        // Old signed local cursor remains intact; import it exactly once
+        // in the same transaction that installs the indexed frontier.
+        val legacy=loadRegions(passage)
+        db.beginTransactionNonExclusive()
+        try{
+            val existing=state(db,passage)
+            if(existing!=null){db.setTransactionSuccessful();return existing}
+            var end=0
+            for(focus in legacy){signal.throwIfCanceled();require(focus.start==end);writeSpan(db,passage,focus);end=focus.end}
+            val k=keys(passage)
+            db.execSQL("INSERT INTO source_frontier(source,producer,closure,source_bytes,next_byte,regions) VALUES(?,?,?,?,?,?)",
+                arrayOf<Any>(k[0],k[1],k[2],passage.bytes,end,legacy.size))
+            db.setTransactionSuccessful()
+            return Frontier(legacy.size.toLong(),end)
+        }finally{db.endTransaction()}
+    }
+    private fun appendRegion(db:SQLiteDatabase,passage:NexusWritingMemory.Passage,previous:Frontier,focus:Focus):Boolean{
+        require(focus.start==previous.end&&focus.end.toLong()<=passage.bytes)
+        // Existing source observation and exact cached vector must already
+        // survive interruption before advancing its contiguous byte cursor.
+        if(!focus.blank&&!path(focus.sha).baseFile.isFile)return false
+        if(NexusPhoneBudget.spendable(directory)<8192L)return false
+        db.beginTransactionNonExclusive()
+        try{
+            val actual=state(db,passage)
+            if(actual!=previous){db.setTransactionSuccessful();return false}
+            writeSpan(db,passage,focus)
+            val k=keys(passage)
+            db.execSQL("UPDATE source_frontier SET next_byte=?,regions=? WHERE source=? AND producer=? AND closure=?",
+                arrayOf<Any>(focus.end,Math.addExact(previous.count,1L),k[0],k[1],k[2]))
+            db.setTransactionSuccessful();return true
+        }finally{db.endTransaction()}
+    }
+    private fun forSpans(db:SQLiteDatabase,passage:NexusWritingMemory.Passage,expected:Frontier,consume:(Focus)->Unit){
+        var end=0;var count=0L
+        db.rawQuery("SELECT start_byte,end_byte,sha,blank FROM source_regions WHERE source=? AND producer=? AND closure=? AND start_byte<? ORDER BY start_byte",
+            keys(passage)+expected.end.toString()).use{cursor->
+            while(cursor.moveToNext()){
+                signal.throwIfCanceled()
+                val focus=Focus(cursor.getInt(0),cursor.getInt(1),cursor.getString(2),cursor.getInt(3)!=0)
+                require(focus.start==end&&focus.end<=expected.end)
+                consume(focus);end=focus.end;count++
+            }
+        }
+        require(end==expected.end&&count==expected.count)
     }
     /** The native decoder has a limited simultaneous input. Use actual
      * decoder extent as a local state aperture; each unstudied source region
@@ -261,77 +346,101 @@ internal class NexusWritingLearnedRecall(
     fun focusedEvidence(direction:String,previous:String,candidates:List<NexusWritingMemory.Passage>,
                         typed:Map<Int,Map<String,Double>>,literal:(NexusWritingMemory.Passage)->String):Match{
         if(methodUnavailable||candidates.size<2)return Match(emptyMap(),emptyMap())
-        val budget=(available()/12).coerceAtLeast(0L);if(budget<=0)return Match(emptyMap(),emptyMap())
-        val states=linkedMapOf<Int,List<Focus>>()
-        val known=linkedMapOf<Int,MutableList<Pair<Focus,Vector>>>()
-        var resident=0L
-        for(candidate in candidates){
-            signal.throwIfCanceled()
-            val spans=try{loadRegions(candidate)}catch(stop:OperationCanceledException){throw stop}catch(_:Exception){signal.throwIfCanceled();continue}
-            states[candidate.section]=spans
-            val acquired=ArrayList<Pair<Focus,Vector>>()
-            for(f in spans){
-                if(f.blank)continue
-                val v=cached(f.sha)?:continue
-                if(v.bytes>budget-resident)break
-                acquired+=f to v;resident+=v.bytes
-            }
-            if(acquired.isNotEmpty())known[candidate.section]=acquired
-        }
         val aperture=(NexusIntegratedExecutables.writingWindow(context).second-8).coerceAtLeast(4)
-        // One new exact region, favor unrepresented source scenes then
-        // incomplete older scenes. Different continuations eventually
-        // reach beyond the first passage, independent of parsed claims.
-        val next=candidates.filter{candidate->states[candidate.section]?.let{(it.lastOrNull()?.end?:0).toLong()<candidate.bytes}==true}
-            .minWithOrNull(compareBy<NexusWritingMemory.Passage>{states.getValue(it.section).size}
-                .thenByDescending{typed[it.section].orEmpty().values.sum()+it.profile.frequencies.values.sum()}
-                .thenBy{it.section})
-        if(next!=null&&next.bytes<=maximum()){
-            try{
-                val source=literal(next);val raw=p.utf8(source)
-                require(raw.size.toLong()==next.bytes&&p.digest(source)==next.sha)
-                val preceding=states.getValue(next.section);val cursor=preceding.lastOrNull()?.end?:0
-                var size=aperture
-                while(size>=4){
-                    val part=region(raw,cursor,size);val digest=p.digest(part.text)
-                    val focus=Focus(part.start,part.end,digest,part.text.isBlank())
-                    if(focus.blank){
-                        // Literal blank coverage advances without fabricating
-                        // model evidence or a retrievable focal state.
-                        saveRegions(next,preceding+focus);break
-                    }
-                    val vector=cached(digest)?:acquire(part.text,digest,persist=true,retriable=true)
-                    if(vector!=null){
-                        // No durable cursor past a vector that was only held
-                        // in transient memory. Retry after process recovery.
-                        if(path(digest).baseFile.isFile)saveRegions(next,preceding+focus)
-                        if(vector.bytes<=budget-resident)known.getOrPut(next.section){ArrayList()}.add(focus to vector)
-                        break
-                    }
-                    // If the actual device/native graph cannot admit a
-                    // proposed aperture yet, attempt a smaller exact region.
-                    // Failed windows never advance the durable frontier.
-                    if(methodUnavailable||size==4)break
-                    size=(size/2).coerceAtLeast(4)
-                }
-            }catch(stop:OperationCanceledException){throw stop}catch(_:Exception){signal.throwIfCanceled()}
-        }
-        if(known.size<2)return Match(emptyMap(),emptyMap())
         val probes=ArrayList<Vector>()
         for(query in listOf(direction,previous).distinct()){
             if(query.isBlank())continue
             val probe=acquire(query,p.digest(query),persist=false)
             if(probe!=null){probes+=probe;continue}
             if(methodUnavailable)break
-            // A long previously generated section may not fit as one
-            // probe. Its ending is explicitly a local state query, not a
-            // representation of the full section or a semantic conclusion.
+            // A long previous section's ending is an explicit local state
+            // query, never a representation of the complete section.
             val raw=p.utf8(query);var from=(raw.size-aperture).coerceAtLeast(0)
             while(from<raw.size&&(raw[from].toInt() and 0xc0)==0x80)from++
             if(from<raw.size){val part=String(raw,from,raw.size-from,Charsets.UTF_8)
                 acquire(part,p.digest(part),persist=false)?.let(probes::add)}
         }
-        return rankRegions(probes,known)
+        if(probes.isEmpty())return Match(emptyMap(),emptyMap())
+        val database=try{spanDb()}catch(stop:OperationCanceledException){throw stop}
+            catch(_:Exception){signal.throwIfCanceled();return Match(emptyMap(),emptyMap())}
+        database.use{db->
+            val states=linkedMapOf<Int,Frontier>()
+            for(candidate in candidates){
+                signal.throwIfCanceled()
+                try{states[candidate.section]=ensureState(db,candidate)}
+                catch(stop:OperationCanceledException){throw stop}catch(_:Exception){signal.throwIfCanceled()}
+            }
+            // One actual admitted encoder's worth of useful newly studied
+            // rows is a soft expenditure target, not a fixed source count.
+            // Short/cached regions may progress multiple earlier sources;
+            // a costly region ends the acquisition round at its actual
+            // measured expense. Reopening resumes each source byte cursor.
+            val rowTarget=probes.maxOf{it.admittedRows}.coerceAtLeast(1).toLong()
+            var spent=0L
+            val agenda=candidates.filter{candidate->states[candidate.section]?.let{it.end.toLong()<candidate.bytes}==true}
+                .sortedWith(compareBy<NexusWritingMemory.Passage>{states.getValue(it.section).count}
+                    .thenByDescending{typed[it.section].orEmpty().values.sum()+it.profile.frequencies.values.sum()}
+                    .thenBy{it.section})
+            for(next in agenda){
+                if(spent>=rowTarget||methodUnavailable)break
+                signal.throwIfCanceled();NexusPhoneBudget.ready(context,signal)
+                try{
+                    val source=literal(next);val raw=p.utf8(source)
+                    require(raw.size.toLong()==next.bytes&&p.digest(source)==next.sha)
+                    val preceding=states.getValue(next.section);val cursor=preceding.end
+                    var size=minOf(aperture,(rowTarget-spent).coerceIn(4L,Int.MAX_VALUE.toLong()).toInt())
+                    while(size>=4){
+                        val part=region(raw,cursor,size);val digest=p.digest(part.text)
+                        val focus=Focus(part.start,part.end,digest,part.text.isBlank())
+                        if(focus.blank){
+                            if(appendRegion(db,next,preceding,focus))states[next.section]=Frontier(preceding.count+1,focus.end)
+                            spent+=maxOf(1,part.text.codePointCount(0,part.text.length));break
+                        }
+                        val cached=cached(digest)
+                        val vector=cached?:acquire(part.text,digest,persist=true,retriable=true)
+                        if(vector!=null){
+                            if(appendRegion(db,next,preceding,focus))states[next.section]=Frontier(preceding.count+1,focus.end)
+                            spent+=if(cached!=null)maxOf(1,part.text.codePointCount(0,part.text.length)) else maxOf(1,vector.executedRows)
+                            break
+                        }
+                        // Failed actual decode windows consume attempt work
+                        // but never advance source custody, or retry without
+                        // bound as the phone's usable resources shrink.
+                        spent+=maxOf(1,size).toLong()
+                        if(methodUnavailable||size==4||spent>=rowTarget)break
+                        size=(size/2).coerceAtLeast(4)
+                    }
+                }catch(stop:OperationCanceledException){throw stop}catch(_:Exception){signal.throwIfCanceled();spent++}
+            }
+
+            // Stream each exact cached vector once against the small
+            // admitted query roster. Retain only one scalar and one source
+            // focus per section/probe. Later chapters remain candidates
+            // even when all earlier vectors cannot coexist in RAM.
+            val cohorts=List(probes.size){ArrayList<Triple<Int,Focus,Double>>()}
+            for(candidate in candidates){
+                signal.throwIfCanceled()
+                val expected=states[candidate.section]?:continue
+                val best=arrayOfNulls<Pair<Focus,Double>>(probes.size)
+                try{
+                    forSpans(db,candidate,expected){focus->
+                        if(!focus.blank){
+                            val vector=cached(focus.sha)
+                            if(vector!=null)for(i in probes.indices){
+                                val score=similarity(probes[i],vector)?:continue
+                                val prior=best[i]
+                                if(prior==null||score>prior.second||score==prior.second&&focus.start<prior.first.start)
+                                    best[i]=focus to score
+                            }
+                        }
+                    }
+                    for(i in best.indices)best[i]?.let{cohorts[i].add(Triple(candidate.section,it.first,it.second))}
+                }catch(stop:OperationCanceledException){throw stop}catch(_:Exception){signal.throwIfCanceled()}
+            }
+            val scores=linkedMapOf<Int,Double>();val anchors=linkedMapOf<Int,Focus>()
+            for(cohort in cohorts)contrast(cohort,scores,anchors)
+            return Match(scores,anchors)
+        }
     }
 
 }

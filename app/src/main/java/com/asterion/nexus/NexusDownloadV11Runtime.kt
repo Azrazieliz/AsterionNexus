@@ -152,29 +152,32 @@ internal object NexusDownloadV11Runtime {
     /** JobScheduler still decides the physical wake. Request the earliest
      * known eligible durable retry rather than making a five-second recovery
      * wait for the next fifteen-minute catalogue poll. */
-    internal fun nextWakeDelay(context:Context,progress:Boolean,nudged:Boolean):Long{
-        if(nudged)return 0L
-        val c=context.applicationContext
+    private fun nextModuleWakeDelay(c:Context,module:String,progress:Boolean):Long{
         val now=System.currentTimeMillis()
         var delay=if(progress)30_000L else RELEASE_POLL_MS
         fun consider(whenMs:Long?){if(whenMs!=null&&whenMs>now)delay=minOf(delay,whenMs-now)}
         NexusDownloadV11Store(c).use{db->
-            val modules=db.modules().filterNot{paused(c,it)}
             val owner=com.openlocal.office.core.FgPermanentStorage.current(c)?.browser
-            if(owner!=null)consider(db.nextRetryAt(modules,owner))
+            if(owner!=null)consider(db.nextRetryAt(listOf(module),owner))
+            if(module=="Torrents")consider(db.nextDescriptorRetryAt())
             val p=prefs(c)
-            for(module in modules){
-                val objectives=db.objectives(module).filter{it.enabled}
-                val probe=transient("https://www.bing.com/",module,"Objective discovery")
-                for(o in objectives)consider(p.getLong(pollKey(probe,Scope.OBJECTIVE,o.id),0L))
-                for(source in db.sources(module).filter(Source::enabled)){
-                    for(scope in listOf(Scope.HISTORY,Scope.RELEASES))consider(p.getLong(pollKey(source,scope,null),0L))
-                    for(o in objectives)consider(p.getLong(pollKey(source,Scope.OBJECTIVE,o.id),0L))
-                }
+            val objectives=db.objectives(module).filter{it.enabled}
+            val probe=transient("https://www.bing.com/",module,"Objective discovery")
+            for(o in objectives)consider(p.getLong(pollKey(probe,Scope.OBJECTIVE,o.id),0L))
+            for(source in db.sources(module).filter(Source::enabled)){
+                for(scope in listOf(Scope.HISTORY,Scope.RELEASES))consider(p.getLong(pollKey(source,scope,null),0L))
+                for(o in objectives)if((o.action=="maintain"||o.action=="recommend")&&json(o.metadata).optString("relatedOrigin").isBlank())
+                    consider(p.getLong(pollKey(source,Scope.OBJECTIVE,o.id),0L))
             }
         }
-        // Avoid a spin when a deadline lands exactly on job shutdown.
         return delay.coerceAtLeast(1_000L)
+    }
+    internal fun nextWakeDelay(context:Context,progress:Boolean,nudged:Boolean):Long{
+        if(nudged)return 0L
+        val c=context.applicationContext
+        val modules=NexusDownloadV11Store(c).use{it.modules()}.filterNot{paused(c,it)}
+        return modules.minOfOrNull{module->nextModuleWakeDelay(c,module,progress)}
+            ?:if(progress)30_000L else RELEASE_POLL_MS
     }
     @Synchronized internal fun beginWake():Boolean{
         if(!wakeRunning.compareAndSet(false,true))return false
@@ -1664,6 +1667,8 @@ internal object NexusDownloadV11Runtime {
             cancel={cancelled.set(true)},onFailure={module,e->
                 if(e is java.util.concurrent.RejectedExecutionException||e is OutOfMemoryError)nudge.set(true)
                 android.util.Log.w("NexusDownload","Independent $module agent deferred: "+e.javaClass.simpleName)
+            },rearmAfter={module,progress->
+                if(paused(c,module))null else nextModuleWakeDelay(c,module,progress)
             }
         ){module,first->runModule(c,module,stop,first)}}
         finally{cancelled.set(true)}

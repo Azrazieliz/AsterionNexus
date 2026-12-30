@@ -14,6 +14,10 @@ final class NexusZipPathSearch {
     @FunctionalInterface interface Guard{void verify()throws Exception;}
     static AlertDialog show(Activity host,NexusZipBrowser archive,Executor executor,BooleanSupplier live,
                             Guard guard,IntConsumer jump){
+        return show(host,archive,executor,live,guard,jump,null);
+    }
+    static AlertDialog show(Activity host,NexusZipBrowser archive,Executor executor,BooleanSupplier live,
+                            Guard guard,IntConsumer jump,Consumer<SeekableZip.PathHit> openText){
         LinearLayout body=new LinearLayout(host);body.setOrientation(LinearLayout.VERTICAL);
         int padding=(int)(16*host.getResources().getDisplayMetrics().density);body.setPadding(padding,padding,padding,0);
         EditText query=new EditText(host);query.setSingleLine(true);query.setHint("Find an archive path");body.addView(query);
@@ -49,7 +53,11 @@ final class NexusZipPathSearch {
                         list.setAdapter(new ArrayAdapter<>(host,android.R.layout.simple_list_item_1,labels));
                         list.setOnItemClickListener((parent,view,index,id)->{
                             if(generation!=request||!live.getAsBoolean())return;
-                            long target=(results.get(index).ordinal()-1)/100L;
+                            SeekableZip.PathHit selected=results.get(index);
+                            if(openText!=null&&NexusArchiveMemberText.kind(selected.path())!=null){
+                                dialog.dismiss();openText.accept(selected);return;
+                            }
+                            long target=(selected.ordinal()-1)/100L;
                             if(target>Integer.MAX_VALUE)return;
                             dialog.dismiss();jump.accept((int)target);
                         });

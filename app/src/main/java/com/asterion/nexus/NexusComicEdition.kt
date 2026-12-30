@@ -285,12 +285,35 @@ internal object NexusComicEdition {
                             }
                         } && recognized.none{other->lines.none{it.id==other.id}&&Rect.intersects(center,other.box)}) center else box
                     val padding=maxOf(2,minOf(lettering.width(),lettering.height())/16)
-                    val availableWidth=lettering.width()-padding*2
-                    val availableHeight=lettering.height()-padding*2
-                    if(availableWidth<=0||availableHeight<=0){reject("Insufficient lettering area");continue}
-                    val largest=minOf(96,maxOf(10,lines.map{minOf(it.box.width(),it.box.height())}.average().roundToInt()))
-                    val layer=NexusComicInk.fit(text,Color.BLACK,lettering,padding,largest,stop)
+                    val largest=maxOf(10,lines.map{minOf(it.box.width(),it.box.height())}.average().roundToInt())
+                    val rectangular=NexusComicInk.fit(text,Color.BLACK,lettering,padding,largest,stop)
+                    // A closed bubble is usually curved rather than a
+                    // rectangle. Recover the actual connected fill and
+                    // afford its verified row-specific widths to the
+                    // lettering, without increasing the rewrite mask.
+                    // Other observed text remains protected even if it
+                    // shares the bubble's white or tinted background.
+                    val protectedAreas=recognized.filter{other->lines.none{it.id==other.id}&&Rect.intersects(safe.box,other.box)}
+                        .map{pad(it.box,1,w,h)}
+                    val minimum=(rectangular?.evidence?.optInt("font_px")?:9)+1
+                    val candidateShape=try{
+                        if(minimum>largest)null else NexusComicInk.fitShape(text,Color.BLACK,safe.box,box,largest,minimum,stop){x,y->
+                            protectedAreas.none{it.contains(x,y)}&&
+                                (near(pixel(x,y),safe.color)||box.contains(x,y)&&masks.any{it.contains(x,y)})
+                        }
+                    }catch(e:Throwable){rectangular?.close();throw e}
+                    // The output OCR/proof associates each replacement
+                    // by its unique rectangle. Do not claim a glyph layout
+                    // whose readback rectangle surrounds another recognized
+                    // region even if the actual painted pixels skirt it.
+                    val shaped=candidateShape?.let{candidate->
+                        val envelope=Rect(box).apply{union(candidate.paintedBounds)}
+                        if(protectedAreas.any{Rect.intersects(it,envelope)}){candidate.close();null}else candidate
+                    }
+                    val layer=shaped?:rectangular
+                    if(shaped!=null)rectangular?.close()
                     if(layer==null){rejectWording("No verified complete lettering fit",text);continue}
+                    val changed=Rect(box).apply{union(layer.paintedBounds)}
                     layer.use {
                         for (y in box.top + 1 until box.bottom - 1) {
                             for (x in box.left + 1 until box.right - 1) {
@@ -301,7 +324,6 @@ internal object NexusComicEdition {
                         }
                         layer.apply(canvas)
                     }
-                    val changed = Rect(box).apply { union(lettering) }
                     replaced.put(wordingEvidence().put("english",text).put("rect",rect(changed))
                         .put("lettering",layer.evidence).put("restoration",JSONObject().put("method","enclosed-fill-ink-mask/1")))
                     accepted(source,text)
@@ -355,7 +377,7 @@ internal object NexusComicEdition {
                     (maxOf(background,inkLum)+0.05)/(minOf(background,inkLum)+0.05)>=4.5
                 }}
                 if(!contrast){reject("English lettering has insufficient local contrast",text);continue}
-                val largest=minOf(96,maxOf(10,ordered.map{minOf(it.box.width(),it.box.height())}.average().roundToInt()))
+                val largest=maxOf(10,ordered.map{minOf(it.box.width(),it.box.height())}.average().roundToInt())
                 val layer=NexusComicInk.fit(text,ink,lettering,padding,largest,stop)
                 if(layer==null){reject("No verified complete fit inside the restored area",text);continue}
                 layer.use {

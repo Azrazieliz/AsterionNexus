@@ -203,6 +203,51 @@ internal object NexusKnowledgeAutonomy {
             return true
         }
     }
+    /** Current exact recognition receipts from every admitted ordinary
+     * original can supply downstream usage evidence, without re-reading
+     * images or relying on the first page of an unrelated teaching selection.
+     * The original used to construct/evolve that Character is never counted
+     * as independent downstream evidence by this route. */
+    private fun advanceWitnesses(c:Context,needs:NexusCharacterNeeds,signal:CancellationSignal):Boolean{
+        val bootstrapped=needs.bootstrapWitnesses(128)
+        val rows=needs.nextWitnesses(24)
+        val selected=mutableMapOf<String,JSONObject?>()
+        val usedRoots=mutableMapOf<String,Set<String>?>()
+        for(work in rows){
+            signal.throwIfCanceled()
+            try{
+            val source=needs.current(work.image,signal)
+            val pin=source?.let(needs::witnessPin)
+            if(source!=null&&pin!=null&&p.uuid.matches(pin.namespace)){
+                val row=if(selected.containsKey(pin.namespace))selected[pin.namespace] else
+                    NexusKnowledgeFiles.current(c,pin.namespace).also{selected[pin.namespace]=it}
+                if(row==null){needs.deferWitness(work,60L*60*1000);continue}
+                if(row.optString("profile")=="K01"&&row.optString("revision")==pin.revision&&
+                    row.optString("sha256")==pin.sha&&row.optString("directReferenceIdentity",source.character)==source.character){
+                    val roots=if(usedRoots.containsKey(pin.namespace))usedRoots[pin.namespace]else run{
+                        val explicit=row.optJSONArray("sourceOriginals")
+                        val result=if(explicit==null)null else (0 until explicit.length()).map(explicit::getString).toMutableSet().apply{
+                            for(history in needs.evidenceForNamespace(pin.namespace)){
+                                if(history.isBlank())continue
+                                val records=JSONArray(history)
+                                for(i in 0 until records.length())records.getJSONObject(i).optString("sha").takeIf(p.sha::matches)?.let{add(it)}
+                            }
+                        }
+                        usedRoots[pin.namespace]=result;result
+                    }
+                    if(roots.isNullOrEmpty()){needs.deferWitness(work,24L*60*60*1000);continue}
+                    if(source.sha !in roots)needs.observeDownstream(source,pin.namespace,pin.revision,pin.sha)
+                }
+            }
+            // Compare-and-delete exact queue sequence; a newer source proof
+            // generated during consultation survives and is examined later.
+            needs.finishWitness(work)
+            }catch(cancel:OperationCanceledException){throw cancel}
+            catch(pressure:NexusPhoneBudget.NotReady){throw pressure}
+            catch(_:Exception){signal.throwIfCanceled();needs.deferWitness(work,60L*60*1000)}
+        }
+        return bootstrapped||rows.isNotEmpty()
+    }
     /** Rotate through the full set of independently due knowledge routes;
      * one empty or temporarily unavailable route cannot terminate the
      * surrounding autonomous activation. */
@@ -277,7 +322,7 @@ internal object NexusKnowledgeAutonomy {
                 }
                 if(domainTurn==0&&LocalDatabase(c).use{db->
                     val needs=NexusCharacterNeeds(db);needs.install()
-                    val scanned=needs.discover(128) or needs.recoverRosterOnly(128) or observations
+                    val scanned=needs.discover(128) or needs.recoverRosterOnly(128) or advanceWitnesses(c,needs,signal) or observations
                     val need=needs.next()?:return@use scanned
                     val history=needs.evidence(need)
                     val prior=if(history.isBlank())JSONArray()else JSONArray(history)
@@ -326,9 +371,6 @@ internal object NexusKnowledgeAutonomy {
                             for(s in batch){
                                 val uri=original(c,s)?:continue
                                 if(!p.sha.matches(s.sha))continue
-                                if(saved!=null&&(0 until prior.length()).none{prior.getJSONObject(it).optString("sha")==s.sha}){
-                                    runCatching{needs.observeDownstream(s,saved.getString("namespace"),saved.getString("revision"),saved.getString("sha256"))}
-                                }
                                 if((0 until prior.length()).any{
                                     val used=prior.getJSONObject(it)
                                     used.optString("sha")==s.sha||needs.sameView(s,used.optString("fingerprint"),used.optInt("width"),used.optInt("height"))

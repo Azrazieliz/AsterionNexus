@@ -847,6 +847,12 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         return query(db,"SELECT * FROM works WHERE module='Torrents' AND kind='torrent' AND inventory=0 AND removed=0 AND retry_at<=? AND instr(metadata,'\"resolvedTo\"')=0 ORDER BY retry_at,changed,id LIMIT ?",
             listOf(System.currentTimeMillis().toString(),limit.toString())){work(db,it)}.filter{json(it.metadata).optString("resolvedTo").isBlank()}
     }
+    /** Descriptor discovery is metadata-only and does not require a
+     * permanent destination account. Preserve its own retry frontier. */
+    fun nextDescriptorRetryAt():Long?=query(readableDatabase,
+        """SELECT MIN(retry_at) AS due FROM works WHERE module='Torrents' AND kind='torrent' AND inventory=0
+            AND removed=0 AND retry_at>? AND instr(metadata,'"resolvedTo"')=0""",
+        listOf(System.currentTimeMillis().toString())){it.number("due")}.singleOrNull()
     private data class OriginalExtent(val sha:String?,val bytes:Long?,val verified:Boolean)
     private fun originalExtents(db:SQLiteDatabase,w:Work):Map<String,OriginalExtent>{
         val actual=query(db,"""SELECT a.member_id,a.version,a.sha,a.bytes FROM observed_originals a JOIN members m
