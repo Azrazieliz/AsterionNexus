@@ -4,7 +4,6 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
-import android.os.BatteryManager
 import android.os.CancellationSignal
 import android.os.OperationCanceledException
 import org.json.JSONArray
@@ -158,8 +157,7 @@ internal object NexusSpecialistImprovement {
      * selects only a unique controlled benefit, preserves its predecessor,
      * and waits for fresh teaching/review authority. No new campaign starts. */
     private fun joinCampaign(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):Boolean{
-        val charging=c.getSystemService(BatteryManager::class.java)?.isCharging==true
-        if(!charging)return false
+        if(!NexusInitiativePower.intensiveReady(c))return false
         val id=NexusImprovementCampaign.backgroundId(c,pin.profile)?:return false
         val before=NexusImprovementCampaign.status(c,pin.profile)?:return false
         if(before.phase !in setOf("learning","review","selecting","comparing","monitoring"))return false
@@ -212,9 +210,9 @@ internal object NexusSpecialistImprovement {
         }
         return changed
     }
-    fun advance(c:Context,signal:CancellationSignal):Boolean{
+    fun advance(c:Context,signal:CancellationSignal,allowIntervention:Boolean=NexusInitiativePower.intensiveReady(c)):Boolean{
         signal.throwIfCanceled();var changed=try{creative(c)}catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){false}
-        val pending=store.profiles.toMutableSet();var joined=false
+        val pending=store.profiles.toMutableSet()
         // Independent profiles proceed even when one retained review is
         // unavailable. One paged inventory per profile per activation.
         while(pending.isNotEmpty()){
@@ -243,8 +241,8 @@ internal object NexusSpecialistImprovement {
                 },SQLiteDatabase.CONFLICT_REPLACE)}
                 for(pin in page.live){
                     signal.throwIfCanceled()
-                    if(joined)break
-                    try{val advanced=joinCampaign(c,pin,signal);changed=advanced||changed;joined=advanced}
+                    if(!allowIntervention||!NexusInitiativePower.intensiveReady(c))break
+                    try{val advanced=joinCampaign(c,pin,signal);changed=advanced||changed}
                     catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){/* Existing signed campaign owns retry/stop. */}
                 }
             }catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){/* Retain this profile frontier for exact recovery. */}

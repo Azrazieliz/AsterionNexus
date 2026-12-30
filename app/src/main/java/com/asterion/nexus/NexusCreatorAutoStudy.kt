@@ -112,13 +112,13 @@ internal object NexusCreatorAutoStudy {
         Queue(c).use{it.offer(pin,source,family,term)}
         wake(c,s)
     }
-    fun wake(c:Context,s:CancellationSignal){advance(c,s)}
+    fun wake(c:Context,s:CancellationSignal){s.throwIfCanceled();NexusInitiativeWorker.nudge(c,"improvement")}
 
     /** Ordinary idle continuation, not a second training authority. Only the
      * verified retained source and the already enabled Creator course are
      * eligible. A started course is not an accepted improvement. */
     @Synchronized fun advance(c:Context,s:CancellationSignal):Boolean{
-        if(!NexusSelfTraining.creatorFutureAllowed(c))return false
+        if(!NexusInitiativePower.intensiveReady(c)||!NexusSelfTraining.creatorFutureAllowed(c))return false
         val status=NexusSelfTraining.status(c,"E09")?:return false
         noteCompletion(c,status)
         Queue(c).use{queue->

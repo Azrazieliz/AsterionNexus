@@ -261,7 +261,7 @@ internal object NexusLibraryStyleDiscovery {
             .put("selectionOriginal",originals.last()).put("artistIdentityEstablished",false)
             .put("independentlyAccepted",false)
         val batch=p.digest(proof)
-        if(current!=null&&current.optJSONObject("autonomousStudy")?.optString("group")!=cohort){
+        if(current.optJSONObject("autonomousStudy")?.optString("group")!=cohort){
             state("namespace-conflict",Long.MAX_VALUE,batch);return@use changed
         }
         fun done(){
@@ -275,9 +275,9 @@ internal object NexusLibraryStyleDiscovery {
         }
         // Durable consumption follows verified signed publication. Recover
         // an interrupted acknowledgement without reprocessing originals.
-        if(current?.optJSONObject("autonomousStudy")?.optJSONObject(proofKey)?.let(p::digest)==batch||
-            current!=null&&NexusKnowledgeFiles.studyBatchResult(c,ns,batch)!=null){done();return@use true}
-        if(current!=null&&!NexusKnowledgeFiles.canEvolveLocally(c,current)){
+        if(current.optJSONObject("autonomousStudy")?.optJSONObject(proofKey)?.let(p::digest)==batch||
+            NexusKnowledgeFiles.studyBatchResult(c,ns,batch)!=null){done();return@use true}
+        if(!NexusKnowledgeFiles.canEvolveLocally(c,current)){
             state("awaiting-file-signer",PAUSE,batch);return@use changed
         }
         if(previousAttempt==batch&&db.rawQuery("SELECT state FROM ${prefix}groups WHERE cohort=?",arrayOf(cohort)).use{it.moveToFirst();it.getString(0)=="inconclusive"}){
@@ -285,25 +285,22 @@ internal object NexusLibraryStyleDiscovery {
             // event. The next batch tries new distinct sources when present.
             done();return@use true
         }
-        val provenance=JSONObject().put("schema","nexus.observed-knowledge-study/1").put("profile",profile).put("namespace",ns)
-            .put("group",cohort).put("qualityAccepted",false).put(proofKey,proof)
-            .put("observations",proof.getJSONArray("observations"))
         fun recheck(){
             s.throwIfCanceled()
             require(selected.all{live(c,db,it.image,s)?.let{now->p.same(it.wire(),now.wire())}==true}){"Library style originals or nomination changed"}
-            require(NexusKnowledgeFiles.current(c,ns)?.getString("sha256")==current?.getString("sha256")){"Style predecessor changed"}
+            require(NexusKnowledgeFiles.current(c,ns)?.getString("sha256")==current.getString("sha256")){"Style predecessor changed"}
         }
         try{
             recheck()
-            val producer=current?.let(NexusKnowledgeFiles::binding)?:NexusApprovedCreateEdition.open(c,"E09",null,s)
+            val producer=NexusKnowledgeFiles.binding(current)
             val perform={
                 NexusPhoneBudget.exclusive(c,s){
                     NexusVisualKnowledge.create(c,profile,(if(theme)"Observed Library composition " else "Observed Library treatment ")+cohort.take(10),selected.map{it.uri},
-                        current,emptyList(),s,0,"",emptyList(),emptyList(),producer,intakeBatch=batch.takeIf{current!=null},
-                        beforeCommit=::recheck,autonomousStudy=provenance.takeIf{current==null},exactOriginals=originals){}
+                        current,emptyList(),s,0,"",emptyList(),emptyList(),producer,intakeBatch=batch,
+                        beforeCommit=::recheck,exactOriginals=originals){}
                 }
             }
-            val result=if(current==null)NexusIntegratedExecutables.learningLease(c,"E09",perform)else perform()
+            val result=perform()
             require(result.optString("namespace")==ns&&result.optString("profile")==profile)
             done();true
         }catch(cancel:OperationCanceledException){throw cancel}

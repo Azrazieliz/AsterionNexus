@@ -304,7 +304,7 @@ internal object NexusK07Transfer {
             if(request.optString("operation")=="register-character"){
                 val receipt=published.optJSONObject("canonicalMaintenance")?:published
                 if(receipt.optString("state") in setOf("added","existing","update"))
-                    runCatching{NexusKnowledgeAutonomy.rosterRegistered(c,listOf(request.getString("series") to receipt.getString("canonicalId")))}
+                    runCatching{NexusKnowledgeAutonomy.rosterRegistered(c,listOf(request.getString("series") to receipt.getString("canonicalId")),changed=true)}
             }
             if(request.optString("operation")=="add-series")enrollSeries(c,g,published,request.optString("name"),
                 request.optJSONObject("source")?.optString("work"))
@@ -319,6 +319,7 @@ internal object NexusK07Transfer {
                     onResult:(JSONObject,JSONObject)->Unit){
         var advanced=false
         val rosterNeeds=linkedSetOf<Pair<String,String>>()
+        val changedNeeds=linkedSetOf<Pair<String,String>>()
         try{exclusive(c){
         val saved=reservation(c,file,g)
         require(saved.getString("phase")=="local-k07"&&retainedFile(c,saved,s)==file)
@@ -329,8 +330,11 @@ internal object NexusK07Transfer {
                 val result=native.living(c,file,g,key,request,s)
                 if(result.optBoolean("published"))advanced=true
                 val receipt=result.optJSONObject("canonicalMaintenance")?:result
-                if(receipt.optString("state") in setOf("added","existing","update")&&receipt.optString("canonicalId").isNotBlank())
-                    rosterNeeds.add(request.getString("series") to receipt.getString("canonicalId"))
+                if(receipt.optString("state") in setOf("added","existing","update")&&receipt.optString("canonicalId").isNotBlank()){
+                    val identity=request.getString("series") to receipt.getString("canonicalId")
+                    rosterNeeds.add(identity)
+                    if(result.optBoolean("published")&&receipt.optString("state") in setOf("added","update"))changedNeeds.add(identity)
+                }
                 onResult(request,result)
             }
         }finally{
@@ -349,7 +353,8 @@ internal object NexusK07Transfer {
     }
         }finally{
             if(advanced)notifyRecognition(c)
-            runCatching{NexusKnowledgeAutonomy.rosterRegistered(c,rosterNeeds)}
+            runCatching{NexusKnowledgeAutonomy.rosterRegistered(c,rosterNeeds-changedNeeds)}
+            runCatching{NexusKnowledgeAutonomy.rosterRegistered(c,changedNeeds,changed=true)}
         }
     }
     /** Consume the current signed reverse association rather than rewriting the

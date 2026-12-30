@@ -81,6 +81,35 @@ internal object NexusOwnerKnowledgeNative {
         }
         private fun record(file:File)=AtomicFile(File(file.parentFile,file.nameWithoutExtension+".signer.json"))
         private fun existing(file:File)=record(file).let{it.baseFile.exists()||File(it.baseFile.path+".bak").exists()}
+        private fun initial(file:File)=AtomicFile(File(file.parentFile,file.nameWithoutExtension+".signer-initializing"))
+        private fun syncDirectory(file:File){
+            val directory=Os.open(file.parentFile!!.path,OsConstants.O_RDONLY,0)
+            try{Os.fsync(directory)}finally{Os.close(directory)}
+        }
+        /** Persist a new-authority transaction before creating its wrapping
+         * key. Losing power after AndroidKeyStore commits that key no longer
+         * strands an otherwise unissued owner Knowledge forever. An old
+         * unexplained key without this transaction remains non-replaceable. */
+        private fun beginInitial(file:File,id:String){
+            check(!file.exists()){"Preserve the existing personal Knowledge identity"}
+            val marker=initial(file)
+            if(marker.baseFile.exists()||File(marker.baseFile.path+".bak").exists()){
+                val text=marker.openRead().use{require(it.channel.size() in 1..128);it.readBytes().toString(Charsets.UTF_8)}
+                check(text=="nexus-personal-knowledge-initial:1:"+id)
+                return
+            }
+            check(!store().containsAlias(alias(id))){"Preserve the existing personal Knowledge identity"}
+            val out=marker.startWrite()
+            try{out.write(p.utf8("nexus-personal-knowledge-initial:1:"+id));marker.finishWrite(out)}
+            catch(error:Throwable){marker.failWrite(out);throw error}
+            syncDirectory(file)
+        }
+        private fun endInitial(file:File){
+            val marker=initial(file)
+            if(marker.baseFile.exists()||File(marker.baseFile.path+".bak").exists()){
+                marker.delete();syncDirectory(file)
+            }
+        }
         @Synchronized private fun seed(file:File,id:String,create:Boolean):Pair<String,ByteArray>?{
             val record=record(file)
             if(existing(file)){
@@ -90,12 +119,13 @@ internal object NexusOwnerKnowledgeNative {
                 val cipher=Cipher.getInstance("AES/GCM/NoPadding")
                 cipher.init(Cipher.DECRYPT_MODE,wrapper(id,false),GCMParameterSpec(128,decode(row.getString("nonce"))))
                 cipher.updateAAD(p.utf8(id+":"+public))
-                return public to cipher.doFinal(decode(row.getString("encryptedSeed"))).also{require(it.size==32)}
+                val key=cipher.doFinal(decode(row.getString("encryptedSeed"))).also{require(it.size==32)}
+                try{endInitial(file);return public to key}catch(error:Throwable){key.fill(0);throw error}
             }
             if(!create)return null
             // Never replace an authority using a new key after loss of the
             // original protection. Legacy mode can still re-evaluate evidence.
-            check(!file.exists()&&!store().containsAlias(alias(id))){"Preserve the existing personal Knowledge identity"}
+            beginInitial(file,id)
             val pair=KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
             val encoded=pair.private.encoded;val pub=pair.public.encoded
             require(encoded.size==48&&p.hex(encoded.copyOfRange(0,16))=="302e020100300506032b657004220420"&&
@@ -107,7 +137,7 @@ internal object NexusOwnerKnowledgeNative {
                 val row=JSONObject().put("schema","nexus.personal-knowledge-signer/1").put("authority",id).put("publicKey",public)
                     .put("nonce",p.hex(cipher.iv)).put("encryptedSeed",p.hex(cipher.doFinal(raw)))
                 val out=record.startWrite();try{out.write(p.utf8(row.toString()));record.finishWrite(out)}catch(error:Throwable){record.failWrite(out);throw error}
-                val directory=Os.open(file.parentFile!!.path,OsConstants.O_RDONLY,0);try{Os.fsync(directory)}finally{Os.close(directory)}
+                syncDirectory(file);endInitial(file)
                 return public to raw.clone()
             }finally{raw.fill(0)}
         }

@@ -3103,25 +3103,114 @@ internal object NexusPersonalUnderstanding {
         }
         return comparisons.distinctBy{it.first}.map{it.second}.distinctBy{it.refs.sorted()}
     }
-    fun calibrationCandidates(c:Context,domain:String,context:Map<String,String> = emptyMap(),offset:Int=0,limit:Int=50,includeAddressed:Boolean=false):JSONObject=read(c){db->
-        val d=norm(domain);val ctx=canonicalContext(context);val n=limit.coerceIn(1,100)
-        val terms=db.rawQuery("SELECT term FROM knowledge_terms WHERE domain=? ORDER BY term LIMIT ? OFFSET ?",
-            arrayOf(d,(n+1).toString(),offset.coerceAtLeast(0).toString())).use{q->buildList{while(q.moveToNext())add(q.getString(0))}}
-        val candidates=terms.take(n).mapNotNull{k->
-            val f=parseTerm(k);if(isProposition(f))return@mapNotNull null
+    private fun calibrationCandidate(db:SQLiteDatabase,d:String,k:String,ctx:Map<String,String>,includeAddressed:Boolean):JSONObject? {
+            val f=parseTerm(k);if(isProposition(f))return null
             val matches=contrast(db,d,f,ctx,question=true,includeAddressed=includeAddressed)
-            if(matches.size<2||matches.none{it.effect>10}||matches.none{it.effect< -10})return@mapNotNull null
+            if(matches.size<2||matches.none{it.effect>10}||matches.none{it.effect< -10})return null
             val pair=matches.filter{it.effect>10}.flatMap{a->matches.filter{b->b.effect< -10&&
                 a.cohorts.intersect(b.cohorts).isEmpty()&&a.refs.toSet().intersect(b.refs.toSet()).isEmpty()&&
                 a.refs.distinct().size==2&&b.refs.distinct().size==2}.map{b->a to b}}
-                .maxByOrNull{(a,b)->a.effect-b.effect}?:return@mapNotNull null
+                .maxByOrNull{(a,b)->a.effect-b.effect}?:return null
             val (a,b)=pair;val examples=(a.refs+b.refs).distinct().sorted()
-            facetJson(f).put("id","calibration:"+sha(d+k+JSONObject(ctx)+examples.joinToString(":")))
+            return facetJson(f).put("id","calibration:"+sha(d+k+JSONObject(ctx)+examples.joinToString(":")))
                 .put("context",JSONObject(ctx)).put("examples",JSONArray(examples))
                 .put("comparisons",JSONArray(listOf(a,b).map{pair->JSONObject()
                     .put("evidenceIds",JSONArray(pair.refs.sorted())).put("effectMagnitude",abs(pair.effect))}))
                 .put("disagreementMagnitude",a.effect-b.effect)
                 .put("reason","Contradictory independent matched observations; clarify treatment or combination")
+    }
+    /** The persistent question agenda only examines changed, evidence-backed
+     * axes. Family invalidation includes alternative values that were not
+     * themselves present in the new judgement. No fixed catalogue of domains. */
+    data class CalibrationCursor(val revision:Long=0,val family:String="",val afterTerm:String?=null)
+    data class CalibrationChange(val term:String,val candidate:JSONObject?)
+    data class CalibrationPage(val authority:String,val domain:String,val cursor:CalibrationCursor,val changes:List<CalibrationChange>)
+    /** Discover actual owner-evidence scopes for persistent initiative.
+     * Pagination is by submitted evidence revision; an empty page can have
+     * a continuation. Never widen a scoped observation or merge incompatible
+     * contexts merely to suggest an objective. */
+    fun activeEvidenceContexts(c:Context,domain:String,afterRevision:Long,limit:Int,
+        expectedAuthority:String,expectedRevision:Long):JSONObject=read(c){db->
+        require(afterRevision>=0&&limit>0)
+        verifyAuthority(db,expectedAuthority)
+        check(revision(db)==expectedRevision){"PREFERENCE_REVISION_CONFLICT"}
+        val d=norm(domain)
+        val rows=db.rawQuery("""SELECT e.revision,e.kind,e.payload,w.descriptor
+            FROM events e LEFT JOIN works w ON e.work=w.id
+            WHERE e.active=1 AND e.revision>? AND e.revision<=? AND
+            COALESCE(w.domain,e.domain)=? AND (e.kind IN ('comparison','proposition') OR
+            (e.kind IN ('rating','feature','statement') AND e.score IS NOT NULL))
+            ORDER BY e.revision LIMIT ?""",
+            arrayOf(afterRevision.toString(),expectedRevision.toString(),d,Math.addExact(limit,1).toString())).use{q->
+            buildList{while(q.moveToNext()){
+                val p=JSONObject(q.getString(2));val w=if(q.isNull(3))null else work(JSONObject(q.getString(3)))
+                val explicit=p.optJSONObject("context")?.let{a->canonicalContext(a.keys().asSequence().associateWith{a.getString(it)})}.orEmpty()
+                fun mergeScopes(scopes:List<Map<String,String>>):Map<String,String>?{
+                    val merged=linkedMapOf<String,String>()
+                    for(scope in scopes)for((k,v)in scope){
+                        if(merged[k]!=null&&merged[k]!=v)return null
+                        merged[k]=v
+                    }
+                    return canonicalContext(merged)
+                }
+                val scope=when(q.getString(1)){
+                    "comparison"->{
+                        val a=last(db,workKey(work(p.getJSONObject("preferred"))))
+                        val b=last(db,workKey(work(p.getJSONObject("other"))))
+                        if(a!=null&&b!=null&&a.domain==d&&b.domain==d)mergeScopes(listOf(a.context,b.context,explicit))else null
+                    }
+                    "feature"->w?.let{featureEventScope(p,it)}
+                    "rating"->w?.context
+                    else->explicit
+                }
+                add(q.getLong(0) to scope)
+            }}
+        }
+        val visible=rows.take(limit)
+        authorityState(c,db).put("contexts",JSONArray(visible.mapNotNull{it.second}.distinct().map{JSONObject(it)}))
+            .put("nextAfterRevision",if(rows.size>limit)visible.last().first else JSONObject.NULL)
+    }
+    fun calibrationAgendaDomains(c:Context):List<String> = read(c){db->
+        db.rawQuery("SELECT DISTINCT domain FROM knowledge_terms ORDER BY domain",null).use{q->
+            buildList{while(q.moveToNext())add(q.getString(0))}
+        }
+    }
+    fun calibrationAgendaPage(c:Context,domain:String,cursor:CalibrationCursor,pageSize:Int):CalibrationPage?=read(c){db->
+        require(pageSize>0&&cursor.revision>=0)
+        val d=norm(domain);val authority=evidenceIdentity(db)
+        val family=(if(cursor.afterTerm!=null)cursor.revision to cursor.family else
+            db.rawQuery("""SELECT revision,term FROM changed
+                WHERE domain=? AND term LIKE 'family:%' AND
+                (revision>? OR (revision=? AND term>?)) ORDER BY revision,term LIMIT 1""",
+                arrayOf(d,cursor.revision.toString(),cursor.revision.toString(),cursor.family)).use{q->
+                if(q.moveToFirst())q.getLong(0) to q.getString(1)else null
+            })?:return@read null
+        val rows=db.rawQuery("""SELECT term FROM knowledge_terms WHERE domain=? AND family=? AND term>?
+            ORDER BY term LIMIT ?""",arrayOf(d,family.second,cursor.afterTerm.orEmpty(),Math.addExact(pageSize,1).toString())).use{q->
+            buildList{while(q.moveToNext())add(q.getString(0))}
+        }
+        val visible=rows.take(pageSize)
+        CalibrationPage(authority,d,CalibrationCursor(family.first,family.second,
+            if(rows.size>pageSize)visible.last()else null), visible.map{k->
+            CalibrationChange(k,calibrationCandidate(db,d,k,emptyMap(),false))
+        })
+    }
+    /** Pending prompts remain only proposals, not observations. Before
+     * delivery recompute the exact term against the current owner authority,
+     * so changes, retractions and answered comparisons invalidate old rows. */
+    fun calibrationAgendaCurrent(c:Context,domain:String,term:String,expectedAuthority:String,expectedRevision:Long):JSONObject?=read(c){db->
+        verifyAuthority(db,expectedAuthority)
+        check(revision(db)==expectedRevision){"PREFERENCE_REVISION_CONFLICT"}
+        val d=norm(domain)
+        val present=db.rawQuery("SELECT 1 FROM knowledge_terms WHERE domain=? AND term=?",arrayOf(d,term)).use{it.moveToFirst()}
+        if(present)calibrationCandidate(db,d,term,emptyMap(),false)else null
+    }
+    fun calibrationCandidates(c:Context,domain:String,context:Map<String,String> = emptyMap(),offset:Int=0,limit:Int=50,includeAddressed:Boolean=false):JSONObject=read(c){db->
+        val d=norm(domain);val ctx=canonicalContext(context);val n=limit.coerceIn(1,100)
+        val terms=db.rawQuery("SELECT term FROM knowledge_terms WHERE domain=? ORDER BY term LIMIT ? OFFSET ?",
+            arrayOf(d,(n+1).toString(),offset.coerceAtLeast(0).toString())).use{q->buildList{while(q.moveToNext())add(q.getString(0))}}
+        val candidates=terms.take(n).mapNotNull{k->
+            calibrationCandidate(db,d,k,ctx,includeAddressed)
         }
         authorityState(c,db).put("candidates",JSONArray(candidates)).put("nextOffset",if(terms.size>n)offset+n else JSONObject.NULL)
     }

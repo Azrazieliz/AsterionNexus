@@ -135,4 +135,17 @@ class NexusPreferencePeerContractTest{
         assertTrue(runCatching{p.improvementReceipt(JSONObject(receipt.toString()).put("disposition","approved"))}.isFailure)
         assertTrue(runCatching{p.improvementReceipt(JSONObject(receipt.toString()).put("ownerConfirmed",true))}.isFailure)
     }
+    @Test fun independentlyPreparedAgendaIsBoundedAndFenced(){
+        val authority="123e4567-e89b-12d3-a456-426614174000"
+        val initial=JSONObject().put("schema",p.SCHEMA)
+        assertNull(p.agenda(initial).after)
+        val next=JSONObject(initial.toString()).put("after",JSONObject().put("domain","literary").put("term","[\"treatment\",\"pace\",\"quiet\"]"))
+        assertTrue(runCatching{p.agenda(next)}.isFailure)
+        next.put("expectedAuthority",authority).put("expectedRevision",7L).put("limit",3)
+        assertEquals("literary",p.agenda(next).after?.domain)
+        assertEquals(7L,p.agenda(next).revision)
+        assertTrue(runCatching{p.agenda(JSONObject(next.toString()).put("ownerConfirmed",true))}.isFailure)
+        assertTrue(runCatching{p.agenda(JSONObject(next.toString()).put("limit",51))}.isFailure)
+        assertTrue(p.CALIBRATION_AGENDA in p.operations)
+    }
 }

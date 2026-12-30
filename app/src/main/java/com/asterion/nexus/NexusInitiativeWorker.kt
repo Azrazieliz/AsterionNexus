@@ -39,19 +39,26 @@ internal class NexusInitiativeWorker(c:Context,p:WorkerParameters):Worker(c,p){
         val c=applicationContext
         val lane=inputData.getString("lane")?:return Result.failure()
         if(lane !in NexusInitiativeContinuation.lanes)return Result.failure()
-        val heavy=lane!="evidence"
+        // Accounting/evidence and explicit intents can proceed without
+        // charging. Only actual autonomous construction, discovery and
+        // numerical improvement are intensive. Gallery assessment already
+        // yields to foreground use; deletion receipt reconciliation does not.
+        val intensive=lane in setOf("knowledge","creative","improvement")
+        val autonomous=intensive&&NexusInitiativePower.intensiveReady(c)
+        val quiet=lane=="gallery-assessment"
+        val heavy=autonomous||quiet
         val slot=inputData.getInt("continuation_slot",-1)
         val powerTicket=AppPower.ticket(c)
         fun stop()=isStopped||signal.isCanceled
         if(stop()||!AppPower.current(c,powerTicket))return Result.success()
         val power=c.getSystemService(PowerManager::class.java)
-        if(heavy&&power?.isInteractive!=false)return Result.success()
+        if(quiet&&power?.isInteractive!=false)return Result.success()
         // Observe the durable generation at a modest rate, so even a
         // long native improvement slice receives cancellation on OFF/ON.
         // Tight producer loops need not reopen the power marker per item.
         val powerWatch=Thread({
             try{while(!stop()&&!Thread.currentThread().isInterrupted){
-                if(!AppPower.current(c,powerTicket)){signal.cancel();break}
+                if(!AppPower.current(c,powerTicket)||autonomous&&!NexusInitiativePower.intensiveReady(c)){signal.cancel();break}
                 Thread.sleep(250L)
             }}catch(_:InterruptedException){ }
             catch(_:Exception){signal.cancel()}
@@ -78,12 +85,14 @@ internal class NexusInitiativeWorker(c:Context,p:WorkerParameters):Worker(c,p){
                     "evidence"->NexusPreferenceEvidence.runSlice(c,::stop)
                     "gallery-assessment"->NexusUniversalGalleryAssessment.advance(c,signal,::stop)
                     "rating-removal"->NexusAutomaticRatingDeletion.advance(c,signal,::stop)
-                    "knowledge"->{val intent=runCatching{NexusPersistentIntent.advanceKnowledge(c,signal)}.getOrDefault(false)
-                        NexusKnowledgeAutonomy.runSlice(c,::stop)||intent}
-                    "creative"->{val intent=runCatching{NexusPersistentIntent.advanceCreative(c,signal)}.getOrDefault(false)
-                        NexusOriginalInitiative.advance(c,::stop)||intent}
-                    "improvement"->{val observed=runCatching{NexusSpecialistImprovement.advance(c,signal)}.getOrDefault(false)
-                        NexusCreatorAutoStudy.advance(c,signal)||observed}
+                    "knowledge"->{val intent=independent(signal){NexusPersistentIntent.advanceKnowledge(c,signal)}
+                        (autonomous&&independent(signal){NexusKnowledgeAutonomy.runSlice(c,::stop)})||intent}
+                    "creative"->{val intent=independent(signal){NexusPersistentIntent.advanceCreative(c,signal,allowInferred=autonomous)}
+                        // The producer itself continues explicit owner work
+                        // and gates autonomous construction independently.
+                        independent(signal){NexusOriginalInitiative.advance(c,::stop)}||intent}
+                    "improvement"->{val observed=independent(signal){NexusSpecialistImprovement.advance(c,signal,allowIntervention=autonomous)}
+                        (autonomous&&independent(signal){NexusCreatorAutoStudy.advance(c,signal)})||observed}
                     else->false
                 }}
                 if(!changed)return Result.success()
@@ -109,6 +118,10 @@ internal class NexusInitiativeWorker(c:Context,p:WorkerParameters):Worker(c,p){
     }
     companion object{
         private val installed=AtomicBoolean(false)
+        private inline fun independent(signal:CancellationSignal,action:()->Boolean):Boolean=try{action()}
+            catch(e:android.os.OperationCanceledException){throw e}
+            catch(e:Exception){signal.throwIfCanceled();false}
+            catch(e:LinkageError){signal.throwIfCanceled();false}
         private fun journal(c:Context)=NexusInitiativeContinuation(File(c.noBackupFilesDir.canonicalFile,"nexus-initiative-continuation"))
         fun inspect(c:Context,lane:String)=journal(c).inspect(lane)
         private fun conditions(lane:String)=Constraints.Builder().setRequiresBatteryNotLow(true)
@@ -155,10 +168,11 @@ internal class NexusInitiativeWorker(c:Context,p:WorkerParameters):Worker(c,p){
         fun install(app:Application){
             if(!installed.compareAndSet(false,true))return
             val wake=object:BroadcastReceiver(){override fun onReceive(c:Context,intent:Intent){
-                if(intent.action==Intent.ACTION_SCREEN_OFF)wakeAll(c)
+                if(intent.action==Intent.ACTION_SCREEN_OFF||intent.action==Intent.ACTION_POWER_CONNECTED)wakeAll(c)
             }}
-            runCatching{if(Build.VERSION.SDK_INT>=33)app.registerReceiver(wake,IntentFilter(Intent.ACTION_SCREEN_OFF),Context.RECEIVER_NOT_EXPORTED)
-                else @Suppress("DEPRECATION") app.registerReceiver(wake,IntentFilter(Intent.ACTION_SCREEN_OFF))}
+            val filter=IntentFilter(Intent.ACTION_SCREEN_OFF).apply{addAction(Intent.ACTION_POWER_CONNECTED)}
+            runCatching{if(Build.VERSION.SDK_INT>=33)app.registerReceiver(wake,filter,Context.RECEIVER_NOT_EXPORTED)
+                else @Suppress("DEPRECATION") app.registerReceiver(wake,filter)}
             // WorkManager enrollment may wait for its own database. Do not
             // hold the application's existing native recovery or UI launch.
             kotlin.concurrent.thread(name="nexus-initiative-enrollment",isDaemon=true){

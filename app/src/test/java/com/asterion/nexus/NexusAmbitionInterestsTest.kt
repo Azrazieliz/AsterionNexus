@@ -47,8 +47,11 @@ class NexusAmbitionInterestsTest {
         assertTrue(a.blocks(spec,JSONObject(explicit.toString()).put("desired","cancelled")))
         val active=JSONObject(explicit.toString()).put("desired","active")
         active.getJSONObject("definition").getJSONObject("scope").put("brief","a different current writing task")
-        assertTrue(a.blocks(spec,active))
+        assertFalse(a.blocks(spec,active)) // independent unassigned projects
         assertFalse(a.blocks(NexusAmbitionInterests.Spec("E06",spec.direction,null),active))
+        active.getJSONObject("definition").getJSONObject("scope").put("project",authority)
+        assertTrue(a.blocks(NexusAmbitionInterests.Spec("E07",spec.direction,authority),active))
+        assertFalse(a.blocks(spec,active))
     }
     @Test fun signedAmbitionContractRejectsTemporaryOrUnconfirmedIntent(){
         val request=JSONObject().put("schema",p.SCHEMA).put("eventId","123e4567-e89b-12d3-a456-426614174001")

@@ -16,12 +16,18 @@ import java.util.Locale
 internal object NexusPreferencePeer {
     private val p=NexusPreferencePeerContract
     private val model=NexusPersonalUnderstanding
-    private class Notifications(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-preference-calibration-receipts.db",null,1){
+    private class Notifications(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-preference-calibration-receipts.db",null,2){
         override fun onCreate(db:SQLiteDatabase){
-            db.execSQL("CREATE TABLE receipt(candidate TEXT PRIMARY KEY, scope TEXT NOT NULL, disposition TEXT NOT NULL, observed INTEGER NOT NULL)")
+            db.execSQL("CREATE TABLE receipt(candidate TEXT NOT NULL, scope TEXT NOT NULL, disposition TEXT NOT NULL, observed INTEGER NOT NULL, PRIMARY KEY(candidate,scope)) WITHOUT ROWID")
             db.execSQL("CREATE TABLE offered(candidate TEXT NOT NULL, scope TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(candidate,scope,revision)) WITHOUT ROWID")
         }
-        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("Unsupported calibration migration")
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
+            require(oldVersion==1&&newVersion==2)
+            db.execSQL("ALTER TABLE receipt RENAME TO prior_receipt")
+            db.execSQL("CREATE TABLE receipt(candidate TEXT NOT NULL, scope TEXT NOT NULL, disposition TEXT NOT NULL, observed INTEGER NOT NULL, PRIMARY KEY(candidate,scope)) WITHOUT ROWID")
+            db.execSQL("INSERT INTO receipt SELECT candidate,scope,disposition,observed FROM prior_receipt")
+            db.execSQL("DROP TABLE prior_receipt")
+        }
         fun prior(id:String,scope:String):String?=readableDatabase.rawQuery("SELECT disposition FROM receipt WHERE candidate=? AND scope=?",arrayOf(id,scope)).use{if(it.moveToFirst())it.getString(0)else null}
         fun offer(id:String,scope:String,revision:Long){
             writableDatabase.insertWithOnConflict("offered",null,ContentValues().apply{
@@ -34,7 +40,7 @@ internal object NexusPreferencePeer {
         fun save(id:String,scope:String,result:String):Boolean{
             val db=writableDatabase;db.beginTransaction()
             try{
-                val previous=db.rawQuery("SELECT scope,disposition FROM receipt WHERE candidate=?",arrayOf(id)).use{
+                val previous=db.rawQuery("SELECT scope,disposition FROM receipt WHERE candidate=? AND scope=?",arrayOf(id,scope)).use{
                     if(it.moveToFirst())it.getString(0) to it.getString(1)else null}
                 require(previous==null||previous.first==scope)
                 // A dismissal after presentation is permissible. Never turn
@@ -47,15 +53,64 @@ internal object NexusPreferencePeer {
             }finally{db.endTransaction()}
         }
     }
-    private fun scopeKey(scope:NexusPreferencePeerContract.Scope):String{
+    private fun scopeKey(scope:NexusPreferencePeerContract.Scope,authority:String?=null):String{
         fun norm(s:String)=s.trim().lowercase(Locale.ROOT)
-        val canonical=JSONArray().put(norm(scope.domain)).put(JSONArray(scope.context.entries
+        val canonical=JSONArray().also{if(authority!=null)it.put(authority)}.put(norm(scope.domain)).put(JSONArray(scope.context.entries
             .associate{norm(it.key) to norm(it.value)}.toSortedMap().map{JSONArray().put(it.key).put(it.value)})).toString()
         return MessageDigest.getInstance("SHA-256").digest(canonical.toByteArray()).joinToString(""){"%02x".format(it.toInt()and 255)}
     }
     private fun current(c:Context,scope:NexusPreferencePeerContract.Scope,response:JSONObject):JSONObject {
         val state=model.authorityState(c)
         return p.validateCurrent(scope,response,state.getLong("revision"),state.getString("knowledgeAuthority"))
+    }
+    /** Old receipts lacked an authority binding. Keep them as delivery
+     * suppression only, never let an old offer authorize a new receipt in a
+     * replaced authority. The current prepared candidate is rechecked first. */
+    private fun offerRows(c:Context,scope:NexusPreferencePeerContract.Scope,row:JSONObject):JSONObject {
+        val authority=row.getString("knowledgeAuthority")
+        val revision=row.getLong("revision")
+        val candidates=row.getJSONArray("candidates")
+        val active=JSONArray()
+        val dismissed=NexusPreferenceCalibrationSession.dismissedMembers(c,authority,scope.domain,scope.context,
+            List(candidates.length()){candidates.getJSONObject(it).getString("id")})
+        val key=scopeKey(scope,authority)
+        val oldKey=scopeKey(scope)
+        Notifications(c).use{db->
+            for(i in 0 until candidates.length()){
+                val entry=candidates.getJSONObject(i);val id=entry.getString("id")
+                if(id !in dismissed&&db.prior(id,key)==null&&db.prior(id,oldKey)==null){
+                    db.offer(id,key,revision);active.put(entry)
+                }
+            }
+        }
+        current(c,scope,row.put("candidates",active))
+        val session=NexusPreferenceCalibrationSession.offer(c,scope.domain,scope.context,row)
+        return current(c,scope,row.put("session",session?:JSONObject.NULL))
+    }
+    private fun agenda(c:Context,query:NexusPreferencePeerContract.AgendaRequest):JSONObject{
+        val state=model.authorityState(c)
+        val authority=state.getString("knowledgeAuthority");val revision=state.getLong("revision")
+        check(query.authority==null||query.authority==authority){"PREFERENCE_AUTHORITY_CONFLICT"}
+        check(query.revision==null||query.revision==revision){"PREFERENCE_REVISION_CONFLICT"}
+        val page=NexusPreferenceCalibrationAgenda.page(c,authority,query.after,query.limit)
+        val grouped=linkedMapOf<String,JSONArray>()
+        for(prepared in page.rows){
+            val key=prepared.key
+            val candidate=model.calibrationAgendaCurrent(c,key.domain,key.term,authority,revision)?:continue
+            if(candidate.getString("id")!=prepared.candidateId)continue
+            grouped.getOrPut(key.domain){JSONArray()}.put(candidate)
+        }
+        val proposals=JSONArray()
+        for((domain,candidates)in grouped){
+            val scope=NexusPreferencePeerContract.Scope(domain,emptyMap(),0,query.limit,authority,revision)
+            val row=offerRows(c,scope,JSONObject(state.toString()).put("candidates",candidates))
+            if(row.getJSONArray("candidates").length()>0)proposals.put(row.put("domain",domain).put("context",JSONObject()))
+        }
+        val latest=model.authorityState(c)
+        check(latest.getString("knowledgeAuthority")==authority){"PREFERENCE_AUTHORITY_CONFLICT"}
+        check(latest.getLong("revision")==revision){"PREFERENCE_REVISION_CONFLICT"}
+        return state.put("schema","nexus.preference.calibration-agenda/1").put("proposals",proposals)
+            .put("next",page.next?.let{JSONObject().put("domain",it.domain).put("term",it.term)}?:JSONObject.NULL)
     }
     fun apply(c:Context,method:String,raw:String):JSONObject{
         val request=p.parse(raw)
@@ -157,32 +212,20 @@ internal object NexusPreferencePeer {
                 // never erase dismissal, issue an unsolicited offer or create
                 // another receipt. Genuine comparisons use their own protocol.
                 if(query.voluntary)return current(c,scope,row.put("session",JSONObject.NULL).put("voluntary",true))
-                val candidates=row.getJSONArray("candidates");val active=JSONArray()
-                val dismissed=NexusPreferenceCalibrationSession.dismissedMembers(c,row.getString("knowledgeAuthority"),scope.domain,scope.context,
-                    List(candidates.length()){candidates.getJSONObject(it).getString("id")})
-                val key=scopeKey(scope)
-                val db=Notifications(c)
-                try{for(i in 0 until candidates.length()){
-                    val entry=candidates.getJSONObject(i)
-                    if(entry.getString("id") !in dismissed&&db.prior(entry.getString("id"),key)==null){
-                        db.offer(entry.getString("id"),key,row.getLong("revision"));active.put(entry)
-                    }
-                }}finally{db.close()}
-                current(c,scope,row.put("candidates",active))
-                // Optional bundled comparison questions, derived only from
-                // this same current genuine candidate page. Existing clients
-                // may continue to use individual candidates.
-                val session=NexusPreferenceCalibrationSession.offer(c,scope.domain,scope.context,row)
-                current(c,scope,row.put("session",session?:JSONObject.NULL))
+                offerRows(c,scope,row)
+
             }
+            p.CALIBRATION_AGENDA->agenda(c,p.agenda(request))
             p.CALIBRATION_RECEIPT->{
                 val command=p.receipt(request)
+                val authority=model.authorityState(c).getString("knowledgeAuthority")
+                check(command.scope.expectedAuthority==null||command.scope.expectedAuthority==authority){"PREFERENCE_AUTHORITY_CONFLICT"}
                 if(command.candidateId.startsWith("session:")){
                     require(NexusPreferenceCalibrationSession.acknowledge(c,command.scope.domain,command.scope.context,
                         command.candidateId,command.revision,command.disposition))
                     return model.authorityState(c).put("candidateId",command.candidateId).put("kind","calibration-session-receipt")
                 }
-                val key=scopeKey(command.scope)
+                val key=scopeKey(command.scope,authority)
                 val db=Notifications(c)
                 try{
                     if(db.prior(command.candidateId,key)==null){
@@ -195,7 +238,7 @@ internal object NexusPreferencePeer {
                     }
                     db.save(command.candidateId,key,command.disposition)
                 }finally{db.close()}
-                JSONObject().put("revision",model.revision(c)).put("candidateId",command.candidateId)
+                model.authorityState(c).also{check(it.getString("knowledgeAuthority")==authority){"PREFERENCE_AUTHORITY_CONFLICT"}}.put("candidateId",command.candidateId)
             }
             else->throw IllegalArgumentException("Unsupported preference method")
         }

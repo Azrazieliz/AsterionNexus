@@ -15,7 +15,7 @@ internal object NexusIntentContract {
         require(keys(row).containsAll(required)&&keys(row).all{it in required||it in optional})
     }
     fun id(row:JSONObject,key:String):String=string(row,key,36).also{require(UUID.fromString(it).toString()==it)}
-    private fun string(row:JSONObject,key:String,max:Int):String{
+    private fun string(row:JSONObject,key:String,max:Int=Int.MAX_VALUE):String{
         val v=row.get(key);require(v is String&&v.isNotBlank()&&v.length<=max&&v.none{it.code<32&&it !in "\t\n\r"});return v
     }
     private fun number(row:JSONObject,key:String,min:Long,max:Long):Long{
@@ -54,7 +54,7 @@ internal object NexusIntentContract {
                 require(mode in setOf("once","recurring"))
                 expect(scope,setOf("profile","brief"),setOf("project","writingKind","requiredOriginal"))
                 val profile=string(scope,"profile",3).also{require(it in creative)}
-                val brief=string(scope,"brief",16000)
+                val brief=string(scope,"brief")
                 JSONObject().put("profile",profile).put("brief",brief).apply{
                     if(scope.has("project"))put("project",id(scope,"project"))
                     if(scope.has("requiredOriginal")){
@@ -75,7 +75,7 @@ internal object NexusIntentContract {
                 expect(scope,setOf("series","character"),setOf("imageIds"))
                 val series=string(scope,"series",100).also{require(it.matches(Regex("SE[0-9]+(?:-[0-9]+)?")))}
                 val character=string(scope,"character",100).also{require(it.matches(Regex("CH[0-9]+(?:-[0-9]+)?")))}
-                val ids=if(scope.has("imageIds"))scope.getJSONArray("imageIds")else JSONArray();require(ids.length()<=512)
+                val ids=if(scope.has("imageIds"))scope.getJSONArray("imageIds")else JSONArray()
                 val exact=(0 until ids.length()).map{i->val v=ids.get(i);require(v is Int&&v>0);v}
                 require(exact.distinct().size==exact.size)
                 JSONObject().put("series",series).put("character",character).put("imageIds",JSONArray(exact.sorted()))

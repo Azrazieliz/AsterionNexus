@@ -129,7 +129,7 @@ class NexusCharacterNeeds(private val store:LocalDatabase){
     }
     /** A signed roster registration is a concrete identity gap candidate,
      * not evidence of its appearance. Existing resolved work stays resolved. */
-    fun roster(entries:Collection<Pair<String,String>>){
+    fun roster(entries:Collection<Pair<String,String>>,changed:Boolean=false){
         val db=store.writableDatabase;db.beginTransactionNonExclusive()
         try{
             db.compileStatement("""INSERT OR IGNORE INTO nexus_character_need(series,character)
@@ -139,7 +139,7 @@ class NexusCharacterNeeds(private val store:LocalDatabase){
                     require(series.matches(Regex("SE[0-9]+(?:-[0-9]+)?"))&&character.matches(Regex("CH[0-9]+(?:-[0-9]+)?")))
                     sql.bindString(1,series);sql.bindString(2,character);sql.bindString(3,series);sql.bindString(4,character)
                     sql.executeInsert()
-                    db.execSQL("""UPDATE nexus_character_knowledge_task SET next_attempt=0 WHERE series=? AND character=? AND namespace IS NULL
+                    if(changed)db.execSQL("""UPDATE nexus_character_knowledge_task SET next_attempt=0 WHERE series=? AND character=? AND namespace IS NULL
                         AND state IN ('awaiting-evidence','waiting-public-source','awaiting-public-authorization','waiting-roster-reference')""",arrayOf(series,character))
                 }
             }
@@ -256,6 +256,24 @@ class NexusCharacterNeeds(private val store:LocalDatabase){
                 rows.getLong(8),rows.getLong(9),rows.getString(10),rows.getString(11),rows.getString(12),rows.getString(13),
                 rows.getString(14).orEmpty(),rows.getInt(15),rows.getInt(16),rows.getInt(17)!=0))
         }}
+    /** Exact appearance-study search checkpoint. It stores only at most
+     * the required independent candidate IDs/receipts and two keyset cursors,
+     * never originals. A completed page is not a permanent source limit. */
+    private fun variationDb():android.database.sqlite.SQLiteDatabase=store.writableDatabase.also{db->
+        db.execSQL("""CREATE TABLE IF NOT EXISTS nx_character_variation_progress(
+            series TEXT NOT NULL,character TEXT NOT NULL,basis TEXT NOT NULL,payload TEXT NOT NULL,
+            PRIMARY KEY(series,character))""")
+    }
+    fun variationProgress(need:Need,basis:String):JSONObject?=variationDb().rawQuery(
+        "SELECT payload FROM nx_character_variation_progress WHERE series=? AND character=? AND basis=?",
+        arrayOf(need.series,need.character,basis)).use{r->if(r.moveToFirst())JSONObject(r.getString(0))else null}
+    fun saveVariationProgress(need:Need,basis:String,payload:JSONObject){
+        variationDb().execSQL("INSERT OR REPLACE INTO nx_character_variation_progress VALUES(?,?,?,?)",
+            arrayOf(need.series,need.character,basis,payload.toString()))
+    }
+    fun clearVariationProgress(need:Need){
+        variationDb().delete("nx_character_variation_progress","series=? AND character=?",arrayOf(need.series,need.character))
+    }
     fun visualDistance(first:Source,second:Source)=ImageFingerprinting.perceptualHashDistance(first.fingerprint,second.fingerprint)
     fun sameView(source:Source,hash:String,width:Int,height:Int)=source.width>0&&source.height>0&&
         source.width==width&&source.height==height&&ImageFingerprinting.perceptualHashDistance(source.fingerprint,hash)<=4

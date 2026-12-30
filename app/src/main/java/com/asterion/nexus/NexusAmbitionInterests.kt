@@ -59,7 +59,7 @@ internal object NexusAmbitionInterests {
         if(scope.optString("profile")!=candidate.profile)return false
         val other=scope.optString("project").takeIf{it.isNotBlank()}
         if(other!=candidate.project)return false
-        if(existing.optString("desired")=="active")return true
+        if(existing.optString("desired")=="active"&&(candidate.project!=null||scope.optString("brief").trim()==candidate.direction.trim()))return true
         return existing.optString("origin")=="explicit"&&scope.optString("brief").trim()==candidate.direction.trim()
     }
 }

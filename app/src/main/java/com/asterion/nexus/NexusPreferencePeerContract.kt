@@ -14,6 +14,7 @@ internal object NexusPreferencePeerContract {
     const val STATEMENT="asterion.control.preference.v1.statement"
     const val RETRACT="asterion.control.preference.v1.retract"
     const val CALIBRATION="asterion.control.preference.v1.calibration"
+    const val CALIBRATION_AGENDA="asterion.control.preference.v1.calibration_agenda"
     const val CALIBRATION_RECEIPT="asterion.control.preference.v1.calibration_receipt"
     const val OBJECTIVE_QUERY="asterion.control.preference.v1.objective_query"
     const val OBJECTIVE_MUTATE="asterion.control.preference.v1.objective_mutate"
@@ -28,7 +29,7 @@ internal object NexusPreferencePeerContract {
     const val CONSUMPTION="asterion.control.preference.v1.consumption_purpose"
     const val CREATIVE_AMBITION="asterion.control.preference.v1.creative_ambition"
     const val IMPROVEMENT_RECEIPT="asterion.control.preference.v1.improvement_receipt"
-    val operations=setOf(SNAPSHOT,EVIDENCE,STATEMENT,RETRACT,CALIBRATION,CALIBRATION_RECEIPT,OBJECTIVE_QUERY,OBJECTIVE_MUTATE,MAINTENANCE_QUERY,UNKNOWN_SUBJECT_QUERY,IMPROVEMENT_QUERY,COMPARISON,WORK_COMPARISON,WORK_ASSESSMENT,WORK_FEATURE_RATING,PROPOSITION,CONSUMPTION,CREATIVE_AMBITION,IMPROVEMENT_RECEIPT)
+    val operations=setOf(SNAPSHOT,EVIDENCE,STATEMENT,RETRACT,CALIBRATION,CALIBRATION_AGENDA,CALIBRATION_RECEIPT,OBJECTIVE_QUERY,OBJECTIVE_MUTATE,MAINTENANCE_QUERY,UNKNOWN_SUBJECT_QUERY,IMPROVEMENT_QUERY,COMPARISON,WORK_COMPARISON,WORK_ASSESSMENT,WORK_FEATURE_RATING,PROPOSITION,CONSUMPTION,CREATIVE_AMBITION,IMPROVEMENT_RECEIPT)
     private const val REQUEST_BYTES=32*1024
     const val RESPONSE_BYTES=96*1024
     private fun keys(row:JSONObject)=row.keys().asSequence().toSet()
@@ -50,6 +51,8 @@ internal object NexusPreferencePeerContract {
         val expectedAuthority:String?=null,val expectedRevision:Long?=null)
     data class EvidenceRequest(val scope:Scope,val ids:List<String>?)
     data class CalibrationRequest(val scope:Scope,val voluntary:Boolean)
+    data class AgendaKey(val domain:String,val term:String)
+    data class AgendaRequest(val authority:String?,val revision:Long?,val after:AgendaKey?,val limit:Int)
     data class Statement(val eventId:String,val scope:Scope,val role:String,val key:String,val value:String,val score:Int,val observedAt:Long,val expected:Long,val expectedAuthority:String?=null)
     data class Proposition(val eventId:String,val scope:Scope,val role:String,val key:String,val value:String,val affirmed:Boolean,val observedAt:Long,val expected:Long,val expectedAuthority:String)
     data class Consumption(val eventId:String,val scope:Scope,val sha:String,val action:String,val purpose:String,val reason:String?,val observedAt:Long,val expected:Long,val authority:String)
@@ -79,6 +82,18 @@ internal object NexusPreferencePeerContract {
     }
     fun read(row:JSONObject):Scope{
         expect(row,setOf("schema","domain"),setOf("context","offset","limit")+readFence);return fenced(row,scope(row,true))
+    }
+    /** Read only locally prepared proposals. Pagination is transport
+     * bounded, never a ceiling on the number of evidence axes examined. */
+    fun agenda(row:JSONObject):AgendaRequest{
+        expect(row,setOf("schema"),setOf("expectedAuthority","expectedRevision","after","limit"))
+        val a=authority(row)
+        val r=if(row.has("expectedRevision"))integer(row,"expectedRevision",0,Long.MAX_VALUE)else null
+        val after=if(row.has("after"))row.getJSONObject("after").let{cursor->
+            expect(cursor,setOf("domain","term"));require(a!=null&&r!=null)
+            AgendaKey(text(cursor,"domain",100),text(cursor,"term",4096))
+        }else null
+        return AgendaRequest(a,r,after,if(row.has("limit"))integer(row,"limit",1,50).toInt()else 10)
     }
     /** Legacy calibration reads are unsolicited offers. Only a signed peer
      * explicitly confirming a current owner request may reopen questions as
@@ -244,9 +259,9 @@ internal object NexusPreferencePeerContract {
         return ImprovementReceipt(profile,id,disposition)
     }
     fun receipt(row:JSONObject):Receipt{
-        expect(row,setOf("schema","candidateId","domain","disposition","revision"),setOf("context"))
+        expect(row,setOf("schema","candidateId","domain","disposition","revision"),setOf("context","expectedAuthority"))
         val id=text(row,"candidateId",200)
         val result=text(row,"disposition",20).also{require(it in setOf("presented","dismissed","skipped"))}
-        return Receipt(id,scope(row,false),result,integer(row,"revision",0,Long.MAX_VALUE))
+        return Receipt(id,fenced(row,scope(row,false)),result,integer(row,"revision",0,Long.MAX_VALUE))
     }
 }

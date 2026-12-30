@@ -64,7 +64,10 @@ internal object NexusK07RosterWatch {
         val row=synchronized(this){
             val existing=rows(c).firstOrNull{r->r.optString("writer")==writer&&
                 (r.optString("canonicalSeries")==canonical||r.optString("series")==canonical||
-                    NexusK07Wikidata.normalized(r.optString("series"))==NexusK07Wikidata.normalized(name))}
+                    (r.optString("canonicalSeries").isBlank()&&r.optString("sourceItem")==source))}
+            // A shared translated display title does not identify a public
+            // work. Only exact stable canonical scope or the same already
+            // retained external work can suppress an interrupted enrollment.
             if(existing!=null)return
             val id=p.digest("k07-living-canonical:$writer:$canonical")
             JSONObject().put("id",id).put("series",name).put("canonicalSeries",canonical)
