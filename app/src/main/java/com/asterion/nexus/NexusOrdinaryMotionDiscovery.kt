@@ -219,6 +219,26 @@ internal object NexusOrdinaryMotionDiscovery {
             require(frames.size>=4&&fps>0)
             termination=reason;next=frames.last().time;save()
         }
+        // Only the exact observed prefix is proposed after a real native
+        // host-size refusal. The omitted suffix is still on the immutable
+        // Library original and resumes from the prefix's last clock sample.
+        // Do not claim full capture/action completion or modify user files.
+        fun shortenForResource(prefix:Int){
+            require(prefix in 4 until frames.size&&fps>0)
+            val oldSize=frames.size;val tail=frames.subList(prefix,oldSize).toList()
+            val oldStorage=storage;val oldError=error;val oldNext=next;val oldTermination=termination
+            frames.subList(prefix,oldSize).clear()
+            try{
+                storage=frames.indices.fold(0L){sum,i->Math.addExact(sum,file(i).length())}
+                error=frames.indices.maxOf{i->abs(frames[i].time-(frames.first().time+(i*1_000_000L+fps/2)/fps))}
+                next=frames.last().time;termination="resource-window";save()
+            }catch(failure:Throwable){
+                frames.addAll(tail);storage=oldStorage;error=oldError;next=oldNext;termination=oldTermination;throw failure
+            }
+            // Atomic journal is already durable; unbound scratch files
+            // are also removed automatically after restart.
+            for(i in prefix until oldSize)file(i).delete()
+        }
         fun append(window:Observation,maximum:Long){
             if(window.frames.isEmpty()){
                 // A slow decoder slice may retry without discarding an
@@ -621,7 +641,8 @@ internal object NexusOrdinaryMotionDiscovery {
                     NexusPortableStage.open(c.cacheDir.canonicalFile,s::throwIfCanceled).use{stage->
                         val pending=Pending(c,task,s)
                         val capacity=NexusMotionCapacity.available(c,admission,s,true).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-                        require(capacity>=4&&pending.count()<=capacity){"Complete pending Motion exceeds current native resource grant"}
+                        require(capacity>=4){"Complete pending Motion exceeds current native resource grant"}
+                        if(pending.count()>capacity)pending.shortenForResource(capacity)
                         val scratch=minOf(admission.maximumScratchStorageBytes,admission.maximumScratchWriteBytes)
                         if(pending.pending()){
                             if(pending.count()==capacity)pending.seal("resource-window")
@@ -695,6 +716,12 @@ internal object NexusOrdinaryMotionDiscovery {
                         catch(failure:Exception){
                             s.throwIfCanceled()
                             val message=failure.message.orEmpty()
+                            if(message.contains("E_RESOURCE_EXHAUSTED: complete Motion host materialization")){
+                                val prefix=Regex("suggestedPrefix=([0-9]+)").find(message)?.groupValues?.get(1)?.toIntOrNull()
+                                if(prefix!=null&&prefix in 4 until pending.count()){
+                                    pending.shortenForResource(prefix);store.defer(task);return@use true
+                                }
+                            }
                             if(message.contains("E_INCONCLUSIVE: not enough reversible original-pixel Motion")||
                                 message.contains("E_INCONCLUSIVE: no measurable movement in original frames"))
                                 advance("native-inconclusive")

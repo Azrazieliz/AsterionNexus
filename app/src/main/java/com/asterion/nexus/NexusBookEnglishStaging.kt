@@ -1938,55 +1938,94 @@ internal object NexusBookEnglishStaging {
                 }
                 if(!hasEnglish||!passages.languageReceipt().optBoolean("qualifiedSourceOrTargetAuthority"))
                     throw Incomplete("No supported complete English lettering edition could be established from the observed pages")
-                // Preserve original exact page paths when possible. A
-                // rendered image has a genuine PNG extension. If a collision
-                // or lexical reader order can change, use deterministic
-                // ordered names for that edition, with explicit provenance.
+                // Prefer the original exact page names when their actual
+                // Reader order agrees. Persist an observed fallback decision
+                // so an interrupted retry never rebuilds a rejected ordering.
                 fun extension(i:Int)=if(proofs[i].getBoolean("changed"))"png"else pages[i].substringAfterLast('.').lowercase(Locale.ROOT)
-                var names=pages.mapIndexed{i,path->if(proofs[i].getBoolean("changed"))path.substringBeforeLast('.')+".png"else path}
-                if(names.distinct().size!=names.size)names=pages.indices.map{i->"page-"+(i+1).toString().padStart(12,'0')+"."+extension(i)}
+                val preferred=pages.mapIndexed{i,path->if(proofs[i].getBoolean("changed"))path.substringBeforeLast('.')+".png"else path}
+                fun ordinalNames()=pages.indices.map{i->"page-"+(i+1).toString().padStart(12,'0')+"."+extension(i)}
                 val needPackage=changed||files.size!=pages.size
-                fun pack(selected:List<String>){
-                    NexusDraftHandoff.archive(out,stop).use{dest->
-                        for(i in pages.indices){
-                            active(stop)
-                            dest.putNextEntry(NexusDraftHandoff.entry(selected[i]));val row=proofs[i]
-                            val actual=if(row.getBoolean("changed")){
-                                val file=File(work,"page-$i.png")
-                                val digest=hash(file,stop)
-                                file.inputStream().use{input->val bytes=ByteArray(65536);while(true){active(stop);val n=input.read(bytes);if(n<0)break;dest.write(bytes,0,n)}}
-                                digest
-                            }else memberHash(zip,indexed.getValue(pages[i]),stop){buf,n->dest.write(buf,0,n)}
-                            if(actual!=row.getString("outputSha256"))throw Incomplete("A certified page changed during assembly")
-                            dest.closeEntry()
+                var names=if(preferred.distinct().size==preferred.size)preferred else ordinalNames()
+                fun member(i:Int):GeneratedMember{
+                    val row=proofs[i];val name=names[i]
+                    return GeneratedMember(name,row.getLong("outputBytes"),row.getString("outputSha256")){dest->
+                        if(row.getBoolean("changed")){
+                            File(work,"page-$i.png").inputStream().use{input->
+                                val bytes=ByteArray(65536)
+                                while(true){active(stop);val n=input.read(bytes);if(n<0)break;if(n==0)throw IOException("Lettered page made no progress");dest.write(bytes,0,n)}
+                            }
+                        }else{
+                            val actual=memberHash(zip,indexed.getValue(pages[i]),stop){buf,n->dest.write(buf,0,n)}
+                            if(actual!=row.getString("outputSha256"))throw Incomplete("A certified original page changed during assembly")
                         }
                     }
                 }
-                val result=if(needPackage){
-                    pack(names)
-                    val actual=BookArchive(c,Uri.fromFile(out),false).use{b->List(b.imageCount()){b.imageName(it)}}
-                    if(actual!=names){
-                        names=pages.indices.map{i->"page-"+(i+1).toString().padStart(12,'0')+"."+extension(i)}
-                        pack(names)
-                    }
-                    out
-                }else source
-                val maps=JSONArray()
-                val readback=NexusZipExtraction.open(result){stop()}.use{it.plan.files}.associateBy{it.originalPath}
-                if(readback.size!=pages.size)throw Incomplete("The final illustrated reading ZIP contains nonpage payload")
-                BookArchive(c,Uri.fromFile(result),false).use{reader->
-                    if(reader.imageCount()!=pages.size||List(reader.imageCount()){reader.imageName(it)}!=names)
-                        throw Incomplete("The English ZIP page sequence changed")
-                    ZipFile(result).use{clean->
-                        for(i in pages.indices){
-                            active(stop);val row=proofs[i];val member=checkNotNull(readback[names[i]])
-                            if(member.length!=row.getLong("outputBytes")||memberHash(clean,member,stop)!=row.getString("outputSha256"))
-                                throw Incomplete("The clean English reading page failed byte verification")
-                            maps.put(map(pages[i],row.getString("sourceSha256"),row.getLong("sourceBytes"),names[i],
-                                row.getString("outputSha256"),member.length).put("width",row.getInt("width")).put("height",row.getInt("height"))
-                                .put("letteringRegions",row.getInt("letteringRegions")).put("outsideArtworkChanges",0))
+                val planBeforeFallback=generatedPlan(pages.size,::member,stop)
+                val fallback=File(work,"comic-assembly-order.json")
+                var ordinal=names!=preferred
+                if(needPackage&&load(fallback)?.let{it.optString("source")==sourceSha&&
+                        it.optString("terms")==terms.policy&&it.optString("plan")==planBeforeFallback&&it.optBoolean("ordinal")}==true){
+                    names=ordinalNames();ordinal=true
+                }
+                fun readerOrder(result:File):Boolean=BookArchive(c,Uri.fromFile(result),false).use{reader->
+                    if(reader.imageCount()!=pages.size)return@use false
+                    for(i in pages.indices){active(stop);if(reader.imageName(i)!=names[i])return@use false}
+                    true
+                }
+                val inputArchiveSha=hash(source,stop)
+                fun verify(result:File,revision:String,writer:NexusEpubZipWriter?){
+                    verifyGeneratedReading(c,work,sourceSha,inputArchiveSha,terms.policy,revision,result,pages.size,pages.size,::member,writer,stop){stage,deadline->
+                        BookArchive(c,Uri.fromFile(result),false).use{reader->
+                            if(reader.imageCount()!=pages.size)throw Incomplete("The English ZIP page count changed")
+                            for(i in pages.indices){
+                                active(stop);val expected=member(i)
+                                if(reader.imageName(i)!=expected.name)throw Incomplete("The English ZIP page sequence changed")
+                                val proof=JSONObject().put("member",expected.name).put("title","").put("bytes",expected.bytes)
+                                if(stage.reader(i,proof))continue
+                                if(SystemClock.elapsedRealtime()>=deadline)throw Pending("Comic Reader verification will resume at its next page")
+                                stage.rememberReader(i,proof)
+                            }
                         }
                     }
+                }
+                val result:File
+                if(needPackage){
+                    while(true){
+                        active(stop)
+                        val revision=POLICY+":comic-generated-zip64/1:"+terms.policy+":"+generatedPlan(pages.size,::member,stop)
+                        var retryOrder=false
+                        assembleGenerated(work,sourceSha,revision,pages.size,::member,stop).use{writer->
+                            try{
+                                if(!readerOrder(writer.file)){
+                                    if(ordinal)throw Incomplete("The ordered English ZIP cannot reopen in its exact page sequence")
+                                    save(fallback,JSONObject().put("source",sourceSha).put("terms",terms.policy)
+                                        .put("plan",planBeforeFallback).put("ordinal",true).put("reason","actual Native Reader reordered original page names"))
+                                    writer.discard();names=ordinalNames();ordinal=true;retryOrder=true
+                                }else{
+                                    verify(writer.file,revision,writer)
+                                    writer.promote(out)
+                                }
+                            }catch(e:InterruptedIOException){throw e}
+                            catch(e:InterruptedException){throw e}
+                            catch(e:Exception){writer.discard();throw e}
+                        }
+                        if(!retryOrder)break
+                    }
+                    result=out
+                }else{
+                    if(!readerOrder(source))throw Incomplete("The original English ZIP page sequence changed")
+                    verify(source,POLICY+":comic-original-readback/1:"+terms.policy+":"+generatedPlan(pages.size,::member,stop),null)
+                    result=source
+                }
+                // A legacy-compatible complete inline source map is still
+                // the publication/certified comic-text contract. Actual
+                // member bytes were independently checked above.
+                val maps=JSONArray()
+                for(i in pages.indices){
+                    active(stop);val row=proofs[i]
+                    maps.put(map(pages[i],row.getString("sourceSha256"),row.getLong("sourceBytes"),names[i],
+                        row.getString("outputSha256"),row.getLong("outputBytes")).put("width",row.getInt("width"))
+                        .put("height",row.getInt("height")).put("letteringRegions",row.getInt("letteringRegions")).put("outsideArtworkChanges",0))
                 }
                 return Edition(result,pages.size,maps,passages.models+ocrModels,passages.languages,passages.comparisons,passages.translations,needPackage,languageAuthority=passages.languageReceipt())
             }
@@ -2030,6 +2069,89 @@ internal object NexusBookEnglishStaging {
             }
             if(block.isNotEmpty())visit(section,block.toString())
         }
+    }
+    /** Ordered generated-member plan. Only the current member is opened;
+     * the full exact content roster binds the resumable ZIP64 journal. */
+    private data class GeneratedMember(val name:String,val bytes:Long,val sha:String,val copy:(OutputStream)->Unit)
+    private fun generatedPlan(total:Int,member:(Int)->GeneratedMember,stop:()->Boolean):String{
+        val digest=java.security.MessageDigest.getInstance("SHA-256")
+        fun field(value:String){
+            val raw=p.utf8(value);digest.update(java.nio.ByteBuffer.allocate(8).putLong(raw.size.toLong()).array());digest.update(raw)
+        }
+        field("nexus.generated-reading-roster/1");field(total.toString())
+        for(i in 0 until total){
+            active(stop);val row=member(i);field(i.toString());field(row.name);field(row.bytes.toString());field(row.sha)
+        }
+        return p.hex(digest.digest())
+    }
+    private fun generatedBytes(name:String,value:String):GeneratedMember{
+        val bytes=p.utf8(value)
+        return GeneratedMember(name,bytes.size.toLong(),p.digest(value)){it.write(bytes)}
+    }
+    private fun generatedFile(name:String,file:File,stop:()->Boolean):GeneratedMember{
+        val length=file.length();val sha=hash(file,stop)
+        return GeneratedMember(name,length,sha){out->file.inputStream().use{input->
+            val buf=ByteArray(65536)
+            while(true){active(stop);val n=input.read(buf);if(n<0)break;if(n==0)throw IOException("Generated member made no progress");out.write(buf,0,n)}
+        }}
+    }
+    private fun assembleGenerated(work:File,sourceSha:String,revision:String,total:Int,
+                                  member:(Int)->GeneratedMember,stop:()->Boolean):NexusEpubZipWriter{
+        val writer=NexusEpubZipWriter(work,sourceSha,revision,total,total,stop,generated=true)
+        try{
+            val deadline=SystemClock.elapsedRealtime()+180_000L
+            while(writer.cursor<total){
+                active(stop)
+                if(SystemClock.elapsedRealtime()>=deadline){writer.park();throw Pending("Reading archive assembly will resume at its next member")}
+                val index=writer.cursor;val row=member(index)
+                writer.generated(index,row.name,row.bytes,row.sha,row.copy)
+            }
+            writer.finish()
+            return writer
+        }catch(e:Throwable){writer.close();throw e}
+    }
+    /** Independent final member/Reader verification resumes only for the
+     * identical whole output archive and exact ordered generated plan.
+     * Legacy-compatible inline source maps remain separate; this private
+     * progress index cannot itself publish or authorize any partial archive. */
+    private fun verifyGeneratedReading(c:Context,work:File,sourceSha:String,archiveSha:String,terms:String,
+                                       revision:String,result:File,total:Int,readerCount:Int,
+                                       member:(Int)->GeneratedMember,writer:NexusEpubZipWriter?,stop:()->Boolean,
+                                       inspect:(NexusZipExtraction.PagedSession,NexusZipExtraction.PagedEntry,String)->Unit={_,_,_->},
+                                       reader:(NexusEnglishMemberProofs.Stage,Long)->Unit):String{
+        val outputSha=hash(result,stop)
+        NexusEnglishMemberProofs.Stage(c,work,sourceSha,archiveSha,outputSha,result.length(),terms,
+            revision,total,readerCount,stop).use{stage->
+            val deadline=SystemClock.elapsedRealtime()+180_000L
+            NexusZipExtraction.openPaged(c,result){stop()}.use{archive->
+                if(archive.roster.fileCount()!=total)throw Incomplete("Generated reading archive member inventory changed")
+                fun checkAll(proofs:NexusEpubZipWriter.GeneratedProofs?){
+                    for(i in 0 until total){
+                        active(stop);val expected=member(i)
+                        proofs?.member(i,expected.name,expected.bytes,expected.sha)
+                        val entry=(if(writer!=null)archive.roster.file(i) else archive.roster.find(expected.name))
+                            ?:throw Incomplete("Original reading member missing")
+                        if(entry.originalPath()!=expected.name||entry.length()!=expected.bytes)
+                            throw Incomplete("Generated reading archive member order or bytes changed")
+                        if(expected.name=="mimetype"&&(i!=0||entry.method()!=ZipEntry.STORED))
+                            throw Incomplete("Generated EPUB mimetype is not the first stored member")
+                        val row=map(expected.name,expected.sha,expected.bytes,expected.name,expected.sha,expected.bytes)
+                        if(stage.member(i)?.let{p.canonical(it)==p.canonical(row)}==true)continue
+                        if(SystemClock.elapsedRealtime()>=deadline)throw Pending("Reading archive verification will resume at its next member")
+                        if(archive.proveOne(entry){stop()}!=expected.sha)
+                            throw Incomplete("Independently reopened reading member differs from its sealed output")
+                        inspect(archive,entry,expected.sha)
+                        stage.rememberMember(i,row)
+                    }
+                    proofs?.finish()
+                }
+                if(writer!=null)writer.generatedProofs().use{checkAll(it)}else checkAll(null)
+            }
+            reader(stage,deadline)
+            stage.completeDigest()
+        }
+        if(hash(result,stop)!=outputSha)throw Incomplete("Generated reading archive changed during independent verification")
+        return outputSha
     }
     private fun plainText(c:Context,source:File,work:File,sourceSha:String,declared:String?,
                           terms:NexusLoreStore.Snapshot,stop:()->Boolean):Edition{
@@ -2120,45 +2242,80 @@ internal object NexusBookEnglishStaging {
                         .put("stats",passages.stats(before,beforeComparison,beforeNative,beforeApproved,beforeAuthority))
                         .also{save(checkpoint,it)}
                 }
-                latinSeen=latinSeen||row.getBoolean("latin");maps.put(row.getJSONObject("map"));sections=Math.incrementExact(sections)
+                latinSeen=latinSeen||row.getBoolean("latin");maps.put(JSONObject(row.getJSONObject("map").toString()).put("latin",row.getBoolean("latin")));sections=Math.incrementExact(sections)
             }
             if(!latinSeen||sections==0)throw Incomplete("No readable English text was independently observed")
             if(!passages.languageReceipt().optBoolean("qualifiedSourceOrTargetAuthority"))
                 throw Incomplete("A source of unknown language cannot be presumed an English edition")
-            NexusDraftHandoff.archive(out,stop).use{dest->
-                fun add(name:String,data:String){
-                    dest.putNextEntry(NexusDraftHandoff.entry(name));dest.write(p.utf8(data));dest.closeEntry()
-                }
-                val mimeRaw=p.utf8(epub)
-                dest.putNextEntry(NexusDraftHandoff.entry("mimetype").apply{
-                    method=ZipEntry.STORED;size=mimeRaw.size.toLong();crc=CRC32().apply{update(mimeRaw)}.value
-                });dest.write(mimeRaw);dest.closeEntry()
-                add("META-INF/container.xml","<?xml version=\"1.0\"?><container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\"><rootfiles><rootfile full-path=\"EPUB/package.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>")
-                fun text(value:String){dest.write(p.utf8(value))}
-                dest.putNextEntry(NexusDraftHandoff.entry("EPUB/package.opf"))
-                text("<?xml version=\"1.0\"?><package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"id\"><metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:identifier id=\"id\">urn:sha256:"+sourceSha+"</dc:identifier><dc:title>"+xml(title)+"</dc:title><dc:language>en</dc:language><meta property=\"dcterms:modified\">"+xml(created)+"</meta></metadata><manifest><item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/>")
-                for(i in 0 until sections){active(stop);text("<item id=\"s"+i+"\" href=\"section-"+i+".xhtml\" media-type=\"application/xhtml+xml\"/>")}
-                text("</manifest><spine>")
-                for(i in 0 until sections){active(stop);text("<itemref idref=\"s"+i+"\"/>")}
-                text("</spine></package>");dest.closeEntry()
-                dest.putNextEntry(NexusDraftHandoff.entry("EPUB/nav.xhtml"))
-                text("<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\"><head><title>Contents</title></head><body><nav epub:type=\"toc\"><ol>")
-                for(i in 0 until sections){active(stop);text("<li><a href=\"section-"+i+".xhtml\">Section "+(i+1)+"</a></li>")}
-                text("</ol></nav></body></html>");dest.closeEntry()
-                for(i in 0 until sections){
-                    active(stop);val path="EPUB/section-"+i+".xhtml"
-                    dest.putNextEntry(NexusDraftHandoff.entry(path))
-                    NexusTranslationCheckpoint.copy(work,NexusTranslationCheckpoint.Identity(sourceSha,POLICY+":"+terms.policy,i,path),dest,stop)
-                    dest.closeEntry()
+            // The actual large manifest/navigation are separately streamed
+            // and sealed before the ZIP writer; no giant metadata string.
+            fun metadata(name:String,emit:(Writer)->Unit):File{
+                val file=File(work,name);val atomic=android.util.AtomicFile(file)
+                val raw=atomic.startWrite()
+                try{
+                    val guarded=object:FilterOutputStream(raw){
+                        var remaining=NexusPhoneBudget.spendable(work)
+                        override fun write(bytes:ByteArray,offset:Int,count:Int){active(stop);if(count>remaining)throw Pending("Waiting for private English navigation storage");out.write(bytes,offset,count);remaining-=count}
+                        override fun write(value:Int)=write(byteArrayOf(value.toByte()),0,1)
+                    }
+                    val output=OutputStreamWriter(guarded,Charsets.UTF_8).buffered();emit(output);output.flush()
+                    atomic.finishWrite(raw)
+                }catch(e:Throwable){atomic.failWrite(raw);throw e}
+                return file
+            }
+            val packageFile=metadata("plain-reading-package.opf"){w->
+                w.write("<?xml version=\"1.0\"?><package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"id\"><metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:identifier id=\"id\">urn:sha256:"+sourceSha+"</dc:identifier><dc:title>"+xml(title)+"</dc:title><dc:language>en</dc:language><meta property=\"dcterms:modified\">"+xml(created)+"</meta></metadata><manifest><item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/>")
+                for(i in 0 until sections){active(stop);w.write("<item id=\"s"+i+"\" href=\"section-"+i+".xhtml\" media-type=\"application/xhtml+xml\"/>")}
+                w.write("</manifest><spine>")
+                for(i in 0 until sections){active(stop);w.write("<itemref idref=\"s"+i+"\"/>")}
+                w.write("</spine></package>")
+            }
+            val navFile=metadata("plain-reading-nav.xhtml"){w->
+                w.write("<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\"><head><title>Contents</title></head><body><nav epub:type=\"toc\"><ol>")
+                for(i in 0 until sections){active(stop);w.write("<li><a href=\"section-"+i+".xhtml\">Section "+(i+1)+"</a></li>")}
+                w.write("</ol></nav></body></html>")
+            }
+            val header=listOf(generatedBytes("mimetype",epub),
+                generatedBytes("META-INF/container.xml","<?xml version=\"1.0\"?><container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\"><rootfiles><rootfile full-path=\"EPUB/package.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>"),
+                generatedFile("EPUB/package.opf",packageFile,stop),generatedFile("EPUB/nav.xhtml",navFile,stop))
+            val total=Math.addExact(sections,header.size)
+            fun member(index:Int):GeneratedMember{
+                if(index<header.size)return header[index]
+                val section=index-header.size;val row=maps.getJSONObject(section);val name=row.getString("outputPath")
+                val id=NexusTranslationCheckpoint.Identity(sourceSha,POLICY+":"+terms.policy,section,name)
+                return GeneratedMember(name,row.getLong("outputBytes"),row.getString("outputSha256")){target->
+                    NexusTranslationCheckpoint.copy(work,id,target,stop)
                 }
             }
-            if(verifyEnglishEpub(c,out,stop)!=sections)throw Incomplete("The converted text reading order is incomplete")
-            val candidates=NexusZipExtraction.open(out){stop()}.use{it.plan.files.associateBy{row->row.originalPath}}
-            ZipFile(out).use{zip->for(i in 0 until maps.length()){
-                active(stop);val row=maps.getJSONObject(i);val e=checkNotNull(candidates[row.getString("outputPath")])
-                if(e.length!=row.getLong("outputBytes")||memberHash(zip,e,stop)!=row.getString("outputSha256"))
-                    throw Incomplete("A complete converted text section failed exact readback")
-            }}
+            val revision=POLICY+":plain-generated-zip64/1:"+terms.policy+":"+generatedPlan(total,::member,stop)
+            assembleGenerated(work,sourceSha,revision,total,::member,stop).use{writer->
+                try{
+                    verifyGeneratedReading(c,work,sourceSha,sourceSha,terms.policy,revision,writer.file,total,sections,::member,writer,stop,
+                        inspect={archive,entry,sha->
+                            if(entry.originalPath().substringAfterLast('.') in setOf("opf","xhtml"))
+                                exactEpubInput(archive,entry,sha,stop).use{streamedEnglish(it,entry.originalPath(),stop)}
+                        }){stage,deadline->
+                        BookArchive(c,Uri.fromFile(writer.file),true).use{reader->
+                            if(reader.chapterCount()!=sections)throw Incomplete("Generated text reading spine coverage changed")
+                            for(i in 0 until sections){
+                                active(stop);val expected=member(i+header.size);val title=reader.chapterTitle(i)
+                                if(reader.chapterMember(i)!=expected.name||reader.chapterBytes(i)!=expected.bytes||title!="Section "+(i+1))
+                                    throw Incomplete("Generated text reading order or chapter extent changed")
+                                val latinExpected=maps.getJSONObject(i).getBoolean("latin")
+                                val proof=JSONObject().put("member",expected.name).put("title",title).put("bytes",expected.bytes).put("latin",latinExpected)
+                                if(stage.reader(i,proof))continue
+                                if(SystemClock.elapsedRealtime()>=deadline)throw Pending("Generated text Reader verification will resume at its next section")
+                                val count=reader.chapterStream(i).use{streamedEnglish(it,expected.name,stop)}
+                                if((count>0)!=latinExpected)throw Incomplete("Generated text Reader changed the actual English wording coverage")
+                                stage.rememberReader(i,proof)
+                            }
+                        }
+                    }
+                    writer.promote(out)
+                }catch(e:InterruptedIOException){throw e}
+                catch(e:InterruptedException){throw e}
+                catch(e:Exception){writer.discard();throw e}
+            }
             return Edition(out,sections,maps,passages.models,passages.languages,passages.comparisons,passages.translations,true,languageAuthority=passages.languageReceipt())
         }
     }

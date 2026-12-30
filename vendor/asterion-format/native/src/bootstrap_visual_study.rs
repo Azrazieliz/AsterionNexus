@@ -2247,6 +2247,39 @@ impl NativeSession{
         drop(paged_writing);
         if let Some((_,sources))=held_sources{for source in sources{chunks.extend(source.pages);}}
         result["chunks"]=Value::Array(chunks);
+        if motion_stage.is_some()&&q.get("motionHostHeapBytes").is_some(){
+            // A paged capture's Java source roster is small, but current
+            // signed program records and host comparison parse are still
+            // data dependent. Measure their real encoded response size
+            // without allocating another serialized copy, before JNI can
+            // allocate the String or the host enters structured parsing.
+            use std::io::{self,Write};
+            struct Extent(u64);
+            impl Write for Extent{
+                fn write(&mut self,bytes:&[u8])->io::Result<usize>{
+                    self.0=self.0.checked_add(bytes.len()as u64).ok_or_else(||io::Error::other("Motion host response extent"))?;
+                    Ok(bytes.len())
+                }
+                fn flush(&mut self)->io::Result<()>{Ok(())}
+            }
+            let heap=q["motionHostHeapBytes"].as_u64().filter(|v|*v>0).ok_or("E_RESOURCE_EXHAUSTED: Motion host heap grant")?;
+            let mut wire=Extent(0);serde_json::to_writer(&mut wire,&result)?;
+            let report=result["comparison"]["motionReport"]["bytes"].as_u64().ok_or("E_INTEGRITY: exact Motion report extent")?;
+            let candidate=wire.0.checked_add(65536).ok_or("E_LIMIT: Motion host envelope")?;
+            let needed=candidate.checked_mul(24).and_then(|v|v.checked_add(report.checked_mul(16)?)).ok_or("E_LIMIT: Motion host working set")?;
+            let abi=64u64<<20;
+            if candidate>abi||needed>heap{
+                let count=input.len()as u128;
+                // Advisory retry extent is derived from the actual failed
+                // candidate/report cost. It is not output permission or
+                // a claim that a shortened source is a complete action.
+                let estimate=((count*(heap as u128)/(needed.max(1)as u128)).min(count*(abi as u128)/(candidate.max(1)as u128))*3/4)
+                    .min(count.saturating_sub(1));
+                let prefix=if estimate>=4{estimate}else{0};
+                return Err(format!("E_RESOURCE_EXHAUSTED: complete Motion host materialization candidateBytes={} reportBytes={} requiredHeap={} grantedHeap={} suggestedPrefix={}",
+                    candidate,report,needed,heap,prefix).into())
+            }
+        }
         b.output(&result)?;Ok(result)
     }
 }

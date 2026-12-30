@@ -20,7 +20,7 @@ internal object NexusAuthoredBookEdition {
     data class Edition(val sha:String,val bytes:Long,val parts:List<Part>)
     private fun hex(hash:ByteArray)=hash.joinToString(""){(it.toInt() and 255).toString(16).padStart(2,'0')}
     private fun hash(raw:ByteArray)=hex(MessageDigest.getInstance("SHA-256").digest(raw))
-    private fun xml(text:String)=buildString{
+    internal fun xml(text:String)=buildString{
         text.codePoints().forEachOrdered{cp->
             when(cp){
                 38->append("&amp;");60->append("&lt;");62->append("&gt;");34->append("&quot;");39->append("&apos;")

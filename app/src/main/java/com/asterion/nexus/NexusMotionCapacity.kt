@@ -14,6 +14,13 @@ internal object NexusMotionCapacity {
     private const val INTERVAL = 18L*17*17*25*18
     private const val NATIVE_FRAME = FRAME*10 + MASK_FIELDS*16384
     private const val JAVA_FRAME = FRAME*16 + MASK_FIELDS*32768
+    // The original-raster transport holds only frame URI/digest/clock
+    // descriptors during capture; its previews and full rasters are on
+    // disk. Reserve a conservative 8 KiB per descriptor for the ordinary
+    // pending journal, proof/URI lists and temporary JSON copies. The
+    // actual native candidate and full report are separately measured
+    // before JNI returns them (including their live host parse costs).
+    private const val JAVA_PAGED_SOURCE = 8L shl 10
     private const val REFUSAL="The complete Motion study exceeds the current allowance. Free memory or storage, or review File Creator limits. No frames were skipped."
 
     private fun freeHeap():Long{
@@ -27,7 +34,7 @@ internal object NexusMotionCapacity {
         // timeline arrays and native fields stay live through the handoff.
         val room=(native.coerceAtLeast(0)-(12L shl 20)).coerceAtLeast(0)
         val payload=FRAME*2
-        return minOf(heap/JAVA_FRAME,room/NATIVE_FRAME,work/INTERVAL+1,
+        return minOf(heap/(if(paged)JAVA_PAGED_SOURCE else JAVA_FRAME),room/NATIVE_FRAME,work/INTERVAL+1,
             reads/payload,output/payload,storage/payload,if(paged)Long.MAX_VALUE else WIRE/(FRAME*8)).coerceAtLeast(0)
     }
 
@@ -43,6 +50,11 @@ internal object NexusMotionCapacity {
               originalRaster:Boolean=false){
         require(frames>=4){"Select four or more consecutive frames"}
         require(frames<=available(c,admission,signal,originalRaster)){REFUSAL}
+    }
+
+    fun hostHeapGrant(signal:CancellationSignal):Long{
+        signal.throwIfCanceled()
+        return freeHeap().also{require(it>0){REFUSAL}}
     }
 
     fun beforeParse(raw:String,signal:CancellationSignal){

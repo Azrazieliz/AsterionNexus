@@ -964,6 +964,7 @@ internal object NexusVisualKnowledge {
                 .put("parents",JSONArray()).put("motionRegions",regions)
                 .put("motionTransport",NexusOriginalMotionRasters.TRANSPORT)
                 .put("motionOriginalStage",held.witness()).put("motionRoster",held.roster())
+                .put("motionHostHeapBytes",NexusMotionCapacity.hostHeapGrant(signal))
             if(creator.kind=="integrated"&&prior==null&&signedCreator==null)
                 request.put("motionAcquiredInterpretationPolicy","original-raster-windows/1").put("motionCycleEvidencePolicy","exact-local-seam/1")
                     .put("motionAdaptiveCoordinationPolicy","measured-relative-flow/1")

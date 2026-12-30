@@ -165,9 +165,13 @@ internal object NexusEnglishMemberProofs {
             val raw=p.canonical(row);room(raw)
             checkNotNull(db).execSQL("INSERT OR REPLACE INTO reader(ordinal,proof,checksum) VALUES(?,?,?)",arrayOf(ordinal,raw,rowChecksum(bindingDigest,"reader",ordinal,raw)))
         }
+        /** Inline legacy-compatible certificates can independently verify
+         * complete coverage without publishing a redundant second index.
+         * Every row still undergoes exact binding/checksum/ordinal validation. */
+        fun completeDigest():String=hashRows(checkNotNull(db),binding,stop)
         fun seal():JSONObject{
             active(stop)
-            val digest=hashRows(checkNotNull(db),binding,stop)
+            val digest=completeDigest()
             val index=descriptor(binding,digest)
             close()
             val destination=file(c,digest)

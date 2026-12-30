@@ -63,8 +63,9 @@ internal object NexusWritingLibrary {
         // books are delivered as reader editions only when the exact work is finished.
         val work=NexusOriginalInitiative.manuscriptWork(c,saved,native)
         val autonomous=work!=null
+        fun bookWork()=File(root(c),saved.id+".book-work").also{require(it.canonicalFile==it)}
         if(work!=null&&NexusOriginalInitiative.manuscriptWithdrawn(c,work)){
-            File(root(c),saved.id+".epub.part").delete();file(c,value.id).delete();return null
+            File(root(c),saved.id+".epub.part").delete();bookWork().deleteRecursively();file(c,value.id).delete();return null
         }
         if(work!=null&&(!native.getBoolean("complete")||!NexusOriginalInitiative.manuscriptSelected(c,work,saved.sha))){
             // Exact draft or candidate remains retained in Writer. The
@@ -94,9 +95,11 @@ internal object NexusWritingLibrary {
                 require(prior.getString("source")==saved.sha&&prior.getString("index")==p.digest(index)&&
                     prior.getString("sha")==already.sha256&&prior.getLong("bytes")==already.length&&
                     already.mime=="application/epub+zip"&&registry.retainedOutput(already))
-                stage.delete();already
+                stage.delete();bookWork().deleteRecursively();already
             }else{
                 var verified=false
+                val legacy=prior!=null&&!prior.has("format")
+                if(prior?.has("format")==true)require(prior.getString("format")==NexusAuthoredEpubAssembly.FORMAT)
                 try{
                     val proof=if(prior!=null&&prior.getString("source")==saved.sha&&prior.getString("index")==p.digest(index)&&stage.isFile&&
                         NexusOriginalStore.matches(stage,prior.getLong("bytes"),prior.getString("sha")){signal.throwIfCanceled()}){
@@ -104,14 +107,27 @@ internal object NexusWritingLibrary {
                         // the ordinary Reader. Reuse it after interrupted ingest.
                         prior
                     }else{
-                        val edition=NexusAuthoredBookEdition.build(source,stage,chapters,title,saved.sha,saved.created,
-                            com.openlocal.office.core.BookArchive.PREFERRED_CHAPTER_SECTION_BYTES,{NexusPhoneBudget.spendable(root(c))},signal::throwIfCanceled)
-                        com.openlocal.office.core.BookArchive(c,Uri.fromFile(stage),true,null,
-                            com.openlocal.office.core.BookArchive.DescriptorSource{android.os.ParcelFileDescriptor.open(stage,android.os.ParcelFileDescriptor.MODE_READ_ONLY)}).use{book->
+                        // Historical signed EPUBs retain their exact old
+                        // encoding. New work uses the shared resumable ZIP64
+                        // writer and streamed OPF/NAV, with independently
+                        // authenticated actual members before Reader admission.
+                        val capacity=com.openlocal.office.core.BookArchive.PREFERRED_CHAPTER_SECTION_BYTES
+                        val built=if(legacy)NexusAuthoredEpubAssembly.Candidate(stage,
+                            NexusAuthoredBookEdition.build(source,stage,chapters,title,saved.sha,saved.created,capacity,
+                                {NexusPhoneBudget.spendable(root(c))},signal::throwIfCanceled))
+                        else NexusAuthoredEpubAssembly.build(c,source,bookWork(),stage,chapters,title,saved.sha,saved.created,
+                            capacity,{signal.isCanceled||Thread.currentThread().isInterrupted},signal::throwIfCanceled)
+                        val edition=built.edition
+                        com.openlocal.office.core.BookArchive(c,Uri.fromFile(built.file),true,null,
+                            com.openlocal.office.core.BookArchive.DescriptorSource{android.os.ParcelFileDescriptor.open(built.file,android.os.ParcelFileDescriptor.MODE_READ_ONLY)}).use{book->
                             require(book.chapterCount()==edition.parts.size)
                             edition.parts.forEachIndexed{i,part->signal.throwIfCanceled();require(book.chapterMember(i)==part.path);book.chapter(i)}
                         }
+                        signal.throwIfCanceled()
+                        if(built.file!=stage)java.nio.file.Files.move(built.file.toPath(),stage.toPath(),
+                            java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING)
                         val next=JSONObject().put("source",saved.sha).put("index",p.digest(index)).put("sha",edition.sha).put("bytes",edition.bytes)
+                            .apply{if(!legacy)put("format",NexusAuthoredEpubAssembly.FORMAT)}
                         if(prior!=null)require(p.same(prior,next))else NexusPhoneReview.save(mark,next)
                         next
                     }
@@ -124,11 +140,12 @@ internal object NexusWritingLibrary {
                         registry.ingest(checked,name+"-"+saved.sha.take(12)+".epub","application/epub+zip",KIND,"device",key,bytes,sha)
                     }
                     require(retained.sha256==sha&&retained.length==bytes&&registry.retainedOutput(retained))
-                    stage.delete();retained
+                    stage.delete();bookWork().deleteRecursively();retained
                 }finally{
-                    // Only a fully verified, recoverable temporary edition
-                    // survives interrupted ingestion, never an offline mirror.
-                    if(!verified)stage.delete()
+                    // Legacy output has no incremental authoring journal.
+                    // New private ZIP work is retained only as a recoverable
+                    // pending publication, not a library or offline edition.
+                    if(!verified&&legacy)stage.delete()
                 }
             }
         }else registry.findSourceIdentity(KIND,"device",key)?:source.inputStream().use{stream->
