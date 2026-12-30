@@ -168,7 +168,13 @@ internal object NexusFilamentPreview{
         val uri=FgTeraboxDocumentsProvider.uriForAccountSelection(scope,selection)
         val existing=com.openlocal.office.core.FgModelPreviewDependencies.cached(c,scope,path,id,size,modified,md5)
         if(existing!=null){
-            FgDerivedPreviewCache.loadCached(c,existing)?.let{return it}
+            // A whole unchanged model and its unchanged relative resources
+            // can move together. Persist their new exact roster before using
+            // the old durable rendered pixels, without opening originals.
+            com.openlocal.office.core.FgTeraboxSearchIndex(c,client,scope,null).use{index->
+                if(index.rebindModelPreview(path,id,size,modified,md5,existing))
+                    FgDerivedPreviewCache.loadCached(c,existing)?.let{return it}
+            }
         }
         FgDerivedPreviewCache.loadCached(c,key)?.let{return it}
         client.requireScope(scope);selection.requireDetails(client.selectedFileMetadata(path))

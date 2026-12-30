@@ -49,6 +49,7 @@ internal object NexusArtworkParentDetail {
         return root
     }
     fun clearFine(dir:File){
+        NexusArtworkPagedLattice.clear(dir)
         dir.listFiles().orEmpty().filter{it.name.matches(Regex("$FINE_PREFIX[0-9a-f]{64}"))}.forEach{root->
             if(root.canonicalFile==root.absoluteFile&&root.isDirectory){
                 root.listFiles().orEmpty().forEach{if(it.canonicalFile==it.absoluteFile&&it.isFile)it.delete()}
@@ -140,20 +141,38 @@ internal object NexusArtworkParentDetail {
         val key=p.digest(scope)
         val planFile=AtomicFile(File(dir,"artwork-parent-detail-plan.signed"))
         val previous=NexusPhoneReview.load(planFile)?.takeIf{it.optString("key")==key}
-        previous?.let{require(p.same(it.getJSONObject("scope"),scope)&&it.getString("route") in setOf("shared","ordinary"))}
+        previous?.let{require(p.same(it.getJSONObject("scope"),scope)&&it.getString("route") in setOf("shared","paged","ordinary"))}
         if(previous?.optString("route")=="ordinary")return null
-        fun saveRoute(route:String){
-            NexusPhoneReview.save(planFile,JSONObject().put("key",key).put("scope",scope).put("route",route))
+        fun saveRoute(route:String,complete:Boolean=false){
+            NexusPhoneReview.save(planFile,JSONObject().put("key",key).put("scope",scope).put("route",route)
+                .also{if(route=="paged")it.put("complete",complete)})
         }
         val vm=Runtime.getRuntime();val available=vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())
-        val memory=detail.count.toLong()*32+base.count.toLong()*12+detail.nativeCount.toLong()*72+base.nativeCount.toLong()*24+tw.toLong()*th*16+(2L shl 20)
-        val disk=detail.count.toLong()*8+base.count.toLong()*8+base.tiles.size.toLong()*(base.nativeCount.toLong()*4+32)+8192
+        val nativeWindowMemory=detail.nativeCount.toLong()*72+base.nativeCount.toLong()*24+tw.toLong()*th*16+(2L shl 20)
+        val memory=detail.count.toLong()*32+base.count.toLong()*12+nativeWindowMemory
+        val sourceCache=base.tiles.size.toLong()*(base.nativeCount.toLong()*4+NexusCanvasWindowJournal.OVERHEAD)
+        val disk=detail.count.toLong()*8+base.count.toLong()*8+sourceCache+8192
         val wireAllowance=maxOf(detail.nativeCount.toLong()*8+base.nativeCount.toLong()*8+p.utf8(construction.toString()).size,
             detail.nativeCount.toLong()*8+tw.toLong()*th*8)+131072L
-        if(memory>available/3||disk>NexusPhoneBudget.spendable(dir)||wireAllowance>jniBytes){
-            if(previous?.optString("route")=="shared")throw NexusResidentBudget.MemoryPressure()
-            saveRoute("ordinary");return null
+        val residentFits=memory<=available/3&&disk<=NexusPhoneBudget.spendable(dir)&&wireAllowance<=jniBytes
+        val pagedPath=File(dir,"artwork-parent-detail-paged-$key")
+        val pagedDisk=try{Math.addExact(NexusArtworkPagedLattice.disk(base,detail),sourceCache)}catch(_:ArithmeticException){Long.MAX_VALUE}
+        val pagedFree=try{Math.addExact(NexusPhoneBudget.spendable(dir),NexusArtworkPagedLattice.allocated(pagedPath))}catch(_:ArithmeticException){0L}
+        val pagedFits=nativeWindowMemory+(1L shl 20)<=available/3&&pagedDisk<=pagedFree&&wireAllowance<=jniBytes
+        // Keep existing retained routes authoritative. A new large canvas
+        // can take the same global solver with a bounded disk workspace
+        // instead of permanently dropping to independent tile refinement.
+        val selectedRoute=previous?.getString("route")?:when{
+            residentFits->"shared"
+            pagedFits->"paged"
+            else->{saveRoute("ordinary");return null}
         }
+        if(selectedRoute=="shared"&&!residentFits||selectedRoute=="paged"&&!pagedFits)throw NexusResidentBudget.MemoryPressure()
+        val paged=selectedRoute=="paged"
+        val pagedRoot=if(paged)NexusArtworkPagedLattice.directory(dir,key)else null
+        // Reserve the exact paged route before native work. Cancellation
+        // or resource pressure never translates into ordinary fallback.
+        if(paged&&previous==null)saveRoute("paged")
         val baseFile=File(dir,"artwork-parent-detail-base.bin");val baseKey=p.digest("$key/actual-parent-latent")
         val detailFile=File(dir,"artwork-parent-detail-field.bin")
         val cache=File(dir,"artwork-parent-detail-source-tiles-$baseKey.bin")
@@ -183,18 +202,15 @@ internal object NexusArtworkParentDetail {
         try{
             RandomAccessFile(parent,"r").use{input->
                 var encoded=0L
-                val stored=NexusArtworkLattice.read(baseFile,baseKey,base,0)
-                val baseState=stored?.values?:run{
-                    progress("Texturifier · encoding the actual full-resolution parent once")
-                    val values=RandomAccessFile(cache,"rw").use{backing->
-                        val cacheLimit=base.tiles.size.toLong()*(base.nativeCount.toLong()*4+32)
+                data class Access(val sha:String,val slice:(NexusArtworkLattice.Tile)->FloatArray)
+                fun <T> sourceWindows(render:((NexusArtworkLattice.Tile)->FloatArray)->T):T{
+                    require(cache.canonicalFile==cache.absoluteFile&&(!cache.exists()||
+                        cache.isFile&&android.system.Os.lstat(cache.path).st_nlink.toLong()==1L))
+                    return RandomAccessFile(cache,"rw").use{backing->
                         val journal=NexusCanvasWindowJournal(backing,Math.multiplyExact(base.nativeCount,4),baseKey,signal::throwIfCanceled){i->
-                            require(i<base.tiles.size.toLong()&&backing.length()<=cacheLimit)
+                            require(i<base.tiles.size.toLong()&&backing.length()<=sourceCache)
                         }
-                        // Zero initial state is never passed to the source
-                        // encoder. field's weighted partition reconciles
-                        // actual source features on the common cell grid.
-                        NexusArtworkLattice.field(base,FloatArray(base.count),0f,signal::throwIfCanceled){at,_,_->
+                        render{at->
                             val rgba=tile(input,width,height,at.x*base.px,at.y*base.py,tw,th,signal::throwIfCanceled)
                             val sha=hash(rgba)
                             val q=baseRequest(at,"encode").put("rgba",wire(rgba))
@@ -207,19 +223,32 @@ internal object NexusArtworkParentDetail {
                             readFloats(data,base.nativeCount)
                         }
                     }
-                    NexusArtworkLattice.save(baseFile,baseKey,NexusArtworkLattice.State(0,values));cache.delete()
-                    values
                 }
-                val baseDigest=NexusArtworkLattice.digest(baseState)
+                val baseAccess=if(paged){
+                    progress("Texturifier · encoding the actual full-resolution parent into a paged lattice")
+                    val saved=sourceWindows{encode->NexusArtworkPagedLattice.base(checkNotNull(pagedRoot),baseKey,base,signal::throwIfCanceled,encode)}
+                    cache.delete()
+                    Access(saved.sha){at->saved.slice(at,signal::throwIfCanceled)}
+                }else{
+                    val stored=NexusArtworkLattice.read(baseFile,baseKey,base,0)
+                    val baseState=stored?.values?:run{
+                        progress("Texturifier · encoding the actual full-resolution parent once")
+                        // The shared weighted partition reconciles actual
+                        // original encoder features on the same cell grid.
+                        val values=sourceWindows{encode->
+                            NexusArtworkLattice.field(base,FloatArray(base.count),0f,signal::throwIfCanceled){at,_,_->encode(at)}
+                        }
+                        NexusArtworkLattice.save(baseFile,baseKey,NexusArtworkLattice.State(0,values));cache.delete()
+                        values
+                    }
+                    Access(NexusArtworkLattice.digest(baseState)){at->base.slice(baseState,at)}
+                }
+                val baseDigest=baseAccess.sha
                 val detailKey=p.digest("$key/$baseDigest")
-                val state=NexusArtworkLattice.read(detailFile,detailKey,detail,steps)
-                    ?:NexusArtworkLattice.State(0,NexusArtworkLattice.noise(detail,p.digest("$seed/$SCHEMA/$parentSha"),signal::throwIfCanceled))
+                val detailSeed=p.digest("$seed/$SCHEMA/$parentSha")
                 var velocityCalls=0L;var semanticCells=0L
-                val final=NexusArtworkLattice.solve(detail,steps,state,signal::throwIfCanceled,{checkpoint->
-                    NexusArtworkLattice.save(detailFile,detailKey,checkpoint)
-                    progress("Texturifier · coherent fine appearance "+checkpoint.step+"/"+steps)
-                }){at,values,time->
-                    val baseWire=NexusArtworkLattice.wire(base.slice(baseState,at))
+                fun prepareVelocity(at:NexusArtworkLattice.Tile,values:FloatArray,time:Float):NexusArtworkPagedLattice.Request{
+                    val baseWire=NexusArtworkLattice.wire(baseAccess.slice(at))
                     val detailWire=NexusArtworkLattice.wire(values)
                     val q=baseRequest(at,"velocity").put("instruction","Original artwork fine detail")
                         .put("artworkConstruction",construction)
@@ -228,15 +257,32 @@ internal object NexusArtworkParentDetail {
                         .put("artworkSharedDetail",JSONObject().put("schema",SHARED).put("kind","velocity")
                             .put("shape",shape).put("state",detailWire).put("time",time.toDouble()))
                     q.getJSONObject("artworkParentDetail").put("baseLatticeSha256",baseDigest)
-                    val (answer,binding)=call(q,at,"velocity");val proof=answer.getJSONObject("artworkSharedDetail")
-                    require(binding.getString("baseLatticeSha256")==baseDigest&&proof.getString("schema")==SHARED&&proof.getString("kind")=="velocity"&&
-                        proof.getDouble("time").toFloat()==time&&p.canonical(proof.getJSONArray("shape"))==p.canonical(shape)&&
-                        proof.getString("inputWireSha256")==p.digest(detailWire)&&proof.getString("latentWireSha256")==p.digest(baseWire)&&
-                        p.canonical(proof.getJSONArray("globalCell"))==p.canonical(JSONArray(listOf(at.x,at.y))))
-                    velocityCalls++;semanticCells=Math.addExact(semanticCells,proof.getLong("semanticContextCells"))
-                    NexusArtworkLattice.parse(proof.getString("velocity"),detail.nativeCount)
+                    // Exact request bytes (including all serving controls)
+                    // bind reused native half-step windows.
+                    return NexusArtworkPagedLattice.Request(q.toString()){
+                        val (answer,binding)=call(q,at,"velocity");val proof=answer.getJSONObject("artworkSharedDetail")
+                        require(binding.getString("baseLatticeSha256")==baseDigest&&proof.getString("schema")==SHARED&&proof.getString("kind")=="velocity"&&
+                            proof.getDouble("time").toFloat()==time&&p.canonical(proof.getJSONArray("shape"))==p.canonical(shape)&&
+                            proof.getString("inputWireSha256")==p.digest(detailWire)&&proof.getString("latentWireSha256")==p.digest(baseWire)&&
+                            p.canonical(proof.getJSONArray("globalCell"))==p.canonical(JSONArray(listOf(at.x,at.y))))
+                        velocityCalls++;semanticCells=Math.addExact(semanticCells,proof.getLong("semanticContextCells"))
+                        NexusArtworkLattice.parse(proof.getString("velocity"),detail.nativeCount)
+                    }
                 }
-                val fieldDigest=NexusArtworkLattice.digest(final.values)
+                val finalAccess=if(paged){
+                    val solved=NexusArtworkPagedLattice.solve(checkNotNull(pagedRoot),detailKey,detail,steps,detailSeed,signal::throwIfCanceled,
+                        {step->progress("Texturifier · coherent paged fine appearance $step/$steps")},::prepareVelocity)
+                    Access(solved.sha){at->solved.slice(at,signal::throwIfCanceled)}
+                }else{
+                    val state=NexusArtworkLattice.read(detailFile,detailKey,detail,steps)
+                        ?:NexusArtworkLattice.State(0,NexusArtworkLattice.noise(detail,detailSeed,signal::throwIfCanceled))
+                    val final=NexusArtworkLattice.solve(detail,steps,state,signal::throwIfCanceled,{checkpoint->
+                        NexusArtworkLattice.save(detailFile,detailKey,checkpoint)
+                        progress("Texturifier · coherent fine appearance "+checkpoint.step+"/"+steps)
+                    }){at,values,time->prepareVelocity(at,values,time).evaluate()}
+                    Access(NexusArtworkLattice.digest(final.values)){at->detail.slice(final.values,at)}
+                }
+                val fieldDigest=finalAccess.sha
                 var compared=0L;var changed=0L;var previousY=-1;var previousRowEnd=0;var previousColumnEnd=0
                 progress("Texturifier · applying coherent learned detail to exact parent pixels")
                 RandomAccessFile(target,"rw").use{out->
@@ -246,7 +292,7 @@ internal object NexusArtworkParentDetail {
                         val x=at.x*base.px;val y=at.y*base.py
                         if(y!=previousY){if(previousY>=0)previousRowEnd=min(height,previousY+th);previousY=y;previousColumnEnd=0}
                         val rgba=tile(input,width,height,x,y,tw,th,signal::throwIfCanceled);val sha=hash(rgba)
-                        val detailWire=NexusArtworkLattice.wire(detail.slice(final.values,at))
+                        val detailWire=NexusArtworkLattice.wire(finalAccess.slice(at))
                         val q=baseRequest(at,"apply").put("rgba",wire(rgba))
                         q.getJSONObject("artworkParentDetail").put("sourceTileSha256",sha).put("baseLatticeSha256",baseDigest)
                             .put("fieldLatticeSha256",fieldDigest).put("detailState",detailWire)
@@ -270,16 +316,28 @@ internal object NexusArtworkParentDetail {
                 }
                 require(hashFile(parent,signal)==parentSha){"Exact detail parent raster changed during execution"}
                 val candidateSha=hashFile(target,signal)
-                if(previous==null)saveRoute("shared")
+                if(paged)saveRoute("paged",complete=true)
+                else if(previous==null)saveRoute("shared")
                 return JSONObject().put("schema",SCHEMA).put("parentRasterSha256",parentSha).put("candidateSha256",candidateSha).put("sourceParentVerified",true).put("baseLatticeSha256",baseDigest)
                     .put("fieldLatticeSha256",fieldDigest).put("visibleFrame",scope.getJSONArray("visibleFrame")).put("frame",scope.getJSONArray("frame"))
                     .put("originalSourceWindows",base.tiles.size).put("newEncodedWindowsThisRun",encoded).put("sharedVelocityCallsThisRun",velocityCalls)
                     .put("semanticCellObservationsThisRun",semanticCells).put("identicalOverlapSamples",compared).put("changedColorSamplesIncludingOverlap",changed)
                     .put("actualParentAlphaPreserved",true).put("baseCodecRedecoded",false).put("artisticAcceptance","unreviewed")
+                    .also{if(paged)it.put("latticeStorage",NexusArtworkPagedLattice.SCHEMA).put("exactImmutableHalfStepSnapshots",true)}
             }
         }catch(error:Exception){
             signal.throwIfCanceled()
             target.delete()
+            // A genuinely incompatible optional learned field may be
+            // declined before any completed shared result. Resource pressure
+            // and interruption never silently replace a paged trajectory.
+            if(paged){
+                if(previous?.optBoolean("complete")!=true&&error.message.orEmpty().contains("E_INCONCLUSIVE")){
+                    saveRoute("ordinary");NexusArtworkPagedLattice.release(checkNotNull(pagedRoot));cache.delete()
+                    return null
+                }
+                throw error
+            }
             if(previous?.optString("route")=="shared"||listOf("E_RESOURCE","E_BUDGET","E_INCONCLUSIVE","E_PENDING","E_UNAVAILABLE","memory","workspace","resident","allocation").none{error.message.orEmpty().contains(it)})throw error
             saveRoute("ordinary")
             return null

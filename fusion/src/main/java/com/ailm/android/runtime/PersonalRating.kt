@@ -12,4 +12,8 @@ object PersonalRating {
     @JvmStatic fun isScore(value:Int)=value in MIN..MAX
     @JvmStatic fun isInput(value:Int)=isScore(value)||value==UNRATED
     fun value(value:Int):Int?=value.takeIf(::isScore)
+    /** A clear is a real timestamped decision; null means no current decision. */
+    data class Decision(val score:Int,val observedAt:Long){
+        init{require(PersonalRating.isInput(score)&&observedAt>=0)}
+    }
 }

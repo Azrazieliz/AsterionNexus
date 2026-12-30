@@ -17,6 +17,7 @@ import com.asterion.nexus.NexusDownloadV11Contract.Receipt
 internal object NexusEpisodeRetirement {
     private val recovery=NexusDownloadV11RetirementRecovery
     private const val ENCODED_RETIREMENT_HELD="Re-encoded source retained: full audio/video content continuity has not been certified"
+    private const val REORDERED_RETIREMENT_HELD="Reordered video source retained: raw decode clock or complete audiovisual content has not been certified"
     private fun active(stop:()->Boolean){if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Episode retirement paused")}
     private fun root(c:Context)=File(c.noBackupFilesDir,"episode-source-retirement").canonicalFile.also{require(it.isDirectory||it.mkdirs()||it.isDirectory)}
     private fun file(c:Context,sha:String,location:Long)=AtomicFile(File(root(c),"$sha-$location.json")).also{require(NexusAssemblyRequest.HEX.matches(sha)&&location>0)}
@@ -89,20 +90,28 @@ internal object NexusEpisodeRetirement {
         val covered=if(encoded)NexusEpisodeRetirementProof.encodedComplete(facts,intervals,proof.optJSONArray("review_evidence")?:JSONArray(),proof.getBoolean("mute"))
             else NexusEpisodeRetirementProof.exactComplete(facts,intervals,NexusEpisodeRetirementProof.repeats(proof.optJSONArray("exact_repeat_proofs")?:JSONArray()))
         if(!covered)return false
-        // The encoded EDL and representative decode alone are never a
-        // retirement credential. Only the narrow complete exact-content
-        // subset can independently qualify; unsupported, lossy or ambiguous
-        // results remain usable exports with their selected sources held.
-        val encodedFidelity=if(encoded&&facts.all{it.allTracks})try{
-            NexusEpisodeEncodedContent.certify(sources.map{it.first},intervals,NexusVideoInputs.file(c,item),item,digest){Thread.currentThread().isInterrupted}
+        // Reordered MP4 packet readback establishes exact extractor-visible
+        // payloads and presentation clocks but not hidden decode timing.
+        // For this newly admitted route require both the independent raw
+        // unedited BMFF clock and complete decoded A/V proof. Old monotonic
+        // exact remux and encoded policies retain their established meaning.
+        val reordered=!encoded&&proof.optLong("reordered_video_packets",0L)>0
+        val requiresFidelity=encoded||reordered
+        val rawClock=!reordered||NexusEpisodeBmffClock.certified(proof)
+        val fidelitySpans=if(reordered)intervals.map{span->
+            if(span.until==null)span.copy(until=facts.single{it.sha==span.sha}.durationUs)else span
+        }else intervals
+        val encodedFidelity=if(requiresFidelity&&rawClock&&facts.all{it.allTracks})try{
+            NexusEpisodeEncodedContent.certify(sources.map{it.first},fidelitySpans,NexusVideoInputs.file(c,item),item,digest){Thread.currentThread().isInterrupted}
         }catch(e:InterruptedIOException){throw e}catch(e:Exception){null}else null
         val certificate=if(encodedFidelity!=null)encodedCertificate(item.sha256,item.locationId,digest,encodedFidelity)
             else NexusAssemblyRequest.digest(("episode-retirement/1:"+item.sha256+":"+item.locationId+":"+digest).toByteArray())
         val entries=JSONArray()
         for(i in sources.indices){
             val (source,remote)=sources[i];val fact=facts[i];val spans=intervals.filter{it.sha==source.item.sha256}
+            val durableSpans=if(reordered)fidelitySpans.filter{it.sha==fact.sha}else spans
             val entry=JSONObject().put("sha",source.item.sha256).put("location",source.item.locationId).put("name",source.item.displayName)
-                .put("durationUs",fact.durationUs).put("spans",JSONArray(spans.map(NexusEpisodeRetirementProof::json))).put("state","held")
+                .put("durationUs",fact.durationUs).put("spans",JSONArray(durableSpans.map(NexusEpisodeRetirementProof::json))).put("state","held")
             if(encodedFidelity!=null)entry.put("encodedContent",encodedFidelity.getJSONArray("sources").getJSONObject(i))
                 .put("encodedContentMethod",NexusEpisodeEncodedContent.METHOD)
             // Exact packet-repeat witnesses may translate a playback
@@ -130,7 +139,7 @@ internal object NexusEpisodeRetirement {
                 // Timeline coverage and representative decoding establish export
                 // usability, not preservation of every interior A/V interval.
                 // An encoded original cannot be retired on that evidence alone.
-                encoded&&encodedFidelity==null->entry.put("reason",ENCODED_RETIREMENT_HELD)
+                requiresFidelity&&encodedFidelity==null->entry.put("reason",if(reordered)REORDERED_RETIREMENT_HELD else ENCODED_RETIREMENT_HELD)
                 remote==null->entry.put("reason","Not an exact selected TeraBox original")
                 remote.pinned->entry.put("reason","Original has an independent offline pin")
                 !priorFull->entry.put("reason","Previous assembly's full membership mapping is not certified")
@@ -144,7 +153,7 @@ internal object NexusEpisodeRetirement {
             };entries.put(entry)
         }
         val row=JSONObject().put("schema","nexus-episode-retirement/1").put("certificate",certificate).put("journal",journal).put("journalDigest",digest)
-            .put("encoded",encoded).put("outputSha",item.sha256).put("outputLocation",item.locationId).put("outputBytes",item.length).put("outputDurationUs",intervals.last().outputUntil).put("sources",entries)
+            .put("encoded",encoded).put("reordered",reordered).put("outputSha",item.sha256).put("outputLocation",item.locationId).put("outputBytes",item.length).put("outputDurationUs",intervals.last().outputUntil).put("sources",entries)
         if(encodedFidelity!=null)row.put("encodedFidelity",encodedFidelity)
         save(c,row);return true
     }
@@ -182,7 +191,9 @@ internal object NexusEpisodeRetirement {
         val r=rows(j);val done=r.count{it.getString("state")=="retired"};val held=r.count{it.getString("state")=="held"};val uncertain=r.count{it.getString("state")=="unavailable-unacknowledged"}
         val pending=r.size-done-held-uncertain
         val encodedHeld=r.any{it.getString("state")=="held"&&it.optString("reason")==ENCODED_RETIREMENT_HELD}
-        "Sources retired: $done · retained: $held"+(if(encodedHeld)" · encoded content continuity not certified" else "")+(if(uncertain>0)" · previous location unavailable, deletion unconfirmed: $uncertain" else "")+(if(pending>0)" · awaiting verification: $pending" else "")
+        val reorderedHeld=r.any{it.getString("state")=="held"&&it.optString("reason")==REORDERED_RETIREMENT_HELD}
+        "Sources retired: $done · retained: $held"+(if(encodedHeld)" · encoded content continuity not certified" else "")+
+            (if(reorderedHeld)" · reordered decode clock/content continuity not certified" else "")+(if(uncertain>0)" · previous location unavailable, deletion unconfirmed: $uncertain" else "")+(if(pending>0)" · awaiting verification: $pending" else "")
     }
     private fun outputReceipt(c:Context,item:NexusRegistry.Item,reg:NexusRegistry,owner:com.openlocal.office.core.FgPermanentStorage.Owner):Receipt?{
         val selected=NexusEpisodePublication.read(c,item)
@@ -202,19 +213,27 @@ internal object NexusEpisodeRetirement {
         val j=read(c,item.sha256,item.locationId)?:return true
         if(allTerminal(j))return true
         val encoded=j.getBoolean("encoded")
-        val encodedContentCertified=encoded&&encodedCertified(j,item)
+        val journalBytes=journal(c,j.getString("journal"),encoded)
+        require(NexusAssemblyRequest.digest(journalBytes)==j.getString("journalDigest"))
+        val exactProject=JSONObject(journalBytes.toString(Charsets.UTF_8))
+        // Infer this requirement from the hash-bound renderer receipt,
+        // never from a missing optional field on a retirement queue row.
+        val reordered=!encoded&&exactProject.optLong("reordered_video_packets",0L)>0
+        require(!j.has("reordered")||j.getBoolean("reordered")==reordered)
+        val requiresFidelity=encoded||reordered
+        val fullCertified=requiresFidelity&&encodedCertified(j,item)&&
+            (!reordered||NexusEpisodeBmffClock.certified(exactProject))
         // Also fence previously queued encoded exports. They were admitted
         // on the older structural proof; they must never start deletion.
-        if(encoded&&!encodedContentCertified){
+        if(requiresFidelity&&!fullCertified){
             val unstarted=rows(j).filter{it.getString("state")=="published"}
             if(unstarted.isNotEmpty()){
-                unstarted.forEach{it.put("state","held").put("reason",ENCODED_RETIREMENT_HELD)}
+                unstarted.forEach{it.put("state","held").put("reason",if(reordered)REORDERED_RETIREMENT_HELD else ENCODED_RETIREMENT_HELD)}
                 save(c,j)
             }
             if(allTerminal(j))return true
         }
         val certificate=j.getString("certificate")
-        require(NexusAssemblyRequest.digest(journal(c,j.getString("journal"),j.getBoolean("encoded")))==j.getString("journalDigest"))
         val owner=FgPermanentStorage.current(c)?.takeUnless{it.paused||it.expired}?:return false
         val reg=NexusRegistry(c);val cloud=FgTeraboxClient.forScope(c,owner.browser)
         val output=if(j.has("outputReceipt"))receipt(j.getJSONObject("outputReceipt"))else outputReceipt(c,item,reg,owner)?:return false
@@ -284,7 +303,7 @@ internal object NexusEpisodeRetirement {
                         }
                         // A previously requested encoded deletion may be reconciled
                         // if absence was proved above, but must not be reissued.
-                        if(encoded&&!encodedContentCertified){entry.put("state","held").put("reason",ENCODED_RETIREMENT_HELD);save(c,j);return@withFolderLocks}
+                        if(requiresFidelity&&!fullCertified){entry.put("state","held").put("reason",if(reordered)REORDERED_RETIREMENT_HELD else ENCODED_RETIREMENT_HELD);save(c,j);return@withFolderLocks}
                         if(!reg.preserveEpisodeRetirement(source,item,actual,currentOutput,revision,outPin.qualifiedRevision(),certificate,entry.toString())){
                             if(phase==NexusDownloadV11RetirementRecovery.Step.INSPECT_EXACT_OLD){entry.put("state","held").put("reason","Independent source history or derivative must remain available");save(c,j)}
                             return@withFolderLocks

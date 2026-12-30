@@ -1210,14 +1210,18 @@ internal object NexusDownloadV11Web : Adapter {
                     extract={visible->(cards(visible,source,r)+learned.observedCards(visible,recipes.candidates()).map{
                         Card(it.url,it.title,cover=it.preview?.takeIf(::safe))
                     }).distinctBy(Card::url)},next={visible->observedContinuation(visible,source,true,pagination)},
-                    counts=::declaredCatalogueCounts,stop=stop)
+                    counts=::declaredCatalogueCounts,stop=stop,resumeRoot=if(scrollPending)opt(state,"scrollRoot") else null)
                 found=observed.rows
                 learnedNext=observed.continuation
                 scrollCounts=observed.counts;scrollConflict=observed.contradictory
                 if(observed.continuation.blocked){
                     state.put("scrollAddress",address)
-                    observed.viewport?.let{state.put("scrollTop",maxOf(state.optLong("scrollTop",0L),it.top)).put("scrollExtent",it.extent)}
-                }else{state.remove("scrollAddress");state.remove("scrollTop");state.remove("scrollExtent")}
+                    observed.viewport?.let{
+                        val retainedRoot=opt(state,"scrollRoot")?:"document"
+                        val previousTop=if(retainedRoot==it.root)state.optLong("scrollTop",0L)else 0L
+                        state.put("scrollRoot",it.root).put("scrollTop",maxOf(previousTop,it.top)).put("scrollExtent",it.extent)
+                    }
+                }else{state.remove("scrollAddress");state.remove("scrollRoot");state.remove("scrollTop");state.remove("scrollExtent")}
             }
             val signature=digest(found.map{it.url}.distinct().sorted().joinToString("\n"))
             val pageKey=digest(address)
@@ -1266,7 +1270,7 @@ internal object NexusDownloadV11Web : Adapter {
                     ledger.remember("visitedPages",pageKey)
                     ledger.remember("seen",signature)
                     state.put("next",following?:JSONObject.NULL)
-                    state.remove("scrollAddress");state.remove("scrollTop");state.remove("scrollExtent")
+                    state.remove("scrollAddress");state.remove("scrollRoot");state.remove("scrollTop");state.remove("scrollExtent")
                     if(following!=null&&opaqueKey!=null)state.put("publisherCursorKey",opaqueKey)
                 }
             }

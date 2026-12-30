@@ -139,6 +139,11 @@ internal object NexusPreviewPreparation {
     @Synchronized fun onCatalogueChanged(c:Context){
         configure(c)
         if(c.getSystemService(JobScheduler::class.java).getPendingJob(PERIODIC)==null)return
+        // Durable wake for new catalogue work, even if the process dies
+        // before the immediate worker consumes its in-memory nudge. Do not
+        // change individual retry delays or provider/storage backoff.
+        Db(c).use{h->h.writableDatabase.execSQL(
+            "UPDATE jobs SET next_at=0 WHERE enabled=1 AND state IN ('indexed previews prepared','waiting for catalogue','previews awaiting retry')")}
         catalogueChanged.set(true)
         linkedEpoch.value=linkedEpoch.value+1
         request(c,1000L)
@@ -202,8 +207,10 @@ internal object NexusPreviewPreparation {
         val textKey=if(textPage)FgDerivedPreviewCache.cloudPreparedIdentity(j.scope,m.path,m.objectId,m.size,m.modified,com.openlocal.office.core.FgTextPagePreview.KIND,checksum) else null
         val oldKey=FgDerivedPreviewCache.cloudIdentity(j.scope,m.path,m.objectId,m.size,m.modified,kind)
         val linked=if(renderedModel)com.openlocal.office.core.FgModelPreviewDependencies.cached(c,j.scope,m.path,m.objectId,m.size,m.modified,checksum) else null
+        val linkedReady=linked!=null&&FgDerivedPreviewCache.hasVerifiedDurable(c,linked)&&
+            index.rebindModelPreview(m.path,m.objectId,m.size,m.modified,checksum,linked)
         if(!FgDerivedPreviewCache.hasVerifiedDurable(c,key)&&!FgDerivedPreviewCache.hasVerifiedDurable(c,oldKey)&&
-            (linked==null||!FgDerivedPreviewCache.hasVerifiedDurable(c,linked))&&(textKey==null||!FgDerivedPreviewCache.hasVerifiedDurable(c,textKey))){
+            !linkedReady&&(textKey==null||!FgDerivedPreviewCache.hasVerifiedDurable(c,textKey))){
             if(renderedModel){
                 if(NexusFilamentPreview.prepareCloud(c,client,m.path,m.name,m.size,m.modified,m.objectId,checksum)==null)return false
             }else if(mesh){
@@ -318,7 +325,9 @@ internal object NexusPreviewPreparation {
                         db.beginTransactionNonExclusive()
                         try{
                             db.execSQL("UPDATE jobs SET generation=?,revision=-1,path='' WHERE scope=? AND folder=?",arrayOf(frontier.generation,saved.scope,saved.folder))
-                            db.execSQL("DELETE FROM retries WHERE scope=? AND folder=?",arrayOf(saved.scope,saved.folder))
+                            // Keep exact retry locations. Their current
+                            // revision is rebound below rather than losing
+                            // an already acknowledged linked invalidation.
                             db.setTransactionSuccessful()
                         }finally{db.endTransaction()}
                         saved.copy(generation=frontier.generation,revision=-1,path="")
@@ -326,10 +335,16 @@ internal object NexusPreviewPreparation {
                     state(db,j,"preparing",0)
                     val dirty=index.dirtyModelPreviews()
                     if(dirty.size==16)more=true
-                    for(path in dirty){
+                    for(event in dirty){
+                        val path=event.model
                         val item=index.previewExact(j.generation,path)
                         if(item!=null)db.execSQL("INSERT OR REPLACE INTO retries(scope,folder,path,revision,attempt,retry_at,reason) VALUES(?,?,?,?,0,0,'linked dependency changed')",arrayOf(j.scope,j.folder,path,item.revision))
-                        index.acknowledgeModelPreview(path)
+                        else db.execSQL("INSERT OR IGNORE INTO retries(scope,folder,path,revision,attempt,retry_at,reason) VALUES(?,?,?,-1,0,?,'linked location awaiting reconciliation')",
+                            arrayOf(j.scope,j.folder,path,System.currentTimeMillis()+60_000L))
+                        // A second dependency mutation between observation,
+                        // durable queue handoff and acknowledgement remains
+                        // dirty. It cannot be consumed by the older witness.
+                        if(!index.acknowledgeModelPreview(event))more=true
                     }
                     val due=db.rawQuery("SELECT path,revision,attempt FROM retries WHERE scope=? AND folder=? AND retry_at<=? ORDER BY retry_at,path LIMIT 4",arrayOf(j.scope,j.folder,System.currentTimeMillis().toString())).use{rows->
                         buildList{while(rows.moveToNext())add(Retry(rows.getString(0),rows.getLong(1),rows.getInt(2)))}
@@ -338,9 +353,14 @@ internal object NexusPreviewPreparation {
                         if(SystemClock.elapsedRealtime()>=deadline){more=true;break}
                         checkActive(db,j,stop)
                         val item=index.previewExact(j.generation,retry.path)
-                        if(item==null||item.revision!=retry.revision){
-                            db.execSQL("DELETE FROM retries WHERE scope=? AND folder=? AND path=?",arrayOf(j.scope,j.folder,retry.path));continue
+                        if(item==null){
+                            if(frontier.complete)db.execSQL("DELETE FROM retries WHERE scope=? AND folder=? AND path=?",arrayOf(j.scope,j.folder,retry.path))
+                            else db.execSQL("UPDATE retries SET retry_at=? WHERE scope=? AND folder=? AND path=?",arrayOf(System.currentTimeMillis()+60_000L,j.scope,j.folder,retry.path))
+                            continue
                         }
+                        val attempt=if(item.revision==retry.revision)retry.attempt else 0
+                        if(item.revision!=retry.revision)db.execSQL("UPDATE retries SET revision=?,attempt=0 WHERE scope=? AND folder=? AND path=?",
+                            arrayOf(item.revision,j.scope,j.folder,retry.path))
                         try{
                             val ready=prepare(c,cloud,index,j,item)
                             checkActive(db,j,stop)
@@ -353,7 +373,7 @@ internal object NexusPreviewPreparation {
                         }catch(e:InterruptedIOException){throw e}
                         catch(e:InterruptedException){throw e}
                         catch(e:Exception){
-                            failure(db,j,item,retry.attempt,e)
+                            failure(db,j,item,attempt,e)
                             if(e is FgProviderRateGate.RateLimitedException||e is FgDerivedPreviewCache.StoragePressure)throw e
                         }
                     }

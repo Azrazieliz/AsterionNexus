@@ -120,7 +120,7 @@ object NexusFileDetails {
                               val boundCloud:Boolean=false,val coreUri:String?=null,val retainedManual:Int?=null,
                               val localSource:StandaloneRuntime.NexusRatingSource?=null,
                               val cloudModified:Long=0L)
-    private data class Scores(val manual:Int,val pending:Int?)
+    private data class Scores(val manual:Int,val previous:Int?=null,val conflict:Boolean=false,val cleared:Boolean=false)
     private fun identify(activity:Activity,uri:Uri,mime:String,metadataOnly:Boolean=false):Target {
         val registry=NexusRegistry(activity)
         val cloudPin=if(uri.authority==FgTeraboxDocumentsProvider.AUTHORITY){
@@ -185,14 +185,37 @@ object NexusFileDetails {
             } else null
         return Target(sha,core,remote,bound,coreUri=localSource?.uri,localSource=localSource,cloudModified=cloudModified)
     }
-    private fun read(activity:Activity,target:Target):Scores{
-        val registry=NexusRegistry(activity)
-        val objectRating=target.remote?.let{registry.cloudObjectRating(it.account,it.fsId,it.bytes,target.cloudModified,it.md5)}
-        val local=objectRating?:target.sha?.let{registry.fileRating(it)}?:PersonalRating.UNRATED
-        val core=target.coreId?:return Scores(local,null)
-        val rating=target.retainedManual?:StandaloneRuntime.manualArtworkRating(core)
-        target.localSource?.let{check(StandaloneRuntime.nexusRatingSource(core)==it){"Rating source changed."}}
-        return Scores(rating,local.takeIf(PersonalRating::isScore))
+    private fun read(activity:Activity,uri:Uri,target:Target):Scores{
+        val registry=NexusRegistry(activity);val remote=target.remote
+        val generic=registry.selectedRatingDecisions(target.sha,remote?.account,remote?.fsId?:0L,
+            remote?.bytes?:0L,target.cloudModified,remote?.md5).map{PersonalRating.Decision(it.score,it.observedAt)}
+        fun settle(decisions:List<PersonalRating.Decision>,historical:Int?=null):Scores{
+            val latest=decisions.maxOfOrNull{it.observedAt}
+            val atLatest=decisions.filter{it.observedAt==latest}.map{it.score}.distinct()
+            if(atLatest.size>1)return Scores(PersonalRating.UNRATED,conflict=true)
+            val effective=atLatest.singleOrNull()
+            val previous=(decisions.sortedByDescending{it.observedAt}.map{it.score}+listOfNotNull(historical)).firstOrNull{
+                PersonalRating.isScore(it)&&it!=effective
+            }
+            return Scores(effective?:PersonalRating.UNRATED,previous,cleared=effective==PersonalRating.UNRATED)
+        }
+        val core=target.coreId?:return settle(generic)
+        val stored=if(target.boundCloud&&remote!=null){
+            NexusCloudIdentity.boundArtwork(activity,uri,remote).also{
+                check(it!=null&&it.imageId==core&&it.uri==target.coreUri){"Rating source changed. Reopen the original."}
+            }
+        }else null
+        val native=if(stored!=null)stored.decision else{
+            val expected=target.localSource?:checkNotNull(StandaloneRuntime.nexusRatingSource(core))
+            if(remote!=null)check(StandaloneRuntime.nexusArtworkFingerprintMatches(core,uri.toString(),
+                target.sha?:error("Missing verified fingerprint"))){"Rating source changed. Reopen the original."}
+            StandaloneRuntime.nexusCurrentArtworkRatingDecision(core,expected)
+        }
+        val historical=stored?.manual?:target.retainedManual?:StandaloneRuntime.manualArtworkRating(core)
+        // Never resurrect an earlier score as current after an explicit clear.
+        // A previous artwork depiction can remain inspectable without being a
+        // personal judgement of its changed or unverified replacement.
+        return settle(generic+listOfNotNull(native),historical)
     }
     /** Always bind a suggestion to the same selection as the manual score.
      * A remote alias is accepted only with its current authorized binding.
@@ -232,10 +255,13 @@ object NexusFileDetails {
         val identity=identify(activity,uri,mime,metadataOnly=true)
         val rating=if(identity.sha==null&&identity.coreId==null&&identity.remote==null)"Personal rating: unavailable"
         else {
-            val scores=read(activity,identity)
-            val manual=if(PersonalRating.isScore(scores.manual))"${scores.manual}/100" else "Unrated"
-            if(scores.pending!=null)"Personal rating: $manual · saved content rating ${scores.pending}/100"
-            else "Personal rating: $manual"
+            val scores=read(activity,uri,identity)
+            val manual=if(PersonalRating.isScore(scores.manual))"${scores.manual}/100" else if(scores.cleared)"Cleared" else "Unrated"
+            when{
+                scores.conflict->"Personal rating: conflicting owner judgements · open Rate to resolve"
+                scores.previous!=null->"Personal rating: $manual · earlier rating ${scores.previous}/100"
+                else->"Personal rating: $manual"
+            }
         }
         if(!includeEvidence)return rating
         val evidence=identity.coreId?.let{id->
@@ -271,6 +297,7 @@ object NexusFileDetails {
         val registry=NexusRegistry(activity)
         if(target.coreId!=null){
             val previous=target.sha?.let{registry.fileRating(it)}?:PersonalRating.UNRATED
+            val previousAt=target.sha?.let{registry.fileRatingObservedAt(it,previous)}
             StandaloneRuntime.initialize(activity.applicationContext)
             val remote=target.remote
             val saved=when{
@@ -291,7 +318,7 @@ object NexusFileDetails {
                 "Rating could not be confirmed. Reopen to check."
             }
             // Do not clear a different generic score saved during a Core edit.
-            if(PersonalRating.isScore(previous))target.sha?.let{registry.clearFileRatingIf(it,previous)}
+            if(PersonalRating.isScore(previous)&&previousAt!=null)target.sha?.let{registry.clearFileRatingIf(it,previous,previousAt)}
         }else{
             val sha=target.sha
             if(sha!=null){
@@ -957,19 +984,20 @@ object NexusFileDetails {
                         val (identity,scores)=kotlinx.coroutines.runInterruptible(kotlinx.coroutines.Dispatchers.IO){
                             val current=identify(activity,uri,type)
                             check(current.sha!=null||current.coreId!=null||current.remote!=null){"Stable file identity unavailable"}
-                            current to read(activity,current)
+                            current to read(activity,uri,current)
                         }
                         if(!visible()||activity.isFinishing||activity.isDestroyed)return@launch
                         target=identity
                         showSuggestion(identity)
-                        val displayed=if(PersonalRating.isScore(scores.manual))scores.manual else scores.pending
+                        val displayed=scores.manual.takeIf(PersonalRating::isScore)
                         slider.progress=(displayed?:0)-PersonalRating.MIN
                         scoreNumber.text=displayed?.toString()?:"—"
                         ratingControls(true);neutral.isEnabled=true
                         status.text=when{
-                            scores.pending!=null&&PersonalRating.isScore(scores.manual)&&scores.pending!=scores.manual->
-                                "Another saved rating: ${scores.pending}/100. Save your choice."
+                            scores.conflict->"Conflicting owner judgements. Save your choice."
                             displayed!=null->"Saved"
+                            scores.cleared->"Rating cleared"
+                            scores.previous!=null->"Previous rating: ${scores.previous}/100 · not a current judgement"
                             else->"Not rated"
                         }
                     }catch(cancelled:CancellationException){throw cancelled}

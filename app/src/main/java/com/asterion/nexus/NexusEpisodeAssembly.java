@@ -17,7 +17,6 @@ import java.util.function.LongConsumer;
 
 /** Lossless, conservative native MP4 assembly. Never removes unreviewed content. */
 public final class NexusEpisodeAssembly {
-    private static final long MAX_SAMPLE=32L*1024*1024;
     private static final String[] KEYS={"mime","width","height","sample-rate","channel-count",
         "profile","level","rotation-degrees","color-standard","color-range","color-transfer",
         "pixel-aspect-ratio-width","pixel-aspect-ratio-height","aac-profile"};
@@ -56,6 +55,21 @@ public final class NexusEpisodeAssembly {
     }
     private static void require(boolean value,String reason)throws IOException{
         if(!value)throw new IOException(reason);
+    }
+    private static ByteBuffer sampleBuffer(ByteBuffer previous,long size)throws IOException{
+        require(size>0&&size<=Integer.MAX_VALUE,"Packet exceeds native sample address space");
+        if(previous.capacity()>=size)return previous;
+        Runtime vm=Runtime.getRuntime();long free=vm.maxMemory()-(vm.totalMemory()-vm.freeMemory());
+        require(size<=free/4L,"Insufficient current workspace for one complete video packet");
+        try{return ByteBuffer.allocateDirect(Math.toIntExact(size));}
+        catch(OutOfMemoryError unavailable){throw new IOException("Native packet workspace is temporarily unavailable",unavailable);}
+    }
+    private static boolean reorderedCodec(MediaFormat f){
+        // MediaMuxer's MP4 B-frame route is available from API 25; this
+        // application starts at API 30. Submission remains in extractor
+        // (decode) order with original presentation clocks, never sorted.
+        String mime=f.getString(MediaFormat.KEY_MIME);
+        return android.os.Build.VERSION.SDK_INT>=25&&("video/avc".equals(mime)||"video/hevc".equals(mime));
     }
     private static MediaExtractor open(File file)throws IOException{
         MediaExtractor extractor=new MediaExtractor();
@@ -182,7 +196,7 @@ public final class NexusEpisodeAssembly {
         final NexusEpisodePacketReserve reserve;
         PacketTiming timing;
         boolean timingReadback;
-        long payload;
+        long payload,reorderedVideoPackets;
         private final byte[] sizeBytes=new byte[4];
         Evidence()throws Exception{this(null);}
         Evidence(Evidence expected)throws Exception{this(expected,null);}
@@ -214,16 +228,20 @@ public final class NexusEpisodeAssembly {
     }
     private static long transfer(MediaExtractor extractor,Layout l,MediaMuxer muxer,int[] output,long offset,
                                  Evidence evidence,long keepFrom,long keepUntil)throws Exception{
-        return transfer(extractor,l,muxer,output,offset,evidence,keepFrom,keepUntil,null);
+        return transfer(extractor,l,muxer,output,offset,evidence,keepFrom,keepUntil,null,false);
     }
     private static long transfer(MediaExtractor extractor,Layout l,MediaMuxer muxer,int[] output,long offset,
-                                 Evidence evidence,long keepFrom,long keepUntil,LongConsumer progress)throws Exception{
+                                 Evidence evidence,long keepFrom,long keepUntil,LongConsumer progress,
+                                 boolean allowReorderedVideo)throws Exception{
         for(int k=0;k<2;k++)if(l.tracks[k]>=0)extractor.selectTrack(l.tracks[k]);
         require(extractor.getSampleTrackIndex()>=0,"Empty media");
         // MP4 edit lists may expose AAC priming with a negative presentation
         // timestamp. The sample index determines presence; normalize the timeline.
         long start=extractor.getSampleTime();
         long[] last={-1,-1},delta={0,0},first={-1,-1},keptFirst={-1,-1},keptLast={-1,-1},keptDelta={0,0};
+        long[] high={-1,-1},previousHigh={-1,-1};
+        boolean reordered=false;
+        boolean full=keepFrom==0&&keepUntil==Long.MAX_VALUE;
         ByteBuffer data=ByteBuffer.allocateDirect(1024*1024);
         MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
         long reportAt=0L;
@@ -236,29 +254,37 @@ public final class NexusEpisodeAssembly {
                 reportAt=time+2_000_000L;
             }
             long size=extractor.getSampleSize();
-            require(size>0&&size<=MAX_SAMPLE,"Unsupported sample size");
+            require(size>0&&size<=Integer.MAX_VALUE,"Packet exceeds native sample address space");
             int flags=extractor.getSampleFlags();
             require((flags&(MediaExtractor.SAMPLE_FLAG_ENCRYPTED|MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME))==0,
                 "Encrypted or partial samples require a different assembly engine");
-            requireRemux(time>=0&&time>last[k],"Non-monotonic timestamps require transcoding");
+            requireRemux(time>=0,"Negative presentation outside the admitted source timeline");
+            if(time<=last[k]){
+                requireRemux(k==0&&full&&allowReorderedVideo&&reorderedCodec(l.formats[0])&&time<last[k]&&time>=first[k],
+                    "Unproved reordered timestamps or edit range require transcoding");
+                reordered=true;evidence.reorderedVideoPackets=Math.addExact(evidence.reorderedVideoPackets,1L);
+            }
             if(first[k]<0){
                 first[k]=time;
                 if(k==0)requireRemux((flags&MediaExtractor.SAMPLE_FLAG_SYNC)!=0,"Episode must start on a video keyframe");
             }
             if(last[k]>=0)delta[k]=time-last[k];
+            if(time>high[k]){previousHigh[k]=high[k];high[k]=time;}
+            else if(time<high[k]&&time>previousHigh[k])previousHigh[k]=time;
             last[k]=time;
             if(time>=keepFrom&&time<keepUntil){
-                if(keptFirst[k]<0){
+                boolean firstKept=keptFirst[k]<0;
+                if(firstKept){
                     keptFirst[k]=time;
                     if(k==0)require((flags&MediaExtractor.SAMPLE_FLAG_SYNC)!=0,"Cut is not a video random-access point");
                 }
                 if(keptLast[k]>=0)keptDelta[k]=time-keptLast[k];
                 keptLast[k]=time;
-                if(data.capacity()<size)data=ByteBuffer.allocateDirect((int)size);
+                data=sampleBuffer(data,size);
                 data.clear();int read=extractor.readSampleData(data,0);require(read==size,"Sample truncated");
                 long pts=Math.addExact(offset,time-keepFrom);
                 boolean sync=(flags&MediaExtractor.SAMPLE_FLAG_SYNC)!=0;
-                evidence.add(k,data,read,pts,sync,time==keptFirst[k]);
+                evidence.add(k,data,read,pts,sync,firstKept);
                 if(muxer!=null){
                     info.set(0,read,pts,sync?MediaCodec.BUFFER_FLAG_KEY_FRAME:0);
                     data.position(0);data.limit(read);muxer.writeSampleData(output[k],data,info);
@@ -268,16 +294,28 @@ public final class NexusEpisodeAssembly {
         }
         evidence.clock.endSpan();
         long end=0;
+        long[] trackEnd={0L,0L};
         for(int k=0;k<2;k++)if(l.tracks[k]>=0){
-            require(first[k]>=0&&delta[k]>0,"Insufficient track samples");
-            long measured=Math.addExact(last[k],delta[k]);
-            long declared=l.formats[k].containsKey(MediaFormat.KEY_DURATION)?l.formats[k].getLong(MediaFormat.KEY_DURATION):measured;
-            requireRemux(Math.abs(declared-measured)<=500000,"Unusual edit list or duration requires transcoding");
-            end=Math.max(end,Math.max(declared,measured));
+            require(first[k]>=0&&previousHigh[k]>=0,"Insufficient track samples");
+            // The final packet in decode order is not necessarily the
+            // latest displayed sample. Preserve the actual presentation
+            // maximum and terminal cadence separately for B-frame video.
+            long terminal=k==0&&reordered?high[k]-previousHigh[k]:delta[k];
+            requireRemux(terminal>0,"Unproved terminal sample duration");
+            trackEnd[k]=Math.addExact(high[k],terminal);
+            boolean hasDuration=l.formats[k].containsKey(MediaFormat.KEY_DURATION);
+            long declared=hasDuration?l.formats[k].getLong(MediaFormat.KEY_DURATION):trackEnd[k];
+            // A full reordered route has no inferred trim/extension. A
+            // declared positive duration must agree with the observed
+            // terminal presentation; ambiguous edit lists stay held.
+            requireRemux((k!=0||!reordered||hasDuration&&declared>0)&&
+                Math.abs(Math.subtractExact(declared,trackEnd[k]))<=(k==0&&reordered?1000L:500000L),
+                "Unusual edit list or terminal presentation requires transcoding");
+            end=Math.max(end,Math.max(declared,trackEnd[k]));
         }
-        if(l.tracks[1]>=0)requireRemux(Math.abs((last[0]+delta[0])-(last[1]+delta[1]))<=500000,
+        if(l.tracks[1]>=0)requireRemux(Math.abs(Math.subtractExact(trackEnd[0],trackEnd[1]))<=500000L,
             "Track durations differ excessively");
-        if(keepFrom==0&&keepUntil==Long.MAX_VALUE)return end;
+        if(full)return end;
         long retainedEnd=0;
         for(int k=0;k<2;k++)if(l.tracks[k]>=0){
             require(keptFirst[k]>=0&&keptDelta[k]>0,"No usable samples after repeated edge cut");
@@ -342,9 +380,9 @@ public final class NexusEpisodeAssembly {
                     if(digest!=null&&time>=boundaries.get(i)&&time<boundaries.get(i+1)){
                         long size=ex.getSampleSize();
                         int flags=ex.getSampleFlags();
-                        if(size<=0||size>MAX_SAMPLE||
+                        if(size<=0||size>Integer.MAX_VALUE||
                             (flags&(MediaExtractor.SAMPLE_FLAG_ENCRYPTED|MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME))!=0)return false;
-                        if(sample.capacity()<size)sample=ByteBuffer.allocateDirect((int)size);
+                        sample=sampleBuffer(sample,size);
                         sample.clear();int read=ex.readSampleData(sample,0);
                         if(read!=size)return false;
                         meta.clear();meta.putLong(time-boundaries.get(i)).putInt(read).putInt(flags);
@@ -468,7 +506,8 @@ public final class NexusEpisodeAssembly {
                 Layout l=layout(ex);compatible(expected,l);
                 long until=range.end==duration?Long.MAX_VALUE:range.end;
                 long before=result;
-                result=Math.addExact(result,transfer(ex,l,muxer,tracks,result,evidence,range.start,until,progress));
+                result=Math.addExact(result,transfer(ex,l,muxer,tracks,result,evidence,range.start,until,progress,
+                    ranges.size()==1&&range.start==0&&until==Long.MAX_VALUE));
                 if(intervals!=null)intervals.getJSONObject(ranges.indexOf(range))
                     .put("output_from_us",before).put("output_until_us",result);
             }finally{ex.release();}
@@ -494,16 +533,17 @@ public final class NexusEpisodeAssembly {
     /** MP4 movie headers can wrap independently of the extractor's track
      * clocks. Check both, plus representative actual AVC decodes, before a
      * fresh verified receipt. This does not certify editorial quality. */
-    private static void playbackCheck(File file,long durationUs)throws IOException{
+    private static void playbackCheck(File file,long durationUs,boolean reordered)throws IOException{
         NexusEpisodePacketReserve.clock(durationUs);
         MediaMetadataRetriever viewer=new MediaMetadataRetriever();
         try{
             checkpoint();
             viewer.setDataSource(file.getAbsolutePath());
             String header=viewer.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+            if(reordered)require(header!=null,"Reordered assembly has no independent movie playback clock");
             if(header!=null){
                 long ms=Long.parseLong(header);
-                require(ms>0&&ms<=Integer.MAX_VALUE&&Math.abs(ms-durationUs/1000L)<=1000L,
+                require(ms>0&&ms<=Integer.MAX_VALUE&&Math.abs(ms-durationUs/1000L)<=(reordered?1L:1000L),
                     "The assembled movie header does not match the verified packet clock");
             }
             for(long time:new long[]{0L,durationUs/2L,Math.max(0L,durationUs-250000L)}){
@@ -876,10 +916,17 @@ public final class NexusEpisodeAssembly {
                         sources.getJSONObject(i).put("source_keep_from_us",range.start)
                             .put("source_keep_until_us",range.end==duration?JSONObject.NULL:range.end);
                     }
+                    long before=offset,reorderBefore=evidence.reorderedVideoPackets;
+                    long videoBefore=evidence.counts[0],audioBefore=evidence.counts[1];
                     offset=transferTimeline(inputs.get(i),expected,muxer,tracks,offset,evidence,ranges,duration,
                         time->progress.report("assembling",episode,ids.size(),time),
                         sources.getJSONObject(i).getJSONArray("source_keep_ranges_us"));
-                    sources.getJSONObject(i).put("end_us",offset);
+                    JSONObject row=sources.getJSONObject(i);
+                    row.put("end_us",offset).put("video_packet_count",evidence.counts[0]-videoBefore)
+                        .put("audio_packet_count",evidence.counts[1]-audioBefore)
+                        .put("reordered_video_packets",evidence.reorderedVideoPackets-reorderBefore);
+                    if(unchanged(ranges,duration))row.put("full_source_span_us",Math.subtractExact(offset,before));
+
                 }catch(RemuxIncompatible mismatch){
                     // The partially muxed output is discarded in finally.
                     // Only input packet/layout incompatibility is eligible
@@ -898,12 +945,32 @@ public final class NexusEpisodeAssembly {
                 Layout l=layout(check);compatible(expected,l);
                 Evidence actual=new Evidence(evidence);actual.timing=timing;actual.timingReadback=true;
                 long duration=transfer(check,l,null,null,0,actual,0,Long.MAX_VALUE,
-                    time->progress.report("verifying",ids.size(),ids.size(),time));
-                evidence.verify(actual);require(Math.abs(duration-offset)<=1000000,"Output duration verification failed");
+                    time->progress.report("verifying",ids.size(),ids.size(),time),evidence.reorderedVideoPackets>0L);
+                evidence.verify(actual);
+                require(evidence.reorderedVideoPackets==actual.reorderedVideoPackets&&
+                    Math.abs(Math.subtractExact(duration,offset))<=(evidence.reorderedVideoPackets>0?1000L:1000000L),
+                    "Output duration or reordered presentation verification failed");
             }finally{check.release();}
-            project.put("packet_clock_validation",timing.complete());
+            project.put("packet_clock_validation",timing.complete())
+                .put("reordered_video_packets",evidence.reorderedVideoPackets);
             timing.close();timing=null;
-            playbackCheck(output,offset);
+            playbackCheck(output,offset,evidence.reorderedVideoPackets>0L);
+            if(evidence.reorderedVideoPackets>0){
+                for(int i=0;i<sources.length();i++){
+                    JSONObject source=sources.getJSONObject(i);
+                    if(source.has("full_source_span_us"))source.put("source_duration_us",source.getLong("full_source_span_us"));
+                }
+                // Exact payload/PTS ordinal readback proves the usable
+                // result. Source retirement additionally needs the actual
+                // unedited raw-container decode/composition clock, rather
+                // than assuming presentation timestamps establish DTS.
+                JSONObject rawClock=null;
+                try{rawClock=NexusEpisodeBmffClock.verify(inputs,sources,output,offset);}
+                catch(Exception unavailable){preserveOrCancel(unavailable);}
+                if(rawClock!=null)project.put("reordered_decode_clock",rawClock);
+                project.put("reordered_decode_clock_status",rawClock==null?"unqualified":"exact-complete-unedited");
+                project.put("reordered_full_packet_readback","extractor-ordinal-payload-pts-sync/1");
+            }
             // The input bytes were independently admitted and are checked
             // again after the packet transfer before recording a recoverable
             // complete output. Recovery does not repeat the expensive remux.

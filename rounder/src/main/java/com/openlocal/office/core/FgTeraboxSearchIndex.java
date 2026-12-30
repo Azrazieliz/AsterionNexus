@@ -58,7 +58,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         this(context,cloud,null,listener);
     }
     public FgTeraboxSearchIndex(Context context,FgTeraboxClient cloud,String scope,Listener listener) {
-        super(context.getApplicationContext(),"rounder-terabox-search-v1.db",null,18);
+        super(context.getApplicationContext(),"rounder-terabox-search-v1.db",null,19);
         this.cloud=cloud;
         this.context=context.getApplicationContext();
         this.boundScope=scope;
@@ -221,7 +221,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         if(oldVersion<15)createDirectoryViews(db);
         if(oldVersion<16)createIncomingCatalogue(db);
         if(oldVersion<17)FgModelPreviewDependencies.create(db);
-        if(oldVersion<18)FgModelPreviewDependencies.upgrade(db);
+        if(oldVersion<19)FgModelPreviewDependencies.upgrade(db);
     }
     private static final class State {
         int active,building;
@@ -1814,13 +1814,22 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         FgModelPreviewDependencies.admit(getWritableDatabase(),scope,model,token,pins);
         cloud.requireScope(scope);
     }
-    public List<String> dirtyModelPreviews()throws java.io.IOException{
+    public List<FgModelPreviewDependencies.Dirty> dirtyModelPreviews()throws java.io.IOException{
         String scope=connectedScope();cloud.requireScope(scope);
         return FgModelPreviewDependencies.dirty(getReadableDatabase(),scope,16);
     }
-    public void acknowledgeModelPreview(String model)throws java.io.IOException{
+    public boolean acknowledgeModelPreview(FgModelPreviewDependencies.Dirty observed)throws java.io.IOException{
         String scope=connectedScope();cloud.requireScope(scope);
-        FgModelPreviewDependencies.acknowledge(getWritableDatabase(),scope,model);
+        return FgModelPreviewDependencies.acknowledge(getWritableDatabase(),scope,observed);
+    }
+    /** Purely metadata-bound reuse of a previously rendered linked model.
+     * The complete dependency roster is revalidated under the index write
+     * transaction; the actual durable preview must exist. */
+    public boolean rebindModelPreview(String model,String id,long size,long modified,String checksum,String token)throws java.io.IOException{
+        String scope=connectedScope();cloud.requireScope(scope);
+        boolean admitted=FgModelPreviewDependencies.rebind(context,getWritableDatabase(),scope,model,id,size,
+            FgCloudRevision.canonicalMillis(modified),checksum,token);
+        cloud.requireScope(scope);return admitted;
     }
     /** Cache preparation only consumes the durable catalogue. No ensure(),
      * listing request, reindex or original is triggered by these methods. */

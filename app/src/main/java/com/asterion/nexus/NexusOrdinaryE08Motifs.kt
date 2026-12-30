@@ -502,6 +502,77 @@ internal object NexusOrdinaryE08Motifs {
         }
         return ranks.entries.sortedWith(compareByDescending<Map.Entry<String,Int>>{it.value}.thenBy{it.key}).map{it.key}
     }
+    /** Merge indexed held-model locality pages by exact ID. Unlike the
+     * teaching sampler, a query has no fixed population quota or random
+     * pivot. The buckets remain an approximate retrieval index: their
+     * absence never excludes an identity from the signed K07 path. */
+    private class QueryWorkspaceHold:IllegalStateException("Actual ordinary motif query retention headroom")
+    private fun queriedMotifPages(db:SQLiteDatabase,scope:String,keys:Set<Pair<Int,Int>>,
+                                  signal:CancellationSignal):Sequence<List<String>> = sequence{
+        if(keys.isEmpty())return@sequence
+        val high=db.rawQuery("SELECT MAX(id) FROM nx_ordinary_motif WHERE scope=?",arrayOf(scope),signal)
+            .use{if(it.moveToFirst())it.getString(0)else null}?:return@sequence
+        val ordered=keys.sortedWith(compareBy({it.first},{it.second}))
+        fun read(key:Pair<Int,Int>,after:String,window:Int):List<String>{
+            signal.throwIfCanceled()
+            return db.rawQuery("""SELECT b.id FROM nx_ordinary_motif_band b
+                JOIN nx_ordinary_motif m ON m.scope=b.scope AND m.id=b.id
+                WHERE b.scope=? AND b.band=? AND b.bucket=? AND b.id>? AND b.id<=? AND m.held IS NOT NULL
+                ORDER BY b.id LIMIT ?""",arrayOf(scope,key.first.toString(),key.second.toString(),after,high,window.toString()),signal)
+                .use{r->buildList{while(r.moveToNext())add(r.getString(0))}}
+        }
+        // One bounded buffer per indexed locality bin. Derive the optional
+        // merge workspace from real process headroom; fall back to a serial
+        // keyset merge if even one item per bin cannot safely fit. No models
+        // disappear because there are many bins or a constrained device.
+        val runtime=Runtime.getRuntime()
+        val free=(runtime.maxMemory()-(runtime.totalMemory()-runtime.freeMemory())).coerceAtLeast(0L)
+        val bufferGrant=free/16L
+        val perBin=bufferGrant/ordered.size.toLong()
+        val batch=16
+        if(perBin<1024L){
+            var after=""
+            while(true){
+                val next=java.util.TreeSet<String>()
+                for(key in ordered)for(id in read(key,after,batch)){
+                    next.add(id);if(next.size>batch)next.pollLast()
+                }
+                if(next.isEmpty())break
+                val page=next.toList();yield(page);after=page.last()
+            }
+            return@sequence
+        }
+        val window=((perBin-768L)/256L).coerceIn(1L,batch.toLong()).toInt()
+        data class Cursor(val key:Pair<Int,Int>,var page:List<String>,var offset:Int=0){
+            val head get()=page[offset]
+        }
+        val heap=java.util.PriorityQueue<Cursor>(compareBy<Cursor>{it.head}.thenBy{it.key.first}.thenBy{it.key.second})
+        for(key in ordered){
+            val page=read(key,"",window)
+            if(page.isNotEmpty())heap.add(Cursor(key,page))
+        }
+        val pending=ArrayList<String>(batch)
+        while(heap.isNotEmpty()){
+            signal.throwIfCanceled()
+            val id=heap.peek().head
+            // Advance every cursor with this head before emitting it. The
+            // same model hit across different regional hashes is one actual
+            // query comparison, not independent corroborating evidence.
+            while(heap.isNotEmpty()&&heap.peek().head==id){
+                val cursor=heap.remove()
+                cursor.offset++
+                if(cursor.offset==cursor.page.size){
+                    cursor.page=if(cursor.page.size<window)emptyList()else read(cursor.key,id,window)
+                    cursor.offset=0
+                }
+                if(cursor.page.isNotEmpty())heap.add(cursor)
+            }
+            pending.add(id)
+            if(pending.size==batch){yield(pending.toList());pending.clear()}
+        }
+        if(pending.isNotEmpty())yield(pending.toList())
+    }
+
     /** Optional weak metadata from ordinary verified source publications, not
      * independent regional annotations; no ownership, likes, previous
      * suggestions or auto-generated classification is treated as a tag.
@@ -1342,50 +1413,125 @@ internal object NexusOrdinaryE08Motifs {
         val pin=sourcePin(sha,group,rs,location(originalLocation),projection,"query",perceptual(db,src.imageId,sha))
         val selectionRights=if(identityInstalled(db))try{rights(c,signal).also{syncRights(local.writableDatabase,it)}}
             catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();null}else null
-        val candidates=motifCandidates(db,scope,bands(projection),true,p.digest("query:"+sha)).asSequence().mapNotNull{motif(db,scope,it)}
-            .filter{m->m.heldPin?.let{disjoint(pin,it)}==true&&current(db,ref,m,true)}.take(32).toList()
-        val hits=mutableListOf<JSONObject>()
-        val retrievedVotes=mutableListOf<JSONObject>()
+        // Native query observation is optional evidence, not a condition for
+        // filing. Avoid a fixed first-32 terminal shortlist: carry each
+        // indexed population page through the actual native comparison and
+        // keep only the strongest observation per local region and retrieval
+        // basis/label. Core retains full authority over the canonical result.
+        val strongestByRegion=linkedMapOf<Int,JSONObject>()
+        val strongestByLabel=linkedMapOf<Pair<String,String>,JSONObject>()
         val queryKeys=recognitionContext?.let(NexusE08OpenObservationContext::queryKeys).orEmpty()
-        for(batch in permittedMotifs(c,candidates,signal).chunked(16)){
-            signal.throwIfCanceled()
-            for(hit in observe(native,revision,p.copy(pin).put("projection",projection),"query",batch).hits){
-                val m=batch.single{it.id==hit.getString("id")}
-                if(current(db,ref,m,true)){
+        var compared=0L
+        var queryHold:String?=null
+        val runtime=Runtime.getRuntime()
+        val retentionGrant=(runtime.maxMemory()-(runtime.totalMemory()-runtime.freeMemory())).coerceAtLeast(0L)/8L
+        var retainedBytes=0L
+        fun retainExtent(value:JSONObject,previous:JSONObject?){
+            fun size(row:JSONObject)=Math.addExact(Math.multiplyExact(p.utf8(row.toString()).size.toLong(),4L),1024L)
+            val delta=size(value)-(previous?.let(::size)?:0L)
+            val next=Math.addExact(retainedBytes,delta)
+            val liveHeadroom=(runtime.maxMemory()-(runtime.totalMemory()-runtime.freeMemory())).coerceAtLeast(0L)/4L
+            if(next>retentionGrant||delta>liveHeadroom)throw QueryWorkspaceHold()
+            retainedBytes=next
+        }
+        fun queryCurrent()=StandaloneRuntime.e08SemanticOriginalCurrent(src)&&
+            StandaloneRuntime.e08ReviewSourceFamily(sha)==group&&
+            originalLocation.matchesRevision(StandaloneRuntime.nexusRatingSource(src.imageId))&&
+            perceptual(db,src.imageId,sha)==pin.optString("perceptualHash").takeIf(String::isNotEmpty)
+        try{
+            for(page in queriedMotifPages(db,scope,bands(projection),signal)){
+                signal.throwIfCanceled()
+                if(!queryCurrent())return@use null
+                val candidates=page.mapNotNull{motif(db,scope,it)}.filter{m->
+                    m.heldPin?.let{disjoint(pin,it)}==true&&current(db,ref,m,true)
+                }
+                val batch=permittedMotifs(c,candidates,signal)
+                if(batch.isEmpty())continue
+                require(permitted(c,sha,signal))
+                val observed=observe(native,revision,p.copy(pin).put("projection",projection),"query",batch)
+                compared=Math.addExact(compared,observed.compared.size.toLong())
+                for(hit in observed.hits){
+                    val m=batch.single{it.id==hit.getString("id")}
+                    if(!current(db,ref,m,true))continue
                     val row=p.copy(hit).put("heldSource",m.heldPin!!.getString("source"))
                         .put("heldTransferObserved",true).put("semanticLabelEstablished",false)
+                    val region=hit.getInt("region")
+                    val prior=strongestByRegion[region]
+                    val retain=prior==null||row.getDouble("margin")>prior.getDouble("margin")
                     try{
                         if(selectionRights!=null){
-                            retrievedVotes.addAll(identityVotes(db,scope,m.id,pin,signal))
-                            if(queryKeys.isNotEmpty()&&independentQuery(db,scope,m.id,pin,signal)){
+                            for(vote in identityVotes(db,scope,m.id,pin,signal)){
+                                val basis=vote.getString("basis")
+                                val label=vote.optString(if(basis=="owner-confirmed-single-identity-contrast")"identity" else "alias")
+                                if(label.isBlank())continue
+                                val key=basis to label
+                                val previous=strongestByLabel[key]
+                                if(previous==null||vote.getDouble("studyLogLikelihoodRatio")>previous.getDouble("studyLogLikelihoodRatio")){
+                                    retainExtent(vote,previous);strongestByLabel[key]=vote
+                                }
+                            }
+                            if(retain&&queryKeys.isNotEmpty()&&independentQuery(db,scope,m.id,pin,signal)){
                                 currentOpenContexts(db,scope,m.id)?.let{(epoch,contexts)->
                                     val matches=contexts.filter{it.optString("context") in queryKeys}
                                     if(matches.isNotEmpty())row.put("openObservationContexts",JSONArray(matches)).put("openContextEpoch",epoch)
                                 }
                             }
                         }
-                        cachedTopics(db,scope,m.id)?.takeIf{it.length()>0}?.let{row.put("associatedPublicationTopics",it)}
-                    }
-                    catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled()}
-                    hits.add(row)
+                        if(retain)cachedTopics(db,scope,m.id)?.takeIf{it.length()>0}?.let{row.put("associatedPublicationTopics",it)}
+                    }catch(cancel:OperationCanceledException){throw cancel}
+                    catch(hold:QueryWorkspaceHold){throw hold}
+                    catch(_:Exception){signal.throwIfCanceled()}
+                    if(retain){retainExtent(row,prior);strongestByRegion[region]=row}
                 }
             }
+        }catch(cancel:OperationCanceledException){throw cancel}
+        catch(failure:Exception){
+            signal.throwIfCanceled()
+            // An actual denied native/SQLite/resource operation leaves the
+            // accumulated provisional evidence incomplete. Never turn this
+            // into a negative identity assertion or fail a valid Core result.
+            queryHold=failure.javaClass.simpleName
         }
-        val strongest=hits.groupBy{it.getInt("region")}.values.mapNotNull{it.maxByOrNull{r->r.getDouble("margin")}}
-        if(strongest.isEmpty())return@use null
+        if(!queryCurrent())return@use null
+        val strongest=strongestByRegion.values.filter{row->
+            motif(db,scope,row.getString("id"))?.let{m->
+                m.heldPin?.optString("source")==row.optString("heldSource")&&
+                current(db,ref,m,true)&&permittedMotifs(c,listOf(m),signal).isNotEmpty()
+            }==true
+        }.sortedBy{it.getInt("region")}
+        if(strongest.isEmpty()||!permitted(c,sha,signal))return@use null
+        val retrievedVotes=strongestByLabel.values.toMutableList()
         fun clearContexts(){for(row in strongest){row.remove("openObservationContexts");row.remove("openContextEpoch")}}
-        if(retrievedVotes.isNotEmpty()||strongest.any{it.has("openObservationContexts")})try{
-            val finalRights=rights(c,signal);syncRights(local.writableDatabase,finalRights)
+        // Revalidate current statistical authority and the independent held
+        // source of every retained cue, including those whose model was
+        // displaced by a stronger region-level observation.
+        try{
+            val finalRights=rights(c,signal)
+            if(identityInstalled(db))syncRights(local.writableDatabase,finalRights)
             if(finalRights!=selectionRights){retrievedVotes.clear();clearContexts()}
             else{
-                retrievedVotes.removeAll{!identityCurrent(db,scope,it.getString("motif"),it.getLong("statisticsEpoch"))}
+                retrievedVotes.removeAll{vote->
+                    val id=vote.getString("motif")
+                    !identityCurrent(db,scope,id,vote.getLong("statisticsEpoch"))||
+                        motif(db,scope,id)?.let{m->!current(db,ref,m,true)||motifRoots(m).any{it in finalRights}}!=false
+                }
                 for(row in strongest.filter{it.has("openObservationContexts")})if(!identityCurrent(db,scope,row.getString("id"),row.getLong("openContextEpoch"))){
                     row.remove("openObservationContexts");row.remove("openContextEpoch")
                 }
             }
-        }catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();retrievedVotes.clear();clearContexts()}
+            if(sha in finalRights||strongest.any{row->motif(db,scope,row.getString("id"))?.let{motifRoots(it).any{root->root in finalRights}}!=false})
+                return@use null
+            for(row in strongest){
+                row.remove("associatedPublicationTopics")
+                cachedTopics(db,scope,row.getString("id"))?.takeIf{it.length()>0}?.let{row.put("associatedPublicationTopics",it)}
+            }
+        }catch(cancel:OperationCanceledException){throw cancel}
+        catch(_:Exception){signal.throwIfCanceled();return@use null}
+        if(!queryCurrent())return@use null
         JSONObject().put("schema","nexus.core-ordinary-motif-evidence/1").put("source",sha).put("bytes",bytes)
-            .put("producer",ref.edition).put("observations",JSONArray(strongest)).put("identityRetrievalVotes",JSONArray(retrievedVotes)).put("retrievalComplete",false)
+            .put("producer",ref.edition).put("observations",JSONArray(strongest)).put("identityRetrievalVotes",JSONArray(retrievedVotes))
+            .put("nativeComparisonsObserved",compared).put("localityQueryHold",queryHold?:JSONObject.NULL)
+            .put("retrievalComplete",false)
             .put("provisionalOnly",true).put("semanticLabelEstablished",false).put("independentlyCalibrated",false)
             .put("subjectIdentityEstablished",false).put("canonicalWrite",false).put("automaticFilingAuthority",false)
     }

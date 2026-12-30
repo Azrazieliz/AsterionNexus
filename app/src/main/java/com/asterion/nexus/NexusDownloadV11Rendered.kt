@@ -35,7 +35,8 @@ internal object NexusDownloadV11Rendered {
     private val observed=java.util.WeakHashMap<Document,Boolean>()
     internal fun liveEvidence(doc:Document)=synchronized(observed){observed.containsKey(doc)}
     private const val TIMEOUT=40_000L
-    data class Viewport(val top:Long,val extent:Long,val height:Long)
+    data class Viewport(val top:Long,val extent:Long,val height:Long,val root:String="document",
+                        val more:Boolean=false,val explicitMore:Boolean=false,val end:Boolean=false)
     private const val SCROLL_EXCLUDED="aside,.related,.recommended,.recommendations,.preview,.trailer,.ads,.advertisement,[data-ad],.carousel,.slider,[hidden]"
     private fun selectedScrollMarker(element:org.jsoup.nodes.Element):Boolean=element.closest(SCROLL_EXCLUDED)==null&&
         (element.closest("main,[role=main],.pagination,.pager,[data-pagination]")!=null||element.hasAttr("data-infinite-scroll"))
@@ -49,6 +50,77 @@ internal object NexusDownloadV11Rendered {
         e.closest(SCROLL_EXCLUDED)==null&&e.attr("data-has-more").lowercase() in setOf("false","0")&&
             (e.matches("main,[role=main],.pagination,.pager,[data-pagination],[data-infinite-scroll]")||e.closest(".pagination,.pager,[data-pagination]")!=null)
     }
+    /** Only a unique physically scrollable ancestor of positive catalogue
+     * continuation markers is eligible. A normal document remains the
+     * fallback, but sibling/multiple roots, hidden panels, recommended
+     * shelves and unrelated carousels are never selected by heuristic.
+     * The identity is purely structural and is recomputed before movement;
+     * no saved selector, click, synthetic event or private API is used. */
+    internal fun scrollSelection():String="""
+        (function(){
+            const doc=document.scrollingElement;if(!doc||!document.body)return null;
+            const excluded='header,nav,footer,aside,.related,.recommended,.recommendations,.preview,.trailer,.ads,.advertisement,[data-ad],.carousel,.slider,[hidden],[aria-hidden=true],[inert],iframe';
+            const available=e=>{
+                if(!e||e.closest(excluded)||!e.getClientRects().length)return false;
+                const c=getComputedStyle(e);
+                return c.display!=='none'&&c.visibility!=='hidden'&&c.visibility!=='collapse';
+            };
+            const usable=e=>{
+                if(!available(e))return false;
+                const r=e.getBoundingClientRect();return r.width>0&&r.height>0;
+            };
+            const hasRows=e=>{
+                for(const n of e.querySelectorAll('a[href],a[download],[data-original-url],[data-download-url],[data-file-url]')){
+                    if(usable(n)&&(n.hasAttribute('data-original-url')||n.hasAttribute('data-download-url')||n.hasAttribute('data-file-url')||
+                        (n.tagName==='A'&&/^https:\/\//i.test(n.href)&&!String(n.getAttribute('href')||'').startsWith('#'))))return true;
+                }
+                return false;
+            };
+            const scrollable=e=>{
+                if(!usable(e)||e.clientHeight<=0||e.scrollHeight<=e.clientHeight)return false;
+                const c=getComputedStyle(e),r=e.getBoundingClientRect();
+                return ['auto','scroll','overlay'].includes(c.overflowY)&&r.bottom>0&&r.top<window.innerHeight&&
+                    r.right>0&&r.left<window.innerWidth;
+            };
+            let selected=null,explicitMore=false,endMarker=false,infinite=false;
+            for(const marker of document.querySelectorAll('[data-has-more],[data-next-cursor],[data-infinite-scroll]')){
+                if(!available(marker)||!(marker.closest('main,[role=main],.pagination,.pager,[data-pagination]')||
+                    marker.hasAttribute('data-infinite-scroll')))continue;
+                let owner=doc;
+                for(let e=marker;e&&e!==doc&&e!==document.body;e=e.parentElement){
+                    if(!scrollable(e))continue;
+                    // A scrollable loading/status widget is not a catalogue.
+                    // Do not guess an alternate owner when its own rows are
+                    // absent; this scope cannot yet be safely advanced.
+                    if(e!==selected&&!hasRows(e))return null;
+                    owner=e;break;
+                }
+                if(selected!==null&&selected!==owner)return null;
+                selected=owner;
+                const hasMore=(marker.getAttribute('data-has-more')||'').toLowerCase();
+                explicitMore=explicitMore||['true','1'].includes(hasMore)||(marker.getAttribute('data-next-cursor')||'').trim()!=='';
+                endMarker=endMarker||['false','0'].includes(hasMore)&&
+                    !!(marker.matches('main,[role=main],.pagination,.pager,[data-pagination],[data-infinite-scroll]')||marker.closest('.pagination,.pager,[data-pagination]'));
+                infinite=infinite||marker.hasAttribute('data-infinite-scroll')&&
+                    !['false','0'].includes((marker.getAttribute('data-infinite-scroll')||'').toLowerCase());
+            }
+            selected=selected||doc;
+            let key='document';
+            if(selected!==doc){
+                const path=[];
+                for(let node=selected;node&&node!==document.body;node=node.parentElement){
+                    const parent=node.parentElement;if(!parent)return null;
+                    const index=Array.prototype.indexOf.call(parent.children,node);if(index<0)return null;
+                    path.push(node.tagName+':'+index);
+                }
+                key='nested:'+path.reverse().join('/');
+            }
+            const end=!explicitMore&&endMarker;
+            const more=!end&&(explicitMore||infinite);
+            return {element:selected,root:key,top:Math.max(0,Math.floor(selected.scrollTop)),
+                extent:Math.floor(selected.scrollHeight),height:Math.floor(selected.clientHeight),more:more,explicitMore:explicitMore,end:end};
+        })()
+    """.trimIndent()
     private fun active(stop:()->Boolean){
         if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Publisher observation paused")
     }
@@ -334,18 +406,23 @@ internal object NexusDownloadV11Rendered {
                             bound();return previous
                         }
                         if(observeViewport==null)return previous
-                        val rawViewport=evaluate("""(function(){const s=document.scrollingElement;if(!s)return null;
-                            return {top:Math.max(0,Math.floor(s.scrollTop)),extent:Math.floor(s.scrollHeight),height:Math.floor(s.clientHeight)};})()""") as? JSONObject
-                        val viewport=rawViewport?.let{v->Viewport(v.optLong("top",-1),v.optLong("extent",-1),v.optLong("height",-1))}
-                            ?.takeIf{it.top>=0L&&it.height>0L&&it.extent>=it.height&&it.top<=it.extent}
+                        val rawViewport=evaluate("""(function(){const s=${scrollSelection()};if(!s)return null;
+                            return {root:s.root,top:s.top,extent:s.extent,height:s.height,more:s.more,explicitMore:s.explicitMore,end:s.end};})()""") as? JSONObject
+                        val viewport=rawViewport?.let{v->Viewport(v.optLong("top",-1),v.optLong("extent",-1),v.optLong("height",-1),
+                            v.optString("root"),v.optBoolean("more"),v.optBoolean("explicitMore"),v.optBoolean("end"))}
+                            ?.takeIf{it.root.isNotBlank()&&it.top>=0L&&it.height>0L&&it.extent>=it.height&&it.top<=it.extent-it.height}
                         val stable=checkNotNull(previous)
                         if(!observeViewport(stable,viewport)||viewport==null)return stable
-                        // Only the selected document's scroll root. No
-                        // clicks, event dispatch, credentials, navigation,
-                        // hidden panel selection or synthesized API calls.
-                        // Overlapping viewports preserve virtualized rows.
-                        evaluate("""(function(){const s=document.scrollingElement;if(!s||s.clientHeight<=0)return false;
-                            s.scrollTop=Math.min(Math.max(0,s.scrollHeight-s.clientHeight),s.scrollTop+Math.max(1,Math.floor(s.clientHeight*0.8)));return true;})()""")
+                        // Revalidate the actual physical root and extent in
+                        // the same observation, then advance an overlapping
+                        // viewport. No clicks, synthetic events, panel
+                        // selection, navigation or arbitrary DOM action.
+                        val moved=evaluate("""(function(){const s=${scrollSelection()};
+                            if(!s||s.root!==${JSONObject.quote(viewport.root)}||s.top!==${viewport.top}||
+                                s.extent!==${viewport.extent}||s.height!==${viewport.height})return false;
+                            const e=s.element;e.scrollTop=Math.min(Math.max(0,e.scrollHeight-e.clientHeight),
+                                e.scrollTop+Math.max(1,Math.floor(e.clientHeight*0.8)));return true;})()""")
+                        if(moved!=true)return stable
                         previous=null;previousDigest=null;stableDeadline=android.os.SystemClock.elapsedRealtime()+TIMEOUT
                         if(done.await(650,TimeUnit.MILLISECONDS))requireLive()
                         continue

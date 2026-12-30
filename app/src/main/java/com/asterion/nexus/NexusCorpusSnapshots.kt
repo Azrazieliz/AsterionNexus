@@ -368,9 +368,10 @@ internal object NexusCorpusSnapshots {
                 // read-only Registry files remain usable but old scores
                 // are unavailable; never reinterpret their zero.
                 val signed=NexusRegistry.signedRatings(reg)
-                val ratingColumns=if(signed)"CASE WHEN rc.observed_at IS NOT NULL AND (f.updated_at IS NULL OR rc.observed_at>=f.updated_at) THEN rc.score ELSE f.score END, "+
-                    "CASE WHEN rc.observed_at IS NOT NULL AND (f.updated_at IS NULL OR rc.observed_at>=f.updated_at) THEN rc.observed_at ELSE f.updated_at END"
-                    else "NULL,NULL"
+                // Keep both real clocks rather than arbitrarily breaking an
+                // equal-time contradiction in SQL. The same domain merger
+                // used by the ordinary view handles effective rating/clear.
+                val ratingColumns=if(signed)"f.score,f.updated_at,rc.score,rc.observed_at"else "NULL,NULL,NULL,NULL"
                 fun ratingJoin(key:String)="LEFT JOIN file_ratings f ON f.sha256=$key "+if(signed)"LEFT JOIN preference_rating_clock rc ON rc.sha256=$key "else ""
                 val rows=if(scope.kind=="terabox")reg.rawQuery(
                     "SELECT r.fs_id,r.path,r.remote_md5,r.sha256,r.bytes,o.mime,r.verified_at,$ratingColumns "+
@@ -419,16 +420,19 @@ internal object NexusCorpusSnapshots {
                         val requestedMime=query.optString("mime")
                         if(requestedMime.isNotEmpty()&&requestedMime!=mime&&
                             !(requestedMime.endsWith("/*")&&mime.startsWith(requestedMime.substringBefore('/')+"/")))continue
-                        val prior=if(!signed||cursor.isNull(7))null else NexusRegistry.RatingDecision(cursor.getInt(7),cursor.getLong(8))
-                        val rating=prior?.score?.takeIf{it in -100..100}
+                        val prior=if(!signed)emptyList()else buildList{
+                            if(!cursor.isNull(7))add(NexusRegistry.RatingDecision(cursor.getInt(7),cursor.getLong(8)))
+                            if(!cursor.isNull(9))add(NexusRegistry.RatingDecision(cursor.getInt(9),cursor.getLong(10)))
+                        }
+                        val rating=NexusRatingMetadata.merge(prior,null).score
                         val assetId=if(cloud)"terabox:"+P.digest(scope.account)+":"+fsId else if(device)NexusCorpusDevice.assetId(scope.root,path) else NexusRegisteredSource.id(location)
                         val revision=if(!cloud&&!device)NexusRegisteredSource.revision(location,sha,bytes)
-                            else P.digest(assetId+":"+sha+":"+bytes+":"+md5+(if(device)":"+cursor.getLong(9) else ""))
+                            else P.digest(assetId+":"+sha+":"+bytes+":"+md5+(if(device)":"+cursor.getLong(11) else ""))
                         val meta=JSONObject().put("displayName",label).put("sourceKind",if(cloud)"terabox" else if(device)"device-tree" else cursor.getString(2))
                             .put("verifiedAtEpochMs",cursor.getLong(6)).put("verificationStatus","registered-byte-verified")
                             .put("ratingStatus",if(rating==null)"unrated" else "owner-rated").put("ratingScale",com.ailm.android.runtime.PersonalRating.SCHEMA)
                             .put("locationIdentity",if(cloud)fsId.toString() else if(device)path else location.toString())
-                        if(device)meta.put("sourceModifiedEpochMs",cursor.getLong(9))
+                        if(device)meta.put("sourceModifiedEpochMs",cursor.getLong(11))
                         if(cloud)meta.put("relativePath",path.removePrefix(scope.root).trimStart('/'))
                         val evidence=if(knowledge!=null&&mime.startsWith("image/"))knowledge.imageEvidence(
                             if(cloud)scope.account else "",fsId,path,md5,

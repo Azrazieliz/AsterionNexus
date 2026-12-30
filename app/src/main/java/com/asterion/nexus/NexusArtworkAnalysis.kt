@@ -159,7 +159,8 @@ internal object NexusArtworkAnalysis {
         if(sha!=null){
             val registry=NexusRegistry(context)
             val saved=registry.fileRating(sha)
-            if(PersonalRating.isScore(saved)){
+            val observedAt=registry.fileRatingObservedAt(sha,saved)
+            if(PersonalRating.isScore(saved)&&observedAt!=null){
                 if(remote!=null&&onCloudRating!=null){
                     ensureActive()
                     FgTeraboxClient.forScope(context,remote.account).requireScope(remote.account)
@@ -169,7 +170,7 @@ internal object NexusArtworkAnalysis {
                 val native=StandaloneRuntime.manualArtworkRating(id)
                 if(!PersonalRating.isScore(native)){
                     ensureActive()
-                    val adopted=StandaloneRuntime.adoptNexusRatingIfUnset(id,saved,registry.fileRatingObservedAt(sha,saved)){
+                    val adopted=StandaloneRuntime.adoptNexusRatingIfUnset(id,saved,observedAt){
                         when{
                             remote==null->localSource!=null&&StandaloneRuntime.nexusRatingSource(id)==localSource
                             StandaloneRuntime.nexusArtworkCatalogStore().matchesVerifiedBoundOriginal(id,coreUri,
@@ -181,7 +182,7 @@ internal object NexusArtworkAnalysis {
                     // retain the content rating until the catalogue reconciles it.
                     if(adopted&&StandaloneRuntime.manualArtworkRating(id)==saved&&
                         (localSource==null||StandaloneRuntime.nexusRatingSource(id)==localSource))
-                        registry.clearFileRatingIf(sha,saved)
+                        registry.clearFileRatingIf(sha,saved,observedAt)
                 }
             }
         }

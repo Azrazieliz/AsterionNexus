@@ -326,15 +326,12 @@ class NexusCorpusFusion(private val db:SQLiteDatabase,private val reviewedRegion
             if(c.moveToFirst()){
                 val meta=runCatching{JSONObject(c.getString(1))}.getOrNull()
                 val score=c.getInt(0)
-                if(meta!=null&&meta.optString("precision_overall_scale")==PersonalRating.SCHEMA&&!meta.optBoolean(ArtworkAutomaticEvidence.REAPPROVAL,false)){
-                    val manual=ArtworkAutomaticEvidence.currentOwnerScore(meta,score)
-                    val stamp=meta.optLong("precision_overall_updated_at_ms",0)
-                    if(manual!=null||(!meta.optBoolean("precision_overall_set",false)&&stamp>0)){
-                        val decision=JSONObject().put("score",manual?:JSONObject.NULL).put("kind","owner").put("ratingScale",PersonalRating.SCHEMA)
-                            .put("source","Fusion.explicit_precision_overall").put("updatedAtEpochMs",stamp)
-                        out.put("ownerRatingDecision",decision)
-                        if(manual!=null)out.put("ownerRating",decision)
-                    }
+                meta?.let{ArtworkAutomaticEvidence.currentOwnerDecision(it,score)}?.let{saved->
+                    val manual=PersonalRating.value(saved.score)
+                    val decision=JSONObject().put("score",manual?:JSONObject.NULL).put("kind","owner").put("ratingScale",PersonalRating.SCHEMA)
+                        .put("source","Fusion.explicit_precision_overall").put("updatedAtEpochMs",saved.observedAt)
+                    out.put("ownerRatingDecision",decision)
+                    if(manual!=null)out.put("ownerRating",decision)
                 }
             }
         }

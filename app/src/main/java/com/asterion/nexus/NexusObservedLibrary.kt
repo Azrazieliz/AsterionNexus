@@ -174,7 +174,7 @@ internal object NexusObservedLibrary{
     /** Metadata for a registered original without a full-corpus snapshot. */
     fun registeredMetadata(c:Context,item:NexusRegistry.Item,collection:String,legacy:Boolean=false):JSONObject{
         val sha=item.sha256;val registry=NexusRegistry(c)
-        val generic=registry.corpusReadDatabase().use{h->runCatching{NexusRegistry.signedRatingDecision(h,sha)}.getOrNull()}
+        val generic=registry.selectedRatingDecisions(sha,null,0,0,0,null)
         var evidence:JSONObject?=null
         val dbFile=c.getDatabasePath("ailm_android.sqlite")
         if(item.mime.startsWith("image/")&&dbFile.isFile){
@@ -251,7 +251,11 @@ internal object NexusObservedLibrary{
                     e.fsId,e.path,e.md5,if(source.cloud==null)source.uri.toString() else "",checkNotNull(sha),e.bytes)
             }
         }
-        val generic=sha?.let{hash->NexusRegistry(c).corpusReadDatabase().use{h->runCatching{NexusRegistry.signedRatingDecision(h,hash)}.getOrNull()}}
+        val generic=sha?.let{hash->
+            val revision=source.cloudRevision
+            NexusRegistry(c).selectedRatingDecisions(hash,if(source.cloud!=null&&revision!=null)s.account else null,
+                e.fsId,e.bytes,revision?.modified?:0L,e.md5)
+        }.orEmpty()
         val artwork=evidence?.optBoolean("artworkRatingAuthority")==true
         val decision=NexusRatingMetadata.merge(generic,evidence)
         val effective=decision.score;val ratings=decision.ratings

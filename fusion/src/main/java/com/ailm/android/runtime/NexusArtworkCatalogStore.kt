@@ -582,7 +582,7 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
                 row.getInt(4)==1 && row.getInt(5)==0)
         }
 
-    data class StoredSelection(val imageId:Int,val uri:String,val manual:Int)
+    data class StoredSelection(val imageId:Int,val uri:String,val manual:Int,val decision:PersonalRating.Decision?=null)
 
     /** Gallery revisions and intake's stable document ID can refer to the
      * same object. Only the live, fully identified and authorized binding
@@ -609,11 +609,11 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
         ).use { row ->
             if(!row.moveToFirst())return@use null
             check(row.getInt(4)==0){"Multiple Core identities require review"}
-            val explicit=if(row.isNull(3))false else org.json.JSONObject(row.getString(3).ifBlank{"{}"}).let{
-                it.optBoolean("precision_overall_set",false)&&it.optString("precision_overall_scale")==PersonalRating.SCHEMA
-            }
+            val metadata=if(row.isNull(3))org.json.JSONObject()else org.json.JSONObject(row.getString(3).ifBlank{"{}"})
+            val explicit=metadata.optBoolean("precision_overall_set",false)&&ArtworkAutomaticEvidence.hasCurrentOwnerScale(metadata)
             val score=if(explicit&&!row.isNull(2))row.getInt(2).also{check(PersonalRating.isScore(it))} else PersonalRating.UNRATED
-            StoredSelection(row.getInt(0),row.getString(1),score)
+            StoredSelection(row.getInt(0),row.getString(1),score,ArtworkAutomaticEvidence.currentOwnerDecision(metadata,
+                if(row.isNull(2))PersonalRating.UNRATED else row.getInt(2)))
         }
     }
 

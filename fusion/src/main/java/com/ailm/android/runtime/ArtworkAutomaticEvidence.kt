@@ -34,6 +34,17 @@ internal object ArtworkAutomaticEvidence {
         return stored
     }
 
+    fun currentOwnerDecision(metadata:JSONObject,stored:Int):PersonalRating.Decision?{
+        if(!hasCurrentOwnerScale(metadata)||metadata.optBoolean(REAPPROVAL,false))return null
+        val stamp=metadata.optLong("precision_overall_updated_at_ms",0);if(stamp<0)return null
+        val score=currentOwnerScore(metadata,stored)
+        return when{
+            score!=null->PersonalRating.Decision(score,stamp)
+            !metadata.optBoolean("precision_overall_set",false)&&stamp>0->PersonalRating.Decision(PersonalRating.UNRATED,stamp)
+            else->null
+        }
+    }
+
     fun archive(metadata:JSONObject):Boolean {
         val prior = JSONObject()
         for(key in fields) if(metadata.has(key)) prior.put(key, metadata.remove(key))

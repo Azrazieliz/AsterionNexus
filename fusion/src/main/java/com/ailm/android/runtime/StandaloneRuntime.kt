@@ -8001,6 +8001,21 @@ object StandaloneRuntime {
         }
     }
 
+    /** The exact selected revision, not merely an image id, owns this
+     * current rating or explicit clear. Historical replacement scores remain
+     * displayable separately but cannot override a current generic decision. */
+    fun nexusCurrentArtworkRatingDecision(imageId:Int,expected:NexusRatingSource):PersonalRating.Decision? {
+        ensureInitialized();val db=database.readableDatabase
+        check(readNexusRatingSource(db,imageId)==expected){"Rating source changed. Reopen the original."}
+        val decision=db.rawQuery("SELECT rating,metadata_json FROM fusion_image_profiles WHERE image_id=?",
+            arrayOf(imageId.toString())).use{row->
+            if(!row.moveToFirst())null else ArtworkAutomaticEvidence.currentOwnerDecision(
+                JSONObject(row.getString(1).orEmpty().ifBlank{"{}"}),if(row.isNull(0))PersonalRating.UNRATED else row.getInt(0))
+        }
+        check(readNexusRatingSource(db,imageId)==expected){"Rating source changed. Reopen the original."}
+        return decision
+    }
+
     /** A verified legacy original can be associated with an exact active
      * Core URI only if its saved original fingerprint still matches. */
     fun nexusArtworkFingerprintMatches(imageId:Int,uri:String,sha256:String):Boolean{

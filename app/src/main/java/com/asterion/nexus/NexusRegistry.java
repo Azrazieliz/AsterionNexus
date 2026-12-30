@@ -4217,6 +4217,27 @@ public final class NexusRegistry {
             return c.moveToFirst()?c.getInt(0):null;
         }finally{helper.close();}
     }
+    /** Read the latest signed explicit decision from the exact selected
+     * cloud revision and/or verified byte identity, without altering either. */
+    List<RatingDecision> selectedRatingDecisions(String sha,String account,long fsId,long bytes,long modified,String md5){
+        if(sha!=null)requireRatingIdentity(sha);
+        Database helper=new Database(app);
+        try{
+            SQLiteDatabase db=helper.getReadableDatabase();if(!signedRatings(db))return Collections.emptyList();
+            List<RatingDecision> result=new ArrayList<>();
+            if(sha!=null){
+                RatingDecision file=readRating(db,"SELECT score,updated_at FROM file_ratings WHERE sha256=?",sha);
+                RatingDecision clock=readRating(db,"SELECT score,observed_at FROM preference_rating_clock WHERE sha256=?",sha);
+                if(file!=null)result.add(file);if(clock!=null)result.add(clock);
+            }
+            if(account!=null){
+                RatingDecision remote=readRating(db,"SELECT score,updated_at FROM cloud_object_ratings WHERE account=? AND fs_id=? AND bytes=? AND modified=? AND md5=?",
+                    account,Long.toString(fsId),Long.toString(bytes),Long.toString(modified),md5);
+                if(remote!=null)result.add(remote);
+            }
+            return result;
+        }finally{helper.close();}
+    }
     /** A provider-selected revision's opaque local identity is not a
      * verified content digest. Use it only until ordinary original proof
      * binds the same revision to a SHA; do not fetch bytes for rating. */
@@ -4262,14 +4283,21 @@ public final class NexusRegistry {
                     db.execSQL("INSERT OR IGNORE INTO preference_cloud_resolutions(source_key,sha) VALUES(?,?)",new Object[]{key,sha});
                     db.execSQL("INSERT OR IGNORE INTO preference_cloud_owner_events(source_key,score,observed_at) VALUES(?,?,?)",
                         new Object[]{key,score,stamp});
-                    boolean current=!exists(db,"SELECT 1 FROM preference_rating_clock WHERE sha256=? AND observed_at>?",sha,Long.toString(stamp));
+                    RatingDecision file=readRating(db,"SELECT score,updated_at FROM file_ratings WHERE sha256=?",sha);
+                    RatingDecision clock=readRating(db,"SELECT score,observed_at FROM preference_rating_clock WHERE sha256=?",sha);
+                    boolean newer=(file!=null&&file.observedAt>stamp)||(clock!=null&&clock.observedAt>stamp);
+                    boolean conflicting=(file!=null&&file.observedAt==stamp&&file.score!=score)||(clock!=null&&clock.observedAt==stamp&&clock.score!=score);
+                    boolean current=!newer&&!conflicting;
                     if(current&&score==PersonalRating.UNRATED)db.delete("file_ratings","sha256=? AND updated_at<=?",new String[]{sha,Long.toString(stamp)});
                     else if(current){
                         db.execSQL("INSERT OR IGNORE INTO file_ratings(sha256,score,updated_at) VALUES(?,?,?)",new Object[]{sha,score,stamp});
                         db.execSQL("UPDATE file_ratings SET score=?,updated_at=? WHERE sha256=? AND updated_at<=?",new Object[]{score,stamp,sha,stamp});
                     }
                     if(current)db.execSQL("INSERT OR REPLACE INTO preference_rating_clock(sha256,score,observed_at) VALUES(?,?,?)",new Object[]{sha,score,stamp});
-                    db.delete("cloud_object_ratings","account=? AND fs_id=? AND bytes=? AND modified=? AND md5=? AND updated_at=?",
+                    // Preserve genuinely simultaneous contradictory decisions until
+                    // a later explicit choice. Older evidence remains journaled,
+                    // not allowed to resurrect a previously cleared rating.
+                    if(!conflicting||newer)db.delete("cloud_object_ratings","account=? AND fs_id=? AND bytes=? AND modified=? AND md5=? AND updated_at=?",
                         new String[]{args[0],args[1],args[2],args[3],args[4],Long.toString(stamp)});
                 }
             }
@@ -4291,13 +4319,15 @@ public final class NexusRegistry {
         try(Cursor c=helper.getReadableDatabase().rawQuery("SELECT updated_at FROM file_ratings WHERE sha256=? AND score=?",
             new String[]{sha,Integer.toString(score)})){return c.moveToFirst()?c.getLong(0):null;}finally{helper.close();}
     }
-    public boolean clearFileRatingIf(String sha,int expected){
+    public boolean clearFileRatingIf(String sha,int expected,long observedAt){
         requireRatingIdentity(sha);
-        if(!PersonalRating.isScore(expected))return false;
+        if(!PersonalRating.isScore(expected)||observedAt<0)return false;
         Database helper=new Database(app);
         try{
-            return helper.getWritableDatabase().delete("file_ratings","sha256=? AND score=?",
-                new String[]{sha,Integer.toString(expected)})==1;
+            // Equal score is not equal judgement: a later owner's same-score
+            // response must not be removed by an earlier Core adoption.
+            return helper.getWritableDatabase().delete("file_ratings","sha256=? AND score=? AND updated_at=?",
+                new String[]{sha,Integer.toString(expected),Long.toString(observedAt)})==1;
         }finally{helper.close();}
     }
     /** Only explicit owner writes and independently resolved exact cloud

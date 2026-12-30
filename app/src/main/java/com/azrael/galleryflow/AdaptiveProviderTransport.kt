@@ -240,11 +240,11 @@ internal class AdaptiveProviderTransport(
         }
 
     fun open(media:MediaRef,resume:GalleryRangePin?=null):GalleryMediaResponse=
-        openMedia(media,resume,null)
+        openMedia(media,resume,null,false)
     fun openV11(media:MediaRef,resume:GalleryV11RangePin?=null):GalleryMediaResponse=
-        openMedia(media,null,resume)
-    private fun openMedia(media:MediaRef,resume:GalleryRangePin?,v11Resume:GalleryV11RangePin?):GalleryMediaResponse{
-        val opened=request(media.url,media.referer,transfer=true,resume=resume,v11Resume=v11Resume)
+        openMedia(media,null,resume,true)
+    private fun openMedia(media:MediaRef,resume:GalleryRangePin?,v11Resume:GalleryV11RangePin?,v11Transfer:Boolean):GalleryMediaResponse{
+        val opened=request(media.url,media.referer,transfer=true,resume=resume,v11Resume=v11Resume,v11Transfer=v11Transfer)
         val response=opened.response
         try {
             val body = response.body ?: throw AdapterException("Original body is missing")
@@ -295,8 +295,10 @@ internal class AdaptiveProviderTransport(
         range: Boolean = false,
         transfer:Boolean=false,
         resume:GalleryRangePin?=null,
-        v11Resume:GalleryV11RangePin?=null
+        v11Resume:GalleryV11RangePin?=null,
+        v11Transfer:Boolean=false
     ):Observed{
+        if(v11Transfer)check(transfer&&!page&&!range&&resume==null)
         val initial = AdaptiveProviderUrl.parse(address) ?: throw AdapterException("Invalid publisher HTTPS URL")
         if(!admitUrl(initial.toString()))throw AdapterException("Selected original lies outside the admitted resource origin")
         val selected = AdaptiveProviderUrl.parse(referer) ?: throw AdapterException("Invalid selection source")
@@ -309,7 +311,14 @@ internal class AdaptiveProviderTransport(
         repeat(5) {
             if (!checkpoint()) throw SyncCancelledException()
             if(!admitUrl(current.toString()))throw AdapterException("Original redirect lies outside the admitted resource origin")
-            if (++requests > MAX_REQUESTS) throw AdaptiveInspectionLimit()
+            // The V11 whole-original caller can send another request
+            // only after a positively advancing exact interval (or its
+            // single checked replacement retry). The inspection budget
+            // remains for discovery/legacy routes, but must not turn a
+            // provider's small bounded range size into a file-size limit.
+            // Each V11 open still has its own bounded redirect chain,
+            // live cancellation, admission, network and origin checks.
+            if(!v11Transfer&&++requests>MAX_REQUESTS)throw AdaptiveInspectionLimit()
             if(transfer&&(!visited.add(current.toString())||
                 com.azrael.pixivdumpsync.ProviderRetirement.isRetired(current.toString())&&!allowRetiredOriginal(current.toString())))
                 throw AdapterException("Original destination repeated or no longer supported")
