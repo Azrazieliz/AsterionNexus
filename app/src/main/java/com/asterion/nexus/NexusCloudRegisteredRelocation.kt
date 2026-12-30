@@ -15,6 +15,8 @@ internal object NexusCloudRegisteredRelocation {
     private fun candidate(c:Context,old:NexusRegistry.RemoteLocation)=
         FgTeraboxSearchIndex.currentExactObjectLocation(c,old.account,old.fsId,old.length,old.md5)
             ?.takeIf{it.path!=old.path}
+    fun hasObservedAlternative(c:Context,old:NexusRegistry.RemoteLocation)=
+        FgTeraboxSearchIndex.hasObservedRelocationCandidate(c,old.account,old.path,old.fsId,old.length,old.md5)
     private fun active(c:Context,old:NexusRegistry.RemoteLocation):Boolean{
         if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Cloud read interrupted")
         val owner=FgPermanentStorage.current(c)?:return false

@@ -520,6 +520,11 @@ impl NativeSession{
     fn rig_cycle_study(&self,q:&Value,target:NamespaceId,brief:&str,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let (raw,observed)=self.retained_rig_cycle_law(q,b,&cancel)?;
         let law=&observed["law"];let original=&observed["observation"];
+        let finite=law["schema"]==crate::native_program::rig_cycle_law::FINITE_SCHEMA;
+        if !finite&&law["schema"]!=crate::native_program::rig_cycle_law::SCHEMA{return Err("E_INTEGRITY: retained local motion law kind".into());}
+        let field=if finite{"observedRigFinite"}else{"observedRigCycle"};
+        let clock=if finite{"sourceFrames"}else{"periodFrames"};
+        let study_schema=if finite{"asterion.measured-rig-finite-study/1"}else{"asterion.measured-rig-cycle-study/1"};
         let mut pack_bytes=Vec::new();let mut sink=|block:&[u8]|->Result<()>{pack_bytes.extend_from_slice(block);Ok(())};
         let registry=Value::Null;
         let pack=b.limits.output_bytes.saturating_sub(b.output_bytes)/2;
@@ -540,19 +545,22 @@ impl NativeSession{
             "kind":{"op":"const","value":"objects"},"revision":{"op":"const","value":"self"},"id":{"op":"const","value":profile},"limit":{"op":"const","value":1}}}});
         let program=json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1",
             "body":{"op":"let","bindings":[{"name":"profile","value":query}],"body":{"op":"motion.sample-measured-rig-cycle",
-                "law":{"op":"get","value":{"op":"var","name":"profile"},"path":"/records/0/payload/data/motion/observedRigCycle"},"times":{"op":"input","path":"/times"}}}});
-        let op="motion.sample-rig-cycle";
+                "law":{"op":"get","value":{"op":"var","name":"profile"},"path":format!("/records/0/payload/data/motion/{field}")},"times":{"op":"input","path":"/times"}}}});
+        let op=if finite{"motion.sample-rig-finite"}else{"motion.sample-rig-cycle"};
         let mechanism=em.mechanism(op,program,"native.program",finish::contract("motion",op,&["times"],
-            &["schema","state","periodFrames","sourceFps","sourceSha256","receiverModified","independentlyAccepted","tracks"]),true,b)?;
+            &["schema","state",clock,"sourceFps","sourceSha256","receiverModified","independentlyAccepted","tracks"]),true,b)?;
         let identity=em.object("motion-identity","native:representation",json!({"title":brief,"purpose":brief,"mechanism":mechanism,"qualityAccepted":false}),b)?;
-        let loop_id=em.object("motion-loop","native:representation",json!({"title":"Exact retained native rig motion","resource":resource,
-            "sourceClip":law["sourceClip"],"periodFrames":law["periodFrames"],"sourceFps":law["sourceFps"],"periodic":true}),b)?;
-        let dynamics=em.object("motion-dynamics","native:representation",json!({"title":"Measured local joint phases","mechanism":mechanism,
+        let mut representation=json!({"title":if finite{"Exact retained finite native rig action"}else{"Exact retained native rig motion"},"resource":resource,
+            "sourceClip":law["sourceClip"],"sourceFps":law["sourceFps"],"periodic":!finite});
+        representation[clock]=law[clock].clone();
+        let loop_id=em.object("motion-loop","native:representation",representation,b)?;
+        let dynamics=em.object("motion-dynamics","native:representation",json!({"title":if finite{"Measured finite local joint curves"}else{"Measured local joint phases"},"mechanism":mechanism,
             "scope":"observed-local-rotation-and-translation","observation":original,"contactEstablished":false}),b)?;
-        let comparison=json!({"schema":"asterion.measured-rig-cycle-study/1","observation":original,"sourceSha256":source_sha,
+        let comparison=json!({"schema":study_schema,"observation":original,"sourceSha256":source_sha,
             "qualityAccepted":false,"independentlyAccepted":false});
-        let data=json!({"motion":{"observedRigCycle":law},"visualStudy":{"schema":"asterion.measured-rig-cycle-study/1","instruction":brief,
+        let mut data=json!({"motion":{},"visualStudy":{"schema":study_schema,"instruction":brief,
             "creator":self.source.namespace(),"revision":self.source.revision(),"evaluation":comparison,"accepted":false}});
+        data["motion"][field]=law.clone();
         let profile_object=em.object("asterion.profile","asterion:profile",json!({"data":data,"operations":em.ops,"content":{
             "motion.identity":[identity],"motion.loops":[loop_id],"motion.dynamics":[dynamics]}}),b)?;
         em.exports["asterion.profile"]=json!({"object":profile_object,"contract":finish::contract("motion","profile",&[],&[]),

@@ -517,7 +517,7 @@ internal object NexusDownloadV11Runtime {
             if(target>done){
                 val prior=prefs.getString(frontierKey+":term-after","").orEmpty()
                 val active=prefs.getString(frontierKey+":term-active","").orEmpty().ifBlank{
-                    NexusPersonalUnderstanding.changedDependencies(c,domain,done,prior,1).firstOrNull().orEmpty()}
+                    NexusPersonalUnderstanding.changedDependencies(c,domain,done,prior,1,target).firstOrNull().orEmpty()}
                 if(active.isEmpty()){
                     prefs.edit().putLong(frontierKey+":completed",target).remove(frontierKey+":term-after").remove(frontierKey+":term-active")
                         .remove(frontierKey+":work-after").apply()

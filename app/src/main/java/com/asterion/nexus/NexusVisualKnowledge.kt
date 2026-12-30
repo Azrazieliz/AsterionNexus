@@ -951,18 +951,19 @@ internal object NexusVisualKnowledge {
     internal fun createObservedRigCycle(c:Context,creator:NexusPrivateReviewSource.Binding,namespace:String,project:String,
                                         clip:NexusAnimationGeneralRig.Clip,proof:JSONObject,signal:CancellationSignal,beforeCommit:()->Unit):JSONObject{
         val observation=proof.getJSONObject("nativeObservation")
+        val finite=observation.getString("state")=="observed-finite-local-motion"
         require(proof.getString("clipSha256")==clip.sha&&proof.getLong("clipBytes")==clip.bytes&&
-            proof.getString("clipReceiptSha256")==p.digest(clip.receipt)&&observation.getString("state")=="observed-repeated-local-phase"&&
+            proof.getString("clipReceiptSha256")==p.digest(clip.receipt)&&(finite||observation.getString("state")=="observed-repeated-local-phase")&&
             observation.get("knowledgeIssued")==false&&observation.get("independentlyAccepted")==false&&p.uuid.matches(namespace))
         val selected=NexusCreatorStudyRoute.open(c,creator,signal)
         require(selected.binding==creator&&creator.profile=="E09")
         beforeCommit()
-        val brief="Measured original local rig motion cycle"
+        val brief=if(finite)"Measured original finite local rig action" else "Measured original local rig motion cycle"
         val query=JSONObject().put("method","nativeVisualStudy").put("expected",creator.revision)
             .put("derivative","K06").put("target",namespace).put("instruction",brief)
             .put("sourceSha256",clip.sha).put("sourceBytes",clip.bytes)
             .put("rigCycleOriginal",JSONObject().put("clip",observation.getInt("clip")).put("frames",observation.getInt("frames"))
-                .put("fps",observation.getInt("fps")).put("observation",observation))
+                .put("fps",observation.getInt("fps")).put("observation",observation).put("allowFinite",finite))
         val raw=readStudy(c,creator,signal){native->
             android.os.ParcelFileDescriptor.open(clip.file,android.os.ParcelFileDescriptor.MODE_READ_ONLY).use{fd->
                 native.request(query.put("sourceFd",fd.fd).toString())
@@ -977,7 +978,7 @@ internal object NexusVisualKnowledge {
         val candidate=JSONObject(raw)
         val comparison=candidate.getJSONObject("comparison")
         require(candidate.getString("derivative")=="K06"&&candidate.getString("namespace")==namespace&&
-            comparison.getString("schema")=="asterion.measured-rig-cycle-study/1"&&comparison.getString("sourceSha256")==clip.sha&&
+            comparison.getString("schema")== (if(finite)"asterion.measured-rig-finite-study/1" else "asterion.measured-rig-cycle-study/1")&&comparison.getString("sourceSha256")==clip.sha&&
             p.same(comparison.getJSONObject("observation"),observation)&&comparison.get("independentlyAccepted")==false)
         val provenance=JSONObject().put("schema","nexus.observed-knowledge-study/1").put("namespace",namespace).put("profile","K06")
             .put("observedRigCycle",proof).put("qualityAccepted",false)

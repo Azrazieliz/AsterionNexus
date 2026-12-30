@@ -15,7 +15,8 @@ internal object NexusLibraryPreferenceProjection {
     private fun descriptorHash(w:NexusPersonalUnderstanding.Work):String {
         val raw=JSONArray().put(NexusPersonalUnderstanding.PREDICTION_GENERATION).put(w.domain).put(w.identity).put(w.cohort)
             .put(JSONArray(w.facets.map{JSONArray().put(it.role).put(it.key).put(it.value).toString()}.sorted()))
-            .put(JSONObject(w.context.toSortedMap())).toString()
+            .put(JSONObject(w.context.toSortedMap()))
+            .put(JSONArray(w.representations.map{r->JSONArray().put(r.space).put(r.revision).put(r.sourceSha256).put(r.receipt).toString()}.sorted())).toString()
         return MessageDigest.getInstance("SHA-256").digest(raw.toByteArray()).joinToString(""){"%02x".format(it)}
     }
     private fun encode(e:NexusPersonalUnderstanding.Estimate)=JSONObject().put("rating",e.rating).put("confidence",e.confidence)
@@ -103,11 +104,18 @@ internal object NexusLibraryPreferenceProjection {
                 if(r.moveToFirst())Cursor(r.getLong(0),r.getLong(1),r.getString(2)) else Cursor(0,0,"")}
             if(state.complete>=current)continue
             val target=if(state.target>state.complete)state.target else current
-            val terms=NexusPersonalUnderstanding.changedDependencies(c,domain,state.complete,state.after,128)
+            val terms=NexusPersonalUnderstanding.changedDependencies(c,domain,state.complete,state.after,128,target)
             db.beginTransactionNonExclusive()
             try{
-                for(term in terms)db.execSQL("INSERT OR REPLACE INTO preference_library_fanout(domain,term,revision,last_sha) VALUES(?,?,?,'')",
-                    arrayOf(domain,term,target))
+                for(term in terms){
+                    db.execSQL("INSERT OR IGNORE INTO preference_library_fanout(domain,term,revision,last_sha,pending_revision) VALUES(?,?,?,'',0)",
+                        arrayOf(domain,term,target))
+                    // A newer judgement may arrive during a million-original
+                    // fanout. Keep its latest revision pending, never reset the
+                    // active cursor and starve the rest of the actual Library.
+                    db.execSQL("UPDATE preference_library_fanout SET pending_revision=max(pending_revision,?) WHERE domain=? AND term=? AND revision<?",
+                        arrayOf(target,domain,term,target))
+                }
                 db.execSQL("INSERT OR REPLACE INTO preference_library_change_cursor(domain,completed,target,after_term) VALUES(?,?,?,?)",
                     if(terms.size<128)arrayOf(domain,target,target,"") else arrayOf(domain,state.complete,target,terms.last()))
                 db.setTransactionSuccessful();progress=true
@@ -129,9 +137,13 @@ internal object NexusLibraryPreferenceProjection {
                 WHERE domain=? AND (term=? OR (term>=? AND term<?)) AND sha>? ORDER BY sha LIMIT 256""",
                 arrayOf(task.domain,task.term,range.first,range.second,task.after)).use{r->buildList{while(r.moveToNext())add(r.getString(0))}}
             for(sha in rows)db.execSQL("INSERT OR REPLACE INTO preference_library_dirty(sha) VALUES(?)",arrayOf(sha))
-            if(rows.size<256)db.delete("preference_library_fanout","domain=? AND term=? AND revision=?",
-                arrayOf(task.domain,task.term,task.revision.toString()))
-            else db.execSQL("UPDATE preference_library_fanout SET last_sha=? WHERE domain=? AND term=? AND revision=?",
+            if(rows.size<256){
+                val pending=db.rawQuery("SELECT pending_revision FROM preference_library_fanout WHERE domain=? AND term=? AND revision=?",
+                    arrayOf(task.domain,task.term,task.revision.toString())).use{r->if(r.moveToFirst())r.getLong(0)else 0L}
+                if(pending>task.revision)db.execSQL("UPDATE preference_library_fanout SET revision=?,last_sha='',pending_revision=0 WHERE domain=? AND term=? AND revision=?",
+                    arrayOf(pending,task.domain,task.term,task.revision))
+                else db.delete("preference_library_fanout","domain=? AND term=? AND revision=?",arrayOf(task.domain,task.term,task.revision.toString()))
+            }else db.execSQL("UPDATE preference_library_fanout SET last_sha=? WHERE domain=? AND term=? AND revision=?",
                 arrayOf(rows.last(),task.domain,task.term,task.revision))
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
@@ -144,7 +156,8 @@ internal object NexusLibraryPreferenceProjection {
         addAll(NexusLocalMediaPreference.supportedDomains(c))
         if(NexusPersonalUnderstanding.studyPopulationReady(c,"Books"))add("books")
         if(NexusPersonalUnderstanding.studyPopulationReady(c,"Audio",NexusPersonalAcousticPreference.SPACE,
-                NexusPersonalAcousticPreference.REVISION))add("audio")
+                NexusPersonalAcousticPreference.REVISION)||NexusPersonalUnderstanding.studyPopulationReady(c,"Audio",NexusPersonalAcousticPreference.TEXTURE_SPACE,
+                NexusPersonalAcousticPreference.TEXTURE_REVISION))add("audio")
     }
     private fun requestStudy(c:Context,sha:String,domain:String){
         val work=NexusPersonalUnderstanding.Work(domain,"sha:$sha")
@@ -164,7 +177,9 @@ internal object NexusLibraryPreferenceProjection {
         var progress=false
         for(domain in domains){
             if(stop())return progress
-            val cursor=db.rawQuery("SELECT cursor FROM preference_library_study_cursor WHERE domain=?",arrayOf(domain)).use{r->
+            val cursorKey=if(domain=="audio"&&NexusPersonalUnderstanding.studyPopulationReady(c,"Audio",NexusPersonalAcousticPreference.TEXTURE_SPACE,
+                NexusPersonalAcousticPreference.TEXTURE_REVISION))"audio-texture:"+NexusPersonalAcousticPreference.TEXTURE_REVISION else domain
+            val cursor=db.rawQuery("SELECT cursor FROM preference_library_study_cursor WHERE domain=?",arrayOf(cursorKey)).use{r->
                 if(r.moveToFirst())r.getString(0) else ""}
             if(cursor=="DONE")continue
             val rows=db.rawQuery("SELECT sha FROM preference_library_candidates WHERE domain=? AND uncertain=1 AND sha>? ORDER BY sha LIMIT 12",
@@ -175,7 +190,7 @@ internal object NexusLibraryPreferenceProjection {
                 requestStudy(c,sha,domain);last=sha
             }
             db.execSQL("INSERT OR REPLACE INTO preference_library_study_cursor(domain,cursor) VALUES(?,?)",
-                arrayOf(domain,if(rows.isEmpty())"DONE" else last))
+                arrayOf(cursorKey,if(rows.isEmpty())"DONE" else last))
             progress=rows.isEmpty()||last!=cursor||progress
         }
         return progress

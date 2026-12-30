@@ -208,6 +208,8 @@ internal object NexusPreferenceEvidence {
             }
             override fun changed(domain:String,since:Long,after:String,limit:Int)=
                 NexusPersonalUnderstanding.changedDependencies(c,domain,since,after,limit)
+            override fun changedThrough(domain:String,since:Long,through:Long,after:String,limit:Int)=
+                NexusPersonalUnderstanding.changedDependencies(c,domain,since,after,limit,through)
             override fun revision()=NexusPersonalUnderstanding.revision(c)
             override fun predictionGeneration()=NexusPersonalUnderstanding.PREDICTION_GENERATION
             override fun ownerJudgement(sha:String):CorePreferenceEvidence.OwnerJudgement?{

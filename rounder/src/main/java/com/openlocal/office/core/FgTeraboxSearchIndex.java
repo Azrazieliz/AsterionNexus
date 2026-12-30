@@ -1796,6 +1796,22 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         }catch(android.database.SQLException|IllegalArgumentException unavailable){return null;}
     }
 
+    /** Pending relocation can wait for an ambiguous/suspect candidate to
+     * settle without probing the provider. If no alternative observation
+     * exists, stop retrying; a later live delta will nominate it again. */
+    public static boolean hasObservedRelocationCandidate(Context context,String scope,String oldPath,long fsId,long bytes,String md5){
+        if(fsId<=0||bytes<=0||md5==null||!md5.matches("[0-9a-f]{32}")||!FgTeraboxClient.retainedScopeActive(context,scope))return false;
+        java.io.File file=context.getDatabasePath("rounder-terabox-search-v1.db");
+        if(!file.isFile())return false;
+        try(SQLiteDatabase db=SQLiteDatabase.openDatabase(file.getAbsolutePath(),null,SQLiteDatabase.OPEN_READONLY);
+            Cursor rows=db.rawQuery("SELECT 1 FROM objects o JOIN accounts a ON a.scope=o.scope "+
+                "WHERE o.scope=? AND o.generation=CASE WHEN a.active>0 THEN a.active ELSE a.building END "+
+                "AND o.fs_id=? AND o.folder=0 AND o.path<>? AND o.size=? AND o.checksum=? LIMIT 1",
+                new String[]{scope,Long.toString(fsId),oldPath,Long.toString(bytes),md5})){
+            return rows.moveToFirst()&&FgTeraboxClient.retainedScopeActive(context,scope);
+        }
+    }
+
     /** Existing authenticated metadata only: bounded Home selection, no scan,
      * provider listing, original read or acquisition is triggered here. */
     public static final class HomeMedia {
@@ -1883,6 +1899,28 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         }
         cloud.requireScope(scope);return result;
     }
+    /** All-modality metadata deltas for registered custody relocation. The
+     * consumer holds a separate cursor, never opens an original and joins
+     * only previously certified account/object identities. Suspect rows
+     * remain observations, not live read authority. */
+    public java.util.List<PreviewItem> relocationDeltaPage(int generation,long afterRevision,String afterPath,int limit)throws java.io.IOException{
+        String scope=connectedScope();cloud.requireScope(scope);
+        if(previewFrontier().generation!=generation)throw new java.io.IOException("Catalogue generation changed");
+        java.util.ArrayList<PreviewItem> result=new java.util.ArrayList<>();
+        String seq=Long.toString(afterRevision);
+        try(Cursor row=getReadableDatabase().rawQuery(
+            "SELECT path,name,kind,size,modified,fs_id,parent,listing_page,intake_revision,checksum FROM objects "+
+            "WHERE scope=? AND generation=? AND folder=0 AND fs_id>0 AND size>0 "+
+            "AND length(checksum)=32 AND checksum NOT GLOB '*[^0-9a-f]*' "+
+            "AND (intake_revision>? OR (intake_revision=? AND path>?)) ORDER BY intake_revision,path COLLATE BINARY LIMIT ?",
+            new String[]{scope,Integer.toString(generation),seq,seq,afterPath,Integer.toString(Math.max(1,Math.min(256,limit)))})){
+            while(row.moveToNext())result.add(new PreviewItem(scope,row));
+        }
+        cloud.requireScope(scope);
+        if(previewFrontier().generation!=generation)throw new java.io.IOException("Catalogue generation changed");
+        return result;
+    }
+
     /** Incremental current video metadata, not media acquisition. Native
      * sampled observation is independently gated by the selected E08 export. */
     public java.util.List<PreviewItem> videoObservationMetadataPage(int generation,long afterRevision,String afterPath,int limit)throws java.io.IOException{

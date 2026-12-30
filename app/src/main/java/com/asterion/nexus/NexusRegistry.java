@@ -135,7 +135,12 @@ public final class NexusRegistry {
             db.execSQL("CREATE TABLE IF NOT EXISTS preference_library_dirty(revision INTEGER PRIMARY KEY AUTOINCREMENT,sha TEXT NOT NULL UNIQUE,retry_after INTEGER NOT NULL DEFAULT 0)");
             db.execSQL("CREATE TABLE IF NOT EXISTS preference_library_cursor(name TEXT PRIMARY KEY,cursor TEXT NOT NULL)");
             db.execSQL("CREATE TABLE IF NOT EXISTS preference_library_change_cursor(domain TEXT PRIMARY KEY,completed INTEGER NOT NULL,target INTEGER NOT NULL,after_term TEXT NOT NULL)");
-            db.execSQL("CREATE TABLE IF NOT EXISTS preference_library_fanout(domain TEXT NOT NULL,term TEXT NOT NULL,revision INTEGER NOT NULL,last_sha TEXT NOT NULL,PRIMARY KEY(domain,term))");
+            db.execSQL("CREATE TABLE IF NOT EXISTS preference_library_fanout(domain TEXT NOT NULL,term TEXT NOT NULL,revision INTEGER NOT NULL,last_sha TEXT NOT NULL,pending_revision INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(domain,term))");
+            boolean pendingFanout=false;
+            try(Cursor c=db.rawQuery("PRAGMA table_info(preference_library_fanout)",null)){
+                while(c.moveToNext())if("pending_revision".equals(c.getString(1)))pendingFanout=true;
+            }
+            if(!pendingFanout)db.execSQL("ALTER TABLE preference_library_fanout ADD COLUMN pending_revision INTEGER NOT NULL DEFAULT 0");
             for(String table:new String[]{"originals","device_content_proofs"}){
                 db.execSQL("CREATE TRIGGER IF NOT EXISTS pref_library_"+table+"_insert AFTER INSERT ON "+table+
                     " WHEN NEW.mime NOT LIKE 'image/%' BEGIN INSERT OR REPLACE INTO preference_library_dirty(sha) VALUES(NEW.sha256); END");
@@ -2149,6 +2154,46 @@ public final class NexusRegistry {
             // already displays the current path's actual filename.
             db.setTransactionSuccessful();return true;
         }finally{db.endTransaction();helper.close();}
+    }
+    private static final String RELOCATION_ELIGIBLE=" FROM remote_locations r JOIN remote_content_proofs p ON "+
+        "p.account=r.account AND p.fs_id=r.fs_id AND p.sha256=r.sha256 AND p.bytes=r.bytes AND p.md5=r.remote_md5 "+
+        "WHERE r.account=? AND p.verified_at>0 AND length(r.remote_md5)=32 "+
+        "AND NOT EXISTS(SELECT 1 FROM locations other WHERE other.sha256=r.sha256 AND other.source_kind<>'cloud-verified') "+
+        "AND EXISTS(SELECT 1 FROM locations l WHERE l.sha256=r.sha256 AND l.account_key=r.account AND l.source_kind='cloud-verified') "+
+        "AND NOT EXISTS(SELECT 1 FROM local_evictions e WHERE e.sha256=r.sha256 AND e.account=r.account AND e.fs_id=r.fs_id)";
+    private static final String RELOCATION_COLUMNS="SELECT r.account,r.fs_id,r.path,r.bytes,r.remote_md5,r.sha256,r.pinned,r.verified_at";
+    long relocationCeiling(String account){
+        Database h=new Database(app);
+        try(Cursor row=h.getReadableDatabase().rawQuery("SELECT COALESCE(MAX(fs_id),0) FROM remote_locations WHERE account=?",new String[]{account})){
+            if(!row.moveToFirst())throw new IllegalStateException("Registry frontier unavailable");return row.getLong(0);
+        }finally{h.close();}
+    }
+    java.util.List<RemoteLocation> relocationBaseline(String account,long after,long ceiling,int limit){
+        Database h=new Database(app);java.util.ArrayList<RemoteLocation> found=new java.util.ArrayList<>();
+        try(Cursor row=h.getReadableDatabase().rawQuery(RELOCATION_COLUMNS+RELOCATION_ELIGIBLE+
+            " AND r.fs_id>? AND r.fs_id<=? ORDER BY r.fs_id LIMIT ?",
+            new String[]{account,Long.toString(after),Long.toString(ceiling),Integer.toString(Math.max(1,Math.min(128,limit)))})){
+            while(row.moveToNext())found.add(new RemoteLocation(row));return found;
+        }finally{h.close();}
+    }
+    /** One indexed Registry join per catalogue page, not one helper/DB
+     * open per Library object. IDs remain provider-account scoped. */
+    java.util.List<RemoteLocation> relocationCandidates(String account,long[] ids){
+        if(ids==null||ids.length==0)return java.util.Collections.emptyList();
+        if(ids.length>256)throw new IllegalArgumentException("Relocation page too large");
+        String[] args=new String[ids.length+1];args[0]=account;
+        for(int i=0;i<ids.length;i++)args[i+1]=Long.toString(ids[i]);
+        Database h=new Database(app);java.util.ArrayList<RemoteLocation> found=new java.util.ArrayList<>();
+        SQLiteDatabase db=h.getReadableDatabase();
+        try(Cursor row=db.rawQuery(RELOCATION_COLUMNS+RELOCATION_ELIGIBLE+
+            " AND r.fs_id IN ("+String.join(",",java.util.Collections.nCopies(ids.length,"?"))+")",args)){
+            while(row.moveToNext()){
+                RemoteLocation remote=new RemoteLocation(row);
+                if(exists(db,"SELECT 1 FROM locations WHERE sha256=? AND account_key=? AND source_kind='cloud-verified' AND origin_key=?",
+                    remote.sha256,remote.account,NexusOriginalStore.sourceKey("terabox:"+remote.account+":"+remote.fsId)))found.add(remote);
+            }
+            return found;
+        }finally{h.close();}
     }
     File offlineCandidate()throws IOException{return NexusOriginalStore.pinCandidate(privateRoot);}
 

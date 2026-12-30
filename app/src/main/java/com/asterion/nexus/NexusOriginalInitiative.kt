@@ -114,6 +114,18 @@ internal object NexusOriginalInitiative {
             db.execSQL("CREATE INDEX IF NOT EXISTS finished_rig_cycle_due ON finished_rig_cycle_issuance(done,not_before)")
             db.execSQL("INSERT OR IGNORE INTO finished_rig_cycle_issuance(work) SELECT work FROM finished_rig_observations WHERE done=1 AND receipt IS NOT NULL")
         }
+        // Preserve earlier negative observations, but reevaluate exact retained
+        // actions once now that finite local motion and STEP are supported.
+        val finiteMigration=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='finished_rig_finite_reassessment'",null).use{it.moveToFirst()}
+        if(!finiteMigration){
+            db.execSQL("CREATE TABLE IF NOT EXISTS finished_rig_finite_reassessment(work TEXT PRIMARY KEY,receipt TEXT NOT NULL)")
+            db.execSQL("""INSERT OR IGNORE INTO finished_rig_finite_reassessment(work,receipt)
+                SELECT work,receipt FROM finished_rig_observations WHERE done=1 AND receipt IS NOT NULL AND
+                (json_extract(receipt,'$.nativeObservation.state')='no-measured-full-repeated-nonstationary-cycle' OR
+                 (json_extract(receipt,'$.nativeObservation.state')='unsupported-source-curve' AND
+                  json_extract(receipt,'$.nativeObservation.reason')='nonlinear-or-step-source-interpolation'))""")
+            db.execSQL("UPDATE finished_rig_observations SET done=0,not_before=0 WHERE work IN (SELECT work FROM finished_rig_finite_reassessment)")
+        }
     }
     private fun indexSpecialistSources(db:SQLiteDatabase,work:String,profile:String,raw:String){
         val sources=JSONArray(raw);db.delete("specialist_source_uses","work=?",arrayOf(work))
@@ -1275,8 +1287,12 @@ internal object NexusOriginalInitiative {
                 db.beginTransactionNonExclusive()
                 try{
                     db.execSQL("UPDATE finished_rig_observations SET done=1,receipt=? WHERE work=?",arrayOf(proof?.let(p::canonical),id))
-                    if(proof?.getJSONObject("nativeObservation")?.getString("state")=="observed-repeated-local-phase")
+                    val state=proof?.getJSONObject("nativeObservation")?.getString("state")
+                    if(state in setOf("observed-repeated-local-phase","observed-finite-local-motion")){
                         db.execSQL("INSERT OR IGNORE INTO finished_rig_cycle_issuance(work) VALUES(?)",arrayOf(id))
+                        if(state=="observed-finite-local-motion")
+                            db.execSQL("UPDATE finished_rig_cycle_issuance SET done=0,not_before=0,detail=NULL WHERE work=? AND knowledge IS NULL",arrayOf(id))
+                    }
                     db.setTransactionSuccessful()
                 }finally{db.endTransaction()}
                 return true
@@ -1302,16 +1318,19 @@ internal object NexusOriginalInitiative {
             val db=store.writableDatabase;db.beginTransactionNonExclusive()
             val id=try{
                 motionOffers(db)
-                val eligible=db.rawQuery("SELECT f.work FROM finished_rig_cycle_issuance f JOIN work w ON w.id=f.work WHERE f.done=0 AND f.not_before<=? AND w.phase='finished' ORDER BY w.updated,w.id LIMIT 1",arrayOf(System.currentTimeMillis().toString())).use{if(it.moveToFirst())it.getString(0)else null}
+                val eligible=db.rawQuery("SELECT f.work FROM finished_rig_cycle_issuance f JOIN work w ON w.id=f.work JOIN finished_rig_observations o ON o.work=f.work AND o.done=1 WHERE f.done=0 AND f.not_before<=? AND w.phase='finished' ORDER BY w.updated,w.id LIMIT 1",arrayOf(System.currentTimeMillis().toString())).use{if(it.moveToFirst())it.getString(0)else null}
                 db.setTransactionSuccessful();eligible
             }finally{db.endTransaction()}
             if(id==null)return false
             try{
                 signal.throwIfCanceled()
                 val proof=checkNotNull(finishedRigCycleObservation(c,id))
-                if(proof.getJSONObject("nativeObservation").getString("state")!="observed-repeated-local-phase"){
-                    db.execSQL("UPDATE finished_rig_cycle_issuance SET done=1,detail='No measured repeated source phase' WHERE work=?",arrayOf(id));return true
+                val state=proof.getJSONObject("nativeObservation").getString("state")
+                val finite=state=="observed-finite-local-motion"
+                if(!finite&&state!="observed-repeated-local-phase"){
+                    db.execSQL("UPDATE finished_rig_cycle_issuance SET done=1,detail='No supported measured source motion' WHERE work=?",arrayOf(id));return true
                 }
+                val motionField=if(finite)"observedFiniteRigMotion" else "observedPeriodicRigCycle"
                 val w=checkNotNull(load(c,id));val source=w.getJSONObject("projectRigSource");val out=w.getJSONObject("result")
                 require(!w.has("explicitBrief")&&!w.has("projectRigDonor")&&p.digest(source)==proof.getString("rigSourceProofSha256"))
                 val pin=binding(c,w,"producer");require(pin.sha==proof.getString("producer")&&pin.revision==proof.getString("producerRevision"))
@@ -1324,10 +1343,10 @@ internal object NexusOriginalInitiative {
                 val key=seq.take.shots.map{checkNotNull(it.surface?.generalRigClip)}.distinct().single();require(key==proof.getString("clipKey"))
                 val clip=NexusAnimationGeneralRig.open(c,pin,key,model.sha,signal)
                 require(clip.sha==proof.getString("clipSha256")&&clip.bytes==proof.getLong("clipBytes")&&p.digest(clip.receipt)==proof.getString("clipReceiptSha256"))
-                val namespace=UUID.nameUUIDFromBytes(p.utf8("observed-rig-cycle/"+p.digest(proof))).toString()
+                val namespace=UUID.nameUUIDFromBytes(p.utf8((if(finite)"observed-rig-finite/" else "observed-rig-cycle/")+p.digest(proof))).toString()
                 val existing=NexusKnowledgeFiles.current(c,namespace)
                 val row=if(existing!=null){
-                    require(existing.optBoolean("observedPeriodicRigCycle")&&p.same(existing.getJSONObject("autonomousStudy").getJSONObject("observedRigCycle"),proof))
+                    require(existing.optBoolean(motionField)&&p.same(existing.getJSONObject("autonomousStudy").getJSONObject("observedRigCycle"),proof))
                     existing
                 }else{
                     val creator=NexusApprovedCreateEdition.open(c,"E09",null,signal)
@@ -1342,7 +1361,7 @@ internal object NexusOriginalInitiative {
                         }
                     }
                 }
-                require(row.getString("namespace")==namespace&&row.getString("profile")=="K06"&&row.getBoolean("observedPeriodicRigCycle")&&
+                require(row.getString("namespace")==namespace&&row.getString("profile")=="K06"&&row.getBoolean(motionField)&&
                     row.get("qualityAccepted")==false&&row.get("personalApproval")==false)
                 db.execSQL("UPDATE finished_rig_cycle_issuance SET done=1,knowledge=?,detail='Signed measured working Motion retained; independent acceptance not granted' WHERE work=?",arrayOf(row.getString("sha256"),id));return true
             }catch(cancel:OperationCanceledException){throw cancel}

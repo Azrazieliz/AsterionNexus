@@ -1350,9 +1350,10 @@ internal object NexusPersonalUnderstanding {
             }
         };r
     }
-    fun changedDependencies(c:Context,domain:String,sinceRevision:Long,afterTerm:String="",limit:Int=200):List<String> =read(c){db->
-        db.rawQuery("SELECT term FROM changed WHERE domain=? AND revision>? AND term>? ORDER BY term LIMIT ?",
-            arrayOf(norm(domain),sinceRevision.toString(),afterTerm,limit.coerceIn(1,1000).toString())).use{q->
+    fun changedDependencies(c:Context,domain:String,sinceRevision:Long,afterTerm:String="",limit:Int=200,throughRevision:Long=Long.MAX_VALUE):List<String> =read(c){db->
+        require(throughRevision>=sinceRevision)
+        db.rawQuery("SELECT term FROM changed WHERE domain=? AND revision>? AND revision<=? AND term>? ORDER BY term LIMIT ?",
+            arrayOf(norm(domain),sinceRevision.toString(),throughRevision.toString(),afterTerm,limit.coerceIn(1,1000).toString())).use{q->
             buildList{while(q.moveToNext())add(q.getString(0))}
         }
     }

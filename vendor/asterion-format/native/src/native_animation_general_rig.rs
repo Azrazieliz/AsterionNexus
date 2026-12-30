@@ -1370,7 +1370,7 @@ pub(super) fn retained_cycle_law(q:&Value,b:&mut Budget<'_>,memory:u64,c:&Atomic
         observed_cycle::observe(&doc,bin,&rig,&query,&mut numeric,c)?
     };
     b.record_observed(numeric.work,0,false)?;
-    let mut law=measured.as_object_mut().and_then(|m|m.remove("constructedLaw")).ok_or("E_INCONCLUSIVE: no exact independently readback-supported periodic rig law")?;
+    let mut law=measured.as_object_mut().and_then(|m|m.remove("constructedLaw")).ok_or("E_INCONCLUSIVE: no exact retained readback-supported local rig law")?;
     if measured!=q["rigCycleOriginal"]["observation"]{return Err("E_BINDING: exact retained E04 native curve observation changed".into());}
     law["sourceSha256"]=json!(expected);law["sourceBytes"]=json!(size);law["sourceClip"]=measured["clip"].clone();
     law["sourceRigDigest"]=measured["directRigDigest"].clone();

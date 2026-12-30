@@ -6,7 +6,7 @@ use crate::{owned_spatial_rotation as rotation,owned_spatial_translation as trav
 
 const EPS:f64=32.*f32::EPSILON as f64;
 enum Keys{Rotation(Vec<[f32;4]>),Travel(Vec<[f32;3]>)}
-struct Curve{node:usize,times:Vec<f32>,frames:Vec<usize>,keys:Keys,extent:f64}
+struct Curve{node:usize,times:Vec<f32>,frames:Vec<usize>,keys:Keys,extent:f64,step:bool}
 impl Curve{
     fn at(&self,frame:f64,fps:usize)->Result<Vec<f64>>{
         // Preserve actual accessor knot values at their exact retained
@@ -14,9 +14,10 @@ impl Curve{
         let t=if frame.fract()==0.{
             self.frames.binary_search(&(frame as usize)).ok().map_or(frame/fps as f64,|i|f64::from(self.times[i]))
         }else{frame/fps as f64};
+        let scheme=if self.step{"STEP"}else{"LINEAR"};
         match &self.keys{
-            Keys::Rotation(v)=>Ok(rotation::sample_checked(&self.times,v,"LINEAR",t,1)?.to_vec()),
-            Keys::Travel(v)=>Ok(travel::sample_checked(&self.times,v,"LINEAR",t,1)?.to_vec()),
+            Keys::Rotation(v)=>Ok(rotation::sample_checked(&self.times,v,scheme,t,1)?.to_vec()),
+            Keys::Travel(v)=>Ok(travel::sample_checked(&self.times,v,scheme,t,1)?.to_vec()),
         }
     }
     fn error(&self,a:&[f64],z:&[f64])->f64{
@@ -208,6 +209,64 @@ fn law(curves:&[Curve],rig:&Rig,contexts:&Value,period:usize,fps:usize,proof:&Va
         "tracks":tracks,"independentlyAccepted":false,"contactEstablished":false,"scaleMotionEstablished":false,
         "skinDeformationClosureEstablished":false,"crossBodyApplicabilityEstablished":false})))
 }
+fn finite_law(curves:&[Curve],rig:&Rig,contexts:&Value,frames:usize,fps:usize,b:&mut Numeric,c:&AtomicBool)->Result<Option<Value>>{
+    use crate::native_program::rig_cycle_law::{FiniteTrack,FINITE_SCHEMA};
+    if curves.is_empty(){return Ok(None);}
+    let mut tracks=Vec::new();let mut proofs=Vec::new();let mut nonstationary=false;
+    for curve in curves{
+        let Some(binding)=rows(contexts)?.iter().find(|r|r["node"]==curve.node as u64)else{return Ok(None)};
+        let joint=&binding["joint"];let slot=rig.joint_index[curve.node].unwrap();
+        let parent=rig.joint_parents[slot].map(|p|rig.joints[p]);
+        if let Some(p)=parent{
+            let Some(parent_binding)=rows(contexts)?.iter().find(|r|r["node"]==p as u64)else{return Ok(None)};
+            if joint["parent"]!=parent_binding["joint"]["joint"]{return Ok(None);}
+        }else if !joint["parent"].is_null(){return Ok(None);}
+        let mut actual_parent=rig.parents[curve.node];
+        while actual_parent!=parent{
+            let Some(p)=actual_parent else{return Ok(None)};
+            if rig.joint_index[p].is_some()||bounded_error(rig.locals[p],identity())>1e-8{return Ok(None);}
+            actual_parent=rig.parents[p];
+        }
+        let rotation_track=curve.kind()=="rotation";let rest=rig.animated[curve.node].unwrap();
+        let mut domain=joint.clone();domain["restQuaternion"]=joint["restRotation"].clone();
+        domain["quantity"]=json!(if rotation_track{"joint-local-quaternion"}else{"translation-displacement"});
+        b.reserve((curve.times.len()as u64).checked_mul(512).ok_or("E_LIMIT: complete finite local motion keys")?)?;
+        let keys=curve.times.iter().enumerate().map(|(i,t)|{
+            let bits=match &curve.keys{Keys::Rotation(v)=>json!(v[i].map(f32::to_bits)),Keys::Travel(v)=>json!(v[i].map(f32::to_bits))};
+            json!({"timeBits":t.to_bits(),"frame":curve.frames[i],"valueBits":bits})
+        }).collect::<Vec<_>>();
+        let mut row=json!({"system":format!("joint/{}/{}",joint["joint"].as_str().unwrap(),curve.kind()),"node":curve.node,
+            "kind":curve.kind(),"domain":domain,"frame":if rotation_track{"body"}else{"parent-local-xyz"},
+            "units":if rotation_track{"unit-quaternion-xyzw"}else{"m"},
+            "interpolation":if curve.step{"STEP"}else{"LINEAR"},"keys":keys});
+        let retained=FiniteTrack::parse(&row,frames as u64,fps as u64,b,c)?;
+        let mut probes=curve.frames.iter().copied().filter(|&f|f<frames).collect::<BTreeSet<_>>();
+        probes.insert(0);probes.insert(frames-1);
+        let probes=probes.into_iter().collect::<Vec<_>>();let origin=curve.at(0.,fps)?;
+        let mut checked=0u64;let mut error=0f64;
+        let mut compare=|frame:f64|->Result<()>{
+            b.charge(192+(curve.frames.len().ilog2()as u64)*64,c)?;
+            let original=curve.at(frame,fps)?;let predicted=retained.at_frame(frame,fps as u64)?;
+            let mut absolute=predicted;
+            if !rotation_track{for(i,v)in absolute.iter_mut().enumerate(){*v+=rest.translation[i];}}
+            let difference=curve.error(&original,&absolute);if !difference.is_finite(){return Err("E_NUMERIC: finite source readback".into());}
+            error=error.max(difference);checked+=1;nonstationary|=curve.error(&origin,&original)>4.*EPS;Ok(())
+        };
+        for &frame in &probes{compare(frame as f64)?;}
+        for pair in probes.windows(2){for u in [0.25,0.5,0.75]{compare(pair[0]as f64+u*(pair[1]-pair[0])as f64)?;}}
+        if checked==0||error>EPS{return Ok(None);}
+        let proof=json!({"node":curve.node,"path":curve.kind(),"interpolation":row["interpolation"],"originalKeys":curve.times.len(),
+            "checkedSourceSamples":checked,"maximumReadbackError":error,"tolerance":EPS,"exactPortableKeyBitsRetained":true,
+            "trailingDurationHoldExcluded":curve.frames.last()==Some(&frames),"independentCapture":false,"continuousErrorBoundEstablished":false});
+        row["sourceLawReadback"]=proof.clone();proofs.push(proof);tracks.push(row);
+    }
+    if !nonstationary{return Ok(None);}
+    Ok(Some(json!({"law":{"schema":FINITE_SCHEMA,"sourceFrames":frames,"sourceFps":fps,"tracks":tracks,
+        "wrap":false,"independentlyAccepted":false,"contactEstablished":false,"scaleMotionEstablished":false,
+        "skinDeformationClosureEstablished":false,"crossBodyApplicabilityEstablished":false},
+        "evidence":{"sourceFrames":frames,"sourceFps":fps,"channels":proofs,"nonstationary":true,
+            "completeFiniteInterval":true,"wrap":false,"independentCapture":false,"continuousErrorBoundEstablished":false}})))
+}
 pub(super) fn observe(doc:&gltf::Document,bin:&[u8],rig:&Rig,query:&Value,b:&mut Numeric,c:&AtomicBool)->Result<Value>{
     use gltf::animation::{Property,Interpolation,util::ReadOutputs};
     let ordinal=index(&query["clip"])?;let fps=index(&query["fps"])?;let frames=index(&query["frames"])?;
@@ -221,13 +280,14 @@ pub(super) fn observe(doc:&gltf::Document,bin:&[u8],rig:&Rig,query:&Value,b:&mut
         "scaleMotionEstablished":false,"skinDeformationClosureEstablished":false,"crossBodyApplicabilityEstablished":false,
         "independentlyAccepted":false,"knowledgeIssued":false});
     let unsupported=|why:&str|{let mut result=base.clone();result["state"]=json!("unsupported-source-curve");result["reason"]=json!(why);result};
-    let mut curves=Vec::new();let mut seen=BTreeSet::new();
+    let mut curves=Vec::new();let mut seen=BTreeSet::new();let allow_finite=query["allowFinite"]==true;
     for ch in clip.channels(){
         b.charge(96,c)?;
         let node=ch.target().node().index();
         if rig.joint_index.get(node).copied().flatten().is_none(){return Ok(unsupported("channel-outside-active-skin-joints"));}
         if !matches!(ch.target().property(),Property::Rotation|Property::Translation){return Ok(unsupported("scale-or-morph-channel-not-assessed"));}
-        if ch.sampler().interpolation()!=Interpolation::Linear{return Ok(unsupported("nonlinear-or-step-source-interpolation"));}
+        let step=ch.sampler().interpolation()==Interpolation::Step;
+        if ch.sampler().interpolation()!=Interpolation::Linear&&!(allow_finite&&step){return Ok(unsupported("nonlinear-or-step-source-interpolation"));}
         let reader=ch.reader(|buffer|if buffer.index()==0{Some(bin)}else{None});
         let inputs=reader.read_inputs().ok_or("E_CLOCK: actual source key clock")?;
         b.reserve((inputs.len()as u64).checked_mul(64).ok_or("E_LIMIT: actual rig cycle clock")?)?;
@@ -251,17 +311,23 @@ pub(super) fn observe(doc:&gltf::Document,bin:&[u8],rig:&Rig,query:&Value,b:&mut
             _=>return Ok(unsupported("missing-actual-local-channel-values"))
         };
         if !seen.insert((node,path)){return Ok(unsupported("duplicate-local-channel"));}
-        let curve=Curve{node,times,frames:clock,keys,extent};
+        let curve=Curve{node,times,frames:clock,keys,extent,step};
         if !curve.complete_clock(frames){return Ok(unsupported("incomplete-or-conflicting-original-channel-clock"));}
         curves.push(curve);
     }
     let mut result=base;
-    if let Some(proof)=assess(&curves,frames,fps,b,c)?{
+    let periodic=if curves.iter().any(|curve|curve.step){None}else{assess(&curves,frames,fps,b,c)?};
+    if let Some(proof)=periodic{
         result["state"]=json!("observed-repeated-local-phase");result["phaseEvidence"]=proof.clone();
         if query["constructLaw"]==true{
             let period=proof["periodFrames"].as_u64().unwrap() as usize;
             if let Some(measured)=law(&curves,rig,&contexts,period,fps,&proof,b,c)?{result["constructedLaw"]=measured;}
         }
+    }else if allow_finite{
+        if let Some(finite)=finite_law(&curves,rig,&contexts,frames,fps,b,c)?{
+            result["state"]=json!("observed-finite-local-motion");result["scope"]=json!("selected-original-local-linear-or-step-joint-curves");result["finiteEvidence"]=finite["evidence"].clone();
+            if query["constructLaw"]==true{result["constructedLaw"]=finite["law"].clone();}
+        }else{result["state"]=json!("no-measured-full-repeated-nonstationary-cycle");}
     }else{result["state"]=json!("no-measured-full-repeated-nonstationary-cycle");}
     Ok(result)
 }
@@ -271,7 +337,7 @@ pub(super) fn observe(doc:&gltf::Document,bin:&[u8],rig:&Rig,query:&Value,b:&mut
     #[test]fn portable_bracket_and_tail_hold_do_not_become_new_observations()->Result<()>{
         let a=retarget::clock_portable(1./3.,false);let z=retarget::clock_portable(1./3.,true);
         let mut curve=Curve{node:0,times:vec![0.,a,z,retarget::clock_portable(2./3.,false),1.],
-            frames:vec![0,1,1,2,3],keys:Keys::Travel(vec![[0.;3],[1.,0.,0.],[1.,0.,0.],[0.;3],[0.;3]]),extent:1.};
+            frames:vec![0,1,1,2,3],keys:Keys::Travel(vec![[0.;3],[1.,0.,0.],[1.,0.,0.],[0.;3],[0.;3]]),extent:1.,step:false};
         assert_eq!(frame_of(1.,3,3),Some(3));
         assert!(curve.complete_clock(3));
         let Keys::Travel(keys)=&mut curve.keys else{unreachable!()};
@@ -283,7 +349,7 @@ pub(super) fn observe(doc:&gltf::Document,bin:&[u8],rig:&Rig,query:&Value,b:&mut
     #[test]fn complete_repeat_is_not_just_endpoint_closure()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Numeric::new(1<<20,1<<25);
         let mut v=vec![[0.,0.,0.],[1.,0.,0.],[2.,0.,0.],[1.,0.,0.],[0.,0.,0.],[1.,0.,0.],[2.,0.,0.],[1.,0.,0.],[0.,0.,0.]];
-        let make=|v:Vec<[f32;3]>|Curve{node:1,times:(0..9).map(|i|i as f32/4.).collect(),frames:(0..9).collect(),keys:Keys::Travel(v),extent:2.};
+        let make=|v:Vec<[f32;3]>|Curve{node:1,times:(0..9).map(|i|i as f32/4.).collect(),frames:(0..9).collect(),keys:Keys::Travel(v),extent:2.,step:false};
         let proof=assess(&[make(v.clone())],9,4,&mut b,&c)?.unwrap();
         assert_eq!(proof["periodFrames"],4);assert_eq!(proof["observedCompleteCycles"],2);
         assert!(proof["channels"][0]["interKnotPhaseComparisons"].as_u64().unwrap()>0);

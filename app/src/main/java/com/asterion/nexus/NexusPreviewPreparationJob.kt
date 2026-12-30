@@ -143,6 +143,9 @@ internal object NexusPreviewPreparation {
         if(scheduler.getPendingJob(NOW)==null)schedule(c,NOW,delay)
     }
     @Synchronized fun onCatalogueChanged(c:Context){
+        // Separate worker/queue: a long preview cannot block metadata
+        // movement of independently registered original identities.
+        runCatching{NexusRegisteredRelocation.configure(c);NexusRegisteredRelocation.request(c)}
         configure(c)
         if(c.getSystemService(JobScheduler::class.java).getPendingJob(PERIODIC)==null)return
         // Durable wake for new catalogue work, even if the process dies

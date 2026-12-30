@@ -1002,7 +1002,7 @@ internal object NexusKnowledgeFiles {
                             }else if(derivative=="K06"){
                                 val exports=metadata.getJSONObject("exports")
                                 require(listOf("motion.evaluate","motion.sample-fields","motion.sample-timeline",
-                                    "motion.sample-observed-interval","motion.respond","motion.sample-authored-timeline","motion.sample-rig-cycle").any{exports.has(it)})
+                                    "motion.sample-observed-interval","motion.respond","motion.sample-authored-timeline","motion.sample-rig-cycle","motion.sample-rig-finite").any{exports.has(it)})
                                 val identity=member("/payload/data/motion/identity") as JSONObject
                                 observed.put("title",identity.optString("title").ifBlank{
                                     identity.optString("name").ifBlank{grant.request.getString("identity")}})
@@ -1522,9 +1522,12 @@ internal object NexusKnowledgeFiles {
                             // functional admission, never identity approval.
                             if(referenceSources?.unknownObservation!=null)NexusVisualKnowledge.checkOperation(reopened,"K01")
                             if(parents!=null){
-                                if(profile=="K06"&&autonomousStudy?.has("observedRigCycle")==true)
-                                    NexusSignedRigMotion.checkPeriodic(reopened,namespace,result.getString("revision"),candidate.getJSONObject("exports"))
-                                else NexusVisualKnowledge.checkOperation(reopened,profile)
+                                if(profile=="K06"&&autonomousStudy?.has("observedRigCycle")==true){
+                                    val motion=autonomousStudy.getJSONObject("observedRigCycle").getJSONObject("nativeObservation")
+                                    if(motion.getString("state")=="observed-finite-local-motion")
+                                        NexusSignedRigMotion.checkFinite(reopened,namespace,result.getString("revision"),candidate.getJSONObject("exports"))
+                                    else NexusSignedRigMotion.checkPeriodic(reopened,namespace,result.getString("revision"),candidate.getJSONObject("exports"))
+                                }else NexusVisualKnowledge.checkOperation(reopened,profile)
                             }
                             if(writtenSource!=null){
                                 val root=candidate.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")
@@ -1706,10 +1709,12 @@ internal object NexusKnowledgeFiles {
                         if(profile=="K06"&&autonomousStudy?.has("observedRigCycle")==true){
                             val proof=autonomousStudy.getJSONObject("observedRigCycle")
                             val measured=proof.getJSONObject("nativeObservation")
-                            require(comparison.getString("schema")=="asterion.measured-rig-cycle-study/1"&&p.same(comparison.getJSONObject("observation"),measured)&&
+                            val finite=measured.getString("state")=="observed-finite-local-motion"
+                            val schema=if(finite)"asterion.measured-rig-finite-study/1" else "asterion.measured-rig-cycle-study/1"
+                            require(comparison.getString("schema")==schema&&p.same(comparison.getJSONObject("observation"),measured)&&
                                 comparison.getString("sourceSha256")==proof.getString("clipSha256")&&comparison.get("independentlyAccepted")==false)
-                            row.put("clockHz",measured.getInt("fps")).put("motionFrames",measured.getJSONObject("phaseEvidence").getInt("periodFrames"))
-                                .put("motionCycle",true).put("motionEvidence","asterion.measured-rig-cycle-study/1")
+                            row.put("clockHz",measured.getInt("fps")).put("motionFrames",if(finite)measured.getInt("frames") else measured.getJSONObject("phaseEvidence").getInt("periodFrames"))
+                                .put("motionCycle",!finite).put("motionEvidence",schema)
                         }else if(profile=="K06"){
                             val motion=comparison.getJSONObject("motion")
                             row.put("clockHz",motion.getInt("clockHz")).put("motionFrames",motion.getJSONArray("phase").length())

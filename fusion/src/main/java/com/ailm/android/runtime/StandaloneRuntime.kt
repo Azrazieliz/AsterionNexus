@@ -8158,11 +8158,13 @@ object StandaloneRuntime {
                 if(r.moveToFirst())Cursor(r.getLong(0),r.getLong(1),r.getString(2)) else Cursor(0,0,"")}
             if(state.complete>=current)continue
             val target=if(state.target>state.complete)state.target else current
-            val terms=port.changed(domain,state.complete,state.after,128)
+            val terms=port.changedThrough(domain,state.complete,target,state.after,128)
             db.beginTransactionNonExclusive()
             try {
-                for(term in terms)db.execSQL("INSERT OR REPLACE INTO core_preference_fanout(domain,term,revision,last_image) VALUES(?,?,?,0)",
-                    arrayOf(domain,term,target))
+                for(term in terms){
+                    db.execSQL("INSERT OR IGNORE INTO core_preference_fanout(domain,term,revision,last_image,pending_revision) VALUES(?,?,?,0,0)",arrayOf(domain,term,target))
+                    db.execSQL("UPDATE core_preference_fanout SET pending_revision=max(pending_revision,?) WHERE domain=? AND term=? AND revision<?",arrayOf(target,domain,term,target))
+                }
                 db.execSQL("INSERT OR REPLACE INTO core_preference_dependency_cursor(domain,completed,target,after_term) VALUES(?,?,?,?)",
                     if(terms.size<128)arrayOf(domain,target,target,"") else arrayOf(domain,state.complete,target,terms.last()))
                 db.setTransactionSuccessful()
@@ -8183,9 +8185,13 @@ object StandaloneRuntime {
                     WHERE domain=? AND (term=? OR (term>=? AND term<?)) AND image_id>? ORDER BY image_id LIMIT 256""",
                     arrayOf(fanout.domain,fanout.term,range.first,range.second,fanout.after.toString())).use{r->buildList{while(r.moveToNext())add(r.getInt(0))}}
                 for(image in affected)db.execSQL("INSERT OR IGNORE INTO core_preference_recompute(image_id) VALUES(?)",arrayOf(image))
-                if(affected.size<256)db.delete("core_preference_fanout","domain=? AND term=? AND revision=?",
-                    arrayOf(fanout.domain,fanout.term,fanout.revision.toString()))
-                else db.execSQL("UPDATE core_preference_fanout SET last_image=? WHERE domain=? AND term=? AND revision=?",
+                if(affected.size<256){
+                    val pending=db.rawQuery("SELECT pending_revision FROM core_preference_fanout WHERE domain=? AND term=? AND revision=?",
+                        arrayOf(fanout.domain,fanout.term,fanout.revision.toString())).use{r->if(r.moveToFirst())r.getLong(0)else 0L}
+                    if(pending>fanout.revision)db.execSQL("UPDATE core_preference_fanout SET revision=?,last_image=0,pending_revision=0 WHERE domain=? AND term=? AND revision=?",
+                        arrayOf(pending,fanout.domain,fanout.term,fanout.revision))
+                    else db.delete("core_preference_fanout","domain=? AND term=? AND revision=?",arrayOf(fanout.domain,fanout.term,fanout.revision.toString()))
+                }else db.execSQL("UPDATE core_preference_fanout SET last_image=? WHERE domain=? AND term=? AND revision=?",
                     arrayOf(affected.last(),fanout.domain,fanout.term,fanout.revision))
                 db.setTransactionSuccessful();progress=true
             }finally{db.endTransaction()}
@@ -8208,8 +8214,14 @@ object StandaloneRuntime {
                     else->emptyList()
                 }
                 for(image in affected)db.execSQL("INSERT OR IGNORE INTO core_preference_recompute(image_id) VALUES(?)",arrayOf(image))
-                if(affected.size<128)db.delete("core_preference_identity_fanout","revision=?",arrayOf(identity.revision.toString()))
-                else db.execSQL("UPDATE core_preference_identity_fanout SET last_image=? WHERE revision=?",arrayOf(affected.last(),identity.revision))
+                if(affected.size<128){
+                    val pending=db.rawQuery("SELECT pending FROM core_preference_identity_fanout WHERE revision=?",arrayOf(identity.revision.toString())).use{r->r.moveToFirst()&&r.getInt(0)!=0}
+                    if(db.delete("core_preference_identity_fanout","revision=?",arrayOf(identity.revision.toString()))==1&&pending){
+                        // Allocate a fresh order key, so repeated corrections
+                        // cannot monopolize the older independent identities.
+                        db.execSQL("INSERT OR IGNORE INTO core_preference_identity_fanout(kind,entity) VALUES(?,?)",arrayOf(identity.kind,identity.entity))
+                    }
+                }else db.execSQL("UPDATE core_preference_identity_fanout SET last_image=? WHERE revision=?",arrayOf(affected.last(),identity.revision))
                 db.setTransactionSuccessful();progress=true
             }finally{db.endTransaction()}
         }

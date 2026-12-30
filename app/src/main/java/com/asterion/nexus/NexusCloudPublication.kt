@@ -79,6 +79,7 @@ object NexusCloudPublication {
         val owner=FgPermanentStorage.restore(context,com.azrael.pixivdumpsync.AppPower.enabled(context))?:return
         if(owner.expired){
             NexusFilesystemCatalogueJob.cancel(context)
+            NexusRegisteredRelocation.cancel(context)
             com.openlocal.office.core.FgSavedBrowseAccess.restoreExpired(owner.browser)
             return
         }
@@ -87,6 +88,7 @@ object NexusCloudPublication {
         val scheduleFailures=mutableListOf<Exception>()
         fun schedule(action:()->Unit){try{action()}catch(error:Exception){scheduleFailures.add(error)}}
         schedule{NexusFilesystemCatalogueJob.configure(context)}
+        schedule{NexusRegisteredRelocation.configure(context)}
         schedule{NduCloudScheduler.configure(context,!owner.paused)}
         // Periodic archive outbox recovery also runs on ordinary reopen,
         // without enumerating the private Knowledge roster on every launch.

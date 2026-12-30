@@ -73,7 +73,7 @@ internal object NexusAnimationGeneralRig {
         require(prior.size==before.length()&&base.getString("sourceSha256")==clip.receipt.getString("sourceSha256"))
         val frames=clip.receipt.getInt("frames");val fps=clip.receipt.getInt("fps")
         val actual=invoke(c,pin,signal,clip.file,clip.sha,clip.bytes,JSONObject().put("mode","general-rig-inspect")
-            .put("observedPeriodicCurve",JSONObject().put("previousOrdinals",JSONArray(prior.keys.sorted())).put("frames",frames).put("fps",fps)))
+            .put("observedPeriodicCurve",JSONObject().put("previousOrdinals",JSONArray(prior.keys.sorted())).put("frames",frames).put("fps",fps).put("allowFinite",true)))
         val after=actual.getJSONArray("authoredClips")
         val retained=(0 until after.length()).map(after::getJSONObject).associateBy{it.getInt("ordinal")}
         require(retained.size==after.length()&&prior.all{(ordinal,row)->p.same(row,retained.getValue(ordinal))})
@@ -89,6 +89,10 @@ internal object NexusAnimationGeneralRig {
             require(period>=2&&phase.getInt("observedCompleteCycles")>=2&&
                 Math.multiplyExact(period,phase.getInt("observedCompleteCycles"))==frames-1&&
                 phase.getJSONArray("channels").length()>0&&phase.get("disjointSourcePhaseComparison")==true&&phase.get("independentCapture")==false)
+        }else if(report.getString("state")=="observed-finite-local-motion"){
+            val evidence=report.getJSONObject("finiteEvidence")
+            require(evidence.getInt("sourceFrames")==frames&&evidence.getInt("sourceFps")==fps&&evidence.getBoolean("completeFiniteInterval")&&
+                evidence.getBoolean("nonstationary")&&evidence.get("wrap")==false&&evidence.get("independentCapture")==false&&evidence.getJSONArray("channels").length()>0)
         }else require(report.getString("state") in setOf("unsupported-source-curve","no-measured-full-repeated-nonstationary-cycle"))
         return report
     }

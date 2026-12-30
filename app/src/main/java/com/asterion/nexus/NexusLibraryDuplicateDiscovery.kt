@@ -47,18 +47,19 @@ internal object NexusLibraryDuplicateDiscovery {
         }
     }
     private data class MemberWork(val member:Member,val sha:String?,val verifiedAt:Long)
+    private data class ExactReadback(val member:Member,val sha:String,val verifiedAt:Long)
     private data class PairWork(val key:String,val donor:Member,val keeper:Member)
     private data class ReviewDelta(val lane:String,val member:Member,val revision:Long)
     private data class ReviewEvent(val key:String,val lane:String,val member:Member,val after:String)
     private data class ReviewProbe(val key:String,val ticket:String)
 
-    private class Store(c:Context):SQLiteOpenHelper(c,"nexus_library_duplicate_discovery.sqlite",null,3){
+    private class Store(c:Context):SQLiteOpenHelper(c,"nexus_library_duplicate_discovery.sqlite",null,4){
         override fun onCreate(db:SQLiteDatabase){
             // The old pair journal is retained for exact prior dispositions.
             db.execSQL("CREATE TABLE frontier(account TEXT PRIMARY KEY,generation INTEGER NOT NULL,revision INTEGER NOT NULL,path TEXT NOT NULL,policy TEXT NOT NULL)")
             db.execSQL("CREATE TABLE work(account TEXT NOT NULL,work_key TEXT NOT NULL,donor TEXT NOT NULL,keeper TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',retry INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(account,work_key))")
             db.execSQL("CREATE INDEX work_ready ON work(account,state,retry,work_key)")
-            cohorts(db);reviewRetirement(db)
+            cohorts(db);reviewRetirement(db);exactReadbacks(db)
         }
         private fun cohorts(db:SQLiteDatabase){
             // Fresh metadata-only frontiers discover previously missed
@@ -93,10 +94,19 @@ internal object NexusLibraryDuplicateDiscovery {
                 due INTEGER NOT NULL,PRIMARY KEY(account,work_key)) WITHOUT ROWID""")
             db.execSQL("CREATE INDEX duplicate_review_probe_due ON duplicate_review_probe(account,due,work_key)")
         }
+        /** Latest independently read exact metadata revision per provider
+         * object, never a second copy of the media or its content history.
+         * An observed provider clock need not agree with the local clock. */
+        private fun exactReadbacks(db:SQLiteDatabase){
+            db.execSQL("""CREATE TABLE duplicate_exact_readback(account TEXT NOT NULL,fs_id INTEGER NOT NULL,
+                path TEXT NOT NULL,bytes INTEGER NOT NULL,modified INTEGER NOT NULL,md5 TEXT NOT NULL,
+                sha TEXT NOT NULL,verified_at INTEGER NOT NULL,PRIMARY KEY(account,fs_id)) WITHOUT ROWID""")
+        }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            require(oldVersion in 1..2&&newVersion==3)
+            require(oldVersion in 1..3&&newVersion==4)
             if(oldVersion<2)cohorts(db)
-            reviewRetirement(db)
+            if(oldVersion<3)reviewRetirement(db)
+            exactReadbacks(db)
         }
         fun edge(account:String,lane:String,generation:Int,policy:String):Edge=readableDatabase.rawQuery(
             "SELECT generation,revision,path,policy FROM cohort_frontier WHERE account=? AND lane=?",arrayOf(account,lane)).use{
@@ -201,11 +211,24 @@ internal object NexusLibraryDuplicateDiscovery {
             "SELECT path FROM cohort_member WHERE $sameGroup AND fs_id=? AND state<>'retired' LIMIT 2",
             groupArgs(account,g)+m.id.toString()).use{it.moveToFirst()&&it.moveToNext()}
         private fun memberArgs(account:String,g:Group,m:Member)=groupArgs(account,g)+arrayOf(m.id.toString(),m.path)
-        fun verified(account:String,g:Group,m:Member,sha:String,at:Long){
-            check(sha.matches(Regex("[0-9a-f]{64}"))&&at>=FgCloudRevision.canonicalMillis(m.modified))
+        fun exactReadback(account:String,id:Long):ExactReadback?=readableDatabase.rawQuery(
+            "SELECT path,bytes,modified,md5,sha,verified_at FROM duplicate_exact_readback WHERE account=? AND fs_id=?",
+            arrayOf(account,id.toString())).use{r->
+            if(!r.moveToFirst())null else ExactReadback(Member(r.getString(0),id,r.getLong(1),r.getLong(2),r.getString(3),""),
+                r.getString(4),r.getLong(5))
+        }
+        fun verified(account:String,g:Group,m:Member,sha:String,at:Long,exactlyReadNow:Boolean){
+            check(sha.matches(Regex("[0-9a-f]{64}"))&&at>0L)
             val db=writableDatabase
             db.beginTransaction()
             try{
+                if(exactlyReadNow){
+                    // Only the route which just read every byte under the
+                    // versioned URI and independently matched the provider
+                    // checksum may write this exact revision checkpoint.
+                    db.execSQL("""INSERT OR REPLACE INTO duplicate_exact_readback(account,fs_id,path,bytes,modified,md5,sha,verified_at)
+                        VALUES(?,?,?,?,?,?,?,?)""",arrayOf(account,m.id,m.path,m.bytes,m.modified,m.md5,sha,at))
+                }
                 db.execSQL("""UPDATE cohort_member SET state='verified',sha=?,verified_at=?,verify_due=0,review_state='pending',review_due=0
                     WHERE $sameGroup AND fs_id=? AND path=? AND modified=?""",
                     arrayOf(sha,at,account,g.key.bytes,g.key.md5,g.token,m.id,m.path,m.modified))
@@ -512,11 +535,21 @@ internal object NexusLibraryDuplicateDiscovery {
         }
     }
 
-    /** Only a still-current provider selection can reuse a full readback;
-     * a fresh metadata-only timestamp does not certify its bytes. */
-    private fun proof(registry:NexusRegistry,account:String,member:Member,sha:String):Long=
-        registry.verifiedCloudReadbackAt(account,member.id,member.path,member.bytes,member.md5,sha)
-            .takeIf{it>=FgCloudRevision.canonicalMillis(member.modified)&&it>0}?:0L
+    /** Only a still-current provider selection can reuse a full readback.
+     * A known changed exact pin must be read again, even if its provider
+     * clock moved backwards or the MD5 stayed equal. For a never-enrolled
+     * object, the existing chronological full-readback authority remains
+     * usable; it does not fabricate an exact revision checkpoint. */
+    private fun proof(store:Store,registry:NexusRegistry,account:String,member:Member,sha:String):Long{
+        val at=registry.verifiedCloudReadbackAt(account,member.id,member.path,member.bytes,member.md5,sha)
+        if(at<=0L)return 0L
+        val prior=store.exactReadback(account,member.id)
+        if(prior!=null){
+            return if(prior.member.json().toString()==member.json().toString()&&prior.sha==sha&&
+                prior.verifiedAt>0L&&at>=prior.verifiedAt)at else 0L
+        }
+        return if(at>=FgCloudRevision.canonicalMillis(member.modified))at else 0L
+    }
 
     private fun process(c:Context,store:Store,registry:NexusRegistry,index:FgTeraboxSearchIndex,
                         account:String,frontier:FgTeraboxSearchIndex.PreviewFrontier,selected:Group,
@@ -554,13 +587,19 @@ internal object NexusLibraryDuplicateDiscovery {
                                 else store.verifyLater(account,g,member,now+15*60_000L)
                             else->{
                                 val remote=live(member)
-                                val retained=registry.remote(account,member.id)?.sha256?.takeIf{proof(registry,account,member,it)>0}
+                                val retained=registry.remote(account,member.id)?.sha256?.takeIf{proof(store,registry,account,member,it)>0}
                                 val sha=retained?:NexusCloudIdentity.verifySelected(c,member.uri(account),member.path.substringAfterLast('/'),
                                     FgTeraboxClient.mime(member.path),remote,{!active()}){_,_->}.sha256
                                 if(!scopeCurrent())throw InterruptedIOException("Duplicate study paused")
-                                val observedAt=proof(registry,account,member,sha)
-                                check(observedAt>0&&current(member))
-                                store.verified(account,g,member,sha,observedAt)
+                                // The actual just-completed readback was
+                                // fenced by the exact URI before and after its
+                                // entire digest. Provider/device wall-clock
+                                // skew does not turn that proof into failure.
+                                val observedAt=if(retained==null)registry.verifiedCloudReadbackAt(
+                                    account,member.id,member.path,member.bytes,member.md5,sha)
+                                    else proof(store,registry,account,member,sha)
+                                check(observedAt>0L&&current(member))
+                                store.verified(account,g,member,sha,observedAt,exactlyReadNow=retained==null)
                             }
                         }
                     }catch(failure:Exception){
@@ -600,7 +639,7 @@ internal object NexusLibraryDuplicateDiscovery {
                                     if(!active()||failure is InterruptedException)throw failure
                                     store.keeperLater(account,g,keeper,backoff(failure));store.rescheduleNow(account,g);return
                                 }
-                                val donorAt=proof(registry,account,donor,sha);val keeperAt=proof(registry,account,keeper,sha)
+                                val donorAt=proof(store,registry,account,donor,sha);val keeperAt=proof(store,registry,account,keeper,sha)
                                 if(donorAt<=0||keeperAt<=0){
                                     // A current member whose registry proof
                                     // was withdrawn needs a fresh exact

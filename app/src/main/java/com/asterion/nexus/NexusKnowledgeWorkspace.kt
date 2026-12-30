@@ -25,7 +25,7 @@ internal object NexusKnowledgeWorkspace {
             "K04"->names.containsAll(setOf("style.apply","style.construct-passes","style.study"))
             "K05"->names.containsAll(setOf("artist.compose","artist.develop","artist.articulate","artist.audition"))
             "K06"->"motion.evaluate" in names&&names.any{it in setOf("motion.sample-fields","motion.sample-timeline",
-                "motion.sample-observed-interval","motion.respond","motion.sample-authored-timeline")}
+                "motion.sample-observed-interval","motion.respond","motion.sample-authored-timeline","motion.sample-rig-cycle","motion.sample-rig-finite")}
             else->false
         }
     }

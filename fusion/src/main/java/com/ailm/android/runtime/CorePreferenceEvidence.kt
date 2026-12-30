@@ -15,6 +15,7 @@ object CorePreferenceEvidence {
         fun predictionDisplay(work:Work):Prediction?=prediction(work)
         fun projection(work:Work):Projection
         fun changed(domain:String,since:Long,after:String,limit:Int):List<String>
+        fun changedThrough(domain:String,since:Long,through:Long,after:String,limit:Int):List<String> = changed(domain,since,after,limit)
         fun revision():Long
         /** Model implementation changes do not become owner evidence. */
         fun predictionGeneration():String=""
@@ -60,22 +61,34 @@ object CorePreferenceEvidence {
         db.execSQL("CREATE TABLE IF NOT EXISTS core_preference_model_refresh(singleton INTEGER PRIMARY KEY CHECK(singleton=1),generation TEXT NOT NULL,last_image INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE IF NOT EXISTS core_preference_dependency_cursor(domain TEXT PRIMARY KEY,completed INTEGER NOT NULL,target INTEGER NOT NULL,after_term TEXT NOT NULL)")
         db.execSQL("CREATE TABLE IF NOT EXISTS core_preference_fanout(domain TEXT NOT NULL,term TEXT NOT NULL,revision INTEGER NOT NULL,last_image INTEGER NOT NULL,PRIMARY KEY(domain,term))")
+        val pendingFanout=db.rawQuery("PRAGMA table_info(core_preference_fanout)",null).use{r->var found=false;while(r.moveToNext())if(r.getString(1)=="pending_revision")found=true;found}
+        if(!pendingFanout)db.execSQL("ALTER TABLE core_preference_fanout ADD COLUMN pending_revision INTEGER NOT NULL DEFAULT 0")
         // The entity's name can be corrected without changing any image
         // subject row. Queue the exact affected character/series and page its
         // dependants in the existing worker rather than enumerate them in
         // the owner correction transaction.
         db.execSQL("CREATE TABLE IF NOT EXISTS core_preference_identity_fanout(revision INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,entity TEXT NOT NULL,last_image INTEGER NOT NULL DEFAULT 0,UNIQUE(kind,entity))")
+        val pendingIdentity=db.rawQuery("PRAGMA table_info(core_preference_identity_fanout)",null).use{r->var found=false;while(r.moveToNext())if(r.getString(1)=="pending")found=true;found}
+        if(!pendingIdentity)db.execSQL("ALTER TABLE core_preference_identity_fanout ADD COLUMN pending INTEGER NOT NULL DEFAULT 0")
         db.execSQL("CREATE INDEX IF NOT EXISTS core_pref_subject_identity_image ON fusion_image_subjects(resolved_character_id,image_id)")
         for(op in listOf("INSERT","UPDATE","DELETE")){
             val row=if(op=="DELETE")"OLD" else "NEW"
             val charChange=if(op=="UPDATE")" AND (OLD.canonical_name IS NOT NEW.canonical_name OR OLD.primary_series_code IS NOT NEW.primary_series_code)" else ""
             val seriesChange=if(op=="UPDATE")" AND OLD.canonical_title IS NOT NEW.canonical_title" else ""
+            // Recover a process interruption after the additive column was
+            // created but before both old replacement triggers were retired.
+            for(name in listOf("core_pref_character_identity_${op.lowercase()}","core_pref_series_identity_${op.lowercase()}")){
+                val old=db.rawQuery("SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?",arrayOf(name)).use{r->if(r.moveToFirst())r.getString(0)else null}
+                if(old!=null&&!old.contains("SET pending=1"))db.execSQL("DROP TRIGGER IF EXISTS $name")
+            }
             db.execSQL("""CREATE TRIGGER IF NOT EXISTS core_pref_character_identity_${op.lowercase()} AFTER $op ON fusion_characters
                 WHEN EXISTS(SELECT 1 FROM fusion_image_subjects s WHERE s.resolved_character_id=$row.character_id)$charChange
-                BEGIN INSERT OR REPLACE INTO core_preference_identity_fanout(kind,entity) VALUES('character',$row.character_id); END""")
+                BEGIN INSERT OR IGNORE INTO core_preference_identity_fanout(kind,entity) VALUES('character',$row.character_id);
+                  UPDATE core_preference_identity_fanout SET pending=1 WHERE kind='character' AND entity=$row.character_id AND last_image>0; END""")
             db.execSQL("""CREATE TRIGGER IF NOT EXISTS core_pref_series_identity_${op.lowercase()} AFTER $op ON fusion_series
                 WHEN EXISTS(SELECT 1 FROM fusion_characters c JOIN fusion_image_subjects s ON s.resolved_character_id=c.character_id WHERE c.primary_series_code=$row.series_code)$seriesChange
-                BEGIN INSERT OR REPLACE INTO core_preference_identity_fanout(kind,entity) VALUES('series',$row.series_code); END""")
+                BEGIN INSERT OR IGNORE INTO core_preference_identity_fanout(kind,entity) VALUES('series',$row.series_code);
+                  UPDATE core_preference_identity_fanout SET pending=1 WHERE kind='series' AND entity=$row.series_code AND last_image>0; END""")
         }
         for(table in listOf("core_preference_events","core_preference_dirty","core_preference_recompute")){
             val installed=db.rawQuery("PRAGMA table_info($table)",null).use{r->var present=false;while(r.moveToNext())if(r.getString(1)=="retry_after")present=true;present}
