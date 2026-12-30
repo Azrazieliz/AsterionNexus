@@ -33,7 +33,8 @@ internal data class E04OriginalModel(val sha:String,val bytes:Long){
     }
 }
 
-internal sealed interface E04ModelSource{
+internal sealed interface E04ModelSource:java.io.Closeable{
+    override fun close()=Unit
     val sha:String
     val bytes:Long
     val id:String
@@ -41,6 +42,16 @@ internal sealed interface E04ModelSource{
         override val sha get()=item.sha
         override val bytes get()=item.bytes
         override val id get()=item.id
+        // One exact read-only source for the entire native rig preparation,
+        // including opening, direct motion, responsive inference and build.
+        // A process death closes the descriptor; no original is retained.
+        private var lease:NexusGeneratedResultLease?=null
+        @Synchronized fun <T> inspect(c:Context,signal:CancellationSignal,action:(File,()->Unit)->T):T{
+            val uri=NexusIntegratedResults.uri(c,item)
+            val held=lease?:NexusGeneratedResultLease.acquire(c,uri,item,signal).also{lease=it}
+            return held.inspect(c,uri,signal,action)
+        }
+        @Synchronized override fun close(){val held=lease;lease=null;held?.close()}
     }
     data class Original(val item:E04OriginalModel):E04ModelSource{
         override val sha get()=item.sha

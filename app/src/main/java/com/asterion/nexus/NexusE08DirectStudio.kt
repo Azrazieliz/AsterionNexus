@@ -198,6 +198,15 @@ internal object NexusE08DirectEvidence {
             val at=if(row.getString("scope")=="image")"Illustration" else "Subject "+(row.optInt("subjectIndex")+1)
             add(at+" · learned suggestion: "+row.getString("term"))
         }
+        val ordinaryAttributes=body.optJSONObject("ordinaryAttributeCandidates")?.optJSONArray("candidates")?:JSONArray()
+        for(i in 0 until ordinaryAttributes.length()){
+            val row=ordinaryAttributes.getJSONObject(i)
+            if(row.opt("candidateOnly")!=true||row.opt("semanticLabelEstablished")!=false||row.opt("heldUsedByFit")!=false)continue
+            val subject=row.optString("scope")=="subject"
+            if(subject&&row.opt("identityDisjointHeld")!=true)continue
+            add((if(subject)"Sole subject" else "Illustration")+" · held "+(if(subject)"cross-Character" else "source")+" visual contrast · "+
+                row.getString("name")+" ("+row.getString("term")+") · Review only")
+        }
         val ordinaryCandidates=body.optJSONObject("ordinaryIdentityCandidates")?.optJSONArray("candidates")?:JSONArray()
         for(i in 0 until ordinaryCandidates.length()){
             val row=ordinaryCandidates.getJSONObject(i)

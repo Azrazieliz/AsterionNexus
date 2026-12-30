@@ -176,6 +176,14 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         "max-height:100vh!important;padding:1em!important;overflow:visible!important;"+
         "column-count:auto!important;column-width:calc(100vw - 2em)!important;"+
         "column-gap:2em!important;column-fill:auto!important}";
+    private static String fictionBookReadingHtml(String body,boolean horizontal){
+        return "<!doctype html><html><head><meta name='viewport' content='width=device-width, initial-scale=1'>"+
+            "<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; img-src https://fg-assets.invalid; style-src 'unsafe-inline'\">"+
+            "<style>body{box-sizing:border-box;margin:0;padding:1em;background:#f4f2ed;color:#151721;"+
+            "font:18px/1.6 sans-serif;white-space:pre-wrap;overflow-wrap:anywhere}"+
+            ".fb2-image{display:block;max-width:100%;height:auto;max-height:75vh;object-fit:contain;margin:0.65em auto;break-inside:avoid}"+
+            (horizontal?HORIZONTAL_COLUMNS:"")+"</style></head><body>"+body+"</body></html>";
+    }
     static String plainReadingHtml(String page,NexusBookIndex.Anchor anchor,boolean continuation,boolean horizontal)throws IOException{
         // Avoid a DOM round trip that can drop leading whitespace or fold
         // blank lines. Only Nexus may insert a cross-section highlight.
@@ -396,6 +404,17 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                         }
                         WebResourceResponse image=opened.response(uri.getEncodedPath());
                         return checkedAsset(image,()->wordFlow.get()==opened);
+                    }
+                    NexusOfficeTextStream illustrated=officeTextFlow.get();
+                    if(mode==4&&illustrated!=null&&illustrated.illustratedFictionBook()&&!request.isForMainFrame()){
+                        String path=uri.getEncodedPath();String[] parts=path==null?new String[0]:path.split("/",-1);
+                        if(parts.length!=4||!"fb2".equals(parts[1])||!parts[2].matches("[0-9]+")||!parts[3].matches("[0-9]+"))return denied();
+                        int generation=Integer.parseInt(parts[2]),index=requestedPage;
+                        if(generation!=renderGeneration||htmlGeneration!=generation||htmlIndex!=index)return denied();
+                        java.util.function.BooleanSupplier current=()->!readerClosed&&officeTextFlow.get()==illustrated&&
+                            generation==renderGeneration&&index==requestedPage&&htmlGeneration==generation&&htmlIndex==index;
+                        verifyOriginalRevision();verifyPageScope();
+                        return checkedAsset(illustrated.fictionBookImage(index,Long.parseLong(parts[3])),current);
                     }
                     BookArchive currentBook=book;
                     if(currentBook==null)return denied();
@@ -1272,11 +1291,12 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 String officeKind=NexusOfficeDocuments.INSTANCE.kind(getIntent().getType(),getIntent().getStringExtra("title"));
                 boolean rawKind=java.util.Set.of("txt","md","markdown").contains(officeKind);
                 boolean fictionBook="fb2".equals(officeKind);
+                boolean mobi="mobi".equals(officeKind);
                 boolean richText=java.util.Set.of("rtf","html","htm","xhtml").contains(officeKind);
                 boolean legacy=java.util.Set.of("doc","xls").contains(officeKind);
                 boolean plain="text/plain".equalsIgnoreCase(getIntent().getType())&&
                     (rawKind||!NexusOfficeDocuments.readable(getIntent().getType(),getIntent().getStringExtra("title")));
-                if(canonicalSha!=null&&source.getQueryParameter("location")!=null&&!NexusLibraryProvider.retainedPin(this,source)){
+                if(!fictionBook&&canonicalSha!=null&&source.getQueryParameter("location")!=null&&!NexusLibraryProvider.retainedPin(this,source)){
                     NexusRegistry.Item item=NexusLibraryProvider.selectedOriginal(this,source);
                     if(item==null||!canonicalSha.equals(item.sha256))throw new IOException("Selected original unavailable");
                     int available=new NexusBookIndex(this).completedDocumentPages(item);
@@ -1310,7 +1330,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                         }
                     }
                 }
-                if(!indexedPlain&&!indexedDocument&&officeTextFlow.get()==null&&(plain||rawKind||richText||legacy||fictionBook)){
+                if(!indexedPlain&&!indexedDocument&&officeTextFlow.get()==null&&(plain||rawKind||richText||legacy||fictionBook||mobi)){
                     // Open the actual selected original directly. A private
                     // text index is reusable but not required; ordinary read
                     // must not force a Library import, translation or pin.
@@ -1321,15 +1341,23 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                         if(selectedOutput==null)throw new IOException("Retained Writing output unavailable");
                         expected=selectedOutput.bytes();sha=selectedOutput.sha();
                     }
+                    String bookMd5=null;
+                    if((fictionBook||mobi)&&scopedCloud){
+                        var cloudSelection=com.openlocal.office.core.FgTeraboxDocumentsProvider.revisionForUri(source);
+                        if(cloudSelection==null||cloudSelection.md5==null)throw new IOException("Book cloud source checksum unavailable");
+                        bookMd5=cloudSelection.md5;
+                    }
                     NexusOfficeTextStream opened=null;
-                    try{opened=legacy?NexusOfficeTextStream.legacy(this,this::selectedDocumentStream,expected,sha,officeKind):
+                    try{opened=fictionBook?NexusOfficeTextStream.fictionBookReader(this,this::selectedDocumentStream,expected,sha,bookMd5):
+                        mobi?NexusOfficeTextStream.mobiReader(this,this::selectedDocumentStream,expected,sha,bookMd5):
+                        legacy?NexusOfficeTextStream.legacy(this,this::selectedDocumentStream,expected,sha,officeKind):
                         NexusOfficeTextStream.raw(this,this::selectedDocumentStream,expected,sha,officeKind);}
                     catch(IOException unavailable){
                         String reason=unavailable.getMessage()==null?"":unavailable.getMessage();
                         boolean resource=reason.contains("temporary phone space")||reason.contains("private reader workspace")||reason.contains("reader lease");
                         // Existing in-memory path remains available only for
                         // a genuinely small original when scratch is unavailable.
-                        if(!resource||fictionBook||Thread.currentThread().isInterrupted())throw unavailable;
+                        if(!resource||fictionBook||mobi||Thread.currentThread().isInterrupted())throw unavailable;
                         if(expected<0||expected>memoryLimit){
                             if(plain&&!scopedGeneratedWriting){
                                 if(canonicalSha!=null){
@@ -1512,6 +1540,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     boolean passwordRequired=e instanceof NexusPdfSession.PasswordRequired;
                     position.setText(revisionGate.replaced()?"Original changed · Reopen the document":
                         passwordRequired?"Protected PDF · Reader menu to retry":
+                        e instanceof NexusMobiText.Unsupported?e.getMessage():
                         scopedCloud&&cloudRevision==null?"Can’t verify this TeraBox copy. Refresh its folder or retry.":
                         (mode==7||mode==4||mode==3)&&e.getMessage()!=null&&e.getMessage().contains("temporary phone space")?"Not enough temporary space · Close other work and retry":
                         mode==4&&(e instanceof OutOfMemoryError||e.getMessage()!=null&&e.getMessage().contains("working memory"))?"Not enough working memory · Close other work and retry":
@@ -2259,7 +2288,13 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     }
                     boolean continuation=index==indexedChapter+1;
                     NexusBookIndex.Anchor boundary=index==indexedChapter||continuation?indexedMatch:null;
-                    showHtml(plainReadingHtml(page,boundary,continuation,horizontalProse),
+                    if(office!=null&&office.illustratedFictionBook()){
+                        int[] mark=boundary!=null&&boundary.crossesSection()?NexusPlainBoundary.sectionRange(boundary,page,continuation):null;
+                        if(boundary!=null&&boundary.crossesSection()&&mark==null)throw new IOException("Indexed FictionBook text changed");
+                        String body=office.fictionBookMarkup(index,generation,mark);
+                        verifyOriginalRevision();verifyPageScope();
+                        showHtml(fictionBookReadingHtml(body,horizontalProse),"https://fg-assets.invalid/",index,generation);
+                    }else showHtml(plainReadingHtml(page,boundary,continuation,horizontalProse),
                         "https://fg-assets.invalid/",index,generation);
                 } else if(mode==3){
                     WordFlow opened=wordFlow.get();

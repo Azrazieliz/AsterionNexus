@@ -426,6 +426,7 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
                 r.optString("position",r.optString("volumeNumber")).toBigDecimalOrNull()!=null
         }
         if(volumes.isEmpty())return null
+        require(!m.optBoolean("publisherAttachmentGraphIncomplete")){"Publisher volume roster has unresolved attachment references"}
         val count=m.optInt("expectedTotal",-1)
         require(count==volumes.size||m.optBoolean("declaredRosterComplete")){"Publisher has not established the complete volume roster"}
         require(volumes.map{it.optString("url")}.distinct().size==volumes.size)

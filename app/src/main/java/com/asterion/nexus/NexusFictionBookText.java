@@ -7,12 +7,21 @@ import org.xml.sax.ext.DefaultHandler2;
 
 /** Ordered passive FictionBook 2 prose, not arbitrary XML or a conversion to
  * another edition. SAX emits bounded character chunks, including very long
- * paragraphs and embedded base64; the latter is deliberately not retained. */
+ * paragraphs and embedded base64; the optional reader-only sink derives
+ * temporary raster assets, while text indexing retains no binary bytes. */
 final class NexusFictionBookText {
     private static final String NS="http://www.gribuser.ru/xml/fictionbook/2.0";
     interface Sink { void append(String text)throws IOException; }
+    interface Assets {
+        void reference(String href)throws IOException;
+        void start(String id,String mime)throws IOException;
+        void binary(char[] chars,int start,int length)throws IOException;
+        void finish()throws IOException;
+        boolean hasReferences()throws IOException;
+    }
     private NexusFictionBookText(){}
-    static void project(InputStream input,Sink sink)throws Exception{
+    static void project(InputStream input,Sink sink)throws Exception{project(input,sink,null);}
+    static void project(InputStream input,Sink sink,Assets assets)throws Exception{
         SAXParserFactory factory=SAXParserFactory.newInstance();
         factory.setNamespaceAware(true);
         factory.setFeature("http://xml.org/sax/features/external-general-entities",false);
@@ -21,7 +30,7 @@ final class NexusFictionBookText {
         // Android's parser and JVM SAX implementations support lexical
         // callbacks. Require them: disabling external entities alone does
         // not prohibit an internal entity expansion declaration.
-        Handler handler=new Handler(sink);
+        Handler handler=new Handler(sink,assets);
         parser.setProperty("http://xml.org/sax/properties/lexical-handler",handler);
         parser.setContentHandler(handler);
         parser.setErrorHandler(handler);
@@ -32,14 +41,14 @@ final class NexusFictionBookText {
         parser.parse(new InputSource(new FilterInputStream(input){
             @Override public void close(){}
         }));
-        if(!handler.root||handler.depth!=0||handler.bodies==0||!handler.visible)
+        if(!handler.root||handler.depth!=0||handler.bodies==0||(!handler.visible&&(assets==null||!assets.hasReferences())))
             throw new IOException("No complete readable FictionBook body");
     }
     private static final class Handler extends DefaultHandler2 {
-        final Sink sink;
-        int depth,bodyDepth,paragraphDepth,ignoredDepth,bodies;
+        final Sink sink;final Assets assets;
+        int depth,bodyDepth,paragraphDepth,ignoredDepth,bodies,binaryDepth,coverDepth;
         boolean root,visible,lineHasText,space;
-        Handler(Sink sink){this.sink=sink;}
+        Handler(Sink sink,Assets assets){this.sink=sink;this.assets=assets;}
         private void active()throws SAXException{
             if(Thread.currentThread().isInterrupted())throw new SAXException(new InterruptedIOException("FictionBook read cancelled"));
         }
@@ -73,6 +82,20 @@ final class NexusFictionBookText {
                 if(bodyDepth!=0)throw new SAXException("Nested FictionBook body");
                 bodyDepth=depth;bodies=Math.incrementExact(bodies);return;
             }
+            if(assets!=null&&binaryDepth!=0)throw new SAXException("FictionBook binary contains markup");
+            if(assets!=null&&NS.equals(uri)){
+                try{
+                    if(depth==2&&"binary".equals(name)){
+                        if(binaryDepth!=0)throw new IOException("Nested FictionBook binary");
+                        binaryDepth=depth;assets.start(a.getValue("id"),a.getValue("content-type"));return;
+                    }
+                    if(bodyDepth==0&&"coverpage".equals(name))coverDepth=depth;
+                    if("image".equals(name)&&(bodyDepth!=0||coverDepth!=0)&&ignoredDepth==0){
+                        String href=a.getValue("http://www.w3.org/1999/xlink","href");
+                        assets.reference(href);
+                    }
+                }catch(IOException failure){throw new SAXException(failure);}
+            }
             if(bodyDepth==0||ignoredDepth!=0)return;
             if(!NS.equals(uri)){
                 // Inline foreign markup is not interpreted/executed. Retain
@@ -81,7 +104,7 @@ final class NexusFictionBookText {
             }
             if("binary".equals(name)||"image".equals(name)){
                 ignoredDepth=depth;
-                // Images are not decoded as part of a text projection. A
+                // Raster assets have a separate exact reader-only sink. A
                 // declared alternate caption is still part of readable prose.
                 if("image".equals(name)){
                     String alt=a.getValue("alt");if(alt!=null&&!alt.isBlank()){
@@ -110,6 +133,7 @@ final class NexusFictionBookText {
             emit(chunk.toString());
         }
         @Override public void characters(char[] ch,int start,int length)throws SAXException{
+            if(binaryDepth!=0&&assets!=null){try{assets.binary(ch,start,length);}catch(IOException failure){throw new SAXException(failure);}return;}
             if(bodyDepth!=0&&ignoredDepth==0){
                 if(paragraphDepth!=0)content(ch,start,length);
                 else for(int i=start;i<start+length;i++)
@@ -118,6 +142,8 @@ final class NexusFictionBookText {
         }
         @Override public void endElement(String uri,String name,String q)throws SAXException{
             active();
+            if(binaryDepth==depth&&assets!=null){try{assets.finish();}catch(IOException failure){throw new SAXException(failure);}binaryDepth=0;}
+            if(coverDepth==depth)coverDepth=0;
             if(ignoredDepth==depth)ignoredDepth=0;
             else if(bodyDepth!=0&&ignoredDepth==0){
                 if(paragraphDepth==depth){

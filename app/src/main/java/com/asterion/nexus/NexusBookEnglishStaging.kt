@@ -148,6 +148,7 @@ internal object NexusBookEnglishStaging {
         private var engine:NexusMarianEngine?=null
         private var engineLanguage:String?=null
         private var prior:NexusProseContext.Prior?=null
+        private var earlier=emptyList<NexusProseContext.Prior>()
         private var priorLanguage:String?=null
         private var deadline=SystemClock.elapsedRealtime()+180_000L
         var translations=0L;private set
@@ -160,7 +161,7 @@ internal object NexusBookEnglishStaging {
         fun languageReceipt()=authority.receipt(nativeTargets,approvedTranslations)
         val models=linkedSetOf<String>()
         val languages=linkedSetOf<String>()
-        fun reset(){prior=null;priorLanguage=null}
+        fun reset(){prior=null;earlier=emptyList();priorLanguage=null}
         private fun engine(lang:String):NexusMarianEngine{
             if(engineLanguage==lang)return checkNotNull(engine)
             engine?.close();engine=null;engineLanguage=null
@@ -192,6 +193,9 @@ internal object NexusBookEnglishStaging {
             val result=NexusProseSpans.translate(text,terms.terms,native::fitsEditionSpan,stop){part->
                 active(stop)
                 val adjacent=prior.takeIf{priorLanguage==lang}
+                val history=if(adjacent==null)emptyList()else
+                    NexusProseContext.admittedSuffix(earlier+adjacent){native.fitsHistory(it,part)}
+                val before=history.dropLast(1)
                 val at=text.indexOf(part,cursor)
                 check(at>=cursor){"Exact source occurrence could not be rebound for context"}
                 preservedGap(at)
@@ -200,11 +204,12 @@ internal object NexusBookEnglishStaging {
                 val following=internalFollowing
                     ?:nextSource?.let{NexusProseContext.following(it,0,p.digest(it),native::fitsLookahead,stop)}
                 val ordinal=sequence++
-                fun keyFor(context:NexusProseContext.Following?)=p.digest(JSONObject().put("policy",POLICY).put("source",source).put("address",address)
+                fun keyFor(context:NexusProseContext.Following?,withHistory:Boolean=true)=p.digest(JSONObject().put("policy",POLICY).put("source",source).put("address",address)
                     .put("sequence",ordinal).put("language",lang).put("model",native.identity).put("terms",terms.policy)
                     .put("literal",p.digest(part)).put("preceding",adjacent?.fingerprint.orEmpty())
                     .put("context","edition-v2").put("following",context?.fingerprint.orEmpty()).apply{
                         authority.verifier?.let{put("latinVerifierRevision",it.revision)}
+                        if(withHistory&&before.isNotEmpty())put("history",NexusProseContext.historyFingerprint(history))
                     })
                 fun saved(key:String)=db.rawQuery("SELECT english,digest,compared FROM segments WHERE key=?",arrayOf(key)).use{r->
                     if(r.moveToFirst()&&p.digest(r.getString(0))==r.getString(1))NexusProseContext.Pick(r.getString(0),r.getInt(2))else null
@@ -214,15 +219,22 @@ internal object NexusBookEnglishStaging {
                 // twice. Newly missing passages get the actual following source.
                 var key=keyFor(following)
                 var retained=saved(key)
-                if(retained==null && legacyStreamContext && internalFollowing==null && following!=null){
-                    val old=keyFor(null)
+                // Previous complete aligned occurrences keep their
+                // exact accepted wording when upgrading the context policy.
+                // Only truly new work can choose a longer-context candidate.
+                if(retained==null&&before.isNotEmpty()){
+                    val old=keyFor(following,false)
                     saved(old)?.let{key=old;retained=it}
+                }
+                if(retained==null && legacyStreamContext && internalFollowing==null && following!=null){
+                    val alternatives=if(before.isNotEmpty())listOf(keyFor(null),keyFor(null,false))else listOf(keyFor(null))
+                    for(old in alternatives){val priorSaved=saved(old)?:continue;key=old;retained=priorSaved;break}
                 }
                 val choice=retained?:run{
                     if(SystemClock.elapsedRealtime()>=deadline)throw Pending("Translation checkpoint saved; the remaining passages will resume")
                     ready(c,stop)
                     val approved=terms.terms[part]
-                    val window=NexusProseContext.Window(adjacent,following,NexusProseContext.learned(db,source,part,lang,stop))
+                    val window=NexusProseContext.Window(adjacent,following,NexusProseContext.learned(db,source,part,lang,stop),before)
                     val result=if(approved!=null)NexusProseContext.Pick(approved)else
                         native.translateWindow(c,part,terms.terms,window,stop){candidate->
                             try{val wording=visibleTarget(part,candidate,terms.terms);authority.nativeTarget(wording,false);true}
@@ -242,14 +254,28 @@ internal object NexusBookEnglishStaging {
                 if(terms.terms[part]==null)authority.nativeTarget(english,true)
                 translations++;if(choice.compared>1)comparisons++
                 if(terms.terms[part]!=null)approvedTranslations++ else nativeTargets++
-                prior=NexusProseContext.Prior(key,part,english);priorLanguage=lang
+                val accepted=NexusProseContext.Prior(key,part,english)
+                val retainedHistory=if(adjacent==null)listOf(accepted)else earlier+adjacent+accepted
+                val bounded=NexusProseContext.admittedSuffix(retainedHistory){native.fitsHistory(it)}
+                earlier=bounded.dropLast(1)
+                prior=accepted;priorLanguage=lang
                 english
             }
             preservedGap(text.length)
             return result
         }
-        fun contextState()=JSONObject().put("language",priorLanguage?:JSONObject.NULL).apply{
+        fun legacyContextState()=JSONObject().put("language",priorLanguage?:JSONObject.NULL).apply{
             prior?.let{put("key",it.key).put("original",it.original).put("english",it.english).put("digest",it.fingerprint)}
+        }
+        fun historyBefore():String?=prior?.let{last->
+            if(earlier.isEmpty())null else NexusProseContext.historyFingerprint(earlier+last)
+        }
+        fun contextState()=legacyContextState().apply{
+            if(earlier.isNotEmpty()){
+                put("earlier",JSONArray(earlier.map{p->JSONObject().put("key",p.key).put("original",p.original)
+                    .put("english",p.english).put("digest",p.fingerprint)}))
+                put("historyDigest",checkNotNull(historyBefore()))
+            }
         }
         fun restore(state:JSONObject,stats:JSONObject){
             reset()
@@ -258,7 +284,18 @@ internal object NexusBookEnglishStaging {
                 val value=NexusProseContext.Prior(state.getString("key"),state.getString("original"),state.getString("english"))
                 require(value.fingerprint==state.getString("digest"));visibleTarget(value.original,value.english,terms.terms)
                 prior=value;priorLanguage=language
-            }
+                require(state.has("earlier")==state.has("historyDigest"))
+                if(state.has("earlier"))state.getJSONArray("earlier").let{rows->
+                    earlier=(0 until rows.length()).map{i->
+                        val row=rows.getJSONObject(i)
+                        val p=NexusProseContext.Prior(row.getString("key"),row.getString("original"),row.getString("english"))
+                        require(p.fingerprint==row.getString("digest")&&p.key!=value.key)
+                        visibleTarget(p.original,p.english,terms.terms);p
+                    }
+                    require(earlier.isNotEmpty()&&earlier.distinctBy{it.key}.size==earlier.size&&
+                        historyBefore()==state.getString("historyDigest"))
+                }
+            }else require(!state.has("earlier")&&!state.has("historyDigest"))
             translations=Math.addExact(translations,stats.getLong("translations"));comparisons=Math.addExact(comparisons,stats.getLong("comparisons"))
             nativeTargets=Math.addExact(nativeTargets,stats.getLong("nativeTargets"))
             approvedTranslations=Math.addExact(approvedTranslations,stats.getLong("approvedTranslations"))
@@ -1264,12 +1301,23 @@ internal object NexusBookEnglishStaging {
                             .put("source",sourceSha).put("archive",archiveSha).put("terms",terms.policy).put("index",index)
                             .put("archiveOrdinal",entry.ordinal()).put("path",entry.originalPath()).put("sourceBytes",entry.length())
                             .put("crc",entry.crc()).put("memberLanguage",memberAttestation(entry.originalPath())?:JSONObject.NULL)
-                            .put("latinVerifier",latinRevision).put("contextBefore",p.digest(p.canonical(passages.contextState())))
-                            .put("authorityBefore",p.digest(p.canonical(passages.languageReceipt())))
+                            .put("latinVerifier",latinRevision).put("contextBefore",p.digest(p.canonical(passages.legacyContextState())))
+                            .put("authorityBefore",p.digest(p.canonical(passages.languageReceipt()))).apply{
+                                passages.historyBefore()?.let{put("historyBefore",it)}
+                            }
                     fun retained(file:File,expected:JSONObject):JSONObject?{
                         val row=load(file)?:return null
                         try{
-                            if(p.canonical(row.getJSONObject("binding"))!=p.canonical(expected))return null
+                            val actualBinding=row.getJSONObject("binding")
+                            if(p.canonical(actualBinding)!=p.canonical(expected)){
+                                // Earlier independently sealed units did not
+                                // carry multiple-prior evidence. Preserve an
+                                // exact legacy immediate-context binding; a
+                                // newer history-bearing receipt must match in full.
+                                if(actualBinding.has("historyBefore")||!expected.has("historyBefore"))return null
+                                val legacy=JSONObject(expected.toString()).apply{remove("historyBefore")}
+                                if(p.canonical(actualBinding)!=p.canonical(legacy))return null
+                            }
                             val stats=row.getJSONObject("stats")
                             val models=stats.getJSONArray("models")
                             if((0 until models.length()).any{models.getString(it) !in allowedModels})return null

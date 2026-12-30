@@ -15,8 +15,8 @@ import kotlin.math.max
  * entire signed file. The selected package is still opened and revision-
  * checked by NexusKnowledgeQuestions before this index can be consulted. */
 internal class NexusKnowledgeQuestionIndex(c:Context,pin:NexusPrivateReviewSource.Binding,question:String,
-                                           private val signal:CancellationSignal):Closeable {
-    private class Store(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-knowledge-question-cache.db",null,1){
+                                           private val signal:CancellationSignal,private val scope:String="scan"):Closeable {
+    private class Store(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-knowledge-question-cache.db",null,2){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("""CREATE TABLE scans(k TEXT PRIMARY KEY,kind INTEGER NOT NULL,cursor TEXT,complete INTEGER NOT NULL,
                 matches INTEGER NOT NULL,accessed INTEGER NOT NULL)""")
@@ -25,16 +25,24 @@ internal class NexusKnowledgeQuestionIndex(c:Context,pin:NexusPrivateReviewSourc
             db.execSQL("CREATE INDEX fact_order ON facts(k,score DESC,source,path)")
             db.execSQL("""CREATE TABLE fact_text(k TEXT NOT NULL,source TEXT NOT NULL,path TEXT NOT NULL,ordinal INTEGER NOT NULL,
                 body TEXT NOT NULL,PRIMARY KEY(k,source,path,ordinal))""")
+            catalog(db)
         }
-        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("Unsupported query cache version")
+        private fun catalog(db:SQLiteDatabase){
+            db.execSQL("""CREATE TABLE IF NOT EXISTS catalog_seen(k TEXT NOT NULL,code TEXT NOT NULL,id TEXT NOT NULL,
+                source TEXT NOT NULL,PRIMARY KEY(k,code,id))""")
+            db.execSQL("""CREATE TABLE IF NOT EXISTS catalog_characters(k TEXT NOT NULL,source TEXT NOT NULL,id TEXT NOT NULL,name TEXT NOT NULL,
+                series TEXT NOT NULL,namespace TEXT,revision TEXT,manifest TEXT,PRIMARY KEY(k,source,id,series))""")
+        }
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){require(oldVersion==1&&newVersion==2);catalog(db)}
     }
     class InvalidDerivedEvidence:IllegalStateException("Derived fact verification failed")
     data class State(val kind:Int,val cursor:String?,val complete:Boolean,val matches:Long)
+    data class CharacterCard(val id:String,val name:String,val series:String,val namespace:String?,val revision:String?,val manifest:String?)
     data class Page(val facts:List<NexusKnowledgeQuestionSearch.Fact>,val next:NexusKnowledgeQuestionSearch.Cursor?,
                     val complete:Boolean,val matched:Long,val resourceLimited:Boolean)
     private val p=NexusCorpusProtocol
     private val app=c.applicationContext
-    private val key=p.digest(JSONArray(listOf("signed-fact-index-v1",pin.kind,pin.profile,pin.namespace,pin.revision,pin.sha,pin.bytes,p.digest(question))).toString())
+    private val key=p.digest(JSONArray(listOf("signed-fact-index-v2",scope,pin.kind,pin.profile,pin.namespace,pin.revision,pin.sha,pin.bytes,p.digest(question))).toString())
     companion object{private val active=java.util.concurrent.ConcurrentHashMap.newKeySet<String>()}
     private val helper=Store(app)
     private val db:SQLiteDatabase
@@ -62,7 +70,7 @@ internal class NexusKnowledgeQuestionIndex(c:Context,pin:NexusPrivateReviewSourc
             if(victim!=null){
                 db.beginTransactionNonExclusive()
                 try{
-                    db.delete("fact_text","k=?",arrayOf(victim));db.delete("facts","k=?",arrayOf(victim));db.delete("scans","k=?",arrayOf(victim))
+                    db.delete("fact_text","k=?",arrayOf(victim));db.delete("facts","k=?",arrayOf(victim));db.delete("catalog_seen","k=?",arrayOf(victim));db.delete("catalog_characters","k=?",arrayOf(victim));db.delete("scans","k=?",arrayOf(victim))
                     db.setTransactionSuccessful()
                 }finally{db.endTransaction()}
             }
@@ -117,8 +125,28 @@ internal class NexusKnowledgeQuestionIndex(c:Context,pin:NexusPrivateReviewSourc
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
     }
+    /** Called inside append's exact current scan transaction. A repeated
+     * alias or locale posting is not a new canonical entry. */
+    fun markCatalog(code:String,id:String,source:String):Boolean{
+        db.execSQL("INSERT OR IGNORE INTO catalog_seen(k,code,id,source) VALUES(?,?,?,?)",arrayOf(key,code,id,source))
+        return db.rawQuery("SELECT changes()",null).use{q->q.moveToFirst();q.getLong(0)>0}
+    }
+    fun catalogSize():Long=db.rawQuery("SELECT count(*) FROM catalog_seen WHERE k=?",arrayOf(key),signal).use{q->q.moveToFirst();q.getLong(0)}
+    fun storeCharacter(source:String,id:String,name:String,series:String,link:NexusKnowledgeQuestions.CharacterLink?){
+        db.execSQL("""INSERT OR IGNORE INTO catalog_characters(k,source,id,name,series,namespace,revision,manifest) VALUES(?,?,?,?,?,?,?,?)""",
+            arrayOf(key,source,id,name,series,link?.namespace,link?.revision,link?.manifest))
+    }
+    fun characters(sources:Set<String>):List<CharacterCard> = buildList{
+        for(source in sources){
+            signal.throwIfCanceled()
+            db.rawQuery("""SELECT id,name,series,namespace,revision,manifest FROM catalog_characters
+                WHERE k=? AND source=? ORDER BY id,series""",arrayOf(key,source),signal).use{q->
+                while(q.moveToNext())add(CharacterCard(q.getString(0),q.getString(1),q.getString(2),q.getString(3),q.getString(4),q.getString(5)))
+            }
+        }
+    }
     fun page(after:NexusKnowledgeQuestionSearch.Cursor?):Page{
-        require(after==null||after.scope=="scan")
+        require(after==null||after.scope==scope)
         val state=state()
         val boundary=if(after==null)""else " AND (score<? OR (score=? AND (source>? OR (source=? AND path>?))))"
         val arguments=if(after==null)arrayOf(key)else arrayOf(key,after.score.toString(),after.score.toString(),after.source,after.source,after.path)
@@ -148,14 +176,14 @@ internal class NexusKnowledgeQuestionIndex(c:Context,pin:NexusPrivateReviewSourc
         val last=results.lastOrNull()
         val next=if(state.complete&&last!=null&&(headers.size>results.size)){
             NexusKnowledgeQuestionSearch.Cursor(last.score,last.source,last.path,
-                Math.addExact(after?.shown?:0L,results.size.toLong()),"scan")
+                Math.addExact(after?.shown?:0L,results.size.toLong()),scope)
         }else null
         return Page(results,next,complete,state.matches,limited)
     }
     fun invalidateDerived(){
         db.beginTransactionNonExclusive()
         try{
-            db.delete("fact_text","k=?",arrayOf(key));db.delete("facts","k=?",arrayOf(key))
+            db.delete("fact_text","k=?",arrayOf(key));db.delete("facts","k=?",arrayOf(key));db.delete("catalog_seen","k=?",arrayOf(key));db.delete("catalog_characters","k=?",arrayOf(key))
             db.execSQL("UPDATE scans SET kind=0,cursor=NULL,complete=0,matches=0,accessed=? WHERE k=?",
                 arrayOf(System.currentTimeMillis(),key))
             db.setTransactionSuccessful()

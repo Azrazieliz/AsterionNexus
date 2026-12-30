@@ -355,7 +355,7 @@ mod specialist_growth_tests{
                 let mut boundary=json!({"inputs":{}});
                 super::super::visual_references::wire(&mut controller,&heads["reference-fields"],graph,&architecture["source"]["geometryProfile"],&mut boundary)?;
                 assert!(boundary["inputs"].get("canonicalReferences").is_some());
-                super::super::visual_references::wire_correspondence(&mut controller,&heads["reference-fields"],&heads["reference-correspondence"],graph,&architecture["programs"]["reference-correspondence"],&architecture["source"]["geometryProfile"])?;
+                super::super::visual_references::wire_correspondence(&mut controller,&heads["reference-fields"],&heads["reference-correspondence"],graph,&architecture["programs"]["reference-correspondence"],&architecture["source"]["geometryProfile"],&mut boundary)?;
                 assert!(controller.to_string().contains("geometry-acquired:geometry-production/reference-correspondence"));
                 assert!(controller.to_string().contains("geometry.refine-reference-correspondence"));
             }else{

@@ -22,6 +22,9 @@ internal object NexusOfficeDocuments {
         "application/x-fictionbook+xml" to "fb2",
         "application/x-fictionbook" to "fb2",
         "application/fb2+xml" to "fb2",
+        "application/x-mobipocket-ebook" to "mobi",
+        "application/x-mobi" to "mobi",
+        "application/vnd.amazon.ebook" to "mobi",
         "application/rtf" to "rtf",
         "text/rtf" to "rtf",
         "text/html" to "html",
@@ -29,11 +32,11 @@ internal object NexusOfficeDocuments {
         "text/markdown" to "md",
         "text/csv" to "csv"
     )
-    private val textKinds = setOf("doc", "xls", "pptx", "odt", "ods", "odp", "sdocx", "rtf", "html", "htm", "xhtml", "md", "markdown", "txt", "fb2")
+    private val textKinds = setOf("doc", "xls", "pptx", "odt", "ods", "odp", "sdocx", "rtf", "html", "htm", "xhtml", "md", "markdown", "txt", "fb2", "mobi")
     private val editableKinds = setOf("docx", "xlsx", "sdocx", "csv")
 
     fun kind(mime: String?, name: String?) = kindsByMime[mime]
-        ?: name.orEmpty().substringAfterLast('.', "").lowercase(Locale.ROOT)
+        ?: name.orEmpty().substringAfterLast('.', "").lowercase(Locale.ROOT).let{if(it=="azw"||it=="azw3") "mobi" else it}
 
     @JvmStatic fun readable(mime: String?, name: String?) = kind(mime, name) in textKinds
     @JvmStatic fun editable(mime: String?, name: String?) = kind(mime, name) in editableKinds

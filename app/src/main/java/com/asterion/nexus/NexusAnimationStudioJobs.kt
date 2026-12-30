@@ -241,9 +241,10 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 val model=if(original!=null){
                     if(donor==null)NexusAnimationGeneralRig.inspectOriginal(c,pin,original,signal);E04ModelSource.Original(original)
                 }else{
-                    val retained=NexusIntegratedResults.resolve(c,Uri.parse(request.getString("model"))).first
+                    val retained=NexusGeneratedCloudResult.metadata(c,Uri.parse(request.getString("model")))
                     require(retained.profile=="E03");E04ModelSource.Retained(retained)
                 }
+                try{
                 require(model.sha==request.getString("modelSha256"))
                 val selected=exactKnowledge();val refs=request.getJSONArray("references").let{a->List(a.length()){E04Original.read(a.getJSONObject(it))}}
                 val audio=request.getJSONArray("sounds").let{a->List(a.length()){E04Sound.read(a.getJSONObject(it))}}
@@ -263,8 +264,21 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 val layout=NexusVisualKnowledge.read(c,pin,signal){native->JSONObject(native.request(JSONObject().put("method","nativeAnimationSequence")
                     .put("mode","inspect").put("studioControls",true).put("expected",pin.revision).toString())).also{require(it.getString("revision")==pin.revision&&it.getString("namespace")==pin.namespace)}}
                 val retained=(model as? E04ModelSource.Retained)?.item
-                val legacy=if(q.has("authoredRigSource"))false else retained?.let{item->val file=NexusIntegratedResults.resolve(c,NexusIntegratedResults.uri(c,item)).second
-                    runCatching{NexusCreativeRig.reopen(file,item)}.isSuccess}?:false;signal.throwIfCanceled()
+                val legacy=if(q.has("authoredRigSource"))false else retained?.let{item->
+                    if(NexusGeneratedCloudResult.missingLocal(c,item)){
+                        // Do not classify an absent measured rig as Studio
+                        // merely because its local legacy opener cannot run.
+                        // Continue only when the exact retained receipt
+                        // positively declares the general-rig Studio route.
+                        val raw=checkNotNull(NexusIntegratedResults.observationReceipt(c,item.id))
+                        val native=JSONObject(raw.toString(Charsets.UTF_8)).getJSONObject("nativeResult")
+                        require(native.has("geometryStudio")){"The legacy model requires its original local native source"}
+                        false
+                    }else{
+                        val file=NexusIntegratedResults.resolve(c,NexusIntegratedResults.uri(c,item)).second
+                        runCatching{NexusCreativeRig.reopen(file,item)}.isSuccess
+                    }
+                }?:false;signal.throwIfCanceled()
                 val exactClock=request.optString("authoredRigClock")=="e04.authored-rig-clock/1"
                 fun recoverableDirect(e:Exception):Boolean{
                     signal.throwIfCanceled()
@@ -307,6 +321,7 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 val prepared=NexusAnimationStudioPlan.build(project,NexusAnimationStudioPlan.Mode.RIG,if(donor==null)plan else "Animate the selected original 3D motion clip.",selected,refs,seconds,fps,loop,audio,surface,layout.getInt("contextCapacity"),steps,detail,guide?.id,rigAuthoredClock=exactClock,exactFiniteRigFrames=if(finite!=null)total else null)
                 val result=NexusAnimationTakes.save(base,prepared);signal.throwIfCanceled()
                 require(NexusAnimationStudioJobs.retainPreparedTake(c,id,generation,result)){"The Animation job no longer owns this preparation"};result
+                }finally{model.close()}
             }
             val take=NexusAnimationTakes.read(base,key);require(take.project==q.getString("project")&&take.studioBrief!=null)
             q.optJSONObject("authoredFiniteRigMotion")?.let{proof->

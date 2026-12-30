@@ -528,6 +528,8 @@ public final class FgTeraboxClient {
         if(low.endsWith(".stl"))return "model/stl";
         if(low.endsWith(".epub"))return "application/epub+zip";
         if(low.endsWith(".fb2"))return "application/x-fictionbook+xml";
+        if(low.endsWith(".mobi"))return "application/x-mobipocket-ebook";
+        if(low.endsWith(".azw")||low.endsWith(".azw3"))return "application/vnd.amazon.ebook";
         if(low.endsWith(".cbz"))return "application/vnd.comicbook+zip";
         if(low.endsWith(".cbr"))return "application/vnd.comicbook-rar";
         if(low.endsWith(".docx"))return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";

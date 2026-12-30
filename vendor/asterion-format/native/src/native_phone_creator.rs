@@ -234,7 +234,13 @@ fn study(a:&Authority,row:&Value,b:&mut Budget<'_>)->Result<Value>{
         let sha=operative::field(image,"sha256")?;
         if !roots.contains(sha)||!selected.insert(sha){return Err("E_INTEGRITY: unbound composition projection".into())}
     }
-    if row["study"]["sourceBytes"]!=source_bytes||views.len()!=surveys.len().min(16)||views.len()<3{return Err("E_INCOMPLETE: required complete study selection".into())}
+    // All newly admitted references have one independently distinct
+    // projected observation and one full-resolution survey. Legacy sealed
+    // studies that omitted views must be resealed, not silently accepted as
+    // full observation. Page count and all held bytes are budgeted above.
+    if row["study"]["sourceBytes"]!=source_bytes||selected!=roots||views.len()!=surveys.len()||views.len()<3{
+        return Err("E_INCOMPLETE: complete composition source/projection roster required; reseal any historically partial study".into())
+    }
     let mut result=json!({});
     result["surveys"]=Value::Array(surveys);result["originals"]=Value::Array(views);
     Ok(result)

@@ -17,7 +17,7 @@ final class NexusHtmlTextStream {
     interface TextSink { void write(String text)throws IOException; }
     private static final Set<String> BLOCK=Set.of("address","article","aside","blockquote","caption","center","dd","details","dialog",
         "div","dl","dt","fieldset","figcaption","figure","footer","form","h1","h2","h3","h4","h5","h6",
-        "header","hgroup","hr","li","main","menu","nav","ol","p","pre","section","summary","table","ul","tr");
+        "header","hgroup","hr","li","main","menu","nav","ol","p","pre","section","summary","table","ul","tr","mbp:pagebreak");
     private static final Set<String> HEAD=Set.of("base","basefont","bgsound","link","meta","title","noscript","noframes","script","style","template");
     private static final Set<String> INACTIVE_RAW=Set.of("script","style","iframe","xmp","noembed","noframes");
     private static final int[] C1={0x20ac,0x81,0x201a,0x192,0x201e,0x2026,0x2020,0x2021,0x2c6,0x2030,

@@ -160,6 +160,14 @@ internal object NexusOrdinaryE08Motifs {
             db.execSQL("ALTER TABLE nx_ordinary_identity_model ADD COLUMN open_context_version INTEGER NOT NULL DEFAULT 0")
         db.execSQL("""CREATE TABLE IF NOT EXISTS nx_ordinary_open_observation_source(scope TEXT NOT NULL,image INTEGER NOT NULL,
             proof TEXT NOT NULL,contexts TEXT NOT NULL,PRIMARY KEY(scope,image)) WITHOUT ROWID""")
+        for(event in listOf("INSERT","UPDATE","DELETE")){
+            val side=if(event=="DELETE")"OLD" else "NEW"
+            db.execSQL("""CREATE TRIGGER IF NOT EXISTS nx_ordinary_attribute_review_$event AFTER $event ON fusion_e08_concept_review BEGIN
+                UPDATE nx_ordinary_identity_model SET epoch=epoch+1,due=0 WHERE (scope,id) IN(
+                    SELECT s.scope,s.id FROM $TABLE r JOIN nx_ordinary_motif_support s ON r.scope=s.scope AND r.image=s.image
+                    WHERE r.sha=$side.source_sha AND r.scope=$side.edition||':'||$side.authority);
+                END""")
+        }
     }
     private fun identityInstall(db:SQLiteDatabase){
         if(identityInstalled(db)){
@@ -1199,6 +1207,8 @@ internal object NexusOrdinaryE08Motifs {
         data class Counts(var hit:Long=0,var other:Long=0)
         data class ClassCounts(val study:Counts=Counts(),val hold:Counts=Counts())
         val classes=linkedMapOf<String,ClassCounts>();val topics=linkedMapOf<String,ClassCounts>()
+        val attributes=NexusOrdinaryAttributeContrast()
+        val attributeNear=hashMapOf<Pair<Int,String>,MutableSet<String>>()
         data class OpenContrast(val state:NexusE08OpenObservationContext.State,val target:String,
                                 val total:ClassCounts=ClassCounts(),val unresolved:ClassCounts=ClassCounts())
         val open=linkedMapOf<String,OpenContrast>();val contextNear=hashMapOf<Pair<Int,String>,MutableSet<String>>()
@@ -1241,6 +1251,29 @@ internal object NexusOrdinaryE08Motifs {
                         val contrast=open.getOrPut(key){OpenContrast(state,target)}
                         add(contrast.total,held,hit)
                         if(state.state==target)add(contrast.unresolved,held,hit)
+                    }
+                }
+            }
+            // Explicit ordinary whole-view review rows give actual
+            // positive and negative contrasts. No publisher topic, prior
+            // prediction, missing tag or automatic character label is used
+            // as semantic ground truth.
+            if(!recurrent(hash,attributeNear)&&m.heldPin?.let{disjoint(source.pin,it)}==true&&
+                rows(m.model.getJSONArray("fit")).all{disjoint(source.pin,it)}){
+                val reviews=db.rawQuery("""SELECT term,scope,positive FROM fusion_e08_concept_review
+                    WHERE edition=? AND authority=? AND source_sha=? AND proof=? AND scope IN ('subject','image')""",
+                    arrayOf(ref.edition,ref.authority.toString(),source.sha,source.proof),signal).use{review->
+                    buildList{while(review.moveToNext())add(Triple(review.getString(0),review.getString(1),review.getInt(2)==1))}
+                }
+                if(reviews.isNotEmpty()){
+                    val evidence=db.rawQuery("""SELECT evidence FROM fusion_native_recognition_evidence
+                        WHERE image_id=? AND source_revision=? AND edition=? AND authority=? AND proof=?""",
+                        arrayOf(source.image.toString(),source.revision,ref.edition,ref.authority.toString(),source.proof),signal).use{q->
+                        if(q.moveToFirst())JSONObject(q.getString(0))else null
+                    }
+                    if(evidence!=null&&p.digest(evidence)==source.proof&&evidence.optJSONObject("original")?.optString("sha256")==source.sha){
+                        remember(hash,attributeNear)
+                        attributes.add(evidence,identity?.takeIf{owner}?.substringBefore('-'),held,hit,reviews)
                     }
                 }
             }
@@ -1289,12 +1322,15 @@ internal object NexusOrdinaryE08Motifs {
                 !openResult.getBoolean("canonicalWrite")&&!openResult.getBoolean("heldUsedByFit")&&!openResult.getBoolean("semanticNoveltyEstablished"))
             openResult.getJSONArray("contexts")
         }catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();null}
+        val (attributeResults,attributeStatistics)=attributes.fit(m.id)
         val sufficient=JSONObject().put("schema","nexus.e08-ordinary-identity-sufficient-statistics/1")
+            .put("attributeContrasts",attributeStatistics)
             .put("ownerPopulation",wire(ClassCounts(study,hold))).put("publicationPopulation",totals)
             .put("ownerClasses",JSONArray(classes.map{(id,row)->wire(row).put("identity",id)}))
             .put("publicationTopics",JSONArray(topics.map{(name,row)->wire(row).put("topic",name)})).put("openObservationContexts",openCounts)
         val candidates=JSONObject().put("schema","nexus.e08-ordinary-identity-statistics/1")
             .put("ownerCandidates",JSONArray(ownerResults)).put("publicationCandidates",JSONArray(weakResults))
+            .put("attributeCandidates",attributeResults)
             .apply{if(openContexts!=null)put("openObservationContexts",openContexts)}
         return IdentityFit(candidates,sufficient,aliases,openContexts!=null)
     }
@@ -1304,7 +1340,7 @@ internal object NexusOrdinaryE08Motifs {
             catch(cancel:OperationCanceledException){throw cancel}catch(_:Exception){signal.throwIfCanceled();return false}
         val seeded=identitySeed(db,scope)
         val pending=db.rawQuery("""SELECT t.id,t.epoch FROM nx_ordinary_identity_model t JOIN nx_ordinary_motif m ON m.scope=t.scope AND m.id=t.id
-            WHERE t.scope=? AND (t.epoch<>t.accepted OR t.open_context_version<1) AND t.due<=? AND m.held IS NOT NULL ORDER BY t.due,t.id LIMIT 1""",
+            WHERE t.scope=? AND (t.epoch<>t.accepted OR t.open_context_version<2) AND t.due<=? AND m.held IS NOT NULL ORDER BY t.due,t.id LIMIT 1""",
             arrayOf(scope,System.currentTimeMillis().toString())).use{r->if(r.moveToFirst())r.getString(0) to r.getLong(1)else null}?:return seeded
         val (id,epoch)=pending;val m=motif(db,scope,id)?:return seeded
         fun check(){
@@ -1322,7 +1358,7 @@ internal object NexusOrdinaryE08Motifs {
                 db.execSQL("DELETE FROM nx_ordinary_identity_alias WHERE scope=? AND id=?",arrayOf(scope,id))
                 for(hash in fit.hashes)for((band,bucket) in hashBands(hash))db.execSQL("INSERT OR IGNORE INTO nx_ordinary_identity_alias VALUES(?,?,?,?,?)",arrayOf(scope,id,band,bucket,hash))
                 db.execSQL("UPDATE nx_ordinary_identity_model SET result=?,statistics=?,accepted=?,open_context_version=?,due=? WHERE scope=? AND id=? AND epoch=?",
-                    arrayOf(fit.result.toString(),fit.statistics.toString(),epoch,if(fit.openContextComplete)1 else 0,
+                    arrayOf(fit.result.toString(),fit.statistics.toString(),epoch,if(fit.openContextComplete)2 else 0,
                         if(fit.openContextComplete)0L else System.currentTimeMillis()+30*60*1000L,scope,id,epoch))
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
@@ -1355,7 +1391,8 @@ internal object NexusOrdinaryE08Motifs {
             if(r.moveToFirst())r.getLong(0) to JSONObject(r.getString(1))else null}?:return emptyList()
         if(!independentQuery(db,scope,id,pin,signal)||!identityCurrent(db,scope,id,retained.first))return emptyList()
         val result=retained.second;require(result.getString("schema")=="nexus.e08-ordinary-identity-statistics/1")
-        return (rows(result.getJSONArray("ownerCandidates"))+rows(result.getJSONArray("publicationCandidates")))
+        return (rows(result.getJSONArray("ownerCandidates"))+rows(result.getJSONArray("publicationCandidates"))+
+            (result.optJSONArray("attributeCandidates")?.let(::rows)?:emptyList()))
             .map{p.copy(it).put("statisticsEpoch",retained.first)}
     }
     private fun currentOpenContexts(db:SQLiteDatabase,scope:String,id:String):Pair<Long,List<JSONObject>>?{
@@ -1421,6 +1458,9 @@ internal object NexusOrdinaryE08Motifs {
         val strongestByRegion=linkedMapOf<Int,JSONObject>()
         val strongestByLabel=linkedMapOf<Pair<String,String>,JSONObject>()
         val queryKeys=recognitionContext?.let(NexusE08OpenObservationContext::queryKeys).orEmpty()
+        val actualLearned=recognitionContext?.optJSONObject("learnedFeatures")
+        val soleSubjectRegions=actualLearned?.optJSONArray("subjects")?.takeIf{actualLearned?.optInt("groupCount")==1&&it.length()==1}
+            ?.optJSONObject(0)?.optJSONArray("regions")?.let{a->(0 until a.length()).map(a::getInt).toSet()}.orEmpty()
         var compared=0L
         var queryHold:String?=null
         val runtime=Runtime.getRuntime()
@@ -1462,9 +1502,17 @@ internal object NexusOrdinaryE08Motifs {
                         if(selectionRights!=null){
                             for(vote in identityVotes(db,scope,m.id,pin,signal)){
                                 val basis=vote.getString("basis")
-                                val label=vote.optString(if(basis=="owner-confirmed-single-identity-contrast")"identity" else "alias")
+                                val label=when(basis){
+                                    "owner-confirmed-single-identity-contrast"->vote.optString("identity")
+                                    "owner-reviewed-attribute-contrast"->vote.optString("taxonomyNamespace")+":"+vote.optString("taxonomyRevision")+":"+vote.optString("scope")+":"+vote.optString("term")
+                                    else->vote.optString("alias")
+                                }
                                 if(label.isBlank())continue
                                 val key=basis to label
+                                if(basis=="owner-reviewed-attribute-contrast"){
+                                    if(vote.optString("scope")=="subject"&&region !in soleSubjectRegions)continue
+                                    vote.put("matchedRegion",region)
+                                }
                                 val previous=strongestByLabel[key]
                                 if(previous==null||vote.getDouble("studyLogLikelihoodRatio")>previous.getDouble("studyLogLikelihoodRatio")){
                                     retainExtent(vote,previous);strongestByLabel[key]=vote

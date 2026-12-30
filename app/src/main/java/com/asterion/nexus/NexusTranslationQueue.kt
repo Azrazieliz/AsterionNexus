@@ -18,7 +18,7 @@ class NexusTranslationQueue(context:Context){
     private val app=context.applicationContext
     private val registry=NexusRegistry(app)
     private val lore=NexusLoreStore(app)
-    internal class DB(c:Context):SQLiteOpenHelper(c,"nexus_translation_v1.db",null,20){
+    internal class DB(c:Context):SQLiteOpenHelper(c,"nexus_translation_v1.db",null,21){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE jobs(sha TEXT PRIMARY KEY,mime TEXT NOT NULL,language TEXT NOT NULL,state TEXT NOT NULL,error TEXT,next INTEGER NOT NULL DEFAULT 0,total INTEGER NOT NULL DEFAULT 0,model TEXT,output TEXT,updated INTEGER NOT NULL,run_token TEXT,language_authority TEXT NOT NULL DEFAULT 'detected',declared_languages TEXT NOT NULL DEFAULT '[]')")
             db.execSQL("CREATE INDEX translation_pending ON jobs(state,updated)")
@@ -67,7 +67,7 @@ class NexusTranslationQueue(context:Context){
             db.execSQL("CREATE TABLE comic_wording(source_sha TEXT NOT NULL,page INTEGER NOT NULL,region_key TEXT NOT NULL,source_text TEXT NOT NULL,english TEXT NOT NULL,event_id INTEGER NOT NULL REFERENCES comic_review_events(id),PRIMARY KEY(source_sha,page,region_key))")
         }
         override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){
-            require(new in 16..20 && old in 1 until new){"Unsupported translation schema migration"}
+            require(new in 16..21 && old in 1 until new){"Unsupported translation schema migration"}
             if(old<2)db.execSQL("ALTER TABLE jobs ADD COLUMN run_token TEXT")
             if(old<3){
                 db.execSQL("ALTER TABLE jobs ADD COLUMN language_authority TEXT NOT NULL DEFAULT 'detected'")
@@ -90,6 +90,7 @@ class NexusTranslationQueue(context:Context){
             if(old<18&&new>=18)NexusTranslationReadingReadiness.install(db)
             if(old<19&&new>=19)NexusProseContext.installEdition(db)
             if(old<20&&new>=20)NexusProseTermEvidence.install(db)
+            if(old<21&&new>=21)NexusProseContext.installHistory(db)
         }
     }
     internal data class Locations(val source:Long,val draft:Long)
@@ -693,7 +694,9 @@ class NexusTranslationQueue(context:Context){
                 NexusProseContext.following(text,cursor,sourceContainer,engine::fitsLookahead,stop)
                     ?:nextSource?.let{NexusProseContext.following(it,0,NexusLorePolicy.digest(it),engine::fitsLookahead,stop)}
             }else null
-            if(review==null)infer() else review.passage(passage,following,stop){window->
+            val historyFits:((List<NexusProseContext.Prior>)->Boolean)?=
+                if(contextual)({history->engine.fitsHistory(history,passage)}) else null
+            if(review==null)infer() else review.passage(passage,following,stop,historyFits){window->
                 val prior=window.prior
                 if(!review.paired)NexusProseContext.Pick(infer())
                 else if(review.editionContext){

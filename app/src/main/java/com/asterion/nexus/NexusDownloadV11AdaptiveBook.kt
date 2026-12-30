@@ -147,6 +147,7 @@ internal object NexusDownloadV11AdaptiveBook {
                 require(AdaptiveProviderUrl.sameSelection(title,next)||AdaptiveProviderEngine.paginationSibling(title,next))
                 require(key(next) !in visited)
                 val doc=NexusDownloadV11Web.writtenPage(c,source,next,stop){d->hasRoster(d,NexusDownloadV11Web.subjects(d))}
+                require(!NexusDownloadV11Web.selectedAttachmentGraphIncomplete(doc)){"Publisher chapter roster has unresolved attachment references"}
                 val incoming=window(doc,title,NexusDownloadV11Web.subjects(doc),illustrated)
                 require(incoming.chapters.isNotEmpty()){"Publisher chapter window remains unresolved"}
                 if(incoming.expected!=null&&expected!=null&&incoming.expected!=expected||

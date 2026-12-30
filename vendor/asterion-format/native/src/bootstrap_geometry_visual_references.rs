@@ -92,7 +92,7 @@ pub(super) fn wire(program:&mut Value,reference:&Value,training:&Value,profile:&
 /// observed reference-feature slots as the surface decoder. The acquired
 /// correspondence head has no depth lane: trim only its originally absent
 /// padding, verify the exact signed graph layout, and do not encode again.
-pub(super) fn wire_correspondence(program:&mut Value,reference:&Value,correspondence:&Value,surface_training:&Value,correspondence_training:&Value,profile:&Value)->Result<()>{
+pub(super) fn wire_correspondence(program:&mut Value,reference:&Value,correspondence:&Value,surface_training:&Value,correspondence_training:&Value,profile:&Value,boundary:&mut Value)->Result<()>{
     let output=reference["outputs"]["context"].as_str().ok_or("E_MODEL: acquired reference feature output")?;
     let shape=&reference["nodes"].as_array().and_then(|v|v.iter().find(|row|row["id"]==output)).ok_or("E_MODEL: acquired reference feature geometry")?["shape"];
     let slots=shape[1].as_u64().filter(|v|*v>0).ok_or("E_MODEL: acquired per-view slots")?;
@@ -118,23 +118,88 @@ pub(super) fn wire_correspondence(program:&mut Value,reference:&Value,correspond
         return Err("E_MODEL: acquired correspondence context does not match the actual reference-only training layout".into());
     }
     let refs=var("canonicalVisualReferences");let asset=var("proposed_asset");
+    let extra=var("supplementalVisualReferences");let all=var("allRefinementReferences");
+    let extra_input=json!({"op":"get","value":{"op":"input","path":""},"path":"/supplementalReferences","default":con(json!([]))});
+    let mut extra_contract=boundary["inputs"]["canonicalReferences"].clone();
+    // Additional observations are independent correspondence pages, not
+    // additional simultaneous surface decoder slots. Real memory/read/work
+    // and wire extent govern their admitted array, not the learned graph's
+    // fixed number of resident reference positions.
+    // Android JSON-array ordinals use signed 32-bit addressing; actual
+    // resource grants and native wire limits are far smaller in practice.
+    extra_contract["shape"][0]["maximum"]=json!(i32::MAX as u64);
+    boundary["inputs"]["supplementalReferences"]=extra_contract;
     let rows=program["body"]["bindings"].as_array_mut().ok_or("E_MODEL: acquired ordinary geometry bindings")?;
     let position=rows.iter().position(|v|v["name"]=="surface_requirements").ok_or("E_MODEL: actual selected surface before preparation")?;
     let used=integer("mul",count(refs.clone()),con(json!(slots)));let padding=integer("sub",con(json!(reference_slots)),used.clone());
     let context=record(json!({"shape":con(json!([1,total,width])),"values":concat(vec![get(var("encoded"),"/context/values"),var("canonicalVisualFeatures"),repeat(integer("mul",padding.clone(),con(json!(width))),0.)])}));
     let mask=record(json!({"shape":con(json!([1,1,1,total])),"values":concat(vec![get(var("encoded"),"/mask/values"),repeat(used,1.),repeat(padding,0.)])}));
     let decode=get(json!({"op":"native.invoke","request":record(json!({"inputs":record(json!({
-        "context_tensor":context,"context_mask":mask,"value_schema":var("referenceCorrespondenceSchema")})),
+        "context_tensor":context,"context_mask":mask,"value_schema":var("leadingCorrespondenceSchema")})),
         "namespace":con(json!({"nativeOwner":true})),"operation":con(json!({"nativeRef":"geometry-acquired:geometry-production/reference-correspondence"})),"revision":con(json!("self"))}))}),"/result");
     let maybe=|condition:Value,yes:Value,no:Value|json!({"op":"if","condition":condition,"then":yes,"else":no});
-    let schema=json!({"op":"geometry.reference-correspondence-schema","asset":asset.clone(),"references":refs.clone()});
-    let refined=maybe(compare("ne",var("referenceCorrespondenceSchema"),con(Value::Null)),json!({"op":"geometry.refine-reference-correspondence","asset":asset.clone(),"references":refs,"decoded":decode}),con(json!({"state":"no-independent-single-character-view-set","worldCalibrationEstablished":false,"independentGeometryVerified":false})));
-    rows.insert(position,binding("referenceCorrespondenceSchema",schema));
-    rows.insert(position+1,binding("referenceRefinement",refined));
-    rows.insert(position+2,binding("proposed_asset",maybe(compare("eq",get(var("referenceRefinement"),"/state"),con(json!("reference-reprojection-improved-candidate"))),get(var("referenceRefinement"),"/asset"),asset)));
+    let base_schema=json!({"op":"geometry.reference-correspondence-schema","asset":asset.clone(),"references":refs.clone()});
+    let full_schema=json!({"op":"geometry.reference-correspondence-schema","asset":asset.clone(),"references":all.clone()});
+    let leading_schema=json!({"op":"geometry.reference-correspondence-schema","asset":asset.clone(),"references":refs.clone(),"page":true});
+    let unresolved=con(json!({"state":"no-independent-single-character-view-set","worldCalibrationEstablished":false,"independentGeometryVerified":false}));
+    let improved=|v:Value|compare("eq",get(v,"/state"),con(json!("reference-reprojection-improved-candidate")));
+    let base_refined=maybe(compare("ne",var("referenceCorrespondenceSchema"),con(Value::Null)),
+        json!({"op":"geometry.refine-reference-correspondence","asset":asset.clone(),"references":refs.clone(),"decoded":var("leadingReferenceCorrespondence")}),unresolved.clone());
+    // Encode each supplemental input with the exact signed view-zero
+    // positional law, then invoke the same acquired correspondence graph
+    // on one actual source image. Its local view ordinal is verified and
+    // mapped to a unique global source ordinal by native refinement.
+    let position_values=positions(surface_training,&position_shape)?.as_array().ok_or("E_MODEL: actual supplemental position law")?
+        .iter().take(width as usize).map(|v|v.as_f64().filter(|v|v.is_finite()).map(|v|v as f32).filter(|v|v.is_finite()).ok_or("E_NUMERIC: supplemental position law")).collect::<std::result::Result<Vec<_>,_>>()?;
+    if position_values.len()!=width as usize{return Err("E_MODEL: incomplete supplemental view-zero position law".into());}
+    let at=|value:Value,key:Value|json!({"op":"at","value":value,"key":key});
+    let extra_media=get(var("extraReference"),"/media");
+    let projection=get(json!({"op":"native.invoke","request":record(json!({"inputs":record(json!({"media":extra_media})),
+        "namespace":con(json!({"nativeOwner":true})),"operation":con(json!({"nativeRef":"geometry-acquired:geometry-production/reference-fields"})),"revision":con(json!("self"))}))}),"/result/outputs/context");
+    let element=var("supplementalElement");
+    let values=map(json!({"op":"range","start":con(json!(0)),"end":con(json!(slots.checked_mul(width).ok_or("E_LIMIT: supplemental view cells")?))}),
+        "supplementalElement",json!({"op":"arithmetic","operator":"add","args":[at(get(var("supplementalProjection"),"/values"),element.clone()),
+            at(con(json!(position_values)),integer("rem",element,con(json!(width))))]}));
+    let one_context=record(json!({"shape":con(json!([1,total,width])),"values":concat(vec![get(var("encoded"),"/context/values"),values,
+        repeat(con(json!((reference_slots-slots).checked_mul(width).ok_or("E_LIMIT: supplemental context padding")?)),0.)])}));
+    let one_mask=record(json!({"shape":con(json!([1,1,1,total])),"values":concat(vec![get(var("encoded"),"/mask/values"),repeat(con(json!(slots)),1.),
+        repeat(con(json!(reference_slots-slots)),0.)])}));
+    let single=json!({"op":"array","items":[var("extraReference")]});
+    let one_schema=json!({"op":"geometry.reference-correspondence-schema","asset":var("referenceIncumbent"),"references":single,"page":true});
+    let one_decode=get(json!({"op":"native.invoke","request":record(json!({"inputs":record(json!({"context_tensor":one_context,"context_mask":one_mask,"value_schema":one_schema})),
+        "namespace":con(json!({"nativeOwner":true})),"operation":con(json!({"nativeRef":"geometry-acquired:geometry-production/reference-correspondence"})),"revision":con(json!("self"))}))}),"/result");
+    let extra_pages=map(extra.clone(),"extraReference",json!({"op":"let","bindings":[
+        binding("supplementalProjection",projection)],"body":require(compare("eq",get(var("supplementalProjection"),"/shape"),con(json!([1,slots,width]))),one_decode,"actual-supplemental-reference-layout")}));
+    let eligible=json!({"op":"and","items":[compare("gt",count(extra.clone()),con(json!(0))),compare("ne",var("fullCorrespondenceSchema"),con(Value::Null)),
+        compare("ne",var("leadingCorrespondenceSchema"),con(Value::Null))]});
+    let supplemental=maybe(eligible.clone(),json!({"op":"geometry.refine-reference-correspondence","asset":var("referenceIncumbent"),"references":all.clone(),
+        "decoded":record(json!({"schema":con(json!("asterion.e03-paged-correspondence/1")),"leadingCount":count(refs.clone()),
+            "leading":var("leadingReferenceCorrespondence"),"supplemental":extra_pages}))}),unresolved.clone());
+    let selected_supplemental=improved(var("supplementalReferenceRefinement"));
+    let paged_result=json!({"op":"let","bindings":[
+        binding("baseReferenceRefinement",base_refined.clone()),
+        binding("referenceIncumbent",maybe(improved(var("baseReferenceRefinement")),get(var("baseReferenceRefinement"),"/asset"),asset.clone())),
+        binding("supplementalReferenceRefinement",supplemental)],
+        "body":{"op":"merge","replace":true,"args":[maybe(selected_supplemental.clone(),var("supplementalReferenceRefinement"),var("baseReferenceRefinement")),
+            record(json!({"supplementalOutcome":record(json!({"attempted":con(json!(true)),"selected":selected_supplemental.clone(),
+                "state":get(var("supplementalReferenceRefinement"),"/state"),
+                "observation":maybe(selected_supplemental.clone(),con(Value::Null),json!({"op":"merge","replace":true,"args":[var("supplementalReferenceRefinement"),con(json!({"asset":null}))]}))}))}))]}});
+    let selected_extra=json!({"op":"get","value":var("referenceRefinement"),"path":"/supplementalOutcome/selected","default":con(json!(false))});
+    let refinement=json!({"op":"let","bindings":[
+        binding("leadingReferenceCorrespondence",maybe(compare("ne",var("leadingCorrespondenceSchema"),con(Value::Null)),decode,con(Value::Null)))],
+        "body":maybe(eligible,paged_result,base_refined)});
+    let ordered=vec![
+        binding("supplementalVisualReferences",extra_input),binding("allRefinementReferences",concat(vec![refs.clone(),extra.clone()])),
+        binding("referenceCorrespondenceSchema",base_schema),binding("fullCorrespondenceSchema",maybe(compare("gt",count(extra.clone()),con(json!(0))),full_schema,con(Value::Null))),
+        binding("leadingCorrespondenceSchema",maybe(compare("ne",var("referenceCorrespondenceSchema"),con(Value::Null)),var("referenceCorrespondenceSchema"),
+            maybe(compare("ne",var("fullCorrespondenceSchema"),con(Value::Null)),leading_schema,con(Value::Null)))),
+        binding("referenceRefinement",refinement),
+        binding("refinementReferences",maybe(selected_extra,all.clone(),refs.clone())),
+        binding("proposed_asset",maybe(improved(var("referenceRefinement")),get(var("referenceRefinement"),"/asset"),asset))];
+    rows.splice(position..position,ordered);
     let export=rows.iter().position(|v|v["name"]=="encoded_output").ok_or("E_MODEL: actual generated texture before GLB export")?;
     let source_texture=maybe(json!({"op":"and","items":[var("texture_active"),compare("eq",get(var("referenceRefinement"),"/state"),con(json!("reference-reprojection-improved-candidate")))]}),
-        json!({"op":"geometry.refine-reference-texture","asset":var("asset"),"references":var("canonicalVisualReferences"),"sources":get(var("referenceRefinement"),"/textureSources")}),con(Value::Null));
+        json!({"op":"geometry.refine-reference-texture","asset":var("asset"),"references":var("refinementReferences"),"sources":get(var("referenceRefinement"),"/textureSources")}),con(Value::Null));
     rows.insert(export,binding("sourceTextureRefinement",source_texture));
     rows.insert(export+1,binding("asset",maybe(compare("ne",var("sourceTextureRefinement"),con(Value::Null)),get(var("sourceTextureRefinement"),"/asset"),var("asset"))));
     // The construction already retains the selected complete mesh. Do not
@@ -143,6 +208,12 @@ pub(super) fn wire_correspondence(program:&mut Value,reference:&Value,correspond
     fn retain(v:&mut Value,receipt:&Value)->bool{
         if let Some(fields)=v.get_mut("fields").and_then(Value::as_object_mut){if fields.contains_key("surfaceProducer")&&fields.contains_key("surfacePreparation"){
             fields.insert("acquiredReferenceRefinement".into(),receipt.clone());
+            fields.insert("supplementalReferenceObservation".into(),record(json!({"sourceCount":count(var("supplementalVisualReferences")),
+                "actualRefinementAttempted":json!({"op":"get","value":var("referenceRefinement"),"path":"/supplementalOutcome/attempted","default":con(json!(false))}),
+                "actualRefinementSelected":json!({"op":"get","value":var("referenceRefinement"),"path":"/supplementalOutcome/selected","default":con(json!(false))}),
+                "actualRefinementState":json!({"op":"get","value":var("referenceRefinement"),"path":"/supplementalOutcome/state","default":con(json!("not-requested-or-eligible"))}),
+                "sourceUses":map(var("supplementalVisualReferences"),"supplementalSource",get(var("supplementalSource"),"/source")),
+                "independentGeometryVerified":con(json!(false))})));
             fields.insert("sourceTextureDetail".into(),json!({"op":"if","condition":compare("ne",var("sourceTextureRefinement"),con(Value::Null)),"then":get(var("sourceTextureRefinement"),"/receipt"),"else":con(Value::Null)}));return true;}}
         match v{Value::Array(a)=>a.iter_mut().any(|r|retain(r,receipt)),Value::Object(o)=>o.values_mut().any(|r|retain(r,receipt)),_=>false}
     }

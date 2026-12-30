@@ -24,7 +24,7 @@ import java.util.UUID
 internal object NexusGeometryProduction {
     private val p=NexusCorpusProtocol
     val roles=listOf("K01","K02","K03","K04")
-    data class ReferenceShape(val views:Int,val width:Int,val height:Int)
+    data class ReferenceShape(val views:Int,val width:Int,val height:Int,val supplemental:Boolean=false)
     data class Edition(val operation:String,val defaults:JSONObject,val vertices:Long,val faces:Long,val constructionNodes:Long,
                        val referenceShape:ReferenceShape?=null)
     internal fun productionCard(card:JSONObject,exported:Set<String>):Edition? {
@@ -82,7 +82,14 @@ internal object NexusGeometryProduction {
                     val axes=(0 until shape.length()).associate{index->val axis=shape.getJSONObject(index);axis.getString("name") to axis}
                     fun dimension(name:String)=checkNotNull(axes[name]).getInt("maximum").also{require(it>0)}
                     require(checkNotNull(role).getString("frame")=="uncalibrated-appearance"&&dimension("channel")==4)
-                    card.copy(referenceShape=ReferenceShape(dimension("view"),dimension("width"),dimension("height")))
+                    val supplemental=exports.optJSONObject(card.operation)?.optJSONObject("contract")?.optJSONObject("inputs")?.optJSONObject("supplementalReferences")
+                    val paged=supplemental?.let{extra->
+                        val other=extra.getJSONArray("shape")
+                        val dims=(0 until other.length()).associate{other.getJSONObject(it).getString("name") to other.getJSONObject(it)}
+                        extra.getString("frame")=="uncalibrated-appearance"&&listOf("channel","width","height").all{n->
+                            dims[n]?.getInt("maximum")==dimension(n)}
+                    }==true
+                    card.copy(referenceShape=ReferenceShape(dimension("view"),dimension("width"),dimension("height"),paged))
                 }
             }
         }
@@ -150,6 +157,10 @@ internal object NexusGeometryProduction {
                 val references=if(rows.isEmpty()&&originals.isEmpty())null else role.referenceShape?.let{shape->
                     NexusGeometryReferenceViews.prepare(c,rows,shape,signal,originals,pin,native,authoredReferenceSource,referenceRefit)}
                 if(references!=null&&references.references.length()>0)inputs.put("canonicalReferences",references.references)
+                if(references!=null&&references.supplemental.length()>0){
+                    require(role.referenceShape?.supplemental==true)
+                    inputs.put("supplementalReferences",references.supplemental)
+                }
                 val referenceRole=if(authoredReferenceSource==null)"owner-selected-original" else NexusProjectVisualReference.ROLE
                 val supplied=references?.selected?.let{a->(0 until a.length()).count{a.getJSONObject(it).optString("sourceRole")==referenceRole}}?:0
                 if(originals.isNotEmpty()&&supplied<originals.size)progress("Supplying $supplied of ${originals.size} originals to the current acquired reference slots")
@@ -161,7 +172,22 @@ internal object NexusGeometryProduction {
                     .put("operation",role.operation).put("creative",true).put("inputs",inputs)
                 current()
                 progress("Constructing and checking the model")
-                val response=JSONObject(native.request(wire.toString()))
+                var supplementalDeferred=false
+                val response=try{JSONObject(native.request(wire.toString()))}
+                    catch(stop:android.os.OperationCanceledException){throw stop}
+                    catch(e:Exception){
+                        signal.throwIfCanceled()
+                        if(referenceRefit!=null||!inputs.has("supplementalReferences")||listOf("E_RESOURCE","E_BUDGET","E_LIMIT","E_CAPACITY").none{e.message.orEmpty().contains(it)})throw e
+                        // The signed decoder's ordinary surface context
+                        // remains viable even if actual supplemental
+                        // observation/fit resources cannot complete today.
+                        current();inputs.remove("supplementalReferences");supplementalDeferred=true
+                        references?.decisions?.let{rows->for(i in 0 until rows.length())rows.getJSONObject(i).apply{
+                            if(optBoolean("suppliedToSupplementalCorrespondence"))put("supplementalAttemptDeferred",true).put("suppliedToSupplementalCorrespondence",false)
+                        }}
+                        progress("Additional reference observations exceeded the current native grant; retaining the original surface route")
+                        JSONObject(native.request(wire.toString()))
+                    }
                 current()
                 val binding=response.getJSONObject("inputBinding")
                 require(binding.getString("namespace")==pin.namespace&&binding.getString("revision")==pin.revision&&
@@ -196,7 +222,16 @@ internal object NexusGeometryProduction {
                         "The native editable construction did not observe the selected project source"}
                     proof
                 }
-                val referenceFitWitness=if(observeReferenceFit&&originals.isEmpty()&&(references?.selected?.length()?:0)>=3){
+                val supplementalWitness=if((references?.supplementalSelected?.length()?:0)>0&&!supplementalDeferred){
+                    observedConstruction("/payload/supplementalReferenceObservation")?.also{proof->
+                        val actual=proof.getJSONObject("observed")
+                        val selectedExtra=checkNotNull(references).supplementalSelected
+                        require(actual.getInt("sourceCount")==selectedExtra.length()&&
+                            p.canonical(actual.getJSONArray("sourceUses"))==p.canonical(selectedExtra)&&
+                            actual.get("independentGeometryVerified")==false)
+                    }
+                }else null
+                val referenceFitWitness=if(observeReferenceFit&&originals.isEmpty()&&((references?.selected?.length()?:0)+(if(supplementalDeferred)0 else references?.supplementalSelected?.length()?:0))>=3){
                     try{observedConstruction("/payload/acquiredReferenceRefinement")}
                     catch(e:android.os.OperationCanceledException){throw e}catch(_:Exception){signal.throwIfCanceled();null}
                 }else null
@@ -205,8 +240,16 @@ internal object NexusGeometryProduction {
                     .put("job",outputId).put("requestDigest",requestDigest)
                     .put("constructionDigest",prepared?.construction?.let{p.digest(it)}?:p.digest("null"))
                     .put("inputDigest",binding.getString("inputsDigest")).put("canonicalAppearanceReferences",references?.selected?:JSONArray())
-                    .put("referenceCoverageDecisions",references?.decisions?:JSONArray()).apply{if(originals.isNotEmpty()){
+                    .put("supplementalAppearanceReferences",references?.supplementalSelected?:JSONArray())
+                    .put("supplementalResourceDeferred",supplementalDeferred)
+                    .put("referenceCoverageDecisions",references?.decisions?:JSONArray()).apply{
+                        supplementalWitness?.let{put("supplementalNativeReferenceProof",it)}
+                        if(originals.isNotEmpty()){
+                        val observedExtra=supplementalWitness?.getJSONObject("observed")
+                        val suppliedExtra=if(supplementalDeferred||observedExtra==null||!observedExtra.optBoolean("actualRefinementAttempted")||
+                            observedExtra.optString("actualRefinementState")=="incomplete-acquired-supplemental-view-pages")0 else observedExtra.getInt("sourceCount")
                         val use=JSONObject().put("selected",originals.size).put("supplied",supplied).put("signedViewSlots",checkNotNull(role.referenceShape).views)
+                            .put("supplementalObserved",suppliedExtra).put("supplementalRefinementSelected",supplementalWitness?.getJSONObject("observed")?.optBoolean("actualRefinementSelected")==true)
                         if(authoredReferenceSource==null){
                             put("ownerOriginalReferences",JSONArray(originals.map{it.json()}));put("ownerReferenceUse",use)
                         }else{

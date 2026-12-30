@@ -12,7 +12,7 @@ import org.jsoup.nodes.Document
  * publisher viewports are observed; a quiet bottom is never a terminal proof. */
 internal object NexusDownloadV11WorkScroll{
     data class Result(val rows:List<NexusDownloadV11Web.Candidate>,val continuation:Continuation,
-                      val counts:Map<String,Long>,val contradictory:Boolean)
+                      val counts:Map<String,Long>,val contradictory:Boolean,val graphIncomplete:Boolean)
     private fun identity(c:NexusDownloadV11Web.Candidate)=if(c.browserBlob!=null)c.key else c.locator
     private fun quantity(rows:Collection<NexusDownloadV11Web.Candidate>,field:String):Long=when(field){
         "photoCount"->rows.count{it.mime.startsWith("image/")}.toLong()
@@ -49,14 +49,17 @@ internal object NexusDownloadV11WorkScroll{
         }
     }
     fun observe(c:Context,source:NexusDownloadV11Contract.Source,address:String,initial:List<NexusDownloadV11Web.Candidate>,
-                frontier:NexusDownloadV11WorkPages?,extract:(Document)->List<NexusDownloadV11Web.Candidate>,
-                selected:(Document)->List<JSONObject>,next:(Document)->Continuation,explicitNext:(Document)->Boolean,
+                frontier:NexusDownloadV11WorkPages?,initialGraph:NexusDownloadV11AttachmentGraph.Resolution,
+                extract:(Document)->List<NexusDownloadV11Web.Candidate>,
+                selected:(Document)->List<JSONObject>,graph:(Document)->NexusDownloadV11AttachmentGraph.Resolution,
+                next:(Document)->Continuation,explicitNext:(Document)->Boolean,
                 stop:()->Boolean):Result{
         val originals=linkedMapOf<String,NexusDownloadV11Web.Candidate>()
         val named=hashMapOf<String,MutableList<String>>()
         val seen=hashSetOf<String>()
         val counts=linkedMapOf<String,MutableSet<Long>>()
-        var contradictory=false;var unresolved=false
+        var contradictory=initialGraph.contradictory;var unresolved=false
+        val missingGraph=initialGraph.unresolved.toHashSet();val resolvedGraph=initialGraph.resolved.toHashSet()
         var continuation=Continuation(blocked=true)
         var root:String?=null;var cacheScope:String?=null;var cacheIndex=0L;var cached=false;var cacheWritable=true
         var previous:Pair<NexusDownloadV11Rendered.Viewport,Set<String>>?=null
@@ -92,6 +95,9 @@ internal object NexusDownloadV11WorkScroll{
                 if(position==null||marker!=position.root||root!=null&&root!=position.root){
                     continuation=Continuation(blocked=true);false
                 }else{
+                    val evidence=graph(doc)
+                    contradictory=contradictory||evidence.contradictory
+                    missingGraph+=evidence.unresolved;resolvedGraph+=evidence.resolved
                     val items=extract(doc)
                     if(root==null){
                         root=position.root
@@ -110,7 +116,7 @@ internal object NexusDownloadV11WorkScroll{
                         if(NexusDownloadV11BrowserBlob.unresolved(doc))unresolved=true
                         val new=items.filter{record(it,true)}
                         cacheScope?.let{scope->
-                            if(cacheWritable&&new.isNotEmpty()&&frontier?.writeScroll(doc,scope,cacheIndex,new,selected(doc))==true)
+                            if(cacheWritable&&!evidence.incomplete&&new.isNotEmpty()&&frontier?.writeScroll(doc,scope,cacheIndex,new,selected(doc))==true)
                                 cacheIndex=Math.addExact(cacheIndex,1L)
                             else if(new.isNotEmpty())cacheWritable=false
                         }
@@ -131,7 +137,7 @@ internal object NexusDownloadV11WorkScroll{
                             counts["videoCount"]?.singleOrNull()==quantity(originals.values,"videoCount")&&
                             quantity(originals.values,"photoCount")+quantity(originals.values,"videoCount")==originals.size.toLong()
                         val allCounts=counts.all{(field,v)->v.isEmpty()||v.singleOrNull()==quantity(originals.values,field)}
-                        val proved=!contradictory&&!unresolved&&initialSeen()&&originals.isNotEmpty()
+                        val proved=!contradictory&&!unresolved&&missingGraph.all{it in resolvedGraph}&&initialSeen()&&originals.isNotEmpty()
                         if(after.blocked&&explicitNext(doc)){
                             continuation=Continuation(blocked=true);false
                         }else if(!after.blocked&&after.address!=null&&!position.more&&!NexusDownloadV11Rendered.explicitMore(doc)){
@@ -154,6 +160,7 @@ internal object NexusDownloadV11WorkScroll{
         }
         if(!continuation.blocked)cacheScope?.let{frontier?.releaseScroll(address,it,cacheIndex)}
         return Result((if(continuation.blocked)initial+originals.values else originals.values).distinctBy(::identity),
-            continuation,counts.mapNotNull{(k,v)->v.singleOrNull()?.let{k to it}}.toMap(),contradictory||unresolved)
+            continuation,counts.mapNotNull{(k,v)->v.singleOrNull()?.let{k to it}}.toMap(),contradictory||unresolved,
+            missingGraph.any{it !in resolvedGraph})
     }
 }

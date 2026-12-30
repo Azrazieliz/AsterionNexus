@@ -818,6 +818,12 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
                 evidence.put("nativeSubjectSlots",slots)
             }
             evidence.put("acceptedTags",observedTags)
+            if(state=="grounded-interpretation")try{
+                val ordinary=evidence.optJSONObject("ordinaryVisualMotifs")
+                if(ordinary!=null)ordinaryAttributeCandidates(rows.single{it.profile=="K07"},ordinary,evidence,signal,current)
+                    ?.let{evidence.put("ordinaryAttributeCandidates",it)}
+            }catch(cancel:android.os.OperationCanceledException){throw cancel}
+            catch(_:Exception){signal.throwIfCanceled();current()}
             val tags=(0 until observedTags.length()).map{val row=observedTags.getJSONObject(it)
                 CoreOwnerArtworkAnalysis.Tag(row.getString("term"),row.getDouble("confidence"))}.distinct()
             CoreOwnerArtworkAnalysis.Result(ref.edition,original.sha,p.digest(evidence),tags,null,
@@ -878,7 +884,9 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
             fun priority(row:JSONObject)=if(row.optString("basis")=="owner-confirmed-single-identity-contrast")0 else 1
             for(i in 0 until votes.length()){
                 signal.throwIfCanceled();current()
-                val vote=votes.getJSONObject(i);val owner=priority(vote)==0
+                val vote=votes.getJSONObject(i)
+                if(vote.optString("basis") !in setOf("owner-confirmed-single-identity-contrast","held-publication-topic-contrast"))continue
+                val owner=priority(vote)==0
                 require(vote.get("canonicalWrite")==false&&vote.get("heldUsedByFit")==false&&vote.get("confidenceCalibrated")==false)
                 val term=vote.optString(if(owner)"identity" else "alias").takeIf{it.isNotBlank()}?:continue
                 val row=lookup(term,owner)?:continue
@@ -922,6 +930,109 @@ internal class NexusCoreRecognitionNative(private val c:Context) {
             .put("candidateScanComplete",false).put("encoderHeldUnseenEstablished",false)
             .put("confidenceCalibrated",false).put("subjectIdentityEstablished",false)
             .put("canonicalWrite",false).put("automaticFilingAuthority",false)
+    }
+
+    /** Explicit held-reviewed attribute contrast from ordinary motif
+     * observations. A historical term can survive a changed catalogue
+     * only after its exact old and new signed meanings are verified equal.
+     * The evidence remains source scoped; not a local semantic mask or
+     * canonical family observation. */
+    private fun ordinaryAttributeCandidates(catalog:NexusPrivateReviewSource.Binding,ordinary:JSONObject,evidence:JSONObject,
+                                            signal:CancellationSignal,current:()->Unit):JSONObject?{
+        val votes=ordinary.optJSONArray("identityRetrievalVotes")?:return null
+        val eligible=(0 until votes.length()).map(votes::getJSONObject).filter{it.optString("basis")=="owner-reviewed-attribute-contrast"}
+        if(eligible.isEmpty())return null
+        val learned=evidence.optJSONObject("learnedFeatures")?:return null
+        val group=learned.optJSONArray("subjects")?.takeIf{learned.optInt("groupCount")==1&&it.length()==1}?.optJSONObject(0)
+        val groupRegions=group?.optJSONArray("regions")?.let{a->(0 until a.length()).map(a::getInt).toSet()}.orEmpty()
+        val accepted=evidence.optJSONArray("acceptedTags")?:JSONArray()
+        val candidates=linkedMapOf<Pair<String,String>,JSONObject>()
+        val history=hashMapOf<String,NexusPrivateReviewSource.Binding?>()
+        var historicalReader:NativePackage?=null
+        var historicalRevision:String?=null
+        try{
+            readCatalog(catalog,signal){reader->
+                val currentTerms=hashMapOf<Pair<String,String>,JSONObject?>()
+                val oldTerms=hashMapOf<Triple<String,String,String>,JSONObject?>()
+                for(vote in eligible.sortedBy{it.optString("taxonomyRevision")}){
+                    signal.throwIfCanceled();current()
+                    if(vote.opt("sourceLevelOnly")!=true||vote.opt("heldUsedByFit")!=false||vote.opt("confidenceCalibrated")!=false||
+                        vote.opt("semanticLabelEstablished")!=false||vote.opt("canonicalWrite")!=false||vote.opt("automaticFilingAuthority")!=false||
+                        vote.optString("taxonomyNamespace")!=catalog.namespace)continue
+                    val family=vote.optString("family");val term=vote.optString("term");val scope=vote.optString("scope")
+                    if(family.isBlank()||family in setOf("CH","SE","RT")||!term.startsWith(family)||scope !in setOf("subject","image"))continue
+                    if(scope=="subject"&&(vote.opt("identityDisjointHeld")!=true||group==null||
+                        group.optInt("subjectIndex",-1)!=0||vote.optInt("matchedRegion",-1) !in groupRegions))continue
+                    // Explicitly inapplicable or invisible family evidence
+                    // cannot be converted into a review candidate by context.
+                    val familyRows=if(scope=="image")listOfNotNull(evidence.optJSONObject("scene"))
+                        else evidence.optJSONArray("subjects")?.optJSONObject(0)?.optJSONArray("members")?.let{a->
+                            (0 until a.length()).mapNotNull{a.getJSONObject(it).optJSONObject("characterization")}
+                        }.orEmpty()
+                    if(familyRows.any{traversal->
+                        val observed=traversal.optJSONArray("rows")?:JSONArray()
+                        (0 until observed.length()).any{i->
+                            val row=observed.getJSONObject(i);val value=row.optJSONObject("observation")
+                            row.optString("family")==family&&value!=null&&
+                                (value.optString("visibility")=="not-visible"||value.optString("applicability")=="inapplicable"||
+                                    value.optString("status") in setOf("not-visible","inapplicable"))
+                        }
+                    })continue
+                    // An actual accepted tag is not replaced or duplicated.
+                    val acceptedScope=if(scope=="image")"illustration"else "character_observed"
+                    if((0 until accepted.length()).any{i->accepted.getJSONObject(i).let{it.optString("term")==term&&
+                        it.optString("scope")==acceptedScope&&(scope=="image"||it.optInt("subjectIndex",-1)==0)}})continue
+                    val key=family to term
+                    if(!currentTerms.containsKey(key))currentTerms[key]=semanticTerm(reader,catalog,family,term,signal,current)
+                    val row=currentTerms[key]?.takeIf{it.optString("lifecycle")=="active"&&it.optString("taxonomyScope")==scope&&
+                        p.sha.matches(it.optString("entryDigest"))&&it.optString("canonicalName").isNotBlank()}?:continue
+                    val meaning=NexusE08TaxonomyReviewScope.semanticDigest(row)
+                    val oldRevision=vote.optString("taxonomyRevision")
+                    if(!p.sha.matches(oldRevision))continue
+                    if(oldRevision!=catalog.revision){
+                        if(!history.containsKey(oldRevision)){
+                            history[oldRevision]=try{
+                                NexusK07Transfer.byRevision(c,catalog.namespace,oldRevision)?.let(NexusFirstFiles::binding)
+                                    ?.takeIf{it.profile=="K07"&&it.namespace==catalog.namespace&&it.revision==oldRevision}
+                            }catch(cancel:android.os.OperationCanceledException){throw cancel}
+                            catch(_:Exception){signal.throwIfCanceled();null}
+                        }
+                        val pin=history[oldRevision]?:continue
+                        val oldKey=Triple(oldRevision,family,term)
+                        if(!oldTerms.containsKey(oldKey)){
+                            oldTerms[oldKey]=try{
+                                if(historicalReader==null||historicalRevision!=oldRevision){
+                                    historicalReader?.close();historicalReader=null
+                                    historicalReader=openCatalog(pin,signal);historicalRevision=oldRevision
+                                }
+                                semanticTerm(checkNotNull(historicalReader),pin,family,term,signal,current)
+                            }catch(cancel:android.os.OperationCanceledException){throw cancel}
+                            catch(_:Exception){signal.throwIfCanceled();null}
+                        }
+                        val prior=oldTerms[oldKey]?.takeIf{it.optString("lifecycle")=="active"&&it.optString("taxonomyScope")==scope}?:continue
+                        if(NexusE08TaxonomyReviewScope.semanticDigest(prior)!=meaning)continue
+                    }
+                    val score=vote.optDouble("studyLogLikelihoodRatio",Double.NaN)
+                    if(!score.isFinite()||score<=0.0||vote.optDouble("heldDiscrimination")<=0.0)continue
+                    val output=p.copy(vote).put("name",row.getString("canonicalName")).put("currentTermDigest",row.getString("entryDigest"))
+                        .put("currentSemanticDigest",meaning).put("currentTaxonomyRevision",catalog.revision)
+                        .put("localAttributeEstablished",false).put("candidateOnly",true)
+                    if(scope=="subject")output.put("subjectIndex",0)
+                    val candidateKey=scope to term
+                    val old=candidates[candidateKey]
+                    if(old==null||old.getDouble("studyLogLikelihoodRatio")<score)candidates[candidateKey]=output
+                }
+            }
+        }finally{historicalReader?.close()}
+        current()
+        if(candidates.isEmpty())return null
+        return JSONObject().put("schema","nexus.e08-ordinary-attribute-candidates/1")
+            .put("source",evidence.getJSONObject("original").getString("sha256"))
+            .put("taxonomy",JSONObject().put("namespace",catalog.namespace).put("revision",catalog.revision).put("sha256",catalog.sha))
+            .put("candidates",JSONArray(candidates.values.sortedWith(compareBy<JSONObject>{it.getString("scope")}.thenBy{it.getString("family")}
+                .thenByDescending{it.getDouble("studyLogLikelihoodRatio")})))
+            .put("sourceLevelOnly",true).put("localAttributeEstablished",false).put("semanticLabelEstablished",false)
+            .put("confidenceCalibrated",false).put("canonicalWrite",false).put("automaticFilingAuthority",false)
     }
 
     /** Validate learned term IDs against the *current signed K07*, not

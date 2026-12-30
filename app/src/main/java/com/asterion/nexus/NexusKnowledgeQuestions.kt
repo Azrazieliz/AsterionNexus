@@ -107,7 +107,7 @@ internal object NexusKnowledgeQuestions {
         require(pin.profile in profiles&&pin.kind in setOf("knowledge","first"))
         require(text.isNotBlank())
         val answer=open(c,pin,s){native->
-            if(pin.profile=="K07")catalog(native,pin,text,s,after)
+            if(pin.profile=="K07")catalog(c,native,pin,text,s,after)
             else study(c,native,pin,text,s,after)
         }
         // Unaccepted named source hypotheses belong only to the current
@@ -271,7 +271,7 @@ internal object NexusKnowledgeQuestions {
                 ?.takeIf{it.optString("canonicalNamespace")=="SE"}?.optString("canonicalId")})
             .filter{it.matches(Regex("SE[0-9]+"))}.distinct()
     }
-    private fun catalog(native:NativePackage,pin:NexusPrivateReviewSource.Binding,text:String,s:CancellationSignal,after:NexusKnowledgeQuestionSearch.Cursor?):Answer{
+    private fun catalog(c:Context,native:NativePackage,pin:NexusPrivateReviewSource.Binding,text:String,s:CancellationSignal,after:NexusKnowledgeQuestionSearch.Cursor?):Answer{
         fun call(mode:String,configure:(JSONObject)->Unit={}):JSONObject{
             s.throwIfCanceled()
             val q=query(pin,"canonicalCatalog").put("mode",mode);configure(q)
@@ -311,99 +311,133 @@ internal object NexusKnowledgeQuestions {
         // the subject itself is a tag rather than a Character.
         val subjectQuery=NexusKnowledgeQuestionSearch.catalogSubject(text)!=null
         val lookupCodes=if(subjectQuery)(codes+"CH").distinct() else codes
-        val found=linkedMapOf<String,JSONObject>()
-        fun add(reply:JSONObject){
-            val entries=reply.getJSONArray("entries")
-            for(i in 0 until entries.length()){
-                val row=entries.getJSONObject(i);val id=row.optString("canonicalId",row.optString("code"))
-                val key=row.optString("canonicalNamespace")+":"+id
-                require(id.isNotBlank());found[key]=row
-            }
-        }
-        var complete=true
-        fun aliases(batch:List<String>){
-            try{
-                add(call("questionLookup"){q->q.put("names",JSONArray(batch))
-                    if(lookupCodes.isNotEmpty())q.put("families",JSONArray(lookupCodes.filter{it!="SE"}))})
-            }catch(e:Exception){
-                s.throwIfCanceled()
-                if(batch.size==1)complete=false else{val split=batch.size/2;aliases(batch.subList(0,split));aliases(batch.subList(split,batch.size))}
-            }
-        }
-        names.chunked(64).forEach(::aliases)
-        if(codes.isEmpty()||"SE" in codes||countQualifier!=null){
-            for(name in names){
-                try{add(call("resolve"){q->q.put("canonicalNamespace","SE").put("name",name)})}
-                catch(e:Exception){s.throwIfCanceled();complete=false}
-            }
-        }
-        if(found.isEmpty())return Answer(if(countQuestion)"Count unavailable" else "No exact catalog match",emptyList(),complete,
-            if(countQuestion)countNote else "Try a character, series or tag name (including aliases), or ask for a family count.")
-        val search=NexusKnowledgeQuestionSearch.Collector(text,check=s::throwIfCanceled,after=after,scope="catalog")
-        val fieldIds=linkedSetOf<String>()
-        for(row in found.values){
-            val attributes=row.optJSONObject("attributes")?:continue
-            for(family in attributes.keys()){
-                val values=attributes.optJSONObject(family)?.optJSONArray("values")?:continue
-                for(i in 0 until values.length())(values.opt(i) as? String)?.let(fieldIds::add)
-            }
-        }
-        val labels=hashMapOf<String,String>()
-        for(group in fieldIds.chunked(64)){
-            try{
-                val reply=call("questionLookup"){q->q.put("names",JSONArray(group))}
-                val entries=reply.getJSONArray("entries")
-                for(i in 0 until entries.length()){
-                    val row=entries.getJSONObject(i)
-                    val id=row.getString("canonicalId");val name=row.optString("canonicalName")
-                    if(id in fieldIds&&name.isNotBlank())labels[id]=name
+        require(after==null||after.scope=="catalog")
+        val catalogFamilies=if(lookupCodes.isEmpty())definitions.map{it.getString("canonicalNamespace")}.filter{it!="SE"}
+            else lookupCodes.filter{it!="SE"}
+        val ordinary=catalogFamilies.distinct().sorted().flatMap{code->names.map{code to it}}
+        val series=if(codes.isEmpty()||"SE" in codes||countQualifier!=null)names.map{"SE" to it}else emptyList()
+        val requests=ordinary+series
+        val fastEnd=1+ordinary.size
+        return NexusKnowledgeQuestionIndex(c,pin,text,s,"catalog").use{cache->
+            // Usually the existing signed batch point lookup resolves the
+            // whole question in one request. Large ambiguous names fall
+            // through to bounded exact alias posting ranges instead of
+            // retaining an unbounded set or returning a partial answer.
+            fun entry(row:JSONObject,index:NexusKnowledgeQuestionSearch.Collector){
+                val code=row.optString("canonicalNamespace")
+                val id=row.optString("canonicalId",row.optString("code"))
+                require(code.isNotBlank()&&id.isNotBlank())
+                val label=row.optString("canonicalName",row.optString("canonical_name",id))
+                val source=row.optString("object",id)
+                if(!cache.markCatalog(code,id,source))return
+                index.exactFact(label,id,source,"/payload/canonicalId")
+                val attributes=row.optJSONObject("attributes")
+                if(attributes!=null)for(family in attributes.keys()){
+                    s.throwIfCanceled()
+                    val attribute=attributes.optJSONObject(family)?:continue
+                    val definition=definitions.firstOrNull{it.optString("canonicalNamespace")==family}
+                    val fieldName=definition?.optJSONObject("definition")?.optJSONArray("names")?.optString(0)?.takeIf{it.isNotBlank()}?:family
+                    val status=attribute.optString("status");if(status.isBlank())continue
+                    val values=attribute.optJSONArray("values")?:JSONArray()
+                    val observed=buildList{for(i in 0 until values.length())(values.opt(i) as? String)?.let{add(it)}}
+                    val value=if(observed.isEmpty())status else observed.joinToString(", "){term->
+                        // Resolve the exact typed family+ID, not another
+                        // equal-sounding alias. The canonical code remains
+                        // visible when its optional name cannot be retrieved.
+                        val name=try{
+                            val response=call("get"){q->q.put("canonicalNamespace",family).put("canonicalId",term)}
+                            val rows=response.getJSONArray("entries")
+                            (0 until rows.length()).map(rows::getJSONObject).singleOrNull{it.optString("canonicalId")==term}
+                                ?.optString("canonicalName")?.takeIf{it.isNotBlank()}
+                        }catch(e:Exception){s.throwIfCanceled();null}
+                        name?.let{"$it ($term)"}?:term
+                    }+" · "+status
+                    index.exactFact("$label · $fieldName",value,source,"/payload/attributes/"+family.replace("~","~0").replace("/","~1"))
                 }
-            }catch(e:Exception){s.throwIfCanceled();complete=false}
-        }
-        for((_,row)in found){
-            val id=row.optString("canonicalId",row.optString("code"))
-            val label=row.optString("canonicalName",row.optString("canonical_name",id))
-            val source=row.optString("object",id)
-            search.exactFact(label,id,source,"/payload/canonicalId")
-            val attributes=row.optJSONObject("attributes")
-            if(attributes!=null)for(family in attributes.keys()){
-                val attribute=attributes.optJSONObject(family)?:continue
-                val definition=definitions.firstOrNull{it.optString("canonicalNamespace")==family}
-                val fieldName=definition?.optJSONObject("definition")?.optJSONArray("names")?.optString(0)?.takeIf{it.isNotBlank()}?:family
-                val status=attribute.optString("status")
-                if(status.isBlank())continue
-                val values=attribute.optJSONArray("values")?:JSONArray()
-                val observed=(0 until values.length()).mapNotNull{values.opt(it) as? String}
-                val value=if(observed.isEmpty())status else observed.joinToString(", "){term->labels[term]?.let{"$it ($term)"}?:term}+" · "+status
-                search.exactFact("$label · $fieldName",value,source,
-                    "/payload/attributes/"+family.replace("~","~0").replace("/","~1"))
+                index.record(JSONObject().put("id",source).put("type",label).put("payload",row),"catalog",
+                    specificQuestion=text+" "+label,exclude=setOf("/payload/canonicalId","/payload/canonicalName"))
+                if(countQuestion||code!="CH"||row.optString("lifecycle")=="retired"||!id.matches(Regex("CH[0-9]+"))||label.isBlank())return
+                val link=characterLink(row)
+                if(link!=null){cache.storeCharacter(source,id,label,"",link);return}
+                if(row.optString("associationStatus") !in setOf("unassociated","unknown")&&
+                    !(row.optString("associationStatus")=="conflicted"&&row.optString("status")=="owner-source-correction-unresolved"&&row.isNull("character")))return
+                for(seriesId in seriesIds(row))cache.storeCharacter(source,id,label,seriesId,null)
             }
-            search.record(JSONObject().put("id",source).put("type",label).put("payload",row),"catalog",
-                specificQuestion=text+" "+label,exclude=setOf("/payload/canonicalId","/payload/canonicalName"))
-        }
-        val characters=mutableListOf<CatalogCharacter>()
-        if(!countQuestion)for(row in found.values){
-            if(row.optString("canonicalNamespace")!="CH"||row.optString("lifecycle")=="retired")continue
-            val id=row.optString("canonicalId");val name=row.optString("canonicalName",row.optString("name"))
-            if(!id.matches(Regex("CH[0-9]+"))||name.isBlank())continue
-            val link=characterLink(row)
-            if(link!=null){characters+=CatalogCharacter(id,name,null,link);continue}
-            // A K07 entry can precede its K01. Resolve the actual signed
-            // series identity so the ordinary Creator can revalidate it.
-            if(row.optString("associationStatus") !in setOf("unassociated","unknown")&&
-                !(row.optString("associationStatus")=="conflicted"&&row.optString("status")=="owner-source-correction-unresolved"&&row.isNull("character")))continue
-            for(code in seriesIds(row)){
-                val work=try{call("get"){q->q.put("canonicalNamespace","SE").put("canonicalId",code)}}
-                    catch(e:Exception){s.throwIfCanceled();complete=false;continue}
-                val options=work.getJSONArray("entries")
-                val matches=(0 until options.length()).map(options::getJSONObject).filter{it.optString("canonicalId")==code}
-                val series=matches.singleOrNull()?.let{it.optString("canonicalName",it.optString("name"))}?.takeIf{it.isNotBlank()}
-                if(series!=null)characters+=CatalogCharacter(id,name,series,null)
+            var limit=32
+            while(true){
+                s.throwIfCanceled()
+                val state=cache.state()
+                if(state.complete)break
+                if(state.kind==0){
+                    val fast=if(ordinary.isNotEmpty()&&names.size in 1..64)try{
+                        call("questionLookup"){q->q.put("names",JSONArray(names)).put("families",JSONArray(catalogFamilies))}
+                            .takeIf{it.optBoolean("complete")}
+                    }catch(e:Exception){s.throwIfCanceled();null}else null
+                    val next=if(fast!=null)fastEnd else 1
+                    try{cache.append(state,next,null,next>requests.size){write->
+                        if(fast!=null){
+                            val rows=fast.getJSONArray("entries")
+                            val index=NexusKnowledgeQuestionSearch.Collector(text,check=s::throwIfCanceled,scope="catalog",writeMatch=write)
+                            for(i in 0 until rows.length()){s.throwIfCanceled();entry(rows.getJSONObject(i),index)}
+                        }
+                    }}catch(e:Exception){s.throwIfCanceled();break}
+                    continue
+                }
+                val request=requests.getOrNull(state.kind-1)?:error("Invalid retained catalog query plan")
+                val result=try{
+                    call("questionLookupPage"){q->
+                        q.put("canonicalNamespace",request.first).put("name",request.second).put("limit",limit)
+                        state.cursor?.let{q.put("cursor",JSONObject(it))}
+                    }
+                }catch(e:Exception){
+                    s.throwIfCanceled()
+                    if(limit>1){limit=maxOf(1,limit/2);continue}
+                    // Older native readers can still answer complete point
+                    // lookups. An incomplete result never discharges a range.
+                    if(state.cursor!=null)break
+                    try{if(request.first=="SE")call("resolve"){q->q.put("canonicalNamespace","SE").put("name",request.second)}
+                        else call("questionLookup"){q->q.put("names",JSONArray(listOf(request.second))).put("families",JSONArray(listOf(request.first)))}
+                    }catch(e2:Exception){s.throwIfCanceled();break}
+                }
+                val returned=result.getJSONArray("entries")
+                val next=result.optJSONObject("next")?.toString()
+                if(next!=null&&next==state.cursor||next==null&&!result.optBoolean("complete"))break
+                val nextKind=if(next==null)state.kind+1 else state.kind
+                try{cache.append(state,nextKind,next,nextKind>requests.size){write->
+                    val index=NexusKnowledgeQuestionSearch.Collector(text,check=s::throwIfCanceled,scope="catalog",writeMatch=write)
+                    for(i in 0 until returned.length()){s.throwIfCanceled();entry(returned.getJSONObject(i),index)}
+                }}catch(e:Exception){s.throwIfCanceled();break}
             }
+            val result=try{cache.page(after)}catch(_:NexusKnowledgeQuestionIndex.InvalidDerivedEvidence){
+                cache.invalidateDerived()
+                return@use Answer("Retained catalog search proof changed",emptyList(),false,"Retry the same signed query; no original was changed.")
+            }
+            val count=cache.catalogSize()
+            val characters=mutableListOf<CatalogCharacter>()
+            var linksComplete=true
+            if(!countQuestion)for(card in cache.characters(result.facts.map{it.source}.toSet())){
+                s.throwIfCanceled()
+                if(card.namespace!=null&&card.revision!=null&&card.manifest!=null){
+                    characters+=CatalogCharacter(card.id,card.name,null,CharacterLink(card.namespace,card.revision,card.manifest));continue
+                }
+                val label=try{
+                    val work=call("get"){q->q.put("canonicalNamespace","SE").put("canonicalId",card.series)}
+                    val rows=work.getJSONArray("entries")
+                    (0 until rows.length()).map(rows::getJSONObject).singleOrNull{it.optString("canonicalId")==card.series}
+                        ?.let{it.optString("canonicalName",it.optString("name"))}?.takeIf{it.isNotBlank()}
+                }catch(e:Exception){s.throwIfCanceled();linksComplete=false;null}
+                if(label!=null)characters+=CatalogCharacter(card.id,card.name,label,null)
+            }
+            val note=when{
+                countQuestion->countNote
+                !result.complete->"Verified matches remain available; the exact signed alias scan continues when this question is retried."
+                result.resourceLimited->"The matching catalog remains indexed; this page is limited by current workspace."
+                else->"Entries and associations come from the selected signed K07 revision."
+            }
+            val heading=if(countQuestion)"Count unavailable · related catalog evidence"else if(count==0L&&result.complete)"No exact catalog match"else if(count>1)"Matching catalog entries"else "Catalog entry"
+            Answer(heading,result.facts,result.complete&&linksComplete,note,matched=result.matched,
+                characters=characters.distinct(),next=result.next,shownBefore=after?.shown?:0L)
         }
-        return Answer(if(countQuestion)"Count unavailable · related catalog evidence" else if(found.size>1)"Matching catalog entries" else "Catalog entry",
-            search.facts(),complete,if(countQuestion)countNote else "Entries and associations come from the selected signed K07 revision.",
-            matched=search.matched,characters=if(after==null)characters.distinct()else emptyList(),
-            next=if(complete)search.next()else null,shownBefore=after?.shown?:0L)
+
     }
 }

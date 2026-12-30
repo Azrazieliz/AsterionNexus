@@ -183,85 +183,156 @@ internal class NexusMarianEngine private constructor(
             try{NexusLorePolicy.targetPattern(hint.english).containsMatchIn(candidate.english)}catch(_:Exception){false}
         }
         fun learnedBonus(candidate:Candidate)=0.08*learnedCount(candidate).coerceAtMost(4)
-        val learned=eligible.map(::learnedCount)
         // Learned exact recurrent aligned phrases are weak evidence. They
         // never override required owner terminology or prohibit alternatives.
         val baseline=eligible.indices.maxBy{i->eligible[i].rank+(context?.get(i)?:0.0)}
-        val best=eligible.indices.maxBy{i->eligible[i].rank+(context?.get(i)?:0.0)+learnedBonus(eligible[i])}
-        val applied=if(best!=baseline&&learned[best]>0)learned[best] else 0
+        var best=eligible.indices.maxBy{i->eligible[i].rank+(context?.get(i)?:0.0)+learnedBonus(eligible[i])}
+        var applied=if(best!=baseline&&learnedCount(eligible[best])>0)learnedCount(eligible[best]) else 0
+        val establishedLocal=best
+        val history=if(prior==null)emptyList()else window.history.takeIf{it.size>1&&fitsHistory(it,text)}.orEmpty()
+        // Retain the immediate evidence as an independent nonregression
+        // check. A longer window may prefer a different exact completed
+        // wording, but cannot win by merely forgetting the previous line.
+        if(history.isNotEmpty()&&context!=null&&mode.startsWith("preceding")&&eligible.size>1){
+            var extended=if(next==null)null else compareHistory(app,text,history,next,eligible,stop)
+            var extendedMode="preceding-and-following-history"
+            if(extended==null){extended=compareHistory(app,text,history,null,eligible,stop);extendedMode="preceding-history"}
+            val longer=extended
+            if(longer!=null){
+                fun combined(i:Int)=eligible[i].rank+context[i]+longer[i]
+                val candidates=eligible.indices.filter{i->
+                    context[i]+1e-9>=context[establishedLocal]&&longer[i]>longer[establishedLocal]+1e-9&&
+                        combined(i)>combined(establishedLocal)+1e-9&&
+                        combined(i)+learnedBonus(eligible[i])>combined(establishedLocal)+learnedBonus(eligible[establishedLocal])+1e-9
+                }
+                val chosen=candidates.maxByOrNull{i->combined(i)+learnedBonus(eligible[i])}
+                if(chosen!=null){
+                    best=chosen;mode=extendedMode
+                    val raw=candidates.maxByOrNull(::combined)
+                    applied=if(raw!=best)learnedCount(eligible[best])else 0
+                }
+            }
+        }
         val established=NexusProseContext.Pick(eligible[best].english,if(context!=null&&eligible.size>1)eligible.size else 0,mode,applied)
-        // Context is not merely a tie-breaker over isolated sentences now:
-        // an exact retained prior can originate a new complete native
-        // continuation. Require independently scored current-source support
-        // and demonstrable contextual improvement over the accepted baseline.
         if(prior==null)return established
         val direct=eligible[best]
-        // If this native decoder cannot expose a common conditional
-        // likelihood for the existing wording, a speculative second search
-        // cannot be independently admitted and is not worth running.
+        // The immediate current-source comparison remains compulsory for
+        // conditional candidates, including candidates generated with a
+        // genuinely extended target prefix from several previous passages.
         if((context==null||!mode.startsWith("preceding"))&&
             compareWindow(app,text,prior,null,listOf(direct),stop)==null)return established
-        val generated=try{conditionalContinuations(app,text,prior,stop)}
-            catch(_:ai.onnxruntime.OrtException){if(stop()||Thread.currentThread().isInterrupted)throw InterruptedException();return established}
-        val novel=generated.filter{candidate->
-            candidate.english.isNotBlank()&&candidate.english!=text.trim()&&
-                candidate.english.none{it.isISOControl()}&&candidate.english !in eligible.map{it.english}&&
-                // A repeated earlier translation by itself is not a new
-                // current-source occurrence unless the original also repeats.
-                (candidate.english!=prior.english||text==prior.original)&&admissible(candidate.english)&&
-                try{NexusLorePolicy.checked(text,candidate.english,terms);true}catch(_:IllegalArgumentException){false}
-        }.distinctBy{it.english}
-        if(novel.isEmpty())return established
-        // Keep the review's real bounded comparison roster: the established
-        // best, its strongest distinct direct alternative, and the strongest
-        // two actual conditional completions. All are scored under BOTH views
-        // on the same decoder/tokenizer revision, never comparing beam ranks
-        // obtained under different source contexts as if equivalent.
-        val preceding=encodedTarget(prior.english)?:return established
-        fun binds(candidate:Candidate)=decode(preceding+candidate.tokens)==prior.english+" "+candidate.english
-        if(!binds(direct))return established
-        val choices=buildList{
-            add(direct)
-            eligible.firstOrNull{it.english!=direct.english&&binds(it)}?.let{add(it)}
-            addAll(novel.take(2))
+        fun challenger(prefixHistory:List<NexusProseContext.Prior>,requireLong:Boolean):NexusProseContext.Pick?{
+            val preceding=encodedHistory(prefixHistory)?:return null
+            fun binds(candidate:Candidate)=decode(preceding.tokens+candidate.tokens)==preceding.text+" "+candidate.english
+            if(!binds(direct))return null
+            if(requireLong&&compareHistory(app,text,prefixHistory,null,listOf(direct),stop)==null)return null
+            val generated=try{conditionalContinuations(app,text,prefixHistory,stop)}
+                catch(_:ai.onnxruntime.OrtException){
+                    if(stop()||Thread.currentThread().isInterrupted)throw InterruptedException();return null
+                }
+            val novel=generated.filter{candidate->
+                candidate.english.isNotBlank()&&candidate.english!=text.trim()&&
+                    candidate.english.none{it.isISOControl()}&&candidate.english !in eligible.map{it.english}&&
+                    // No older exact wording by itself can discharge a
+                    // different current original occurrence.
+                    prefixHistory.none{candidate.english==it.english&&text!=it.original}&&admissible(candidate.english)&&
+                    try{NexusLorePolicy.checked(text,candidate.english,terms);true}catch(_:IllegalArgumentException){false}
+            }.distinctBy{it.english}
+            if(novel.isEmpty())return null
+            val immediate=encodedTarget(prior.english)?:return null
+            fun bindsImmediate(candidate:Candidate)=decode(immediate+candidate.tokens)==prior.english+" "+candidate.english
+            if(!bindsImmediate(direct))return null
+            val choices=buildList{
+                add(direct)
+                eligible.firstOrNull{it.english!=direct.english&&binds(it)&&bindsImmediate(it)}?.let{add(it)}
+                addAll(novel.filter(::bindsImmediate).take(2))
+            }
+            if(choices.none{it in novel})return null
+            val standalone=compareWindow(app,text,null,null,choices,stop,standalone=true)?:return null
+            var local=if(next!=null)compareWindow(app,text,prior,next,choices,stop)else null
+            var generatedMode="preceding-and-following-generated"
+            if(local==null){local=compareWindow(app,text,prior,null,choices,stop);generatedMode="preceding-generated"}
+            val conditional=local?:return null
+            var longer:List<Double>?=null
+            if(requireLong){
+                longer=if(next==null)null else compareHistory(app,text,prefixHistory,next,choices,stop)
+                generatedMode="preceding-and-following-history-generated"
+                if(longer==null){
+                    longer=compareHistory(app,text,prefixHistory,null,choices,stop)
+                    generatedMode="preceding-history-generated"
+                }
+                if(longer==null)return null
+            }
+            val soloFloor=minOf(standalone[0],eligible.minOf{it.rank})
+            val longScores=longer
+            fun value(i:Int)=standalone[i]+conditional[i]+(longScores?.get(i)?:0.0)
+            val supported=choices.indices.filter{i->
+                choices[i] in novel&&standalone[i]+1e-9>=soloFloor&&
+                    (if(longScores!=null)conditional[i]+1e-9>=conditional[0]&&longScores[i]>longScores[0]+1e-9
+                        else conditional[i]>conditional[0]+1e-9)&&value(i)>value(0)+1e-9
+            }
+            val candidates=supported.filter{i->value(i)+learnedBonus(choices[i])>
+                value(0)+learnedBonus(choices[0])+1e-9}
+            val winner=candidates.maxByOrNull{value(it)+learnedBonus(choices[it])}?:return null
+            val plain=supported.maxByOrNull(::value)
+            return NexusProseContext.Pick(choices[winner].english,choices.size,generatedMode,
+                if(plain!=winner)learnedCount(choices[winner])else 0)
         }
-        val standalone=compareWindow(app,text,null,null,choices,stop,standalone=true)?:return established
-        var contextual=if(next!=null)compareWindow(app,text,prior,next,choices,stop)else null
-        var generatedMode="preceding-and-following-generated"
-        if(contextual==null){contextual=compareWindow(app,text,prior,null,choices,stop);generatedMode="preceding-generated"}
-        val conditional=contextual?:return established
-        val soloFloor=minOf(standalone[0],eligible.minOf{it.rank})
-        val supported=choices.indices.filter{i->
-            // A context-conditioned wording cannot introduce a new
-            // unsupported meaning merely because it continues English well.
-            // Admit at least the existing standalone evidence range, and
-            // require contextual gain to exceed any current-source loss.
-            choices[i] in novel&&standalone[i]+1e-9>=soloFloor&&
-                conditional[i]>conditional[0]+1e-9&&
-                standalone[i]+conditional[i]>standalone[0]+conditional[0]+1e-9
+        // Try the genuinely longer continuous source only when admitted.
+        // An unsupported/ambiguous long window cannot disable the existing
+        // exact immediate-prefix generation route.
+        if(history.isNotEmpty()){
+            challenger(history,true)?.let{return it}
+            // An established longer-context selection must not be
+            // displaced by a candidate evaluated only in shorter context.
+            if(mode.endsWith("-history"))return established
         }
-        val candidates=supported.filter{i->standalone[i]+conditional[i]+learnedBonus(choices[i])>
-            standalone[0]+conditional[0]+learnedBonus(choices[0])+1e-9}
-        val winner=candidates.maxByOrNull{standalone[it]+conditional[it]+learnedBonus(choices[it])}?:return established
-        val plain=supported.maxByOrNull{standalone[it]+conditional[it]}
-        val continuityApplied=if(plain!=winner)learnedCount(choices[winner])else 0
-        return NexusProseContext.Pick(choices[winner].english,choices.size,generatedMode,continuityApplied)
+        return challenger(listOf(prior),false)?:established
     }
 
-    /** A genuine conditional candidate is generated from the two exact
-     * source spans, using the already accepted preceding English as a fixed
-     * target prefix. Future source cannot be included in this generation
-     * because an EOS-complete joint future output would have no proven
-     * current-span boundary. It is used only in independent scoring. */
-    private fun conditionalContinuations(app:Context,text:String,prior:NexusProseContext.Prior,
+    private data class EncodedHistory(val text:String,val tokens:List<Long>)
+    private fun sourceContext(chunks:List<String>):LongArray?{
+        if(chunks.isEmpty())return null
+        val joined=ids(chunks.joinToString(" "))
+        if(joined.size !in 1..224||joined.any{it==unknown})return null
+        val exact=chunks.fold(LongArray(0)){sum,part->
+            val tokens=ids(part)
+            if(tokens.isEmpty()||tokens.any{it==unknown})return null
+            sum+tokens
+        }
+        return joined.takeIf{it.contentEquals(exact)}
+    }
+    private fun encodedHistory(history:List<NexusProseContext.Prior>):EncodedHistory?{
+        if(history.isEmpty())return EncodedHistory("",emptyList())
+        val text=history.joinToString(" "){it.english}
+        val whole=encodedTarget(text)?:return null
+        val parts=history.flatMap{encodedTarget(it.english)?:return null}
+        return EncodedHistory(text,whole).takeIf{whole==parts}
+    }
+    /** Prior retention and selection are governed by actual tokenizer
+     * source positions and exact target-prefix positions. No document-size
+     * cap, fixed sentence count or guessed identity summary. */
+    fun fitsHistory(history:List<NexusProseContext.Prior>,current:String?=null):Boolean{
+        if(history.isEmpty())return true
+        val input=sourceContext(history.map{it.original}+listOfNotNull(current))?:return false
+        val preceding=encodedHistory(history)?:return false
+        val max=((sourcePrefix.size+input.size+1)*4+32).coerceIn(48,384)
+        return targetPrefix.size+preceding.tokens.size+1<max
+    }
+    /** Generate an EOS-complete continuation of exactly the admitted
+     * preceding source spans and current original. The previous English
+     * stays a fixed decoder prefix with exact round-tripped boundaries.
+     * Future source is only eligible for independent scoring, not guessing
+     * where to cut a jointly translated future continuation. */
+    private fun conditionalContinuations(app:Context,text:String,history:List<NexusProseContext.Prior>,
                                          stop:()->Boolean):List<Candidate>{
         if(stop()||Thread.currentThread().isInterrupted)throw InterruptedException()
-        val original=ids(prior.original);val current=ids(text)
-        val pair=ids(prior.original+" "+text)
-        if(original.isEmpty()||current.isEmpty()||pair.size !in 1..224||pair.any{it==unknown}||
-            !pair.contentEquals(original+current))return emptyList()
-        val preceding=encodedTarget(prior.english)?:return emptyList()
-        val prefix=targetPrefix+preceding
+        if(history.isEmpty())return emptyList()
+        val current=ids(text)
+        val pair=sourceContext(history.map{it.original}+text)?:return emptyList()
+        if(current.isEmpty())return emptyList()
+        val preceding=encodedHistory(history)?:return emptyList()
+        val prefix=targetPrefix+preceding.tokens
         val jointMaximum=((sourcePrefix.size+pair.size+1)*4+32).coerceIn(48,384)
         val currentMaximum=((sourcePrefix.size+current.size+1)*4+32).coerceIn(48,384)
         val admittedRows=admittedDecoderRows(app,jointMaximum)
@@ -269,10 +340,8 @@ internal class NexusMarianEngine private constructor(
         if(steps<=0)return emptyList()
         val completed=try{completeTokens(pair,prefix,steps,stop)}
             catch(_:NexusProseWording.Missing){return emptyList()}
-        // Round-trip exact prefix and continuation, including target token
-        // boundaries. This cannot silently revise the preceding wording.
         return completed.filter{candidate->
-            decode(preceding+candidate.tokens)==prior.english+" "+candidate.english&&
+            decode(preceding.tokens+candidate.tokens)==preceding.text+" "+candidate.english&&
                 encodedTarget(candidate.english)==candidate.tokens
         }
     }
@@ -302,19 +371,19 @@ internal class NexusMarianEngine private constructor(
                         choices:List<Candidate>,stop:()->Boolean):List<Double>? =
         compareWindow(app,text,prior,null,choices,stop)
     private fun compareWindow(app:Context,text:String,prior:NexusProseContext.Prior?,following:String?,
-                        choices:List<Candidate>,stop:()->Boolean,standalone:Boolean=false):List<Double>? {
+                        choices:List<Candidate>,stop:()->Boolean,standalone:Boolean=false):List<Double>? =
+        compareHistory(app,text,listOfNotNull(prior),following,choices,stop,standalone)
+    private fun compareHistory(app:Context,text:String,history:List<NexusProseContext.Prior>,following:String?,
+                               choices:List<Candidate>,stop:()->Boolean,standalone:Boolean=false):List<Double>?{
         if(stop()||Thread.currentThread().isInterrupted)throw InterruptedException()
-        if(prior==null&&following==null&&!standalone)return null
-        val chunks=listOfNotNull(prior?.original,text,following)
-        val pair=ids(chunks.joinToString(" "))
-        val exact=chunks.fold(LongArray(0)){sum,part->sum+ids(part)}
-        if(pair.size !in 1..224 || pair.any{it==unknown} || !pair.contentEquals(exact))return null
-        val preceding=if(prior==null)emptyList() else encodedTarget(prior.english)?:return null
-        val prefix=targetPrefix+preceding
+        if(history.isEmpty()&&following==null&&!standalone)return null
+        val pair=sourceContext(history.map{it.original}+listOfNotNull(text,following))?:return null
+        val preceding=encodedHistory(history)?:return null
+        val prefix=targetPrefix+preceding.tokens
         val tokens=sourcePrefix+pair+eos
         val rows=prefix.size+choices.maxOf{it.tokens.size}
         if(rows>(tokens.size*4+32).coerceIn(48,384) ||
-            prior!=null&&choices.any{decode(preceding+it.tokens)!=prior.english+" "+it.english})return null
+            history.isNotEmpty()&&choices.any{decode(preceding.tokens+it.tokens)!=preceding.text+" "+it.english})return null
 
         if(admittedDecoderRows(app,rows)<rows)return null
 

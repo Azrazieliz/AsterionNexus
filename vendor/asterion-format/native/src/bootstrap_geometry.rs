@@ -426,7 +426,7 @@ pub(super) fn corpus_auxiliary_operations(arch:&Value,learned_hierarchy:bool,lea
         deps.push("geometry-acquired:geometry-production/reference-fields".into());
         visual_references::wire_correspondence(&mut controller,heads.get("reference-fields").ok_or("E_MODEL: actual correspondence view fields")?,
             heads.get("reference-correspondence").ok_or("E_MODEL: acquired reference geometry correspondence")?,
-            &arch["programs"]["native-surface"],&arch["programs"]["reference-correspondence"],profile)?;
+            &arch["programs"]["native-surface"],&arch["programs"]["reference-correspondence"],profile,&mut controller_contract)?;
         deps.push("geometry-acquired:geometry-production/reference-correspondence".into());
     }
     if learned_hierarchy&&source["nativeHierarchyTraining"]==crate::owned_geometry_hierarchy::MARKER{

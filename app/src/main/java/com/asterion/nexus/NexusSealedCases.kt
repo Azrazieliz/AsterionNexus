@@ -454,7 +454,16 @@ internal object NexusSealedCases {
             val views=JSONArray();val bank=JSONArray()
             NexusVisualKnowledge.surveyInputs(c,pin,"K03",views,bank,names.drop(1).map{byName.getValue(it)},signal,true){}
             require(bank.length()==names.size-1)
-            val pages=JSONArray().put(persist(dir,JSONObject().put("originals",views),signal))
+            require(views.length()==bank.length()){"Each independent composition original must supply a distinct whole-view observation."}
+            // A page is a bounded custody unit, not the number of admitted
+            // composition references. Preserve every original and survey.
+            val pages=JSONArray()
+            for(group in (0 until views.length()).chunked(8)){
+                signal.throwIfCanceled()
+                val part=JSONArray()
+                for(i in group)part.put(views.getJSONObject(i))
+                pages.put(persist(dir,JSONObject().put("originals",part),signal))
+            }
             var bytes=0L
             for(group in (0 until bank.length()).chunked(8)){
                 val part=JSONArray()
@@ -467,7 +476,7 @@ internal object NexusSealedCases {
                 }
                 pages.put(persist(dir,JSONObject().put("surveys",part),signal))
             }
-            rows.put(entry.put("study",JSONObject().put("pages",pages).put("sourceBytes",bytes)))
+            rows.put(entry.put("study",JSONObject().put("pages",pages).put("sourceBytes",bytes).put("completeProjectionRoster",true)))
         }
         return rows
     }

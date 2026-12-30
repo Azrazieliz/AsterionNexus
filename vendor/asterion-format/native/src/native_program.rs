@@ -1938,7 +1938,7 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 let cancel=self.budget.cancellation();let result=if let Some(decoded)=decoded{
                     geometry_reference_fit::refine(&asset,&references,&decoded,&mut numerical,cancel)
                 }else{let refs=list(&references)?;
-                    if refs.len()<3||!geometry_reference_fit::same_reference_group(refs){Ok(Value::Null)}
+                    if refs.len()<(if e["page"]==true{1}else{3})||!geometry_reference_fit::same_reference_group(refs){Ok(Value::Null)}
                     else{geometry_reference_fit::schema(&asset,refs.len(),&mut numerical,cancel)}
                 };self.finish_numerical(&numerical,result)?
             }

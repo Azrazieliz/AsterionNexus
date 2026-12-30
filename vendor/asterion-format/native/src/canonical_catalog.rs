@@ -1360,7 +1360,7 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
         memory.checked_sub(held.get()).map(|n|n/4).filter(|n|*n>=65536).ok_or_else(||"E_RESOURCE_EXHAUSTED: canonical query memory".into())},cancel);
     // For this point/range query, verify each candidate against the signed
     // object tree below. A full population sweep would defeat the index.
-    if !matches!(q["mode"].as_str(),Some("recognition-postings"|"recognition-shortlist"|"character-source"|"roster-source"|"roster-bindings-page"|"roster-postings-page"|"roster-legacy-checks"|"creator-study-page"|"creator-study-families"|"creator-study-term"|"creator-study-resolve"))&&
+    if !matches!(q["mode"].as_str(),Some("questionLookupPage"|"recognition-postings"|"recognition-shortlist"|"character-source"|"roster-source"|"roster-bindings-page"|"roster-postings-page"|"roster-legacy-checks"|"creator-study-page"|"creator-study-families"|"creator-study-term"|"creator-study-resolve"))&&
         !(q["mode"]=="questionLookup"&&q["subjectTermsOnly"]==true){
         reader.verify_semantic_index("objects",&store,maximum,usize::try_from(memory/4)?,cancel)?;
     }
@@ -1392,7 +1392,60 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
     }
     let catalog=Catalog::load(&store,&taxonomy["canonicalIndex"])?;
     let mode=operative::field(q,"mode")?;let mut entries=Vec::new();let mut next=Value::Null;let mut count:u64;let mut state="available";let mut shortlist_evidence=None;
-    if mode=="questionLookup"{
+    if mode=="questionLookupPage"{
+        // A human query may have arbitrarily many exact alias postings.
+        // Walk the signed name range instead of materializing MAX_LINKS
+        // owners. A continuation is only a position, never a read grant;
+        // each returned record is independently verified and selected
+        // under the caller's current authorized revision and lease.
+        let code=operative::field(q,"canonicalNamespace")?;let n=catalog.namespace(code,true)?;
+        let name=operative::field(q,"name")?;let normalized=normalize(name)?;
+        let limit=q["limit"].as_u64().filter(|n|(1..=MAX_PAGE as u64).contains(n)).ok_or("E_LIMIT: question posting page")?as usize;
+        let start=name_prefix(code,name)?;let mut end=start.clone();*end.last_mut().ok_or("E_INTERNAL")?=1;
+        let plan=operative::digest("canonical-question-postings/1",&json!({"revision":revision,"family":code,
+            "name":name,"normalized":normalized,"root":catalog.names.root.map(|h|h.to_string())}))?;
+        let cursor=q.get("cursor").filter(|v|!v.is_null());
+        if cursor.is_some_and(|v|v["revision"]!=revision||v["query"]!=plan){return Err("E_STALE: question posting cursor".into());}
+        let after=cursor.and_then(|v|v["after"].as_str()).map(|raw|->Result<RangeCursor>{
+            let bytes=raw.as_bytes().to_vec();
+            if !bytes.starts_with(&start)||bytes.as_slice()>=end.as_slice(){return Err("E_STALE: question posting range".into());}
+            Ok(RangeCursor{root:catalog.names.root,after:bytes,end_exclusive:Some(end.clone())})
+        }).transpose()?;
+        let mut push=|id:&str,alias_only:bool|->Result<()>{
+            let Some((hash,row))=catalog.entry(&store,&Reference{canonical_namespace:code.into(),canonical_id:id.into()})? else{
+                if alias_only{return Err("E_INTEGRITY: dangling question alias posting".into());}
+                return Ok(())
+            };
+            if alias_only&&!aliases(&row["payload"])?.iter().any(|alias|normalize(&alias.text).is_ok_and(|s|s==normalized)){
+                return Err("E_INTEGRITY: question alias posting differs from signed record".into());
+            }
+            validate_record(&n.definition,&row,namespace)?;
+            let object=SemanticId::from_str(operative::field(&row,"id")?)?;
+            if objects.get(&store,&object.key())?!=Some(hash){return Err("E_INTEGRITY: question catalog object".into());}
+            lease.select(&object.to_string(),"")?;
+            let entry=public_entry(hash,&row,&n.definition);
+            let size=crate::native_program::value_bytes(&entry,memory,0)?;
+            held.set(held.get().checked_add(size+1024).filter(|v|*v<=memory/2).ok_or("E_RESOURCE_EXHAUSTED: question lookup page")?);
+            entries.push(entry);Ok(())
+        };
+        if cursor.is_none()&&n.definition.parse(name).is_ok(){push(name,false)?;}
+        // Bound the posting window, not the total owner population. The
+        // optional explicit ID occupies at most one additional returned slot.
+        let page=catalog.names.range(&store,&start,Some(&end),after.as_ref(),limit,maximum,cancel)?;
+        let mut seen=BTreeSet::new();
+        for(_,hash)in page.entries{
+            let row=raw_json(&store,hash)?;
+            if row["normalizedName"]!=normalized{return Err("E_INTEGRITY: canonical name index binding".into());}
+            let id=operative::field(&row,"canonicalId")?;
+            // Multiple locale/scope postings for a single canonical record
+            // may cross a page. Host presentation deduplicates exact IDs.
+            if seen.insert(id.to_owned()){push(id,true)?;}
+        }
+        drop(push);
+        if let Some(page_cursor)=page.next{next=json!({"revision":revision,"query":plan,"after":std::str::from_utf8(&page_cursor.after)?});}
+        count=entries.len()as u64;
+        if entries.is_empty(){state="not-found";}
+    }else if mode=="questionLookup"{
         // Batch point lookups against the existing signed alias indexes. A
         // human question must not scan the entire living Character roster.
         let names=q["names"].as_array().ok_or("E_TYPE: question lookup names")?;

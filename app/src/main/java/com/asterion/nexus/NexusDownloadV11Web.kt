@@ -510,7 +510,12 @@ internal object NexusDownloadV11Web : Adapter {
                 result[alternate]=item.copy(key=alternate);locatorKeys[url]=alternate
             }
         }
-        fun visit(row:JSONObject,parentRecording:JSONObject?=null){
+        data class Visit(val row:JSONObject,val parentRecording:JSONObject?,val nested:Boolean)
+        val pending=java.util.ArrayDeque<Visit>()
+        for(row in subjects.asReversed())pending.add(Visit(row,null,false))
+        while(pending.isNotEmpty()){
+            val (row,parentRecording,nested)=pending.removeLast()
+            com.azrael.galleryflow.AdaptiveCatalogueResources.check(0L,pending.size.toLong())
             val declared=types(row)
             val facts=audioCreditFacts(row)
             // Only a selected MusicRecording and its exact associated
@@ -527,10 +532,9 @@ internal object NexusDownloadV11Web : Adapter {
             }
             // Only explicitly declared members of the selected work; no
             // related/recommended works or thumbnailUrl promoted to original.
-            objects(row.opt("hasPart")).forEach{visit(it,current)}
-            objects(row.opt("associatedMedia")).forEach{visit(it,current)}
+            for(child in NexusDownloadV11AttachmentGraph.children(row,nested).asReversed())
+                pending.add(Visit(child,current,true))
         }
-        subjects.forEach{visit(it)}
         if(!includeDom)return result.values.toList()
         val selected=opt(r,"memberSelector")?:mediaSelector
         val selectedParents=hashSetOf<Element>()
@@ -579,15 +583,15 @@ internal object NexusDownloadV11Web : Adapter {
         }
         return result.values.toList()
     }
-    internal fun subjects(doc:Document):List<JSONObject>{
-        val all=structured(doc)
-        val exact=all.filter{row->subject(row)?.let{stable(doc.location(),it)}?.let{AdaptiveProviderUrl.sameSelection(doc.location(),it)}==true}
-        return exact.flatMap{listOf(it)+objects(it.opt("mainEntity"))}.ifEmpty{
-            // A single selected media entity on a page is usable only when
-            // it is the direct entity, rather than a list of search results.
-            all.filter{types(it).any{type->type in mediaTypes||type=="ImageGallery"}}.singleOrNull()?.let(::listOf).orEmpty()
-        }
+    private val selectedGraphs=java.util.WeakHashMap<Document,NexusDownloadV11AttachmentGraph.Resolution>()
+    private fun selectedGraph(doc:Document):NexusDownloadV11AttachmentGraph.Resolution{
+        synchronized(selectedGraphs){selectedGraphs[doc]?.let{return it}}
+        val result=NexusDownloadV11AttachmentGraph.resolve(doc,structured(doc))
+        synchronized(selectedGraphs){selectedGraphs[doc]=result}
+        return result
     }
+    internal fun subjects(doc:Document):List<JSONObject> = selectedGraph(doc).rows
+    internal fun selectedAttachmentGraphIncomplete(doc:Document):Boolean=selectedGraph(doc).incomplete
     private fun explicitKind(row:JSONObject?,doc:Document):String{
         val source=opt(row?:JSONObject(),"additionalType")?:doc.selectFirst("[data-work-kind]")?.attr("data-work-kind")
         val declared=source?.substringAfterLast('/')?.lowercase(Locale.ROOT)
@@ -747,6 +751,7 @@ internal object NexusDownloadV11Web : Adapter {
         val first=if(!observedBook&&opt(r,"memberNextSelector")==null)improvePagination(context,source,firstObserved,r,false,stop,memberPagination) else firstObserved
         val entities=subjects(first)
         val data=info(first,entities)
+        if(selectedAttachmentGraphIncomplete(first))data.put("publisherAttachmentGraphIncomplete",true)
         if(source.module=="Books")NexusDownloadV11AdaptiveBook.format(first,entities)?.let{data.put("bookFormat",it)}
         val title=entities.firstNotNullOfOrNull{opt(it,"name")}?:first.selectFirst("h1")?.text()?.takeIf(String::isNotBlank)
             ?:first.title().ifBlank{card.title}
@@ -788,7 +793,7 @@ internal object NexusDownloadV11Web : Adapter {
         }
         var current:Document?=first
         var memberAddress:String?=first.location()
-        var blocked=false;var unresolvedBlob=false
+        var blocked=false;var unresolvedBlob=false;var unresolvedGraph=false
         var scrollAuthority=false
         var scrollCounts:Map<String,Long>?=null
         while(memberAddress!=null){
@@ -802,6 +807,7 @@ internal object NexusDownloadV11Web : Adapter {
                 else observedPage
             }catch(e:Exception){active(stop);blocked=true;break}
             if(doc!=null&&!AdaptiveProviderUrl.sameSelection(address,doc.location())){blocked=true;break}
+            val pageGraph=doc?.let(::selectedGraph)
             var actual=cached?.rows?:if(doc===first)firstRows else selectedMembers(checkNotNull(doc),source,r)
             var observedNext=if(cached!=null)AdaptiveProviderEngine.Continuation(cached.next,explicitEnd=cached.explicitEnd)
                 else memberContinuation(checkNotNull(doc),source,r,memberPagination)
@@ -812,9 +818,9 @@ internal object NexusDownloadV11Web : Adapter {
             if(doc!=null&&source.module!="Unassigned"&&NexusDownloadV11Rendered.scrollRequested(doc)&&
                 (observedNext.address==null||observedNext.blocked)){
                 memberScroll=true
-                val result=NexusDownloadV11WorkScroll.observe(context,source,address,actual,frontier,
+                val result=NexusDownloadV11WorkScroll.observe(context,source,address,actual,frontier,checkNotNull(pageGraph),
                     extract={visible->selectedMembers(visible,source,r)},
-                    selected=::subjects,next={visible->memberContinuation(visible,source,r,memberPagination)},
+                    selected=::subjects,graph={visible->selectedGraph(visible)},next={visible->memberContinuation(visible,source,r,memberPagination)},
                     explicitNext={visible->typedNextDeclarations(visible).isNotEmpty()||
                         visible.select("a[rel~=next],link[rel~=next],[data-next-url]").any{e->
                             e.closest(excludedSelector+",[hidden],[disabled],[aria-disabled=true],.disabled")==null&&
@@ -822,11 +828,15 @@ internal object NexusDownloadV11Web : Adapter {
                         }},stop=stop)
                 actual=result.rows;observedNext=result.continuation
                 if(result.contradictory)blocked=true
+                if(result.graphIncomplete)unresolvedGraph=true
                 if(!observedNext.blocked&&observedNext.explicitEnd){
                     scrollAuthority=true
                     if(visited.size==1)scrollCounts=result.counts
                 }
-            }else if(doc!=null&&NexusDownloadV11BrowserBlob.unresolved(doc)){blocked=true;unresolvedBlob=true}
+            }else{
+                if(pageGraph?.incomplete==true)unresolvedGraph=true
+                if(doc!=null&&NexusDownloadV11BrowserBlob.unresolved(doc)){blocked=true;unresolvedBlob=true}
+            }
             val signature=digest(actual.joinToString("\n"){it.key})
             if(actual.isEmpty()||!pageMembership.add(signature)){blocked=true;break}
             for(item in actual){
@@ -859,7 +869,7 @@ internal object NexusDownloadV11Web : Adapter {
             val scoped=target==null||safe(target)&&samePublisher(source.url,target)&&
                 (memberPagination.knownSuccessor(address,target)||opaque!=null)&&target !in visited
             if(!scoped||cached!=null&&cached.cursorKey!=opaque){blocked=true;break}
-            if(doc!=null&&doc!==first&&!unresolvedBlob&&!memberScroll){
+            if(doc!=null&&doc!==first&&!unresolvedBlob&&!unresolvedGraph&&!memberScroll){
                 frontier?.write(doc,actual,target,opaque,next.explicitEnd,subjects(doc))
             }
             if(opaque!=null&&memberPagination.retainedKey==null)
@@ -883,7 +893,7 @@ internal object NexusDownloadV11Web : Adapter {
                 }
                 visited.addAll(native.pages)
                 adaptiveAuthority=observed.size==native.originals.size&&observed.isNotEmpty()
-                if(adaptiveAuthority){active(stop);recipes.album(native.recipe,native.promoteRecipe);if(!unresolvedBlob)blocked=false}
+                if(adaptiveAuthority){active(stop);recipes.album(native.recipe,native.promoteRecipe);if(!unresolvedBlob&&!unresolvedGraph)blocked=false}
             }
         }
         val candidates=observed.values.toList()
@@ -907,13 +917,15 @@ internal object NexusDownloadV11Web : Adapter {
             (source.module=="Cosplays"&&expectedPhotos!=null&&expectedVideos!=null)
         val countsOkay=archiveOnly||((expectedPhotos==null||photos==expectedPhotos)&&(expectedVideos==null||videos==expectedVideos)&&
             (expectedTotal==null||candidates.size==expectedTotal))
-        val complete=authority&&!blocked&&countsOkay&&candidates.isNotEmpty()&&
+        val complete=authority&&!blocked&&!unresolvedGraph&&countsOkay&&candidates.isNotEmpty()&&
             !(source.module=="Cosplays"&&!archiveOnly&&expectedPhotos==null&&expectedVideos==null&&!r.optBoolean("completeInventory")&&!selectedRoster&&!adaptiveAuthority&&!scrollAuthority)
         val members=candidates.mapIndexedNotNull{index,c->
             if(source.module in videoModules&&c.mime in subtitleTypes&&c.language?.lowercase(Locale.ROOT)?.let{it!="en"&&it!="eng"&&!it.startsWith("en-")}==true)null
             else workMember(source,id,title,c,index)
         }
         data.put("declaredRosterComplete",complete).put("membershipDigest",digest(members.joinToString("\n"){it.id}))
+        if(unresolvedGraph)data.put("publisherAttachmentGraphIncomplete",true).put("inventoryPending","Publisher selected attachment references are unresolved")
+        else if(scrollAuthority)data.remove("publisherAttachmentGraphIncomplete")
         if(complete)frontier?.release(visited.filter{!AdaptiveProviderUrl.sameSelection(first.location(),it)})
         memberPagination.retainedKey?.let{data.put("publisherMemberCursorKey",it)}
         if(scrollAuthority)data.put("publisherScopedMemberScrollEnd",true)

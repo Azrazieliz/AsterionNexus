@@ -242,7 +242,10 @@ class NexusGeometryWorker(c:Context,parameters:WorkerParameters):Worker(c,parame
                 val output=NexusIntegratedResults.resolve(c,NexusIntegratedResults.uri(c,result)).second
                 val referenceUse=JSONObject(File(output.parentFile,"receipt.json").readText()).getJSONObject("nativeResult")
                     .getJSONObject("geometryStudio").optJSONObject("ownerReferenceUse")
-                val summary=if(referenceUse!=null&&referenceUse.getInt("supplied")<referenceUse.getInt("selected"))
+                val summary=if(referenceUse!=null&&referenceUse.optInt("supplementalObserved")>0)
+                    "Model saved · ${referenceUse.getInt("supplied")} surface views, ${referenceUse.getInt("supplementalObserved")} additional native correspondence views"+
+                        if(referenceUse.optBoolean("supplementalRefinementSelected"))" · measured refinement selected" else " · original surface retained"
+                else if(referenceUse!=null&&referenceUse.getInt("supplied")<referenceUse.getInt("selected"))
                     "Model saved · ${referenceUse.getInt("supplied")} of ${referenceUse.getInt("selected")} originals supplied to the current acquired view slots"
                     else "Model saved to Library"
                 NexusGeometryJobs.update(c,id,generation,"complete",summary)

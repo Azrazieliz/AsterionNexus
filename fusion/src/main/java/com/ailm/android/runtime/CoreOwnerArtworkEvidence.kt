@@ -551,6 +551,19 @@ internal object CoreOwnerArtworkEvidence {
             result.add("Independently named local concept · "+row.getString("name")+" · Review-only · original "+
                 bounds.getLong(0)+", "+bounds.getLong(1)+" · "+bounds.getLong(2)+" × "+bounds.getLong(3))
         }
+        val ordinaryAttributes=evidence.optJSONObject("ordinaryAttributeCandidates")?.takeIf{
+            it.optString("schema")=="nexus.e08-ordinary-attribute-candidates/1"&&it.opt("sourceLevelOnly")==true&&
+                it.opt("localAttributeEstablished")==false&&it.opt("confidenceCalibrated")==false&&
+                it.opt("canonicalWrite")==false&&it.opt("automaticFilingAuthority")==false
+        }?.optJSONArray("candidates")
+        for(i in 0 until (ordinaryAttributes?.length()?:0)){
+            val row=ordinaryAttributes!!.getJSONObject(i)
+            if(row.opt("candidateOnly")!=true||row.opt("semanticLabelEstablished")!=false||row.opt("heldUsedByFit")!=false)continue
+            val subject=row.optString("scope")=="subject"
+            if(subject&&row.opt("identityDisjointHeld")!=true)continue
+            result.add((if(subject)"Sole subject" else "Illustration")+" · held "+(if(subject)"cross-Character" else "source")+" visual contrast · "+
+                row.getString("name")+" ("+row.getString("term")+") · Review only")
+        }
         val ordinaryCandidates=evidence.optJSONObject("ordinaryIdentityCandidates")?.takeIf{
             it.optString("schema")=="nexus.e08-ordinary-identity-candidates/1"&&it.opt("automaticFilingAuthority")==false&&
                 it.opt("canonicalWrite")==false&&it.opt("subjectIdentityEstablished")==false&&it.opt("confidenceCalibrated")==false

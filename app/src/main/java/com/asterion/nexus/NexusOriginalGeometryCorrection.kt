@@ -15,14 +15,18 @@ import java.nio.channels.FileChannel
 internal object NexusOriginalGeometryCorrection {
     private val p=NexusCorpusProtocol
     fun observation(c:Context,saved:NexusIntegratedResults.Saved,signal:CancellationSignal):JSONObject{
-        val (exact,file)=NexusIntegratedResults.resolve(c,NexusIntegratedResults.uri(c,saved));require(exact==saved&&saved.profile=="E03")
-        NexusIntegratedResults.verify(file,saved,signal)
+        require(saved.profile=="E03"&&saved.mime==NexusGeometryRetained.MIME)
+        val uri=NexusIntegratedResults.uri(c,saved)
         val pin=NexusIntegratedExecutables.retainedBinding(c,"E03",saved.producer)
         val grant=NexusIntegratedExecutables.retained(c,pin).admission
-        return RandomAccessFile(file,"r").use{r->
-            NexusGeometryTrialObservation.inspect(r.channel.map(FileChannel.MapMode.READ_ONLY,0,r.length()),
-                signal::throwIfCanceled,grant.maximumStoreBytes,grant.resources.getLong("memory_bytes")/8,assemblyReadback=true)
-        }.put("outputSha256",saved.sha)
+        return NexusGeneratedResultLease.acquire(c,uri,saved,signal).use{lease->
+            lease.inspect(c,uri,signal){file,_->
+                RandomAccessFile(file,"r").use{r->
+                    NexusGeometryTrialObservation.inspect(r.channel.map(FileChannel.MapMode.READ_ONLY,0,r.length()),
+                        signal::throwIfCanceled,grant.maximumStoreBytes,grant.resources.getLong("memory_bytes")/8,assemblyReadback=true)
+                }.put("outputSha256",saved.sha)
+            }
+        }
     }
     /** Reopen the exact retained native result, including its verified bound
      * construction observation. Not a metadata-only reference proposal. */
@@ -33,7 +37,7 @@ internal object NexusOriginalGeometryCorrection {
         val digest=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(receipt.readBytes()))
         val native=NexusIntegratedResults.evolutionReceipt(c,saved.id,digest,signal).getJSONObject("nativeResult")
         val studio=native.getJSONObject("geometryStudio")
-        studio.optJSONObject("acquiredReferenceFitWitness")?.let{proof->
+        for(name in listOf("acquiredReferenceFitWitness","supplementalNativeReferenceProof"))studio.optJSONObject(name)?.let{proof->
             val objects=native.getJSONArray("objects")
             require(proof.getString("revision")==saved.revision&&proof.getString("namespace")==saved.namespace&&
                 proof.getString("inputDigest")==native.getJSONObject("inputBinding").getString("inputsDigest")&&

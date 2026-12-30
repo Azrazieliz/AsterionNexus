@@ -28,7 +28,7 @@ public final class FgTextPagePreview {
     }
 
     public static boolean supported(String name){
-        return name!=null&&name.toLowerCase(java.util.Locale.ROOT).matches(".*\\.(txt|md|docx|doc|rtf|html|htm|pptx|odt|ods|odp|sdocx|csv|xlsx|fb2)$");
+        return name!=null&&name.toLowerCase(java.util.Locale.ROOT).matches(".*\\.(txt|md|docx|doc|rtf|html|htm|pptx|odt|ods|odp|sdocx|csv|xlsx|fb2|mobi|azw|azw3)$");
     }
     public static String firstText(InputStream source)throws IOException{
         if(source==null)throw new IOException("Text source unavailable");

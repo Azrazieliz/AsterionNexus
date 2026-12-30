@@ -32,7 +32,7 @@ impl Structure{
     pub(crate) fn check(&self,role:&str)->Result<()>{
         if self.contour.as_ref().is_some_and(|law|role!="K04"||!law.check())||self.field.as_ref().is_some_and(|f|!f.check(role))||self.role!=role || !matches!(role,"K02"|"K03"|"K04") ||
             self.energy.len()!=LEVELS*BINS||self.dispersion.len()!=LEVELS*BINS||
-            self.support.len()!=LEVELS*BINS||self.support.iter().any(|&v|v>16)||
+            self.support.len()!=LEVELS*BINS||
             self.energy.iter().chain(&self.dispersion).any(|x|!(0.0..=1.0).contains(x))||
             !(0.0..=1.0).contains(&self.mix)||self.regression.iter().flatten().any(|v|!v.is_finite()||v.abs()>8.){
             return Err("E_TYPE: invalid multiscale visual mechanism".into())
@@ -40,7 +40,7 @@ impl Structure{
         let mut seen=[false;BINS];
         for law in &self.couplings{
             if role=="K02"||law.bin>=BINS||seen[law.bin]||self.support[law.bin]<2||
-                !(2..=16).contains(&law.examples)||law.coefficients.iter().any(|v|!v.is_finite()||v.abs()>8.)||
+                law.examples<2||law.coefficients.iter().any(|v|!v.is_finite()||v.abs()>8.)||
                 (0..2).any(|k|!(0.0..=6.).contains(&law.min[k])||!(law.min[k]..=6.).contains(&law.max[k])){
                 return Err("E_TYPE: invalid cross-scale dependence".into())
             }

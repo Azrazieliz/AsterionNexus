@@ -14,12 +14,21 @@ internal object NexusProseContext {
     }
     data class Learned(val source:String,val english:String,val observations:Int,
                        val mode:String="whole-source-recurrence",val evidenceDigest:String?=null,val contrastingContexts:Int=0)
-    data class Window(val prior:Prior?,val following:Following?,val learned:List<Learned> = emptyList()){
+    data class Window(val prior:Prior?,val following:Following?,val learned:List<Learned> = emptyList(),
+                      val earlier:List<Prior> = emptyList()){
+        init{require(earlier.isEmpty()||prior!=null&&earlier.none{it.key==prior?.key}&&earlier.distinctBy{it.key}.size==earlier.size)}
+        val history get()=earlier+listOfNotNull(prior)
         val fingerprint get()=NexusLorePolicy.digest((prior?.fingerprint?:"none")+":"+(following?.fingerprint?:"none")+":"+
             learned.joinToString("\u0000"){hint->
                 NexusLorePolicy.digest(hint.source)+":"+NexusLorePolicy.digest(hint.english)+":"+hint.observations+
                     (if(hint.evidenceDigest==null)"" else ":"+hint.mode+":"+hint.evidenceDigest+":"+hint.contrastingContexts)
-            })
+            }+(if(earlier.isEmpty())"" else ":history:"+NexusProseContext.historyFingerprint(history)))
+    }
+    fun historyFingerprint(history:List<Prior>)=NexusLorePolicy.digest(history.joinToString("\u0000"){it.fingerprint})
+    fun admittedSuffix(history:List<Prior>,fits:(List<Prior>)->Boolean):List<Prior>{
+        var start=0
+        while(start+1<history.size&&!fits(history.subList(start,history.size)))start++
+        return history.subList(start,history.size).toList()
     }
     data class Prior(val key:String,val original:String,val english:String) {
         val fingerprint get()=NexusLorePolicy.digest(key+":"+NexusLorePolicy.digest(original)+":"+NexusLorePolicy.digest(english))
@@ -44,6 +53,12 @@ internal object NexusProseContext {
         db.execSQL("""CREATE TABLE IF NOT EXISTS prose_recurrent_phrases(run TEXT NOT NULL,source TEXT NOT NULL,target TEXT NOT NULL,
             observations INTEGER NOT NULL,PRIMARY KEY(run,source,target))""")
         NexusProseTermEvidence.install(db)
+        installHistory(db)
+    }
+    fun installHistory(db:SQLiteDatabase){
+        db.execSQL("""CREATE TABLE IF NOT EXISTS prose_context_history(run TEXT NOT NULL,address TEXT NOT NULL,
+            ordinal INTEGER NOT NULL,preceding TEXT NOT NULL,source_digest TEXT NOT NULL,target_digest TEXT NOT NULL,
+            PRIMARY KEY(run,address,ordinal))""")
     }
     /** The actual BookArchive spine, not central directory order. Existing
      * sealed source-part addresses are never silently moved. */
@@ -149,13 +164,21 @@ internal object NexusProseContext {
             following_text,learned,mode,compared,learned_applied) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
             arrayOf(run,address,window.fingerprint,window.prior?.key,window.following?.sourceContainer,window.following?.offset,
                 window.following?.original,learned.toString(),result.contextMode,result.compared,result.learnedApplied))
+        if(window.earlier.isNotEmpty())db.compileStatement("INSERT INTO prose_context_history VALUES(?,?,?,?,?,?)").use{q->
+            q.bindString(1,run);q.bindString(2,address)
+            for((i,prior) in window.history.withIndex()){
+                q.bindLong(3,i.toLong());q.bindString(4,prior.key);q.bindString(5,NexusLorePolicy.digest(prior.original))
+                q.bindString(6,NexusLorePolicy.digest(prior.english));q.executeInsert()
+            }
+        }
     }
 
-    /** The immediately preceding translated occurrence only. Plain-text parts
-     * correspond to line ranges; a blank or untranslated line is a hard break.
-     * Other formats may not cross an archive member or extracted page. */
-    fun prior(db:SQLiteDatabase, run:String, source:String, language:String, revision:String,
-              part:Int, member:String, sequence:Int):Prior? {
+    private data class Preceding(val part:Int,val member:String,val sequence:Int,val value:Prior)
+    /** Follow the exact existing passage ancestry, including actual Reader
+     * spine adjacency. A blank or unsupported boundary is a hard stop, not
+     * permission to retrieve an unrelated distant paragraph. */
+    private fun preceding(db:SQLiteDatabase, run:String, source:String, language:String, revision:String,
+              part:Int, member:String, sequence:Int):Preceding? {
         if(!revision.contains("$MARKER:"))return null
         if(revision.contains(":epub-reading-order-")&&
             member.substringAfterLast('.').lowercase() !in setOf("xhtml","html","htm"))return null
@@ -179,8 +202,31 @@ internal object NexusProseContext {
             val previous=Prior(c.getString(1),c.getString(2),c.getString(3))
             check((beforePart!=part || c.getString(0)==member) && previous.english.isNotBlank() &&
                 NexusProseReview.address(source,language,beforePart,c.getString(0),beforeSequence,previous.original)==previous.key)
-            previous
+            Preceding(beforePart,c.getString(0),beforeSequence,previous)
         }
+    }
+    fun prior(db:SQLiteDatabase,run:String,source:String,language:String,revision:String,
+              part:Int,member:String,sequence:Int):Prior?=
+        preceding(db,run,source,language,revision,part,member,sequence)?.value
+
+    /** Walk the real preceding source occurrences until the actual native
+     * source/target context admits no further adjacent span. Do not cap the
+     * document's passage count or manufacture a narrative summary. The
+     * immediate predecessor is retained for the established fallback. */
+    fun priorHistory(db:SQLiteDatabase,run:String,source:String,language:String,revision:String,
+                     part:Int,member:String,sequence:Int,stop:()->Boolean,
+                     fits:(List<Prior>)->Boolean):List<Prior>{
+        var cursor=preceding(db,run,source,language,revision,part,member,sequence)?:return emptyList()
+        val recent=ArrayList<Prior>();recent.add(cursor.value)
+        while(true){
+            if(stop()||Thread.currentThread().isInterrupted)throw InterruptedException("Prose context paused")
+            val older=preceding(db,run,source,language,revision,cursor.part,cursor.member,cursor.sequence)?:break
+            check(older.part<cursor.part||older.part==cursor.part&&older.sequence<cursor.sequence)
+            val proposed=(recent+older.value).asReversed()
+            if(!fits(proposed))break
+            recent.add(older.value);cursor=older
+        }
+        return recent.asReversed().toList()
     }
 
     fun evidence(db:SQLiteDatabase, run:String, address:String, prior:Prior?):Evidence? =

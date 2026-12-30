@@ -15,12 +15,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class NexusDocumentTextIndex {
     static final String METHOD="native_projection_v1";
     private static final Set<String> KINDS=Set.of("doc","xls","pptx","odt","ods","odp","sdocx",
-        "rtf","html","htm","xhtml","md","markdown","txt","fb2");
+        "rtf","html","htm","xhtml","md","markdown","txt","fb2","mobi");
     private static final Set<String> MIMES=Set.of("application/msword","application/vnd.ms-excel",
         "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         "application/vnd.oasis.opendocument.text","application/vnd.oasis.opendocument.spreadsheet",
         "application/vnd.oasis.opendocument.presentation","application/x-sdocx","application/rtf","text/rtf",
-        "text/html","application/xhtml+xml","text/markdown","application/x-fictionbook+xml","application/x-fictionbook","application/fb2+xml");
+        "text/html","application/xhtml+xml","text/markdown","application/x-fictionbook+xml","application/x-fictionbook","application/fb2+xml","application/x-mobipocket-ebook","application/x-mobi","application/vnd.amazon.ebook");
     private NexusDocumentTextIndex(){}
     static String profile(String mime,String name){
         if(mime==null)return null;

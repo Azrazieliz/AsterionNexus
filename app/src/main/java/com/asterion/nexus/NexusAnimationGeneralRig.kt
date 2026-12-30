@@ -24,14 +24,29 @@ internal object NexusAnimationGeneralRig {
         val md=MessageDigest.getInstance("SHA-256");file.inputStream().use{source->val block=ByteArray(65536);while(true){signal.throwIfCanceled();val n=source.read(block);if(n<0)break;if(n>0)md.update(block,0,n)}}
         require(p.hex(md.digest())==sha);NexusGeometryRetained.checkGlb(file,size,signal::throwIfCanceled)
     }
-    private fun owner(c:Context,source:E04ModelSource,project:String,signal:CancellationSignal):File{
-        if(source is E04ModelSource.Original)return source.item.open(c,signal)
-        val saved=(source as E04ModelSource.Retained).item
-        val (actual,file)=NexusIntegratedResults.resolve(c,NexusIntegratedResults.uri(c,saved));require(actual==saved&&saved.profile=="E03"&&saved.project.orEmpty()==project)
-        NexusIntegratedResults.verify(file,saved,signal)
-        val retained=JSONObject(File(file.parentFile,"receipt.json").readText()).getJSONObject("nativeResult")
-        require(retained.has("geometryStudio")){"Choose a complete native E03 Studio model"}
-        return file
+    /** The native general-rig receiver consumes a read-only exact descriptor,
+     * not the editable E03 native-state sidecar. Its ordinary complete GLB
+     * may survive as a separately certified cloud result. A legacy measured
+     * rig or missing native editable state is not replaced by this route. */
+    private fun <T> withOwner(c:Context,source:E04ModelSource,project:String,signal:CancellationSignal,
+                              block:(File,()->Unit)->T):T{
+        if(source is E04ModelSource.Original){
+            val file=source.item.open(c,signal)
+            return block(file,signal::throwIfCanceled)
+        }
+        source as E04ModelSource.Retained
+        val saved=source.item
+        require(saved.profile=="E03"&&saved.mime==NexusGeometryRetained.MIME&&saved.file==NexusGeometryRetained.FILE&&saved.project.orEmpty()==project)
+        return source.inspect(c,signal){file,current->
+            val raw=checkNotNull(NexusIntegratedResults.observationReceipt(c,saved.id))
+            val receipt=JSONObject(raw.toString(Charsets.UTF_8))
+            require(receipt.getString("id")==saved.id&&receipt.getString("profile")=="E03"&&
+                receipt.getString("project")==project&&receipt.getString("namespace")==saved.namespace&&
+                receipt.getString("revision")==saved.revision&&receipt.getString("executableSha256")==saved.producer)
+            require(receipt.getJSONObject("nativeResult").has("geometryStudio")){"Choose a complete native E03 Studio model"}
+            current()
+            block(file,current)
+        }
     }
     private fun invoke(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,source:File,sha:String,size:Long,q:JSONObject,destination:File?=null,visibility:File?=null,responsive:File?=null,motionSource:File?=null):JSONObject{
         return NexusVisualKnowledge.read(c,pin,signal){native->
@@ -56,9 +71,11 @@ internal object NexusAnimationGeneralRig {
     }
     /** Exact native rig eligibility, not a filename/triangle-count guess. */
     fun inspectRetained(c:Context,pin:NexusPrivateReviewSource.Binding,saved:NexusIntegratedResults.Saved,signal:CancellationSignal):JSONObject{
-        val source=E04ModelSource.Retained(saved)
-        val file=owner(c,source,checkNotNull(saved.project),signal)
-        return invoke(c,pin,signal,file,source.sha,source.bytes,JSONObject().put("mode","general-rig-inspect"))
+        return E04ModelSource.Retained(saved).use{source->
+            withOwner(c,source,checkNotNull(saved.project),signal){file,_->
+                invoke(c,pin,signal,file,source.sha,source.bytes,JSONObject().put("mode","general-rig-inspect"))
+            }
+        }
     }
     fun inspectRetainedClip(c:Context,pin:NexusPrivateReviewSource.Binding,clip:Clip,signal:CancellationSignal):JSONObject{
         verifyBytes(clip.file,clip.bytes,clip.sha,signal)
@@ -97,7 +114,7 @@ internal object NexusAnimationGeneralRig {
         return report
     }
     fun opening(c:Context,pin:NexusPrivateReviewSource.Binding,source:E04ModelSource,project:String,w:Int,h:Int,signal:CancellationSignal):Opening{
-        val file=owner(c,source,project,signal)
+        return withOwner(c,source,project,signal){file,_->
         val rendered=invoke(c,pin,signal,file,source.sha,source.bytes,JSONObject().put("mode","general-rig-render").put("rest",true).put("registerOpening",true)
             .put("width",w).put("height",h).put("fps",24).put("offset",0).put("count",1)
             .put("stageCamera",E04Shot(frames=1).camera(0,1)).put("stagePlacements",JSONArray().put(JSONArray(E04Surface.neutral))))
@@ -105,19 +122,20 @@ internal object NexusAnimationGeneralRig {
         val registration=rendered.getJSONObject("openingRegistration");val canvas=registration.getJSONArray("canvas")
         require(registration.getString("schema")=="e04.actual-model-opening-camera/1"&&registration.getString("originalSha256")==source.sha&&
             registration.getString("rasterSha256")==rendered.getString("sha256")&&canvas.length()==2&&canvas.getInt(0)==w&&canvas.getInt(1)==h)
-        return Opening(rgba,registration)
+        Opening(rgba,registration)
+        }
     }
     fun directLearned(c:Context,pin:NexusPrivateReviewSource.Binding,source:E04ModelSource,project:String,instruction:String,
                       loop:Boolean,signal:CancellationSignal,directions:List<NexusAnimationStudioPlan.Direction>?=null,
                       frames:Int=0,fps:Int=0):JSONObject?{
-        val file=owner(c,source,project,signal)
+        return withOwner(c,source,project,signal){file,_->
         val request=JSONObject().put("mode","general-rig-learned-motion").put("instruction",instruction).put("loop",loop)
         if(directions!=null){
             require(frames>0&&fps>0&&directions.first().first==0&&directions.last().end==frames&&directions.zipWithNext().all{it.first.end==it.second.first})
             request.put("actionClock",JSONObject().put("schema",ACTION_CLOCK).put("frames",frames).put("fps",fps)
                 .put("directions",JSONArray(directions.map{JSONObject().put("first",it.first).put("end",it.end).put("text",it.text)})))
         }
-        return invoke(c,pin,signal,file,source.sha,source.bytes,request).also{answer->
+        invoke(c,pin,signal,file,source.sha,source.bytes,request).also{answer->
             require(answer.getString("sourceSha256")==source.sha&&!answer.getBoolean("rasterIkUsed"))
             if(directions==null)require(answer.getString("schema")=="actual-authored-local-quaternion-motion/2"&&answer.getJSONArray("tracks").length()>0)
             else{
@@ -137,10 +155,11 @@ internal object NexusAnimationGeneralRig {
                 require(cursor==actions.length())
             }
         }
+        }
     }
     fun prepare(c:Context,pin:NexusPrivateReviewSource.Binding,source:E04ModelSource,project:String,knowledge:List<JSONObject>,
                 generated:JSONObject?,frames:Int,fps:Int,loop:Boolean,signal:CancellationSignal,direct:JSONObject?=null,donor:E04OriginalModel?=null,donorClip:Int?=null):E04Surface{
-        val file=owner(c,source,project,signal)
+        return withOwner(c,source,project,signal){file,current->
         val selected=knowledge.filter(NexusMotionPhaseCooperation::hasTrajectory)
         val signed=selected.filter(NexusSignedRigMotion::accepts)
         val responsive=selected.filter{NexusResponsiveMotion.accepts(it)&&!NexusSignedRigMotion.accepts(it)};val visual=selected.filterNot{NexusResponsiveMotion.accepts(it)||NexusSignedRigMotion.accepts(it)}
@@ -215,15 +234,18 @@ internal object NexusAnimationGeneralRig {
                 verifyBytes(stage,body.getLong("bytes"),body.getString("sha256"),signal)
                 when(source){is E04ModelSource.Retained->NexusIntegratedResults.verify(file,source.item,signal);is E04ModelSource.Original->verifyBytes(file,source.bytes,source.sha,signal)}
                 donor?.let{verifyBytes(checkNotNull(donorFile),it.bytes,it.sha,signal)}
+                current()
                 if(clip.exists())verifyBytes(clip,body.getLong("bytes"),body.getString("sha256"),signal)
                 else require(stage.renameTo(clip))
                 val row=JSONObject().put("request",request).put("native",body)
+                current()
                 row.put("receipt",p.digest(row));store.write(record,p.utf8(p.canonical(row)))
             }finally{if(stage.exists())stage.delete();if(responseBank.exists())responseBank.delete()}
         }
-        return when(source){
+        when(source){
             is E04ModelSource.Retained->E04Surface.select(source.item,E04Shot.neutral[2]).copy(generalRigClip=key,generalRigStage=true)
             is E04ModelSource.Original->E04Surface.selectOriginal(source.item,E04Shot.neutral[2],key)
+        }
         }
     }
     private fun verifyMotion(body:JSONObject,donor:E04OriginalModel,ordinal:Int,targetSha:String){

@@ -211,8 +211,8 @@ public final class NexusBookIndex {
         NexusRegistry.BookSeedPage page=new NexusRegistry(app).bookCandidatesAfter(prefs.getLong("cursor",0),100);
         for(NexusRegistry.Item item:page.items)enqueueRecord(item);
         if(!prefs.edit().putLong("cursor",page.cursor).commit())throw new IllegalStateException("Book seed cursor not saved");
-        boolean zip=seedZipBooks(),documents=seedDocuments(),grids=seedGridDocuments(),fiction=seedFictionBooks();
-        return page.more||zip||documents||grids||fiction;
+        boolean zip=seedZipBooks(),documents=seedDocuments(),grids=seedGridDocuments(),fiction=seedFictionBooks(),mobi=seedMobi();
+        return page.more||zip||documents||grids||fiction||mobi;
     }
     private boolean seedZipBooks(){
         android.content.SharedPreferences prefs=app.getSharedPreferences("nexus_book_zip_seed_v1",0);
@@ -242,6 +242,14 @@ public final class NexusBookIndex {
         for(NexusRegistry.Item item:page.items)
             if((NexusDocumentTextIndex.METHOD+":fb2").equals(NexusDocumentTextIndex.profile(item.mime,item.displayName)))enqueueRecord(item);
         if(!prefs.edit().putLong("cursor",page.cursor).commit())throw new IllegalStateException("FictionBook seed cursor not saved");
+        return page.more;
+    }
+    private boolean seedMobi(){
+        android.content.SharedPreferences prefs=app.getSharedPreferences("nexus_mobi_text_seed_v1",0);
+        NexusRegistry.BookSeedPage page=new NexusRegistry(app).mobiCandidatesAfter(prefs.getLong("cursor",0),100);
+        for(NexusRegistry.Item item:page.items)
+            if((NexusDocumentTextIndex.METHOD+":mobi").equals(NexusDocumentTextIndex.profile(item.mime,item.displayName)))enqueueRecord(item);
+        if(!prefs.edit().putLong("cursor",page.cursor).commit())throw new IllegalStateException("Mobipocket seed cursor not saved");
         return page.more;
     }
     private boolean automaticBook(NexusRegistry.Item item){
@@ -276,7 +284,7 @@ public final class NexusBookIndex {
                 db.insertWithOnConflict("books",null,row,SQLiteDatabase.CONFLICT_IGNORE);
                 if(profile!=null){
                     boolean bound=NexusDocumentTextIndex.ensure(db,item,profile,false);
-                    if(!bound&&(NexusSpreadsheetTextIndex.grid(profile)||(NexusDocumentTextIndex.METHOD+":fb2").equals(profile))){
+                    if(!bound&&(NexusSpreadsheetTextIndex.grid(profile)||(NexusDocumentTextIndex.METHOD+":fb2").equals(profile)||(NexusDocumentTextIndex.METHOD+":mobi").equals(profile))){
                         String previous=null;
                         try(Cursor legacy=db.rawQuery("SELECT title FROM books WHERE sha=? AND source_location IS NULL",new String[]{item.sha256})){
                             if(legacy.moveToFirst())previous=legacy.getString(0);
@@ -402,6 +410,8 @@ public final class NexusBookIndex {
                         (error instanceof com.openlocal.office.core.FgProviderRateGate.RateLimitedException||
                             com.openlocal.office.core.FgCloudTransportFault.interrupted(error)))){
                 mark(pending.sha,"waiting_remote","Waiting for the verified TeraBox original",-1,-1);
+            }else if(error instanceof NexusMobiText.Unsupported unavailable){
+                mark(pending.sha,"unsupported",unavailable.getMessage(),-1,-1);
             }else if(error instanceof NexusBookOcr.EngineUnavailable){
                 mark(pending.sha,"blocked_ocr","Compatible native OCR model unavailable",-1,-1);
             }else if(error instanceof NexusPlainCursor.Mismatch){

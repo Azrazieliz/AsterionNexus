@@ -198,7 +198,7 @@ fn query_inner(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:u64,b
         memory.checked_sub(retained.get()).map(|n|n/4).filter(|n|*n>=65536)
             .ok_or_else(||"E_RESOURCE_EXHAUSTED: catalog retained results".into())
     },cancel);
-    reader.verify_semantic_index("objects",&store,maximum,usize::try_from(memory/2)?,cancel)?;
+    if q["mode"]!="questionLookupPage"{reader.verify_semantic_index("objects",&store,maximum,usize::try_from(memory/2)?,cancel)?;}
     let hash=objects.get(&store,&root.key())?.ok_or("E_INTEGRITY: canonical profile root")?;
     let chunk=store.get(hash)?;
     if chunk.kind!=ChunkKind::OBJECT{return Err("E_INTEGRITY: canonical profile object kind".into());}
@@ -234,6 +234,25 @@ fn query_inner(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:u64,b
         "get"=>{
             let code=operative::field(q,"canonicalId")?;parse(code)?;
             if let Some((hash,entry))=checked_entry(&store,objects,namespace,&index,code)?{push(hash,entry)?;}
+        },
+        "questionLookupPage"=>{
+            let name=normalize(operative::field(q,"name")?)?;
+            let limit=q["limit"].as_u64().filter(|n|(1..=512).contains(n)).ok_or("E_LIMIT: series question page")?as usize;
+            let plan=operative::digest("canonical-series-question/1",&json!({"revision":revision,"name":name,
+                "root":index.names.root.map(|h|h.to_string())}))?;
+            let after=q.get("cursor").filter(|v|!v.is_null()).map(|cursor|->Result<String>{
+                if cursor["revision"]!=revision||cursor["query"]!=plan{return Err("E_STALE: series question cursor".into());}
+                let code=operative::field(cursor,"after")?;parse(code)?;Ok(code.into())
+            }).transpose()?;
+            let owners=index.owners(&store,&name)?;
+            let mut selected=owners.iter().filter(|code|after.as_ref().is_none_or(|old|*code>old));
+            let mut last=None;
+            for code in selected.by_ref().take(limit){
+                let(hash,entry)=checked_entry(&store,objects,namespace,&index,code)?.ok_or("E_INTEGRITY: dangling series alias")?;
+                if !names(&entry["payload"])?.contains(&name){return Err("E_INTEGRITY: series alias posting no longer belongs to canonical record".into());}
+                push(hash,entry)?;last=Some(code);
+            }
+            if selected.next().is_some(){next=json!({"revision":revision,"query":plan,"after":last.ok_or("E_INTEGRITY: series question cursor")?});}
         },
         "resolve"=>{
             let name=normalize(operative::field(q,"name")?)?;

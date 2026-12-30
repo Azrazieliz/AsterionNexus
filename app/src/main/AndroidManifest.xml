@@ -213,6 +213,9 @@
                 <data android:mimeType="application/x-fictionbook+xml"/>
                 <data android:mimeType="application/x-fictionbook"/>
                 <data android:mimeType="application/fb2+xml"/>
+                <data android:mimeType="application/x-mobipocket-ebook"/>
+                <data android:mimeType="application/x-mobi"/>
+                <data android:mimeType="application/vnd.amazon.ebook"/>
                 <data android:mimeType="application/zip"/>
                 <data android:mimeType="application/x-bittorrent"/>
                 <data android:mimeType="application/vnd.comicbook+zip"/>

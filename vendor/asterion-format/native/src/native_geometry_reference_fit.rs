@@ -275,11 +275,44 @@ pub(super) fn same_reference_group(refs:&[Value])->bool{
     }
     first["characterSha256"].as_str().is_some()&&refs.iter().all(|r|r["source"]["characterSha256"]==first["characterSha256"]&&!owner(&r["source"]))
 }
+/// Combine actual completed acquired local-view pages, never invent a
+/// missing anchor, reuse a local ordinal as a different original, or turn
+/// a partially decoded extra page into full source coverage.
+fn merge_reference_pages(decoded:&Value,expected:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    let leading=count(&decoded["leadingCount"])?;
+    let supplemental=rows(&decoded["supplemental"])?;
+    if leading==0||leading.checked_add(supplemental.len())!=Some(expected){return Ok(None)}
+    fn observed_views(result:&Value)->Option<&Vec<Value>>{
+        if result["complete"]!=true{return None}
+        result["values"].as_array()?.first()?.get("value")?.get("views")?.as_array()
+    }
+    let Some(base)=observed_views(&decoded["leading"]).filter(|v|v.len()==leading)else{return Ok(None)};
+    let mut unique=BTreeSet::new();let mut merged=Vec::new();
+    for view in base{
+        let index=count(&view["view"])?;
+        if index>=leading||!unique.insert(index){return Ok(None)}
+        b.charge(128,c)?;b.reserve(crate::native_program::value_bytes(view,b.max_bytes,0)?)?;
+        merged.push(view.clone());
+    }
+    for(i,result)in supplemental.iter().enumerate(){
+        b.charge(128,c)?;
+        let Some(page)=observed_views(result).filter(|v|v.len()==1&&v[0]["view"]==0)else{return Ok(None)};
+        b.reserve(crate::native_program::value_bytes(&page[0],b.max_bytes,0)?)?;
+        let mut view=page[0].clone();view["view"]=json!(leading+i);merged.push(view);
+    }
+    Ok(Some(json!({"values":[{"value":{"views":merged}}]})))
+}
 /// Native fit consumes only acquired proposals over the actual proposed
 /// topology. No external camera/geometry measurements enter this route.
 pub(super) fn refine(asset:&Value,references:&Value,decoded:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let result=b.with_live_scope(|b|->Result<Value>{
         let refs=rows(references)?;if refs.len()<3{return Ok(unresolved("fewer-than-three-distinct-fit-and-heldout-views",asset,json!([])));}
+        let merged;
+        let decoded=if decoded["schema"]=="asterion.e03-paged-correspondence/1"{
+            merged=merge_reference_pages(decoded,refs.len(),b,c)?;
+            let Some(value)=merged.as_ref()else{return Ok(unresolved("incomplete-acquired-supplemental-view-pages",asset,json!([])))};
+            value
+        }else{decoded};
         if !same_reference_group(refs){
             if refs.iter().all(|r|r["source"]["characterSha256"].as_str().is_some()){
                 return multicharacter::refine(asset,refs,decoded,b,c);

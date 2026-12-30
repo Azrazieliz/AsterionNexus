@@ -136,6 +136,7 @@ internal object NexusProseReview {
         val wholeTerms=paired && revision.contains(NexusProseSpans.MARKER+":")
         val editionContext=paired && revision.contains(NexusProseContext.EDITION_MARKER+":")
         fun passage(original:String,following:NexusProseContext.Following?=null,stop:()->Boolean={false},
+                    historyFits:((List<NexusProseContext.Prior>)->Boolean)?=null,
                     infer:(NexusProseContext.Window)->NexusProseContext.Pick):String {
             check(part>=0)
             val scripts=NexusTranslationQueue.scriptEvidence(original)
@@ -174,11 +175,15 @@ internal object NexusProseReview {
             check(saved==null || edit==null || saved==edit) { "Saved passage conflicts with this correction." }
             // Never perform inference (or touch series memory) for a retained
             // passage. Never hold the queue writer while running the engine.
-            val prior=if(saved!=null || edit!=null || !paired)null else
-                NexusProseContext.prior(db,run,source,language,revision,part,member,sequence)
+            val history=if(saved!=null||edit!=null||!paired)emptyList()
+                else if(editionContext&&historyFits!=null)
+                    NexusProseContext.priorHistory(db,run,source,language,revision,part,member,sequence,stop,historyFits)
+                else listOfNotNull(NexusProseContext.prior(db,run,source,language,revision,part,member,sequence))
+            val prior=history.lastOrNull()
             if(editionContext&&saved==null&&edit==null)write{NexusProseTermEvidence.backfill(db,run,language,stop)}
             val context=NexusProseContext.Window(prior,following.takeIf{editionContext},
-                if(editionContext&&saved==null&&edit==null)NexusProseContext.learned(db,run,original,language,stop) else emptyList())
+                if(editionContext&&saved==null&&edit==null)NexusProseContext.learned(db,run,original,language,stop) else emptyList(),
+                history.dropLast(1))
             var result:NexusProseContext.Pick?=null
             val english=saved ?: edit ?: try { infer(context).also { result=it }.english }
                 catch(e:NexusProseWording.Missing){request(e.suggestion)}
@@ -188,7 +193,8 @@ internal object NexusProseReview {
                     word_block,word_extent) VALUES(?,?,?,?,?,?,?,?,?)""",
                     arrayOf(run,part,sequence,member,key,original,english,word?.index,word?.count))
                 val chosen=result
-                if(chosen!=null&&chosen.compared>0&&(!editionContext||chosen.contextMode in setOf("preceding","preceding-and-following","preceding-generated","preceding-and-following-generated"))){
+                if(chosen!=null&&chosen.compared>0&&(!editionContext||chosen.contextMode in setOf("preceding","preceding-and-following","preceding-generated","preceding-and-following-generated",
+                    "preceding-history","preceding-and-following-history","preceding-history-generated","preceding-and-following-history-generated"))){
                     check(prior!=null && chosen.compared in 2..4)
                     db.execSQL("""INSERT INTO prose_context(run,address,preceding,fingerprint,compared)
                         VALUES(?,?,?,?,?)""",arrayOf(run,key,prior.key,prior.fingerprint,chosen.compared))

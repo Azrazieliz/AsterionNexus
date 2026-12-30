@@ -28,6 +28,7 @@ public final class NexusOfficeTextStream implements Closeable {
     private long chars,checked;
     private long firstSourceText=-1L;
     private String rawSourceSha;
+    private NexusFb2Images fb2Images;
     private int count;
     private boolean closed;
     private NexusOfficeTextStream(Context c)throws IOException{scratch=new NexusSpreadsheetStream.Scratch(c,"office-text-sessions");}
@@ -60,17 +61,36 @@ public final class NexusOfficeTextStream implements Closeable {
      * original; prefer its exact completed index when already available. */
     public static NexusOfficeTextStream raw(Context c,NexusSpreadsheetStream.StreamSource source,
             long expected,String expectedSha,String kind)throws Exception{
-        return raw(c,source,expected,expectedSha,kind,false);
+        return raw(c,source,expected,expectedSha,kind,false,false);
     }
     /** An independently selected archive text member accepts its genuine
      * UTF BOM and empty text. Ordinary plain-file offset contracts retain
      * their historical strict UTF-8 behavior. */
     static NexusOfficeTextStream archiveText(Context c,NexusSpreadsheetStream.StreamSource source,
             long expected,String kind)throws Exception{
-        return raw(c,source,expected,null,kind,true);
+        return raw(c,source,expected,null,kind,true,false);
+    }
+    static NexusOfficeTextStream fictionBookReader(Context c,NexusSpreadsheetStream.StreamSource source,
+            long expected,String expectedSha,String expectedMd5)throws Exception{
+        return checkedBook(c,source,expected,expectedSha,expectedMd5,"fb2",true);
+    }
+    static NexusOfficeTextStream mobiReader(Context c,NexusSpreadsheetStream.StreamSource source,
+            long expected,String expectedSha,String expectedMd5)throws Exception{
+        return checkedBook(c,source,expected,expectedSha,expectedMd5,"mobi",false);
+    }
+    private static NexusOfficeTextStream checkedBook(Context c,NexusSpreadsheetStream.StreamSource source,
+            long expected,String expectedSha,String expectedMd5,String kind,boolean images)throws Exception{
+        if(expectedMd5==null)return raw(c,source,expected,expectedSha,kind,false,images);
+        if(!expectedMd5.matches("[0-9a-f]{32}"))throw new IOException("Invalid book cloud checksum");
+        MessageDigest md5=MessageDigest.getInstance("MD5");
+        NexusOfficeTextStream result=raw(c,()->new DigestInputStream(source.open(),md5),expected,expectedSha,kind,false,images);
+        StringBuilder exact=new StringBuilder(32);
+        for(byte b:md5.digest()){int n=b&255;exact.append(Character.forDigit(n>>>4,16)).append(Character.forDigit(n&15,16));}
+        if(!expectedMd5.contentEquals(exact)){result.close();throw new IOException("Book cloud original checksum changed");}
+        return result;
     }
     private static NexusOfficeTextStream raw(Context c,NexusSpreadsheetStream.StreamSource source,
-            long expected,String expectedSha,String kind,boolean member)throws Exception{
+            long expected,String expectedSha,String kind,boolean member,boolean images)throws Exception{
         NexusOfficeTextStream result=new NexusOfficeTextStream(c);
         boolean ok=false;
         try{
@@ -81,7 +101,21 @@ public final class NexusOfficeTextStream implements Closeable {
                 CountedInput verified=new CountedInput(original,digest,expected);
                 try(FileOutputStream file=new FileOutputStream(projection);
                     DataOutputStream out=new DataOutputStream(new BufferedOutputStream(file,64*1024))){
-                    if("fb2".equals(kind))NexusFictionBookText.project(verified,value->result.sourceText(out,value));
+                    if("fb2".equals(kind)){
+                        if(images)result.fb2Images=new NexusFb2Images(result.scratch.directory,()->result.chars);
+                        NexusFictionBookText.project(verified,value->result.sourceText(out,value),result.fb2Images);
+                    }
+                    else if("mobi".equals(kind)){
+                        NexusMobiText book=new NexusMobiText(verified,expected);
+                        Reader text=new InputStreamReader(book,book.charset().newDecoder()
+                            .onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT));
+                        if(book.html())NexusHtmlTextStream.project(text,value->result.sourceText(out,value));
+                        else{
+                            char[] buf=new char[8192];int n;
+                            while((n=text.read(buf))!=-1){NexusSpreadsheetStream.active();if(n==0)throw new IOException("Incomplete MOBI text read");result.sourceText(out,new String(buf,0,n));}
+                        }
+                        book.completeOriginal();
+                    }
                     else if("rtf".equals(kind))NexusRtfTextStream.project(verified,value->result.append(out,value));
                     else {
                         // Closing the outer original handles both paths.
@@ -99,10 +133,11 @@ public final class NexusOfficeTextStream implements Closeable {
                         }
                     }
                     result.rawSourceSha=verified.verify(expectedSha);
+                    if(result.fb2Images!=null)result.fb2Images.seal();
                     out.flush();file.getFD().sync();
                 }
             }
-            result.openProjection(projection,member);ok=true;return result;
+            result.openProjection(projection,member||images);ok=true;return result;
         }finally{if(!ok)result.close();}
     }
     /** POI requires a local seekable file for its file-backed legacy model.
@@ -304,5 +339,17 @@ public final class NexusOfficeTextStream implements Closeable {
         int length=Math.toIntExact(end-start);byte[] bytes=new byte[Math.multiplyExact(length,2)];pages.seek(Math.multiplyExact(start,2L));pages.readFully(bytes);
         return new String(bytes,java.nio.charset.StandardCharsets.UTF_16BE);
     }
-    @Override public synchronized void close()throws IOException{if(closed)return;closed=true;try{if(pages!=null)pages.close();}finally{scratch.close();}}
+    boolean illustratedFictionBook(){return fb2Images!=null;}
+    synchronized String fictionBookMarkup(int index,int generation,int[] mark)throws IOException{
+        if(fb2Images==null)throw new IOException("FictionBook image session unavailable");
+        long[] range=bounds(index);
+        return fb2Images.markup(page(index),range[0],range[1],index==count-1,generation,mark);
+    }
+    synchronized android.webkit.WebResourceResponse fictionBookImage(int index,long reference)throws IOException{
+        if(fb2Images==null)return null;long[] range=bounds(index);
+        return fb2Images.response(reference,range[0],range[1],index==count-1);
+    }
+    @Override public synchronized void close()throws IOException{if(closed)return;closed=true;try{if(pages!=null)pages.close();}finally{
+        try{if(fb2Images!=null)fb2Images.close();}finally{scratch.close();}
+    }}
 }

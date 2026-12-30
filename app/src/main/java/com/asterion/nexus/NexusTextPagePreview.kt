@@ -33,6 +33,9 @@ internal object NexusTextPagePreview{
         // first logical page instead of parsing another large original.
         val projected=index.completedDocumentPages(current)
         if(projected>0)return index.completedDocumentPage(current,projected,0)
+        // A binary ebook or XML FictionBook must never inherit an older
+        // generic text/plain preview just because the provider MIME was weak.
+        if(NexusOfficeDocuments.kind(current.mime,current.displayName) in setOf("mobi","fb2"))return null
         if(current.mime.equals("application/vnd.openxmlformats-officedocument.wordprocessingml.document",true))
             return index.completedWordPreview(current,FgTextPagePreview.PAGE_CHARS)
         if(!current.mime.equals("text/plain",true))return null
@@ -61,6 +64,11 @@ internal object NexusTextPagePreview{
                         return FgTextPagePreview.render(it.page(0),it.firstSourceText())
                     }
                 }finally{selected.close()}
+            }
+            kind=="mobi"->{
+                NexusOfficeTextStream.mobiReader(c,{input()},length,item?.sha256,expectedMd5).use{
+                    return FgTextPagePreview.render(it.page(0),it.firstSourceText())
+                }
             }
             kind=="csv"->{
                 val digest=java.security.MessageDigest.getInstance("MD5")

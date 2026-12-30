@@ -114,9 +114,9 @@ internal object RenderedCatalogueEvidence {
             const keys=['@id','@type','@graph','@list','url','mainEntity',
                 'mainEntityOfPage','image','associatedMedia','contentUrl',
                 'name','width','height','numberOfItems','itemListElement','item','identifier','version',
-                'hasPart','isPartOf','encodingFormat','contentSize','sha256','additionalType','inLanguage',
+                'hasPart','isPartOf','encoding','track','encodingFormat','contentSize','sha256','additionalType','inLanguage',
                 'duration','thumbnailUrl','creator','author','byArtist','keywords','genre','position',
-                'volumeNumber','bookEdition','workTranslation','translationOfWork','bookFormat','gamePlatform','photoCount','videoCount','path','nextPage'];
+                'volumeNumber','bookEdition','workTranslation','translationOfWork','bookFormat','gamePlatform','photoCount','videoCount','path','nextPage','resourceIdentity','requiredRelativePath','recordingId','releaseId','role','roleName','artistId','credits','performer','artist'];
             if(written){
                 keys.push('articleBody','headline','chapterNumber');
                 // Canonical chapter-root evidence is inert and exact. It is
