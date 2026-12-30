@@ -107,7 +107,7 @@ internal object NexusOrdinaryE08Motifs {
         }finally{db.endTransaction()}
     }
     private fun install(db:SQLiteDatabase){
-        if(exists(db)){installTopics(db);return}
+        if(exists(db)){installTopics(db);installSweeps(db);return}
         db.beginTransactionNonExclusive();try{
             db.execSQL("""CREATE TABLE IF NOT EXISTS nx_ordinary_motif_frontier(scope TEXT PRIMARY KEY,after_row INTEGER NOT NULL)""")
             db.execSQL("""CREATE TABLE IF NOT EXISTS nx_ordinary_motif_pending(scope TEXT NOT NULL,image INTEGER NOT NULL,due INTEGER NOT NULL DEFAULT 0,
@@ -139,7 +139,7 @@ internal object NexusOrdinaryE08Motifs {
             }
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
-        installTopics(db)
+        installTopics(db);installSweeps(db)
     }
     private fun identityInstalled(db:SQLiteDatabase)=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nx_ordinary_identity_model'",null).use{it.moveToFirst()}
     private fun legacyScanInvalidation(db:SQLiteDatabase){
@@ -296,7 +296,20 @@ internal object NexusOrdinaryE08Motifs {
         db.beginTransactionNonExclusive();try{
             val old=read()
             for(sha in protected-old)db.execSQL("INSERT OR IGNORE INTO nx_ordinary_identity_protected VALUES(?)",arrayOf(sha))
-            for(sha in old-protected)db.execSQL("DELETE FROM nx_ordinary_identity_protected WHERE sha=?",arrayOf(sha))
+            for(sha in old-protected){
+                db.execSQL("DELETE FROM nx_ordinary_identity_protected WHERE sha=?",arrayOf(sha))
+                if(db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nx_ordinary_motif_model_sweep'",null).use{it.moveToFirst()}){
+                    db.execSQL("""INSERT OR REPLACE INTO nx_ordinary_motif_source_sweep(scope,image,generation,high_id)
+                        SELECT s.scope,s.image,lower(hex(randomblob(16))),
+                            COALESCE((SELECT MAX(m.id) FROM nx_ordinary_motif m WHERE m.scope=s.scope),'')
+                        FROM $TABLE s WHERE s.sha=?""",arrayOf(sha))
+                    for(column in listOf("a","z","held"))db.execSQL("""INSERT OR REPLACE INTO nx_ordinary_motif_model_sweep(scope,id,generation,high_image)
+                        SELECT m.scope,m.id,lower(hex(randomblob(16))),
+                            COALESCE((SELECT MAX(s.image) FROM $TABLE s WHERE s.scope=m.scope),0)
+                        FROM $TABLE r JOIN nx_ordinary_motif m ON m.scope=r.scope AND m.$column=r.image
+                        WHERE r.sha=?""",arrayOf(sha))
+                }
+            }
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
     }
@@ -638,6 +651,253 @@ internal object NexusOrdinaryE08Motifs {
         }
     }
 
+    /**
+     * Cross the actual retained sparse locality population in both directions.
+     *
+     * A new source must compete with every matching retained model, and a
+     * new model must compete with the earlier sources which did not yet know
+     * about it. The ordinary first-pass fit page is still the fast path; it is
+     * not the terminal evidence population. Each independent sweep owns a
+     * durable generation, one locality bucket and a keyset cursor. A real
+     * source/model arriving behind a cursor is covered by the *other* sweep.
+     */
+    private fun installSweeps(db:SQLiteDatabase){
+        if(db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nx_ordinary_motif_model_sweep'",null).use{it.moveToFirst()})return
+        db.beginTransactionNonExclusive();try{
+            db.execSQL("""CREATE TABLE IF NOT EXISTS nx_ordinary_motif_source_sweep(
+                scope TEXT NOT NULL,image INTEGER NOT NULL,generation TEXT NOT NULL,
+                band_step INTEGER NOT NULL DEFAULT 0,after_id TEXT NOT NULL DEFAULT '',
+                high_id TEXT NOT NULL,due INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(scope,image)) WITHOUT ROWID""")
+            db.execSQL("""CREATE TABLE IF NOT EXISTS nx_ordinary_motif_model_sweep(
+                scope TEXT NOT NULL,id TEXT NOT NULL,generation TEXT NOT NULL,
+                band_step INTEGER NOT NULL DEFAULT 0,after_image INTEGER NOT NULL DEFAULT 0,
+                high_image INTEGER NOT NULL,due INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(scope,id)) WITHOUT ROWID""")
+            db.execSQL("CREATE INDEX IF NOT EXISTS nx_ordinary_motif_source_sweep_due ON nx_ordinary_motif_source_sweep(scope,due,image)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS nx_ordinary_motif_model_sweep_due ON nx_ordinary_motif_model_sweep(scope,due,id)")
+            db.execSQL("""CREATE TABLE IF NOT EXISTS nx_ordinary_motif_sweep_seed(
+                scope TEXT PRIMARY KEY,after_id TEXT NOT NULL,complete INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID""")
+            // Triggers run in the transaction that publishes/removes the
+            // corresponding compact immutable projection or motif.
+            db.execSQL("""CREATE TRIGGER IF NOT EXISTS nx_ordinary_motif_source_sweep_insert AFTER INSERT ON $TABLE BEGIN
+                INSERT OR REPLACE INTO nx_ordinary_motif_source_sweep(scope,image,generation,high_id)
+                SELECT NEW.scope,NEW.image,lower(hex(randomblob(16))),
+                    COALESCE((SELECT MAX(id) FROM nx_ordinary_motif WHERE scope=NEW.scope),'');
+                END""")
+            db.execSQL("""CREATE TRIGGER IF NOT EXISTS nx_ordinary_motif_source_sweep_delete AFTER DELETE ON $TABLE BEGIN
+                DELETE FROM nx_ordinary_motif_source_sweep WHERE scope=OLD.scope AND image=OLD.image; END""")
+            db.execSQL("""CREATE TRIGGER IF NOT EXISTS nx_ordinary_motif_model_sweep_insert AFTER INSERT ON nx_ordinary_motif BEGIN
+                INSERT OR REPLACE INTO nx_ordinary_motif_model_sweep(scope,id,generation,high_image)
+                SELECT NEW.scope,NEW.id,lower(hex(randomblob(16))),
+                    COALESCE((SELECT MAX(image) FROM $TABLE WHERE scope=NEW.scope),0);
+                END""")
+            db.execSQL("""CREATE TRIGGER IF NOT EXISTS nx_ordinary_motif_model_sweep_delete AFTER DELETE ON nx_ordinary_motif BEGIN
+                DELETE FROM nx_ordinary_motif_model_sweep WHERE scope=OLD.scope AND id=OLD.id; END""")
+            // A corrected/withdrawn held source must not permanently deprive
+            // a still-valid fit of the rest of its held evidence population.
+            db.execSQL("""CREATE TRIGGER IF NOT EXISTS nx_ordinary_motif_model_sweep_rehold AFTER UPDATE OF held ON nx_ordinary_motif
+                WHEN OLD.held IS NOT NULL AND NEW.held IS NULL BEGIN
+                INSERT OR REPLACE INTO nx_ordinary_motif_model_sweep(scope,id,generation,high_image)
+                SELECT NEW.scope,NEW.id,lower(hex(randomblob(16))),
+                    COALESCE((SELECT MAX(image) FROM $TABLE WHERE scope=NEW.scope),0);
+                END""")
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
+
+    /** One-time bounded migration: every previously retained model receives
+     * a sweep across earlier compact sources. No original raster is reopened. */
+    private fun seedSweeps(db:SQLiteDatabase,scope:String,signal:CancellationSignal):Boolean{
+        val state=db.rawQuery("SELECT after_id,complete FROM nx_ordinary_motif_sweep_seed WHERE scope=?",arrayOf(scope),signal)
+            .use{if(it.moveToFirst())it.getString(0) to (it.getInt(1)!=0) else "" to false}
+        if(state.second)return false
+        val page=db.rawQuery("SELECT id FROM nx_ordinary_motif WHERE scope=? AND id>? ORDER BY id LIMIT 64",
+            arrayOf(scope,state.first),signal).use{r->buildList{while(r.moveToNext())add(r.getString(0))}}
+        db.beginTransactionNonExclusive();try{
+            for(id in page){
+                signal.throwIfCanceled()
+                db.execSQL("""INSERT OR IGNORE INTO nx_ordinary_motif_model_sweep(scope,id,generation,high_image)
+                    SELECT scope,id,lower(hex(randomblob(16))),
+                        COALESCE((SELECT MAX(image) FROM $TABLE WHERE scope=?),0)
+                    FROM nx_ordinary_motif WHERE scope=? AND id=?""",arrayOf(scope,scope,id))
+            }
+            db.execSQL("INSERT OR REPLACE INTO nx_ordinary_motif_sweep_seed VALUES(?,?,?)",
+                arrayOf(scope,page.lastOrNull()?:state.first,if(page.size<64)1 else 0))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        return page.isNotEmpty()
+    }
+    private fun comparisonsAlreadyObserved(db:SQLiteDatabase,scope:String,m:Motif,source:Source,signal:CancellationSignal):Boolean{
+        // When a fit lost independent held evidence, an existing positive
+        // held result is eligible for a fresh native measurement, not a
+        // resurrected receipt. Otherwise identical source pairs are reused.
+        return db.rawQuery("""SELECT matched FROM nx_ordinary_motif_support
+            WHERE scope=? AND id=? AND image=? AND group_key=? AND raster=? AND location=? AND feature_digest=?""",
+            arrayOf(scope,m.id,source.image.toString(),source.group,source.pin.getString("raster"),
+                source.pin.getString("location"),source.pin.getString("projectionDigest")),signal).use{r->
+            r.moveToFirst()&&!(source.partition=="held"&&m.held==null&&r.getInt(0)!=0)
+        }
+    }
+    private fun motifRoots(m:Motif)=rows(m.model.getJSONArray("fit")).map{it.getString("source")}.toSet()+
+        listOfNotNull(m.heldPin?.getString("source"))
+    private fun independentFit(source:Source,m:Motif)=rows(m.model.getJSONArray("fit")).all{disjoint(source.pin,it)}&&
+        (m.heldPin?.let{disjoint(source.pin,it)}?:true)
+
+    /** Native source measurement and subsequent exact receipts share the
+     * existing lesson custody lock. An excluded root, including one reserved
+     * after queueing, supplies neither positive nor negative ordinary evidence. */
+    private fun sweepCompare(c:Context,db:SQLiteDatabase,ref:CoreOwnerArtworkAnalysis.Ref,
+                             native:NativePackage,revision:String,source:Source,
+                             models:List<Motif>,signal:CancellationSignal){
+        if(models.isEmpty())return
+        NexusLessonCustody.enroll(c,signal){
+            signal.throwIfCanceled();require(current(db,ref,source))
+            val excluded=NexusVisualLessonVault.ordinaryStudyExclusions(c,signal)+
+                NexusCreatorPersonalVault.ordinaryStudyExclusions(c,signal)
+            // Persist a newly observed exclusion as well as withholding it.
+            // Even a short-lived reservation can later release these jobs.
+            syncRights(db,excluded)
+            if(source.sha in excluded)return@enroll
+            val scope=scope(ref)
+            val allowed=models.mapNotNull{motif(db,scope,it.id)}.filter{m->
+                current(db,ref,m,false)&&independentFit(source,m)&&
+                    motifRoots(m).none{it in excluded}&&!comparisonsAlreadyObserved(db,scope,m,source,signal)
+            }
+            if(allowed.isEmpty())return@enroll
+            val roots=allowed.flatMap(::motifRoots).toSet()+source.sha
+            NexusVisualLessonVault.enforceBoundaries(c,roots,emptySet(),signal)
+            NexusCreatorPersonalVault.enforceBoundaries(c,roots,emptySet(),signal)
+            if(source.partition=="held"){
+                qualify(db,ref,native,revision,source,allowed,signal)
+            }else{
+                require(source.partition=="study")
+                val observed=observe(native,revision,source.wire(),"study",allowed)
+                retainComparisons(db,ref,source,observed,allowed)
+            }
+        }
+    }
+
+    private data class SourceSweep(val image:Int,val generation:String,val step:Int,val after:String,val high:String)
+    private data class ModelSweep(val id:String,val generation:String,val step:Int,val after:Int,val high:Int)
+    private fun sourceSweepSlice(c:Context,db:SQLiteDatabase,engine:NexusCoreRecognitionNative,
+                                 ref:CoreOwnerArtworkAnalysis.Ref,signal:CancellationSignal):Boolean{
+        val scope=scope(ref)
+        val job=db.rawQuery("""SELECT j.image,j.generation,j.band_step,j.after_id,j.high_id
+            FROM nx_ordinary_motif_source_sweep j JOIN $TABLE s ON s.scope=j.scope AND s.image=j.image
+            WHERE j.scope=? AND j.due<=? ORDER BY j.due,j.image LIMIT 1""",
+            arrayOf(scope,System.currentTimeMillis().toString()),signal).use{r->
+            if(r.moveToFirst())SourceSweep(r.getInt(0),r.getString(1),r.getInt(2),r.getString(3),r.getString(4))else null
+        }?:return false
+        fun finish()=db.execSQL("DELETE FROM nx_ordinary_motif_source_sweep WHERE scope=? AND image=? AND generation=?",
+            arrayOf(scope,job.image,job.generation))
+        fun defer()=db.execSQL("UPDATE nx_ordinary_motif_source_sweep SET due=? WHERE scope=? AND image=? AND generation=?",
+            arrayOf(System.currentTimeMillis()+30L*60L*1000L,scope,job.image,job.generation))
+        try{
+            signal.throwIfCanceled()
+            val header=load(db,scope,job.image)?:run{finish();return true}
+            if(!current(db,ref,header)){defer();return false}
+            val denied=rights(c,signal);syncRights(db,denied)
+            if(header.sha in denied){finish();return true}
+            // Locality rows were published atomically from this exact pin.
+            // Reopen the full retained projection only if actual candidates
+            // need native comparison in this quantum.
+            val keys=db.rawQuery("""SELECT band,bucket FROM nx_ordinary_motif_source_band
+                WHERE scope=? AND image=? AND partition=? ORDER BY band,bucket""",
+                arrayOf(scope,job.image.toString(),header.partition),signal)
+                .use{r->buildList{while(r.moveToNext())add(r.getInt(0) to r.getInt(1))}}
+            if(job.step !in keys.indices||job.high.isEmpty()){finish();return true}
+            val (band,bucket)=keys[job.step]
+            val page=db.rawQuery("""SELECT id FROM nx_ordinary_motif_band WHERE scope=? AND band=? AND bucket=?
+                AND id>? AND id<=? ORDER BY id LIMIT 16""",
+                arrayOf(scope,band.toString(),bucket.toString(),job.after,job.high),signal)
+                .use{r->buildList{while(r.moveToNext())add(r.getString(0))}}
+            val candidates=page.mapNotNull{motif(db,scope,it)}.filter{m->
+                current(db,ref,m,false)&&independentFit(header,m)&&motifRoots(m).none{it in denied}&&
+                    !comparisonsAlreadyObserved(db,scope,m,header,signal)
+            }
+            fun checkLive(){signal.throwIfCanceled();require(engine.selection()==CoreOwnerArtworkAnalysis.Selection.Selected(ref)&&current(db,ref,header))}
+            if(candidates.isNotEmpty()){
+                val source=load(db,scope,job.image,true)?:run{defer();return false}
+                require(source.proof==header.proof&&current(db,ref,source)&&
+                    bands(checkNotNull(source.projection)).sortedWith(compareBy({it.first},{it.second}))==keys)
+                NexusPhoneBudget.exclusive(c,signal){
+                    engine.ordinaryMotifSession(ref,signal,::checkLive){native,revision,_->
+                        sweepCompare(c,db,ref,native,revision,source,candidates,signal)
+                    }
+                }
+            }
+            checkLive()
+            val exhausted=page.size<16
+            if(exhausted&&job.step+1>=keys.size){finish();return true}
+            db.execSQL("""UPDATE nx_ordinary_motif_source_sweep SET band_step=?,after_id=?,due=?
+                WHERE scope=? AND image=? AND generation=?""",arrayOf(if(exhausted)job.step+1 else job.step,
+                    if(exhausted)"" else page.last(),System.currentTimeMillis(),scope,job.image,job.generation))
+            return true
+        }catch(cancel:OperationCanceledException){throw cancel}
+        catch(_:Exception){signal.throwIfCanceled();defer();return false}
+    }
+
+    private fun modelSweepSlice(c:Context,db:SQLiteDatabase,engine:NexusCoreRecognitionNative,
+                                ref:CoreOwnerArtworkAnalysis.Ref,signal:CancellationSignal):Boolean{
+        val scope=scope(ref)
+        val job=db.rawQuery("""SELECT id,generation,band_step,after_image,high_image FROM nx_ordinary_motif_model_sweep
+            WHERE scope=? AND due<=? ORDER BY due,id LIMIT 1""",arrayOf(scope,System.currentTimeMillis().toString()),signal)
+            .use{r->if(r.moveToFirst())ModelSweep(r.getString(0),r.getString(1),r.getInt(2),r.getInt(3),r.getInt(4))else null}?:return false
+        fun finish()=db.execSQL("DELETE FROM nx_ordinary_motif_model_sweep WHERE scope=? AND id=? AND generation=?",
+            arrayOf(scope,job.id,job.generation))
+        fun defer()=db.execSQL("UPDATE nx_ordinary_motif_model_sweep SET due=? WHERE scope=? AND id=? AND generation=?",
+            arrayOf(System.currentTimeMillis()+30L*60L*1000L,scope,job.id,job.generation))
+        try{
+            signal.throwIfCanceled()
+            val model=motif(db,scope,job.id)?:run{finish();return true}
+            if(!current(db,ref,model,false)){defer();return false}
+            val denied=rights(c,signal);syncRights(db,denied)
+            if(motifRoots(model).any{it in denied}){finish();return true}
+            val keys=bands(model.model.getString("direction")).sortedWith(compareBy({it.first},{it.second}))
+            val partitions=listOf("study","held")
+            val total=keys.size*partitions.size
+            if(job.step !in 0 until total||job.high<=0){finish();return true}
+            val (band,bucket)=keys[job.step%keys.size];val partition=partitions[job.step/keys.size]
+            val page=db.rawQuery("""SELECT image FROM nx_ordinary_motif_source_band
+                WHERE scope=? AND partition=? AND band=? AND bucket=? AND image>? AND image<=?
+                ORDER BY image LIMIT 8""",arrayOf(scope,partition,band.toString(),bucket.toString(),job.after.toString(),job.high.toString()),signal)
+                .use{r->buildList{while(r.moveToNext())add(r.getInt(0))}}
+            val candidates=page.mapNotNull{load(db,scope,it)}.filter{source->
+                source.sha !in denied&&current(db,ref,source)&&independentFit(source,model)&&
+                    !comparisonsAlreadyObserved(db,scope,model,source,signal)
+            }
+            fun checkLive(){signal.throwIfCanceled();require(engine.selection()==CoreOwnerArtworkAnalysis.Selection.Selected(ref)&&
+                motif(db,scope,job.id)?.let{current(db,ref,it,false)}==true)}
+            if(candidates.isNotEmpty())NexusPhoneBudget.exclusive(c,signal){
+                engine.ordinaryMotifSession(ref,signal,::checkLive){native,revision,_->
+                    for(header in candidates){
+                        checkLive()
+                        val source=load(db,scope,header.image,true)?:continue
+                        if(source.proof!=header.proof||!current(db,ref,source))continue
+                        val now=motif(db,scope,job.id)?:break
+                        sweepCompare(c,db,ref,native,revision,source,listOf(now),signal)
+                    }
+                }
+            }
+            checkLive()
+            val exhausted=page.size<8
+            if(exhausted&&job.step+1>=total){finish();return true}
+            db.execSQL("""UPDATE nx_ordinary_motif_model_sweep SET band_step=?,after_image=?,due=?
+                WHERE scope=? AND id=? AND generation=?""",arrayOf(if(exhausted)job.step+1 else job.step,
+                    if(exhausted)0 else page.last(),System.currentTimeMillis(),scope,job.id,job.generation))
+            return true
+        }catch(cancel:OperationCanceledException){throw cancel}
+        catch(_:Exception){signal.throwIfCanceled();defer();return false}
+    }
+
+    private var sweepSourceTurn=false
+    private fun sweepSlice(c:Context,db:SQLiteDatabase,engine:NexusCoreRecognitionNative,
+                           ref:CoreOwnerArtworkAnalysis.Ref,signal:CancellationSignal):Boolean{
+        val seeded=seedSweeps(db,scope(ref),signal)
+        sweepSourceTurn=!sweepSourceTurn
+        return if(sweepSourceTurn)sourceSweepSlice(c,db,engine,ref,signal)||modelSweepSlice(c,db,engine,ref,signal)||seeded
+        else modelSweepSlice(c,db,engine,ref,signal)||sourceSweepSlice(c,db,engine,ref,signal)||seeded
+    }
+
     /** Acquisition from the normal retained E08 observations. Every image
      * is processed at most once per exact source/edition; no replay of the
      * original decode. A legacy receipt lacking compact projection can be
@@ -648,12 +908,13 @@ internal object NexusOrdinaryE08Motifs {
         val scope=scope(ref);val db=local.writableDatabase;install(db)
         val seeded=seed(db,ref)
         identityInstall(db)
-        topicTurn=(topicTurn+1)%3
+        topicTurn=(topicTurn+1)%4
         if(topicTurn==1&&topicSlice(c,db,engine,ref,signal))return@use true
         if(topicTurn==2&&identitySlice(c,db,engine,ref,signal))return@use true
+        if(topicTurn==3&&sweepSlice(c,db,engine,ref,signal))return@use true
         val pending=db.rawQuery("SELECT image,ticket FROM nx_ordinary_motif_pending WHERE scope=? AND due<=? ORDER BY due,image LIMIT 1",
             arrayOf(scope,System.currentTimeMillis().toString())).use{if(it.moveToFirst())it.getInt(0) to it.getString(1)else null}
-            ?:return@use (when(topicTurn){0->identitySlice(c,db,engine,ref,signal)||topicSlice(c,db,engine,ref,signal);1->identitySlice(c,db,engine,ref,signal);else->topicSlice(c,db,engine,ref,signal)}||seeded)
+            ?:return@use (when(topicTurn){0->identitySlice(c,db,engine,ref,signal)||topicSlice(c,db,engine,ref,signal);1->identitySlice(c,db,engine,ref,signal);else->topicSlice(c,db,engine,ref,signal)}||sweepSlice(c,db,engine,ref,signal)||seeded)
         val (id,ticket)=pending
         fun finish(){
             db.execSQL("DELETE FROM nx_ordinary_motif_pending WHERE scope=? AND image=? AND ticket=?",arrayOf(scope,id,ticket))
