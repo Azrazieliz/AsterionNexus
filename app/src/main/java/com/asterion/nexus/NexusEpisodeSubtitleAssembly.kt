@@ -1,0 +1,279 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.util.AtomicFile
+import com.azrael.pixivdumpsync.NduCloudQueue
+import com.openlocal.office.core.FgVideoSubtitles
+import com.openlocal.office.core.FgTeraboxDocumentsProvider
+import com.openlocal.office.core.FgTeraboxSearchIndex
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.*
+import java.nio.charset.CodingErrorAction
+import java.security.DigestInputStream
+import java.security.MessageDigest
+import java.util.Locale
+
+/** Exact SRT companion production over the certified assembly clock.
+ * No generated dialogue, guessed language, or lossy conversion of ASS,
+ * bitmap subtitles, duplicate track variants or uncertain cue cuts. */
+internal object NexusEpisodeSubtitleAssembly {
+    const val KIND="nexus-episode-subtitle"
+    const val MIME="application/x-subrip"
+    private const val METHOD="exact-srt-timeline/1"
+    private data class Input(val videoSha:String,val videoPath:String,val key:String,val row:FgTeraboxSearchIndex.HomeMedia)
+    private data class Plan(val browser:String,val parent:String,val inputs:List<Input>)
+    private data class Cue(val from:Long,val until:Long,val text:List<String>)
+    private val clock=Regex("""(\d+):([0-5]\d):([0-5]\d),(\d{3}) --> (\d+):([0-5]\d):([0-5]\d),(\d{3})""")
+    private fun root(c:Context)=File(c.noBackupFilesDir,"episode-subtitle-assembly").also{check(it.isDirectory||it.mkdirs()||it.isDirectory)}
+    private fun file(c:Context,item:NexusRegistry.Item,companion:Boolean)=AtomicFile(File(root(c),(if(companion)"companion-" else "output-")+item.sha256+"-"+item.locationId+".json"))
+    private fun read(f:AtomicFile):JSONObject?=if(f.baseFile.isFile||File(f.baseFile.path+".bak").isFile)
+        JSONObject(f.readFully().toString(Charsets.UTF_8)) else null
+    private fun write(f:AtomicFile,value:JSONObject){val out=f.startWrite();try{out.write(value.toString().toByteArray(Charsets.UTF_8));f.finishWrite(out)}catch(t:Throwable){f.failWrite(out);throw t}}
+    private fun pin(input:Input)=JSONObject().put("videoSha",input.videoSha).put("videoPath",input.videoPath).put("key",input.key)
+        .put("scope",input.row.scope).put("path",input.row.path).put("id",input.row.objectId).put("size",input.row.size)
+        .put("modified",input.row.modified).put("md5",input.row.checksum)
+    private fun plan(c:Context,ids:List<String>,locations:Map<String,Long>):Plan?{
+        val registry=NexusRegistry(c);val all=ArrayList<Input>()
+        val folders=linkedSetOf<Pair<String,String>>()
+        for(sha in ids){
+            val item=registry.findLocation(locations[sha]?:0L,sha)?:continue
+            val remote=registry.exactVerifiedCloudLocation(item)?:continue
+            folders.add(remote.account to remote.path.substringBeforeLast('/').ifEmpty{"/"})
+            val companions=FgVideoSubtitles.assemblyCompanions(c,remote.account,remote.path)
+            val keys=hashSetOf<String>()
+            for(row in companions){
+                val key=FgVideoSubtitles.assemblySrtKey(remote.path,row.name)
+                    ?:throw IOException("A subtitle companion needs an unsupported format or track mapping. Originals retained.")
+                check(keys.add(key)){"Multiple subtitle tracks share one ambiguous language or version. Originals retained."}
+                check(row.scope==remote.account&&row.size>0&&row.modified>0&&row.checksum!=null&&
+                    FgTeraboxDocumentsProvider.revisionForUri(row.uri())!=null){"Subtitle companion revision is not certified."}
+                all.add(Input(sha,remote.path,key,row))
+            }
+        }
+        if(all.isEmpty())return null
+        val folder=folders.singleOrNull()?:throw IOException("Subtitle companions require one exact selected publication folder.")
+        // Preserve every discovered version. Never emit a language track
+        // presenting missing episodes as a complete subtitle edition.
+        if(all.groupBy{it.key}.values.any{track->track.map{it.videoSha}!=ids})
+            throw IOException("A subtitle track does not cover every selected episode. Originals retained.")
+        return Plan(folder.first,folder.second,all)
+    }
+    /** Called before the renderer. Unknown inventories/unsupported companion
+     * formats do not silently become a plain A/V-only assembly. */
+    fun validateInput(c:Context,ids:List<String>,locations:Map<String,Long>){plan(c,ids,locations)}
+    private fun stamp(m:MatchResult,n:Int):Long {
+        val h=m.groupValues[n].toLong();val min=m.groupValues[n+1].toLong()
+        val sec=m.groupValues[n+2].toLong();val ms=m.groupValues[n+3].toLong()
+        return Math.addExact(Math.multiplyExact(h,3_600_000L),min*60_000L+sec*1000L+ms)
+    }
+    private fun format(value:Long):String=String.format(Locale.ROOT,"%02d:%02d:%02d,%03d",value/3_600_000,
+        value/60_000%60,value/1000%60,value%1000)
+    private fun reader(input:InputStream)=InputStreamReader(input,Charsets.UTF_8.newDecoder()
+        .onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)).buffered()
+    private fun cues(input:InputStream,receive:(Cue)->Unit):Long {
+        var count=0L;var previous=-1L
+        reader(input).use{r->
+            while(true){
+                if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Subtitle assembly interrupted")
+                var index=r.readLine()?:break
+                if(count==0L)index=index.removePrefix("\uFEFF")
+                if(index.isBlank())continue
+                require(index.trim().matches(Regex("[0-9]+"))){"Unrecognised SRT cue number"}
+                val timing=clock.matchEntire(r.readLine()?.trim().orEmpty())?:error("Unrecognised SRT clock")
+                val from=stamp(timing,1);val until=stamp(timing,5)
+                require(from>=previous&&until>from){"SRT cue order or duration is invalid"}
+                val lines=ArrayList<String>()
+                while(true){val line=r.readLine()?:break;if(line.isBlank())break;lines.add(line)}
+                require(lines.isNotEmpty()){"Empty SRT cue"}
+                receive(Cue(from,until,lines));previous=from;count++
+            }
+        }
+        require(count>0){"Empty subtitle source"}
+        return count
+    }
+    private fun digest(cue:Cue,hash:MessageDigest){
+        fun field(s:String){val bytes=s.toByteArray(Charsets.UTF_8);hash.update(bytes.size.toString().toByteArray());hash.update(0.toByte());hash.update(bytes)}
+        field(cue.from.toString());field(cue.until.toString());field(cue.text.size.toString());cue.text.forEach(::field)
+    }
+    private fun hex(bytes:ByteArray)=bytes.joinToString(""){"%02x".format(it.toInt() and 255)}
+    private fun withCueClock(cue:Cue,intervals:List<NexusEpisodeJoinReview.Interval>):Cue? {
+        val from=Math.multiplyExact(cue.from,1000L);val until=Math.multiplyExact(cue.until,1000L)
+        val range=intervals.singleOrNull{span->from>=span.from&&until<=(span.until?:Math.addExact(span.from,span.end-span.start))}
+            ?:return null
+        // The independently reopened video receipt defines output start.
+        // Do not stretch, truncate or silently shift a cue outside it.
+        val start=Math.addExact(range.start,from-range.from)
+        val end=Math.addExact(range.start,until-range.from)
+        require(start>=range.start&&end<=range.end&&end>start){"Subtitle cue does not fit verified output clock"}
+        val mappedFrom=start/1000;val mappedUntil=end/1000
+        require(mappedUntil>mappedFrom)
+        return Cue(mappedFrom,mappedUntil,cue.text)
+    }
+    private fun verifiedRead(c:Context,input:Input,receive:(Cue)->Unit):Long{
+        val md5=MessageDigest.getInstance("MD5");var bytes=0L
+        val raw=c.contentResolver.openInputStream(input.row.uri())?:throw IOException("Subtitle original unavailable")
+        val counted=object:FilterInputStream(raw){
+            override fun read():Int=super.read().also{if(it>=0)bytes++}
+            override fun read(b:ByteArray,off:Int,len:Int):Int=super.read(b,off,len).also{if(it>0)bytes+=it}
+        }
+        val count=DigestInputStream(counted,md5).use{cues(it,receive)}
+        require(bytes==input.row.size&&hex(md5.digest()).equals(input.row.checksum,true)){"Subtitle original checksum changed"}
+        return count
+    }
+    /** Actual generated file is reopened and every normalized cue independently
+     * hashed before it may be staged for ordinary TeraBox publication. */
+    @Synchronized fun prepare(c:Context,output:NexusRegistry.Item,ids:List<String>,locations:Map<String,Long>,journal:String,encoded:Boolean){
+        val plan=plan(c,ids,locations)?:return
+        val sourcePins=JSONArray(plan.inputs.map(::pin))
+        val prior=read(file(c,output,false))
+        if(prior!=null){
+            check(prior.getString("method")==METHOD&&prior.getString("outputSha")==output.sha256&&
+                prior.getLong("outputLocation")==output.locationId&&NexusCorpusProtocol.canonical(prior.getJSONArray("inputs"))==NexusCorpusProtocol.canonical(sourcePins))
+            companions(c,output).forEach{check(admitted(c,it))}
+            return
+        }
+        val renderer=File(File(c.filesDir,if(encoded)"nexus-video-projects" else "nexus-assemblies"),"$journal.json")
+        val proof=AtomicFile(renderer).openRead().use{JSONObject(NexusEpisodeResources.readReceipt(it,"Subtitle assembly clock").toString(Charsets.UTF_8))}
+        check(proof.getString("state")=="INDEXED"&&NexusMediaOutputProof.read(proof).sha256()==output.sha256)
+        NexusEpisodeJoinReview.requireLocations(proof,ids,ids.map{locations.getValue(it)},encoded)
+        val spans=NexusEpisodeJoinReview.intervals(proof,encoded).groupBy{it.sha}
+        val rawRepeats=if(encoded)proof.optJSONArray("review_evidence")?:JSONArray()else proof.optJSONArray("exact_repeat_proofs")?:JSONArray()
+        val exact=JSONArray()
+        for(i in 0 until rawRepeats.length()){
+            val row=rawRepeats.getJSONObject(i)
+            if(row.optString("method") in setOf(NexusEpisodeProofReceipt.METHOD,"editor-retained-exact-av/1"))
+                exact.put(JSONObject(row.toString()).put("method",NexusEpisodeProofReceipt.METHOD))
+        }
+        val repeats=NexusEpisodeRetirementProof.repeats(exact)
+        val registry=NexusRegistry(c);val generated=JSONArray()
+        val title=output.displayName.substringBeforeLast('.')
+        for((key,track) in plan.inputs.groupBy{it.key}){
+            val temp=File.createTempFile("episode-subtitles-",".srt",c.cacheDir)
+            try{
+                val expected=MessageDigest.getInstance("SHA-256");var count=0L;var removed=0L
+                val requiredWitness=hashMapOf<String,Int>();val observedWitness=hashMapOf<String,Int>()
+                fun witnessKey(sha:String,cue:Cue):String{
+                    val h=MessageDigest.getInstance("SHA-256");digest(cue,h);return sha+":"+hex(h.digest())
+                }
+                temp.bufferedWriter(Charsets.UTF_8).use{writer->
+                    for(input in track){
+                        val intervals=spans.getValue(input.videoSha)
+                        verifiedRead(c,input){original->
+                            val from=Math.multiplyExact(original.from,1000L);val until=Math.multiplyExact(original.until,1000L)
+                            val mapped=withCueClock(original,intervals)
+                            if(mapped!=null){
+                                if(repeats.any{it.witness==input.videoSha&&from>=it.witnessFrom&&until<=it.witnessUntil}){
+                                    val k=witnessKey(input.videoSha,original)
+                                    observedWitness[k]=(observedWitness[k]?:0)+1
+                                }
+                                digest(mapped,expected)
+                                writer.appendLine((++count).toString())
+                                writer.appendLine(format(mapped.from)+" --> "+format(mapped.until))
+                                mapped.text.forEach{writer.appendLine(it)};writer.appendLine()
+                            }else{
+                                // Removing an A/V repeat does not automatically
+                                // remove its subtitle. Retain the same wording
+                                // AND exact cue interval in the surviving copy.
+                                val repeat=repeats.singleOrNull{it.sha==input.videoSha&&from>=it.from&&until<=it.until&&
+                                    it.until-it.from==it.witnessUntil-it.witnessFrom}
+                                    ?:throw IOException("A removed interval contains an unproven subtitle cue. Originals retained.")
+                                val a=repeat.witnessFrom+from-repeat.from;val b=repeat.witnessFrom+until-repeat.from
+                                require(a%1000L==0L&&b%1000L==0L)
+                                val k=witnessKey(repeat.witness,Cue(a/1000,b/1000,original.text))
+                                // One surviving exact cue can witness its copy
+                                // in several episodes, but not a different cue.
+                                val obligation=input.videoSha+":"+k
+                                requiredWitness[obligation]=(requiredWitness[obligation]?:0)+1
+                                removed++
+                            }
+                        }
+                    }
+                }
+                check(requiredWitness.all{(key,quantity)->(observedWitness[key.substringAfter(':')]?:0)>=quantity}){
+                    "A removed subtitle cue has no exact retained wording and clock witness; originals retained."
+                }
+                val reopened=MessageDigest.getInstance("SHA-256")
+                val observed=temp.inputStream().use{cues(it){cue->digest(cue,reopened)}}
+                val expectedDigest=hex(expected.digest())
+                check(observed==count&&hex(reopened.digest())==expectedDigest){"Generated subtitle readback differed"}
+                val name=title+(if(key=="unlabelled")"" else ".$key")+".srt"
+                val origin=NexusOriginalStore.sourceKey("episode-subtitle/1:${output.sha256}:${output.locationId}:$key:$expectedDigest")
+                val item=temp.inputStream().use{registry.ingestForPublication(it,name,MIME,KIND,"device",origin,temp.length(),null)}
+                registry.linkDerivative(item.sha256,output.sha256,"derived_from",METHOD)
+                val entry=JSONObject().put("sha",item.sha256).put("location",item.locationId).put("name",name)
+                    .put("bytes",item.length).put("cueCount",count).put("retainedDuplicateCues",removed).put("cueDigest",expectedDigest)
+                write(file(c,item,true),JSONObject().put("method",METHOD).put("outputSha",output.sha256)
+                    .put("outputLocation",output.locationId).put("browser",plan.browser).put("parent",plan.parent).put("companion",entry))
+                generated.put(entry)
+            }finally{temp.delete()}
+        }
+        write(file(c,output,false),JSONObject().put("method",METHOD).put("outputSha",output.sha256)
+            .put("outputLocation",output.locationId).put("browser",plan.browser).put("parent",plan.parent)
+            .put("inputs",sourcePins).put("companions",generated))
+    }
+    private fun receipt(c:Context,output:NexusRegistry.Item):JSONObject?=read(file(c,output,false))?.also{
+        check(it.getString("method")==METHOD&&it.getString("outputSha")==output.sha256&&it.getLong("outputLocation")==output.locationId)
+    }
+    private fun companions(c:Context,output:NexusRegistry.Item):List<NexusRegistry.Item>{
+        val row=receipt(c,output)?:return emptyList();val entries=row.getJSONArray("companions");val registry=NexusRegistry(c)
+        return (0 until entries.length()).map{i->val entry=entries.getJSONObject(i)
+            checkNotNull(registry.findLocation(entry.getLong("location"),entry.getString("sha"))).also{
+                check(it.sourceKind==KIND&&it.mime==MIME&&it.displayName==entry.getString("name")&&it.length==entry.getLong("bytes"))
+            }
+        }
+    }
+    fun admitted(c:Context,item:NexusRegistry.Item,browser:String?=null,parent:String?=null):Boolean=runCatching{
+        val own=checkNotNull(read(file(c,item,true)));val registry=NexusRegistry(c)
+        val video=checkNotNull(registry.findLocation(own.getLong("outputLocation"),own.getString("outputSha")))
+        val all=checkNotNull(receipt(c,video))
+        val entry=own.getJSONObject("companion")
+        check(own.getString("method")==METHOD&&own.getString("browser")==all.getString("browser")&&own.getString("parent")==all.getString("parent"))
+        check((browser==null||browser==own.getString("browser"))&&(parent==null||parent==own.getString("parent")))
+        check(entry.getString("sha")==item.sha256&&entry.getLong("location")==item.locationId&&entry.getString("name")==item.displayName&&
+            entry.getLong("bytes")==item.length&&item.sourceKind==KIND&&item.mime==MIME)
+        val list=all.getJSONArray("companions")
+        check((0 until list.length()).count{NexusCorpusProtocol.canonical(list.getJSONObject(it))==NexusCorpusProtocol.canonical(entry)}==1)
+        true
+    }.getOrDefault(false)
+    fun publish(c:Context,output:NexusRegistry.Item,folder:NexusPhoneUpload.Folder,stop:()->Boolean){
+        for(item in companions(c,output)){
+            check(admitted(c,item,folder.browser,folder.path))
+            val old=NduCloudQueue(c).use{it.phonePublication(NexusLibraryProvider.uriFor(c,item.sha256).toString(),folder.upload,item.displayName,folder.id)}
+            if(old!=null&&old.receiptValid&&old.sha256==item.sha256&&old.size==item.length)continue
+            val edition=NexusPhoneUpload.edition(c,NexusLibraryProvider.uriForItem(c,item))
+            NexusPhoneUpload.prepare(c,folder,edition,stop){_,_->}
+        }
+    }
+    fun verified(c:Context,output:NexusRegistry.Item,dest:NexusEpisodePublication.Destination):Boolean=runCatching{
+        companions(c,output).all{item->
+            val row=NduCloudQueue(c).use{it.phonePublication(NexusLibraryProvider.uriFor(c,item.sha256).toString(),
+                checkNotNull(dest.upload),item.displayName,checkNotNull(dest.folderId))}
+            admitted(c,item,dest.browser,dest.parent)&&row!=null&&row.state=="VERIFIED"&&row.receiptValid&&row.sha256==item.sha256&&row.size==item.length
+        }
+    }.getOrDefault(false)
+    fun verifyRemote(c:Context,output:NexusRegistry.Item,stop:()->Boolean):Boolean=runCatching{
+        val dest=NexusEpisodePublication.read(c,output)?:return@runCatching companions(c,output).isEmpty()
+        if(!verified(c,output,dest))return@runCatching false
+        val registry=NexusRegistry(c)
+        companions(c,output).all{item->
+            val publication=NduCloudQueue(c).use{it.phonePublication(NexusLibraryProvider.uriFor(c,item.sha256).toString(),
+                checkNotNull(dest.upload),item.displayName,checkNotNull(dest.folderId))}?:return@all false
+            val remote=registry.remote(dest.browser,publication.fsId?:return@all false)?:return@all false
+            remote.account==dest.browser&&remote.sha256==item.sha256&&remote.length==item.length&&
+                remote.path==NexusCloudOperations.target(dest.parent,item.displayName)&&
+                NexusDownloadV11Publication.verify(c,NexusDownloadV11Contract.Receipt(remote.account,remote.path,
+                    remote.fsId,remote.length,remote.sha256,remote.md5),stop)
+        }
+    }.getOrDefault(false)
+    fun covers(c:Context,output:NexusRegistry.Item,browser:String,path:String):Boolean{
+        val rows=FgVideoSubtitles.assemblyCompanions(c,browser,path)
+        if(rows.isEmpty())return true
+        val saved=receipt(c,output)?:return false
+        val pins=saved.getJSONArray("inputs")
+        val selected=(0 until pins.length()).map{pins.getJSONObject(it)}.filter{it.getString("scope")==browser&&it.getString("videoPath")==path}
+        if(selected.size!=rows.size)return false
+        return rows.all{row->selected.count{p->p.getString("path")==row.path&&p.getString("id")==row.objectId&&
+            p.getLong("size")==row.size&&p.getLong("modified")==row.modified&&p.getString("md5")==row.checksum}==1}
+    }
+}

@@ -646,7 +646,14 @@ internal fun NexusDeviceFolders(
                     showPath(trail?.child(row.id,row.name))
                     return
                 }
-                row.imageKey?.let{gallerySelection=it;return}
+                row.imageKey?.let{imageKey->
+                    if(NexusCardMarker.possible(row.resolved,row.name)){
+                        val ticket=handoff.begin()
+                        fun current()=handoff.accepts(ticket)&&stillHere()&&!selectionState.active&&gallerySelection==null
+                        NexusCardOpen.openIfCard(activity,row.uri,row.name,Runnable{if(current())gallerySelection=imageKey},::current)
+                    }else gallerySelection=imageKey
+                    return
+                }
                 val kind=row.resolved.substringBefore('/')
                 if(kind!="video"&&kind!="audio"){onOpen(row.uri,row.resolved,row.name,-1);return}
                 if(opening)return

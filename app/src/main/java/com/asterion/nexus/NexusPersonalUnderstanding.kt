@@ -445,6 +445,12 @@ internal object NexusPersonalUnderstanding {
     }
     private fun revision(db:SQLiteDatabase)=db.rawQuery("SELECT revision FROM state",null).use{it.moveToFirst();it.getLong(0)}
     fun revision(c:Context)=read(c,::revision)
+    /** Numeric forecast support changes only on genuine owner rating
+     * events, not descriptor reconciliation or previous predictions. */
+    fun genuineRatingRevision(c:Context):Long=read(c){db->
+        db.rawQuery("SELECT COALESCE(MAX(revision),0) FROM events WHERE kind='rating'",null).use{q->if(q.moveToFirst())q.getLong(0)else 0L}
+    }
+
     private fun last(db:SQLiteDatabase,id:String):Work?=db.rawQuery("SELECT descriptor FROM works WHERE id=?",arrayOf(id)).use{
         if(it.moveToFirst())work(JSONObject(it.getString(0)))else null
     }

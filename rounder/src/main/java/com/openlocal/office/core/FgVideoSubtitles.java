@@ -45,7 +45,7 @@ public final class FgVideoSubtitles {
      * has not been carried into its new timeline. Unlike ordinary playback,
      * this checks the full potential companion extension set, not just
      * currently decodable labels. An incomplete catalogue is not a negative. */
-    public static boolean unresolvedAssemblyCompanions(Context context,String scope,String path)throws java.io.IOException{
+    public static List<FgTeraboxSearchIndex.HomeMedia> assemblyCompanions(Context context,String scope,String path)throws java.io.IOException{
         int slash=path.lastIndexOf('/');
         String name=path.substring(slash+1);
         int dot=name.lastIndexOf('.');
@@ -55,10 +55,24 @@ public final class FgVideoSubtitles {
         try(var index=new FgTeraboxSearchIndex(context,client,scope,null)){
             if(index.retainedDirectoryPage(directory,"",1,0)==null)
                 throw new java.io.IOException("Companion inventory has not been reconciled");
-            boolean potential=!index.subtitleSiblings(directory,stem).isEmpty();
+            var potential=index.subtitleSiblings(directory,stem);
             client.requireScope(scope);
             return potential;
         }
+    }
+    public static boolean unresolvedAssemblyCompanions(Context context,String scope,String path)throws java.io.IOException{
+        return !assemblyCompanions(context,scope,path).isEmpty();
+    }
+    /** Stable output qualifier for a plain SubRip track. A different or
+     * unknown format, alternate filename token or duplicate language is not
+     * interpreted as an equivalent track. */
+    public static String assemblySrtKey(String videoPath,String candidate){
+        String name=videoPath.substring(videoPath.lastIndexOf('/')+1);
+        int dot=name.lastIndexOf('.');
+        if(dot<=0)return null;
+        Label l=label(name.substring(0,dot),candidate);
+        if(l==null||!"application/x-subrip".equals(l.mime()))return null;
+        return l.title().contains("OVEST")?"ovest":l.language()==null?"unlabelled":l.language();
     }
 
     public static List<MediaItem.SubtitleConfiguration> discover(Context context,Uri video){

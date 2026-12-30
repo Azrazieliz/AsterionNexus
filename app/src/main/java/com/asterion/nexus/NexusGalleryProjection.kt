@@ -37,7 +37,7 @@ internal data class NexusGalleryFilter(val terms:List<NexusGalleryTerm> = emptyL
         fun test(t:NexusGalleryTerm,subject:Set<String>?=null)=when(t.kind){
             "series"->t.id in facts.series
             "character"->t.id in facts.characters
-            "tag"->t.id in (subject?:facts.tags)
+            "tag"->t.id in (if(subject!=null&&t.id in facts.subjectAttributeTags)subject else facts.tags)
             else->false
         }
         fun accepts(subject:Set<String>?):Boolean {
@@ -46,7 +46,7 @@ internal data class NexusGalleryFilter(val terms:List<NexusGalleryTerm> = emptyL
                 terms.filter{it.condition==NexusGalleryCondition.NOT}.none{test(it,subject)}&&
                 (alternatives.isEmpty()||alternatives.any{test(it,subject)})
         }
-        if(!sameSubject||terms.none{it.kind=="tag"})return accepts(null)
+        if(!sameSubject||terms.none{it.kind=="tag"&&it.id in facts.subjectAttributeTags})return accepts(null)
         // Multiple character requirements remain whole-image requirements.
         // If a specific character was selected, however, the same-subject
         // trait conjunction has to be witnessed on a selected character.
@@ -186,7 +186,7 @@ internal object NexusGalleryProjection {
             }else{append(ch);cursor++}
         }
     }
-    private fun shuffle(seed:Long,path:String)=MessageDigest.getInstance("SHA-256").digest("$seed\n$path".toByteArray()).joinToString(""){"%02x".format(it.toInt()and 255)}
+    internal fun shuffle(seed:Long,path:String)=MessageDigest.getInstance("SHA-256").digest("$seed\n$path".toByteArray()).joinToString(""){"%02x".format(it.toInt()and 255)}
     private fun rating(c:Context,row:FgTeraboxSearchIndex.HomeMedia,bound:com.ailm.android.runtime.NexusArtworkCatalogStore.StoredSelection?):Int? {
         val md5=row.checksum?.takeIf{it.matches(Regex("[a-f0-9]{32}"))}.orEmpty()
         val id=row.objectId.toLongOrNull()?.takeIf{it>0&&row.size>0}?:return null
@@ -282,7 +282,7 @@ internal object NexusGalleryProjection {
                                 }
                             }
                             val score=if(!folder&&order.startsWith("Rating"))rating(c,row,artwork)else null
-                            val sort=when(order){"Random"->shuffle(seed,row.objectId.ifBlank{row.path});"Name A–Z","Name Z–A"->naturalKey(row.name);else->row.path}
+                            val sort=when(order){"Random"->shuffle(seed,row.objectId.takeIf{it.toLongOrNull()?.let{n->n>0L}==true}?:row.path);"Name A–Z","Name Z–A"->naturalKey(row.name);else->row.path}
                             db.execSQL("INSERT INTO rows VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",arrayOf(row.path,row.name,row.kind,row.size,row.modified,row.objectId,row.parent,row.page,row.checksum,if(folder)1 else 0,sort,score))
                         }
                         db.setTransactionSuccessful()

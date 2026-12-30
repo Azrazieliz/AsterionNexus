@@ -259,6 +259,24 @@ internal fun NexusGalleryDialog(
         while(owner is android.content.ContextWrapper&&owner !is Activity)owner=owner.baseContext
         owner as? Activity
     }
+    // A settled card reached by swiping is an explicitly viewed original,
+    // not an offscreen tile. Inspect it once per visit and leave the exact
+    // image sequence composed under the native character viewer.
+    var cardChecked by remember(current?.key,current?.uri){mutableStateOf(false)}
+    val cardLifetime=remember{java.util.concurrent.atomic.AtomicBoolean(true)}
+    DisposableEffect(cardLifetime){onDispose{cardLifetime.set(false)}}
+    LaunchedEffect(current?.key,current?.uri,scrolling,metadataKey){
+        val slot=current?:return@LaunchedEffect
+        val owner=activity?:return@LaunchedEffect
+        if(scrolling||metadataKey!=null||cardChecked||slot.key==initialKey||
+            !NexusCardMarker.possible(slot.mime,slot.title))return@LaunchedEffect
+        kotlinx.coroutines.delay(300L) // Skip fast scroll-through, never inspect an offscreen item.
+        fun currentCard()=cardLifetime.get()&&!scrolling&&metadataKey==null&&selectedKey==slot.key&&sameSlot(latestTarget,slot)
+        if(currentCard()){
+            cardChecked=true
+            NexusCardOpen.openIfCard(owner,slot.uri,slot.title,Runnable{},::currentCard)
+        }
+    }
     val latestItems by rememberUpdatedState(items)
     val inspected=metadataKey?.let{wanted->items.firstOrNull{it.key==wanted}}?.let(::admitted)?.takeIf{witness(it)==metadataUri}
     LaunchedEffect(metadataKey,metadataUri,inspected,current,target.key){

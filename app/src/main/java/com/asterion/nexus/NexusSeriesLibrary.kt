@@ -55,6 +55,8 @@ import kotlinx.coroutines.runInterruptible
     var snapshotFailed by remember(account,path){mutableStateOf(false)}
     var snapshotBuilding by remember(account,path){mutableStateOf(true)}
     var selectedPhoto by rememberSaveable(account,path,seriesId,characterId){mutableStateOf<String?>(null)}
+    val cardHandoff=remember(account,path,seriesId,characterId){NexusHomeHandoff()}
+    DisposableEffect(cardHandoff){onDispose{cardHandoff.cancel()}}
     val latestSnapshot by rememberUpdatedState(snapshot)
     val viewing by rememberUpdatedState(selectedPhoto!=null)
     DisposableEffect(account,path,filterDraft,filenameQuery){
@@ -184,7 +186,16 @@ import kotlinx.coroutines.runInterruptible
                 val uri=remember(original){original.uri()}
                 val bitmap=seriesPreview(activity,uri)
                 Column(Modifier.fillMaxWidth().combinedClickable(
-                    onClickLabel="Open original",onClick={selectedPhoto=galleryWitness(uri.toString())})){
+                    onClickLabel="Open original",onClick={
+                        cardHandoff.cancel()
+                        val selected=galleryWitness(uri.toString())
+                        if(NexusCardMarker.possible("image/*",original.name)){
+                            val ticket=cardHandoff.begin()
+                            val issuedSnapshot=snapshot
+                            fun current()=cardHandoff.accepts(ticket)&&snapshot==issuedSnapshot&&selectedPhoto==null
+                            NexusCardOpen.openIfCard(activity,uri,original.name,Runnable{if(current())selectedPhoto=selected},::current)
+                        }else selectedPhoto=selected
+                    })){
                     Box(Modifier.fillMaxWidth().aspectRatio(.85f),contentAlignment=Alignment.Center){
                         if(bitmap!=null)Image(bitmap.asImageBitmap(),original.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
                         else Text("Preview pending",style=MaterialTheme.typography.labelSmall)

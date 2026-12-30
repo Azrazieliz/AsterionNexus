@@ -41,6 +41,7 @@ final class NexusGltfBundle {
     static byte[] model(byte[] input,NexusGltfEmbedded.Resource resources,byte[] motion)throws IOException{
         if(NexusMmdPreview.recognizes(input))return NexusMmdPreview.asGlb(input,resources,motion);
         if(motion!=null)throw new IOException("VMD motion can only be applied to an MMD model");
+        if(NexusObjGltf.recognizes(input))return NexusObjGltf.asGlb(input,resources);
         return NexusGltfEmbedded.asGlb(input,resources);
     }
     static byte[] normalize(byte[] input)throws IOException{return normalize(input,null);}
@@ -81,7 +82,7 @@ final class NexusGltfBundle {
                 }
                 files.put(name,out.toByteArray());
                 String lower=name.toLowerCase(Locale.ROOT);
-                if(lower.endsWith(".gltf")||lower.endsWith(".glb")||lower.endsWith(".pmx")||lower.endsWith(".pmd")){
+                if(lower.endsWith(".gltf")||lower.endsWith(".glb")||lower.endsWith(".pmx")||lower.endsWith(".pmd")||lower.endsWith(".obj")){
                     if(model!=null)throw new IOException("Package must contain exactly one model");
                     model=name;
                 }

@@ -24,18 +24,17 @@ import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import kotlinx.coroutines.*
 import org.json.JSONObject
 
-/** Operational metadata/text search, separate from native semantic recognition.
+/** Operational filename/metadata search, separate from native semantic recognition.
  * Every source owns its cursor and its failure; private results never enter
  * the public search engine or its saved discovery seeds. */
 internal object NexusFederationPolicy {
-    val choices=listOf("All sources","Registered originals","Book text","Device folders","TeraBox")
+    val choices=listOf("All sources","Registered originals","Device folders","TeraBox")
     /** Limit the query *before* creating indexes. A hidden source must
      * not scan its catalogue or contact its provider to answer a search. */
     fun folderKey(tree:String,epoch:String)=NexusOriginalStore.sourceKey("library-tree:"+tree.length+":"+tree+":"+epoch)
     data class Routes(private val selected:String,private val scope:String?){
         private val all=selected=="All sources" && scope==null
         val registered=all||selected=="Registered originals"&&scope==null
-        val text=all||selected=="Book text"&&scope==null
         val device=all||selected=="Device folders"
         val terabox=all||selected=="TeraBox"
         fun permits(account:String)=terabox&&(scope==null||scope==account)
@@ -154,8 +153,7 @@ private class LibraryOpening(private val tasks:CoroutineScope){
 }
 
 /** Never let a matching digest silently replace a chosen name, owner or
- * location. Book text is private; its result previews cannot fetch cloud
- * originals just because a matching location is in the Registry. */
+ * location. Result previews cannot fetch cloud originals simply because a matching location is in the Registry. */
 private fun currentRegistered(context:Context,item:NexusRegistry.Item):NexusRegistry.Item? =
     NexusRegistry(context).findLocation(item.locationId,item.sha256)
         ?.takeIf{it.registeredSelectionKey()==item.registeredSelectionKey()}
@@ -464,31 +462,7 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
             } to NexusFederationPolicy.nextOffset(offset,items.size,items.size==64)
         }
     }
-    val texts:NexusLocalSearchPages<LibraryHit>?=remember(query,order,metadata,routes.text){
-        if(!routes.text)return@remember null
-        NexusLocalSearchPages(tasks,{NexusBookIndex(context).searchViewStamp()},LibraryHit::key){offset->
-            val matches=NexusBookIndex(context).searchPage(query,offset,64,order,metadata.name,metadata.minimum,metadata.maximum)
-            val registry=NexusRegistry(context)
-            matches.mapNotNull{hit->hit.displayedItem(registry)?.let{item->
-                LibraryHit("text:"+item.locationId+":"+hit.sha256+":"+hit.chapter,item.displayName,item.mime,item.length,0,
-                    (if(hit.boundary)"Text sections "+(hit.chapter+1)+"–"+(hit.chapter+2)
-                     else "Chapter "+(hit.chapter+1))+" · "+hit.excerpt,sortTie="text:"+hit.sha256+":"+hit.chapter.toString().padStart(10,'0'),
-                    localPreview={registeredPreview(context,item)}){
-                    runInterruptible(Dispatchers.IO){
-                        val selected=currentRegistered(context,item)
-                        check(selected!=null && selected.sha256==hit.sha256){"Selected original unavailable"}
-                        check(NexusBookIndex(context).resolveHit(hit.sha256,hit.chapter,query)?.crossesSection()==hit.boundary){
-                            "Indexed match changed; refresh the results"
-                        }
-                        check(currentRegistered(context,item)!=null){"Selected original unavailable"}
-                    }
-                    NexusFileOpen.openIndexedMatch(activity,item,hit,query)
-                }
-            }} to NexusFederationPolicy.nextOffset(offset,matches.size,matches.size==64)
-        }
-    }
     DisposableEffect(local){local?.page();onDispose{local?.close()}}
-    DisposableEffect(texts){texts?.page();onDispose{texts?.close()}}
     val devices=remember(roots,query,order,metadata){roots.map{(root,epoch)->DeviceSearchPages(context,root,epoch,query,order,metadata,
         {u,m,n,p->open(u,m,n,p)},{r,i,n->folder(r,i,n,null,epoch)})}}
     DisposableEffect(devices){devices.forEach{it.page()};onDispose{devices.forEach{it.close()}}}
@@ -530,8 +504,6 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
     val frontiers=buildList{
         if(local!=null)add(SearchFrontier("registry","Registered originals","Registered originals",local.rows,local.next!=null,
             local.busy,false,local.problem,{local.page()},local::retry,local.orderedPage(),local.retryOnly,local::refresh))
-        if(texts!=null)add(SearchFrontier("text","Book text","Book text",texts.rows,texts.next!=null,
-            texts.busy,false,texts.problem,{texts.page()},texts::retry,texts.orderedPage(),texts.retryOnly,texts::refresh))
         visibleDevices.forEach{d->add(SearchFrontier("device:"+d.root,"Device folders",d.label,d.rows,d.next!=null,
             d.busy,d.building,d.problem,{d.page()},{d.refresh()}))}
         clouds.forEachIndexed{index,c->

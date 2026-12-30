@@ -624,6 +624,7 @@ internal fun NexusCloudMediaPane(
         }
     }
 
+    var gallerySelection by rememberSaveable{mutableStateOf<String?>(null)}
     LaunchedEffect(directory) { loadPages(initial = true) }
 
     // Apply positively committed library deltas to an already open folder.
@@ -649,8 +650,8 @@ internal fun NexusCloudMediaPane(
             }
         }
     }
-    LaunchedEffect(directory,retainedChange,directory.busy){
-        if(!directory.busy&&retainedChange!=consumedRetainedChange&&selectedIds.any{directory.hasPage(it,1)}){
+    LaunchedEffect(directory,retainedChange,directory.busy,gallerySelection){
+        if(gallerySelection==null&&!directory.busy&&retainedChange!=consumedRetainedChange&&selectedIds.any{directory.hasPage(it,1)}){
             consumedRetainedChange=retainedChange
             if(directory.errors.isEmpty()&&directory.refreshErrors.isEmpty())loadPages(initial=true)
         }
@@ -723,8 +724,8 @@ internal fun NexusCloudMediaPane(
         }
         appliedRenewals=currentRenewals
     }
-    LaunchedEffect(directory,busy,refreshAfterAction){
-        if(refreshAfterAction&&!directory.busy){
+    LaunchedEffect(directory,busy,refreshAfterAction,gallerySelection){
+        if(gallerySelection==null&&refreshAfterAction&&!directory.busy){
             refreshAfterAction=false
             requestMore(refresh=true)
         }
@@ -741,7 +742,6 @@ internal fun NexusCloudMediaPane(
             more()
         }
     }
-    var gallerySelection by rememberSaveable{mutableStateOf<String?>(null)}
     val selectionState=rememberFolderSelection(org.json.JSONArray(listOf("cloud",directoryKey,accountScope,query,viewFilter)).toString())
     var selectedKeys by selectionState
     var selectionQuery by rememberSaveable{mutableStateOf(query)}
@@ -811,7 +811,15 @@ internal fun NexusCloudMediaPane(
         handoff.cancel()
         failedQueue=null
         if(item.mime.startsWith("image/")){
-            gallerySelection=galleryWitness(item.version)
+            if(NexusCardMarker.possible(item.mime,item.name)){
+                // Only an explicitly opened original is inspected; tile
+                // rendering continues using persistent local previews.
+                val ticket=handoff.begin()
+                fun current()=handoff.accepts(ticket)&&sameRow(item)&&!selectionState.active&&gallerySelection==null
+                NexusCardOpen.openIfCard(activity,item.uri,item.name,Runnable{
+                    if(current())gallerySelection=galleryWitness(item.version)
+                },::current)
+            }else gallerySelection=galleryWitness(item.version)
         }else if(item.mime.startsWith("video/")||item.mime.startsWith("audio/")){
             // Freeze the ordered rows and the matching page cursor together,
             // then perform potentially thousands of URI conversions off UI.
@@ -1221,7 +1229,9 @@ internal fun NexusCloudMediaPane(
                 Row(Modifier.padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically){
                     Text(if(failed)"Sort pending: folder read incomplete" else "Ordering folder · ${directory.cachedRows} entries read",
                         Modifier.weight(1f),fontSize=12.sp,color=NexusVisual.text)
-                    TextButton(onClick={viewOrder="Folder order"}){Text("Cancel sort")}
+                    TextButton(onClick={if(viewOrder=="Folder order")filterDraft=NexusGalleryFilter().encode() else viewOrder="Folder order"}){
+                        Text(if(viewOrder=="Folder order")"Clear filter" else "Cancel sort")
+                    }
                 }
             }
         }
@@ -1258,7 +1268,7 @@ internal fun NexusCloudMediaPane(
                             Text("Sort folder",Modifier.padding(horizontal=12.dp,vertical=6.dp),color=NexusVisual.muted,fontSize=11.sp)
                             NexusGalleryProjection.orders.forEach{order->
                                 DropdownMenuItem(text={Text(order)},trailingIcon=if(order==viewOrder){{NexusActionMark("Review",NexusVisual.silver,18)}}else null,
-                                    onClick={if(order=="Random"&&(viewOrder!=order||shuffleSeed==0L))shuffleSeed=java.security.SecureRandom().nextLong();viewOrder=order;mediaMenu=false})
+                                    onClick={if(order=="Random"&&shuffleSeed==0L)shuffleSeed=java.security.SecureRandom().nextLong();viewOrder=order;mediaMenu=false})
                             }
                             if(viewOrder=="Random")DropdownMenuItem(text={Text("Refresh shuffle")},onClick={shuffleSeed=java.security.SecureRandom().nextLong();mediaMenu=false})
                             if(directory.files.any{it.mime.startsWith("image/")}||path.split('/').any{it.equals("Artwork",true)||it.equals("Artworks",true)})

@@ -49,21 +49,19 @@ public final class NexusSearchActivity extends Activity {
         final String type,title,detail,source,id,mime;
         final long size;
         final NexusRegistry.Item selected;
-        final NexusBookIndex.Hit match;
-        final String textQuery;
         final Source sourceChoice;
         Result(String type,String title,String detail,String source,String id,String mime,long size){
-            this(type,title,detail,source,id,mime,size,null,null,null);
+            this(type,title,detail,source,id,mime,size,null,null);
         }
         Result(String type,String title,String detail,String source,String id,String mime,long size,
-                NexusRegistry.Item selected,NexusBookIndex.Hit match,String textQuery){
-            this(type,title,detail,source,id,mime,size,selected,match,textQuery,null);
+                NexusRegistry.Item selected){
+            this(type,title,detail,source,id,mime,size,selected,null);
         }
         Result(String type,String title,String detail,String source,String id,String mime,long size,
-                NexusRegistry.Item selected,NexusBookIndex.Hit match,String textQuery,Source choice){
+                NexusRegistry.Item selected,Source choice){
             this.type=type;this.title=title;this.detail=detail;this.source=source;
             this.id=id;this.mime=mime;this.size=size;
-            this.selected=selected;this.match=match;this.textQuery=textQuery;
+            this.selected=selected;
             sourceChoice=choice;
         }
     }
@@ -97,7 +95,7 @@ public final class NexusSearchActivity extends Activity {
         NexusViewRoles.install(this,scroll);
         root.addView(text("Search",23,true),spaced(12));
         term=new EditText(this);term.setSingleLine(true);term.setTextColor(PRIMARY);
-        term.setHintTextColor(SECONDARY);term.setHint("Title, artist or original source");
+        term.setHintTextColor(SECONDARY);term.setHint("File name");
         term.setBackground(panel());term.setMinHeight(dp(54));
         term.setPadding(dp(16),dp(12),dp(16),dp(12));root.addView(term,spaced(22));
         online=new CheckBox(this);
@@ -179,7 +177,7 @@ public final class NexusSearchActivity extends Activity {
                 ArrayList<Result> found=new ArrayList<>();
                 for(NexusRegistry.Item item:rows)found.add(new Result("local",item.displayName,
                     item.mime+" · "+item.length/1024+" KiB","Local",item.sha256,
-                    item.mime,item.length,item,null,null));
+                    item.mime,item.length,item));
                 runOnUiThread(()->accept(requestId,"Local",found,null));
             }catch(Exception e){runOnUiThread(()->accept(requestId,"Local",
                 Collections.emptyList(),e.getClass().getSimpleName()));}
@@ -199,22 +197,6 @@ public final class NexusSearchActivity extends Activity {
                 }
                 runOnUiThread(()->accept(requestId,"Core",found,null));
             }catch(Exception e){runOnUiThread(()->accept(requestId,"Core",
-                Collections.emptyList(),e.getClass().getSimpleName()));}
-        });
-        worker.submit(()->{
-            try{
-                List<NexusBookIndex.Hit> hits=new NexusBookIndex(this).search(query,100);
-                ArrayList<Result> found=new ArrayList<>();
-                for(NexusBookIndex.Hit hit:hits){
-                    NexusRegistry.Item source=hit.displayedItem(new NexusRegistry(this));
-                    if(source==null)continue;
-                    found.add(new Result("book",source.displayName,
-                        "Inside book · "+(hit.boundary?"sections "+(hit.chapter+1)+"–"+(hit.chapter+2):
-                            "chapter "+(hit.chapter+1))+" · "+hit.excerpt,
-                        "Private text",hit.sha256,source.mime,source.length,source,hit,query));
-                }
-                runOnUiThread(()->accept(requestId,"Text",found,null));
-            }catch(Exception e){runOnUiThread(()->accept(requestId,"Text",
                 Collections.emptyList(),e.getClass().getSimpleName()));}
         });
         if(cloud.configured()){
@@ -271,7 +253,7 @@ public final class NexusSearchActivity extends Activity {
                 found.add(new Result(object.optBoolean("folder")?"saf-folder":"saf",
                     object.optString("name","File"),
                     object.optString("searchPath",""),label.getTitle()+" · "+label.getKey(),
-                    uri,mime,object.optLong("size",-1),null,null,null,
+                    uri,mime,object.optLong("size",-1),null,
                     new Source(tree,epoch,object.optLong("modified",0))));
             }
             safMatches.put(root,found);
@@ -308,7 +290,6 @@ public final class NexusSearchActivity extends Activity {
         groups.put(source,items);
         render();
         String state="Local "+groups.getOrDefault("Local",Collections.emptyList()).size()+
-            " · Text "+groups.getOrDefault("Text",Collections.emptyList()).size()+
             " · Core "+groups.getOrDefault("Core",Collections.emptyList()).size()+
             " · Folders "+groups.getOrDefault("Folders",Collections.emptyList()).size()+
             " · Cloud "+groups.getOrDefault("Cloud",Collections.emptyList()).size()+
@@ -317,7 +298,7 @@ public final class NexusSearchActivity extends Activity {
     }
     private void render(){
         results.removeAllViews();
-        for(String source:new String[]{"Local","Text","Core","Folders","Cloud","Online"}){
+        for(String source:new String[]{"Local","Core","Folders","Cloud","Online"}){
             if(!groups.containsKey(source))continue;
             List<Result> items=groups.get(source);
             results.addView(text(source+" · "+items.size(),18,true),spaced(18));
@@ -371,9 +352,6 @@ public final class NexusSearchActivity extends Activity {
     private void open(Result r){
         if(opening!=null)opening.cancel();
         try{
-            if("book".equals(r.type)){
-                NexusFileOpen.openIndexedMatch(this,r.selected,r.match,r.textQuery);return;
-            }
             if("core".equals(r.type)){
                 NexusFileOpen.open(this,Uri.parse(r.id),"image/*",r.title);
                 return;

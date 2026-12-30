@@ -568,9 +568,36 @@ public final class FgDerivedPreviewCache {
             return image;
         },quick);
     }
+    /** Local dimensions alone identify old-policy saturation. Smaller
+     * dimensions are not presumed poor: the source itself can be small.
+     * The old decoder rounded scaled edges down, hence one-row/column
+     * quantisation allowance at the historical 1.8M pixel boundary. */
+    private static boolean legacyResolutionBoundary(int w,int h){
+        long pixels=(long)w*h;
+        return w>0&&h>0&&Math.max(w,h)<=1440&&pixels<=1800000L&&
+            (Math.max(w,h)>=1439||pixels>=1800000L-w-h-1L);
+    }
+    public static boolean legacyResolutionCandidate(Context context,String identity)throws Exception{
+        Boolean candidate=resolve(context,identity,null,entry->{
+            if(entry.expires!=0)return false;
+            BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;
+            BitmapFactory.decodeFile(entry.file.getAbsolutePath(),bounds);
+            return legacyResolutionBoundary(bounds.outWidth,bounds.outHeight);
+        },false);
+        return Boolean.TRUE.equals(candidate);
+    }
+    /** Background-only quality migration. A source-limited decode is a
+     * successful assessment, not an excuse to retry or replace the prior
+     * preview. No foreground or server-thumbnail input enters this path. */
+    public static Bitmap improveResolution(Context context,String identity,Generator generator)throws Exception{
+        return regenerate(context,identity,generator,true);
+    }
     /** Explicit recovery is restricted to this derived identity. Retain the
      * prior preview until the replacement has been generated and reopened. */
     public static Bitmap regenerate(Context context,String identity,Generator generator)throws Exception{
+        return regenerate(context,identity,generator,false);
+    }
+    private static Bitmap regenerate(Context context,String identity,Generator generator,boolean onlyBigger)throws Exception{
         if(generator==null)throw new IllegalArgumentException("Original decoder required");
         String hash=key(identity),memoryKey=root(context).getAbsolutePath()+":"+hash;
         int shard=shard(hash);
@@ -579,6 +606,7 @@ public final class FgDerivedPreviewCache {
         ReentrantLock generationLock=generators.computeIfAbsent(generationFile.getAbsolutePath(),
             ignored->new ReentrantLock(true));
         return underFileLock(generationLock,generationFile,()->{
+            if(onlyBigger&&!legacyResolutionCandidate(context,identity))return loadCached(context,identity);
             if(directory.getUsableSpace()<freeReserve(directory)+MAX_ENCODED)
                 reclaimFreeSpace(context,shard);
             requireCapacity(directory);
@@ -594,6 +622,25 @@ public final class FgDerivedPreviewCache {
                 if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Preview restoration cancelled");
                 return underFileLock(locks[shard],new File(directory,"cache.lock"),()->{
                     Entry prior=findOrMigrate(context,directory,hash);
+                    if(onlyBigger&&prior!=null&&prior.expires==0){
+                        BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;
+                        BitmapFactory.decodeFile(prior.file.getAbsolutePath(),bounds);
+                        int w=bounds.outWidth,h=bounds.outHeight,nw=pixels.getWidth(),nh=pixels.getHeight();
+                        // A larger unrelated crop or aspect ratio is not a
+                        // resolution improvement. One pixel of source-aspect
+                        // rounding is allowed on both legacy and new scales.
+                        boolean larger=produced.durable&&w>0&&h>0&&nw>=w&&nh>=h&&
+                            (long)nw*nh>(long)w*h&&Math.abs((long)nw*h-(long)nh*w)<=
+                                (long)nw+nh+w+h;
+                        if(!larger){
+                            Bitmap retained=BitmapFactory.decodeFile(prior.file.getAbsolutePath());
+                            if(retained==null)throw new IOException("Retained durable preview cannot be reopened");
+                            memory.put(memoryKey,new Memory(retained,0));
+                            return retained;
+                        }
+                    }
+                    if(onlyBigger&&(prior==null||prior.expires!=0||!produced.durable))
+                        throw new IOException("Current durable preview changed during resolution assessment");
                     if(prior!=null&&prior.expires==0&&!produced.durable){
                         Bitmap retained=BitmapFactory.decodeFile(prior.file.getAbsolutePath());
                         if(retained==null)throw new IOException("Retained durable preview cannot be reopened");

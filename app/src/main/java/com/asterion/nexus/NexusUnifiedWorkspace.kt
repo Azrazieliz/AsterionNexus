@@ -681,7 +681,8 @@ private fun NexusPrivateSearch(
     // Editing the term discards stale hits, not the owner's chosen scope.
     var searchGroup by rememberSaveable{mutableStateOf("All sources")}
     var searchScope by rememberSaveable{mutableStateOf<String?>(null)}
-    fun chooseSource(group:String,scope:String?){searchGroup=group;searchScope=scope}
+    LaunchedEffect(searchGroup){if(searchGroup !in NexusFederationPolicy.choices){searchGroup="All sources";searchScope=null}}
+    fun chooseSource(group:String,scope:String?){if(group in NexusFederationPolicy.choices){searchGroup=group;searchScope=scope}}
     val panels=rememberSaveableStateHolder()
     androidx.activity.compose.BackHandler(visual){visual=false}
     var draft by rememberSaveable{mutableStateOf("")}
@@ -730,7 +731,7 @@ private fun NexusPrivateSearch(
             AssistChip(onClick={focus.clearFocus();onCoreRoute("Core:SemanticSearch")},label={Text("Descriptions")})
         }
         OutlinedTextField(value=draft,onValueChange={edit(it)},
-            placeholder={Text("File names and book text")},singleLine=true,isError=invalid,
+            placeholder={Text("File names")},singleLine=true,isError=invalid,
             modifier=Modifier.fillMaxWidth().padding(horizontal=6.dp,vertical=2.dp),
             keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),
             keyboardActions=KeyboardActions(onSearch={submit()}),

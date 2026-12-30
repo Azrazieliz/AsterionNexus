@@ -218,23 +218,9 @@ internal object NexusEpisodeFallback {
      * the worker thread and the codec keeps its own lease while draining. */
     fun assemble(context:Context,title:String,ids:List<String>,locations:Map<String,Long>,
                  progress:NexusEpisodeAssembly.ProgressListener,onJournal:(String)->Unit,onPercent:(Int)->Unit):NexusRegistry.Item{
-        // The current MP4 remux/transcode pipeline does not yet carry
-        // external subtitle clocks into the output. Do not silently publish
-        // an assembled episode which drops those distinct companion works.
-        val registry=NexusRegistry(context)
-        ids.forEach { sha->
-            val location=locations[sha]?:0L
-            val remote=registry.findLocation(location,sha)?.let(registry::exactVerifiedCloudLocation)
-            if(remote!=null){
-                val companions=try{
-                    com.openlocal.office.core.FgVideoSubtitles.unresolvedAssemblyCompanions(context,remote.account,remote.path)
-                }catch(failure:java.io.IOException){
-                    if(Thread.currentThread().isInterrupted)throw failure
-                    throw ProfileReviewRequired("Subtitle inventory is not yet reconciled; original episodes retained.")
-                }
-                if(companions)throw ProfileReviewRequired("External subtitle timeline preservation is not available for this assembly; original episodes retained.")
-            }
-        }
+        // A compatible independently verified SRT edition is carried on
+        // the actual output timeline. Other formats/mappings are held.
+        NexusEpisodeSubtitleAssembly.validateInput(context,ids,locations)
         var admitted:List<NexusVideoExport.Source>?=null
         fun sources():List<NexusVideoExport.Source>{
             admitted?.let{return it}

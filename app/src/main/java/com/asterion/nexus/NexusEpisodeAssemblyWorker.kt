@@ -123,6 +123,8 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
                             setProgressAsync(workDataOf("stage" to "transcoding","percent" to percent.coerceIn(0,100)))
                         }
                     }
+                    val subtitleClock=NexusEpisodeOutput.journal(NexusRegistry(app),output,encodedJournal)
+                    NexusEpisodeSubtitleAssembly.prepare(app,output,ids,ids.zip(locations).toMap(),subtitleClock,encodedJournal!=null)
                     val ranges=if(encodedJournal==null)runCatching{
                         val journal=NexusEpisodeOutput.journal(NexusRegistry(app),output,null)
                         val proof=org.json.JSONObject(File(app.filesDir,"nexus-assemblies/"+journal+".json").readText())
@@ -159,7 +161,7 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
                     val registry=NexusRegistry(app)
                     val originals=ids.zip(locations).map{(sha,location)->registry.findLocation(location,sha)}
                     val cloud=originals.mapNotNull{it?.let(registry::exactVerifiedCloudLocation)}
-                    val parent=cloud.map{it.account to it.path.substringBeforeLast('/',"")}.distinct().singleOrNull()
+                    val parent=cloud.map{it.account to it.path.substringBeforeLast('/',"").ifEmpty{"/"}}.distinct().singleOrNull()
                     if(cloud.size==ids.size&&parent!=null&&parent.second.isNotBlank()){
                         NexusEpisodePublication.retain(app,result,parent.first,parent.second)
                         NexusEpisodeReplacement.bind(app,pin,result)

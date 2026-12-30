@@ -22,8 +22,8 @@ import java.util.concurrent.Executors
 class NexusGltfActivity : Activity() {
     companion object {
         @JvmStatic fun supports(mime:String?,name:String?):Boolean =
-            mime in setOf("model/gltf-binary","model/gltf+json","model/x-pmx","model/x-pmd") ||
-            name.orEmpty().lowercase(Locale.ROOT).let{n->listOf(".glb",".gltf",".pmx",".pmd",".gltf.zip",".glb.zip",".pmx.zip",".pmd.zip").any{n.endsWith(it)}}
+            mime in setOf("model/gltf-binary","model/gltf+json","model/x-pmx","model/x-pmd","model/obj","text/x-wavefront-obj") ||
+            name.orEmpty().lowercase(Locale.ROOT).let{n->listOf(".glb",".gltf",".pmx",".pmd",".obj",".gltf.zip",".glb.zip",".pmx.zip",".pmd.zip",".obj.zip").any{n.endsWith(it)}}
     }
     private val worker=Executors.newSingleThreadExecutor()
     private lateinit var root:FrameLayout
@@ -53,6 +53,7 @@ class NexusGltfActivity : Activity() {
     private var resourceTree:Uri?=null
     private var mmdStatic=false
     private var mmdFeatures:org.json.JSONObject?=null
+    private var objFeatures:org.json.JSONObject?=null
     private var morphControls:View?=null
     private var morphWeights=FloatArray(0)
     private var manualPose:NexusMmdManualPose?=null
@@ -64,7 +65,7 @@ class NexusGltfActivity : Activity() {
     private var openingGeneration=0
     private var reading:android.os.CancellationSignal?=null
     private data class Loaded(val digest:String,val buffer:ByteBuffer,val survey:NexusGltfSurvey,
-                              val mmd:org.json.JSONObject?,val rig:NexusPivotStudy.Rig?)
+                              val mmd:org.json.JSONObject?,val rig:NexusPivotStudy.Rig?,val obj:org.json.JSONObject?)
     private var modelDigest:String?=null
     private var survey:NexusGltfSurvey?=null
     private var selectedMaterial=0
@@ -135,7 +136,7 @@ class NexusGltfActivity : Activity() {
                         " primed="+scenePrimed+
                         " backend="+renderBackend)
                 }
-                val label=openingError?:if(opening!=null)"Reading model resources…" else if(v.progress<1f) "Loading model resources…" else if(rig!=null) rigStatus() else if(mmdStatic||mmdFeatures!=null) mmdStatus() else if((animator?.animationCount?:0)>0) "Model · ${animator!!.animationCount} animation clips" else "Model"
+                val label=openingError?:if(opening!=null)"Reading model resources…" else if(v.progress<1f) "Loading model resources…" else if(rig!=null) rigStatus() else if(mmdStatic||mmdFeatures!=null) mmdStatus() else if(objFeatures!=null) objStatus() else if((animator?.animationCount?:0)>0) "Model · ${animator!!.animationCount} animation clips" else "Model"
                 if(status.text.toString()!=label)status.text=label
                 if(v.progress>=1f&&!renderReady){renderReady=true;updateChrome()}
                 Choreographer.getInstance().postFrameCallback(this)
@@ -281,6 +282,10 @@ class NexusGltfActivity : Activity() {
     private fun failureMessage(e:Throwable):String=when{
         e is SecurityException->"Read access expired. Choose the original and its folder again."
         e is NexusGltfEmbedded.MissingResource->"This model uses linked resources. Select the folder containing the exact model."
+        e.message?.startsWith("Missing",ignoreCase=true)==true&&e.message?.contains("model",ignoreCase=true)==true->
+            e.message.orEmpty()
+        e.message?.contains("Wavefront",ignoreCase=true)==true||e.message?.contains("material",ignoreCase=true)==true->
+            e.message.orEmpty()
         e is OutOfMemoryError||e.message?.contains("memory",true)==true->
             "Not enough memory for this model. Close other previews and retry."
         e.message?.contains("budget",true)==true->
@@ -330,6 +335,7 @@ class NexusGltfActivity : Activity() {
                 }
                 val report=NexusGltfSurvey.read(document,glb,signal,budget.renderBytes)
                 val mmd=document.json().optJSONObject("extras")?.optJSONObject("nexusMmd")
+                val obj=document.json().optJSONObject("extras")?.optJSONObject("nexusObj")
                 val digest=direct?.sha?:NexusCorpusProtocol.hex(java.security.MessageDigest.getInstance("SHA-256").digest(checkNotNull(bytes)))
                 intent.getStringExtra("nexus_card_model_sha")?.let{expected->
                     require(expected==digest){"Verified character model bytes changed"}
@@ -338,7 +344,7 @@ class NexusGltfActivity : Activity() {
                 val projection=NexusPivotStudy.project(document,glb,selectedPose.takeIf{previousDigest==digest})
                 signal.throwIfCanceled()
                 val buffer=projection?.display()?:if(glb.isDirect)glb else ByteBuffer.allocateDirect(glb.remaining()).apply{put(glb.duplicate());flip()}
-                Loaded(digest,buffer,report,mmd,projection?.rig())
+                Loaded(digest,buffer,report,mmd,projection?.rig(),obj)
             }
             runOnUiThread {
                 if(isDestroyed||isFinishing||generation!=openingGeneration||signal.isCanceled)return@runOnUiThread
@@ -395,6 +401,11 @@ class NexusGltfActivity : Activity() {
         return if(turn.atRest())"Rest pose · ${profile.parents().size} pivots · ${profile.sets()} weight sets"
         else "Pose preview · pivot-${turn.joint()} · X ${turn.x()}° · Y ${turn.y()}° · Z ${turn.z()}°"
     }
+    private fun objStatus():String{
+        val maps=objFeatures?.optJSONArray("unappliedMaterialMaps")
+        return if(maps==null||maps.length()==0)"OBJ · authored geometry and supported materials"
+            else "OBJ · "+maps.length()+" material map(s) are not applied (e.g. "+maps.getString(0)+")"
+    }
     private fun mmdStatus():String{
         val f=mmdFeatures?:return "MMD · static rendering"
         val rig=if(f.optBoolean("linearSkin"))"linear rig" else "rest pose"
@@ -412,7 +423,7 @@ class NexusGltfActivity : Activity() {
         val buffer=loaded.buffer
         survey=loaded.survey
         rig=loaded.rig
-        mmdFeatures=loaded.mmd
+        mmdFeatures=loaded.mmd;objFeatures=loaded.obj
         chooseMotion.visibility=if(mmdFeatures!=null||mmdStatic)View.VISIBLE else View.GONE
         chooseMotion.text=if(motionUri==null)"Open VMD motion" else "Change VMD motion"
         val generation=openingGeneration
@@ -789,7 +800,7 @@ class NexusGltfActivity : Activity() {
         }}
         // ModelViewer owns its engine and releases it on surface detach.
         viewer=null;renderSurface=null;sky=null;ambient=null
-        survey=null;mmdFeatures=null;inspect.visibility=View.GONE
+        survey=null;mmdFeatures=null;objFeatures=null;inspect.visibility=View.GONE
         rig=null;pose.visibility=View.GONE;clearPose.visibility=View.GONE
         renderStage?.let{root.removeView(it)};renderStage=null
         seek=null;controlsTray=null;animationControls=null;morphControls=null;morphWeights=FloatArray(0)

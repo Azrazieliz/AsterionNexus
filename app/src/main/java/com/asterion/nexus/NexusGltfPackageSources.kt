@@ -85,7 +85,7 @@ internal object NexusGltfPackageSources {
                         continue
                     }
                     val lower=safe.lowercase(Locale.ROOT)
-                    if(listOf(".gltf",".glb",".pmx",".pmd").any{lower.endsWith(it)}){
+                    if(listOf(".gltf",".glb",".pmx",".pmd",".obj").any{lower.endsWith(it)}){
                         require(model==null){"Package must contain exactly one selected model"}
                         model=e
                     }

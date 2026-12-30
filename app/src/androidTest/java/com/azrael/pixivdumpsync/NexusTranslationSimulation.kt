@@ -53,7 +53,10 @@ internal object NexusTranslationSimulation {
             try{
                 check(output.width==w&&output.height==h)
                 check(report.getJSONArray("replaced").length()==1){"Expected one safely reconstructed speech bubble: "+report}
-                check(report.getJSONArray("unresolved").length()==1)
+                check(report.getJSONArray("unresolved").length()==0)
+                val preserved=report.getJSONObject("source_layout").getJSONArray("untouched")
+                check(preserved.length()==1&&preserved.getJSONObject(0).getString("source")=="背景"&&
+                    preserved.getJSONObject(0).getBoolean("outside_dialogue"))
                 val rect=report.getJSONArray("replaced").getJSONObject(0).getJSONArray("rect")
                 var changed=0
                 for(y in 0 until h)for(x in 0 until w){
@@ -62,7 +65,7 @@ internal object NexusTranslationSimulation {
                     changed++
                 }
                 check(changed>100)
-                status("COMIC_LETTERING_OK; native dimensions; confined pixel changes; unresolved region retained")
+                status("COMIC_LETTERING_OK; native dimensions; confined pixel changes; non-dialogue region retained")
                 // An overlapping recognized English label is protected even
                 // though its wording needs no translation.
                 val label=NexusBookOcr.Region("KEEP",150.0/w,140.0/h,40.0/w,16.0/h,0.99)

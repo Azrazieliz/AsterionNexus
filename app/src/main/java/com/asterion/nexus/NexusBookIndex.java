@@ -56,7 +56,7 @@ public final class NexusBookIndex {
         db.execSQL("ALTER TABLE books ADD COLUMN plain_stamp BLOB");
     }
     static final class DB extends SQLiteOpenHelper {
-        DB(Context c){super(c,"nexus_book_index_v1.sqlite",null,16);setWriteAheadLoggingEnabled(true);}
+        DB(Context c){super(c,"nexus_book_index_v1.sqlite",null,17);setWriteAheadLoggingEnabled(true);}
         @Override public void onCreate(SQLiteDatabase db){
             db.execSQL("CREATE TABLE books(sha TEXT PRIMARY KEY,title TEXT NOT NULL,mime TEXT NOT NULL,chapter_count INTEGER NOT NULL DEFAULT 0,next_chapter INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'queued',error TEXT,updated INTEGER NOT NULL)");
             db.execSQL("CREATE TABLE chapters(rowid INTEGER PRIMARY KEY AUTOINCREMENT,sha TEXT NOT NULL REFERENCES books(sha),chapter INTEGER NOT NULL,title TEXT NOT NULL,characters INTEGER NOT NULL,UNIQUE(sha,chapter))");
@@ -170,6 +170,13 @@ public final class NexusBookIndex {
                 before=15;
             }
             if(before==15&&after>=16){NexusSpreadsheetTextIndex.install(db);before=16;}
+            if(before==16&&after>=17){
+                // One-time reconsideration of exact standalone book files.
+                // The normal bounded seed cursor checks physical book
+                // identity; generic indexed documents are not translated.
+                db.execSQL("UPDATE books SET translation_checked=0 WHERE state IN ('complete','partial') AND mime IN ('text/plain','application/vnd.openxmlformats-officedocument.wordprocessingml.document')");
+                before=17;
+            }
             if(before==after)return;
             throw new IllegalStateException("No destructive book-index migration");
         }
@@ -277,7 +284,7 @@ public final class NexusBookIndex {
             row.put("source_location",item.locationId);
             row.put("mime",item.mime);row.put("updated",System.currentTimeMillis());
             String profile=NexusDocumentTextIndex.profile(item.mime,item.displayName);
-            if(profile!=null)row.put("translation_checked",1);
+            if(profile!=null&&!NexusTranslationReadingReadiness.standaloneBook(app,item))row.put("translation_checked",1);
             SQLiteDatabase db=helper.getWritableDatabase();
             db.beginTransactionNonExclusive();
             try{
@@ -1236,13 +1243,21 @@ public final class NexusBookIndex {
                 if(interrupted(stop))return true;
                 NexusRegistry.Item item=sourceFor(registry,row[0],row[3]==null?0L:Long.parseLong(row[3]),row[4]);
                 if(item==null){
+                    if("text/plain".equals(row[1])||"application/vnd.openxmlformats-officedocument.wordprocessingml.document".equals(row[1])){
+                        // The one-time standalone-book reconsideration is
+                        // not a reindex. An unresolved historical document
+                        // location cannot erase a complete private index.
+                        db.execSQL("UPDATE books SET translation_checked=1 WHERE sha=?",new Object[]{row[0]});
+                        continue;
+                    }
                     db.execSQL("UPDATE books SET state='failed',error='Restore the selected Library original and retry.' "+
                         "WHERE sha=? AND translation_checked=0 AND state IN ('complete','partial')",new Object[]{row[0]});
                     continue;
                 }
-                if(NexusDocumentTextIndex.profile(item.mime,item.displayName)!=null){
+                if(NexusDocumentTextIndex.profile(item.mime,item.displayName)!=null&&!NexusTranslationReadingReadiness.standaloneBook(app,item)){
                     db.execSQL("UPDATE books SET translation_checked=1 WHERE sha=?",new Object[]{row[0]});continue;
                 }
+                NexusTranslationReadingReadiness.reconsiderStandaloneBook(app,item);
                 if(!"nexus-translation".equals(item.sourceKind)&&!"nexus-comic-release".equals(item.sourceKind)){
                     NexusCjkTerms.Scripts sample=new NexusCjkTerms.Scripts();
                     boolean lost=false;

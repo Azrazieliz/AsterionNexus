@@ -44,7 +44,7 @@ internal object NexusPreviewPreparation {
     }
     private var running=false
     private var followup=false
-    private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-preview-preparation-v1.db",null,11){
+    private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-preview-preparation-v1.db",null,12){
         override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE jobs(scope TEXT NOT NULL,folder TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,generation INTEGER NOT NULL DEFAULT 0,catalogue TEXT NOT NULL DEFAULT '',revision INTEGER NOT NULL DEFAULT -1,path TEXT NOT NULL DEFAULT '',ready INTEGER NOT NULL DEFAULT 0,visited INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'queued',next_at INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(scope,folder))")
@@ -55,6 +55,16 @@ internal object NexusPreviewPreparation {
             createProofGap(db,false)
             createCoverage(db,false)
             createBookCoverage(db,false)
+            createQualityAgenda(db,false)
+        }
+        private fun createQualityAgenda(db:SQLiteDatabase,legacy:Boolean){
+            db.execSQL("CREATE TABLE IF NOT EXISTS preview_quality_gap(scope TEXT NOT NULL,folder TEXT NOT NULL,generation INTEGER NOT NULL,through_revision INTEGER NOT NULL,through_path TEXT NOT NULL,revision INTEGER NOT NULL DEFAULT -1,path TEXT NOT NULL DEFAULT '',PRIMARY KEY(scope,folder),FOREIGN KEY(scope,folder) REFERENCES jobs(scope,folder) ON DELETE CASCADE)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS preview_quality_agenda(identity TEXT PRIMARY KEY,scope TEXT NOT NULL,path TEXT NOT NULL,revision INTEGER NOT NULL,done INTEGER NOT NULL DEFAULT 0,attempt INTEGER NOT NULL DEFAULT 0,retry_at INTEGER NOT NULL DEFAULT 0)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS quality_due ON preview_quality_agenda(scope,done,retry_at,path)")
+            if(legacy){
+                db.execSQL("INSERT OR IGNORE INTO preview_quality_gap(scope,folder,generation,through_revision,through_path) SELECT scope,folder,generation,revision,path FROM jobs WHERE generation>0 AND revision>=0")
+                db.execSQL("UPDATE jobs SET next_at=0 WHERE enabled=1")
+            }
         }
         private fun createProofGap(db:SQLiteDatabase,legacy:Boolean){
             db.execSQL("CREATE TABLE IF NOT EXISTS preview_proof_gap(scope TEXT NOT NULL,folder TEXT NOT NULL,generation INTEGER NOT NULL,through_revision INTEGER NOT NULL,through_path TEXT NOT NULL,revision INTEGER NOT NULL DEFAULT -1,path TEXT NOT NULL DEFAULT '',PRIMARY KEY(scope,folder),FOREIGN KEY(scope,folder) REFERENCES jobs(scope,folder) ON DELETE CASCADE)")
@@ -129,6 +139,7 @@ internal object NexusPreviewPreparation {
             }
             if(old<10)createCoverage(db,true)
             if(old<11)createBookCoverage(db,true)
+            if(old<12)createQualityAgenda(db,true)
         }
     }
     private data class Job(val scope:String,val folder:String,val generation:Int,val revision:Long,val path:String,val catalogue:String){
@@ -413,8 +424,86 @@ internal object NexusPreviewPreparation {
         if(rows.size<32){finished();return false}
         return true
     }
+    private fun queueQuality(c:Context,db:SQLiteDatabase,item:FgTeraboxSearchIndex.PreviewItem){
+        val s=source(item)?:return
+        // Model/book/audio assets have their own semantics; a larger frame
+        // alone cannot establish that an independently adopted cover or
+        // rendering is better. Only exact original still/video pixels enter.
+        if(s.checksum==null||s.kind!="original-still"&&
+            !(s.kind=="visible"&&com.openlocal.office.core.FgRounderVideoPreviews.isVideo(s.path)))return
+        if(!FgDerivedPreviewCache.legacyResolutionCandidate(c,s.key))return
+        db.execSQL("INSERT OR IGNORE INTO preview_quality_agenda(identity,scope,path,revision) VALUES(?,?,?,?)",
+            arrayOf(s.key,s.scope,s.path,item.revision))
+        // Relocations retain content identity and completed assessments.
+        db.execSQL("UPDATE preview_quality_agenda SET path=?,revision=? WHERE identity=? AND done=0",
+            arrayOf(s.path,item.revision,s.key))
+    }
+    private fun qualitySlice(c:Context,db:SQLiteDatabase,index:FgTeraboxSearchIndex,client:FgTeraboxClient,j:Job,
+                             deadline:Long,stop:()->Boolean):Boolean{
+        val gap=db.rawQuery("SELECT generation,through_revision,through_path,revision,path FROM preview_quality_gap WHERE scope=? AND folder=?",
+            arrayOf(j.scope,j.folder)).use{r->if(r.moveToFirst())Gap(r.getInt(0),r.getLong(1),r.getString(2),r.getLong(3),r.getString(4))else null}
+        var more=false
+        if(gap!=null){
+            val rows=if(gap.generation==j.generation)
+                index.previewCoverageGapPage(j.folder,j.generation,gap.revision,gap.path,gap.throughRevision,gap.throughPath,32)else emptyList()
+            var complete=true
+            val budget=minOf(deadline,SystemClock.elapsedRealtime()+2_000L)
+            for(item in rows){
+                checkActive(db,j,stop)
+                if(SystemClock.elapsedRealtime()>=budget){complete=false;break}
+                // Cache-only scan: no remote original is opened while
+                // enumerating the historical complete frontier.
+                try{queueQuality(c,db,item)}
+                catch(e:InterruptedIOException){throw e}
+                catch(e:InterruptedException){throw e}
+                catch(_:Exception){complete=false;break}
+                db.execSQL("UPDATE preview_quality_gap SET revision=?,path=? WHERE scope=? AND folder=?",
+                    arrayOf(item.revision,item.media.path,j.scope,j.folder))
+            }
+            if(complete&&rows.size<32)db.execSQL("DELETE FROM preview_quality_gap WHERE scope=? AND folder=?",arrayOf(j.scope,j.folder))
+            else more=true
+        }
+        data class Candidate(val key:String,val path:String,val revision:Long,val attempt:Int)
+        val due=db.rawQuery("SELECT identity,path,revision,attempt FROM preview_quality_agenda WHERE scope=? AND done=0 AND retry_at<=? ORDER BY retry_at,path LIMIT 1",
+            arrayOf(j.scope,System.currentTimeMillis().toString())).use{rows->if(rows.moveToFirst())Candidate(rows.getString(0),rows.getString(1),rows.getLong(2),rows.getInt(3))else null}
+        if(due!=null&&SystemClock.elapsedRealtime()<deadline){
+            checkActive(db,j,stop)
+            val item=index.previewExact(j.generation,due.path)
+            val s=item?.let(::source)
+            if(s==null||s.key!=due.key){
+                // Do not infer permanent removal from a missing lookup.
+                // A later matching live revision can rebind the same row.
+                db.execSQL("UPDATE preview_quality_agenda SET retry_at=? WHERE identity=?",
+                    arrayOf(System.currentTimeMillis()+24*60*60_000L,due.key))
+            }else{
+                val current=checkNotNull(item)
+                db.execSQL("UPDATE preview_quality_agenda SET revision=?,attempt=?,retry_at=? WHERE identity=?",
+                    arrayOf(current.revision,minOf(30,due.attempt+1),System.currentTimeMillis()+retryDelay(due.attempt),due.key))
+                try{
+                    if(FgDerivedPreviewCache.legacyResolutionCandidate(c,s.key)){
+                        val improved=com.openlocal.office.core.FgRounderOriginalPreviews(c,client)
+                            .improvePreparedResolution(s.path,s.size,s.modified,s.objectId,s.checksum)
+                        check(improved!=null&&FgDerivedPreviewCache.hasVerifiedDurable(c,s.key)){"No durable assessed preview"}
+                        signalPreviewReady()
+                    }
+                    // A decoded source-limited candidate is complete too.
+                    // Ordinary preview coverage and readiness never change.
+                    checkActive(db,j,stop)
+                    db.execSQL("UPDATE preview_quality_agenda SET done=1,retry_at=0 WHERE identity=?",arrayOf(due.key))
+                }catch(e:InterruptedException){throw e}
+                catch(e:Exception){
+                    if(e is InterruptedIOException&&paused(stop))throw e
+                    val provider=(e as? FgProviderRateGate.RateLimitedException)?.retryAtMs?:0L
+                    db.execSQL("UPDATE preview_quality_agenda SET retry_at=MAX(retry_at,?) WHERE identity=?",arrayOf(provider,due.key))
+                }
+            }
+        }
+        val immediate=db.rawQuery("SELECT 1 FROM preview_quality_agenda WHERE scope=? AND done=0 AND retry_at<=? LIMIT 1",
+            arrayOf(j.scope,System.currentTimeMillis().toString())).use{it.moveToFirst()}
+        return more||immediate
+    }
     private fun prepare(c:Context,client:FgTeraboxClient,index:FgTeraboxSearchIndex,j:Job,item:FgTeraboxSearchIndex.PreviewItem,
-                        enrich:Boolean=true):FgTeraboxSearchIndex.PreviewItem{
+                        enrich:Boolean=true,qualityDb:SQLiteDatabase?=null):FgTeraboxSearchIndex.PreviewItem{
         val m=item.media
         val source=source(item)?:throw IOException("No persistent preview producer available for this format")
         if(m.modified<=0||m.objectId=="0"||m.objectId.isBlank())throw IOException("Exact provider revision not yet observed")
@@ -426,19 +515,21 @@ internal object NexusPreviewPreparation {
         val linked=source.linked(c)
         val linkedReady=linked!=null&&FgDerivedPreviewCache.hasVerifiedDurable(c,linked)&&
             index.rebindModelPreview(m.path,m.objectId,m.size,m.modified,checksum,linked)
-        if(!linkedReady&&!source.hasDurable(c,includeLinked=false)){
+        var reused=linkedReady||source.hasDurable(c,includeLinked=false)
+        if(!reused){
             if(enrich&&checksum==null){
                 val exact=index.enrichPreviewChecksum(j.generation,item)
                 if(exact.media.checksum!=null){
                     // The outer page still advances only through its old
                     // ordered row, so intervening revisions are not skipped.
-                    return prepare(c,client,index,j,exact,enrich=false)
+                    return prepare(c,client,index,j,exact,enrich=false,qualityDb=qualityDb)
                 }
             }
             // Same independently verified registered object, same original
             // preview semantics. Rekey its already durable derived pixels
             // without decoding or reading the TeraBox original again.
-            if(!NexusContentThumbnail.adoptRegisteredCloudPreview(c,source)){
+            reused=NexusContentThumbnail.adoptRegisteredCloudPreview(c,source)
+            if(!reused){
                 if(source.produce(c,client)==null)throw IOException("Original preview producer returned no verified image")
             }
             if(!source.hasDurable(c))throw IOException("Durable original-quality preview not available yet")
@@ -449,6 +540,22 @@ internal object NexusPreviewPreparation {
         val confirmed=index.previewExact(j.generation,m.path)
         if(confirmed==null||confirmed.revision!=item.revision||confirmed.media.objectId!=m.objectId)
             throw IOException("Preview revision changed")
+        // Newly decoded previews already used the current 1080p target.
+        // Never re-read a fresh source merely because its natural dimensions
+        // happen to equal the historical boundary.
+        if(qualityDb!=null)runCatching{
+            if(reused)queueQuality(c,qualityDb,confirmed)
+            else if(source.checksum!=null&&(source.kind=="original-still"||
+                    source.kind=="visible"&&com.openlocal.office.core.FgRounderVideoPreviews.isVideo(source.path))&&
+                    FgDerivedPreviewCache.legacyResolutionCandidate(c,source.key)){
+                // Persist a source-limited current-policy decode as assessed
+                // for this exact content, even after metadata-only changes.
+                qualityDb.execSQL("INSERT OR REPLACE INTO preview_quality_agenda(identity,scope,path,revision,done) VALUES(?,?,?,?,1)",
+                    arrayOf(source.key,source.scope,source.path,confirmed.revision))
+            }
+        }.onFailure{
+            if(it is InterruptedException||it is InterruptedIOException)throw it
+        }
         return confirmed
     }
     private fun registrySlice(c:Context,db:SQLiteDatabase,stop:()->Boolean,online:Boolean):Boolean{
@@ -716,7 +823,7 @@ internal object NexusPreviewPreparation {
                             arrayOf(item.revision,j.scope,j.folder,retry.path))
                         claim(db,j,item,attempt,false)
                         try{
-                            val prepared=prepare(c,cloud,index,j,item)
+                            val prepared=prepare(c,cloud,index,j,item,qualityDb=db)
                             checkActive(db,j,stop)
                             db.beginTransactionNonExclusive()
                             try{
@@ -754,7 +861,7 @@ internal object NexusPreviewPreparation {
                         }
                         val attempt=pending?.takeIf{it.first==item.revision}?.third?:0
                         claim(db,j,item,attempt,true)
-                        try{prepared=prepare(c,cloud,index,j,item)}
+                        try{prepared=prepare(c,cloud,index,j,item,qualityDb=db)}
                         catch(e:InterruptedException){throw e}
                         catch(e:Exception){
                             if(e is InterruptedIOException&&paused(stop))throw e
@@ -774,15 +881,18 @@ internal object NexusPreviewPreparation {
                         }finally{db.endTransaction()}
                         error?.let{if(it is FgProviderRateGate.RateLimitedException||it is FgDerivedPreviewCache.StoragePressure)throw it}
                     }
-                    if(rows.isNotEmpty()||gapMore){more=true;state(db,j,"preparing",0)}
+                    val qualityMore=if(SystemClock.elapsedRealtime()<deadline)qualitySlice(c,db,index,cloud,j,deadline,stop)else false
+                    if(rows.isNotEmpty()||gapMore||qualityMore){more=true;state(db,j,"preparing",0)}
                     else{
                         val retries=db.rawQuery("SELECT COUNT(*),COALESCE(MIN(retry_at),0) FROM retries WHERE scope=? AND folder=?",arrayOf(j.scope,j.folder)).use{it.moveToFirst();it.getLong(0) to it.getLong(1)}
                         val now=System.currentTimeMillis()
+                        val qualityDue=db.rawQuery("SELECT MIN(retry_at) FROM preview_quality_agenda WHERE scope=? AND done=0",
+                            arrayOf(j.scope)).use{r->if(r.moveToFirst()&&!r.isNull(0))r.getLong(0)else Long.MAX_VALUE}
                         state(db,j,when{
                             retries.first>0->"previews awaiting retry"
                             frontier.complete->"indexed previews prepared"
                             else->"waiting for catalogue"
-                        },if(retries.first>0)retries.second else now+60_000L)
+                        },minOf(if(retries.first>0)retries.second else now+60_000L,qualityDue))
                     }
                 }
             }catch(e:InterruptedException){Thread.currentThread().interrupt();return@use false}

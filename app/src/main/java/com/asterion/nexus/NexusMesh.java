@@ -119,10 +119,16 @@ public final class NexusMesh {
     /** Ear clipping on the dominant planar projection supports concave
      * simple polygons without silently filling their missing regions. */
     private static void polygon(Builder b,List<float[]> vertices,int[] ids)throws IOException{
-        if(ids.length==3){add(b,vertices,ids[0],ids[1],ids[2]);return;}
+        b.reserve(vertices.size(),b.length/9L+ids.length-2L);
+        triangulate(vertices,ids,(a,c,d)->add(b,vertices,ids[a],ids[c],ids[d]));
+    }
+    @FunctionalInterface interface FaceConsumer{void triangle(int a,int b,int c)throws IOException;}
+    /** Retain authored polygon corner indices so another renderer can
+     * preserve the exact UV/normal references at each triangulated corner. */
+    static void triangulate(List<float[]> vertices,int[] ids,FaceConsumer face)throws IOException{
+        if(ids.length==3){face.triangle(0,1,2);return;}
         // Polygon allocations and all its resulting triangles must fit
         // actual available working memory, not a demonstration vertex count.
-        b.reserve(vertices.size(),b.length/9L+ids.length-2L);
         if(128L*ids.length>previewBudget())throw new IOException("Insufficient polygon triangulation workspace");
         Set<Integer> unique=new HashSet<>();for(int id:ids)if(!unique.add(id))throw new IOException("Repeated polygon vertex");
         double[] norm=new double[3];
@@ -176,11 +182,11 @@ public final class NexusMesh {
                     if(p!=a&&p!=c&&p!=d&&sign*cross(x,y,a,c,p)>=-1e-12&&sign*cross(x,y,c,d,p)>=-1e-12&&sign*cross(x,y,d,a,p)>=-1e-12){inside=true;break;}
                 }
                 if(inside)continue;
-                add(b,vertices,ids[a],ids[c],ids[d]);left.remove(k);clipped=true;break;
+                face.triangle(a,c,d);left.remove(k);clipped=true;break;
             }
             if(!clipped)throw new IOException("OBJ polygon triangulation failed");
         }
-        add(b,vertices,ids[left.get(0)],ids[left.get(1)],ids[left.get(2)]);
+        face.triangle(left.get(0),left.get(1),left.get(2));
     }
     private static double cross(double[] x,double[] y,int a,int b,int c){
         return (x[b]-x[a])*(y[c]-y[a])-(y[b]-y[a])*(x[c]-x[a]);

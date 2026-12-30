@@ -76,6 +76,7 @@ internal object NexusMediaEditionUpload {
             }
         }
         val original=checkNotNull(registry.findLocation(edition.location,edition.source))
+        check(!NexusTranslationReadingReadiness.standaloneBook(context,original)){"A verified acquired book needs its canonical English EPUB"}
         val expected=if(original.mime=="application/pdf")"application/epub+zip" else original.mime
         check(original.mime==edition.mime && expected==item.mime && original.sha256!=item.sha256)
         check(NexusLoreStore(context).snapshot(edition.source).policy==edition.policy)
@@ -89,7 +90,7 @@ internal object NexusMediaEditionUpload {
                     AND j.output=t.draft AND j.model=t.revision AND j.source_location=t.source_location
                 JOIN prose_editions e ON e.source_sha=t.source_sha AND e.revision=t.revision
                     AND e.draft=t.draft AND e.language=j.language AND e.mime=j.mime
-                WHERE t.draft=? AND t.draft_location=? AND j.language IN ('ja','ko')
+                WHERE t.draft=? AND t.draft_location=? AND j.language IN ('ja','ko','zh')
                     AND j.run_token IS NULL AND e.passages>0 AND e.parts=j.total
                     AND (${NexusTranslationQueue.REVIEW_DECISION})='wording'
                     AND (SELECT d.address='' AND d.decision='accepted' FROM prose_decisions d
@@ -130,6 +131,7 @@ internal object NexusMediaEditionUpload {
         // after an MP4's temporary bytes were evicted. Check its exact
         // indexed render here; only resolve() and a new send require bytes.
         NexusBookAssembly.KIND->NexusRegistry(context).retainedResultIndex().use{indexedBookAssembly(it.readableDatabase,item)}
+        NexusEpisodeSubtitleAssembly.KIND->NexusEpisodeSubtitleAssembly.admitted(context,item)
         "nexus-assembly","nexus-video-edit"->NexusRegistry(context).retainedResultIndex().use{
             indexedVideo(it.readableDatabase,item)
         }
@@ -143,6 +145,7 @@ internal object NexusMediaEditionUpload {
         // No network fallback, no pin, no other same-digest location.
         registry.original(item)
         when(item.sourceKind){
+            NexusEpisodeSubtitleAssembly.KIND->check(NexusEpisodeSubtitleAssembly.admitted(context,item)){"Reopen the verified subtitle companion."}
             "nexus-assembly","nexus-video-edit"->registry.retainedResultIndex().use{
                 check(indexedVideo(it.readableDatabase,item)){"Reopen the completed MP4."}
             }
@@ -159,6 +162,8 @@ internal object NexusMediaEditionUpload {
     /** Browser and upload scopes are distinct IDs. Preserve prior source
      * account restrictions as well as any already recorded output binding. */
     fun requireDestination(context:Context,item:NexusRegistry.Item,browserScope:String){
+        if(item.sourceKind==NexusEpisodeSubtitleAssembly.KIND)
+            check(NexusEpisodeSubtitleAssembly.admitted(context,item,browserScope)){"Subtitle belongs to another assembly account"}
         val account=checkNotNull(NduSettings.uploadAccount(context,browserScope))
         check(account.browserScope==browserScope && NduSettings.stillAuthorized(context,account))
         val registry=NexusRegistry(context)

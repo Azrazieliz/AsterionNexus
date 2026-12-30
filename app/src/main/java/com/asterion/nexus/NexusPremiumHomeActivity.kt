@@ -452,6 +452,22 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                         NexusNoticeSource.forAddress(savedInstanceState.getString("nexus_download_group")))
             downloadFocus=NexusNavigationFrame.checkedFocus("Transfers",selector)?:"Board"
         }
+        if(savedInstanceState==null){
+            // A new task has one Home: the physical Gallery. Preserve the
+            // last destination separately so its ordinary menu resumes it.
+            // A recreated task (savedInstanceState) keeps its exact screen.
+            val prior=frame()
+            if(!retiredCollection)rememberDestination(prior)
+            val gallery=NexusNavigationFrame.primaryLibrary(if(retiredCollection)prior.copy(section="Home") else prior,
+                NexusNavigationFrame.decode(destinationContext.getString("primary_library","").orEmpty()),
+                NexusNavigationFrame.decode(destinationContext.getString("Library","").orEmpty()))
+            activeSection="Library"
+            category=gallery.category
+            cloudMedia=true;cloudAccountScope=gallery.account
+            query=gallery.query;showSearch=gallery.search
+            websiteFocus=null;downloadFocus="Board";registeredView=NexusRegisteredView()
+            routeHistory.clear()
+        }
         if(savedInstanceState!=null){
             // Never replay an old launch Intent over a later filter or retry.
             downloadOpenVersion=savedInstanceState.getLong("nexus_download_open",0L)
@@ -668,6 +684,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     }
 
     private fun persistNavigation(trail:String=NexusNavigationFrame.encodeTrail(routeHistory)){
+        rememberDestination(frame())
         rememberPrimaryLibrary(frame())
         navigation.edit().putString("section",activeSection).putString("category",category)
             .putString("registered_view",registeredView.takeIf{it.active}?.encode())
@@ -1529,8 +1546,14 @@ private fun NexusHome(
                 var gallerySelection by rememberSaveable(anchorScope){mutableStateOf<String?>(null)}
                 fun openEntry(item:NexusRegistry.Item){
                     homeHandoff.cancel()
-                    if(item.mime.startsWith("image/"))gallerySelection=registeredVersion(item)
-                    else onOpen(item)
+                    if(item.mime.startsWith("image/")){
+                        if(NexusCardMarker.possible(item.mime,item.displayName)){
+                            val ticket=homeHandoff.begin()
+                            fun current()=homeHandoff.accepts(ticket)&&!selectionState.active&&gallerySelection==null
+                            NexusCardOpen.openIfCard(activity,NexusLibraryProvider.uriForItem(activity,item),item.displayName,
+                                Runnable{if(current())gallerySelection=registeredVersion(item)},::current)
+                        }else gallerySelection=registeredVersion(item)
+                    }else onOpen(item)
                 }
                 gallerySelection?.let{chosen->
                     val imageRows=remember(visible){visible.filter{it.mime.startsWith("image/")}.associateBy(::registeredVersion)}

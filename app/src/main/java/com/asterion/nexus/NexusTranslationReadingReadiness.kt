@@ -22,6 +22,30 @@ internal object NexusTranslationReadingReadiness {
     const val SCHEMA="nexus.native-reading-readiness/1"
     private const val VERSION="native-reading-v1"
     private val p=NexusCorpusProtocol
+    /** A standalone document may instead be an acquired book. Admit
+     * only an exact verified physical book location, never all documents
+     * of the MIME type. This identifies the retained source edition, not
+     * an inferred publisher title or complete external series inventory. */
+    @JvmStatic fun standaloneBook(c:Context,item:NexusRegistry.Item):Boolean{
+        if(item.mime !in setOf("text/plain",NexusDocxEdition.MIME))return false
+        val registry=NexusRegistry(c);val remote=registry.exactVerifiedCloudLocation(item)?:return false
+        val parent=remote.path.substringBeforeLast('/',"")
+        return NexusFolderPolicy.bookLocation(parent)&&NexusFolderPolicy.visible("Books",remote.path,item.mime,false)
+    }
+    /** The bounded existing-book seed pass revisits old standalone
+     * drafts already marked ready before canonical publication existed.
+     * Retain their proof and bytes; only a new canonical output is due. */
+    @JvmStatic fun reconsiderStandaloneBook(c:Context,item:NexusRegistry.Item){
+        if(!standaloneBook(c,item))return
+        NexusTranslationQueue.DB(c).use{h->
+            h.writableDatabase.execSQL("""UPDATE reading_readiness SET state='pending',updated=?,error=NULL
+                WHERE source=? AND source_location=? AND state='ready' AND release_sha IS NULL
+                AND EXISTS(SELECT 1 FROM jobs j WHERE j.sha=reading_readiness.source AND j.source_location=reading_readiness.source_location
+                    AND j.model=reading_readiness.revision AND j.output=reading_readiness.draft AND j.state='draft_verified')""",
+                arrayOf(System.currentTimeMillis(),item.sha256,item.locationId))
+        }
+        NexusTranslationQueue(c).schedule()
+    }
     fun install(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE IF NOT EXISTS reading_readiness(source TEXT NOT NULL,revision TEXT NOT NULL,draft TEXT NOT NULL,
             source_location INTEGER NOT NULL,draft_location INTEGER NOT NULL,state TEXT NOT NULL,next INTEGER NOT NULL DEFAULT 0,
@@ -196,6 +220,71 @@ internal object NexusTranslationReadingReadiness {
             .put("changedAttributeParts",changedAttributeParts).put("outputBytes",draft.length).put("policy",terms.policy))
     }
 
+    private fun canonicalRevision(w:Work)="canonical-english-epub-v1:"+p.digest(JSONObject()
+        .put("source",w.source).put("location",w.sourceLocation).put("draft",w.draft).put("revision",w.revision).toString())
+    private fun canonicalProofFile(c:Context,revision:String):File{
+        val dir=File(c.filesDir,"canonical-existing-book-proofs").canonicalFile
+        check(dir.isDirectory||dir.mkdirs()||dir.isDirectory)
+        return File(dir,NexusOriginalStore.sourceKey(revision)+".json")
+    }
+    private fun retainCanonicalProof(c:Context,revision:String,certificate:JSONObject,stop:()->Boolean):String{
+        active(stop)
+        val file=canonicalProofFile(c,revision)
+        val atomic=android.util.AtomicFile(file)
+        val raw=p.utf8(p.canonical(certificate))
+        val out=atomic.startWrite()
+        try{
+            var at=0
+            while(at<raw.size){active(stop);val n=minOf(65536,raw.size-at);out.write(raw,at,n);at+=n}
+            atomic.finishWrite(out)
+        }catch(e:Throwable){atomic.failWrite(out);throw e}
+        return file.inputStream().use{NexusTranslationCheckpoint.sha(it,stop)}
+    }
+    private fun canonicalProse(c:Context,w:Work,original:NexusRegistry.Item,draft:NexusRegistry.Item,
+                               checked:JSONObject,stop:()->Boolean):Pair<NexusRegistry.Item,JSONObject>{
+        check(standaloneBook(c,original)&&draft.mime==original.mime)
+        val registry=NexusRegistry(c)
+        val source=registry.original(draft)
+        val revision=canonicalRevision(w)
+        val prepare=File(c.noBackupFilesDir.canonicalFile,"nexus-canonical-existing-books/"+NexusOriginalStore.sourceKey(revision))
+        check(prepare.isDirectory||prepare.mkdirs()||prepare.isDirectory)
+        val certified=if(draft.mime=="text/plain")NexusBookEnglishStaging.prepare(c,source,draft.mime,"en",prepare,stop)
+            else NexusBookEnglishStaging.prepareStandaloneProse(c,source,draft.mime,"en",prepare,stop)
+        if(certified.mime!="application/epub+zip"||certified.sourceSha256!=draft.sha256||
+            !certified.provenance.optBoolean("completeReadingCoverage")||!certified.provenance.optBoolean("independentTechnicalReadiness")||
+            certified.provenance.optBoolean("ownerAccepted")||certified.sha256==draft.sha256)
+            throw NexusBookEnglishStaging.Incomplete("Complete canonical EPUB of the verified retained book is not established")
+        val key=w.source+":"+revision+":draft-v2"
+        val existing=registry.findSourceIdentity("nexus-translation","device",key)
+        val result=if(existing!=null){
+            check(existing.sha256==certified.sha256&&existing.length==certified.bytes&&existing.mime==certified.mime)
+            existing
+        }else{
+            val target=File(File(File(c.noBackupFilesDir.canonicalFile,"nexus-translations"),w.source),NexusOriginalStore.sourceKey(revision))
+            check(target.isDirectory||target.mkdirs()||target.isDirectory)
+            val staged=File(target,"edition.epub")
+            certified.file.inputStream().use{input->staged.outputStream().use{out->
+                NexusTranslationCheckpoint.verifyAndCopy(0,input,out,certified.bytes,certified.sha256,stop)
+            }}
+            active(stop)
+            NexusTranslationQueue.DB(c).use{h->check(live(h.readableDatabase,w)&&!flagged(h.readableDatabase,w))}
+            check(currentPolicy(c,w)&&standaloneBook(c,original))
+            val title=original.displayName.substringBeforeLast('.').replace('/','_').replace('\\','_').take(220).trim().ifEmpty{"Book"}+" — English.epub"
+            registry.adoptTranslation(original,revision,title,certified.mime,certified.bytes,certified.sha256){stop()}
+        }
+        check(registry.translationSourceMatches(result.sha256,w.source,revision))
+        val certificateDigest=retainCanonicalProof(c,revision,certified.provenance,stop)
+        val evidence=checked.getJSONObject("evidence").put("canonicalCertificateSha256",certificateDigest)
+            .put("canonicalReadingSha256",result.sha256)
+            .put("canonicalReadingBytes",result.length).put("canonicalRevision",revision).put("canonicalSourceDraft",draft.sha256)
+            .put("canonicalReaderUnits",certified.provenance.getInt("readerUnits"))
+            .put("completeRetainedSourceCoverage",true).put("externalPublisherCompletenessInferred",false)
+        // The acquired source and already verified private draft are both
+        // retained; temporary re-projection bytes are no longer required.
+        prepare.deleteRecursively()
+        return result to checked.put("evidence",evidence)
+    }
+
     /** A native page check uses the exact original page, the actual sealed
      * lettering bitmap, and a second OCR against the encoded result. An
      * unreviewed region is not an owner approval; it is independently
@@ -315,11 +404,12 @@ internal object NexusTranslationReadingReadiness {
             if(!NexusComicEdition.supports(w.mime)){
                 val checked=verifyProse(c,w,draft,stop)
                 NexusTranslationQueue.DB(c).use{h->if(flagged(h.readableDatabase,w))throw NexusBookEnglishStaging.Incomplete("Owner correction affects this exact translation")}
-                update(c,w,w.total,"ready",proof=checked)
-                NexusBookIndex(c).enqueue(draft)
-                // Existing authorized prose publication route; technical
-                // readiness now supplies its exact current-edition veto.
-                NexusCloudPublication.enqueueIfConnected(c,draft)
+                val (ready,readiness)=if(standaloneBook(c,original))canonicalProse(c,w,original,draft,checked,stop) else draft to checked
+                update(c,w,w.total,"ready",proof=readiness,release=ready.takeUnless{it.locationId==draft.locationId})
+                NexusBookIndex(c).enqueue(ready)
+                // Publish only the canonical reading file for an exact
+                // acquired standalone book, never its private Word/TXT draft.
+                NexusCloudPublication.enqueueIfConnected(c,ready)
             }else if(w.next<w.total){
                 comicPage(c,w,original,draft,stop)
                 update(c,w,w.next+1,"pending")
@@ -329,7 +419,8 @@ internal object NexusTranslationReadingReadiness {
                 NexusBookIndex(c).enqueue(released)
                 NexusCloudPublication.enqueueIfConnected(c,released)
             }
-        }catch(e:NexusBookEnglishStaging.Incomplete){update(c,w,w.next,"blocked",e.message)}
+        }catch(e:NexusBookEnglishStaging.Pending){update(c,w,w.next,"pending",e.message,retryAt=System.currentTimeMillis()+30_000L)}
+        catch(e:NexusBookEnglishStaging.Incomplete){update(c,w,w.next,"blocked",e.message)}
         catch(e:InterruptedException){throw e}
         catch(e:InterruptedIOException){throw e}
         catch(e:NexusCloudRetention.SourceUnavailable){
@@ -358,9 +449,29 @@ internal object NexusTranslationReadingReadiness {
     }
     fun readyProse(c:Context,item:NexusRegistry.Item):Boolean{
         if(item.sourceKind!="nexus-translation"||NexusComicEdition.supports(item.mime))return false
-        val (w,proof)=readyRow(c,item,false)?:return false
-        if(proof.getJSONObject("evidence").getLong("outputBytes")!=item.length)return false
-        return runCatching{currentDraft(c,w).second.locationId==item.locationId}.getOrDefault(false)
+        val direct=readyRow(c,item,false)
+        if(direct!=null){
+            val (w,proof)=direct
+            if(proof.getJSONObject("evidence").getLong("outputBytes")!=item.length)return false
+            return runCatching{
+                val (original,draft)=currentDraft(c,w)
+                draft.locationId==item.locationId&&!standaloneBook(c,original)
+            }.getOrDefault(false)
+        }
+        if(item.mime!="application/epub+zip")return false
+        val (w,proof)=readyRow(c,item,true)?:return false
+        val evidence=proof.getJSONObject("evidence")
+        val revision=canonicalRevision(w)
+        val registry=NexusRegistry(c)
+        return runCatching{
+            val (original,draft)=currentDraft(c,w)
+            standaloneBook(c,original)&&evidence.optString("canonicalRevision")==revision&&
+                evidence.optString("canonicalSourceDraft")==draft.sha256&&evidence.optString("canonicalReadingSha256")==item.sha256&&
+                evidence.optLong("canonicalReadingBytes")==item.length&&evidence.optBoolean("completeRetainedSourceCoverage")&&
+                canonicalProofFile(c,revision).inputStream().use{NexusTranslationCheckpoint.sha(it){false}}==evidence.optString("canonicalCertificateSha256")&&
+                registry.findSourceIdentity("nexus-translation","device",w.source+":"+revision+":draft-v2")?.locationId==item.locationId&&
+                registry.translationSourceMatches(item.sha256,w.source,revision)
+        }.getOrDefault(false)
     }
     /** Returns the exact source review draft only for an independently
      * created and currently admissible clean comic reading release. */

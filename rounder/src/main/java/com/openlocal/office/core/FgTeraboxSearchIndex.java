@@ -2059,6 +2059,44 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
     public java.util.List<PreviewItem> videoObservationMetadataPage(int generation,long afterRevision,String afterPath,int limit)throws java.io.IOException{
         return timedObservationMetadataPage("video",generation,afterRevision,afterPath,limit);
     }
+    /** Universal appreciation assessment consumes every retained original
+     * revision, independent of previews, folder visibility and media type.
+     * Missing or partial proof is a pending assessment, not an omitted row. */
+    public java.util.List<PreviewItem> galleryAssessmentMetadataPage(int generation,long afterRevision,String afterPath,int limit)throws java.io.IOException{
+        String scope=connectedScope();cloud.requireScope(scope);
+        State before=state(getReadableDatabase(),scope);
+        if((before.active>0?before.active:before.building)!=generation)throw new java.io.IOException("Gallery assessment generation changed");
+        if(limit<1||limit>256)throw new IllegalArgumentException("Assessment page size");
+        java.util.ArrayList<PreviewItem> result=new java.util.ArrayList<>();String seq=Long.toString(afterRevision);
+        try(Cursor row=getReadableDatabase().rawQuery(
+            "SELECT o.path,o.name,o.kind,o.size,o.modified,o.fs_id,o.parent,o.listing_page,o.intake_revision,o.checksum FROM objects o "+
+            "WHERE o.scope=? AND o.generation=? AND o.folder=0 AND (o.intake_revision>? OR (o.intake_revision=? AND o.path>?)) "+
+            "ORDER BY o.intake_revision,o.path COLLATE BINARY LIMIT ?",
+            new String[]{scope,Integer.toString(generation),seq,seq,afterPath,Integer.toString(limit)})){
+            while(row.moveToNext())result.add(new PreviewItem(scope,row));
+        }
+        cloud.requireScope(scope);
+        State latest=state(getReadableDatabase(),scope);
+        if((latest.active>0?latest.active:latest.building)!=generation)throw new java.io.IOException("Gallery assessment generation changed");
+        return result;
+    }
+    /** Distinguish an exact retained candidate, a positively changed or
+     * departed original, and an unavailable/incomplete inventory. */
+    public boolean galleryAssessmentCurrent(int generation,String path,long id,long size,long modified,String checksum)throws java.io.IOException{
+        String scope=connectedScope();cloud.requireScope(scope);
+        State start=state(getReadableDatabase(),scope);
+        if((start.active>0?start.active:start.building)!=generation)throw new java.io.IOException("Gallery assessment generation changed");
+        boolean result;
+        try(Cursor row=getReadableDatabase().rawQuery("SELECT fs_id,size,modified,checksum FROM objects WHERE scope=? AND generation=? AND path=? AND folder=0",
+            new String[]{scope,Integer.toString(generation),path})){
+            result=row.moveToFirst()&&row.getLong(0)==id&&row.getLong(1)==size&&FgCloudRevision.canonicalMillis(row.getLong(2))==FgCloudRevision.canonicalMillis(modified)
+                &&(checksum==null||checksum.equals(FgCloudRevision.checksum(row.getString(3))));
+        }
+        cloud.requireScope(scope);State latest=state(getReadableDatabase(),scope);
+        if((latest.active>0?latest.active:latest.building)!=generation)throw new java.io.IOException("Gallery assessment generation changed");
+        return result;
+    }
+
     /** Same exact incremental metadata authority for ordinary acoustic studies. */
     public java.util.List<PreviewItem> audioObservationMetadataPage(int generation,long afterRevision,String afterPath,int limit)throws java.io.IOException{
         return timedObservationMetadataPage("audio",generation,afterRevision,afterPath,limit);

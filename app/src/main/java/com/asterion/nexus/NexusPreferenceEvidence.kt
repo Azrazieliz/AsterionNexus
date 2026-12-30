@@ -597,6 +597,8 @@ internal object NexusPreferenceEvidence {
         progressed=runCatching{NexusPreferencePredictionJournal.recoverWithdrawals(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Calibration withdrawal recovery deferred",it)}.getOrDefault(false)||progressed
         progressed=runCatching{registrySlice(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Library evidence recovery deferred",it)}.getOrDefault(false)||progressed
         if(!stop())progressed=runCatching{advanceOriginalAvailability(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Exact availability recovery deferred",it)}.getOrDefault(false)||progressed
+        if(!stop())progressed=runCatching{NexusUniversalGalleryAssessment.capture(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Gallery assessment intake deferred",it)}.getOrDefault(false)||progressed
+        if(!stop())progressed=runCatching{idleWork(c,stop){NexusUniversalGalleryAssessment.advance(c,it,stop)}}.onFailure{Log.w("NexusPreferenceEvidence","Gallery exact assessment deferred",it)}.getOrDefault(false)||progressed
         if(!stop())progressed=runCatching{NexusLibraryPreferenceProjection.advance(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Library suggestion projection deferred",it)}.getOrDefault(false)||progressed
         if(!stop())progressed=runCatching{AsterionContentSuggestions.advancePreferenceEvidence(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Explicit suggestion feedback deferred",it)}.getOrDefault(false)||progressed
         if(!stop())progressed=runCatching{StandaloneRuntime.runCorePreferenceEvidence(c,stop)}.onFailure{Log.w("NexusPreferenceEvidence","Core evidence recovery deferred",it)}.getOrDefault(false)||progressed

@@ -142,7 +142,7 @@ internal object NexusEpisodeRetirement {
                 requiresFidelity&&encodedFidelity==null->entry.put("reason",if(reordered)REORDERED_RETIREMENT_HELD else ENCODED_RETIREMENT_HELD)
                 remote==null->entry.put("reason","Not an exact selected TeraBox original")
                 remote.pinned->entry.put("reason","Original has an independent offline pin")
-                runCatching{com.openlocal.office.core.FgVideoSubtitles.unresolvedAssemblyCompanions(c,remote.account,remote.path)}.getOrDefault(true)->
+                !runCatching{NexusEpisodeSubtitleAssembly.covers(c,item,remote.account,remote.path)}.getOrDefault(false)->
                     entry.put("reason","External subtitle companions or their inventory are not certified in the assembled timeline")
                 !priorFull->entry.put("reason","Previous assembly's full membership mapping is not certified")
                 else->{
@@ -258,7 +258,7 @@ internal object NexusEpisodeRetirement {
             if(allTerminal(j))return true
             // One complete verified readback per pass (the publication
             // helper reuses its exact revision proof on subsequent passes).
-            if(!NexusDownloadV11Publication.verify(c,output,stop))return false
+            if(!NexusDownloadV11Publication.verify(c,output,stop)||!NexusEpisodeSubtitleAssembly.verifyRemote(c,item,stop))return false
             val currentOutput=reg.remote(output.account,output.remoteId)?:return false
             require(same(output,currentOutput));val outPin=NexusViewerOriginalPin().bind(output.account,currentOutput.path,output.bytes,null,cloud.selectedFileMetadata(currentOutput.path));outPin.requireRetained(output.account,currentOutput.path,output.remoteId,output.bytes,output.checksum)
             if(!j.has("outputReceipt")){j.put("outputReceipt",json(output));save(c,j)}
@@ -310,7 +310,7 @@ internal object NexusEpisodeRetirement {
                         // custody. Recheck under the actual folder lock before
                         // requesting a new deletion or retrying one still present.
                         val companions=runCatching{
-                            com.openlocal.office.core.FgVideoSubtitles.unresolvedAssemblyCompanions(c,old.account,old.path)
+                            !NexusEpisodeSubtitleAssembly.covers(c,item,old.account,old.path)
                         }.getOrNull()
                         if(companions==null)return@withFolderLocks
                         if(companions){

@@ -55,7 +55,8 @@ object NexusCardOpen {
     /** Gallery may first classify the selected PNG while preserving its
      * existing image browsing sequence. Uncertain classification never
      * fabricates ordinary-image or 3D-render success. */
-    @JvmStatic fun openIfCard(activity:Activity,uri:Uri,title:String,ordinary:Runnable){
+    @JvmStatic @JvmOverloads fun openIfCard(activity:Activity,uri:Uri,title:String,ordinary:Runnable,current:()->Boolean={true}){
+        if(!current())return
         if(activity !is ComponentActivity){
             activity.startActivity(Intent(activity,NexusCardOpenActivity::class.java)
                 .setDataAndType(uri,"image/png").putExtra("title",title).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
@@ -63,10 +64,18 @@ object NexusCardOpen {
         }
         activity.lifecycleScope.launch{
             val checked=try{
-                runInterruptible(Dispatchers.IO){NexusCardMarker.inspect(activity.applicationContext,uri,null,false)}
+                runInterruptible(Dispatchers.IO){
+                    // The explicit selected tap may reuse exact remembered
+                    // marker evidence or inspect ranges. Full card decoding
+                    // happens once in the actual character viewer.
+                    val c=activity.applicationContext
+                    try{NexusCardMarker.inspect(c,uri,null,true)}
+                    catch(interrupted:java.io.InterruptedIOException){throw interrupted}
+                    catch(_:Exception){NexusCardMarker.inspect(c,uri,null,false)}
+                }
             }catch(cancelled:CancellationException){throw cancelled}
             catch(_:Exception){null}
-            if(activity.isDestroyed||activity.isFinishing)return@launch
+            if(activity.isDestroyed||activity.isFinishing||!current())return@launch
             if(checked!=null&&checked.evidence==null){ordinary.run();return@launch}
             activity.startActivity(Intent(activity,NexusCardOpenActivity::class.java)
                 .setDataAndType(checked?.uri?:uri,"image/png").putExtra("title",title)
@@ -132,6 +141,18 @@ class NexusCardOpenActivity:ComponentActivity(){
         val summary=buildString{
             append(info.variant()).append(" · ").append(info.version())
             append("\nCharacter data: ").append(info.blocks().size).append(" verified block boundaries")
+            append("\nDecoded sections: ").append(info.decodedSections().joinToString().ifBlank{"none"})
+            if(info.unresolvedSections().isNotEmpty())
+                append("\nRequires runtime-specific decoding: ").append(info.unresolvedSections().joinToString())
+            val declaredMods=info.dependencies().map{it.modId()}.filter{it.isNotBlank()}.distinct()
+            if(declaredMods.isNotEmpty()){
+                append("\n\nDeclared mod manifests (install if absent):\n").append(declaredMods.joinToString("\n"))
+            }
+            val hardMods=info.dependencies().filter{it.modId().isBlank()}
+            if(hardMods.isNotEmpty()){
+                append("\n\nUnmapped runtime resources: ")
+                append(hardMods.joinToString{it.property()+" / slot "+it.slot()+" / category "+it.category()})
+            }
             if(missing.isNotEmpty()){
                 append("\nMissing required card blocks: ").append(missing.joinToString())
             }else{

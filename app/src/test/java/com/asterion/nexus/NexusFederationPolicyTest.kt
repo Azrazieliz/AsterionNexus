@@ -15,23 +15,25 @@ class NexusFederationPolicyTest {
     }
     @Test fun sourceFiltersRestrictActualQueriesRatherThanJustHidingTheirRows(){
         val cases=listOf(
-            listOf(true,true,true,true),
-            listOf(true,false,false,false),
-            listOf(false,true,false,false),
-            listOf(false,false,true,false),
-            listOf(false,false,false,true),
+            listOf(true,true,true),
+            listOf(true,false,false),
+            listOf(false,true,false),
+            listOf(false,false,true),
         )
         NexusFederationPolicy.choices.forEachIndexed{index,label->
             val routes=NexusFederationPolicy.Routes(label,null)
-            assertEquals(cases[index],listOf(routes.registered,routes.text,routes.device,routes.permits("account")))
+            assertEquals(cases[index],listOf(routes.registered,routes.device,routes.permits("account")))
         }
+        assertFalse("Book text" in NexusFederationPolicy.choices)
+        val retired=NexusFederationPolicy.Routes("Book text",null)
+        assertFalse(retired.registered||retired.device||retired.terabox)
         val selected=NexusFederationPolicy.Routes("TeraBox","one")
         assertTrue(selected.permits("one"))
         assertFalse(selected.permits("two"))
         assertFalse(NexusFederationPolicy.Routes("Device folders","one").permits("one"))
         assertFalse(NexusFederationPolicy.Routes("unknown",null).permits("one"))
         val stale=NexusFederationPolicy.Routes("All sources","retired-grant")
-        assertFalse(stale.registered || stale.text || stale.device || stale.terabox)
+        assertFalse(stale.registered || stale.device || stale.terabox)
     }
     @Test fun partialSourceDoesNotBecomeAnEmptyResult(){
         assertEquals("No matches",NexusFederationPolicy.emptyMessage(true,false,false,false))

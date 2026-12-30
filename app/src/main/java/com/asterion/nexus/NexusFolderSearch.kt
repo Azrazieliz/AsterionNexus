@@ -520,10 +520,13 @@ internal fun NexusFolderSearch(
     val latestRows by rememberUpdatedState(displayedRows)
     var opening by remember(query.term,searches){mutableStateOf(false)}
     var selectedImage by androidx.compose.runtime.saveable.rememberSaveable(query.term){mutableStateOf<String?>(null)}
+    val cardHandoff=remember(query.term,searches){NexusHomeHandoff()}
+    DisposableEffect(cardHandoff){onDispose{cardHandoff.cancel()}}
     val imageSequence=remember(query.term,searches){mutableStateListOf<FolderMatch>()}
     androidx.activity.compose.BackHandler(enabled=opening){selectionTasks.coroutineContext.cancelChildren()}
     fun returnToFolder(){
         selectionTasks.coroutineContext.cancelChildren()
+        cardHandoff.cancel()
         onBackToFolder()
     }
     var selectionError by remember(query.term,searches){mutableStateOf("")}
@@ -653,6 +656,7 @@ internal fun NexusFolderSearch(
             if(!isCurrent()||opening||!action.accepts(row,latestRows)||
                 !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)||!source.recheckAccess())return
             if(action==NexusSearchSelection.Action.FILE_ACTIONS&&activity==null)return
+            cardHandoff.cancel()
             selectionTasks.launch(start=kotlinx.coroutines.CoroutineStart.UNDISPATCHED){
                 opening=true;selectionError="";failedSelection=null
                 try{
@@ -663,8 +667,16 @@ internal fun NexusFolderSearch(
                         is NexusSearchTarget.Folder->onFolder(match.path,match.account.scope,exact.objectId)
                         is NexusSearchTarget.Original->if(action==NexusSearchSelection.Action.OPEN){
                             if(match.mime.startsWith("image/")){
-                                imageSequence.clear();imageSequence.addAll(results.filter{!it.directory&&it.mime.startsWith("image/")})
-                                selectedImage=match.version
+                                fun beginImage(){
+                                    imageSequence.clear();imageSequence.addAll(results.filter{!it.directory&&it.mime.startsWith("image/")})
+                                    selectedImage=match.version
+                                }
+                                if(activity!=null&&NexusCardMarker.possible(match.mime,match.name)){
+                                    val ticket=cardHandoff.begin()
+                                    fun current()=cardHandoff.accepts(ticket)&&isCurrent()&&selectedImage==null&&
+                                        action.accepts(row,latestRows)&&lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+                                    NexusCardOpen.openIfCard(activity,exact.uri,match.name,Runnable{if(current())beginImage()},::current)
+                                }else beginImage()
                             }else if(activity!=null&&(match.mime.startsWith("audio/")||match.mime.startsWith("video/"))){
                                 val prepared=runInterruptible(Dispatchers.IO){NexusSearchPlayback.prepare(context,match,exact.uri,query,results)}
                                 check(isCurrent()&&source.recheckAccess()&&action.accepts(row,latestRows)&&

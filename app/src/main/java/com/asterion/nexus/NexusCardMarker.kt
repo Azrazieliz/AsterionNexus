@@ -159,10 +159,22 @@ internal object NexusCardMarker {
         require(checked.evidence==null){"Character data follows the PNG. Open the character from Gallery."}
     }
 
+    /** Reopening a prepared Gallery must not initiate an original/network
+     * request merely to classify a tile. An exact remembered revision is
+     * useful display evidence, absence is not evidence of an ordinary PNG. */
+    internal fun cachedCard(uri:Uri):Boolean{
+        if(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY)return false
+        return markers.get("cloud:"+NexusOriginalStore.sourceKey(uri.toString()))?.evidence!=null
+    }
+
     @Composable fun present(uri:Uri,listing:NexusObservedDeviceImage?=null):Boolean{
         val app=LocalContext.current.applicationContext
-        var present by remember(uri,listing){mutableStateOf(false)}
+        var present by remember(uri,listing){mutableStateOf(cachedCard(uri))}
         LaunchedEffect(app,uri,listing){
+            if(uri.authority==FgTeraboxDocumentsProvider.AUTHORITY){
+                present=cachedCard(uri)
+                return@LaunchedEffect
+            }
             delay(750)
             present=try{
                 runInterruptible(visible){inspect(app,uri,listing,true).evidence!=null}

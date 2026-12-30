@@ -440,6 +440,24 @@ public final class FgRounderOriginalPreviews {
         return result;
     }
 
+    /** One exact admitted background assessment of a previously saturated
+     * original-derived preview. Both video and still-image decodes use the
+     * same current source revision and true original pixels as preparation. */
+    public Bitmap improvePreparedResolution(String path,long size,long modified,String objectId,String md5)throws Exception{
+        String scope=cloud.metadataScope();cloud.requireScope(scope);
+        if(md5==null||!md5.matches("[a-f0-9]{32}")||size<=0||modified<=0||
+            objectId==null||!objectId.matches("[1-9][0-9]*"))
+            throw new IOException("Exact checksum-qualified preview required");
+        boolean video=FgRounderVideoPreviews.isVideo(path);
+        if(!video&&!FgTeraboxClient.image(path))throw new IOException("No admitted resolution assessment");
+        String identity=FgDerivedPreviewCache.cloudPreparedIdentity(scope,path,objectId,size,modified,
+            video?"visible":"original-still",md5);
+        Bitmap result=FgDerivedPreviewCache.improveResolution(context,identity,
+            ()->produceOriginal(scope,path,objectId,size,modified,video,md5));
+        cloud.requireScope(scope);
+        return result;
+    }
+
     /** Background-only preparation uses actual original pixels and an
      * exact checksum-qualified revision. Provider thumbnails never enter
      * the stable prepared namespace. */

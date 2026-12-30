@@ -1,0 +1,65 @@
+name: Nexus Gallery consolidated source qualification
+on:
+  push:
+    branches: [dot/nexus-e03-autonomous-20261224]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: nexus-gallery-qualification-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  source-verification:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[gallery-qualify]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+      - name: Confirm exact runtime source and Android API
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/admit_asterion_runtime.py check-source "$PWD"
+          if [[ ! -s "$ANDROID_HOME/platforms/android-36/android.jar" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36"
+          fi
+          test -s "$ANDROID_HOME/platforms/android-36/android.jar"
+      - name: Compile integrated Android and inherited reader sources
+        run: >
+          gradle --no-daemon --max-workers=1
+          -Dorg.gradle.jvmargs="-Xmx4g -Dfile.encoding=UTF-8"
+          -Pkotlin.compiler.execution.strategy=in-process
+          -PnexusSourceVerification=true
+          :app:compileDebugKotlin :app:compileDebugJavaWithJavac
+          --stacktrace
+      - name: Run actual JVM source regressions
+        run: >
+          gradle --no-daemon --max-workers=1 --continue
+          -Dorg.gradle.jvmargs="-Xmx4g -Dfile.encoding=UTF-8"
+          -Pkotlin.compiler.execution.strategy=in-process
+          -PnexusSourceVerification=true
+          :rounder:testDebugUnitTest :fusion:testDebugUnitTest :app:testDebugUnitTest
+          --stacktrace
+      - name: Keep source and physical qualification distinct
+        if: always()
+        run: |
+          echo 'This job compiles Android source and runs JVM regressions. It cannot certify native QAIRT packaging, an installable APK, actual TeraBox account operations, offline device previews, or physical media playback.' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gallery-source-test-results-${{ github.sha }}
+          path: |
+            app/build/test-results/testDebugUnitTest/
+            fusion/build/test-results/testDebugUnitTest/
+            rounder/build/test-results/testDebugUnitTest/
+          if-no-files-found: ignore
+          retention-days: 7

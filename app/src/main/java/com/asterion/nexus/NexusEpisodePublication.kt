@@ -55,6 +55,7 @@ internal object NexusEpisodePublication {
         check(prior.upload==null||prior.upload==folder.upload){"Saved TeraBox upload account changed"}
         check(prior.policy==0L||prior.policy==folder.policy||explicitRetry){"Reconnect and retry this saved upload once"}
         write(c,item,prior.copy(folderId=folder.id,upload=folder.upload,policy=folder.policy))
+        NexusEpisodeSubtitleAssembly.publish(c,item,folder,stop)
         val replacement=NexusEpisodeReplacement.load(c,item)
         val uri=NexusLibraryProvider.uriFor(c,item.sha256).toString()
         val remoteName=replacement?.stageName?:item.displayName
@@ -99,6 +100,7 @@ internal object NexusEpisodePublication {
     }
     fun verified(c:Context,item:NexusRegistry.Item)=row(c,item)?.let{
         it.state=="VERIFIED"&&it.receiptValid&&it.sha256==item.sha256&&it.size==item.length&&
+            (read(c,item)?.let{dest->NexusEpisodeSubtitleAssembly.verified(c,item,dest)}==true)&&
             (NexusEpisodeReplacement.load(c,item)?.let{replacement->replacement.completed&&it.path==replacement.prior.path}?:true)
     }==true
     fun status(c:Context,item:NexusRegistry.Item):String{
@@ -106,6 +108,8 @@ internal object NexusEpisodePublication {
         val publication=when{
             row==null->"Saved MP4 · TeraBox upload pending"
             verified(c,item)->"Saved and verified in TeraBox"
+            row.state=="VERIFIED"&&read(c,item)?.let{!NexusEpisodeSubtitleAssembly.verified(c,item,it)}==true->
+                "Video verified · subtitle publication pending"
             row.state=="VERIFIED"&&NexusEpisodeReplacement.load(c,item)!=null->
                 NexusEpisodeReplacement.load(c,item)?.problem?:"New MP4 verified · preserving and updating the previous assembly"
             row.error==NduCloudQueue.PHONE_NAME_HOLD->"Saved MP4 · destination contains another file; previous assembly retained"

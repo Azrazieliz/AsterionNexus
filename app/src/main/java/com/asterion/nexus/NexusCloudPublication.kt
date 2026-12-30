@@ -792,6 +792,9 @@ object NexusCloudPublication {
             // when the same bytes have an explicit non-book location.
             "document","torrent-local","device-direct"->
                 category==NexusPhoneUpload.CATEGORY&&bound==location&&unique==0L
+            NexusEpisodeSubtitleAssembly.KIND->
+                category==NexusPhoneUpload.CATEGORY&&bound==location&&unique==0L&&
+                    mime==NexusEpisodeSubtitleAssembly.MIME&&sourceName==remoteName&&sourceName.endsWith(".srt",true)
             "nexus-assembly","nexus-video-edit"->
                 category==NexusPhoneUpload.CATEGORY&&bound==location&&unique==0L&&
                     mime=="video/mp4"&&sourceName.endsWith(".mp4",true)&&remoteName.endsWith(".mp4",true)
@@ -905,6 +908,7 @@ object NexusCloudPublication {
                     // missing local original or invalidated direct index
                     // receipt puts this one request on hold.
                     "document","torrent-local","device-direct"->registry.phoneUploadSource(selected)
+                    NexusEpisodeSubtitleAssembly.KIND->NexusEpisodeSubtitleAssembly.admitted(context,selected,account.browserScope,job.destination)
                     "nexus-comic-release"->(job.category==NexusPhoneUpload.CATEGORY||NexusTranslationReadingReadiness.readyComic(context,selected)!=null)&&acceptedFor(context,selected,account.browserScope)
                     else->acceptedFor(context,selected,account.browserScope)
                 }
