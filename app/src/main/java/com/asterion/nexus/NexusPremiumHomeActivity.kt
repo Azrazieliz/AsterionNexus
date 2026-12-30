@@ -2578,7 +2578,7 @@ internal object NexusContentThumbnail {
             }else if(NexusTextPagePreview.supports(item.displayName)){
                 NexusTextPagePreview.extract(context,uri,item.displayName,item.mime,item.length,item,remote)
             }else if(item.mime.startsWith("image/")){
-                com.openlocal.office.core.FgRounderOriginalPreviews.decodePreviewSource(android.graphics.ImageDecoder.createSource(context.contentResolver,uri))
+                com.openlocal.office.core.FgRounderOriginalPreviews.decodeSelectedPreview(context,uri,item.displayName,item.length)
             }else if(item.mime.startsWith("video/")){
                 MediaMetadataRetriever().use{retriever->
                     retriever.setDataSource(context,uri)

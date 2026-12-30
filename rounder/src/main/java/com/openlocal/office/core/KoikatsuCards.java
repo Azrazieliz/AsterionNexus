@@ -13,6 +13,11 @@ public final class KoikatsuCards {
     private static final byte[] PNG_SIGNATURE = {(byte)137,80,78,71,13,10,26,10};
     private static final byte[] PNG_END = {0,0,0,0,73,69,78,68,(byte)174,66,96,(byte)130};
     private KoikatsuCards(){}
+    /** A bounded marker search did not establish card identity. This is not
+     * proof of non-card; ordinary still decoding may still use its own bytes. */
+    public static final class UnresolvedTrailer extends IOException {
+        UnresolvedTrailer(){super("Character trailer exceeds inspection window");}
+    }
     /** A donor-format marker is recognition evidence, not proof of a
      * decodable rig, safe executable content, game compatibility or identity. */
     public static final class Evidence {
@@ -49,12 +54,10 @@ public final class KoikatsuCards {
             private long position;
             private long windowStart=-1;
             private byte[] window=new byte[0];
-            private int reads;
 
             private int availableInWindow()throws IOException{
                 if(position==length)return 0;
                 if(position<windowStart||position>=windowStart+window.length){
-                    if(++reads>64)throw new IOException("PNG card inspection exceeded its range budget");
                     windowStart=position;
                     window=readRange(original,position,(int)Math.min(32*1024,length-position));
                 }
@@ -98,11 +101,11 @@ public final class KoikatsuCards {
         if(!exact(in,header)||!Arrays.equals(header,PNG_SIGNATURE))return null;
         long consumed=8;
         byte[] chunk=new byte[8];
-        while(consumed<512L*1024*1024){
+        while(true){
             active();
             if(!exact(in,chunk))throw new EOFException("PNG has no complete end chunk");
             long length=((chunk[0]&255L)<<24)|((chunk[1]&255L)<<16)|((chunk[2]&255L)<<8)|(chunk[3]&255L);
-            if(length>40L*1024*1024)throw new IOException("PNG chunk exceeds inspection window");
+            if(consumed>Long.MAX_VALUE-12-length)throw new IOException("PNG chunk extent overflow");
             if(chunk[4]=='I'&&chunk[5]=='E'&&chunk[6]=='N'&&chunk[7]=='D'){
                 byte[] expectedCrc=Arrays.copyOfRange(PNG_END,8,PNG_END.length);
                 byte[] crc=new byte[expectedCrc.length];
@@ -113,7 +116,6 @@ public final class KoikatsuCards {
             skip(in,length+4);
             consumed+=12+length;
         }
-        throw new IOException("PNG exceeds inspection window");
     }
 
     private static Evidence characterTrailer(InputStream in,long pngBytes)throws IOException{
@@ -139,7 +141,7 @@ public final class KoikatsuCards {
             carry=Math.min(32,size);
             System.arraycopy(trailer,size-carry,trailer,0,carry);
         }
-        if(in.read()!=-1)throw new IOException("Character trailer exceeds inspection window");
+        if(in.read()!=-1)throw new UnresolvedTrailer();
         return null;
     }
     private static boolean exact(InputStream in,byte[] bytes)throws IOException{

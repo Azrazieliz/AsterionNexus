@@ -708,8 +708,24 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         val page=reader.load(member.url)
         val actual=NovelEpubParser.readerChapter(page,member.url,listed)
         require(actual.number==listed.number)
-        if(member.method=="novel-chapter")return NexusDownloadV11WrittenChapter.materialize(context,source,work,member,page,
-            listed.title,m.getString("language"),destination,stop)
+        if(member.method=="novel-chapter"){
+            require(work.completeInventory&&member in work.members)
+            val ordinal=m.getInt("chapterOrdinal")
+            require(work.members.getOrNull(ordinal-1)?.id==member.id)
+            val neighbors=listOfNotNull(work.members.getOrNull(ordinal-2),work.members.getOrNull(ordinal)).filter{
+                metadata(it.metadata).optInt("chapterOrdinal") in setOf(ordinal-1,ordinal+1)
+            }.map(Member::url)
+            fun continuation(doc:org.jsoup.nodes.Document)=NexusDownloadV11AdaptiveBook.withinChapterContinuation(doc,
+                source.copy(url=doc.location()),neighbors,NovelEpubParser::sameReaderPage)
+            // The already completed native request supplies the real first
+            // page. Only explicit, independently bound within-chapter next
+            // pages are loaded through the existing same-series transport.
+            // No second fetch of the first page or guessed chapter endpoint.
+            val complete=NexusDownloadV11ChapterPages.assemble(context,source,work,member,destination,page,listed.number,
+                neighbors,::continuation,stop,pageLoader=reader::load,samePage=NovelEpubParser::sameReaderPage)
+            return NexusDownloadV11WrittenChapter.materialize(context,source,work,member,complete,
+                listed.title,m.getString("language"),destination,stop)
+        }
         // The text projection of the legacy writer cannot faithfully retain
         // image/figure assets; keep such a work pending, not a false complete EPUB.
         require(page.select("#article img,#chapter-content img,.chapter-content img,#chapterContent img,.reading-content img,.novel-content img,#chapter-body img,.txtnav img").isEmpty()){

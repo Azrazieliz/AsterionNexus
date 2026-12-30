@@ -287,6 +287,58 @@ impl NativeSession{
         Ok(program["payload"].take())
     }
 
+    fn animation_motion_law(&self,row:&Value,b:&mut Budget<'_>)->Result<crate::knowledge_media::Motion>{
+        let Some(binding)=row.get("motionNativeLaw")else{return Ok(serde::Deserialize::deserialize(&row["model"])?)};
+        let namespace=operative::field(row,"namespace")?;let revision=operative::field(row,"revision")?;
+        let reader=self.source_at(namespace,revision)?;
+        if row["profile"]!="K06"||reader.authority()!=AuthorityState::Authorized||
+            reader.manifest().manifest.profile!=Some(Profile::Knowledge(6))||!reader.manifest().manifest.dependencies.is_empty()||
+            row["manifestChunk"]!=reader.manifest().chunk_digest()?.to_string()||
+            reader.preserved_sha256().map(|id|id.to_string()).as_deref()!=row["sha256"].as_str(){
+            return Err("E_PERMISSION: exact authorized retained K06 law".into())
+        }
+        let source=super::PackageSnapshot::new(reader);
+        let root=source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: K06 profile")?;
+        let profile=source.record("objects",&root.object.to_string(),b)?.ok_or("E_INCOMPLETE: K06 profile")?;
+        if profile["payload"]["data"]["visualStudy"]["motionNativeLaw"]!=*binding||binding["schema"]!="asterion.motion-native-law/1"||
+            row["strength"]!=1.0{return Err("E_INTEGRITY: signed exact Motion model binding".into())}
+        let id=operative::field(binding,"resource")?;
+        let record=source.record("objects",id,b)?.ok_or("E_INCOMPLETE: Motion model resource")?;
+        let resource=&record["payload"];
+        let bytes=binding["bytes"].as_u64().filter(|n|*n>0).ok_or("E_TYPE: Motion model bytes")?;
+        if record["type"]!="native:resource"||resource["size"]!=bytes||resource["sha256"]!=binding["sha256"]||resource["mime"]!="application/json"{
+            return Err("E_INTEGRITY: signed Motion law resource".into())
+        }
+        let tree=binding["treeBytes"].as_u64().ok_or("E_TYPE: exact Motion model tree accounting")?;
+        let room=tree.checked_add(1<<20).filter(|n|*n<=b.limits.memory_bytes).ok_or("E_RESOURCE_EXHAUSTED: exact native Motion model")?;
+        let _held=self.reserve_external(room)?;
+        let plan=super::ResourceReadPlan::compile(&source,resource,b)?;
+        let _plan=plan.as_ref().map(|p|self.reserve_external(p.memory()?)).transpose()?;
+        use std::io::{self,Read};
+        struct ModelPages<'a,'b,'c>{source:&'a super::PackageSnapshot,resource:&'a Value,plan:Option<&'a super::ResourceReadPlan>,
+            b:&'b mut Budget<'c>,now:u64,end:u64,pos:usize,page:Vec<u8>,hash:Sha256}
+        impl Read for ModelPages<'_,'_,'_>{
+            fn read(&mut self,out:&mut [u8])->io::Result<usize>{
+                if out.is_empty(){return Ok(0)}
+                if self.pos==self.page.len(){
+                    if self.now==self.end{return Ok(0)}
+                    let end=self.now+(self.end-self.now).min(1<<20);
+                    self.page=match self.plan{Some(plan)=>plan.read(self.now,end,self.b),
+                        None=>super::read_resource(self.source,self.resource,self.now,end,self.b)}.map_err(|e|io::Error::other(e.to_string()))?;
+                    if self.page.len()as u64!=end-self.now{return Err(io::Error::other("Motion model range extent"))}
+                    self.now=end;self.pos=0;self.hash.update(&self.page);
+                }
+                let n=out.len().min(self.page.len()-self.pos);out[..n].copy_from_slice(&self.page[self.pos..self.pos+n]);self.pos+=n;Ok(n)
+            }
+        }
+        let mut pages=ModelPages{source:&source,resource,plan:plan.as_ref(),b,now:0,end:bytes,pos:0,page:vec![],hash:Sha256::new()};
+        let model:crate::knowledge_media::Motion=serde_json::from_reader(&mut pages)?;
+        if pages.now!=bytes||pages.pos!=pages.page.len()||format!("{:x}",pages.hash.finalize())!=operative::field(binding,"sha256")?{
+            return Err("E_INTEGRITY: complete signed Motion native law".into())
+        }
+        model.check_signed_descriptor(binding)?;
+        Ok(model)
+    }
     pub(super) fn animation_sequence(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         if q.get("motionAdaptiveRetimePolicy").is_some()&&
             (q["mode"]!="generate"||q["motionClock"]["schema"]!="e04.film-motion/1"||q["motionAdaptiveRetimePolicy"]!="reciprocal-anchor-clock/1"){
@@ -1085,14 +1137,19 @@ impl NativeSession{
                 Some(value)if value=="reciprocal-anchor-clock/1"&&clock["schema"]=="e04.film-motion/1"=>true,
                 _=>return Err("E_CLOCK: exact adaptive original film retiming policy required".into()),
             };
-            let direction=crate::knowledge_media::retime_window_with_policy(&mut rgba[start*stride..(start+visible)*stride],
-                w,h,&q["knowledge"],clock,adaptive_policy,b)?;
+            let direction=crate::knowledge_media::retime_window_with_loader(&mut rgba[start*stride..(start+visible)*stride],
+                w,h,&q["knowledge"],clock,adaptive_policy,b,|row,b|self.animation_motion_law(row,b))?;
             if adaptive_policy{result["motionAdaptiveRetimePolicy"]=json!("reciprocal-anchor-clock/1");}
             if direction["schema"]=="asterion.e04-retiming-witnesses/1"{
                 if !direction["directional"].is_null(){result["directionalMotionAlignment"]=direction["directional"].clone();}
                 if !direction["adaptive"].is_null(){result["adaptiveMotionAlignment"]=direction["adaptive"].clone();}
             }else if !direction.is_null(){result["directionalMotionAlignment"]=direction;}
             result["motionClock"]=clock.clone();
+            let paged=q["knowledge"].as_array().ok_or("E_TYPE: Motion law roster")?.iter().filter(|r|r["motionNativeLaw"].is_object())
+                .map(|r|json!({"namespace":r["namespace"],"revision":r["revision"],"sha256":r["sha256"],"manifestChunk":r["manifestChunk"],
+                    "lawSha256":r["motionNativeLaw"]["sha256"],"intervals":r["motionNativeLaw"]["intervals"],"verifiedCompleteSource":true}))
+                .collect::<Vec<_>>();
+            if !paged.is_empty(){result["motionNativeLawSources"]=json!(paged);}
         }
         if let Some(keys)=&keys{
             result["decodedBeforeKeysSha256"]=json!(format!("{:x}",Sha256::digest(&rgba[start*stride..])));

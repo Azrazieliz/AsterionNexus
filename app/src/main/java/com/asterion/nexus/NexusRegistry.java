@@ -4584,7 +4584,7 @@ public final class NexusRegistry {
             SQLiteDatabase db=helper.getReadableDatabase();if(!signedRatings(db))return Collections.emptyList();
             List<RatingDecision> result=new ArrayList<>();
             if(sha!=null){
-                RatingDecision file=readRating(db,"SELECT score,updated_at FROM file_ratings WHERE sha256=?",sha);
+                RatingDecision file=readRating(db,"SELECT f.score,f.updated_at FROM file_ratings f WHERE f.sha256=? AND NOT EXISTS(SELECT 1 FROM preference_nonmedia_ratings n WHERE n.sha256=f.sha256) AND NOT EXISTS(SELECT 1 FROM content_relations r WHERE r.output_sha=f.sha256 AND r.kind IN ('book_append_supersedes','media_edition_supersedes'))",sha);
                 RatingDecision clock=readRating(db,"SELECT score,observed_at FROM preference_rating_clock WHERE sha256=?",sha);
                 if(file!=null)result.add(file);if(clock!=null)result.add(clock);
             }
@@ -4728,7 +4728,11 @@ public final class NexusRegistry {
             }else db.execSQL("INSERT OR IGNORE INTO preference_nonmedia_ratings(sha256) VALUES(?)",new Object[]{sha});
             db.setTransactionSuccessful();
         }finally{db.endTransaction();helper.close();}
-        if(mediaPreference)NexusPreferenceEvidence.nudge(app);
+        if(mediaPreference){
+            NexusPreferenceEvidence.nudge(app);
+            try{NexusAutomaticRatingDeletion.enqueue(app,sha);}
+            catch(RuntimeException failure){android.util.Log.w("NexusRegistry","Exact rating removal scheduling retained for recovery",failure);}
+        }
     }
     public File original(Item item) throws IOException{
         if(item==null||!item.sha256.matches("[0-9a-f]{64}"))

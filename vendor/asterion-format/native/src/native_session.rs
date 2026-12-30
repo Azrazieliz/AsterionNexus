@@ -982,6 +982,12 @@ impl NativeSession {
         let motion_workspace=options["preservedMotionWorkspace"]==true;
         let creative_workspace=methodology_laboratory||theme_workspace||style_workspace||artist_workspace||motion_workspace;
         let executable_retention=options["preservedExecutableRetention"]==true;
+        let e04_motion=options["preservedE04MotionDependencies"]==true;
+        if e04_motion&&(inspect||options["compute"]!=true||options["edit"]!=false||
+            !options["preservedBaselineSha256"].is_string()||options["dependencies"].as_array().is_none_or(|rows|rows.is_empty())||
+            !options["taskRuntime"].is_null()||options["construct"]==true||!options["publication"].is_null()){
+            return Err("E_PERMISSION: exact read-only E04 Motion source opening".into());
+        }
         // The catalog contains private opening-host paths, never file-owned
         // instructions or a request-supplied path. A descriptor confers no
         // foreign lease, and its original is not opened until selected.
@@ -1073,6 +1079,7 @@ impl NativeSession {
             let limits=edit::read_limits(cap)?;
             opening.with_memory_cap(cap,|b|crate::native_open::reader_preserved(path,limits,revision,expected,&trust,b))?
         }else{memory::open_reader(path,options["revision"].as_str(),inspect,&trust,retained,opening)?};
+        if e04_motion&&reader.manifest().manifest.profile!=Some(Profile::Executable(4)){return Err("E_PERMISSION: Motion dependencies belong to E04".into());}
         if executable_retention&&!matches!(reader.manifest().manifest.profile,Some(Profile::Executable(1..=9))){
             return Err("E_SCOPE: the preserved ordinary output journal belongs to an Executable".into());
         }
@@ -1145,13 +1152,17 @@ impl NativeSession {
         if let Some(paths)=options["dependencies"].as_array(){
             for entry in paths {
                 let path=entry.as_str().or_else(||entry["path"].as_str()).ok_or("E_TYPE: dependency file path")?;
-                let mut r=if (creative_workspace||executable_retention)&&entry["preservedSha256"].is_string(){
+                let mut r=if (creative_workspace||executable_retention||e04_motion)&&entry["preservedSha256"].is_string(){
                     let revision=Digest::from_str(operative::field(entry,"revision")?)?;
                     let sha=Digest::from_str(operative::field(entry,"preservedSha256")?)?;
                     let cap=opening.limits.memory_bytes.checked_sub(retained).ok_or("E_RESOURCE_EXHAUSTED: saved Laboratory dependency")?;
                     let limits=edit::read_limits(cap)?;
                     opening.with_memory_cap(cap,|b|crate::native_open::reader_preserved(Path::new(path),limits,revision,sha,&trust,b))?
                 }else{memory::open_reader(Path::new(path),entry["revision"].as_str(),false,&trust,retained,opening)?};
+                if e04_motion&&(!entry["preservedSha256"].is_string()||r.authority()!=AuthorityState::Authorized||
+                    r.manifest().manifest.profile!=Some(Profile::Knowledge(6))||!r.manifest().manifest.dependencies.is_empty()){
+                    return Err("E_PERMISSION: E04 Motion dependency must be exact and independently signed".into())
+                }
                 let namespace=r.manifest().manifest.namespace.to_string();
                 let published=publication.as_ref().and_then(|state|state.published(&namespace));
                 if publication.as_ref().and_then(|state|state.coherence.as_ref()).is_some()&&published.is_none()&&entry["revision"].as_str().is_none(){

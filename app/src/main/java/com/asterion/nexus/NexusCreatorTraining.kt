@@ -2656,7 +2656,7 @@ internal object NexusCreatorTraining {
             require(windows.length()>0&&windows.length()==samples.length())
             val original=windows.getJSONObject(0).getString("originalSha256");val projection=windows.getJSONObject(0).getString("projectionSha256")
             fun bytes(field:JSONObject,start:Int,length:Int):ByteArray{
-                val values=field.getJSONArray("values");require(start>=0&&length>0&&start+length<=values.length())
+                val values=field.getJSONArray("values");require(start>=0&&length>=0&&start+length<=values.length())
                 return ByteArray(length){i->val token=values.getInt(start+i);require(token in 8..263);(token-8).toByte()}
             }
             val result=(0 until windows.length()).map{i->

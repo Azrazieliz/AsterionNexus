@@ -48,7 +48,10 @@ pub(super) fn literals(windows:&[Value],samples:&[Value])->Result<()>{
         let prefix=row["prefixStart"].as_u64().ok_or("E_EVIDENCE: exact Writing prefix start")?;
         let start=row["targetStart"].as_u64().ok_or("E_EVIDENCE: exact Writing target start")?;
         let end=row["targetEnd"].as_u64().ok_or("E_EVIDENCE: exact Writing target end")?;
-        if !(prefix<start&&start<end){return Err("E_EVIDENCE: Writing source span ordering".into())}
+        let opening=i==0&&prefix==0&&start==0&&row["openingOfWork"]==true;
+        if (!(prefix<start)&&!opening)||(!opening&&row.get("openingOfWork").is_some())||start>=end{
+            return Err("E_EVIDENCE: Writing source span ordering".into())
+        }
         let plen=usize::try_from(start-prefix)?;let tlen=usize::try_from(end-start)?;
         let end_of_work=row["endOfWork"].as_bool().ok_or("E_EVIDENCE: exact Writing end-of-work state")?;
         if end_of_work&&i+1!=windows.len(){return Err("E_EVIDENCE: Writing terminal source followed by another window".into())}
@@ -108,6 +111,12 @@ pub(super) fn transferred_count(source:&Value)->Result<usize>{
             "prefixSha256":hash(p),"targetSha256":hash(t),"endOfWork":end});
         let sample=|p:&str,t:&str,end:bool|json!({"fields":{"brief_tokens":tensor(p,1024,true,false,false),"tokens":tensor(t,256,true,false,false),
             "targets":tensor(t,256,false,true,end)}});
+        let mut opening=row("","雪",false);opening["openingOfWork"]=json!(true);
+        literals(&[opening.clone(),row("雪","岩",true)],&[sample("","雪",false),sample("雪","岩",true)])?;
+        literals(&[json!({"prefixStart":0,"targetStart":0,"targetEnd":1,"projectionSha256":"a".repeat(64),
+            "prefixSha256":hash(""),"targetSha256":hash("a"),"endOfWork":true,"openingOfWork":true})],&[sample("","a",true)])?;
+        opening.as_object_mut().unwrap().remove("openingOfWork");
+        assert!(literals(&[opening],&[sample("","雪",false)]).is_err());
         let windows=vec![row("雪","岩",false),row("雪岩","gate",true)];
         let mut samples=vec![sample("雪","岩",false),sample("雪岩","gate",true)];
         literals(&windows,&samples)?;

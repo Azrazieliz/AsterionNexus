@@ -62,18 +62,21 @@ internal object NexusDownloadV11ChapterPages {
         require(exact.size<=1){message};return exact.singleOrNull()
     }
     private data class Identity(val root:String?,val id:String?,val number:Double?,val revision:String?)
-    private fun identity(doc:Document,body:Element,memberUrl:String,listedNumber:Double,first:Boolean):Identity{
+    private fun identity(doc:Document,body:Element,memberUrl:String,listedNumber:Double,first:Boolean,
+                         samePage:(String,String)->Boolean):Identity{
         val chapter=chapterRows(doc)
         val roots=listOf("data-chapter-url","data-canonical-chapter","data-reader-chapter-url").filter(body::hasAttr).map{key->
-            actualUrl(doc.location(),body.attr(key))?:throw IOException("Chapter page root is not an exact publisher URL")
+            AdaptiveProviderUrl.resolve(doc.location(),body.attr(key))?.takeIf{samePage(memberUrl,it)}
+                ?:throw IOException("Chapter page root is not an exact publisher URL")
         }
-        require(roots.all{AdaptiveProviderUrl.sameSelection(memberUrl,it)}){"Chapter page declares a different canonical chapter"}
+        require(roots.all{samePage(memberUrl,it)}){"Chapter page declares a different canonical chapter"}
         val canonicals=doc.select("link[rel~=canonical]").mapNotNull{tag->tag.attr("href").takeIf(String::isNotBlank)}
-            .map{actualUrl(doc.location(),it)?:throw IOException("Chapter page canonical identity is not on its publisher")}
-        require(canonicals.all{AdaptiveProviderUrl.sameSelection(memberUrl,it)||AdaptiveProviderUrl.sameSelection(doc.location(),it)}){
+            .map{AdaptiveProviderUrl.resolve(doc.location(),it)?.takeIf{u->samePage(memberUrl,u)||samePage(doc.location(),u)}
+                ?:throw IOException("Chapter page canonical identity is not on its publisher")}
+        require(canonicals.all{samePage(memberUrl,it)||samePage(doc.location(),it)}){
             "Chapter page has a contradictory canonical identity"
         }
-        val root=if(first||roots.isNotEmpty()||canonicals.any{AdaptiveProviderUrl.sameSelection(memberUrl,it)})memberUrl else null
+        val root=if(first||roots.isNotEmpty()||canonicals.any{samePage(memberUrl,it)})memberUrl else null
         val ids=listOfNotNull(body.attr("data-chapter-id").takeIf(String::isNotBlank))+
             chapter.mapNotNull{row->(row.opt("identifier") as? String)?.takeIf(String::isNotBlank)}
         val id=single(ids,"Conflicting explicit page chapter identifiers")
@@ -228,13 +231,13 @@ internal object NexusDownloadV11ChapterPages {
     private fun pageFile(root:File,ordinal:Long)=File(root,"page-$ordinal.xhtml")
     private fun receiptFile(root:File,ordinal:Long)=File(root,"page-$ordinal.json")
     private fun stored(root:File,binding:String,ordinal:Long,total:Long,url:String,memberUrl:String,revision:String,
-                       firstId:String?,listedNumber:Double,stop:()->Boolean):Page?{
+                       firstId:String?,listedNumber:Double,stop:()->Boolean,samePage:(String,String)->Boolean):Page?{
         val file=pageFile(root,ordinal);val receipt=receiptFile(root,ordinal)
         if(receipt.canonicalFile!=receipt.absoluteFile||file.canonicalFile!=file.absoluteFile)return null
         val row=read(receipt)?:return null
         val actualPageUrl=row.optString("sourceUrl")
         if(row.optString("binding")!=binding||row.optLong("ordinal")!=ordinal||row.optLong("total")!=total||
-            !AdaptiveProviderUrl.sameSelection(url,actualPageUrl)||row.optString("chapterRevision")!=revision)return null
+            !samePage(url,actualPageUrl)||row.optString("chapterRevision")!=revision)return null
         val sha=row.optString("bodySha256");val bytes=row.optLong("bodyBytes")
         if(!p.sha.matches(sha)||bytes<=0L)return null
         val canonical=nonBlank(row,"chapterRoot");val chapterId=nonBlank(row,"chapterId")
@@ -269,7 +272,7 @@ internal object NexusDownloadV11ChapterPages {
      * Explicit next-page controls can use an unfamiliar URL shape, but
      * must name the next ordinal in the actual reader scope, and the page
      * reached must independently bind the canonical chapter and ordinal. */
-    private fun next(doc:Document,body:Element,ordinal:Long,total:Long,continuation:AdaptiveProviderEngine.Continuation,knownChapterUrls:List<String>):String?{
+    private fun next(doc:Document,body:Element,ordinal:Long,total:Long,continuation:AdaptiveProviderEngine.Continuation,knownChapterUrls:List<String>,samePage:(String,String)->Boolean):String?{
         val direct=body.attr("data-chapter-next-page").takeIf{it.isNotBlank()&&it.lowercase() !in setOf("false","0")}?.let{raw->
             actualUrl(doc.location(),raw)?:throw IOException("Chapter next-page declaration is not a publisher URL")
         }
@@ -295,9 +298,13 @@ internal object NexusDownloadV11ChapterPages {
             val competitors=doc.select("a[rel~=next],link[rel~=next],[data-next-url]").filter{
                 it.closest("aside,.related,.recommendations,.recommended,.ads,.advertisement,.carousel,[hidden],[disabled],[aria-disabled=true]")==null
             }.flatMap{node->listOf(node.attr("href"),node.attr("data-next-url")).filter(String::isNotBlank)}
-                .map{raw->actualUrl(doc.location(),raw)?:throw IOException("Unresolved competing chapter next URL")}
+                .map{raw->
+                    val resolved=AdaptiveProviderUrl.resolve(doc.location(),raw)
+                    if(resolved!=null&&knownChapterUrls.any{samePage(it,resolved)})resolved
+                    else actualUrl(doc.location(),raw)?:throw IOException("Unresolved competing chapter next URL")
+                }
             require(competitors.all{candidate->AdaptiveProviderUrl.sameSelection(exactDeclared,candidate)||
-                knownChapterUrls.any{AdaptiveProviderUrl.sameSelection(it,candidate)}}){
+                knownChapterUrls.any{samePage(it,candidate)}}){
                 "Competing chapter next-page controls"
             }
         }
@@ -308,11 +315,13 @@ internal object NexusDownloadV11ChapterPages {
 
     fun assemble(c:Context,source:NexusDownloadV11Contract.Source,work:NexusDownloadV11Contract.Work,
                  member:NexusDownloadV11Contract.Member,destination:File,firstDoc:Document,listedNumber:Double,knownChapterUrls:List<String>,
-                 continuation:(Document)->AdaptiveProviderEngine.Continuation,stop:()->Boolean):Document{
+                 continuation:(Document)->AdaptiveProviderEngine.Continuation,stop:()->Boolean,
+                 pageLoader:((String)->Document)?=null,samePage:(String,String)->Boolean={a,b->AdaptiveProviderUrl.sameSelection(a,b)}):Document{
+        require(samePage(member.url,firstDoc.location())){"Publisher returned another first chapter page"}
         val (firstBody,firstProof)=NexusDownloadV11WrittenChapter.sourceReader(firstDoc,stop)
         val extent=NexusDownloadV11WrittenChapter.pageExtent(firstBody)
         val firstNext=continuation(firstDoc)
-        val firstIdentity=identity(firstDoc,firstBody,member.url,listedNumber,true)
+        val firstIdentity=identity(firstDoc,firstBody,member.url,listedNumber,true,samePage)
         val listedMetadata=JSONObject(member.metadata)
         val listedRevision=listedMetadata.optString("sourceRevision").takeIf{it.isNotBlank()&&it!="null"&&
             listedMetadata.optString("sourceRevisionKind")=="version"}
@@ -321,7 +330,7 @@ internal object NexusDownloadV11ChapterPages {
         }
         if(extent==null||extent.total==1L){
             require(extent==null||extent.ordinal==1L)
-            if(extent!=null)next(firstDoc,firstBody,1L,1L,firstNext,knownChapterUrls)
+            if(extent!=null)next(firstDoc,firstBody,1L,1L,firstNext,knownChapterUrls,samePage)
             else require(!firstNext.blocked&&firstNext.address==null&&(firstBody.attr("data-chapter-next-page").isBlank()||firstBody.attr("data-chapter-next-page").lowercase() in setOf("false","0"))){
                 "Chapter reader exposes additional unresolved pages"
             }
@@ -329,9 +338,12 @@ internal object NexusDownloadV11ChapterPages {
         }
         require(extent.ordinal==1L&&extent.total>1L){"Selected chapter did not begin at its declared first page"}
         val total=extent.total
-        require(firstProof in setOf("complete-static-http-body","rendered-explicit-complete-page"))
+        require(firstProof in setOf("complete-static-http-body","rendered-explicit-complete-page")&&
+            (firstProof!="complete-static-http-body"||NexusDownloadV11WrittenChapter.staticPageReady(firstDoc,stop))){
+            "First chapter page remains unfinished"
+        }
 
-        val nextUrl=checkNotNull(next(firstDoc,firstBody,1L,total,firstNext,knownChapterUrls))
+        val nextUrl=checkNotNull(next(firstDoc,firstBody,1L,total,firstNext,knownChapterUrls,samePage))
         val parent=checkNotNull(destination.parentFile).canonicalFile
         val cache=File(parent,destination.name+".reader-pages")
         require(cache.canonicalFile==cache.absoluteFile&&(cache.isDirectory||cache.mkdirs()))
@@ -342,7 +354,8 @@ internal object NexusDownloadV11ChapterPages {
             .put("edition",work.edition).put("member",member.id).put("metadata",member.metadata).put("root",member.url)
             .put("firstSha256",firstSeal.sha).put("firstBytes",firstSeal.bytes).put("total",total).put("firstNext",nextUrl)
             .put("firstOrigin",firstDoc.location()).put("firstProof",firstProof).put("firstLanguage",firstLanguage)
-            .put("firstId",firstIdentity.id?:JSONObject.NULL).put("chapterRevision",firstIdentity.revision?:JSONObject.NULL).toString())
+            .put("firstId",firstIdentity.id?:JSONObject.NULL).put("chapterRevision",firstIdentity.revision?:JSONObject.NULL)
+            .apply{if(pageLoader!=null)put("transportScope","native-known-reader")}.toString())
         val root=File(cache,binding)
         require(root.canonicalFile==root.absoluteFile&&(root.isDirectory||root.mkdirs()))
         val pages=mutableListOf<Page>()
@@ -352,19 +365,24 @@ internal object NexusDownloadV11ChapterPages {
         val visited=hashSetOf(pageKey(member.url),pageKey(first.sourceUrl))
         var ordinal=2L;var url=nextUrl
         var observedRevision=firstIdentity.revision
+        var retainedUsed=false;var reusable=firstIdentity.revision!=null
         while(true){
             active(stop)
             require(visited.add(pageKey(url))){"Chapter page continuation repeated a source URL"}
-            val retained=firstIdentity.revision?.let{revision->stored(root,binding,ordinal,total,url,member.url,revision,firstIdentity.id,listedNumber,stop)}
+            val retained=if(reusable)firstIdentity.revision?.let{revision->stored(root,binding,ordinal,total,url,member.url,revision,firstIdentity.id,listedNumber,stop,samePage)}else null
+            if(retained!=null)retainedUsed=true
             val page=retained?:run{
-                val doc=NexusDownloadV11Web.fullWrittenChapter(c,source,url,stop,allowPage=true)
-                require(AdaptiveProviderUrl.sameSelection(url,doc.location())){"Publisher returned another chapter page"}
+                val doc=pageLoader?.invoke(url)?:NexusDownloadV11Web.fullWrittenChapter(c,source,url,stop,allowPage=true)
+                require(samePage(url,doc.location())){"Publisher returned another chapter page"}
                 val (body,proof)=NexusDownloadV11WrittenChapter.sourceReader(doc,stop)
-                require(proof in setOf("complete-static-http-body","rendered-explicit-complete-page"))
+                require(proof in setOf("complete-static-http-body","rendered-explicit-complete-page")&&
+                    (proof!="complete-static-http-body"||NexusDownloadV11WrittenChapter.staticPageReady(doc,stop))){
+                    "Selected chapter page remains unfinished"
+                }
                 require(NexusDownloadV11WrittenChapter.pageExtent(body)==NexusDownloadV11WrittenChapter.PageExtent(ordinal,total)){
                     "Chapter page ordinal or total does not agree with the exact source roster"
                 }
-                val identity=identity(doc,body,member.url,listedNumber,false)
+                val identity=identity(doc,body,member.url,listedNumber,false,samePage)
                 require(identity.root==member.url||firstIdentity.id!=null&&identity.id==firstIdentity.id&&identity.number==listedNumber){
                     "Page does not positively bind the original canonical chapter"
                 }
@@ -373,7 +391,16 @@ internal object NexusDownloadV11ChapterPages {
                 }
                 if(observedRevision!=null&&identity.revision!=null)require(observedRevision==identity.revision){"Chapter-wide revision changed during acquisition"}
                 if(observedRevision==null)observedRevision=identity.revision
-                val next=next(doc,body,ordinal,total,continuation(doc),knownChapterUrls)
+                if(firstIdentity.revision==null||identity.revision==null){
+                    reusable=false
+                    if(retainedUsed){
+                        // An unversioned fresh continuation cannot certify
+                        // a chapter pieced together from prior cached pages.
+                        root.deleteRecursively()
+                        throw IOException("Current unversioned chapter continuation requires a fresh complete reader pass")
+                    }
+                }
+                val next=next(doc,body,ordinal,total,continuation(doc),knownChapterUrls,samePage)
                 val temp=File(root,"page-$ordinal.part")
                 val seal=snapshot(body,doc.location(),temp,stop)
                 val current=Page(ordinal,total,doc.location(),seal.sha,seal.bytes,proof,identity.root,identity.id,identity.number,

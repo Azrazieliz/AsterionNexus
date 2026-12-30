@@ -318,17 +318,23 @@ internal object NexusDownloadV11AdaptiveBook {
         val knownUrls=listOfNotNull(work.members.getOrNull(ordinal-2),work.members.getOrNull(ordinal)).filter{
             JSONObject(it.metadata).optInt("chapterOrdinal") in setOf(ordinal-1,ordinal+1)
         }.map{it.url}
-        val known=knownUrls.map(::key).toHashSet()
-        fun withinChapter(page:Document):AdaptiveProviderEngine.Continuation{
-            val continuationDoc=page.clone()
-            for(control in continuationDoc.select("a[href],link[rel],[data-next-url],[data-next-page]")){
-                val declared=listOf(control.attr("href"),control.attr("data-next-url"),control.attr("data-next-page")).filter(String::isNotBlank)
-                if(declared.any{it.all(Char::isDigit)})continue
-                val urls=declared.map{raw->address(page.location(),raw)}
-                if(urls.isNotEmpty()&&urls.all{it!=null&&key(it) in known})control.remove()
-            }
-            return NexusDownloadV11Web.writtenContinuation(continuationDoc,source)
-        }
+        fun withinChapter(page:Document)=withinChapterContinuation(page,source,knownUrls)
         return NexusDownloadV11ChapterPages.assemble(c,source,work,member,destination,doc,listed.number,knownUrls,::withinChapter,stop)
     }
+    /** Remove only actual controls whose every declared destination is
+     * one of the exact adjacent chapters in this independently completed
+     * source census. Native reader host aliases may be compared by the
+     * existing authorized native identity rule; nothing new is followed. */
+    internal fun withinChapterContinuation(page:Document,source:NexusDownloadV11Contract.Source,knownUrls:List<String>,
+                                           samePage:(String,String)->Boolean={a,b->AdaptiveProviderUrl.sameSelection(a,b)}):AdaptiveProviderEngine.Continuation{
+        val continuationDoc=page.clone()
+        for(control in continuationDoc.select("a[href],link[rel],[data-next-url],[data-next-page]")){
+            val declared=listOf(control.attr("href"),control.attr("data-next-url"),control.attr("data-next-page")).filter(String::isNotBlank)
+            if(declared.any{it.all(Char::isDigit)})continue
+            val urls=declared.map{raw->AdaptiveProviderUrl.resolve(page.location(),raw)?.takeIf{GalleryListing.retainable(it)}}
+            if(urls.isNotEmpty()&&urls.all{url->url!=null&&knownUrls.any{samePage(it,url)}})control.remove()
+        }
+        return NexusDownloadV11Web.writtenContinuation(continuationDoc,source)
+    }
+
 }

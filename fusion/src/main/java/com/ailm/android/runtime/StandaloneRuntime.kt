@@ -7926,6 +7926,21 @@ object StandaloneRuntime {
             current!=null && (this==current || (sha256==null && copy(sha256=current.sha256)==current))
     }
 
+    /** Independently verified full cloud bytes, not a decoded Core image
+     * fingerprint or learned descriptor. Used only for an explicit owner's
+     * exact rating when the image decoder/ordinary study is not yet ready. */
+    data class NexusExactRatingProof(val sha256:String,val readbackAt:Long)
+    @Volatile private var nexusExactCloudRatingProof:((NexusRatingSource)->NexusExactRatingProof?)?=null
+    @Volatile private var nexusVerifyExactCloudRatingProof:((NexusRatingSource,()->Boolean,()->Boolean)->NexusExactRatingProof?)?=null
+    @Volatile private var nexusConfirmedCloudRatingDeparture:((NexusRatingSource)->Boolean)?=null
+    fun installNexusExactCloudRatingProof(read:(NexusRatingSource)->NexusExactRatingProof?,
+        confirmedDeparture:(NexusRatingSource)->Boolean,
+        verify:(NexusRatingSource,()->Boolean,()->Boolean)->NexusExactRatingProof?){
+        nexusExactCloudRatingProof=read
+        nexusConfirmedCloudRatingDeparture=confirmedDeparture
+        nexusVerifyExactCloudRatingProof=verify
+    }
+
     @Volatile private var nexusExactCloudRatingAuthority:((NexusRatingSource)->List<PersonalRating.Decision>)?=null
     fun installNexusExactCloudRatingAuthority(reader:(NexusRatingSource)->List<PersonalRating.Decision>){
         nexusExactCloudRatingAuthority=reader
@@ -8683,12 +8698,15 @@ object StandaloneRuntime {
     /** This is the owner-authorized automatic rating rule, not Junk. The
      * candidate index is only a search accelerator; final authority always
      * re-evaluates the actual original and latest independent owner evidence. */
-    private data class AutomaticArtworkDiscard(val source:NexusRatingSource,val threshold:Int,
+    private data class AutomaticArtworkDiscard(val source:NexusRatingSource,val observedSource:NexusRatingSource,
+        val retainedProof:NexusExactRatingProof?,val threshold:Int,
         val authority:ArtworkPolicyRatingAuthority.Result,
         val work:CorePreferenceEvidence.Work?,val prediction:CorePreferenceEvidence.Prediction?,
         val generation:String,val calibration:Long,val score:Int) {
         fun proof():String = JSONObject().put("schema","asterion.auto-rating-artwork/1")
             .put("sha256",source.sha256).put("score",score).put("threshold",threshold)
+            .put("custody",if(retainedProof==null)"core-original-fingerprint" else "independent-full-cloud-readback")
+            .put("readbackAt",retainedProof?.readbackAt?:JSONObject.NULL)
             .put("source",if(prediction==null)"owner" else "prediction")
             .put("ownerTime",authority.decision?.observedAt?:0L)
             .put("predictionRevision",prediction?.revision?:JSONObject.NULL)
@@ -8700,12 +8718,14 @@ object StandaloneRuntime {
         if(PersonalRatingReviewThreshold.read(context)!=threshold||!PersonalRating.isScore(threshold))return null
         val db=database.readableDatabase
         val port=CorePreferenceEvidence.port?:return null
-        val source=readNexusRatingSource(db,image)?:return null
-        val sha=source.sha256?.takeIf{it.matches(Regex("[0-9a-f]{64}"))}?:return null
-        if(source.account.isNullOrBlank()||source.path.isNullOrBlank()||source.remoteId==null||
-            source.remoteId<=0||source.bytes==null||source.bytes<=0||source.modified==null||
-            source.modified<=0||source.checksum?.matches(Regex("[0-9a-fA-F]{32}"))!=true||
-            !nexusArtworkFingerprintMatches(image,source.uri,sha))return null
+        val observed=readNexusRatingSource(db,image)?:return null
+        if(observed.account.isNullOrBlank()||observed.path.isNullOrBlank()||observed.remoteId==null||
+            observed.remoteId<=0||observed.bytes==null||observed.bytes<=0||observed.modified==null||
+            observed.modified<=0||observed.checksum?.matches(Regex("[0-9a-fA-F]{32}"))!=true)return null
+        val retained=if(observed.sha256==null)nexusExactCloudRatingProof?.invoke(observed)?:return null else null
+        val sha=(observed.sha256?:retained?.sha256)?.takeIf{it.matches(Regex("[0-9a-f]{64}"))}?:return null
+        if(retained==null&&!nexusArtworkFingerprintMatches(image,observed.uri,sha))return null
+        val source=observed.copy(sha256=sha)
         // An actual Keep is an owner exception to automation. Preserve old
         // dismissals conservatively rather than risking a deleted exception.
         if(db.rawQuery("SELECT 1 FROM fusion_low_rating_kept WHERE image_id=?",arrayOf(image.toString())).use{it.moveToFirst()})return null
@@ -8713,6 +8733,10 @@ object StandaloneRuntime {
         val authority=coreCurrentOwnerAuthority(db,image,source,owner)?:return null
         if(authority.conflicted)return null
         val score=authority.decision?.score?.let(PersonalRating::value)
+        // A full-byte receipt proves identity, not visual understanding or
+        // a personalized learned estimate. Without actual Core fingerprint
+        // only a current explicit signed personal rating can authorize.
+        if(retained!=null&&score==null)return null
         val generation=port.predictionGeneration()
         val work=if(score==null)preferenceWork(db,image,source.uri)?.takeIf{it.sha==sha}?:return null else null
         val domain=if(work?.category=="cosplay")"cosplays" else "artworks"
@@ -8722,12 +8746,13 @@ object StandaloneRuntime {
                 it.confidence in 0.5..1.0&&it.displayedConfidence.isFinite()&&it.displayedConfidence in 0.5..1.0
         }?:return null else null
         val effective=score?:prediction?.score?:return null
-        if(effective>=threshold||readNexusRatingSource(db,image)!=source||
+        if(effective>=threshold||readNexusRatingSource(db,image)!=observed||
+            retained!=null&&nexusExactCloudRatingProof?.invoke(observed)!=retained||
             coreCurrentOwnerAuthority(db,image,source,port.ownerJudgement(sha))!=authority||
             port.ownerJudgement(sha)!=owner||port.predictionGeneration()!=generation||
             work!=null&&(preferenceWork(db,image,source.uri)!=work||port.calibrationRevision(domain)!=calibration)||
             db.rawQuery("SELECT 1 FROM fusion_low_rating_kept WHERE image_id=?",arrayOf(image.toString())).use{it.moveToFirst()})return null
-        return AutomaticArtworkDiscard(source,threshold,authority,work,prediction,generation,calibration,effective)
+        return AutomaticArtworkDiscard(source,observed,retained,threshold,authority,work,prediction,generation,calibration,effective)
     }
 
     /** Ordinary Core catalogue maintenance. Initial/changed policy coverage
@@ -8781,7 +8806,7 @@ object StandaloneRuntime {
         fun live()=keepGoing()&&PersonalRatingReviewThreshold.read(context)==threshold&&SystemClock.elapsedRealtime()<deadline
         fun save(cursor:Int){check(state.edit().putString("basis",basis).putInt("after",cursor).commit())}
         fun candidate(image:Int):Boolean {
-            val candidate=synchronized(ratingEditLock){currentAutomaticArtworkDiscard(context,image,threshold)}
+            var candidate=synchronized(ratingEditLock){currentAutomaticArtworkDiscard(context,image,threshold)}
             if(candidate==null){
                 // A direct owner rating can arrive before Core has a current
                 // fingerprint, or while its account/scope is temporarily
@@ -8795,19 +8820,41 @@ object StandaloneRuntime {
                     return !retained
                 }
                 if(pin.sha256==null&&pin.account!=null){
+                    if(pin.account !in accounts||!live())return false
+                    if(db.rawQuery("SELECT 1 FROM fusion_low_rating_kept WHERE image_id=?",arrayOf(image.toString())).use{it.moveToFirst()})return true
+                    if(nexusConfirmedCloudRatingDeparture?.invoke(pin)==true)return true
                     val authority=coreCurrentOwnerAuthority(db,image,pin,null)?:return false
                     val explicit=authority.decision?.score?.let(PersonalRating::value)
-                    if(!authority.conflicted&&explicit!=null&&explicit<threshold)return false
+                    if(!authority.conflicted&&explicit!=null&&explicit<threshold){
+                        val verify=nexusVerifyExactCloudRatingProof?:return false
+                        // Do not repeatedly attempt image decoding or invent
+                        // a fingerprint. A direct explicit low rating is
+                        // sufficient reason to independently verify the
+                        // exact original once, with no retained local bytes.
+                        fun current():Boolean=synchronized(ratingEditLock){
+                            keepGoing()&&PersonalRatingReviewThreshold.read(context)==threshold&&
+                                readNexusRatingSource(db,image)==pin&&coreCurrentOwnerAuthority(db,image,pin,null)==authority&&
+                                !db.rawQuery("SELECT 1 FROM fusion_low_rating_kept WHERE image_id=?",arrayOf(image.toString())).use{it.moveToFirst()}
+                        }
+                        if(!current())return false
+                        // During full readback the provider has a shared
+                        // active-use lease. The ordinary Registry resolver
+                        // may legitimately join our direct rating to its SHA.
+                        val verified=verify(pin,keepGoing,::current)?:return false
+                        check(verified.sha256.matches(Regex("[0-9a-f]{64}")))
+                        candidate=synchronized(ratingEditLock){currentAutomaticArtworkDiscard(context,image,threshold)}
+                    }
                 }
-                return true
+                if(candidate==null)return true
             }
-            if(candidate.source.account?.let(accounts::contains)!=true||!live())return false
-            return delete(candidate.source,candidate.proof()){
-                keepGoing()&&synchronized(ratingEditLock){currentAutomaticArtworkDiscard(context,image,threshold)==candidate}
+            val admitted=checkNotNull(candidate)
+            if(admitted.source.account?.let(accounts::contains)!=true||!live())return false
+            return delete(admitted.source,admitted.proof()){
+                keepGoing()&&synchronized(ratingEditLock){currentAutomaticArtworkDiscard(context,image,threshold)==admitted}
             }
         }
         fun attempt(image:Int):Boolean=try{candidate(image)}catch(failure:Exception){
-            if(!keepGoing()||Thread.currentThread().isInterrupted||failure is java.io.InterruptedIOException||
+            if(!keepGoing()||Thread.currentThread().isInterrupted||
                 failure is java.util.concurrent.CancellationException)throw failure
             Log.w("CoreAutomaticRating","Exact rating deletion deferred; remote journal retained",failure)
             false

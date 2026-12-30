@@ -199,7 +199,7 @@ internal class NexusWritingProjectionJournal(
         partial=null;partialDigest=null;openChapter.delete()
     }
     fun complete():JSONObject{
-        check(validated&&next==chapters&&bytes>1&&data.length()==bytes&&ledger.length()==proofBytes)
+        check(validated&&next==chapters&&bytes>0&&data.length()==bytes&&ledger.length()==proofBytes)
         return JSONObject().put("schema","nexus.writing-spine/2").put("chapters",chapters)
             .put("proofBytes",proofBytes).put("orderedProofSha256",chain).put("bytes",bytes).put("sha256",p.hex(digest.digest())).put("proseOnly",proseOnly)
     }

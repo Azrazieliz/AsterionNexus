@@ -584,7 +584,7 @@ fn motion_preview_roster(em:&mut Emitter<'_>,input:&[Value],rows:&[Study],eviden
 // Serialize the complete structured temporal report through signed
 // resource pages. No duplicate full JSON string/hex transport or full
 // serialized byte vector is needed at issuance.
-fn motion_report_resource(em:&mut Emitter<'_>,report:&Value,b:&mut Budget<'_>)->Result<(Value,BTreeSet<String>)>{
+fn motion_report_resource(em:&mut Emitter<'_>,report:&Value,law:bool,b:&mut Budget<'_>)->Result<(Value,BTreeSet<String>)>{
     use std::io::{self,Write};
     struct Pages<'a>{consume:&'a mut dyn FnMut(&[u8])->Result<()>,buffer:Vec<u8>,hash:Sha256,bytes:u64,driver_hash:Option<Sha256>}
     impl Write for Pages<'_>{
@@ -637,11 +637,17 @@ fn motion_report_resource(em:&mut Emitter<'_>,report:&Value,b:&mut Budget<'_>)->
             let chunk=em.chunk(page,b)?;roots.insert(nonempty(&chunk,"chunk")?.to_owned());chunks.push(chunk);Ok(())
         };
         let mut output=Pages{consume:&mut consume,buffer:Vec::with_capacity(1<<20),hash:Sha256::new(),bytes:0,driver_hash:None};
-        write_report(report,"",&mut output,&mut index,limit)?;output.flush()?;
+        if law{serde_json::to_writer(&mut output,report)?;}else{write_report(report,"",&mut output,&mut index,limit)?;}output.flush()?;
         (output.bytes,format!("{:x}",output.hash.finalize()))
     };
-    let id=em.object("motion-complete-temporal-observation","native:resource",json!({"chunks":chunks,"size":bytes,"mime":"application/json","sha256":sha}),b)?;
-    Ok((json!({"schema":"asterion.motion-temporal-report/1","resource":id,"bytes":bytes,"sha256":sha,"treeBytes":tree,"driverRanges":index}),roots))
+    let id=em.object(if law{"motion-complete-native-law"}else{"motion-complete-temporal-observation"},"native:resource",json!({"chunks":chunks,"size":bytes,"mime":"application/json","sha256":sha}),b)?;
+    let mut pin=json!({"schema":if law{"asterion.motion-native-law/1"}else{"asterion.motion-temporal-report/1"},
+        "resource":id,"bytes":bytes,"sha256":sha,"treeBytes":tree});
+    if law{
+        pin["fps"]=report["fps"].clone();pin["intervals"]=json!(report["tracks"].as_array().ok_or("E_TYPE: native Motion tracks")?.len());
+        pin["cycle"]=json!(report["cycle"]==true);pin["adaptive"]=json!(report.get("adaptiveRasterAnchors").is_some());
+    }else{pin["driverRanges"]=json!(index);}
+    Ok((pin,roots))
 }
 fn motion_report_summary(report:&Value,receipt:&Value)->Result<Value>{
     let motion=&report["motion"];let phase=motion["phase"].as_array().ok_or("E_INTEGRITY: exact Motion phase roster")?;
@@ -650,6 +656,40 @@ fn motion_report_summary(report:&Value,receipt:&Value)->Result<Value>{
         "correspondence":{"schema":motion["correspondence"]["schema"],"previewUsedAsEvidence":motion["correspondence"]["previewUsedAsEvidence"],"sourceExtent":motion["correspondence"]["sourceExtent"]}}});
     if let Some(evolution)=report.get("independentEvolution"){summary["independentEvolution"]=evolution.clone();}
     Ok(summary)
+}
+// The same provisional source-window context used by the Android
+// Motion reader, derived before the complete signed report is paged.
+// This does not infer physical identity or turn interpretation into proof.
+fn motion_acquired_context(report:&Value,producer:&str,b:&mut Budget<'_>)->Result<Option<Value>>{
+    let motion=&report["motion"];let acquired=&motion["acquiredVideoInterpretation"];
+    let correspondence=&motion["correspondence"];
+    if acquired["schema"]!="asterion.creator-acquired-motion-video/1"||acquired["producerRevision"]!=producer||
+        acquired["canonicalTruth"]!=false||acquired["independentlyAccepted"]!=false||acquired["physicalMotionEstablishedByInterpretation"]!=false||
+        correspondence["schema"]!=crate::knowledge_media::MOTION_RASTER_TRANSPORT||correspondence["previewUsedAsEvidence"]!=false{return Ok(None)}
+    let originals=correspondence["rasters"].as_array().ok_or("E_INTEGRITY: complete Motion source context")?;
+    let fps=motion["clockHz"].as_u64().filter(|n|*n>0).ok_or("E_CLOCK: Motion semantic context")?;
+    if acquired["originalFrames"]!=originals.len()||acquired["clockHz"]!=fps{return Ok(None)}
+    let windows=acquired["windows"].as_array().ok_or("E_INTEGRITY: Motion interpretation windows")?;
+    let mut end=0usize;let mut compact=Vec::new();
+    let digest=|v:&Value|v.as_str().is_some_and(|s|s.len()==64&&s.bytes().all(|c|c.is_ascii_hexdigit()));
+    for row in windows{
+        let start=usize::try_from(row["startFrame"].as_u64().ok_or("E_TYPE: Motion context start")?)?;
+        let valid=usize::try_from(row["validFrames"].as_u64().ok_or("E_TYPE: Motion context extent")?)?;
+        if start!=end||valid==0||start.checked_add(valid).is_none_or(|n|n>originals.len())||row["clockHz"]!=fps||
+            !digest(&row["inputDigest"])||!digest(&row["outputDigest"]){return Ok(None)}
+        let actual=row["sourceRasters"].as_array().ok_or("E_INTEGRITY: Motion semantic raster roster")?;
+        if actual.len()!=valid{return Ok(None)}
+        for (a,z) in actual.iter().zip(&originals[start..start+valid]){b.charge(1,0)?;if !same_measured_value(a,z){return Ok(None)}}
+        end=start+valid;
+        if row["completeSearch"]==true&&row["independentlyAccepted"]==false&&
+            row["acquiredAgreedFields"].as_object().is_some_and(|m|!m.is_empty()){
+            compact.push(json!({"startFrame":start,"endFrameExclusive":end,"clockHz":fps,"observedCandidateRoles":row["acquiredAgreedFields"],
+                "interpretationDigest":row["outputDigest"]}));
+        }
+    }
+    if compact.is_empty(){return Ok(None)}
+    Ok(Some(json!({"producerRevision":producer,"originalFrames":originals.len(),"windows":compact,
+        "scope":"Acquired original video window readings, provisional; not physical trajectories or known identities","canonicalTruth":false})))
 }
 fn motion_driver_header(driver:&Value)->Result<Value>{
     let source=driver.as_object().ok_or("E_TYPE: Motion driver")?;
@@ -1969,7 +2009,8 @@ impl NativeSession{
             let contract=finish::contract("visual",name,&inputs,&[out]);
             em.mechanism(name,program,"native.program",contract,true,b)?;
         }
-        let report_resource=if motion_stage.is_some(){Some(motion_report_resource(&mut em,&report,b)?)}else{None};
+        let report_resource=if motion_stage.is_some(){Some(motion_report_resource(&mut em,&report,false,b)?)}else{None};
+        let native_law=if motion_stage.is_some(){Some(motion_report_resource(&mut em,&rule["fields"]["model"]["value"],true,b)?)}else{None};
         let report_pin=report_resource.as_ref().map(|(pin,_)|pin);
         let summary=report_pin.map(|pin|motion_report_summary(&report,pin)).transpose()?;
         let evidence=if character{
@@ -1994,6 +2035,7 @@ impl NativeSession{
         let (content,mut data,mut evidence)=if artist{artist_content(&mut em,input,brief,&report,&mechanism,&tracks,audition,b)?}
             else{image_content(&mut em,profile,brief,&rows,&report,&mechanism,report_pin,b)?};
         if let Some((_,roots))=report_resource.as_ref(){evidence.extend(roots.iter().cloned());}
+        if let Some((_,roots))=native_law.as_ref(){evidence.extend(roots.iter().cloned());}
         let preview_roster=if motion_stage.is_some(){Some(motion_preview_roster(&mut em,input,&rows,&mut evidence,b)?)}else{None};
         let originals=preview_roster.as_ref().map(|(rows,_)|rows.clone()).unwrap_or_else(||json!(input));
         data["visualStudy"]=json!({"schema":if artist{"asterion.artist-contrast/1"}else if original_motion{crate::knowledge_media::MOTION_RASTER_TRANSPORT}
@@ -2001,6 +2043,12 @@ impl NativeSession{
              "revision":self.source.revision(),"feature":feature,"context":context,"originals":originals,
              "parents":parents,"previousRevision":q["predecessor"]["revision"],"evaluation":summary.as_ref().unwrap_or(&report),"accepted":false,"independentStudy":independent});
         if let Some((_,resource))=preview_roster{data["visualStudy"]["previewRoster"]=resource;}
+        if let Some((law,_))=native_law.as_ref(){
+            data["visualStudy"]["motionNativeLaw"]=law.clone();
+            if let Some(context)=motion_acquired_context(&report,self.source.revision(),b)?{
+                data["visualStudy"]["motionAcquiredContext"]=context;
+            }
+        }
         if let Some(surveys)=q.get("surveys"){data["visualStudy"]["surveys"]=surveys.clone();}
         if let Some((_,sources))=held_sources.as_ref(){
             data["visualStudy"]["writtenStudyTransport"]=json!(WRITTEN_TRANSPORT);

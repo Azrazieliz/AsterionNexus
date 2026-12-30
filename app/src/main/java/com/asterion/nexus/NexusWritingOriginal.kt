@@ -97,7 +97,7 @@ internal object NexusWritingOriginal {
                     InputStreamReader(original.inputStream(),decoder).use{reader->scalars(reader,signal,::emit)}
                     out.fd.sync()
                 }
-                require(bytes>1){"This written original contains no usable text continuation."}
+                require(bytes>0){"This written original contains no usable text."}
                 val projection=p.hex(hash.digest());val final=File(base,"ordered.txt")
                 java.nio.file.Files.move(scratch.toPath(),final.toPath(),java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING)
                 NexusPhoneReview.save(AtomicFile(File(base,"projection.json")),JSONObject().put("originalSha256",sha).put("originalBytes",extent).put("mime",mime).put("sha256",projection).put("bytes",bytes))

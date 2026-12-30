@@ -500,11 +500,12 @@ pub(super) fn admit_writing_component(q:&Value)->Result<()>{
     let samples=q["samples"].as_array().ok_or("E_EVIDENCE: actual written observations")?;
     let windows=source["literalWindows"].as_array().filter(|v|!v.is_empty()&&v.len()==samples.len()).ok_or("E_EVIDENCE: ordered source spans")?;
     let mut previous=None;
-    for (row,sample) in windows.iter().zip(samples){
+    for (index,(row,sample)) in windows.iter().zip(samples).enumerate(){
         let prefix=row["prefixStart"].as_u64().ok_or("E_EVIDENCE: prefix start")?;
         let start=row["targetStart"].as_u64().ok_or("E_EVIDENCE: target start")?;
         let end=row["targetEnd"].as_u64().ok_or("E_EVIDENCE: target end")?;
-        if row["originalSha256"]!=roots[0]||sample["evidence"]!=json!(roots)||prefix>=start||start>=end||start-prefix>1022||end-start>254||previous.is_some_and(|p|p!=start)||
+        let opening=index==0&&prefix==0&&start==0&&row["openingOfWork"]==true;
+        if row["originalSha256"]!=roots[0]||sample["evidence"]!=json!(roots)||(!opening&&(prefix>=start||row.get("openingOfWork").is_some()))||start>=end||start-prefix>1022||end-start>254||previous.is_some_and(|p|p!=start)||
             ["projectionSha256","prefixSha256","targetSha256"].iter().any(|k|row[k].as_str().is_none_or(|v|v.len()!=64||!v.bytes().all(|c|c.is_ascii_digit()||matches!(c,b'a'..=b'f')))){
             return Err("E_EVIDENCE: written source span changed or unordered".into());
         }

@@ -64,7 +64,21 @@ internal object NexusAnimationSequence {
         val appearance=request.optJSONObject("layout")?.optString("appearanceMemory")=="observed-causal-appearance-regions/1"&&
             (request.has("anchor")||request.has("previous")||request.has("keys")||request.has("characterAnchors"))
         val registered=request.optJSONObject("registeredDrawingResidual")
-        val studio=registered!=null||request.has("animationConstruction")||request.has("steps")||appearance||request.optJSONObject("motionClock")?.optString("schema")==E04Take.FILM_MOTION_CLOCK
+        val nativeLawSources=JSONArray()
+        val roster=request.optJSONArray("knowledge")?:JSONArray()
+        for(i in 0 until roster.length()){
+            val row=roster.getJSONObject(i);val law=row.optJSONObject("motionNativeLaw")?:continue
+            nativeLawSources.put(JSONObject().put("namespace",row.getString("namespace")).put("revision",row.getString("revision"))
+                .put("sha256",row.getString("sha256")).put("manifestChunk",row.getString("manifestChunk"))
+                .put("lawSha256",law.getString("sha256")).put("intervals",law.getLong("intervals")).put("verifiedCompleteSource",true))
+        }
+        fun nativeLawReceipt(row:JSONObject):String{
+            if(nativeLawSources.length()==0)return ""
+            val observed=row.getJSONArray("motionNativeLawSources")
+            require(p.canonical(observed)==p.canonical(nativeLawSources)){"Saved E04 window lacks exact consumed native Motion source"}
+            return p.canonical(observed)
+        }
+        val studio=nativeLawSources.length()>0||registered!=null||request.has("animationConstruction")||request.has("steps")||appearance||request.optJSONObject("motionClock")?.optString("schema")==E04Take.FILM_MOTION_CLOCK
         fun appearanceReceipt(row:JSONObject){
             val result=row.getJSONObject("appearanceMemoryReceipt")
             require(result.getString("schema")=="observed-causal-appearance-regions/1"&&!result.getBoolean("futureFramesUsed")&&!result.getBoolean("identityEstablished"))
@@ -142,6 +156,7 @@ internal object NexusAnimationSequence {
                 val blob=row.getString("blob")
                 val receipt=row.remove("receipt")
                 require(row.get("scope")==key&&receipt==p.digest(row)&&row.has("writing")== (writing!=null))
+                nativeLawReceipt(row)
                 transport.observe(key,blob,request,row.getJSONObject("transport"))
                 if(appearance)appearanceReceipt(row)
                 registeredReceipt(row)
@@ -152,6 +167,7 @@ internal object NexusAnimationSequence {
                 require(index.length() in 1..receiptExtent)
                 val row=JSONObject(index.readText());val receipt=row.remove("receipt")
                 require(row.getString("scope")==key&&receipt==p.digest(row))
+                nativeLawReceipt(row)
                 if(request.has("steps"))require(row.getInt("steps")==request.getInt("steps"))
                 if(request.has("animationConstruction"))require(row.getInt("pages")>0&&p.sha.matches(row.getString("construction")))
                 if(appearance)appearanceReceipt(row)
@@ -170,7 +186,7 @@ internal object NexusAnimationSequence {
                 val memory=if(appearance){appearanceReceipt(row);p.canonical(row.getJSONObject("appearanceMemoryReceipt"))}else ""
                 direction=directional(row);adaptiveMotion=adaptive(row)
                 val registration=registeredReceipt(row)?.let{p.canonical(it)}?:""
-                require(row.getString("receipt")==p.digest(key+blob+p.canonical(evidence)+memory+(direction?.let{p.canonical(it)}?:"")+(adaptiveMotion?.let{p.canonical(it)}?:"")+registration))
+                require(row.getString("receipt")==p.digest(key+blob+p.canonical(evidence)+memory+(direction?.let{p.canonical(it)}?:"")+(adaptiveMotion?.let{p.canonical(it)}?:"")+registration+nativeLawReceipt(row)))
                 writing.observe(evidence)
                 blob
             }
@@ -180,6 +196,7 @@ internal object NexusAnimationSequence {
             return checked(source.readBytes(),id,direction,adaptiveMotion)
         }
         val out=invoke(request)
+        val lawReceipt=nativeLawReceipt(out)
         if(appearance)appearanceReceipt(out)
         if(request.has("steps"))require(out.getInt("integrationSteps")==request.getInt("steps"))
         if(request.has("animationConstruction"))require(out.getInt("nativeConstructionPages")>0&&p.sha.matches(out.getString("nativeConstructionDigest")))
@@ -211,6 +228,7 @@ internal object NexusAnimationSequence {
             result.direction?.let{row.put("directionalMotionAlignment",it)}
             result.adaptiveMotion?.let{row.put("adaptiveMotionAlignment",it)}
             registration?.let{row.put("registeredDrawingResidual",it)}
+            if(lawReceipt.isNotEmpty())row.put("motionNativeLawSources",out.getJSONArray("motionNativeLawSources"))
             row.put("receipt",p.digest(row))
             store.write(index,p.utf8(p.canonical(row)))
         }else if(studio&&writing==null){
@@ -221,6 +239,7 @@ internal object NexusAnimationSequence {
             result.direction?.let{row.put("directionalMotionAlignment",it)}
             result.adaptiveMotion?.let{row.put("adaptiveMotionAlignment",it)}
             registration?.let{row.put("registeredDrawingResidual",it)}
+            if(lawReceipt.isNotEmpty())row.put("motionNativeLawSources",out.getJSONArray("motionNativeLawSources"))
             row.put("receipt",p.digest(row));store.write(index,p.utf8(p.canonical(row)))
         }else if(writing==null)store.write(index,p.utf8(result.id)) else{
             val evidence=out.getJSONObject("writing")
@@ -230,7 +249,8 @@ internal object NexusAnimationSequence {
             result.direction?.let{row.put("directionalMotionAlignment",it)}
             result.adaptiveMotion?.let{row.put("adaptiveMotionAlignment",it)}
             registration?.let{row.put("registeredDrawingResidual",it)}
-            row.put("receipt",p.digest(key+result.id+p.canonical(evidence)+memory+(result.direction?.let{p.canonical(it)}?:"")+(result.adaptiveMotion?.let{p.canonical(it)}?:"")+(registration?.let{p.canonical(it)}?:"")))
+            if(lawReceipt.isNotEmpty())row.put("motionNativeLawSources",out.getJSONArray("motionNativeLawSources"))
+            row.put("receipt",p.digest(key+result.id+p.canonical(evidence)+memory+(result.direction?.let{p.canonical(it)}?:"")+(result.adaptiveMotion?.let{p.canonical(it)}?:"")+(registration?.let{p.canonical(it)}?:"")+lawReceipt))
             store.write(index,p.utf8(p.canonical(row)))
         }
         return result
@@ -280,7 +300,11 @@ internal object NexusAnimationSequence {
             take.knowledge.map{sha->available.singleOrNull{it.getString("sha256")==sha}
                 ?:error("A selected Knowledge revision is no longer available")}
         }
-        val knowledge=route?.operators(c,signal)?:NexusVisualKnowledge.production(c,"E04",selected,signal)
+        val pagedMotion=route==null&&take.shotMotion
+        val knowledge=route?.operators(c,signal)?:NexusVisualKnowledge.production(c,"E04",selected,signal,pagedMotion=pagedMotion)
+        val pagedPins=(0 until knowledge.length()).map{knowledge.getJSONObject(it)}.filter{it.has("motionNativeLaw")}.map{rule->
+            selected.single{it.getString("sha256")==rule.getString("sha256")}
+        }
         val adaptiveFilm=route==null&&approvedTask==null&&controlTask==null&&take.shotMotion&&take.studioMotionTimeline&&
             (0 until knowledge.length()).any{i->knowledge.getJSONObject(i).optJSONObject("model")?.has("adaptiveRasterAnchors")==true}
         // Select this implementation for a whole take at its first actual
@@ -396,7 +420,7 @@ internal object NexusAnimationSequence {
                 return@exclusive key
             }
         }
-        NexusVisualKnowledge.read<Unit>(c,pin,signal){native->
+        NexusVisualKnowledge.readAnimation<Unit>(c,pin,signal,pagedPins){native->
             approvedTask?.verify(native,signal)
             fun invoke(q:JSONObject):JSONObject {
                 NexusPhoneBudget.ready(c,signal)
@@ -511,7 +535,7 @@ internal object NexusAnimationSequence {
             // resampling its thematic/material identity on every cut. A cut
             // changes direction and camera, not the underlying selected file.
             val stablePrepared=if(!authoredMotion&&layout.optString("appearanceMemory")=="observed-causal-appearance-regions/1"&&take.studioBrief!=null&&selected.isNotEmpty()){
-                NexusArtworkKnowledge.prepare(c,selected,p.digest(take.seed+"/film-construction"),NexusArtworkPlan(),signal,"E04")
+                NexusArtworkKnowledge.prepare(c,selected,p.digest(take.seed+"/film-construction"),NexusArtworkPlan(),signal,"E04",pagedMotion=pagedMotion)
             }else null
             var methodology:NexusMethodologyProduction.VisualExecution?=null
             fun methodPlan(args:JSONObject):JSONObject=JSONObject(native.request(args.put("method","nativeMethodologyTask")
@@ -607,7 +631,7 @@ internal object NexusAnimationSequence {
                     val openingOnly=draft?.needsOpening(i,identity!=null)==true
                     if(draft!=null&&i!=draft.index&&!openingOnly)continue
                     val semantic=if(take.studioBrief!=null&&selected.isNotEmpty()&&(prior==null||shot.id==take.reviseOnly)){
-                        val prepared=stablePrepared?:NexusArtworkKnowledge.prepare(c,selected,p.digest(take.seed+"/"+shot.id+"/construction"),NexusArtworkPlan(),signal,"E04")
+                        val prepared=stablePrepared?:NexusArtworkKnowledge.prepare(c,selected,p.digest(take.seed+"/"+shot.id+"/construction"),NexusArtworkPlan(),signal,"E04",pagedMotion=pagedMotion)
                         val construction=JSONObject(prepared.construction.toString())
                         if(methodology==null&&route==null&&approvedTask==null&&draft==null&&prior==null){
                             prepared.methodologySource?.let{source->

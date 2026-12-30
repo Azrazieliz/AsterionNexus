@@ -74,14 +74,14 @@ public final class FgRounderOriginalPreviews {
         }
     }
 
-    /** Two cross-process slots bound viewer fallback and preview staging TOGETHER
-     * to two originals / 128 MiB. The lock protects cleanup, publication of the
-     * complete source, and every later zoom read. Unknown lengths obey the cap. */
+    /** Two cross-process slots bound concurrent temporary source leases.
+     * Unknown-length input obeys a small staging budget; a positively selected
+     * source or member uses its exact extent and actual free-space reserve. */
     public static OriginalSourceLease stageOriginal(Context context,InputStream input,long expectedSize)throws IOException{
         return stage(context,input,expectedSize,MAX_ORIGINAL_PREVIEW_BYTES);
     }
-    /** Explicit viewer recovery, not thumbnail acquisition. A known exact
-     * extent can use available private storage rather than the preview cap. */
+    /** A known exact original or selected member extent may use available
+     * private storage rather than the unknown-input preview budget. */
     public static OriginalSourceLease stageSelectedOriginal(Context context,InputStream input,long expectedSize)throws IOException{
         if(expectedSize<=0)throw new IOException("Original extent unavailable");
         return stage(context,input,expectedSize,expectedSize);
@@ -136,7 +136,7 @@ public final class FgRounderOriginalPreviews {
         }
     }
     public static Bitmap decodeOriginalPreview(Context context,InputStream input,long expectedSize)throws IOException{
-        try(OriginalSourceLease lease=stageOriginal(context,input,expectedSize)){
+        try(OriginalSourceLease lease=expectedSize>0?stageSelectedOriginal(context,input,expectedSize):stageOriginal(context,input,expectedSize)){
             return decodePreviewSource(lease.source());
         }
     }
@@ -163,7 +163,7 @@ public final class FgRounderOriginalPreviews {
         return ImageDecoder.decodeBitmap(inputSource,
             (decoder,info,source)->{
                 int width=info.getSize().getWidth(),height=info.getSize().getHeight();
-                if(width<1||height<1||width>100000||height>100000)
+                if(width<1||height<1)
                     throw new IllegalArgumentException("Invalid preview dimensions");
                 double ratio=Math.min(1.0,Math.min(1440.0/Math.max(width,height),
                     Math.sqrt(1800000.0/((double)width*height))));
@@ -189,51 +189,73 @@ public final class FgRounderOriginalPreviews {
             ()->produceOriginal(scope,path,objectId,extent,revision,false));
         try{cloud.requireScope(scope);return result;}catch(Exception changed){result.close();throw changed;}
     }
-    private Bitmap original(String path,long size,FgCloudRevision.Selection selected)throws Exception{
-        // Ranged document decoding is attempted even for large originals.
-        // The fallback still obeys the existing two-slot 64 MiB limits.
-        String scope=cloud.metadataScope();cloud.requireScope(scope);
-        if(size>0&&selected!=null){
-            try{
-                Bitmap result=decodePreviewSource(ImageDecoder.createSource(context.getContentResolver(),
-                    FgTeraboxDocumentsProvider.uriForAccountVersion(scope,path,size,
-                        Long.toString(selected.objectId),selected.modified,selected.md5)));
-                try{cloud.requireScope(scope);return result;}catch(Exception changed){result.recycle();throw changed;}
-            }catch(InterruptedIOException interrupted){throw interrupted;}
-            catch(Exception unavailable){cloud.requireScope(scope);}
-            // Some PNG decoders reject an appended Koikatsu character payload.
-            // If the actual donor marker and PNG IEND are positively identified,
-            // decode only the selected original's PNG prefix, never its rig data.
-            if(path.toLowerCase(Locale.ROOT).endsWith(".png")){
-                KoikatsuCards.Evidence detected=null;
-                try{detected=KoikatsuCards.inspect(size,(offset,count)->
-                    cloud.readRange(path,offset,count,size,selected));}
-                catch(InterruptedIOException interrupted){throw interrupted;}
-                catch(IOException uncertain){cloud.requireScope(scope);}
-                final KoikatsuCards.Evidence card=detected;
-                if(card!=null&&card.pngBytes<=MAX_ORIGINAL_PREVIEW_BYTES){
-                    try(InputStream prefix=new InputStream(){
-                        private long position;
-                        @Override public int read(byte[] b,int off,int count)throws IOException{
-                            if(count==0)return 0;
-                            if(position>=card.pngBytes)return -1;
-                            int take=(int)Math.min(Math.min(count,128*1024),card.pngBytes-position);
-                            try{
-                                if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Card preview cancelled");
-                                byte[] range=cloud.readRange(path,position,take,size,selected);
-                                if(range.length!=take)throw new EOFException("Incomplete card PNG prefix");
-                                System.arraycopy(range,0,b,off,take);position+=take;return take;
-                            }catch(IOException e){throw e;}catch(Exception e){throw new IOException("Card prefix unavailable",e);}
-                        }
-                        @Override public int read()throws IOException{
-                            byte[] one=new byte[1];return read(one,0,1)<0?-1:one[0]&255;
-                        }
-                    }){
-                        Bitmap result=decodeOriginalPreview(context,prefix,card.pngBytes);
-                        try{cloud.requireScope(scope);return result;}catch(Exception changed){result.recycle();throw changed;}
+    /** Decode a revision-selected still/card from one seekable source.
+     * A positively identified card has an actual PNG cover before the rig
+     * payload. Stage only that exact PNG extent, never the entire character
+     * package. Ordinary stills retain the native ranged decoder. */
+    public static Bitmap decodeSelectedPreview(Context context,android.net.Uri uri,String name,long expectedSize)throws IOException{
+        if(expectedSize<=0)throw new IOException("Selected image extent unavailable");
+        // Ordinary seekable images must not incur even a card-probe range
+        // on every first preview. Native decoding may already accept the
+        // PNG cover of a card without reading its appended payload.
+        android.os.ParcelFileDescriptor fd=context.getContentResolver().openFileDescriptor(uri,"r");
+        if(fd==null)throw new IOException("Selected image unavailable");
+        try(android.os.ParcelFileDescriptor.AutoCloseInputStream input=new android.os.ParcelFileDescriptor.AutoCloseInputStream(fd)){
+            long actual=fd.getStatSize();
+            if(actual>=0&&actual!=expectedSize)throw new IOException("Selected image extent changed");
+            // Nonseekable sources use one exact extent-checked temporary
+            // spool, rather than repeated failed seekable decoder opens.
+            if(actual<0)return decodeOriginalPreview(context,input,expectedSize);
+            try{return decodePreviewSource(ImageDecoder.createSource(context.getContentResolver(),uri));}
+            catch(ImageDecoder.DecodeException failed){
+                if(failed.getError()!=ImageDecoder.DecodeException.SOURCE_MALFORMED_DATA||
+                    !name.toLowerCase(Locale.ROOT).endsWith(".png"))throw failed;
+                // A decoder rejection is not a transport retry or permission
+                // to fetch the whole card. Only its authenticated PNG boundary
+                // may be decoded from a smaller temporary source.
+                FileChannel channel=input.getChannel();
+                KoikatsuCards.Evidence identified;
+                try{identified=KoikatsuCards.inspect(expectedSize,(offset,count)->{
+                    ByteBuffer bytes=ByteBuffer.allocate(count);
+                    while(bytes.hasRemaining()){
+                        if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("PNG inspection cancelled");
+                        int n=channel.read(bytes,offset+bytes.position());
+                        if(n<=0)throw new EOFException("Incomplete selected PNG range");
                     }
+                    return bytes.array();
+                });}catch(KoikatsuCards.UnresolvedTrailer unknown){throw failed;}
+                final KoikatsuCards.Evidence card=identified;
+                if(card==null)throw failed;
+                channel.position(0);
+                try(InputStream prefix=new InputStream(){
+                    private long position;
+                    @Override public int read(byte[] b,int off,int count)throws IOException{
+                        if(count==0)return 0;
+                        if(position>=card.pngBytes)return -1;
+                        if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Card preview cancelled");
+                        int n=input.read(b,off,(int)Math.min(count,card.pngBytes-position));
+                        if(n<=0)throw new EOFException("Incomplete card PNG prefix");
+                        position+=n;return n;
+                    }
+                    @Override public int read()throws IOException{
+                        byte[] one=new byte[1];return read(one,0,1)<0?-1:one[0]&255;
+                    }
+                }){
+                    return decodeOriginalPreview(context,prefix,card.pngBytes);
                 }
             }
+        }
+    }
+    private Bitmap original(String path,long size,FgCloudRevision.Selection selected)throws Exception{
+        String scope=cloud.metadataScope();cloud.requireScope(scope);
+        if(size>0&&selected!=null){
+            // The exact descriptor already provides bounded original range
+            // windows. Do not redownload the whole original after a failed
+            // decoder, transport, auth, or revision check. The durable
+            // preview job will keep the source pending for retry.
+            Bitmap result=decodeSelectedPreview(context,
+                FgTeraboxDocumentsProvider.uriForAccountSelection(scope,selected),path,size);
+            try{cloud.requireScope(scope);return result;}catch(Exception changed){result.recycle();throw changed;}
         }
         try(InputStream source=cloud.openVerificationStream(path,size,selected)){
             Bitmap result=decodeOriginalPreview(context,source,size);

@@ -78,13 +78,25 @@ internal object NexusWritingCloudTraining {
                 val cursor=NexusArtworkPartitions.writingCursor(c,account,sha)
                 require(cursor==null||cursor.projection==projection.sha&&!cursor.complete)
                 val from=cursor?.offset?:0L
-                val windows=RandomAccessFile(projection.file,"r").use{NexusWritingLibrarySamples.windows(it,from,signal::throwIfCanceled)}
-                require(windows.isNotEmpty()){"The written source has no complete adjacent text window."}
-                val next=windows.last().next;val complete=windows.last().end
-                val identity=JSONObject().put("schema","nexus.e07-library-batch/1").put("account",account).put("approval",p.digest(consent))
-                    .put("inventory",inventory).put("snapshot",snapshot).put("partition",batch.plan).put("original",row).put("projection",projection.sha).put("from",from).put("next",next)
-                val binding=p.digest(identity);val id=NexusWritingLibrarySamples.job(binding)
                 val prefs=c.getSharedPreferences("nexus-writing-exact-batches",Context.MODE_PRIVATE)
+                fun identity(windows:List<NexusWritingLibrarySamples.Window>)=
+                    JSONObject().put("schema","nexus.e07-library-batch/1").put("account",account).put("approval",p.digest(consent))
+                        .put("inventory",inventory).put("snapshot",snapshot).put("partition",batch.plan).put("original",row)
+                        .put("projection",projection.sha).put("from",from).put("next",windows.last().next)
+                        .apply{if(windows.first().offset==0L)put("completeOpening",true)}
+                val windows=RandomAccessFile(projection.file,"r").use{file->
+                    // Old signed first batches deliberately used their first
+                    // scalar only as context. Rejoin that exact enrolled
+                    // request, never reinterpret its offsets or optimizer.
+                    if(from==0L){
+                        val legacy=NexusWritingLibrarySamples.windows(file,from,includeOpening=false,check=signal::throwIfCanceled)
+                        val retained=legacy.isNotEmpty()&&prefs.getLong(NexusWritingLibrarySamples.job(p.digest(identity(legacy))),0)>0
+                        if(retained)legacy else NexusWritingLibrarySamples.windows(file,from,check=signal::throwIfCanceled)
+                    }else NexusWritingLibrarySamples.windows(file,from,check=signal::throwIfCanceled)
+                }
+                require(windows.isNotEmpty()){"The written source has no complete text window."}
+                val next=windows.last().next;val complete=windows.last().end
+                val binding=p.digest(identity(windows));val id=NexusWritingLibrarySamples.job(binding)
                 val existingMaximum=prefs.getLong(id,0).takeIf{it>0}
                 val parent=NexusArtworkPartitions.writingHead(c,account)
                 val inherited=NexusCreatorTraining.componentParentCapacityForJob(c,id,"E07",parent,signal)

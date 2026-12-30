@@ -301,7 +301,7 @@ internal object NexusArtworkKnowledge {
         return Prepared(rules,context,JSONArray(sources.map{it.pin}))
     }
     fun prepare(c:Context,selected:List<JSONObject>,seed:String,plan:NexusArtworkPlan,signal:CancellationSignal,profile:String="E01",
-                referenceGrid:NexusCanvasCapacity.Grid?=null,referenceWireBytes:Long=0,subordinateStylePin:JSONObject?=null):Prepared{
+                referenceGrid:NexusCanvasCapacity.Grid?=null,referenceWireBytes:Long=0,subordinateStylePin:JSONObject?=null,pagedMotion:Boolean=false):Prepared{
         require(profile in setOf("E01","E02","E03","E04"))
         require(selected.map{it.getString("namespace")}.distinct().size==selected.size)
         for(role in setOf("K02","K03","K04"))require(selected.count{it.getString("profile")==role}<=1)
@@ -508,7 +508,7 @@ internal object NexusArtworkKnowledge {
         // independently. Use the actual signed per-subject typed data above
         // for multiple subjects; never apply one subject's palette globally.
         val legacy=selected.filter{it.optBoolean("visual")&&(it.getString("profile")!="K01"||characters.length()==1)}
-        val rules=NexusVisualKnowledge.production(c,profile,legacy,signal)
+        val rules=NexusVisualKnowledge.production(c,profile,legacy,signal,pagedMotion=pagedMotion)
         for(i in 0 until rules.length()){
             val rule=rules.getJSONObject(i)
             if(rule.getString("profile")=="K03"&&scene==null){rule.optJSONObject("relations")?.let{context.put("observedRelations",it)}}
@@ -523,7 +523,7 @@ internal object NexusArtworkKnowledge {
                 val rule=rules.getJSONObject(i);if(rule.optString("profile")!="K06")continue
                 val law=rule.getJSONObject("model")
                 val summary=JSONObject().put("source",rule.getString("sha256")).put("kind",law.getString("kind"))
-                    .put("fps",law.optInt("fps")).put("intervals",law.optJSONArray("tracks")?.length()?:0)
+                    .put("fps",law.optInt("fps")).put("intervals",law.optJSONArray("tracks")?.length()?.toLong()?:law.optLong("intervals"))
                     .put("cycle",law.optBoolean("cycle",false))
                 rule.optJSONObject("motionAcquiredContext")?.let{summary.put("acquiredOriginalVideoSemantics",it)}
                 motion.put(summary)

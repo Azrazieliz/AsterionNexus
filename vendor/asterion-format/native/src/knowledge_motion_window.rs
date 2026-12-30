@@ -133,6 +133,10 @@ pub(crate) fn retime_window(rgba:&mut [u8],w:usize,h:usize,models:&Value,clock:&
     retime_window_with_policy(rgba,w,h,models,clock,false,b)
 }
 pub(crate) fn retime_window_with_policy(rgba:&mut [u8],w:usize,h:usize,models:&Value,clock:&Value,adaptive_policy:bool,b:&mut Budget<'_>)->Result<Value>{
+    retime_window_with_loader(rgba,w,h,models,clock,adaptive_policy,b,|row,_|Ok(serde::Deserialize::deserialize(&row["model"])?))
+}
+pub(crate) fn retime_window_with_loader(rgba:&mut [u8],w:usize,h:usize,models:&Value,clock:&Value,adaptive_policy:bool,b:&mut Budget<'_>,
+    load:impl FnMut(&Value,&mut Budget<'_>)->Result<Motion>)->Result<Value>{
     let pixels=w.checked_mul(h).filter(|&v|v>0).ok_or("E_SHAPE: Motion frame extent")?;
     let stride=pixels.checked_mul(4).ok_or("E_LIMIT: Motion stride")?;
     if rgba.len()%stride!=0{return Err("E_SHAPE: incomplete Motion frame".into())}
@@ -141,13 +145,17 @@ pub(crate) fn retime_window_with_policy(rgba:&mut [u8],w:usize,h:usize,models:&V
     let extent=crate::native_program::value_bytes(models,b.limits.memory_bytes/4,0)?;
     let motion=models.as_array().ok_or("E_TYPE: Motion roster")?.iter()
         .filter(|r|r["model"]["kind"]=="Motion").collect::<Vec<_>>();
-    let (law,gain)=compose(&motion,b)?;
+    let (law,gain)=compose_with(&motion,b,load)?;
     // One or two emitted frames have no interior samples. Still check
     // clock, revisions, conflicts and shape before preserving the anchors.
     if n<=2||gain==0.{return Ok(Value::Null)}
     // The host already owns the packed plates. Hold the pinned laws and
     // the sliced clock separately from the warp's actual peak workspace.
-    let held=(n as u64).checked_mul(1024).and_then(|v|v.checked_add(extent.checked_mul(4)?))
+    let law_memory=motion.iter().try_fold(0u64,|sum,row|{
+        let bytes=row["motionNativeLaw"]["treeBytes"].as_u64().unwrap_or(0);
+        sum.checked_add(bytes).ok_or("E_LIMIT: retained typed Motion workspace")
+    })?;
+    let held=(n as u64).checked_mul(1024).and_then(|v|v.checked_add(extent.checked_mul(4)?)).and_then(|v|v.checked_add(law_memory))
         .and_then(|v|v.checked_add(65536)).ok_or("E_LIMIT: emitted Motion clock")?;
     let available=b.limits.memory_bytes.checked_sub(held).ok_or("E_RESOURCE_EXHAUSTED: emitted Motion clock")?;
     b.charge((rgba.len()as u64).checked_mul(112).ok_or("E_LIMIT: Motion pixels")?,0)?;

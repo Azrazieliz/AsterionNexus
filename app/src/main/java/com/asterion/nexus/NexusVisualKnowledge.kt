@@ -220,6 +220,10 @@ internal object NexusVisualKnowledge {
     fun <T> read(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,block:(NativePackage)->T):T=
         readGranted(c,pin,signal,null,block=block)
 
+    fun <T> readAnimation(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,
+                          motion:List<JSONObject>,block:(NativePackage)->T):T=
+        readGranted(c,pin,signal,null,motionDependencies=motion,block=block)
+
     fun <T> readArtwork(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,
                        privateReview:NexusArtworkPrivateReview.Opening?,block:(NativePackage)->T):T{
         if(privateReview==null)return read(c,pin,signal,block)
@@ -232,7 +236,7 @@ internal object NexusVisualKnowledge {
         readGranted(c,pin,signal,null,suite,block=block)
 
     private fun <T> readGranted(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,
-                                artist:NexusArtistOriginals?,comparison:JSONObject?=null,independentStudy:Boolean=false,block:(NativePackage)->T):T{
+                                artist:NexusArtistOriginals?,comparison:JSONObject?=null,independentStudy:Boolean=false,motionDependencies:List<JSONObject> = emptyList(),block:(NativePackage)->T):T{
         signal.throwIfCanceled()
         NexusNativeHost.initialize(c)
         val knowledge=pin.kind=="knowledge"
@@ -240,7 +244,11 @@ internal object NexusVisualKnowledge {
         val admission=if(knowledge){if(independentStudy)files.studyEvolutionAdmission(c,pin)else files.admission(c,pin)}
             else NexusIntegratedExecutables.retained(c,pin).admission
         val target=if(knowledge)files.file(c,pin,signal)else NexusIntegratedExecutables.file(c,pin,signal)
-        val options=p.copy(admission.trust).put("compute",true).put("edit",false)
+        val motionPins=motionDependencies.map{files.binding(it)}
+        require(motionPins.distinct().size==motionPins.size&&motionPins.all{it.kind=="knowledge"&&it.profile=="K06"}&&
+            (motionPins.isEmpty()||pin.profile=="E04"&&!knowledge&&!independentStudy&&artist==null&&comparison==null))
+        val options=(if(motionPins.isEmpty())p.copy(admission.trust) else NexusMethodologyCooperators.trust(c,admission,
+            motionPins.map{NexusPrivateReviewSource.uri(c,it)},signal=signal)).put("compute",true).put("edit",false)
             .put("revision",pin.revision).put("preservedBaselineSha256",pin.sha)
         // A production E01 edition can have much larger signed operands
         // than one resident phone step. Use the existing owner-bounded,
@@ -266,6 +274,12 @@ internal object NexusVisualKnowledge {
         if(comparison!=null){
             require(artist==null&&!knowledge)
             NexusDevelopmentAudio.opening(pin,comparison,admission.resources)?.let{options.put("developmentAudio",it)}
+        }
+        if(motionPins.isNotEmpty()){
+            options.put("preservedE04MotionDependencies",true).put("dependencies",JSONArray(motionPins.map{
+                val file=files.file(c,it,signal);require(file.canonicalFile==file&&file.isFile&&file.length()==it.bytes)
+                JSONObject().put("path",file.path).put("revision",it.revision).put("preservedSha256",it.sha)
+            }))
         }
         NexusResidentBudget.requireOpening(c,options)
         return NativePackage.openEmbedded(target,options.toString(),NexusNativeHost.workspaceLibrary(c)).use{native->
@@ -413,7 +427,7 @@ internal object NexusVisualKnowledge {
     }
 
     private data class Study(val record:JSONObject,val rule:JSONObject)
-    private fun study(c:Context,row:JSONObject,signal:CancellationSignal,wires:MutableMap<String,String>?=null):Study{
+    private fun study(c:Context,row:JSONObject,signal:CancellationSignal,wires:MutableMap<String,String>?=null,pagedMotion:Boolean=false):Study{
         val pin=files.binding(row)
         require(row.getBoolean("visual")&&pin.profile in roles)
         if(row.optBoolean("provisionalUnresolvedCharacter"))
@@ -438,12 +452,24 @@ internal object NexusVisualKnowledge {
             checkPins(metadata.getJSONArray("dependencies"),data.getJSONArray("parents"))
             val learnedStrength=if(pin.profile=="K02")NexusMethodologyOutcomeTrials.selectedStrength(
                 payload.getJSONObject("data").optJSONObject("methodology"),pin.namespace,metadata.getJSONObject("exports").optJSONObject("visual.apply")?.optString("closureHash").orEmpty(),metadata.getJSONObject("exports").optJSONObject("visual.condition")?.optString("closureHash").orEmpty()) else null
-            val rule=rule(native,pin.profile,wires?.let{map->{raw:String->map[pin.sha]=raw}},learnedStrength?:1.0).put("profile",pin.profile).put("namespace",pin.namespace)
+            val paged=if(pagedMotion&&pin.profile=="K06"&&data.getJSONArray("parents").length()==0)
+                data.optJSONObject("motionNativeLaw")?.takeIf{it.optString("schema")=="asterion.motion-native-law/1"} else null
+            val rule=(if(paged==null)rule(native,pin.profile,wires?.let{map->{raw:String->map[pin.sha]=raw}},learnedStrength?:1.0)
+                else JSONObject().put("strength",1.0).put("motionNativeLaw",paged).put("model",
+                    JSONObject().put("kind","Motion").put("fps",paged.getInt("fps")).put("intervals",paged.getLong("intervals"))
+                        .put("cycle",paged.getBoolean("cycle")).apply{if(paged.getBoolean("adaptive"))put("adaptiveRasterAnchors",true)}))
+                .put("profile",pin.profile).put("namespace",pin.namespace)
                 .put("revision",pin.revision).put("sha256",pin.sha).put("manifestChunk",metadata.getString("manifestChunk"))
             if(pin.profile=="K06"){
-                data.optJSONObject("evaluation")?.let{summary->data.put("evaluation",NexusOriginalMotionRasters.reopenReport(native,summary,signal))}
-                val motion=data.optJSONObject("evaluation")?.optJSONObject("motion")
-                NexusMotionAcquiredEvidence.context(motion,data.optString("revision"))?.let{rule.put("motionAcquiredContext",it)}
+                if(paged!=null){
+                    // Native issuance reconciled these exact report windows
+                    // with the source roster before signing the compact view.
+                    data.optJSONObject("motionAcquiredContext")?.let{rule.put("motionAcquiredContext",it)}
+                }else{
+                    data.optJSONObject("evaluation")?.let{summary->data.put("evaluation",NexusOriginalMotionRasters.reopenReport(native,summary,signal))}
+                    val motion=data.optJSONObject("evaluation")?.optJSONObject("motion")
+                    NexusMotionAcquiredEvidence.context(motion,data.optString("revision"))?.let{rule.put("motionAcquiredContext",it)}
+                }
             }
             if(pin.profile=="K01"){
                 val identity=payload.getJSONObject("data").getJSONObject("character").getJSONObject("identity").getString("canonicalForm")
@@ -474,7 +500,7 @@ internal object NexusVisualKnowledge {
     // Walk exact revisions, never the latest head. Reopen sequentially to
     // avoid retaining nested readers or sharing cancellation listeners.
     fun resolve(c:Context,selected:List<JSONObject>,signal:CancellationSignal,wires:MutableMap<String,String>?=null,
-                motionStack:Boolean=false,writingStack:Boolean=false,characterStack:Boolean=false):JSONArray{
+                motionStack:Boolean=false,writingStack:Boolean=false,characterStack:Boolean=false,pagedMotion:Boolean=false):JSONArray{
         val motions=sortedMapOf<String,JSONObject>()
         val characters=linkedMapOf<String,JSONObject>()
         val path=mutableSetOf<String>()
@@ -488,7 +514,7 @@ internal object NexusVisualKnowledge {
                 return it
             }
             require(path.size<4&&path.add(pin.namespace)){"Cyclic or excessive Knowledge closure"}
-            val current=study(c,row,signal,wires)
+            val current=study(c,row,signal,wires,pagedMotion)
             val parents=current.record.getJSONArray("parents")
             for(i in 0 until parents.length()){
                 val exact=parents.getJSONObject(i)
@@ -748,7 +774,7 @@ internal object NexusVisualKnowledge {
         return JSONArray(rules)
     }
 
-    fun production(c:Context,consumer:String,selected:List<JSONObject>,signal:CancellationSignal):JSONArray{
+    fun production(c:Context,consumer:String,selected:List<JSONObject>,signal:CancellationSignal,pagedMotion:Boolean=false):JSONArray{
         if(selected.isEmpty())return JSONArray()
         if(consumer=="E08")return comparison(c,selected,signal)
         if(consumer=="E07"){
@@ -794,7 +820,7 @@ internal object NexusVisualKnowledge {
         }
         if(consumer=="E05")return resolve(c,selected.filterNot{NexusArtistReferenceDynamics.accepts(it)&&!it.optBoolean("visual")},signal)
         if(consumer!="E06")return resolve(c,if(consumer=="E04")selected.filterNot{NexusResponsiveMotion.accepts(it)||NexusSignedRigMotion.accepts(it)||NexusMotionPhaseCooperation.accepts(it)&&!it.optBoolean("visual")||
-            NexusArtworkKnowledge.typedConstruction(it)&&!it.optBoolean("visual")}else selected,signal,motionStack=consumer=="E04",characterStack=consumer=="E04")
+            NexusArtworkKnowledge.typedConstruction(it)&&!it.optBoolean("visual")}else selected,signal,motionStack=consumer=="E04",characterStack=consumer=="E04",pagedMotion=pagedMotion&&consumer=="E04")
         val row=selected.singleOrNull()?:error("Choose one Character or Artist voice")
         val pin=files.binding(row)
         require(pin.profile in setOf("K01","K05")&&accepts(row,"E06"))

@@ -23,6 +23,64 @@ object NexusArtworkCatalogBridge {
                 checkNotNull(pin.bytes),checkNotNull(pin.modified),checkNotNull(pin.checksum).lowercase(java.util.Locale.ROOT))
                 .map{com.ailm.android.runtime.PersonalRating.Decision(it.score,it.observedAt)}
         }
+        fun existingRatingProof(pin:StandaloneRuntime.NexusRatingSource):StandaloneRuntime.NexusExactRatingProof?{
+            val account=pin.account?:return null
+            val path=pin.path?:return null
+            val fsId=pin.remoteId?:return null
+            val bytes=pin.bytes?:return null
+            val modified=pin.modified?:return null
+            val checksum=pin.checksum?.lowercase(java.util.Locale.ROOT)?:return null
+            if(fsId<=0||bytes<=0||modified<=0||!checksum.matches(Regex("[0-9a-f]{32}")))return null
+            val registry=NexusRegistry(app)
+            val original=registry.remote(account,fsId)?:return null
+            if(original.path!=path||original.length!=bytes||original.md5!=checksum||original.verifiedAt<=0||
+                !registry.hasVerifiedCloudLocation(original))return null
+            return StandaloneRuntime.NexusExactRatingProof(original.sha256,
+                registry.verifiedCloudReadbackAt(account,fsId,path,bytes,checksum,original.sha256))
+        }
+        fun confirmedRatingDeparture(pin:StandaloneRuntime.NexusRatingSource):Boolean{
+            val account=pin.account?:return false
+            val fsId=pin.remoteId?:return false
+            val bytes=pin.bytes?:return false
+            val modified=pin.modified?:return false
+            val md5=pin.checksum?.lowercase(java.util.Locale.ROOT)?:return false
+            if(fsId<=0||bytes<=0||modified<=0||!md5.matches(Regex("[0-9a-f]{32}")))return false
+            return NexusCloudOperations.confirmedRatingDeparture(app,account,fsId,bytes,md5,modified)
+        }
+        StandaloneRuntime.installNexusExactCloudRatingProof(::existingRatingProof,::confirmedRatingDeparture){pin,keepGoing,current->
+            if(!keepGoing()||!current())null
+            else existingRatingProof(pin)?:run{
+                val account=checkNotNull(pin.account);val path=checkNotNull(pin.path)
+                val fsId=checkNotNull(pin.remoteId);val bytes=checkNotNull(pin.bytes)
+                val modified=checkNotNull(pin.modified);val md5=checkNotNull(pin.checksum).lowercase(java.util.Locale.ROOT)
+                val registry=NexusRegistry(app);val prior=registry.remote(account,fsId)
+                // Existing contradictory custody or explicit pin is not a
+                // reason to fetch another source or try a destructive route.
+                if(!FgTeraboxClient.scopeActive(app,account)||NexusAsterionPackage.supports(path,null)||
+                    prior!=null&&(prior.pinned||prior.path!=path||prior.length!=bytes||prior.md5.isNotBlank()&&prior.md5!=md5||
+                        registry.retainedResultIndex().use{h->h.readableDatabase.rawQuery("SELECT 1 FROM publication_staging WHERE sha256=?",
+                            arrayOf(prior.sha256)).use{it.moveToFirst()}})||
+                    !NexusDownloadV11Store(app).use{it.ratingDeletionAllowed(account,fsId,bytes,md5,false)})null
+                else{
+                    val uri=FgTeraboxDocumentsProvider.uriForAccountVersion(account,path,bytes,fsId.toString(),modified,md5)
+                    val expected=NexusCloudOperations.Remote(account,fsId,path,bytes,md5)
+                    var checkedAt=android.os.SystemClock.elapsedRealtime()
+                    // Core/Registry ownership checks are not per-buffer IO.
+                    // Recheck regularly during long reads, and always again
+                    // from the new SHA at candidate admission/dispatch.
+                    fun stop():Boolean{
+                        if(!keepGoing()||Thread.currentThread().isInterrupted)return true
+                        val now=android.os.SystemClock.elapsedRealtime()
+                        if(now-checkedAt<500L)return false
+                        checkedAt=now
+                        return !current()
+                    }
+                    val item=NexusCloudIdentity.verifySelected(app,uri,path.substringAfterLast('/'),
+                        FgTeraboxClient.mime(path),expected,::stop){_,_->}
+                    existingRatingProof(pin)?.takeIf{it.sha256==item.sha256}
+                }
+            }
+        }
         StandaloneRuntime.installNativeJunkDelete{activity,pin,confirm,finish,changed->
             val uri=FgTeraboxDocumentsProvider.uriForAccountVersion(checkNotNull(pin.account),checkNotNull(pin.path),
                 checkNotNull(pin.bytes),checkNotNull(pin.remoteId).toString(),checkNotNull(pin.modified),checkNotNull(pin.checksum))

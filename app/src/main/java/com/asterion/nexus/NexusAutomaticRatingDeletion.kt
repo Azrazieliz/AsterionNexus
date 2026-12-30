@@ -15,13 +15,14 @@ import org.json.JSONObject
  * The destructive operation is still the exact provider-selected object
  * and retains its separate recoverable policy receipt. */
 internal object NexusAutomaticRatingDeletion {
-    private class Store(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-low-rating-automation.db",null,3){
+    private class Store(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-low-rating-automation.db",null,4){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("""CREATE TABLE pending(sequence INTEGER PRIMARY KEY AUTOINCREMENT,sha TEXT NOT NULL UNIQUE,
                 retry_after INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0,
                 after_account TEXT NOT NULL DEFAULT '',after_id INTEGER NOT NULL DEFAULT 0,awaiting INTEGER NOT NULL DEFAULT 0)""")
             db.execSQL("CREATE INDEX pending_rating_due ON pending(retry_after,sequence)")
             createCloudLedger(db)
+            createCalibrationLedger(db)
             db.execSQL("""CREATE TABLE frontier(slot INTEGER PRIMARY KEY CHECK(slot=1),basis TEXT NOT NULL,
                 after_key TEXT,complete INTEGER NOT NULL,cloud_clock INTEGER NOT NULL,cloud_after TEXT,cloud_complete INTEGER NOT NULL,cloud_checked INTEGER NOT NULL)""")
             db.execSQL("INSERT INTO frontier VALUES(1,'',NULL,0,-1,NULL,0,0)")
@@ -33,15 +34,22 @@ internal object NexusAutomaticRatingDeletion {
                 UNIQUE(account,object_id,bytes,modified,md5))""")
             db.execSQL("CREATE INDEX pending_cloud_due ON pending_cloud(retry_after,sequence)")
         }
+        private fun createCalibrationLedger(db:SQLiteDatabase){
+            db.execSQL("""CREATE TABLE calibration_frontier(domain TEXT PRIMARY KEY,applied INTEGER NOT NULL,
+                target INTEGER NOT NULL,after_sha TEXT NOT NULL DEFAULT '',visited INTEGER NOT NULL DEFAULT 0)""")
+        }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            check(oldVersion in 1..2&&newVersion==3)
+            check(oldVersion in 1..3&&newVersion==4)
             if(oldVersion==1){
                 db.execSQL("ALTER TABLE pending ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
                 createCloudLedger(db)
             }
-            db.execSQL("ALTER TABLE pending ADD COLUMN after_account TEXT NOT NULL DEFAULT ''")
-            db.execSQL("ALTER TABLE pending ADD COLUMN after_id INTEGER NOT NULL DEFAULT 0")
-            db.execSQL("ALTER TABLE pending ADD COLUMN awaiting INTEGER NOT NULL DEFAULT 0")
+            if(oldVersion<3){
+                db.execSQL("ALTER TABLE pending ADD COLUMN after_account TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE pending ADD COLUMN after_id INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE pending ADD COLUMN awaiting INTEGER NOT NULL DEFAULT 0")
+            }
+            createCalibrationLedger(db)
         }
     }
     private data class Candidate(val sequence:Long,val sha:String,val attempts:Int,val afterAccount:String,val afterId:Long,val awaiting:Boolean)
@@ -75,7 +83,7 @@ internal object NexusAutomaticRatingDeletion {
             arrayOf(sha,(threshold-1).toString(),sha,(threshold-1).toString(),sha,(threshold-1).toString())).use{it.moveToFirst()}}
         if(low||com.ailm.android.runtime.StandaloneRuntime.coreRatingPolicyPotential(c,sha,threshold))enqueue(c,sha)
     }
-    fun enqueue(c:Context,sha:String){
+    @JvmStatic fun enqueue(c:Context,sha:String){
         if(!hash.matches(sha))return
         Store(c).use{h->h.writableDatabase.execSQL("INSERT OR REPLACE INTO pending(sha,retry_after) VALUES(?,0)",arrayOf(sha))}
         nudge(c)
@@ -115,13 +123,51 @@ internal object NexusAutomaticRatingDeletion {
         // is completion. An unknown request is recovered by its own journal.
         return result.state=="DELETED"
     }
+    private data class CalibrationPage(val domain:String,val applied:Long,val target:Long,val after:String)
+    /** Reconsider only the affected domain's already low raw predictions
+     * when real independent feedback changes calibration. Do not rerun
+     * recognition, recalculate unrelated Library descriptors, or treat old
+     * confidence as current. Actual dispatch still recomputes confidence. */
+    private fun advanceCalibration(c:Context,db:SQLiteDatabase,threshold:Int,signal:CancellationSignal):Boolean{
+        val registry=NexusRegistry(c)
+        registry.retainedResultIndex().use{h->
+            val source=h.readableDatabase
+            val domains=source.rawQuery("SELECT DISTINCT domain FROM preference_library_candidates",null,signal)
+                .use{q->buildList{while(q.moveToNext())add(q.getString(0))}}
+            for(domain in domains){
+                signal.throwIfCanceled()
+                val revision=NexusPreferencePredictionJournal.revision(c,domain)
+                db.execSQL("INSERT OR IGNORE INTO calibration_frontier(domain,applied,target) VALUES(?,?,?)",
+                    arrayOf(domain,revision,revision))
+                // A complete current sweep is followed only by the next
+                // actual calibration revision in this domain.
+                db.execSQL("""UPDATE calibration_frontier SET target=?,after_sha='' WHERE domain=?
+                    AND applied=target AND target<?""",arrayOf(revision,domain,revision))
+            }
+            val page=db.rawQuery("""SELECT domain,applied,target,after_sha FROM calibration_frontier
+                WHERE target>applied ORDER BY visited,domain LIMIT 1""",null).use{q->
+                if(q.moveToFirst())CalibrationPage(q.getString(0),q.getLong(1),q.getLong(2),q.getString(3))else null}?:return false
+            val keys=source.rawQuery("""SELECT sha FROM preference_library_candidates WHERE domain=? AND sha>?
+                AND score BETWEEN -100 AND ? ORDER BY sha LIMIT 64""",
+                arrayOf(page.domain,page.after,(threshold-1).toString()),signal).use{q->buildList{while(q.moveToNext())add(q.getString(0))}}
+            db.beginTransactionNonExclusive()
+            try{
+                for(sha in keys)if(hash.matches(sha))db.execSQL("INSERT OR REPLACE INTO pending(sha,retry_after) VALUES(?,0)",arrayOf(sha))
+                db.execSQL("""UPDATE calibration_frontier SET applied=?,after_sha=?,visited=?
+                    WHERE domain=? AND applied=? AND target=?""", arrayOf(if(keys.size<64)page.target else page.applied,
+                    if(keys.size<64)"" else keys.last(),System.currentTimeMillis(),page.domain,page.applied,page.target))
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+            return true
+        }
+    }
     fun advance(c:Context,signal:CancellationSignal,stop:()->Boolean):Boolean{
         if(stop()||!AppPower.enabled(c))return false
         val accounts=FgTeraboxClient.accounts(c).filter{FgTeraboxClient.scopeActive(c,it.scope)}
         if(accounts.isEmpty())return false
         val scopes=accounts.mapTo(linkedSetOf()){it.scope}
         val threshold=PersonalRatingReviewThreshold.read(c)
-        val basis="$threshold:"+NexusPersonalUnderstanding.PREDICTION_GENERATION+":exact-cloud-dirty-alias/3"
+        val basis="$threshold:"+NexusPersonalUnderstanding.PREDICTION_GENERATION+":exact-cloud-dirty-alias-calibration/4"
         var changed=false
         for(account in accounts){
             if(stop())return changed
@@ -130,8 +176,16 @@ internal object NexusAutomaticRatingDeletion {
         Store(c).use{h->
             val db=h.writableDatabase
             val current=frontier(db)
-            if(current.basis!=basis)db.execSQL("""UPDATE frontier SET basis=?,after_key=NULL,complete=0,cloud_after=NULL,
-                cloud_complete=0,cloud_clock=-1 WHERE slot=1""",arrayOf(basis))
+            if(current.basis!=basis){
+                db.beginTransactionNonExclusive()
+                try{
+                    db.execSQL("""UPDATE frontier SET basis=?,after_key=NULL,complete=0,cloud_after=NULL,
+                        cloud_complete=0,cloud_clock=-1 WHERE slot=1""",arrayOf(basis))
+                    db.delete("calibration_frontier",null,null)
+                    db.setTransactionSuccessful()
+                }finally{db.endTransaction()}
+            }
+            changed=advanceCalibration(c,db,threshold,signal)||changed
             // Transfer transactionally captured exact Registry changes to
             // the local retry ledger before acknowledging their sequence.
             // Registry replay after a crash is idempotent; a newer event

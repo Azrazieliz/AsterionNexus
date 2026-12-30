@@ -18,11 +18,12 @@ internal object NexusWritingLibrarySamples {
     const val PREFIX=1024
     const val TARGET=256
     data class Window(val start:Long,val offset:Long,val prefix:ByteArray,val target:ByteArray,val end:Boolean){
-        init{require(start>=0&&offset>start&&prefix.size.toLong()==offset-start&&prefix.size<=PREFIX-2&&target.isNotEmpty()&&target.size<=TARGET-2)}
+        init{require(start>=0&&(offset>start||offset==0L&&start==0L)&&prefix.size.toLong()==offset-start&&prefix.size<=PREFIX-2&&target.isNotEmpty()&&target.size<=TARGET-2)}
         val next get()=Math.addExact(offset,target.size.toLong())
         fun evidence(sha:String,projection:String)=JSONObject().put("originalSha256",sha).put("projectionSha256",projection)
             .put("prefixStart",start).put("targetStart",offset).put("targetEnd",next).put("prefixSha256",p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(prefix)))
             .put("targetSha256",p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(target))).put("endOfWork",end)
+            .apply{if(offset==0L)put("openingOfWork",true)}
         private fun tokens(bytes:ByteArray)=bytes.map{(it.toInt() and 255)+8}
         private fun tensor(n:Int,values:List<Int>,target:Boolean=false)=JSONObject().put("shape",JSONArray(listOf(1,n)))
             .put("dtype",if(target)"f32le" else "int32").put("values",JSONArray(List(n){i->values.getOrNull(i)?:if(target)-100 else 0}))
@@ -34,12 +35,12 @@ internal object NexusWritingLibrarySamples {
     }
     private fun continuation(value:Int)=value and 0xc0==0x80
     private fun get(file:RandomAccessFile,offset:Long):Int{file.seek(offset);return file.readUnsignedByte()}
-    fun windows(file:RandomAccessFile,from:Long,check:()->Unit):List<Window>{
-        val length=file.length();require(length>=2&&from in 0 until length)
-        var cursor=if(from==0L)1L else from
+    fun windows(file:RandomAccessFile,from:Long,includeOpening:Boolean=true,check:()->Unit):List<Window>{
+        val length=file.length();require(length>=1&&from in 0 until length)
+        var cursor=if(from==0L&&!includeOpening)1L else from
         // The entire unchanging original is opened, but only actual adjacent
         // Unicode-boundary windows enter the bounded numerical slice.
-        if(from==0L){while(cursor<length&&continuation(get(file,cursor)))cursor++}
+        if(from==0L&&!includeOpening){while(cursor<length&&continuation(get(file,cursor)))cursor++}
         if(cursor==length)return emptyList()
         require(!continuation(get(file,cursor)))
         val result=ArrayList<Window>()
@@ -47,7 +48,7 @@ internal object NexusWritingLibrarySamples {
             check();if(cursor>=length)return@repeat
             var start=maxOf(0L,cursor-(PREFIX-2));while(start<cursor&&continuation(get(file,start)))start++
             var end=minOf(length,cursor+(TARGET-2));while(end>cursor&&end<length&&continuation(get(file,end)))end--
-            require(end>cursor&&start<cursor)
+            require(end>cursor&&(start<cursor||start==0L&&cursor==0L))
             fun read(at:Long,until:Long)=ByteArray((until-at).toInt()).also{file.seek(at);file.readFully(it)}
             result.add(Window(start,cursor,read(start,cursor),read(cursor,end),end==length));cursor=end
         }

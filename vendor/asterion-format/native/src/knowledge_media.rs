@@ -37,6 +37,12 @@ pub(crate) struct Motion{
 
 }
 impl Motion{
+    pub(crate) fn check_signed_descriptor(&self,pin:&Value)->Result<()>{
+        self.validate()?;
+        if pin["fps"]!=self.fps||pin["intervals"]!=self.tracks.len()||pin["cycle"]!=(self.cycle==Some(true))||
+            pin["adaptive"]!=self.adaptive_anchors.is_some(){return Err("E_INTEGRITY: signed Motion clock and retained law".into())}
+        Ok(())
+    }
     fn validate(&self)->Result<()>{
         if let Some(adaptive)=&self.adaptive_anchors{adaptive.validate(self.tracks.len())?;if self.correspondence!=Some(2){return Err("E_SCOPE: adaptive field requires actual original rasters".into());}}
         if self.coupling.as_ref().is_some_and(|rows|!coupled::valid(rows))||self.correspondence.is_some_and(|x|!matches!(x,1|2))||self.kind!="Motion"||!(1..=240).contains(&self.fps)||self.tracks.len()<3||
@@ -539,12 +545,15 @@ fn bilinear(x:f64,y:f64,w:usize,h:usize,value:impl Fn(usize)->f64)->f64{
 // second study's input and silently let the order of selection win. The
 // measured motion grid is a set of observations, not an additive force field.
 fn compose(rows:&[&Value],b:&mut Budget<'_>)->Result<(Motion,f64)>{
+    compose_with(rows,b,|row,_|Ok(serde::Deserialize::deserialize(&row["model"])?))
+}
+fn compose_with(rows:&[&Value],b:&mut Budget<'_>,mut load:impl FnMut(&Value,&mut Budget<'_>)->Result<Motion>)->Result<(Motion,f64)>{
     let mut combined=None::<Motion>;let mut strength=0.;
     let mut owners=std::collections::BTreeSet::new();
     for row in rows{
         b.check()?;
         let gain=row["strength"].as_f64().filter(|x|(0.0..=1.0).contains(x)).ok_or("E_RANGE: phase strength")?;
-        let m:Motion=serde_json::from_value(row["model"].clone())?;
+        let m:Motion=load(row,b)?;
         m.validate()?;
         if rows.len()==1{return Ok((m,gain))}
         b.charge(m.tracks.len()as u64*2048,0)?;
@@ -610,7 +619,7 @@ pub(crate) fn scene_motion(rows:&[&Value],b:&mut Budget<'_>)->Result<(u32,Vec<[f
 }
 
 #[path="knowledge_motion_window.rs"]mod window;
-pub(crate) use window::{animation_plate,retime_window_with_policy,motion_window_bounds};
+pub(crate) use window::{animation_plate,retime_window_with_policy,retime_window_with_loader,motion_window_bounds};
 
 pub(crate) fn animation(mut tensor:Value,models:&Value,b:&mut Budget<'_>)->Result<Value>{
     if models.is_null(){return Ok(tensor)}
