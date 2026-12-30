@@ -721,29 +721,53 @@ object KeywordSources {
         return GeneralWebPage(rss,null,incomplete=true)
     }
 
-    private fun bingGeneralWeb(context:Context,query:String,first:Long):GeneralWebPage =
-        readGeneralWeb(query,first){ address,rss->
-            // The body is bounded and parsed only as the known HTML or RSS
-            // shape. Some valid feeds are labelled application/octet-stream;
-            // the declared MIME is not authority to execute or open any file.
-            val response=connection(context,address).followRedirects(false).ignoreHttpErrors(true)
-                .ignoreContentType(true)
-                .header("Accept",if(rss)"application/rss+xml, application/xml;q=0.9, text/xml;q=0.8"
+    /** Both representations of the exact Bing query use one Android default
+     * Network handle, including an owner-authorized Control system VPN if
+     * Android exposes it. No ambient cookies, credentials, proxy fallback or
+     * automatic redirects enter the public search. The existing public client
+     * only opens independently validated HTTPS origins. */
+    private fun bingFetcher(context:Context,initial:String):(String,Boolean)->String{
+        val route=com.asterion.videoflow.NetworkRoute.bindAcquisition(context,initial)
+        return {address,rss->
+            route.requireSameRoute(address)
+            val conn=route.openAnonymous(address,if(rss)10_000L else 12_000L)
+            try{
+                conn.setRequestProperty("User-Agent","Mozilla/5.0 (Linux; Android 16; Mobile)")
+                conn.setRequestProperty("Accept",if(rss)"application/rss+xml, application/xml;q=0.9, text/xml;q=0.8"
                     else "text/html, application/xhtml+xml;q=0.9")
-                .maxBodySize(DiscoveryPageBody.INDEX+1).timeout(if(rss)10_000 else 12_000).execute()
-            val status=response.statusCode()
-            if(status!=200)throw PublicWebFailure(when(status){
-                401->PublicWebProblem.SIGN_IN
-                403->PublicWebProblem.ACCESS
-                429->PublicWebProblem.RATE_LIMIT
-                else->PublicWebProblem.HTTP
-            })
-            if(!DiscoveryPageBody.complete(status,response.header("Content-Range"),
-                response.header("Content-Length"),response.header("Content-Encoding"),
-                response.bodyAsBytes().size,DiscoveryPageBody.INDEX))
-                throw PublicWebFailure(PublicWebProblem.INCOMPLETE_RESPONSE)
-            response.body()
+                conn.setRequestProperty("Accept-Encoding","identity")
+                val status=conn.responseCode
+                if(status!=200)throw PublicWebFailure(when(status){
+                    401->PublicWebProblem.SIGN_IN
+                    403->PublicWebProblem.ACCESS
+                    429->PublicWebProblem.RATE_LIMIT
+                    else->PublicWebProblem.HTTP
+                })
+                val encoding=conn.contentEncoding.orEmpty().trim()
+                val body=conn.inputStream.use{input->
+                    when{
+                        encoding.isBlank()||encoding.equals("identity",true)->input.readNBytes(DiscoveryPageBody.INDEX+1)
+                        encoding.equals("gzip",true)->java.util.zip.GZIPInputStream(input).use{it.readNBytes(DiscoveryPageBody.INDEX+1)}
+                        encoding.equals("deflate",true)->java.util.zip.InflaterInputStream(input).use{it.readNBytes(DiscoveryPageBody.INDEX+1)}
+                        else->throw PublicWebFailure(PublicWebProblem.INCOMPLETE_RESPONSE)
+                    }
+                }
+                route.checkCurrent()
+                if(Thread.currentThread().isInterrupted)throw InterruptedException("Public web search stopped")
+                if(!DiscoveryPageBody.complete(status,conn.getHeaderField("Content-Range"),
+                    conn.getHeaderField("Content-Length"),encoding,body.size,DiscoveryPageBody.INDEX))
+                    throw PublicWebFailure(PublicWebProblem.INCOMPLETE_RESPONSE)
+                val declared=conn.contentType.orEmpty().split(';').drop(1).map{it.trim()}
+                    .firstOrNull{it.startsWith("charset=",true)}?.substringAfter('=')?.trim()?.trim('"','\'')
+                val charset=declared?.let{runCatching{java.nio.charset.Charset.forName(it)}.getOrNull()}
+                    ?:Charsets.UTF_8
+                body.toString(charset)
+            }finally{conn.disconnect()}
         }
+    }
+
+    private fun bingGeneralWeb(context:Context,query:String,first:Long):GeneralWebPage =
+        readGeneralWeb(query,first,bingFetcher(context,generalWebAddress(query,first)))
 
     /** Bing is the single public index. Old fallback cursors do not name a
      * Bing position: restart Bing at its first page, preserving prior results. */
@@ -806,13 +830,7 @@ object KeywordSources {
 
     private fun broadWebIndex(context:Context,keyword:String,
                               area:VideoSearchArea,first:Long):WebIndexPage=
-        readVideoWeb(keyword,area,first){url,rss->
-            // Both representations fit the same route deadline. No redirect
-            // or alternate publisher is followed by the fallback.
-            val response=connection(context,url).followRedirects(false).ignoreHttpErrors(true)
-                .maxBodySize(DiscoveryPageBody.INDEX+1).timeout(if(rss)10_000 else 12_000).execute()
-            DiscoveryPageBody.checked(response,DiscoveryPageBody.INDEX).body()
-        }
+        readVideoWeb(keyword,area,first,bingFetcher(context,webIndexAddress(keyword,area,first)))
 
     /** Broad web indexes must start in the FIRST search batch. The old
      * task order put them after every site (many of which had no form),

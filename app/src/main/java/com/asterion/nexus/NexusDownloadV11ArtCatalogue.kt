@@ -154,8 +154,9 @@ internal class NexusDownloadV11ArtCatalogue(context:Context):SQLiteOpenHelper(co
         return readableDatabase.rawQuery("SELECT artist,handle,metadata FROM roster WHERE source=? AND account=? AND revision=? ORDER BY length(artist),artist LIMIT 1 OFFSET ?",
             arrayOf(source,account,revision,position.toString())).use{r->if(r.moveToFirst())Artist(r.getString(0),r.getString(1),JSONObject(r.getString(2)))else null}
     }
-    fun rosterPage(source:String,account:String,offset:Int,count:Int,query:String?=null):List<Artist>{
-        val revision=head(source,account)?:return emptyList()
+    fun rosterPage(source:String,account:String,offset:Int,count:Int,query:String?=null,
+                   snapshotRevision:String?=null):List<Artist>{
+        val revision=snapshotRevision?:head(source,account)?:return emptyList()
         val needle=query?.trim()?.takeIf{it.isNotEmpty()}
         val filter=if(needle==null)"" else " AND (instr(lower(handle),lower(?))>0 OR artist=? OR instr(lower(metadata),lower(?))>0)"
         val args=if(needle==null)arrayOf(source,account,revision,count.toString(),offset.toString())

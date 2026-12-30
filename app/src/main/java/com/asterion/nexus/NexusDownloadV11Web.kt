@@ -248,9 +248,9 @@ internal object NexusDownloadV11Web : Adapter {
         catch(e:Exception){
             active(stop)
             if(e is NexusDownloadV11LargeCatalogue.Captured||e is HttpStatusException&&e.code==429)throw e
-            // Use only an already connected owner browser, with no clicks,
-            // login action or challenge solving. Other access failures stay
-            // distinguishable from an empty successful listing.
+            // Observe an already connected owner session or an isolated
+            // anonymous WebView profile. No clicks, login action or challenge
+            // solving; access failures never become empty successful listings.
             val rendered=NexusDownloadV11Rendered.page(context,source.url,address,stop,ready?:NexusDownloadV11Rendered::positiveEvidence)
             if(rendered==null)throw e
             return rendered
@@ -597,6 +597,11 @@ internal object NexusDownloadV11Web : Adapter {
     }
     internal fun subjects(doc:Document):List<JSONObject> = selectedGraph(doc).rows
     internal fun selectedAttachmentGraphIncomplete(doc:Document):Boolean=selectedGraph(doc).incomplete
+    /** Actual selected typed membership, not generic page recommendations. */
+    internal fun selectedRosterAuthority(entities:List<JSONObject>):Boolean=entities.any{
+        objects(it.opt("hasPart")).isNotEmpty()||objects(it.opt("associatedMedia")).isNotEmpty()||
+            types(it).any{type->type in mediaTypes}&&opt(it,"contentUrl")!=null
+    }
     private fun explicitKind(row:JSONObject?,doc:Document):String{
         val source=opt(row?:JSONObject(),"additionalType")?:doc.selectFirst("[data-work-kind]")?.attr("data-work-kind")
         return NexusVideoEditionPolicy.workKind(source)
@@ -639,7 +644,7 @@ internal object NexusDownloadV11Web : Adapter {
         if(actual.isNotEmpty())result.put(if(recording)"credits"else "releaseCredits",JSONArray(actual))
         return result.put("audioCreditScope",if(recording)"recording"else "release")
     }
-    private fun info(doc:Document,selected:List<JSONObject>):JSONObject{
+    internal fun info(doc:Document,selected:List<JSONObject>):JSONObject{
         val first=selected.firstOrNull()?:JSONObject()
         val creator=tagged(first,"creator")?:tagged(first,"author")?:doc.selectFirst("meta[name=author]")?.attr("content")
         // Preserve actual participant credits separately from the publishing
@@ -660,6 +665,12 @@ internal object NexusDownloadV11Web : Adapter {
                     objects(first.opt(field)).flatMap{person->strings(person.opt("alternateName"))}
                 }).filter(String::isNotBlank).distinct()
             if(aliases.isNotEmpty())put("aliases",JSONArray(aliases))
+            val aliasGroups=(listOf(listOfNotNull(opt(first,"name"))+strings(first.opt("alternateName")))+
+                listOf("creator","author","byArtist","actor","performer").flatMap{field->
+                    objects(first.opt(field)).map{person->listOfNotNull(opt(person,"name"))+strings(person.opt("alternateName"))}
+                }).map{it.filter(String::isNotBlank).distinct()}.filter{it.size>1}
+            if(aliasGroups.isNotEmpty())put("searchIdentityAliases",JSONArray(aliasGroups.map{JSONArray(it)}))
+
 
 
             val naming=NexusAcquiredNaming.extract(first,doc.location())
@@ -678,6 +689,12 @@ internal object NexusDownloadV11Web : Adapter {
             opt(first,"inLanguage")?.let{put("language",it)}
             NexusDownloadV11BookOrigin.evidence(doc,selected)?.let{authority->
                 put("publisherBookOrigin",authority)
+                // The selected work may express inLanguage as a typed
+                // Language object or a localized explicit language name.
+                // Its verified normalized edition-language evidence is
+                // the authority, not the raw catalogue JSON representation.
+                if(authority.optString("state")!="conflicting")
+                    authority.optString("editionLanguage").takeIf{it.isNotBlank()&&it!="null"}?.let{put("language",it)}
                 authority.optString("originalLanguage").takeIf{it.isNotBlank()&&it!="null"}?.let{put("sourceLanguage",it)}
             }
             NexusDownloadV11BookOrigin.identityEvidence(doc,selected)?.let{put("selectedBookIdentity",it)}
@@ -756,7 +773,7 @@ internal object NexusDownloadV11Web : Adapter {
         return Member(identity,if(transient)c.sourcePage else c.locator,name,if(manifest(c.mime))"video/mp4" else c.mime,c.bytes.takeUnless{manifest(c.mime)},c.sha.takeUnless{manifest(c.mime)},
             if(c.browserBlob!=null)"browser-blob" else if(manifest(c.mime))"segment-video" else if(transient)"web-refresh" else "direct",metadata.toString(),relative)
     }
-    private fun matchQuery(work:Work,query:String?):Boolean{
+    internal fun matchQuery(work:Work,query:String?):Boolean{
         if(query.isNullOrBlank())return true
         val row=JSONObject(work.metadata)
         val fields=listOf(opt(row,"creator").orEmpty(),opt(row,"series").orEmpty(),opt(row,"episode").orEmpty())+
@@ -770,7 +787,7 @@ internal object NexusDownloadV11Web : Adapter {
         }
         if(!NexusDownloadV11Rendered.liveEvidence(firstObserved)&&selectedMembers(firstObserved,source,r).isEmpty()&&
             !(source.module=="Books"&&NexusDownloadV11AdaptiveBook.hasRoster(firstObserved,subjects(firstObserved)))&&
-            SiteSession.bound(context,card.url)){
+            !SiteSession.explicitlyDisconnected(context,card.url)){
             val live=try{NexusDownloadV11Rendered.page(context,source.url,card.url,stop){doc->
                 NexusDownloadV11BrowserBlob.observe(doc).isNotEmpty()&&selectedMembers(doc,source,r).isNotEmpty()
             }}catch(e:Exception){active(stop);null}
@@ -778,9 +795,15 @@ internal object NexusDownloadV11Web : Adapter {
         }
         val observedBook=source.module=="Books"&&NexusDownloadV11AdaptiveBook.hasRoster(firstObserved,subjects(firstObserved))
         var memberPagination=NexusDownloadV11CataloguePagination(firstObserved.location(),null)
-        val first=if(!observedBook&&opt(r,"memberNextSelector")==null)improvePagination(context,source,firstObserved,r,false,stop,memberPagination) else firstObserved
+        val earlyAccess=NexusDownloadPublisherAccess.assess(subjects(firstObserved),firstObserved,
+            selectedMembers(firstObserved,source,r).isNotEmpty())
+        val first=if(!earlyAccess.blocksAcquisition&&!observedBook&&opt(r,"memberNextSelector")==null)
+            improvePagination(context,source,firstObserved,r,false,stop,memberPagination) else firstObserved
         val entities=subjects(first)
         val data=info(first,entities)
+        data.put("publisherSelectedTypes",JSONArray(entities.flatMap(::types).distinct()))
+        val access=NexusDownloadPublisherAccess.assess(entities,first,selectedMembers(first,source,r).isNotEmpty())
+        data.put("publisherAccess",access.wire())
         if(selectedAttachmentGraphIncomplete(first))data.put("publisherAttachmentGraphIncomplete",true)
         if(source.module=="Books")NexusDownloadV11AdaptiveBook.format(first,entities)?.let{data.put("bookFormat",it)}
         val title=entities.firstNotNullOfOrNull{opt(it,"name")}?:first.selectFirst("h1")?.text()?.takeIf(String::isNotBlank)
@@ -812,7 +835,24 @@ internal object NexusDownloadV11Web : Adapter {
         if(publisherVersion!=null&&!publisherWitness.isNullOrBlank()&&source.module in setOf("Artworks","Cosplays","Porn","Hentai"))
             data.put("publisherMediaEdition",JSONObject().put("schema","nexus.publisher-media-edition/1").put("sourceId",source.id)
                 .put("landingUrl",declared).put("publisherIdentity",publisherWitness).put("version",publisherVersion))
+        // A nonvideo comparison needs stronger direct subject custody; an
+        // arbitrary related entity on a landing page cannot name its edition.
+        if(source.module in setOf("Artworks","Cosplays","Audio")&&publisherVersion!=null){
+            val direct=entities.filter{row->subject(row)?.let{raw->
+                AdaptiveProviderUrl.resolve(first.location(),raw)?.let{AdaptiveProviderUrl.sameSelection(first.location(),it)}==true
+            }==true}
+            val directIds=direct.mapNotNull{opt(it,"identifier")}.distinct()
+            val versions=direct.mapNotNull{opt(it,"version")}.distinct()
+            if(directIds.size==1&&versions==listOf(publisherVersion)&&
+                (source.module=="Audio"||publisherWitness==directIds.single())&&
+                direct.any{opt(it,"identifier")==directIds.single()&&opt(it,"version")==publisherVersion}){
+                data.put("publisherMediaEdition",JSONObject().put("schema","nexus.publisher-media-edition/1").put("sourceId",source.id)
+                    .put("landingUrl",declared).put("publisherIdentity",directIds.single()).put("version",publisherVersion).put("directNonvideo",true))
+            }
+        }
         val id=digest(source.id+"\n"+declared+"\n"+edition)
+        if(access.blocksAcquisition)return Work(id,source.id,source.module,title,source.id+":"+declared,edition,
+            emptyList(),false,data.toString(),if(access.state==NexusDownloadPublisherAccess.State.PAID_ONLY)"paid-only" else "access-conflict")
         // The title page is an independently observed chapter roster,
         // not an image/album. Do not retry a media extractor on its TOC
         // or declare completeness from a cover. The specialist resolves
@@ -945,7 +985,8 @@ internal object NexusDownloadV11Web : Adapter {
         val expectedPhotos=if(scrollCounts!=null)scrollCounts?.get("photoCount")?.takeIf{it in 0L..Int.MAX_VALUE.toLong()}?.toInt()else expectedCount(first,entities,"photoCount")
         val expectedVideos=if(scrollCounts!=null)scrollCounts?.get("videoCount")?.takeIf{it in 0L..Int.MAX_VALUE.toLong()}?.toInt()else expectedCount(first,entities,"videoCount")
         val expectedTotal=if(scrollCounts!=null)scrollCounts?.get("numberOfItems")?.takeIf{it in 0L..Int.MAX_VALUE.toLong()}?.toInt()else expectedCount(first,entities,"numberOfItems")
-        val archiveOnly=source.module=="Cosplays"&&candidates.size==1&&kind(candidates.single().mime)==MediaKind.ARCHIVE
+        val hasArchives=source.module=="Cosplays"&&candidates.any{kind(it.mime)==MediaKind.ARCHIVE}
+        val archiveOnly=hasArchives&&candidates.size==1
         data.put("photoCount",expectedPhotos?:photos).put("videoCount",expectedVideos?:videos)
             .put("expectedPhotoCount",expectedPhotos).put("expectedVideoCount",expectedVideos).put("expectedTotal",expectedTotal)
             .put("publisherPages",JSONArray(visited.toList()))
@@ -954,19 +995,33 @@ internal object NexusDownloadV11Web : Adapter {
         val blobSpecs=candidates.mapNotNull{item->item.browserBlob?.let{NexusDownloadV11BrowserBlob.from(JSONObject(it))}}
         val declaredBlobRoster=NexusDownloadV11Rendered.liveEvidence(first)&&visited.size==1&&blobSpecs.size==candidates.size&&
             NexusDownloadV11BrowserBlob.declaredComplete(first,blobSpecs)
-        val selectedRoster=declaredBlobRoster||entities.any{objects(it.opt("hasPart")).isNotEmpty()||objects(it.opt("associatedMedia")).isNotEmpty()||types(it).any{type->type in mediaTypes}&&opt(it,"contentUrl")!=null}
+        val selectedRoster=declaredBlobRoster||selectedRosterAuthority(entities)
         val authority=r.optBoolean("completeInventory")||selectedRoster||scrollAuthority||
             (adaptiveAuthority&&(source.module!="Cosplays"||first.select("video,source[type^=video],[data-video-count]").isEmpty()))||expectedTotal!=null||
             (source.module=="Cosplays"&&expectedPhotos!=null&&expectedVideos!=null)
-        val countsOkay=archiveOnly||((expectedPhotos==null||photos==expectedPhotos)&&(expectedVideos==null||videos==expectedVideos)&&
-            (expectedTotal==null||candidates.size==expectedTotal))
+        // An explicitly observed archive is a physical source member,
+        // not one photograph. Its declared internal media count must be
+        // certified during extraction, including mixed direct+archive sets.
+        val countsOkay=if(hasArchives)
+            (expectedPhotos==null||photos<=expectedPhotos)&&(expectedVideos==null||videos<=expectedVideos)&&
+                (expectedTotal==null||photos+videos<=expectedTotal)
+            else (expectedPhotos==null||photos==expectedPhotos)&&(expectedVideos==null||videos==expectedVideos)&&
+                (expectedTotal==null||candidates.size==expectedTotal)
         val complete=authority&&!blocked&&!unresolvedGraph&&countsOkay&&candidates.isNotEmpty()&&
             !(source.module=="Cosplays"&&!archiveOnly&&expectedPhotos==null&&expectedVideos==null&&!r.optBoolean("completeInventory")&&!selectedRoster&&!adaptiveAuthority&&!scrollAuthority)
         val members=candidates.mapIndexedNotNull{index,c->
             if(source.module in videoModules&&c.mime in subtitleTypes&&c.language?.lowercase(Locale.ROOT)?.let{it!="en"&&it!="eng"&&!it.startsWith("en-")}==true)null
             else workMember(source,id,title,c,index)
         }
+        val finalAccess=NexusDownloadPublisherAccess.assess(entities,first,complete)
+        data.put("publisherAccess",finalAccess.wire())
+        if(finalAccess.blocksAcquisition)return Work(id,source.id,source.module,title,source.id+":"+declared,edition,
+            emptyList(),false,data.toString(),if(finalAccess.state==NexusDownloadPublisherAccess.State.PAID_ONLY)"paid-only" else "access-conflict")
         data.put("declaredRosterComplete",complete).put("membershipDigest",digest(members.joinToString("\n"){it.id}))
+        if(complete&&candidates.all{safe(it.locator)})
+            data.put("searchPublisherWorkKey",digest(declared+"\n"+edition+"\n"+
+                candidates.map{it.key+"\n"+it.locator+"\n"+it.mime}.sorted().joinToString("\n")))
+
         if(unresolvedGraph)data.put("publisherAttachmentGraphIncomplete",true).put("inventoryPending","Publisher selected attachment references are unresolved")
         else if(scrollAuthority)data.remove("publisherAttachmentGraphIncomplete")
         if(complete)frontier?.release(visited.filter{!AdaptiveProviderUrl.sameSelection(first.location(),it)})
@@ -988,10 +1043,25 @@ internal object NexusDownloadV11Web : Adapter {
         }
         val kind=if(source.module in videoModules){
             val declaredKind=explicitKind(entities.firstOrNull(),first)
-            if(declaredKind=="unknown"&&r.optBoolean("completeWork"))"original" else declaredKind
+            val primary=candidates.filter{it.mime.startsWith("video/")||manifest(it.mime)}
+            val selected=primary.singleOrNull()
+            val seconds=selected?.duration?:data.optDouble("durationSeconds",Double.NaN).takeIf{it.isFinite()&&it>0}
+            val explicitPrimary=selectedRoster||expectedVideos==1||r.optBoolean("completeInventory")
+            val established=NexusVideoEditionPolicy.observedPrimary(complete,primary.size,explicitPrimary,seconds,
+                selected?.let{it.bytes!=null||it.sha!=null||manifest(it.mime)}==true,selected?.role)
+            if(declaredKind=="unknown"&&established&&selected!=null){
+                // Duration is verified against the actual retrieved or muxed
+                // video, not inferred from a title, trailer or minimum length.
+                val sourceMember=members.singleOrNull{m->JSONObject(m.metadata).optString("memberKey")==selected.key}
+                if(sourceMember!=null){
+                    val witness=JSONObject().put("member",sourceMember.id).put("durationSeconds",seconds).put("schema","nexus.video-primary-extent/1")
+                    data.put("verifiedPrimaryDurationPending",witness)
+                    "original"
+                }else "unknown"
+            }else if(declaredKind=="unknown"&&r.optBoolean("completeWork"))"original" else declaredKind
         }else "original"
-        return Work(id,source.id,source.module,title,source.id+":"+declared,edition,members,complete,data.toString(),kind,
-            required=source.module=="Cosplays")
+        return NexusDownloadObservedCatalogue.annotate(Work(id,source.id,source.module,title,source.id+":"+declared,edition,members,complete,data.toString(),kind,
+            required=source.module=="Cosplays"))
     }
 
     private fun incomplete(source:Source,card:Card):Work{
@@ -1208,7 +1278,10 @@ internal object NexusDownloadV11Web : Adapter {
             active(stop)
             val work=try{inspect(context,source,card,r,recipes,stop)}catch(e:Exception){active(stop);incomplete(source,card)}
             workRows[work.id]=work
-            if(work.completeInventory){ledger.removePending(card.url);ledger.remember("resolvedCards",digest(card.url))}
+            // Paid-only is an observed access disposition, not a missing
+            // original or complete inventory. Do not retry it forever;
+            // subsequent refresh can observe a change in availability.
+            if(work.completeInventory||work.kind=="paid-only"){ledger.removePending(card.url);ledger.remember("resolvedCards",digest(card.url))}
             else ledger.enqueue(card.url,cardJson(card),moveToTail=true,availableAt=System.currentTimeMillis()+60_000L)
         }
         val address=opt(state,"next")
@@ -1683,6 +1756,18 @@ internal object NexusDownloadV11Web : Adapter {
         active(stop)
         require(member.id in work.members.map(Member::id)&&destination.canonicalFile==destination.absoluteFile&&destination.parentFile?.isDirectory==true)
         if(SiteSession.explicitlyDisconnected(context,source.url))throw IOException("Website session has been disconnected")
+        fun verifyPrimaryDuration(file:File){
+            val witness=JSONObject(work.metadata).optJSONObject("verifiedPrimaryDurationPending")?:return
+            if(witness.optString("member")!=member.id)return
+            require(witness.optString("schema")=="nexus.video-primary-extent/1"&&member.mime.startsWith("video/"))
+            val reader=android.media.MediaMetadataRetriever()
+            try{
+                file.inputStream().use{reader.setDataSource(it.fd)}
+                val duration=reader.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0L
+                require(NexusVideoEditionPolicy.durationMatches(witness.getDouble("durationSeconds"),duration)){
+                    "Retrieved primary video does not span the publisher-declared work duration"}
+            }finally{reader.release()}
+        }
         val allowRetiredOriginal=retiredSelection(context,source,work)
         if(member.method=="browser-blob"){
             val details=JSONObject(member.metadata)
@@ -1704,6 +1789,7 @@ internal object NexusDownloadV11Web : Adapter {
                         val media=MediaRef(SourceId.ADAPTIVE,member.id,work.id,details.optInt("index"),spec.page,spec.page,spec.page,
                             member.mime,kind(member.mime),expectedOriginalBytes=spec.bytes)
                         verifyPayload(file,media,member.mime,stop)
+                        verifyPrimaryDuration(file)
                     }
                 }
             }
@@ -1766,6 +1852,7 @@ internal object NexusDownloadV11Web : Adapter {
                         opt(details,"publisherArchivePassword")?:opt(meta(source),"archivePassword") else null
                     verifyPayload(complete,if(member.mime in subtitleTypes)null else exactMedia,member.mime,stop,password)
                 }
+                verifyPrimaryDuration(complete)
                 active(stop)
                 if(complete==part){
                     require(!destination.exists())
@@ -1798,10 +1885,10 @@ internal object NexusDownloadV11Web : Adapter {
         }else null
         var locator=resolution?.url?:landing
         val referer=resolution?.publisherReferer?.takeIf{AdaptiveProviderUrl.parse(it)!=null}?:publisherReferer
-        if(member.method=="hls-finite")return finiteStream(context,source,locator,referer,destination,stop,allowRetiredOriginal)
+        if(member.method=="hls-finite")return finiteStream(context,source,locator,referer,destination,stop,allowRetiredOriginal).also(::verifyPrimaryDuration)
         if(member.method=="segment-video")return NexusDownloadV11Segmented.retrieve(context,source.url,locator,referer,
             opt(JSONObject(work.metadata),"originalAudioLanguage")?:opt(meta(source),"originalAudioLanguage"),destination,stop,
-            allowRetiredOriginal=allowRetiredOriginal)
+            allowRetiredOriginal=allowRetiredOriginal).also(::verifyPrimaryDuration)
         val worker=if(resolution!=null)AdaptiveProviderTransport(context,referer,{!stop()&&!Thread.currentThread().isInterrupted},
             allowRetiredOriginal=allowRetiredOriginal)
             else transport(context,source,stop,allowRetiredOriginal)
@@ -1872,6 +1959,7 @@ internal object NexusDownloadV11Web : Adapter {
                 val format=AdaptiveFileFormat.fromName(member.relativePath)
                 if(format!=null&&format !in setOf(AdaptiveFileFormat.GLTF,AdaptiveFileFormat.GLB))format.verifyFile(file)
             }
+            verifyPrimaryDuration(file)
         }
         if(destination.isFile){
             // A prior replacement's local sidecar never grants ownership.
@@ -2288,10 +2376,12 @@ internal object NexusDownloadV11Web : Adapter {
         val result=ArrayList<Output>()
         val hashes=hashMapOf<String,Int>()
         val expected=JSONObject(work.metadata)
+        var logicalPhotos=0L;var logicalVideos=0L
         for(member in work.members){
             active(stop)
             val file=checkNotNull(files[member.id])
             if(member.mime.startsWith("image/")||member.mime.startsWith("video/")){
+                if(member.mime.startsWith("image/"))logicalPhotos++ else logicalVideos++
                 val sha=hash(file,stop)
                 if(!hashes.containsKey(sha)){hashes[sha]=result.size;result+=Output(file,member.name,member.mime,"Cosplays",listOf(member.id),member.name)}
                 else{
@@ -2311,7 +2401,7 @@ internal object NexusDownloadV11Web : Adapter {
             fun archiveMime(name:String)=mime("https://archive.invalid/"+URI(null,null,"/"+name.substringAfterLast('/'),null).rawPath.trimStart('/'))
             NexusDownloadV11ArchiveTransport.extract(file,folder,password,stop,{name->
                 val observed=archiveMime(name)
-                observed!=null&&(observed.startsWith("video/")||observed.startsWith("image/")&&!archiveMetadata.optBoolean("archiveVideosOnly"))
+                observed!=null&&(observed.startsWith("video/")||observed.startsWith("image/"))
             }){entry->
                 val name=entry.originalPath.replace('\\','/')
                 val m=checkNotNull(archiveMime(name))
@@ -2342,6 +2432,7 @@ internal object NexusDownloadV11Web : Adapter {
                     val old=result[at];result[at]=old.copy(memberIds=(old.memberIds+member.id).distinct())
                 }
             }
+            logicalPhotos+=photos;logicalVideos+=videos
             val metadata=JSONObject(member.metadata)
             require(count>0&&(!metadata.has("expectedArchivePhotos")||metadata.getInt("expectedArchivePhotos")==photos)){"Original set archive does not contain its declared photographs"}
             if(work.members.size==1){
@@ -2354,9 +2445,14 @@ internal object NexusDownloadV11Web : Adapter {
         if(work.members.any{kind(it.mime)==MediaKind.ARCHIVE}){
             val photos=result.count{it.mime.startsWith("image/")}
             val videos=result.count{it.mime.startsWith("video/")}
-            require((!expected.has("expectedPhotoCount")||expected.getInt("expectedPhotoCount")==photos)&&
-                (!expected.has("expectedVideoCount")||expected.getInt("expectedVideoCount")==videos)&&
-                (!expected.has("expectedTotal")||expected.getInt("expectedTotal")==photos+videos)){
+            // The source may count each logical attachment or each unique
+            // original. Both are verified, and exact SHA equality is the
+            // only reason a logical attachment has no second physical file.
+            fun reconciles(key:String,unique:Long,logical:Long)=!expected.has(key)||
+                expected.getLong(key).let{it==unique||it==logical}
+            require(reconciles("expectedPhotoCount",photos.toLong(),logicalPhotos)&&
+                reconciles("expectedVideoCount",videos.toLong(),logicalVideos)&&
+                reconciles("expectedTotal",photos.toLong()+videos,logicalPhotos+logicalVideos)){
                 "Mixed source originals and archive members do not reconcile the declared set inventory"
             }
         }

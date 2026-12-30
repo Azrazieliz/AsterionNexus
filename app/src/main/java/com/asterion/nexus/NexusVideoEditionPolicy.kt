@@ -15,6 +15,16 @@ internal object NexusVideoEditionPolicy {
         else->Edition.UNKNOWN
     }
 
+    /** Publisher IDs must be globally scoped stable work URIs rather than
+     * unrelated sites' coincident local numeric identifiers. Still only a
+     * comparison candidate: actual full decoded equivalence is required. */
+    fun globalWorkIdentity(raw:String):String?{
+        val value=runCatching{java.net.URI(raw.trim()).normalize()}.getOrNull()?:return null
+        if(value.scheme!="https"||value.host.isNullOrBlank()||value.rawUserInfo!=null||
+            value.rawQuery!=null||value.rawFragment!=null||value.rawPath.isNullOrBlank()||value.rawPath=="/")return null
+        return "https://"+value.host.lowercase(java.util.Locale.ROOT)+(if(value.port in setOf(-1,443))"" else ":"+value.port)+value.rawPath
+    }
+
     fun choose(alternates:List<Rendition>):Int? {
         val order=compareBy<Int>{alternates[it].shortEdge?:0}
             .thenBy{alternates[it].pixels}.thenBy{alternates[it].bitrate?:0L}.thenBy{-it}
@@ -28,6 +38,22 @@ internal object NexusVideoEditionPolicy {
         }
         // Unspecified edition does not assert either censorship state.
         return alternates.indices.maxWithOrNull(order)
+    }
+
+    /** Actual publisher membership and primary extent provide a route
+     * independent of genre labels and human-authored "complete" markers. */
+    fun observedPrimary(completeInventory:Boolean,primaryCount:Int,authoritativeMembership:Boolean,
+                        durationSeconds:Double?,exactExtent:Boolean,role:String?):Boolean =
+        completeInventory&&primaryCount==1&&authoritativeMembership&&exactExtent&&
+            durationSeconds!=null&&durationSeconds.isFinite()&&durationSeconds>0&&
+            workKind(role) !in setOf("excerpt","clip","sample","preview","trailer")
+
+    fun durationMatches(expectedSeconds:Double,actualMillis:Long):Boolean{
+        if(expectedSeconds<=0||!expectedSeconds.isFinite()||actualMillis<=0)return false
+        // Allow coarse publisher rounding; very short productions receive
+        // proportionately tighter tolerance instead of a fixed two seconds.
+        val tolerance=minOf(500.0,maxOf(20.0,expectedSeconds*50.0))
+        return kotlin.math.abs(expectedSeconds*1000.0-actualMillis)<=tolerance
     }
 
     /** Standalone short works qualify via actual completeness, not duration.

@@ -167,6 +167,18 @@ internal object NexusDownloadV11BookOrigin{
      * metadata leads only; no registration, source download or grant.
      * An actual reverse relation still requires a separately verified
      * reciprocal English source relation before it can authorize reuse. */
+    /** An advancing public search is distinct from an unavailable or
+     * exhausted index. Only genuinely advancing discovery delays expensive
+     * foreign-source conversion; existing verified reading editions remain. */
+    internal fun searchCoverage(queries:List<String>,finished:Set<String>,query:String,complete:Boolean,
+                                cursor:Long,next:Long?):JSONObject{
+        val covered=finished.filter{it in queries}.toMutableSet()
+        if(complete)covered.add(query)
+        val allCovered=queries.all{it in covered}
+        return JSONObject().put("completedQueries",JSONArray(queries.filter{it in covered}))
+            .put("allPublicQueriesCovered",allCovered).put("advancingEnglishDiscovery",!allCovered&&(
+                complete||next!=null&&next>cursor))
+    }
     fun search(c:Context,work:NexusDownloadV11Contract.Work,stop:()->Boolean,englishTarget:Boolean=false,
                inspect:(String,String)->JSONObject?):JSONObject{
         val data=JSONObject(work.metadata)
@@ -187,7 +199,8 @@ internal object NexusDownloadV11BookOrigin{
             (title+" "+creator+(if(englishTarget)" English "+medium else " original "+medium+" original language")).trim()
         }.filter(AsterionSearchHub::publicWebQuery).distinct()
         if(queries.isEmpty())return JSONObject().put("state","public-query-unavailable")
-        val previous=prefs.getString(key,null)?.let{runCatching{JSONObject(it)}.getOrNull()}
+        val previous=(prefs.getString(key,null)?:if(!englishTarget)prefs.getString(key(data),null)else null)
+            ?.let{runCatching{JSONObject(it)}.getOrNull()}
         if(previous!=null&&now<previous.optLong("retryAt"))return previous
         val priorQuery=previous?.optString("query")
         val priorIndex=priorQuery?.let{queries.indexOf(it)}?:-1
@@ -202,7 +215,7 @@ internal object NexusDownloadV11BookOrigin{
         val cursor=if(query!=priorQuery||previous?.optBoolean("publicIndexComplete")==true)1L
             else previous?.optLong("next",1L)?.takeIf{it>0L}?:1L
         val page=try{KeywordSources.generalWeb(c,query,cursor,provider)}
-            catch(e:Exception){active(stop);return JSONObject(previous?.toString()?:"{}").put("query",query).put("state","public-index-unavailable").put("publicIndexComplete",false).put("next",cursor).put("retryAt",now+60_000L).also{
+            catch(e:Exception){active(stop);return JSONObject(previous?.toString()?:"{}").put("query",query).put("state","public-index-unavailable").put("advancingEnglishDiscovery",false).put("publicIndexComplete",false).put("next",cursor).put("retryAt",now+60_000L).also{
                 prefs.edit().putString(key,it.toString()).apply()
             }}
         val retained=linkedMapOf<String,JSONObject>()
@@ -218,7 +231,11 @@ internal object NexusDownloadV11BookOrigin{
         }
         val candidates=JSONArray(retained.values.toList())
         val complete=page.nextFirst==null&&!page.incomplete
-        val result=JSONObject().put("state",if(candidates.length()>0)"actual-compatible-edition-leads"else "compatible-edition-unresolved")
+        val finished=linkedSetOf<String>()
+        previous?.optJSONArray("completedQueries")?.let{a->for(i in 0 until a.length())finished.add(a.optString(i))}
+        if(previous?.optBoolean("publicIndexComplete")==true)priorQuery?.let(finished::add)
+        val coverage=searchCoverage(queries,finished,query,complete,cursor,page.nextFirst)
+        val result=coverage.put("state",if(candidates.length()>0)"actual-compatible-edition-leads"else "compatible-edition-unresolved")
             .put("query",query).put("provider",page.provider).put("next",page.nextFirst?:if(complete)1L else cursor)
             .put("retryAt",now+if(complete&&index==queries.lastIndex)30L*60_000L else 60_000L)
             .put("publicIndexComplete",complete).put("observedOriginalCandidates",candidates)

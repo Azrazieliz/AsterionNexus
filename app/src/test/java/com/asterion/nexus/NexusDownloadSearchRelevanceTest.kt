@@ -25,4 +25,12 @@ class NexusDownloadSearchRelevanceTest {
         assertTrue(NexusDownloadSearchRelevance.correspondence("Aurora Atlas",listOf("Aurora Atlas"))>
             NexusDownloadSearchRelevance.correspondence("Aurora Atlas",listOf("The latest Aurora Atlas release")))
     }
+    @Test fun onlyAnObservedMatchingIdentityCanOpenAnotherQueryVariant(){
+        val observed=listOf(listOf("マーマレード★スター","Marmalade☆Star","Marmalade Star"),
+            listOf("Different Creator","異なる作者"))
+        assertEquals(setOf("マーマレード★スター","Marmalade☆Star","Marmalade Star"),
+            NexusDownloadSearchRelevance.qualifiedAliasVariants("marmaladestar",observed).toSet())
+        assertTrue(NexusDownloadSearchRelevance.qualifiedAliasVariants("landscape illustration",observed).isEmpty())
+        assertTrue("auroraatlas" in NexusDownloadSearchRelevance.normalizedVariants("Aurora Atlas"))
+    }
 }

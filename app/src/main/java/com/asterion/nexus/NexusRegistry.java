@@ -3738,7 +3738,13 @@ public final class NexusRegistry {
     boolean preserveRasterEditionState(String account,long oldId,long newId,String oldSha,String newSha,
             com.openlocal.office.core.FgCloudRevision.Selection oldRev,com.openlocal.office.core.FgCloudRevision.Selection newRev,String operation,
             boolean exactPngWebp,boolean exactDecodedRaster,String priorMime,String nextMime,boolean exactGif,boolean exactUgoira,boolean exactApng){
-        if((exactPngWebp?1:0)+(exactDecodedRaster?1:0)+(exactGif?1:0)+(exactUgoira?1:0)+(exactApng?1:0)>1)return false;
+        return preserveRasterEditionState(account,oldId,newId,oldSha,newSha,oldRev,newRev,operation,
+            exactPngWebp,exactDecodedRaster,priorMime,nextMime,exactGif,exactUgoira,exactApng,false);
+    }
+    boolean preserveRasterEditionState(String account,long oldId,long newId,String oldSha,String newSha,
+            com.openlocal.office.core.FgCloudRevision.Selection oldRev,com.openlocal.office.core.FgCloudRevision.Selection newRev,String operation,
+            boolean exactPngWebp,boolean exactDecodedRaster,String priorMime,String nextMime,boolean exactGif,boolean exactUgoira,boolean exactApng,boolean exactDecodedSpatial){
+        if((exactPngWebp?1:0)+(exactDecodedRaster?1:0)+(exactGif?1:0)+(exactUgoira?1:0)+(exactApng?1:0)+(exactDecodedSpatial?1:0)>1)return false;
         requireRatingIdentity(oldSha);requireRatingIdentity(newSha);requireRatingIdentity(operation);
         if(oldSha.equals(newSha)||oldId==newId)return false;
         RemoteLocation oldRemote=remote(account,oldId),newRemote=remote(account,newId);
@@ -3759,6 +3765,13 @@ public final class NexusRegistry {
         }else if(exactGif){
             if(!"image/gif".equals(priorMime)||!"image/gif".equals(nextMime)||!priorMime.equals(before.mime)||
                 !nextMime.equals(after.mime)||newRev.size>=oldRev.size)return false;
+        }else if(exactDecodedSpatial){
+            // Higher resolution is independently proved by complete decoded
+            // block coverage, not by a storage reduction. Do not waive the
+            // original metadata/relationship/rating preservation gates.
+            if(!java.util.Set.of("image/jpeg","image/png","image/webp").contains(priorMime)||
+                !java.util.Set.of("image/png","image/webp").contains(nextMime)||
+                !priorMime.equals(before.mime)||!nextMime.equals(after.mime))return false;
         }else if(exactDecodedRaster){
             boolean supported="image/jpeg".equals(priorMime)&&java.util.Set.of("image/jpeg","image/png","image/webp").contains(nextMime)||
                 "image/webp".equals(priorMime)&&java.util.Set.of("image/png","image/webp").contains(nextMime);

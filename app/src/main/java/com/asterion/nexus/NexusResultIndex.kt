@@ -235,6 +235,16 @@ internal object NexusResultIndex {
 
     /** Keyset order plus an ordinal fence. Later publications, including
      * those after a wall-clock change, cannot reorder an in-progress page. */
+    /** Monotonic receipt frontier for maintenance, independently of
+     * display ordering or unrelated stale/unavailable receipts. */
+    internal data class CharacterChange(val ordinal:Long,val namespace:String,val sha:String)
+    internal fun characterChanges(c:Context,after:Long,limit:Int,reconcileIndex:Boolean):List<CharacterChange> = open(c){db->
+        require(after>=0&&limit>0)
+        if(reconcileIndex)reconcile(c,db) // a failed individual receipt does not discard already indexed receipts
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_character_ordinal ON result_locators(profile,ordinal)")
+        db.rawQuery("""SELECT ordinal,owner,sha FROM result_locators WHERE profile='K01' AND ordinal>? ORDER BY ordinal LIMIT ?""",
+            arrayOf(after.toString(),limit.toString())).use{r->buildList{while(r.moveToNext())add(CharacterChange(r.getLong(0),r.getString(1),r.getString(2)))}}
+    }
     fun page(c:Context,filter:Filter,after:Cursor?=null,limit:Int=16,readOnlyResults:Boolean=false):Page=open(c){db->
         require(limit in 1..64)
         var incomplete=!reconcile(c,db)

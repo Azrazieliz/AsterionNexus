@@ -135,7 +135,8 @@ internal object NexusDownloadV11BrowserBlob {
      * observation, with the same cookies, origin, route and cancellation.
      * Each call consumes at most one bounded slice; no unrestricted bridge. */
     fun read(context:Context,publisher:String,spec:Spec,destination:File,stop:()->Boolean,verify:(File)->Unit):File{
-        require(valid(spec)&&AdaptiveProviderUrl.samePublisher(publisher,spec.page)&&SiteSession.bound(context,spec.page)&&
+        require(valid(spec)&&AdaptiveProviderUrl.samePublisher(publisher,spec.page)&&
+            (SiteSession.bound(context,spec.page)||SiteSession.mayUseAnonymousDirect(context,spec.page))&&
             !SiteSession.explicitlyDisconnected(context,spec.page))
         val part=File(destination.parentFile,destination.name+".explicit-blob.part")
         if(destination.isFile&&destination.length()==spec.bytes&&sha(destination,stop)==spec.sha){

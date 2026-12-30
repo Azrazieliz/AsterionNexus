@@ -52,7 +52,7 @@ internal object NexusDownloadV11Discovery {
             }
         }finally{
             active.keys.forEach{it.cancel(true)}
-            pool.shutdownNow()
+            NexusDownloadV11Concurrency.stopAndSettle(pool)
         }
     }
 }

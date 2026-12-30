@@ -483,6 +483,20 @@ internal object NexusPersonalUnderstanding {
     fun genuineRatingRevision(c:Context):Long=read(c){db->
         db.rawQuery("SELECT COALESCE(MAX(revision),0) FROM events WHERE kind='rating'",null).use{q->if(q.moveToFirst())q.getLong(0)else 0L}
     }
+    /** Direct currently active exact owner ratings; no estimates or usage
+     * inference. The cursor is an original identity, not a catalogue page. */
+    internal data class ExactCurrentRating(val sha:String,val eventId:String,val score:Int,val observedAt:Long)
+    internal fun exactCurrentRatings(c:Context,after:String,limit:Int):List<ExactCurrentRating> = read(c){db->
+        require(limit>0)
+        db.rawQuery("""SELECT work,id,score,stamp FROM events WHERE kind='rating' AND active=1
+            AND score IS NOT NULL AND length(work)=68 AND substr(work,1,4)='sha:' AND work>?
+            ORDER BY work LIMIT ?""",arrayOf("sha:"+after,limit.toString())).use{q->
+            buildList{while(q.moveToNext()){
+                val sha=q.getString(0).removePrefix("sha:")
+                if(rawSha.matches(sha))add(ExactCurrentRating(sha,q.getString(1),q.getInt(2),q.getLong(3)))
+            }}
+        }
+    }
     data class GalleryRatingSupport(val revision:Long,val exactCohorts:Map<String,Long>)
     /** A descriptor correction can move existing genuine owner judgements
      * into a different domain without adding another rating event. Exclude

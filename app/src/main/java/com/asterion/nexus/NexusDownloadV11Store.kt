@@ -682,17 +682,63 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     fun sources(module:String?=null):List<Source> = query(readableDatabase,
         "SELECT * FROM sources"+(if(module==null)""else " WHERE module=?")+" ORDER BY title,id",
         listOfNotNull(module),::source).filterNot{json(it.metadata).optBoolean("transient")}
+    internal data class RatedProvenance(val source:Source,val workIdentity:String,val title:String,val metadata:String)
+    /** A historical binding proves provenance even if a low-rated original
+     * was subsequently removed. Disappearance itself supplies no rating. */
+    internal fun ratedProvenance(sha:String,account:String):List<RatedProvenance>{
+        require(sha.matches(Regex("[0-9a-f]{64}"))&&account.isNotBlank())
+        val db=readableDatabase
+        return query(db,"""SELECT DISTINCT s.*,w.identity AS work_identity,w.title AS work_title,w.metadata AS work_metadata
+            FROM objects o JOIN bindings b ON b.object_id=o.id
+            JOIN works w ON w.id=b.work_id JOIN sources s ON s.id=w.source_id AND s.module=w.module
+            WHERE o.sha=? AND o.account=? AND o.verified_at>0 AND b.verified_at>0
+            ORDER BY s.id,s.module,w.identity""",listOf(sha,account)){
+            RatedProvenance(source(it),it.s("work_identity"),it.s("work_title"),it.s("work_metadata"))
+        }
+    }
     fun source(id:String,module:String):Source?=source(readableDatabase,id,module)
     /** Private publisher probes preserve their own continuations; unlike
      * registered sources these rows never become automatic acquisition rules. */
-    fun pendingSearchProbes(module:String?,term:String,limit:Int):List<Source>{
+    fun pendingSearchProbes(module:String?,term:String,limit:Int,dueOnly:Boolean=true):List<Source>{
         require(limit>0)
         val filter=if(module==null)"" else " AND p.module=?"
+        val due=if(dueOnly)" AND p.updated<=?" else ""
         return query(readableDatabase,"""SELECT s.* FROM positions p JOIN sources s
             ON s.id=p.source_id AND s.module=p.module
             WHERE p.scope='SEARCH' AND p.query=? AND p.complete=0
-            AND instr(s.metadata,'"searchProbe":true')>0"""+filter+
-            " ORDER BY p.updated,p.source_id LIMIT ?",listOf(term)+listOfNotNull(module)+limit.toString(),::source)
+            AND instr(s.metadata,'"searchProbe":true')>0"""+filter+due+
+            " ORDER BY p.updated,p.source_id LIMIT ?",listOf(term)+listOfNotNull(module)+
+                (if(dueOnly)listOf(System.currentTimeMillis().toString())else emptyList())+limit.toString(),::source)
+    }
+    /** Aliases have their own Bing positions under the original retained
+     * search. A distinct spelling cannot overwrite another frontier. */
+    fun searchAliasSources(module:String?,term:String,pendingOnly:Boolean=true,dueOnly:Boolean=true,
+                           limit:Int=6,completeOnly:Boolean=false):List<Source>{
+        require(limit>0&&! (pendingOnly&&completeOnly))
+        val filters=mutableListOf("p.scope='SEARCH'","p.query=?","instr(s.metadata,'\"searchAlias\":true')>0")
+        val args=mutableListOf(term)
+        if(module!=null){filters.add("p.module=?");args.add(module)}
+        if(pendingOnly)filters.add("p.complete=0")
+        if(completeOnly)filters.add("p.complete=1")
+        if(dueOnly){filters.add("p.updated<=?");args.add(System.currentTimeMillis().toString())}
+        return query(readableDatabase,"SELECT s.* FROM positions p JOIN sources s ON s.id=p.source_id AND s.module=p.module WHERE "+
+            filters.joinToString(" AND ")+" ORDER BY p.updated,p.source_id LIMIT ?",args+limit.toString(),::source)
+    }
+
+    /** SEARCH only: updated is the not-before timestamp of a deferred
+     * frontier. Its exact cursor, generation and ledger remain unchanged. */
+    fun deferSearch(source:Source,term:String,generation:Long,delayMs:Long)=tx{db->
+        require(delayMs>0)
+        db.update("positions",values("updated" to Math.addExact(System.currentTimeMillis(),delayMs)),
+            "source_id=? AND module=? AND scope='SEARCH' AND query=? AND generation=? AND complete=0",
+            arrayOf(source.id,source.module,term,generation.toString()))
+    }
+    fun retireLegacySearchCandidate(id:String)=tx{db->
+        val old=query(db,"SELECT metadata FROM works WHERE id=?",listOf(id)){it.s("metadata")}.singleOrNull()?:return@tx
+        val facts=json(old)
+        if(facts.optBoolean("searchCandidate"))db.update("works",values("metadata" to facts.put("searchProbeRetired",true).toString()),
+            "id=?",arrayOf(id))
+        Unit
     }
     fun searchProbeUnseen(source:Source,term:String):Boolean=
         position(source.id,source.module,Scope.SEARCH,term).generation==0L
@@ -704,7 +750,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         val filter=if(module==null)"" else " AND w.module=?"
         return query(db,"""SELECT w.* FROM search_results r JOIN works w ON w.id=r.work_id
             JOIN sources old ON old.id=w.source_id AND old.module=w.module
-            WHERE r.query=? AND instr(w.metadata,'"searchCandidate":true')>0
+            WHERE r.query=? AND instr(w.metadata,'"searchCandidate":true')>0 AND instr(w.metadata,'"searchProbeRetired":true')=0
             AND NOT EXISTS(SELECT 1 FROM sources s JOIN positions p ON p.source_id=s.id AND p.module=s.module
                 WHERE s.url=old.url AND s.module=w.module AND instr(s.metadata,'"searchProbe":true')>0
                 AND p.scope='SEARCH' AND p.query=r.query)"""+filter+" ORDER BY w.rowid LIMIT ?",
@@ -868,7 +914,9 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         for(batch in page.works.chunked(32))tx{db->
             current(db)
             batch.forEach{
-                require(it.sourceId==source.id);putWork(db,if(objective!=null)it.copy(required=false) else it,automatic)
+                require(it.sourceId==source.id)
+                val observed=NexusDownloadObservedCatalogue.annotate(it)
+                putWork(db,if(objective!=null)observed.copy(required=false) else observed,automatic)
                 // Persist the provider's actual search membership alongside
                 // the admitted work. A result may not contain the queried
                 // term literally (translated titles, tags or recognized
@@ -1023,6 +1071,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     private fun catalogueWhere(module:String?,sourceId:String?,query:String?,observedMatches:Boolean):Pair<List<String>,List<String>>{
         val where=ArrayList<String>();val args=ArrayList<String>()
         where.add("instr(w.metadata,'\"searchCandidate\":true')=0")
+        where.add("w.kind NOT IN ('paid-only','access-conflict')")
         if(module!=null){where.add("w.module=?");args.add(module)}
         if(sourceId!=null){where.add("w.source_id=?");args.add(sourceId)}
         if(!query.isNullOrBlank()){
@@ -1039,7 +1088,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                 // the torrent inventory has been resolved. All other
                 // public media must possess an actual original roster.
                 where.add("(w.inventory=1 AND EXISTS(SELECT 1 FROM members m WHERE m.work_id=w.id AND m.active=1) OR w.module='Torrents' AND w.kind='torrent')")
-                where.add("w.kind NOT IN ('preview','trailer','excerpt')")
+                where.add("w.kind NOT IN ('preview','trailer','excerpt','paid-only','access-conflict')")
             }
             where.add(if(choices.isEmpty())"0" else choices.joinToString(" OR ","(",")"))
         }
@@ -1060,10 +1109,20 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         val (where,args)=catalogueWhere(module,sourceId,query,observedMatches)
         val (rank,rankArgs)=catalogueRank(query,observedMatches)
         val db=readableDatabase
-        val cursor=if(after==null)"" else " WHERE (catalogue_relevance<? OR catalogue_relevance=? AND catalogue_sequence<?)"
-        val cursorArgs=after?.let{listOf(it.relevance.toString(),it.relevance.toString(),it.sequence.toString())}.orEmpty()
-        val rows=this.query(db,"SELECT * FROM (SELECT w.*,w.rowid AS catalogue_sequence,$rank AS catalogue_relevance FROM works w"+
-            (if(where.isEmpty())"" else " WHERE "+where.joinToString(" AND "))+")"+cursor+
+        val filters=mutableListOf<String>()
+        val cursorArgs=after?.let{
+            filters.add("(catalogue_relevance<? OR catalogue_relevance=? AND catalogue_sequence<?)")
+            listOf(it.relevance.toString(),it.relevance.toString(),it.sequence.toString())
+        }.orEmpty()
+        val deduplicate=observedMatches&&!query.isNullOrBlank()
+        if(deduplicate)filters.add("equivalent_rank=1")
+        val matched="SELECT w.*,w.rowid AS catalogue_sequence,$rank AS catalogue_relevance FROM works w"+
+            (if(where.isEmpty())"" else " WHERE "+where.joinToString(" AND "))
+        // Only already-established exact identity and edition may collapse.
+        // Never translate title similarity into physical duplicate authority.
+        val projected=if(deduplicate)"SELECT matched.*,ROW_NUMBER() OVER (PARTITION BY module,COALESCE(NULLIF(CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.searchPublisherWorkKey') ELSE '' END,''),identity),edition ORDER BY catalogue_relevance DESC,catalogue_sequence DESC) AS equivalent_rank FROM ($matched) matched"
+            else matched
+        val rows=this.query(db,"SELECT * FROM ($projected)"+(if(filters.isEmpty())"" else " WHERE "+filters.joinToString(" AND "))+
             " ORDER BY catalogue_relevance DESC,catalogue_sequence DESC LIMIT ?",rankArgs+args+cursorArgs+Math.addExact(limit,1).toString()){
             summary(it) to CatalogueCursor(it.n("catalogue_sequence"),it.s("id"),it.n("catalogue_relevance"))
         }
@@ -1075,8 +1134,9 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         val (where,args)=catalogueWhere(module,sourceId,query,true)
         val (rank,rankArgs)=catalogueRank(query,true)
         val db=readableDatabase
-        return this.query(db,"SELECT w.*,$rank AS relevance FROM works w WHERE "+where.joinToString(" AND ")+
-            " ORDER BY relevance DESC,w.rowid DESC LIMIT ? OFFSET ?",rankArgs+args+listOf(limit.toString(),offset.toString())){work(db,it)}
+        val matched="SELECT w.*,w.rowid AS catalogue_sequence,$rank AS relevance FROM works w WHERE "+where.joinToString(" AND ")
+        return this.query(db,"SELECT * FROM (SELECT matched.*,ROW_NUMBER() OVER (PARTITION BY module,COALESCE(NULLIF(CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.searchPublisherWorkKey') ELSE '' END,''),identity),edition ORDER BY relevance DESC,catalogue_sequence DESC) AS equivalent_rank FROM ($matched) matched) WHERE equivalent_rank=1"+
+            " ORDER BY relevance DESC,catalogue_sequence DESC LIMIT ? OFFSET ?",rankArgs+args+listOf(limit.toString(),offset.toString())){work(db,it)}
     }
     data class SearchCoverage(val sourceId:String,val module:String,val observedWorks:Int,val complete:Boolean,val updated:Long)
     fun searchCoverage(module:String?,sourceId:String?,query:String):List<SearchCoverage>{
@@ -1352,10 +1412,10 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     }
     /** Measured size of actual verified single-work packages, excluding
      * unrelated Gallery bytes and avoiding duplicate resource accounting. */
-    fun observedAssetCost(sourceId:String,module:String):Pair<Long?,Int>{
+    fun observedAssetCost(sourceId:String,module:String):Triple<Long?,Int,Long>{
         val db=readableDatabase
         val account=currentBrowser()
-        if(account.isBlank())return null to 0
+        if(account.isBlank())return Triple(null,0,0L)
         val sizes=db.rawQuery("""SELECT SUM(bytes) AS amount FROM (
             SELECT DISTINCT b.work_id,o.id,o.bytes FROM bindings b JOIN objects o ON o.id=b.object_id
             JOIN works w ON w.id=b.work_id WHERE w.module=? AND o.valid=1 AND o.account=?
@@ -1363,7 +1423,12 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                 if(r.count==0)null else if(r.moveToPosition((r.count-1)/2))r.getLong(0) else null}
         val works=db.rawQuery("SELECT COUNT(*) FROM works WHERE source_id=? AND module=? AND removed=0 AND auto_allowed=1",arrayOf(sourceId,module))
             .use{r->if(r.moveToFirst())r.getInt(0)else 0}
-        return sizes to works
+        val selected=db.rawQuery("""SELECT COALESCE(SUM(bytes),0) FROM (
+            SELECT DISTINCT o.id,o.bytes FROM bindings b JOIN objects o ON o.id=b.object_id
+            JOIN works w ON w.id=b.work_id JOIN members m ON m.work_id=b.work_id AND m.id=b.member_id AND m.version=b.version
+            WHERE w.module=? AND o.valid=1 AND o.account=? AND w.removed=0 AND m.active=1 AND m.removed=0
+            AND (w.explicit=1 OR m.explicit=1))""",arrayOf(module,account)).use{r->if(r.moveToFirst())r.getLong(0)else 0L}
+        return Triple(sizes,works,selected)
     }
     fun deferPendingDescriptor(workId:String,retryAt:Long)=tx{db->
         db.update("works",values("retry_at" to retryAt),"id=? AND kind='torrent' AND inventory=0",arrayOf(workId));Unit
@@ -1656,6 +1721,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
     }
     private fun selectInternal(db:SQLiteDatabase,workId:String,memberIds:List<String>?){
         val w=query(db,"SELECT * FROM works WHERE id=?",listOf(workId)){work(db,it)}.single()
+        require(!NexusDownloadPublisherAccess.blocks(w)){"This source requires payment; use an accessible equivalent"}
         if(memberIds==null){
             db.update("works",values("explicit" to true,"removed" to false,"retry_at" to 0L),"id=?",arrayOf(workId))
             // A direct selection can override a previous work removal, but
@@ -1928,7 +1994,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         }}
         fun subjectRelevance(m:Member?):Boolean =
             monitored[m?.destinationModule?:w.module].orEmpty().any{o->
-                NexusDownloadV11SubjectPolicy.matches(o,m?.name?:w.title,m?.metadata?:w.metadata)
+                NexusDownloadV11SubjectPolicy.relevance(o,m?.name?:w.title,m?.metadata?:w.metadata)
             }
         val selected=discretionaryExploration(db,w)&&explorationChoiceCurrent(db,w,NexusPersonalUnderstanding.authorityState(app).getString("knowledgeAuthority"),currentBrowser())
         return NexusDownloadV11Preference.projection(app,w,::typicalOriginalBytes,::subjectRelevance,selected){m->
@@ -2196,6 +2262,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             AND o.revision=a.objective_revision WHERE a.work_id=? AND o.enabled=1 ORDER BY a.objective_id""",
         listOf(workId)){it.s("objective_id")}
     private fun eligible(db:SQLiteDatabase,w:Work,m:Member,explicit:Boolean,preferenceCurrent:Boolean=true):Boolean{
+        if(NexusDownloadPublisherAccess.blocks(w))return false
         if(m.method=="torrent"&&m.destinationModule==null)return false
         val module=m.destinationModule?:w.module
         if(explicit||w.explicit)return true
@@ -2415,6 +2482,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             val (w,revision)=query(db,"""SELECT w.* FROM works w LEFT JOIN claims c ON c.work_id=w.id
                 WHERE w.id=? AND w.module=? AND w.removed=0 AND w.retry_at<=? AND c.token IS NULL""",
                 listOf(id,module,now.toString())){work(db,it) to it.s("revision")}.singleOrNull()?:return@tx null
+            if(NexusDownloadPublisherAccess.blocks(w))return@tx null
             val referenceAllowed=referenceAdmissionCurrent(db,w,referenceWitnesses)
             val current=states(db,w.id)
             val src=query(db,"SELECT * FROM sources WHERE id=? AND module=?",listOf(w.sourceId,w.module),::source).single()
@@ -2933,6 +3001,14 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             val selected=memberIds.map{id->claim.work.members.single{it.id==id}}
             val module=selected.map{it.destinationModule?:claim.work.module}.distinct().single()
             val now=System.currentTimeMillis()
+            json(output.metadata).optJSONObject("episodeAssemblySupersession")?.let{proof->
+                require(module=="Hentai"&&selected.size==1&&!claim.referenceOnly&&!claim.controlOnly)
+                val original=knownOriginal(db,claim,selected.single().id)
+                val exact=assembledEpisode(db,receipt.account,proof.getString("exactSourceSha"),proof.getLong("exactSourceBytes"))
+                require(original==(proof.getString("exactSourceSha") to proof.getLong("exactSourceBytes"))&&
+                    exact!=null&&sameReceipt(exact.first,receipt)&&exact.second.toString()==proof.toString()){
+                    "Certified assembled ownership changed before binding"}
+            }
             val objectId=storeObject(db,receipt,module)
             val context=retainedPreferenceContext(claim.work,selected,module)
             val retainedMetadata=json(output.metadata).put("preferenceContext",context).toString()
@@ -3171,7 +3247,8 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
                 JOIN object_modules om ON om.object_id=o.id WHERE b.work_id=? AND b.member_id=? AND o.valid=1 AND om.module=?
                 AND NOT EXISTS(SELECT 1 FROM media_packages p WHERE p.work_id=b.work_id AND p.member_id=b.member_id AND p.object_id=b.object_id)""",
                 listOf(w.id,member,w.module)){Prior(it.n("object_id"),it.s("metadata"),it.n("verified_at"))})
-                retainMediaPackage(db,w.id,member,row.id,row.metadata,row.at)
+                if(!json(row.metadata).has("episodeAssemblySupersession"))
+                    retainMediaPackage(db,w.id,member,row.id,row.metadata,row.at)
         }
     }
     private fun mediaPackages(db:SQLiteDatabase,work:String):List<MediaPackage> = query(db,
@@ -3190,24 +3267,54 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         return p
     }
     fun comparablePublisherMedia(a:Work,b:Work):Boolean{
-        if(a.sourceId!=b.sourceId||a.identity!=b.identity||a.module!=b.module||a.edition==b.edition||a.id==b.id||
-            !completeWork(a)||!completeWork(b)||a.members.size!=1||b.members.size!=1||a.members.any{!it.mime.startsWith("video/")}||b.members.any{!it.mime.startsWith("video/")})return false
+        if(a.module!=b.module||a.id==b.id||!completeWork(a)||!completeWork(b)||
+            a.members.size!=1||b.members.size!=1||a.members.any{!it.mime.startsWith("video/")}||b.members.any{!it.mime.startsWith("video/")})return false
         val x=mediaPublisherWitness(a)?:return false;val y=mediaPublisherWitness(b)?:return false
-        return x.optString("publisherIdentity")==y.optString("publisherIdentity")&&x.optString("landingUrl")==y.optString("landingUrl")
+        val samePublisher=a.sourceId==b.sourceId&&a.identity==b.identity&&a.edition!=b.edition&&
+            x.optString("publisherIdentity")==y.optString("publisherIdentity")&&x.optString("landingUrl")==y.optString("landingUrl")
+        if(samePublisher)return true
+        // A globally identified work can appear at independent mirror URLs.
+        // This is only an invitation to compare actual decoded footage and
+        // audio, never evidence to retire either file without verification.
+        val global=NexusVideoEditionPolicy.globalWorkIdentity(x.optString("publisherIdentity"))?:return false
+        return a.sourceId!=b.sourceId&&global==NexusVideoEditionPolicy.globalWorkIdentity(y.optString("publisherIdentity"))
+    }
+    fun comparablePublisherNonvideo(a:Work,b:Work):Boolean{
+        if(a.module!=b.module||a.module !in setOf("Artworks","Cosplays","Audio")||a.id==b.id||
+            !completeWork(a)||!completeWork(b)||a.members.size!=1||b.members.size!=1)return false
+        val raster=setOf("image/jpeg","image/png","image/apng","image/webp","image/gif")
+        val audio=setOf("audio/flac","audio/x-flac","audio/wav","audio/x-wav","audio/wave","audio/vnd.wave","audio/mp4","audio/x-m4a","audio/m4a")
+        val admitted=if(a.module=="Audio")audio else raster
+        if(a.members.single().mime !in admitted||b.members.single().mime !in admitted)return false
+        val x=mediaPublisherWitness(a)?:return false;val y=mediaPublisherWitness(b)?:return false
+        return x.optBoolean("directNonvideo")&&y.optBoolean("directNonvideo")&&
+            x.optString("publisherIdentity")==y.optString("publisherIdentity")&&x.optString("landingUrl")==y.optString("landingUrl")
     }
     fun mediaPredecessors(w:Work,memberId:String):List<Published> = tx{db->
         if(!w.completeInventory||w.members.count{it.id==memberId}!=1)return@tx emptyList()
         retainMediaBindings(db,w,setOf(memberId))
         val history=mediaPackages(db,w.id).filter{it.member==memberId}.toMutableList()
         if(w.members.size==1&&mediaPublisherWitness(w)!=null){
-            val related=query(db,"SELECT * FROM works WHERE source_id=? AND identity=? AND module=? AND id<>? AND inventory=1 AND removed=0",
+            val local=query(db,"SELECT * FROM works WHERE source_id=? AND identity=? AND module=? AND id<>? AND inventory=1 AND removed=0",
                 listOf(w.sourceId,w.identity,w.module,w.id)){work(db,it)}
-            for(prior in related.filter{comparablePublisherMedia(it,w)}){
+            val id=mediaPublisherWitness(w)?.optString("publisherIdentity").orEmpty()
+            val global=NexusVideoEditionPolicy.globalWorkIdentity(id)
+            val landing=mediaPublisherWitness(w)?.optString("landingUrl").orEmpty()
+            val crossTerms=when{
+                global!=null&&w.members.single().mime.startsWith("video/")->listOf(id,java.net.URI(global).rawPath)
+                mediaPublisherWitness(w)?.optBoolean("directNonvideo")==true&&landing.isNotBlank()->listOf(landing)
+                else->emptyList()
+            }
+            val mirrors=if(crossTerms.isEmpty())emptyList()else
+                query(db,"SELECT * FROM works WHERE module=? AND source_id<>? AND inventory=1 AND removed=0 AND ("+
+                    crossTerms.joinToString(" OR "){"instr(metadata,?)>0"}+")",listOf(w.module,w.sourceId)+crossTerms){work(db,it)}
+            val related=(local+mirrors).distinctBy{it.id}
+            for(prior in related.filter{comparablePublisherMedia(it,w)||comparablePublisherNonvideo(it,w)}){
                 val member=prior.members.single().id;retainMediaBindings(db,prior,setOf(member))
                 history+=mediaPackages(db,prior.id).filter{it.member==member}
             }
         }
-        history.filter{p->p.retiredBy==null&&query(db,"SELECT id FROM objects WHERE id=? AND valid=1",listOf(p.id.toString())){it.n("id")}.isNotEmpty()}
+        history.filter{p->p.retiredBy==null&&!json(p.metadata).has("episodeAssemblySupersession")&&query(db,"SELECT id FROM objects WHERE id=? AND valid=1",listOf(p.id.toString())){it.n("id")}.isNotEmpty()}
             .distinctBy{it.id}.map{Published(listOf(it.member),it.receipt,json(it.metadata).put("mediaPredecessorWork",it.work).toString())}
     }
     private fun mediaRetirement(db:SQLiteDatabase,workId:String,memberId:String,old:Receipt,new:Receipt):Pair<MediaPackage,MediaPackage>?{
@@ -3221,7 +3328,7 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
         if(cross){
             val a=query(db,"SELECT * FROM works WHERE id=? AND removed=0",listOf(oldWork)){work(db,it)}.singleOrNull()?:return null
             val b=query(db,"SELECT * FROM works WHERE id=? AND removed=0",listOf(workId)){work(db,it)}.singleOrNull()?:return null
-            if(!comparablePublisherMedia(a,b)||a.members.single().id!=oldMember||b.members.single().id!=memberId)return null
+            if(!(comparablePublisherMedia(a,b)||comparablePublisherNonvideo(a,b))||a.members.single().id!=oldMember||b.members.single().id!=memberId)return null
         }
         if(prior.retiredBy!=null&&prior.retiredBy!=replacement.id||replacement.retiredBy!=null)return null
         if(query(db,"SELECT object_id FROM episode_source_retirements WHERE object_id IN (?,?) OR (replacement_id=? AND disposition IS NULL)",listOf(prior.id.toString(),replacement.id.toString(),prior.id.toString())){it.n("object_id")}.isNotEmpty())return null
@@ -3355,6 +3462,35 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             listOf(a.toString(),b.toString(),a.toString())+List(4){listOf(a.toString(),b.toString())}.flatten()){it.n("object_id")}.isNotEmpty())return@tx false
         db.insertOrThrow("episode_source_retirements",null,values("object_id" to a,"replacement_id" to b,"certificate" to certificate,"source_location" to sourceLocation,
             "output_location" to outputLocation,"metadata" to metadata,"created" to System.currentTimeMillis()));true
+    }
+    /** A later mirror of the exact source bytes is satisfied by the
+     * verified assembled result. Do not claim that result has those bytes,
+     * and do not infer equivalence from similar episode titles. */
+    private fun assembledEpisode(db:SQLiteDatabase,account:String,hash:String,bytes:Long):Pair<Receipt,JSONObject>?{
+        if(account.isBlank()||sha(hash)==null||bytes<=0)return null
+        val matches=query(db,"""SELECT output.*,source.sha AS source_sha,source.bytes AS source_bytes,
+            e.certificate,e.metadata AS incorporation,e.source_location,e.output_location FROM episode_source_retirements e
+            JOIN objects source ON source.id=e.object_id JOIN objects output ON output.id=e.replacement_id
+            WHERE source.account=? AND source.sha=? AND source.bytes=? AND source.valid=0
+            AND output.account=source.account AND output.valid=1 AND e.disposition IS NOT NULL
+            AND NOT EXISTS(SELECT 1 FROM episode_source_retirements next WHERE next.object_id=output.id)
+            AND NOT EXISTS(SELECT 1 FROM media_retirement_reservations r WHERE r.object_id=output.id)
+            AND NOT EXISTS(SELECT 1 FROM book_retirement_reservations r WHERE r.object_id=output.id)""",
+            listOf(account,hash,bytes.toString())){r->
+                val result=receipt(r)
+                result to JSONObject().put("certificate",r.s("certificate")).put("exactSourceSha",r.s("source_sha"))
+                    .put("exactSourceBytes",r.n("source_bytes")).put("sourceLocation",r.n("source_location"))
+                    .put("assembledSha",result.sha256).put("assembledBytes",result.bytes)
+                    .put("assembledLocation",r.n("output_location")).put("incorporation",json(r.s("incorporation")))
+                    .put("identicalOriginalBytes",false)}
+        // Conflicting independent assemblies are left to ordinary evidence
+        // rather than selecting whichever catalogue row happens to be first.
+        return matches.singleOrNull()
+    }
+    fun assembledEpisode(account:String,hash:String,bytes:Long,memberId:String):Published?{
+        if(isRemovedOriginal(hash,bytes))return null
+        val (receipt,alias)=assembledEpisode(readableDatabase,account,hash,bytes)?:return null
+        return Published(listOf(memberId),receipt,JSONObject().put("episodeAssemblySupersession",alias).toString())
     }
     fun markEpisodeRetirementStarted(old:Receipt,new:Receipt,certificate:String):Boolean=tx{db->
         val a=episodeObject(db,old)?:return@tx false;val b=episodeObject(db,new)?:return@tx false
@@ -3914,6 +4050,40 @@ internal class NexusDownloadV11Store(context: Context): SQLiteOpenHelper(
             val normalized=NexusDownloadV11SubjectPolicy.normalizedObjective(old)
             if(normalized!=old)putObjective(db,normalized)
         }
+    }
+    /** Derived related title discovery must never reactivate a dismissed
+     * objective or repeatedly load the entire objective directory. */
+    fun putDerivedBookObjectiveIfAbsent(value:Objective):Boolean=tx{db->
+        require(value.module=="Books"&&(
+            value.action=="related-discovery"&&value.id.startsWith("related-discovery:")||
+                value.action=="maintain"&&value.id.startsWith("related:"))&&
+            json(value.metadata).optString("relatedOrigin").isNotBlank())
+        if(objective(db,value.id)!=null)return@tx false
+        putObjective(db,value);true
+    }
+    /** Bounded keyset sweep of already selected complete books following
+     * migration. Every active original has current-account verified custody,
+     * and ordinary user selection/maintenance (not a reference-only or
+     * Control-only objective) is required before deriving new acquisitions. */
+    fun selectedOwnedBookOrigins(after:Long,account:String,limit:Int=32):Pair<Long,List<Work>>{
+        require(after>=0&&account.isNotBlank()&&limit>0)
+        val db=readableDatabase
+        val rows=query(db,"""SELECT w.rowid,w.id FROM works w WHERE w.module='Books'
+            AND w.inventory=1 AND w.removed=0 AND w.rowid>? AND (w.explicit=1 OR EXISTS(
+                SELECT 1 FROM objective_works a JOIN objectives o ON o.id=a.objective_id
+                AND o.revision=a.objective_revision WHERE a.work_id=w.id AND o.enabled=1 AND o.action='maintain'))
+            ORDER BY w.rowid LIMIT ?""",listOf(after.toString(),limit.toString())){it.n("rowid") to it.s("id")}
+        val selected=rows.mapNotNull{(_,id)->
+            val custody=query(db,"""SELECT m.id FROM members m WHERE m.work_id=? AND m.active=1 AND m.removed=0
+                AND EXISTS(SELECT 1 FROM bindings b JOIN objects o ON o.id=b.object_id
+                    WHERE b.work_id=m.work_id AND b.member_id=m.id AND b.version=m.version AND o.account=? AND o.valid=1)
+                AND NOT EXISTS(SELECT 1 FROM bindings b JOIN objects o ON o.id=b.object_id
+                    WHERE b.work_id=m.work_id AND b.member_id=m.id AND b.version=m.version AND o.valid=0)""",
+                listOf(id,account)){it.s("id")}.toSet()
+            val active=states(db,id)
+            if(active.isEmpty()||active.keys!=custody||active.values.any{it.removed||!it.verified})null else work(id)
+        }
+        return (rows.lastOrNull()?.first?:after) to selected
     }
     fun putObjective(objective:Objective)=tx{db->
         require(objective.action!="current-reference"||!objective.enabled&&this.objective(db,objective.id)?.action=="current-reference")

@@ -59,9 +59,10 @@ internal object NexusK07IntakeQueue {
      * sweep through every K01, K05 and other retained Knowledge file. */
     fun characterChanged(c:Context,row:JSONObject){
         if(row.optBoolean("provisionalUnresolvedCharacter"))return
-        val writer=current(c)?.takeIf{it.optBoolean("enabled")}?:return
         val pin=NexusKnowledgeFiles.binding(row)
         require(pin.profile=="K01")
+        runCatching{NexusAssetKnowledgeFrontier(c).use{it.offer(pin.namespace,pin.sha)}}
+        val writer=current(c)?.takeIf{it.optBoolean("enabled")}?:return
         val request=OneTimeWorkRequestBuilder<NexusK07IntakeWorker>()
             .setInputData(workDataOf("characterNamespace" to pin.namespace,"characterSha" to pin.sha,
                 "writerGrant" to writer.getString("grantHash"))).addTag(WORK)
@@ -132,6 +133,7 @@ class NexusK07IntakeWorker(context: Context, parameters: WorkerParameters) : Wor
                     })
                     if (NexusK07Transfer.associated(c, source, signal)){
                         registered++
+                        runCatching{NexusAssetKnowledgeFrontier(c).use{it.offer(source.getString("namespace"),source.getString("sha256"))}}
                         // Resume only the already durable exact Character
                         // task now that its actual K07 association is usable.
                         runCatching{NexusKnowledgeAutonomy.signerAvailable(c,source.getString("namespace"))}

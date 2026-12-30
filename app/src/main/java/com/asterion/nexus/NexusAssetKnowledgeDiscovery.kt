@@ -11,54 +11,75 @@ internal object NexusAssetKnowledgeDiscovery {
     const val ACTION="asset-knowledge-discovery"
     private const val PREFIX="asset-k01:"
     fun advance(c:Context,stop:()->Boolean):Boolean {
-        val state=c.getSharedPreferences("download-k01-asset-frontier",Context.MODE_PRIVATE)
-        val filter=NexusResultIndex.Filter(profile="K01",knowledgeOnly=true)
-        val cursor=state.getString("cursor",null)?.let{NexusResultIndex.Cursor.decode(filter.scope(),it)}
-        val page=NexusResultIndex.page(c,filter,cursor,16,readOnlyResults=true)
-        if(page.incomplete)return false
-        var progressed=false
-        val signal=CancellationSignal()
-        NexusDownloadV11Store(c).use{db->
-            for(item in page.items){
-                if(stop()){signal.cancel();return progressed}
-                val row=NexusKnowledgeFiles.current(c,item.ref.id)?:continue
-                if(row.optString("sha256")!=item.ref.sha||row.optString("profile")!="K01"||
-                    row.optBoolean("provisionalUnresolvedCharacter")||row.optBoolean("authoredOriginalDesign"))continue
-                val id=PREFIX+row.optString("namespace")
-                val existing=db.objectiveById(id)
-                if(existing!=null&&!existing.enabled)continue // explicit owner pause remains authoritative
-                val character=row.optString("canonicalIdentity").ifBlank{row.optString("directReferenceIdentity")}
-                val series=row.optString("seriesCode").ifBlank{row.optJSONObject("publicRosterProof")?.optString("series").orEmpty()}
-                if(character.isBlank()||series.isBlank())continue
-                val pin=NexusKnowledgeFiles.binding(row)
-                if(existing!=null&&JSONObject(existing.metadata).optString("knowledgeRevision")==pin.revision)continue
-                val match=try{NexusK07Transfer.characterLookup(c,character,series,signal,exactIds=true).singleOrNull()}
-                    catch(_:Exception){if(stop())return progressed;continue}?:continue
-                val subject=match.getJSONObject("character")
-                val seriesRow=match.getJSONObject("series")
-                val association=NexusKnowledgeQuestions.characterLink(subject)?:continue
-                if(association.namespace!=pin.namespace||association.revision!=pin.revision||association.manifest!=row.optString("manifestChunk"))continue
-                val inspected=try{NexusKnowledgeFiles.resolveAssociatedCharacter(c,association,signal)}
-                    catch(_:Exception){if(stop())return progressed;continue}
-                if(inspected==null)continue
-                val name=subject.optString("canonicalName").ifBlank{subject.optString("name")}
-                val seriesName=seriesRow.optString("canonicalName").ifBlank{seriesRow.optString("name")}
-                if(name.isBlank()||seriesName.isBlank())continue
-                val aliases=subject.optJSONArray("aliases")?.let{a->(0 until a.length()).mapNotNull{j->
-                    when(val v=a.opt(j)){is String->v;is JSONObject->v.optString("name").takeIf(String::isNotBlank);else->null}
-                }}.orEmpty().filter{it.isNotBlank()}.distinct()
-                val meta=JSONObject().put("knowledgeNamespace",pin.namespace).put("knowledgeRevision",pin.revision)
-                    .put("knowledgeSha",pin.sha).put("characterId",character).put("seriesId",series)
-                    .put("characterName",name).put("seriesName",seriesName).put("characterAliases",JSONArray(aliases))
-                db.putObjective(NexusDownloadV11Store.Objective(id,"3D Assets","$name $seriesName 3D model",
-                    aliases.map{"$it $seriesName 3D model"},"past+future",ACTION,meta.toString()))
-                progressed=true
+        val now=System.currentTimeMillis()
+        return NexusAssetKnowledgeFrontier(c).use{frontier->
+            val (after,lastRepair)=frontier.frontier()
+            // Normal work only reads newly indexed receipt ordinals. A
+            // periodic journal repair recovers missed publication events or
+            // process interruption, without walking all heads each wake.
+            val repair=lastRepair==0L||now-lastRepair>=24*60*60_000L
+            var repairCompleted=repair
+            val changes=try{NexusResultIndex.characterChanges(c,after,32,repair)}
+            catch(cancel:android.os.OperationCanceledException){throw cancel}
+            catch(cancel:java.io.InterruptedIOException){throw cancel}
+            catch(cancel:InterruptedException){throw cancel}
+            catch(failure:Exception){
+                if(!repair)throw failure
+                repairCompleted=false
+                NexusResultIndex.characterChanges(c,after,32,false)
             }
+            frontier.advance(changes,now.takeIf{repairCompleted})
+            var progressed=false
+            val signal=CancellationSignal()
+            NexusDownloadV11Store(c).use{db->
+                for(item in frontier.due(now,16)){
+                    if(stop()){signal.cancel();break}
+                    val success=try{project(c,db,item,signal)}
+                    catch(cancel:android.os.OperationCanceledException){throw cancel}
+                    catch(cancel:java.io.InterruptedIOException){throw cancel}
+                    catch(cancel:InterruptedException){throw cancel}
+                    catch(_:Exception){false}
+                    if(success){frontier.finish(item);progressed=true}
+                    else frontier.retry(item,now)
+                }
+            }
+            progressed||changes.isNotEmpty()
         }
-        // Each traversal reaches the full current inventory. A later
-        // traversal revisits changed heads, without rewriting equal goals.
-        state.edit().putString("cursor",page.next?.encode(filter.scope())).apply()
-        return progressed||page.next!=null
+    }
+
+    private fun project(c:Context,db:NexusDownloadV11Store,item:NexusAssetKnowledgeFrontier.Pending,
+                        signal:CancellationSignal):Boolean {
+        val row=NexusKnowledgeFiles.current(c,item.namespace)?:return false
+        if(row.optString("profile")!="K01"||row.optBoolean("provisionalUnresolvedCharacter")||row.optBoolean("authoredOriginalDesign"))return true
+        // Process the actual current head, even when a historical receipt
+        // was among the first indexed changes. No older receipt supersedes it.
+        val pin=NexusKnowledgeFiles.binding(row)
+        val id=PREFIX+pin.namespace
+        val existing=db.objectiveById(id)
+        if(existing!=null&&!existing.enabled)return true
+        val character=row.optString("canonicalIdentity").ifBlank{row.optString("directReferenceIdentity")}
+        val series=row.optString("seriesCode").ifBlank{row.optJSONObject("publicRosterProof")?.optString("series").orEmpty()}
+        if(character.isBlank()||series.isBlank())return false
+        val match=NexusK07Transfer.characterLookup(c,character,series,signal,exactIds=true).singleOrNull()?:return false
+        val subject=match.getJSONObject("character")
+        val seriesRow=match.getJSONObject("series")
+        val association=NexusKnowledgeQuestions.characterLink(subject)?:return false
+        if(association.namespace!=pin.namespace||association.revision!=pin.revision||association.manifest!=row.optString("manifestChunk"))return false
+        if(NexusKnowledgeFiles.resolveAssociatedCharacter(c,association,signal)==null)return false
+        val name=subject.optString("canonicalName").ifBlank{subject.optString("name")}
+        val seriesName=seriesRow.optString("canonicalName").ifBlank{seriesRow.optString("name")}
+        if(name.isBlank()||seriesName.isBlank())return false
+        val aliases=subject.optJSONArray("aliases")?.let{a->(0 until a.length()).mapNotNull{j->
+            when(val v=a.opt(j)){is String->v;is JSONObject->v.optString("name").takeIf(String::isNotBlank);else->null}
+        }}.orEmpty().filter{it.isNotBlank()}.distinct()
+        val meta=JSONObject().put("knowledgeNamespace",pin.namespace).put("knowledgeRevision",pin.revision)
+            .put("knowledgeSha",pin.sha).put("characterId",character).put("seriesId",series)
+            .put("characterName",name).put("seriesName",seriesName).put("characterAliases",JSONArray(aliases))
+        val next=NexusDownloadV11Store.Objective(id,"3D Assets","$name $seriesName 3D model",
+            aliases.map{"$it $seriesName 3D model"},"past+future",ACTION,meta.toString())
+        if(NexusKnowledgeFiles.current(c,pin.namespace)?.optString("sha256")!=pin.sha)return false
+        if(existing!=next)db.putObjective(next)
+        return true
     }
     fun current(c:Context,o:NexusDownloadV11Store.Objective):Boolean{
         val meta=JSONObject(o.metadata)

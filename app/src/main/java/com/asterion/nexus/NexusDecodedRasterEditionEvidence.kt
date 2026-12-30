@@ -15,6 +15,9 @@ import java.security.MessageDigest
  * alpha/hidden samples or ambiguous color interpretation hold both files. */
 internal object NexusDecodedRasterEditionEvidence {
     const val METHOD="decoded-raster-exact-opaque-srgb-smaller-storage/1"
+    const val SPATIAL_METHOD="decoded-raster-exact-opaque-srgb-spatial-superset/1"
+    data class SpatialProof(val raster:NexusPngEditionEvidence.Proof,val detailBlocks:Long)
+
     private const val JPEG="image/jpeg"
     private const val PNG="image/png"
     private const val WEBP="image/webp"
@@ -102,6 +105,61 @@ internal object NexusDecodedRasterEditionEvidence {
             if(size and 1L!=0L)java.io.RandomAccessFile(file,"r").use{r->r.seek(file.length()-1);if(r.read()!=0)return null}
             return ((flags and 0x3fffL)+1).toInt() to ((flags shr 14 and 0x3fffL)+1).toInt()
         }
+    }
+
+    /** A single ordinary lossy VP8 image is allowed only as the earlier
+     * reference. No extended RIFF, alpha channel, metadata, or new lossy
+     * rendition can establish a strict spatial improvement. */
+    private fun plainVp8Extent(file:File,stop:()->Boolean):Pair<Int,Int>?{
+        fun DataInputStream.four():String=ByteArray(4).also{readFully(it)}.toString(Charsets.US_ASCII)
+        fun DataInputStream.little():Long=Integer.toUnsignedLong(Integer.reverseBytes(readInt()))
+        DataInputStream(file.inputStream().buffered()).use{input->
+            active(stop)
+            if(input.four()!="RIFF"||input.little()!=file.length()-8||input.four()!="WEBP"||input.four()!="VP8 ")return null
+            val size=input.little();if(size<10||20L+size+(size and 1L)!=file.length())return null
+            val tag=input.readUnsignedByte() or (input.readUnsignedByte() shl 8) or (input.readUnsignedByte() shl 16)
+            if(tag and 1!=0||tag and 16==0||tag ushr 5>size-10)return null
+            if(input.readUnsignedByte()!=0x9d||input.readUnsignedByte()!=1||input.readUnsignedByte()!=0x2a)return null
+            val w=input.readUnsignedByte() or (input.readUnsignedByte() shl 8)
+            val h=input.readUnsignedByte() or (input.readUnsignedByte() shl 8)
+            if(w !in 1..16383||h !in 1..16383)return null
+            if(size and 1L!=0L)java.io.RandomAccessFile(file,"r").use{r->r.seek(file.length()-1);if(r.read()!=0)return null}
+            return w to h
+        }
+    }
+    fun spatialSupported(old:String,next:String)=old in setOf(JPEG,PNG,WEBP)&&next in setOf(PNG,WEBP)
+    /** Cheap admission rejects non-integral, replicated-resolution or
+     * authored-metadata candidates. It is not proof; full decoding follows. */
+    private fun spatialExtent(file:File,mime:String,prior:Boolean,stop:()->Boolean):Pair<Int,Int>?=
+        if(prior&&mime==WEBP)runCatching{extent(file,mime,stop)}.getOrElse{if(it is InterruptedIOException)throw it else null}
+            ?:plainVp8Extent(file,stop) else extent(file,mime,stop)
+    fun spatialImprovement(prior:File,oldMime:String,next:File,nextMime:String,stop:()->Boolean):SpatialProof?{
+        if(!spatialSupported(oldMime,nextMime))return null
+        val a=spatialExtent(prior,oldMime,true,stop)?:return null
+        val b=spatialExtent(next,nextMime,false,stop)?:return null
+        if(NexusRasterSpatialReducer.scale(a.first,a.second,b.first,b.second)==null)return null
+        val old=raster(prior,a,stop)?:return null // prior bitmap is recycled here
+        val runtime=Runtime.getRuntime()
+        val free=runtime.maxMemory()-(runtime.totalMemory()-runtime.freeMemory())-maxOf(16L shl 20,runtime.maxMemory()/8)
+        val decoded=Math.multiplyExact(Math.multiplyExact(b.first.toLong(),b.second.toLong()),4L)
+        val rows=Math.addExact(Math.multiplyExact(b.first.toLong(),4L),Math.multiplyExact(a.first.toLong(),40L))
+        if(free<=0||Math.addExact(decoded,rows)>free/2)throw java.io.IOException("Spatial raster proof needs more current decode memory")
+        active(stop)
+        val image=ImageDecoder.decodeBitmap(ImageDecoder.createSource(next)){decoder,info,_->
+            require(info.size.width==b.first&&info.size.height==b.second&&!info.isAnimated)
+            decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE)
+            decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
+            decoder.setUnpremultipliedRequired(true)
+            decoder.setOnPartialImageListener{false}
+        }
+        try{
+            if(image.width!=b.first||image.height!=b.second||image.config!=Bitmap.Config.ARGB_8888||image.colorSpace?.isSrgb!=true)return null
+            val reduced=NexusRasterSpatialReducer.reduce(a.first,a.second,b.first,b.second,{y,pixels->
+                image.getPixels(pixels,0,b.first,0,y,b.first,1)
+            }){active(stop)}?:return null
+            if(old!=reduced.digest)return null
+            return SpatialProof(NexusPngEditionEvidence.Proof(SPATIAL_METHOD,a.first,a.second,b.first,b.second,old),reduced.detailBlocks)
+        }finally{image.recycle()}
     }
 
     internal fun plainExtent(file:File,mime:String,stop:()->Boolean)=extent(file,mime,stop)

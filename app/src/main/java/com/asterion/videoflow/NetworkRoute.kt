@@ -313,11 +313,18 @@ internal object NetworkRoute {
             return openOnAcquisitionRoute(context,route,URL(address),network)
         }
         private val anonymous by lazy{PublicVideoConnection.onNetwork(network)}
-        internal fun openAnonymous(address:String):HttpURLConnection{
-            checkCurrent()
-            require(route.mode=="direct"&&PublicVideoConnection.samePublicOrigin(selected,address)){
-                "Anonymous video redirect outside the selected HTTPS origin"}
-            return PublicVideoConnection(anonymous,URL(address))
+        internal fun openAnonymous(address:String,deadlineMs:Long?=null):HttpURLConnection{
+            requireSystemTransport(route)
+            requireSameRoute(address)
+            require(PublicVideoConnection.samePublicOrigin(selected,address)){
+                "Anonymous request outside the selected HTTPS origin"}
+            // Interactive metadata may use its prior short request deadline;
+            // original byte transfers keep their independent streaming policy.
+            val client=if(deadlineMs==null)anonymous else anonymous.newBuilder()
+                .connectTimeout(deadlineMs,java.util.concurrent.TimeUnit.MILLISECONDS)
+                .readTimeout(deadlineMs,java.util.concurrent.TimeUnit.MILLISECONDS)
+                .callTimeout(deadlineMs,java.util.concurrent.TimeUnit.MILLISECONDS).build()
+            return PublicVideoConnection(client,URL(address))
         }
         fun extractorProxy():String?{
             checkCurrent()

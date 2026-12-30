@@ -67,7 +67,7 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
         val page=NexusDownloadV11Web.discover(context,source,scope,cursor,query,stop)
         val processed=page.works.map{work->
             active(stop)
-            work to when(source.module){
+            work to if(NexusDownloadPublisherAccess.blocks(work))listOf(work) else when(source.module){
                 "Books"->listOf(bookInventory(context,source,work,stop))
                 "Audio"->recordings(source,work)
                 "Games","3D Assets"->listOf(packageInventory(source,work))
@@ -395,6 +395,16 @@ internal object NexusDownloadV11Specialist : NexusDownloadV11Contract.Adapter {
                     inspectEnglish(rows.getJSONObject(i).optString("publisherUrl"),origin.title)
                 }
             }
+            // Do not fetch/translate a complete foreign source while an
+            // independently searched English catalogue still has known
+            // advancing source-discovery pages. If the public index fails
+            // or cannot advance, proceed with the exact source rather than
+            // claim an unavailable search proved no English edition.
+            if(best?.second?.second?.let{it.originalUnits>0&&it.englishUnits==it.originalUnits||
+                    it.coverage.optBoolean("archiveComparisonRequired")&&it.donorIds.isNotEmpty()}!=true&&
+                search.optBoolean("advancingEnglishDiscovery"))
+                return origin.copy(completeInventory=false,metadata=JSONObject(data.toString())
+                    .put("englishSourceSearch",search).put("inventoryPending","Independent English edition discovery is still advancing").toString())
         }
         val chosen=best?:return origin.copy(metadata=data.put("bookPublisherOriginAudit",
             if(NexusDownloadV11BookLanguage.language(data.optString("language"))==null)"source-language-unresolved"else "foreign-source-observed").toString())

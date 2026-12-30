@@ -41,7 +41,42 @@ internal object NexusDownloadV11SubjectPolicy {
         if(o.action=="maintain"&&o.module!="Games"&&!maintainsSelectedBook(o))
             o.copy(action=MONITOR,metadata=metadata(o.metadata).put("previousObjectiveAction","maintain").toString())
         else o
+    /** A selected artist's numeric provider identity and reciprocally
+     * verified profile links, never a display name, can resolve a namesake. */
+    fun artistBindings(platform:String,artistId:String,links:org.json.JSONArray?):org.json.JSONArray{
+        require(platform in setOf("Pixiv","X")&&artistId.matches(Regex("[1-9][0-9]*")))
+        val result=org.json.JSONArray().put(JSONObject().put("site",platform).put("id",artistId))
+        if(links!=null)for(i in 0 until links.length()){
+            val link=links.optJSONObject(i)?:continue
+            val id=link.optString("artistId")
+            val host=runCatching{java.net.URI(link.optString("url")).host?.lowercase()}.getOrNull()
+            val site=when(host){"pixiv.net","www.pixiv.net"->"Pixiv";"x.com","www.x.com","twitter.com","www.twitter.com"->"X";else->null}
+            if(site!=null&&id.matches(Regex("[1-9][0-9]*"))&&link.optString("evidence").contains("Reciprocal"))
+                result.put(JSONObject().put("site",site).put("id",id))
+        }
+        return result
+    }
+    private fun boundArtist(o:NexusDownloadV11Store.Objective,raw:String):Boolean?{
+        val bindings=metadata(o.metadata).optJSONArray("verifiedSubjectBindings")?:return null
+        val facts=metadata(raw)
+        val actualId=facts.optString("artistId")
+        val platform=facts.optString("site")
+        return (0 until bindings.length()).any{i->
+            val row=bindings.optJSONObject(i)
+            row!=null&&row.optString("site")==platform&&row.optString("id")==actualId&&actualId.isNotBlank()
+        }
+    }
+    /** An unbound name is enough for discovery and source research; it is
+     * not independently enough to identify a person or strengthen an
+     * acquisition forecast. Exact selected provider identities are safe;
+     * other typed subject terms may inform their own matching work. */
+    fun relevance(o:NexusDownloadV11Store.Objective,title:String,raw:String):Boolean{
+        val type=metadata(o.metadata).optString("subjectKind",if(o.module=="Books")"title" else "person")
+        if(type=="person")return boundArtist(o,raw)==true
+        return matches(o,title,raw)
+    }
     fun matches(o:NexusDownloadV11Store.Objective,title:String,raw:String):Boolean{
+        boundArtist(o,raw)?.let{return it}
         val names=(listOf(o.subject)+o.aliases).map(::normalized).filter(String::isNotBlank).toSet()
         val facets=NexusDownloadV11Preference.facets(raw)
         val type=metadata(o.metadata).optString("subjectKind",if(o.module=="Books")"title" else "person")

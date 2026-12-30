@@ -124,7 +124,23 @@ internal object NexusDownloadV11Runtime {
             if(sourceId!=null)return@use false
             val public=transient("https://www.bing.com/",module?:"Unassigned","Public web search")
             !db.position(public.id,public.module,Scope.SEARCH,term).complete||
-                db.pendingSearchProbes(module,term,1).isNotEmpty()||db.legacySearchProbes(module,term,1).isNotEmpty()
+                db.pendingSearchProbes(module,term,1,false).isNotEmpty()||db.legacySearchProbes(module,term,1).isNotEmpty()||
+                db.searchAliasSources(module,term,true,false,1).isNotEmpty()
+        }
+    }
+    fun searchHasReadyWork(context:Context,module:String?,sourceId:String?,query:String):Boolean{
+        val term=query.trim();if(term.isBlank())return false
+        val now=System.currentTimeMillis()
+        return NexusDownloadV11Store(context.applicationContext).use{db->
+            if(db.sources(module).any{s->
+                val p=db.position(s.id,s.module,Scope.SEARCH,term)
+                s.enabled&&(sourceId==null||s.id==sourceId)&&!p.complete&&p.updated<=now
+            })return@use true
+            if(sourceId!=null)return@use false
+            val public=transient("https://www.bing.com/",module?:"Unassigned","Public web search")
+            val p=db.position(public.id,public.module,Scope.SEARCH,term)
+            !p.complete&&p.updated<=now||db.pendingSearchProbes(module,term,1).isNotEmpty()||
+                db.legacySearchProbes(module,term,1).isNotEmpty()||db.searchAliasSources(module,term,true,true,1).isNotEmpty()
         }
     }
     fun paused(c:Context,module:String)=prefs(c).getBoolean("paused:"+module,false)
@@ -293,26 +309,67 @@ internal object NexusDownloadV11Runtime {
      * separately from private Library search. */
     fun search(context:Context,module:String?,sourceId:String?,query:String,stop:()->Boolean):List<Work> =
         searchPass(context,module,sourceId,query,query.trim(),false,stop)
-    private fun searchProbe(url:String,module:String,title:String):Source{
+    private fun searchProbe(url:String,module:String,title:String,variant:String?=null):Source{
         val raw=transient(url,module,title)
-        return raw.copy(id=digest("search-probe\u0000"+module+"\u0000"+url),
-            metadata=json(raw.metadata).put("searchProbe",true).put("entryUrl",url).toString())
+        val prefix="search-probe\u0000"+module+"\u0000"+url
+        return raw.copy(id=digest(if(variant==null)prefix else prefix+"\u0000"+variant),
+            metadata=json(raw.metadata).put("searchProbe",true).put("entryUrl",url).put("queryVariant",variant).toString())
+    }
+    private fun searchAlias(module:String,variant:String):Source {
+        val raw=transient("https://www.bing.com/search?q="+java.net.URLEncoder.encode(variant,"UTF-8"),module,"Search alias")
+        return raw.copy(metadata=json(raw.metadata).put("searchAlias",true).put("queryVariant",variant).toString())
+    }
+    private fun retainAliases(db:NexusDownloadV11Store,module:String,retainedQuery:String,variants:Iterable<String>){
+        for(variant in variants.filter(String::isNotBlank).distinct()){
+            val alias=searchAlias(module,variant)
+            if(db.searchProbeUnseen(alias,retainedQuery))
+                db.recordPage(alias,Scope.SEARCH,retainedQuery,Page(emptyList(),null,false))
+        }
+    }
+
+
+    private fun observedSearchAliases(term:String,facts:JSONObject):List<String>{
+        val arr=facts.optJSONArray("searchIdentityAliases")?:return emptyList()
+        val groups=(0 until arr.length()).mapNotNull{arr.optJSONArray(it)}.map{group->
+            (0 until group.length()).map{group.optString(it)}
+        }
+        return NexusDownloadSearchRelevance.qualifiedAliasVariants(term,groups)
     }
 
     /** Infer a receiver only from actual resolved media and package evidence.
      * Ambiguous generic video/archive sets must be qualified in a named
      * receiving module rather than misleadingly labelled as adult content. */
-    private fun observedSearchModule(w:Work):String?{
-        val m=json(w.metadata)
-        val media=w.members
-        if(media.isEmpty())return null
-        if(m.optString("bookFormat") in setOf("written","illustrated"))return "Books"
-        if(media.all{it.mime.startsWith("image/")})return "Artworks"
-        if(media.all{it.mime.startsWith("audio/")})return "Audio"
-        val extensions=media.map{it.name.substringAfterLast('.', "").lowercase()}
-        if(extensions.all{it in setOf("epub","pdf","cbz","fb2","mobi","azw3")})return "Books"
-        if(extensions.any{it in setOf("glb","gltf","obj","fbx","blend","pmx","pmd","stl")})return "3D Assets"
-        return null
+    private fun observedSearchModule(w:Work):String?=
+        NexusDownloadObservedCatalogue.classify(w)?.compatibleModule
+
+    private fun discoverPublicIndex(c:Context,store:NexusDownloadV11Store,searchSource:Source,module:String?,
+                                    term:String,retainedQuery:String,primaryTerm:String,externalOnly:Boolean,stop:()->Boolean){
+        val excludedHosts=if(externalOnly)NexusSourceScope.registeredHosts(c)+store.sources().map{SiteControls.key(it.url)} else emptySet()
+        val prior=store.position(searchSource.id,searchSource.module,Scope.SEARCH,retainedQuery)
+        if(prior.complete||prior.updated>System.currentTimeMillis())return
+        val state=prior.cursor?.split(':',limit=2)
+        val page=try{KeywordSources.generalWeb(c,term,state?.getOrNull(1)?.toLongOrNull()?:1L,state?.firstOrNull()?:"bing")}
+        catch(e:Exception){
+            checkActive(stop)
+            store.recordPage(searchSource,Scope.SEARCH,retainedQuery,Page(emptyList(),prior.cursor,false),prior.generation)
+            store.deferSearch(searchSource,retainedQuery,Math.addExact(prior.generation,1),60_000L)
+            return
+        }
+        for(hit in page.hits.sortedByDescending{NexusDownloadSearchRelevance.publisher(term,it.title,it.description,it.url)}){
+            checkActive(stop)
+            if(KeywordSources.generalPublisherUrl(hit.url)==null||
+                externalOnly&&NexusSourceScope.covered(excludedHosts,hit.url))continue
+            val m=module?:detectModule(hit.url)?:"Unassigned"
+            val probe=searchProbe(hit.url,m,hit.title,term.takeUnless{it==primaryTerm})
+            if(store.searchProbeUnseen(probe,retainedQuery))
+                store.recordPage(probe,Scope.SEARCH,retainedQuery,Page(emptyList(),null,false))
+            else if(NexusDownloadV11WatchPolicy.isResultKey(retainedQuery)&&
+                store.position(probe.id,probe.module,Scope.SEARCH,retainedQuery).complete)
+                store.resetPosition(probe.id,probe.module,Scope.SEARCH,retainedQuery)
+        }
+        checkActive(stop)
+        store.recordPage(searchSource,Scope.SEARCH,retainedQuery,Page(emptyList(),page.nextFirst?.let{"bing:$it"},
+            !page.incomplete&&page.nextFirst==null),prior.generation)
     }
 
     /** Search results are resolved before exposure. Publisher index hits
@@ -322,57 +379,60 @@ internal object NexusDownloadV11Runtime {
         val c=context.applicationContext;val term=query.trim();require(term.isNotBlank()&&retainedQuery.isNotBlank())
         checkActive(stop)
         val sources=NexusDownloadV11Store(c).use{store->
+            if(sourceId==null)retainAliases(store,module?:"Unassigned",retainedQuery,NexusDownloadSearchRelevance.normalizedVariants(term))
             if(sourceId==null)for(old in store.legacySearchProbes(module,retainedQuery,32)){
-                val url=json(old.metadata).optString("workUrl")
-                if(KeywordSources.generalPublisherUrl(url)!=null){
+                val url=KeywordSources.generalPublisherUrl(json(old.metadata).optString("workUrl"))
+                if(url!=null){
                     val candidate=searchProbe(url,old.module,old.title)
                     if(store.searchProbeUnseen(candidate,retainedQuery))
                         store.recordPage(candidate,Scope.SEARCH,retainedQuery,Page(emptyList(),null,false))
-                }
+                    // Mark the old discovery placeholder as handled even if
+                    // a publisher wrapper normalized to a different URL.
+                    store.retireLegacySearchCandidate(old.id)
+                }else store.retireLegacySearchCandidate(old.id)
             }
-            store.sources(module).filter{!externalOnly&&it.enabled&&(sourceId==null||it.id==sourceId)&&!store.position(it.id,it.module,Scope.SEARCH,retainedQuery).complete}
+            store.sources(module).filter{source->
+                val p=store.position(source.id,source.module,Scope.SEARCH,retainedQuery)
+                !externalOnly&&source.enabled&&(sourceId==null||source.id==sourceId)&&!p.complete&&p.updated<=System.currentTimeMillis()
+            }
         }
-        val pool=Executors.newFixedThreadPool(maxOf(1,minOf(sources.size,6)+if(sourceId==null)7 else 0))
+        val pool=Executors.newFixedThreadPool(maxOf(1,minOf(sources.size,6)+if(sourceId==null)13 else 0))
         val completion=java.util.concurrent.ExecutorCompletionService<Unit>(pool)
         val futures=mutableListOf<java.util.concurrent.Future<Unit>>()
         try{
-            if(sourceId==null)futures+=completion.submit{
-                checkActive(stop)
-                NexusDownloadV11Store(c).use{store->
-                    val excludedHosts=if(externalOnly)NexusSourceScope.registeredHosts(c)+store.sources().map{SiteControls.key(it.url)} else emptySet()
-                    val searchSource=transient("https://www.bing.com/",module?:"Unassigned","Public web search")
-                    val prior=store.position(searchSource.id,searchSource.module,Scope.SEARCH,retainedQuery)
-                    if(!prior.complete){
-                        val state=prior.cursor?.split(':',limit=2)
-                        val page=KeywordSources.generalWeb(c,term,state?.getOrNull(1)?.toLongOrNull()?:1L,state?.firstOrNull()?:"bing")
-                        for(hit in page.hits.sortedByDescending{NexusDownloadSearchRelevance.publisher(term,it.title,it.description,it.url)}){
-                            checkActive(stop)
-                            if(KeywordSources.generalPublisherUrl(hit.url)==null||
-                                externalOnly&&NexusSourceScope.covered(excludedHosts,hit.url))continue
-                            // A hit lacking the exact query remains eligible
-                            // for investigation; actual selected work evidence
-                            // decides relevance. No compressor-like page can
-                            // become a result merely because Bing returned it.
-                            val m=module?:detectModule(hit.url)?:"Unassigned"
-                            val probe=searchProbe(hit.url,m,hit.title)
-                            if(store.source(probe.id,probe.module)==null)
-                                store.recordPage(probe,Scope.SEARCH,retainedQuery,Page(emptyList(),null,false))
-                            else if(store.searchProbeUnseen(probe,retainedQuery))
-                                store.recordPage(probe,Scope.SEARCH,retainedQuery,Page(emptyList(),null,false))
-                        }
-                        checkActive(stop)
-                        store.recordPage(searchSource,Scope.SEARCH,retainedQuery,Page(emptyList(),page.nextFirst?.let{"bing:$it"},!page.incomplete&&page.nextFirst==null),prior.generation)
+            if(sourceId==null){
+                futures+=completion.submit{
+                    checkActive(stop)
+                    NexusDownloadV11Store(c).use{store->
+                        val public=transient("https://www.bing.com/",module?:"Unassigned","Public web search")
+                        discoverPublicIndex(c,store,public,module,term,retainedQuery,term,externalOnly,stop)
                     }
+                    changed(c)
                 }
-                changed(c)
+                val aliases=NexusDownloadV11Store(c).use{it.searchAliasSources(module,retainedQuery)}
+                for(alias in aliases)futures+=completion.submit{
+                    checkActive(stop)
+                    NexusDownloadV11Store(c).use{store->
+                        discoverPublicIndex(c,store,alias,module,json(alias.metadata).getString("queryVariant"),retainedQuery,term,externalOnly,stop)
+                    }
+                    changed(c)
+                }
             }
             for(source in sources)futures+=completion.submit{
                 checkActive(stop)
                 NexusDownloadV11Store(c).use{db->
                     val position=db.beginRegisteredPosition(source,Scope.SEARCH,retainedQuery,false)
                         ?:return@use
-                    val page=adapter(source).discover(c,source,Scope.SEARCH,position.cursor,term,stop)
-                    checkActive(stop);db.recordPage(source,Scope.SEARCH,retainedQuery,page,position.generation);changed(c)
+                    val page=try{adapter(source).discover(c,source,Scope.SEARCH,position.cursor,term,stop)}
+                    catch(e:Exception){
+                        checkActive(stop);db.deferSearch(source,retainedQuery,position.generation,60_000L);return@use
+                    }
+                    checkActive(stop);db.recordPage(source,Scope.SEARCH,retainedQuery,page,position.generation)
+                    if(sourceId==null)for(w in page.works.filter{it.completeInventory&&!NexusDownloadPublisherAccess.blocks(it)})
+                        retainAliases(db,module?:"Unassigned",retainedQuery,observedSearchAliases(term,json(w.metadata)).filter{it!=term})
+                    if(!page.complete&&page.nextCursor==position.cursor&&page.works.isEmpty())
+                        db.deferSearch(source,retainedQuery,Math.addExact(position.generation,1),60_000L)
+                    changed(c)
                 }
             }
             // Resolve six independent publisher probes each durable turn;
@@ -384,23 +444,25 @@ internal object NexusDownloadV11Runtime {
                     NexusDownloadV11Store(c).use{db->
                         val position=db.position(probe.id,probe.module,Scope.SEARCH,retainedQuery)
                         if(position.complete)return@use
+                        val variant=json(probe.metadata).optString("queryVariant").takeIf{it.isNotBlank()&&it!="null"}
+                        val selectedTerm=variant?:term
                         val page=try{
                             // Account-specific adapters understand exact
                             // publication/profile URLs and resume those
                             // inventories without an unrelated global search.
-                            val selected=if(probe.method in setOf("pixiv","x","torrent"))probe.url else term
+                            val selected=if(probe.method in setOf("pixiv","x","torrent"))probe.url else selectedTerm
                             adapter(probe).discover(c,probe,Scope.SEARCH,position.cursor,selected,stop)
                         }catch(e:Exception){
                             checkActive(stop)
                             // A failed attempt remains pending but is moved to
                             // the end of the fair probe frontier.
-                            db.recordPage(probe,Scope.SEARCH,retainedQuery,Page(emptyList(),position.cursor,false),position.generation)
+                            db.deferSearch(probe,retainedQuery,position.generation,60_000L)
                             return@use
                         }
                         checkActive(stop)
                         val selectable=page.works.filter{w->
-                            w.completeInventory&&w.members.isNotEmpty()&&w.kind !in setOf("preview","trailer","excerpt") ||
-                                w.module=="Torrents"&&w.kind=="torrent"
+                            !NexusDownloadPublisherAccess.blocks(w)&&(w.completeInventory&&w.members.isNotEmpty()&&w.kind !in setOf("preview","trailer","excerpt") ||
+                                w.module=="Torrents"&&w.kind=="torrent")
                         }
                         val local=mutableListOf<Work>()
                         for(w in selectable){
@@ -411,12 +473,14 @@ internal object NexusDownloadV11Runtime {
                                     val arr=facts.optJSONArray(key)
                                     if(arr==null)listOf(facts.optString(key)) else (0 until arr.length()).map{arr.optString(it)}
                                 }
-                            val relevant=NexusDownloadSearchRelevance.work(term,w.title,fields,facts.optString("workUrl"))>0 ||
+                            val relevant=NexusDownloadSearchRelevance.work(selectedTerm,w.title,fields,facts.optString("workUrl"))>0 ||
                                 probe.method in setOf("pixiv","x","torrent")&&
-                                    NexusDownloadSearchRelevance.publisher(term,probe.title,null,probe.url)>0 ||
+                                    NexusDownloadSearchRelevance.publisher(selectedTerm,probe.title,null,probe.url)>0 ||
                                 w.members.size==1&&facts.optString("workUrl")==probe.url&&w.members.single().url==probe.url&&
-                                    NexusDownloadSearchRelevance.publisher(term,probe.title,null,probe.url)>0
+                                    NexusDownloadSearchRelevance.publisher(selectedTerm,probe.title,null,probe.url)>0
                             if(!relevant)continue
+                            val discoveredAliases=observedSearchAliases(selectedTerm,facts).filter{it!=term}
+                            retainAliases(db,module?:"Unassigned",retainedQuery,discoveredAliases)
                             if(receiving==probe.module)local.add(w)
                             else{
                                 val target=probe.copy(module=receiving,method=method(probe.url,receiving))
@@ -425,13 +489,15 @@ internal object NexusDownloadV11Runtime {
                                 // generic package is exposed if it requires
                                 // whole-title or package qualification.
                                 if(receiving in setOf("Books","Audio","3D Assets")){
-                                    val exact=searchProbe(json(w.metadata).optString("workUrl",probe.url),receiving,w.title)
+                                    val exact=searchProbe(json(w.metadata).optString("workUrl",probe.url),receiving,w.title,variant)
                                     if(db.searchProbeUnseen(exact,retainedQuery))
                                         db.recordPage(exact,Scope.SEARCH,retainedQuery,Page(emptyList(),null,false))
                                 }else db.recordPage(target,Scope.SEARCH,retainedQuery,Page(listOf(resolved),null,true))
                             }
                         }
                         db.recordPage(probe,Scope.SEARCH,retainedQuery,page.copy(works=local),position.generation)
+                        if(!page.complete&&page.nextCursor==position.cursor&&local.isEmpty())
+                            db.deferSearch(probe,retainedQuery,Math.addExact(position.generation,1),60_000L)
                         changed(c)
                     }
                 }
@@ -467,8 +533,17 @@ internal object NexusDownloadV11Runtime {
         fun pending(reset:Boolean):Boolean=NexusDownloadV11Store(c).use{db->
             val public=transient("https://www.bing.com/",o.module,"Public web search")
             val sources=(if(externalOnly)emptyList()else db.sources(o.module).filter(Source::enabled))+public
-            val unfinished=sources.any{!db.position(it.id,it.module,Scope.SEARCH,query).complete}||db.pendingSearchProbes(o.module,query,1).isNotEmpty()||db.legacySearchProbes(o.module,query,1).isNotEmpty()
-            if(!unfinished&&reset)for(source in sources)db.resetPosition(source.id,source.module,Scope.SEARCH,query)
+            val unfinished=sources.any{!db.position(it.id,it.module,Scope.SEARCH,query).complete}||db.pendingSearchProbes(o.module,query,1,false).isNotEmpty()||db.legacySearchProbes(o.module,query,1).isNotEmpty()||db.searchAliasSources(o.module,query,true,false,1).isNotEmpty()
+            if(!unfinished&&reset){
+                for(source in sources)db.resetPosition(source.id,source.module,Scope.SEARCH,query)
+                // Reopen known independent variants without a growing in-memory
+                // roster; read bounded windows from the previously complete set.
+                while(true){
+                    val aliases=db.searchAliasSources(o.module,query,false,false,32,completeOnly=true)
+                    if(aliases.isEmpty())break
+                    for(alias in aliases)db.resetPosition(alias.id,alias.module,Scope.SEARCH,query)
+                }
+            }
             unfinished
         }
         return try{
@@ -526,7 +601,7 @@ internal object NexusDownloadV11Runtime {
             if(page.works.isNotEmpty())kick(c,module)
             return page.works
         }
-        val candidates=page.works.filter{it.members.isNotEmpty()}
+        val candidates=page.works.filter{it.members.isNotEmpty()&&!NexusDownloadPublisherAccess.blocks(it)}
         val exact=candidates.filter{json(it.metadata).optString("workUrl")==url||SearchRanking.canonicalKey(it.identity)==SearchRanking.canonicalKey(url)||
             it.members.any{m->SearchRanking.canonicalKey(m.url)==SearchRanking.canonicalKey(url)}}
         val chosen=when{exact.size==1->exact;exact.isEmpty()&&candidates.size==1->candidates;else->emptyList()}
@@ -542,8 +617,10 @@ internal object NexusDownloadV11Runtime {
     private fun selectExact(context:Context,work:Work,stop:()->Boolean,userInitiated:Boolean):List<Work>{
         val c=context.applicationContext;checkActive(stop)
         require(work.module!="Unassigned"){"Choose a destination module"}
+        require(!NexusDownloadPublisherAccess.blocks(work)){"This source requires payment; use another source"}
         if(work.kind=="torrent"||work.module=="Torrents")return if(work.members.isEmpty())resolveTorrent(c,work,stop,ownerSelection=true) else listOf(work)
         val retained=NexusDownloadV11Store(c).use{it.work(work.id)}
+        require(retained==null||!NexusDownloadPublisherAccess.blocks(retained)){"This source now requires payment; use another source"}
         if(retained?.module=="Unassigned"&&retained.identity==work.identity&&retained.edition==work.edition||
             work.members.isEmpty()||json(work.metadata).optBoolean("searchCandidate"))
             return acquireExact(c,json(work.metadata).optString("workUrl",work.identity),work.module,work.title,null,stop,userInitiated)
@@ -759,9 +836,9 @@ internal object NexusDownloadV11Runtime {
     }
     /** Storage decisions describe measured marginal collection cost, not
      * an imposed percentage of unrelated Library contents. A collection
-     * no costlier than a typical already retained package may be admitted
-     * comprehensively. With no history, an independently bounded single
-     * work may bootstrap using actual temporary workspace; otherwise taste
+     * within measured owner-selected retained asset cost may be admitted
+     * comprehensively. With no history, real available temporary workspace
+     * may bootstrap complete inventories; otherwise taste
      * and explicit selections decide. This is not a permanent quota. */
     private fun updateStorageDecision(c:Context,s:Source,db:NexusDownloadV11Store){
         val storageAware=s.module=="3D Assets"||db.customModules().any{it.name==s.module&&it.policy=="storage-aware"}
@@ -769,14 +846,14 @@ internal object NexusDownloadV11Runtime {
         val estimate=db.storageEstimate(s.id,s.module)
         if(!estimate.completeInventory||estimate.unknownMembers>0||estimate.uniqueMembers==0)return
         com.openlocal.office.core.FgPermanentStorage.current(c)?.browser?:return
-        val (observedPackageBytes,works)=db.observedAssetCost(s.id,s.module)
+        val (observedPackageBytes,works,explicitRetainedBytes)=db.observedAssetCost(s.id,s.module)
         val workspaceBytes=safeRoot(c).usableSpace
-        val modest=NexusAssetStoragePolicy.comprehensive(estimate.marginalKnownBytes,observedPackageBytes,works,workspaceBytes)
+        val modest=NexusAssetStoragePolicy.comprehensive(estimate.marginalKnownBytes,observedPackageBytes,explicitRetainedBytes,workspaceBytes)
         db.setStorageDecision(s.id,s.module,modest,JSONObject()
             .put("basis","verified same-module package costs and exact marginal inventory")
             .put("knownBytes",estimate.totalKnownBytes).put("marginalBytes",estimate.marginalKnownBytes)
             .put("observedMedianPackageBytes",observedPackageBytes?:JSONObject.NULL)
-            .put("temporaryWorkspaceUsableBytes",workspaceBytes).put("collectionWorks",works)
+            .put("ownerSelectedRetainedBytes",explicitRetainedBytes).put("temporaryWorkspaceUsableBytes",workspaceBytes).put("collectionWorks",works)
             .put("cloudQuotaKnown",false).toString())
     }
     private fun reclaimVerifiedStages(c:Context,module:String,stop:()->Boolean){
@@ -819,8 +896,11 @@ internal object NexusDownloadV11Runtime {
         }
     }
     private fun recordDiscovery(c:Context,s:Source,scope:Scope,query:String?,page:Page,objective:NexusDownloadV11Store.Objective?=null,generation:Long?=null){
-        val scored=page.copy(works=page.works.filter{w->objective==null||objective.action!=NexusDownloadV11SubjectPolicy.MONITOR||objectiveMatches(w,objective)}.map{w->scoreForReceivingModule(c,w,objective)})
-        val linked=if(objective!=null)scored.works.filter{objectiveAuthorizes(it,objective)}.map(Work::id).toSet()else emptySet()
+        val scored=page.copy(works=page.works.filter{w->objective==null||objective.action!=NexusDownloadV11SubjectPolicy.MONITOR||objectiveMatches(w,objective)}.map{w->
+            val observed=NexusDownloadObservedCatalogue.annotate(w)
+            if(NexusDownloadPublisherAccess.blocks(observed))observed else scoreForReceivingModule(c,observed,objective)
+        })
+        val linked=if(objective!=null)scored.works.filter{!NexusDownloadPublisherAccess.blocks(it)&&objectiveAuthorizes(it,objective)}.map(Work::id).toSet()else emptySet()
         val independent=objective
         NexusDownloadV11Store(c).use{db->
             if(objective!=null&&!db.objectiveCurrent(objective))return
@@ -959,31 +1039,39 @@ internal object NexusDownloadV11Runtime {
             }catch(e:Exception){p.edit().putLong(key,now+60_000L).apply();false}
         }
         if(objective.action=="related-discovery"&&module=="Books"){
-            val origin=NexusDownloadV11Store(c).use{it.work(objectiveMeta.optString("relatedOrigin"))}?:return false
+            val origin=NexusDownloadV11Store(c).use{db->
+                db.work(objectiveMeta.optString("relatedOrigin"))?.takeIf{db.status(it.id).state=="complete"}
+            }
+            if(origin==null){p.edit().putLong(key,now+RELEASE_POLL_MS).apply();return false}
             if(!NexusDownloadV11Store(c).use{it.objectiveCurrent(objective)})return false
             val state=NexusDownloadV11Store(c).use{db->
                 val old=db.position(probe.id,module,Scope.OBJECTIVE,objective.id)
                 if(old.complete)db.resetPosition(probe.id,module,Scope.OBJECTIVE,objective.id)else old
             }
             return try{
-                val cursor=state.cursor?.toLongOrNull()?:1L
+                val rawCursor=state.cursor?.split(':',limit=2)
+                val directions=listOf("sequel","prequel","spin-off","adaptation")
+                val direction=rawCursor?.takeIf{it.size==2}?.firstOrNull()?.toIntOrNull()?.takeIf{it in directions.indices}?:0
+                val cursor=rawCursor?.lastOrNull()?.toLongOrNull()?:1L
                 val creator=json(origin.metadata).optString("creator")
-                val query=origin.title+" "+creator+" sequel prequel spin-off adaptation"
+                val query=origin.title+" "+creator+" "+directions[direction]
                 val (targets,next)=NexusDownloadV11Specialist.discoverReverseBooks(c,origin,query,cursor,stop)
+                val continuation=if(next!=null)"$direction:$next"
+                    else if(direction<directions.lastIndex)"${direction+1}:1" else null
                 checkActive(stop)
                 NexusDownloadV11Store(c).use{db->
                     if(!db.objectiveCurrent(objective))return false
                     for(target in targets){
                         val id="related:"+digest(origin.identity+"\u0000Books\u0000"+target.relation+"\u0000"+target.address)
-                        if(db.objectives("Books").none{it.id==id})db.putObjective(NexusDownloadV11Store.Objective(
+                        db.putDerivedBookObjectiveIfAbsent(NexusDownloadV11Store.Objective(
                             id,"Books",target.title,emptyList(),"past+future","maintain",
                             JSONObject().put("relatedOrigin",origin.id).put("relatedAddress",target.address).put("relation",target.relation)
                                 .put("verifiedReverseTarget",target.evidence).toString()))
                     }
-                    db.recordPage(probe,Scope.OBJECTIVE,objective.id,Page(emptyList(),next?.toString(),next==null),state.generation,objective)
+                    db.recordPage(probe,Scope.OBJECTIVE,objective.id,Page(emptyList(),continuation,continuation==null),state.generation,objective)
                 }
-                p.edit().putLong(key,now+if(next==null)RELEASE_POLL_MS else if(next==cursor)60_000L else 0L).apply()
-                targets.isNotEmpty()||next!=null&&next!=cursor
+                p.edit().putLong(key,now+if(continuation==null)RELEASE_POLL_MS else if(next==cursor)60_000L else 0L).apply()
+                targets.isNotEmpty()||continuation!=null&&continuation!=state.cursor
             }catch(e:InterruptedException){throw e}
             catch(e:Exception){p.edit().putLong(key,now+60_000L).apply();false}
         }
@@ -1129,10 +1217,30 @@ internal object NexusDownloadV11Runtime {
                 task("maintenance","local-maintenance"){
                     reclaimVerifiedStages(c,module,stop)
                     reclaimCompletedWorkspaces(c,module,stop)
-                    if(module=="Books")NexusDownloadV11BookReplacement.recover(c,stop)
+                    var bookSweepProgress=false
+                    if(module=="Books"){
+                        NexusDownloadV11BookReplacement.recover(c,stop)
+                        val owner=com.openlocal.office.core.FgPermanentStorage.current(c)?.browser
+                        val sweep=owner?.let{"related-book-origin-sweep:"+digest(it)}
+                        if(owner!=null&&sweep!=null&&!prefs(c).getBoolean(sweep+":completed",false)){
+                            val after=prefs(c).getLong(sweep,0L)
+                            val next=NexusDownloadV11Store(c).use{db->
+                                val (cursor,origins)=db.selectedOwnedBookOrigins(after,owner)
+                                for(origin in origins){
+                                    checkActive(stop)
+                                    val id="related-discovery:"+digest(origin.identity+"\u0000"+origin.edition)
+                                    db.putDerivedBookObjectiveIfAbsent(NexusDownloadV11Store.Objective(id,"Books",origin.title,emptyList(),
+                                        "past+future","related-discovery",JSONObject().put("relatedOrigin",origin.id).toString()))
+                                }
+                                cursor
+                            }
+                            bookSweepProgress=next>after
+                            prefs(c).edit().putLong(sweep,next).putBoolean(sweep+":completed",!bookSweepProgress).apply()
+                        }
+                    }
                     NexusDownloadV11MediaReplacement.recover(c,module,stop)
                     val choices=runCatching{NexusDownloadV11Store(c).use{it.drainOwnerAcquisitionChoices(module,stop)}}.getOrDefault(false)
-                    (if(refreshed.compareAndSet(false,true))updateCataloguePreference(c,module,stop)else false)||choices
+                    (if(refreshed.compareAndSet(false,true))updateCataloguePreference(c,module,stop)else false)||choices||bookSweepProgress
                 }
                 // Maintenance will remain a candidate until it has actually
                 // entered a slot; the discovery pump parks it when complete.
@@ -1714,6 +1822,19 @@ internal object NexusDownloadV11Runtime {
                 val acquired=NexusDownloadV11Concurrency.withSpareLane(group,permits,borrow&&first.secondaryAllowed(claim.work.module)&&a!==NexusDownloadV11Torrents,stop){m->
                     checkActive(stop)
                     val output=Output(File(dir,"unmaterialized"),m.name,m.mime,m.destinationModule?:w.module,listOf(m.id),m.relativePath)
+                    fun assembled(hash:String,bytes:Long):NexusDownloadV11Store.Published?{
+                        if((m.destinationModule?:w.module)!="Hentai"||!m.mime.startsWith("video/")||
+                            claim.referenceOnly||claim.controlOnly)return null
+                        val account=com.openlocal.office.core.FgPermanentStorage.current(c)?.browser?:return null
+                        val previous=store.assembledEpisode(account,hash,bytes,m.id)?:return null
+                        return previous.takeIf{publish().verify(c,it.receipt,stop)}
+                    }
+                    val incorporated=store.knownOriginal(claim,m.id)?.let{assembled(it.first,it.second)}
+                    if(incorporated!=null){
+                        val source=checkNotNull(store.knownOriginal(claim,m.id))
+                        store.observeOriginal(claim,m.id,source.first,source.second)
+                        return@withSpareLane MemberIntake(m,null,null,incorporated)
+                    }
                     val resource=NexusDownloadV11SharedResource.proof(w,m)?.let{proof->
                         val account=com.openlocal.office.core.FgPermanentStorage.current(c)?.browser
                         if(account==null)null else NexusDownloadV11SharedResource.candidates(store,account,proof)
@@ -1751,7 +1872,9 @@ internal object NexusDownloadV11Runtime {
                         if(leaf!=null) MemberIntake(m,null,null,null,leaf)
                         else{
                             val (file,sha)=staged(c,claim,m,groupDir,store,a,bookSeals,stop)
-                            MemberIntake(m,file,sha,null)
+                            val incorporatedAfterRead=assembled(sha,file.length())
+                            if(incorporatedAfterRead!=null)MemberIntake(m,null,null,incorporatedAfterRead)
+                            else MemberIntake(m,file,sha,null)
                         }
                     }
                 }
@@ -1855,9 +1978,8 @@ internal object NexusDownloadV11Runtime {
             val full=store.finish(claim)
             if(full&&w.module=="Books"&&!claim.referenceOnly&&!claim.controlOnly){
                 val relatedSearchId="related-discovery:"+digest(w.identity+"\u0000"+w.edition)
-                if(store.objectives("Books").none{it.id==relatedSearchId})
-                    store.putObjective(NexusDownloadV11Store.Objective(relatedSearchId,"Books",w.title,emptyList(),
-                        "past+future","related-discovery",JSONObject().put("relatedOrigin",w.id).toString()))
+                store.putDerivedBookObjectiveIfAbsent(NexusDownloadV11Store.Objective(relatedSearchId,"Books",w.title,emptyList(),
+                    "past+future","related-discovery",JSONObject().put("relatedOrigin",w.id).toString()))
                 for(target in NexusDownloadV11Specialist.relatedTargets(w)){
                     val id="related:"+digest(w.identity+"\u0000"+target.module+"\u0000"+target.relation+"\u0000"+target.address)
                     if(store.objectives(target.module).none{it.id==id}){

@@ -9,6 +9,8 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.asterion.videoflow.NetworkRoute
 import com.azrael.galleryflow.AdaptiveCatalogueResources
 import com.azrael.galleryflow.AdaptiveProviderUrl
@@ -26,8 +28,9 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
-/** Read-only observation of a positively selected, already connected
- * publisher page. This is not a player automation, verification solver,
+/** Read-only observation of a positively selected publisher page, with an
+ * isolated anonymous browser profile unless the owner explicitly connected
+ * the publisher account. This is not a player automation, verification solver,
  * generic URL proxy, or new acquisition system. Only inert DOM evidence
  * enters the same catalogue adapter. */
 internal object NexusDownloadV11Rendered {
@@ -275,7 +278,7 @@ internal object NexusDownloadV11Rendered {
         val result=observePage(context,publisher,spec.page,stop,{doc->NexusDownloadV11BrowserBlob.observe(doc).count{it.spec==spec}==1},null){
             doc,evaluate,live->NexusDownloadV11BrowserBlob.consumeLive(spec,doc,part,stop,evaluate,live)
         }
-        if(result==null)throw IOException("Selected browser attachment has no connected publisher session")
+        if(result==null)throw IOException("Selected browser attachment has no usable authorized browser context")
     }
     private fun observePage(context:Context,publisher:String,address:String,stop:()->Boolean,ready:(Document)->Boolean,
                             observeViewport:((Document,Viewport?)->Boolean)?,
@@ -285,8 +288,16 @@ internal object NexusDownloadV11Rendered {
                             consumeBlob:((Document,(String)->Any?,()->Unit)->Unit)?=null):Document?{
         active(stop)
         val app=context.applicationContext
-        if(!AdaptiveProviderUrl.samePublisher(publisher,address)||!SiteSession.bound(app,address)||
-            SiteSession.explicitlyDisconnected(app,address))return null
+        if(!AdaptiveProviderUrl.samePublisher(publisher,address)||SiteSession.explicitlyDisconnected(app,address))return null
+        val connected=SiteSession.bound(app,address)
+        // The default WebView profile holds owner-connected accounts. Never
+        // open a public discovery page in that profile merely because a
+        // site requires JavaScript. Reuse one non-owner browsing profile
+        // for anonymous publisher state, not one persistent profile per page.
+        val isolated=WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+        if(!connected&&(!isolated||!SiteSession.mayUseAnonymousDirect(app,address)))return null
+        fun sessionCurrent()=if(connected)SiteSession.bound(app,address)&&!SiteSession.explicitlyDisconnected(app,address)
+            else SiteSession.mayUseAnonymousDirect(app,address)
         // Ordinary V11 agents operate in the owner process. Never silently
         // open a separate cookie jar or hand an uncancellable Binder request
         // to an unrelated process.
@@ -303,6 +314,7 @@ internal object NexusDownloadV11Rendered {
             if(!AdaptiveProviderUrl.sameProvider(publisher,target.toString()))return false
             return runCatching{
                 route.checkCurrent();route.requireSameRoute(target.toString())
+                if(!sessionCurrent())return@runCatching false
                 if(target.host !in verifiedHosts){
                     val ips=network.getAllByName(target.host)
                     if(ips.isEmpty()||ips.any{!AdaptiveProviderUrl.isPublicAddress(it)})return@runCatching false
@@ -322,6 +334,10 @@ internal object NexusDownloadV11Rendered {
             if(done.count==0L)return@post
             try{
                 val browser=WebView(app);view.set(browser)
+                if(!connected){
+                    // Must precede even settings and WebViewClient assignment.
+                    WebViewCompat.setProfile(browser,"nexus-download-public")
+                }
                 browser.settings.javaScriptEnabled=true
                 browser.settings.domStorageEnabled=true
                 browser.settings.mediaPlaybackRequiresUserGesture=true
@@ -340,7 +356,8 @@ internal object NexusDownloadV11Rendered {
                         browser.layout(0,0,metrics.widthPixels,metrics.heightPixels)
                     }
                 }
-                CookieManager.getInstance().setAcceptThirdPartyCookies(browser,false)
+                val cookies=if(connected)CookieManager.getInstance() else WebViewCompat.getProfile(browser).cookieManager
+                cookies.setAcceptThirdPartyCookies(browser,false)
                 browser.webViewClient=object:WebViewClient(){
                     override fun onPageFinished(v:WebView,url:String){
                         if(!AdaptiveProviderUrl.sameSelection(address,url)){fail("Publisher redirected to another page");return}
@@ -387,6 +404,8 @@ internal object NexusDownloadV11Rendered {
         fun requireLive(){
             active(stop)
             if(done.count==0L)throw IOException(failure.get()?:"Publisher observation ended")
+            route.checkCurrent()
+            if(!sessionCurrent())throw IOException("Publisher session changed during observation")
         }
         fun evaluate(script:String):Any?{
             requireLive()
@@ -460,13 +479,13 @@ internal object NexusDownloadV11Rendered {
                     val seal=digest.digest().joinToString(""){"%02x".format(it)}
                     if(previousDigest==seal&&previous!=null){
                         requireLive();route.checkCurrent()
-                        if(!SiteSession.bound(app,address)||SiteSession.explicitlyDisconnected(app,address))
-                            throw IOException("Publisher session was disconnected during catalogue observation")
+                        if(!sessionCurrent())
+                            throw IOException("Publisher session changed during catalogue observation")
                         if(consumeBlob!=null){
                             fun bound(){
                                 requireLive();route.checkCurrent();route.requireSameRoute(address)
-                                if(!SiteSession.bound(app,address)||SiteSession.explicitlyDisconnected(app,address))
-                                    throw IOException("Selected publisher session was disconnected during original transfer")
+                                if(!sessionCurrent())
+                                    throw IOException("Selected publisher session changed during original transfer")
                             }
                             consumeBlob(checkNotNull(previous),::evaluate,::bound)
                             bound();return previous

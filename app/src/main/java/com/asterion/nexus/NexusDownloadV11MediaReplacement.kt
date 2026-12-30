@@ -62,8 +62,15 @@ internal object NexusDownloadV11MediaReplacement {
         require(sha.matches(Regex("[0-9a-f]{64}"))&&output.file.length()>0)
         val meta=JSONObject(output.metadata).put("mediaEditionCandidate",true).put("mediaSingleWork",w.members.size==1)
             .put("mediaSource",w.sourceId).put("mediaWork",w.id).put("mediaIdentity",w.identity).put("mediaEdition",w.edition)
-        val prior=store.mediaPredecessors(w,member.id).filter{it.receipt.sha256!=sha&&
-            (!(raster||audio||packetAudio)||(JSONObject(it.metadata).optString("mediaPredecessorWork",w.id)==w.id&&it.memberIds==listOf(member.id)))}
+        val prior=store.mediaPredecessors(w,member.id).filter{it.receipt.sha256!=sha}.filter{candidate->
+            if(video)true else {
+                val previous=JSONObject(candidate.metadata).optString("mediaPredecessorWork",w.id)
+                if(previous==w.id)candidate.memberIds==listOf(member.id)
+                else !ugoira&&store.work(previous)?.let{priorWork->
+                    store.comparablePublisherNonvideo(priorWork,w)&&candidate.memberIds==listOf(priorWork.members.single().id)
+                }==true
+            }
+        }
         if(prior.isEmpty())return output.copy(metadata=meta.toString())
         val extension=when{raster->when(output.mime){"image/webp"->"webp";"image/jpeg"->"jpg";"image/gif"->"gif";"image/apng"->"apng";"application/zip"->"ugoira.zip";else->"png"};audio->"flac";packetAudio->"m4a";else->"mp4"}
         val stem=if(ugoira)output.name.dropLast(".ugoira.zip".length)else output.name.substringBeforeLast('.')
@@ -77,17 +84,18 @@ internal object NexusDownloadV11MediaReplacement {
             if(pm.optString("mediaWork",w.id)!=w.id||pm.optString("mediaIdentity",w.identity)!=w.identity||pm.optString("mediaEdition",w.edition)!=w.edition||pm.optString("mediaSource",w.sourceId)!=w.sourceId)return prepared
         }else{
             val priorWork=store.work(oldWork)?:return prepared
-            if(!store.comparablePublisherMedia(priorWork,w)||priorWork.members.single().id!=oldMember)return prepared
+            if(!(if(video)store.comparablePublisherMedia(priorWork,w) else store.comparablePublisherNonvideo(priorWork,w))||priorWork.members.single().id!=oldMember)return prepared
         }
         val wavePrior=audio&&old.receipt.path.endsWith(".wav",true)
         val priorMime=if(ugoira&&old.receipt.path.endsWith(".ugoira.zip",true))"application/zip"else rasterMime(old.receipt.path)
         val pngWebp=raster&&priorMime=="image/png"&&output.mime=="image/webp"
         val pngPng=raster&&priorMime=="image/png"&&output.mime=="image/png"
         val decodedRaster=raster&&NexusDecodedRasterEditionEvidence.supported(priorMime,output.mime)
+        val decodedSpatial=raster&&!ugoira&&!gif&&NexusDecodedRasterEditionEvidence.spatialSupported(priorMime,output.mime)
         val gifPair=gif&&priorMime=="image/gif"
         val ugoiraPair=ugoira&&priorMime=="application/zip"
         val apngPair=apng&&priorMime in setOf("image/png","image/apng")
-        if(raster&&!pngWebp&&!pngPng&&!decodedRaster&&!gifPair&&!ugoiraPair&&!apngPair)return prepared.copy(metadata=meta.put("mediaEditionHold","No admitted exact raster predecessor container").toString())
+        if(raster&&!pngWebp&&!pngPng&&!decodedRaster&&!decodedSpatial&&!gifPair&&!ugoiraPair&&!apngPair)return prepared.copy(metadata=meta.put("mediaEditionHold","No admitted exact raster predecessor container").toString())
         if(!raster&&!wavePrior&&!old.receipt.path.endsWith("."+extension,true))return prepared.copy(metadata=meta.put("mediaEditionHold","Unsupported predecessor container for exact track proof").toString())
         val key=digest(w.id+"\n"+member.id+"\n"+w.edition+"\n"+sha)
         fun bound()=prepared.copy(metadata=meta.put("mediaEarlierSha",old.receipt.sha256).put("mediaEarlierWork",oldWork).put("mediaEarlierMember",oldMember).put("mediaReplacementJournal",key).toString())
@@ -96,10 +104,10 @@ internal object NexusDownloadV11MediaReplacement {
         try{
             active(stop)
             if(raster){
-                // The exact same canonical source member and edition must
-                // still own this original. No new edition identity is guessed.
-                if(oldWork!=w.id||oldMember!=member.id)return prepared
-                if((pngWebp||decodedRaster||gifPair||ugoiraPair)&&output.file.length()>=old.receipt.bytes)return prepared.copy(metadata=meta.put("mediaEditionHold","No possible exact storage improvement").toString())
+                // Same member or independently witnessed publisher route;
+                // full decoded/metadata proof below remains mandatory.
+                if(ugoira&&(oldWork!=w.id||oldMember!=member.id))return prepared
+                if((pngWebp||decodedRaster||gifPair||ugoiraPair)&&!decodedSpatial&&output.file.length()>=old.receipt.bytes)return prepared.copy(metadata=meta.put("mediaEditionHold","No possible exact storage improvement").toString())
                 NexusDownloadV11Publication.restore(c,old.receipt,file,stop)
                 if(ugoiraPair){
                     val candidate=NexusUgoiraEditionEvidence.improvement(file,output.file,member.metadata,member.bytes,member.sha256,stop)
@@ -138,7 +146,7 @@ internal object NexusDownloadV11MediaReplacement {
                         return prepared.copy(metadata=meta.put("mediaEditionHold","GIF animated viewer reopening unavailable").toString())
                     candidate
                 }else null
-                val proof=(when{
+                val ordinaryProof=when{
                     apngProof!=null->NexusPngEditionEvidence.Proof(NexusApngEditionEvidence.METHOD,apngProof.width,apngProof.height,
                         apngProof.width,apngProof.height,apngProof.digest)
                     gifProof!=null->NexusPngEditionEvidence.Proof(NexusGifEditionEvidence.METHOD,gifProof.width,gifProof.height,
@@ -146,7 +154,13 @@ internal object NexusDownloadV11MediaReplacement {
                     pngWebp->NexusPngEditionEvidence.webpImprovement(file,output.file,stop)
                     pngPng->NexusPngEditionEvidence.improvement(file,output.file,stop)
                     else->NexusDecodedRasterEditionEvidence.improvement(file,priorMime,output.file,output.mime,stop)
-                })
+                }
+                // Keep the existing PNG bounded streaming proof first. The
+                // additional decoded route is needed only for a still whose
+                // old/new containers lack that native agreement mechanism.
+                val spatialProof=if(ordinaryProof==null&&decodedSpatial&&apngProof==null&&gifProof==null)
+                    NexusDecodedRasterEditionEvidence.spatialImprovement(file,priorMime,output.file,output.mime,stop) else null
+                val proof=ordinaryProof?:spatialProof?.raster
                     ?:return prepared.copy(metadata=meta.put("mediaEditionHold","No exact metadata-preserving raster improvement").toString())
                 val row=JSONObject().put("state","prepared").put("module",w.module).put("work",w.id).put("member",member.id).put("source",w.sourceId)
                     .put("identity",w.identity).put("edition",w.edition).put("oldWork",oldWork).put("oldMember",oldMember)
@@ -155,6 +169,7 @@ internal object NexusDownloadV11MediaReplacement {
                     .put("priorMime",priorMime).put("nextMime",output.mime)
                     .put("priorWidth",proof.priorWidth).put("priorHeight",proof.priorHeight)
                     .put("nextWidth",proof.nextWidth).put("nextHeight",proof.nextHeight).put("metadataProof",proof.metadata)
+                if(spatialProof!=null)row.put("spatialDetailBlocks",spatialProof.detailBlocks).put("opaqueSrgbSpatial",true)
                 if(apngProof!=null)row.put("apngFrames",apngProof.frames).put("apngPlays",apngProof.plays).put("apngReopened",true)
                 if(gifProof!=null)row.put("gifFrames",gifProof.frames).put("gifDeclaredDelayCentiseconds",gifProof.delayCentiseconds)
                     .put("gifAnimatedReopened",true)
@@ -165,8 +180,8 @@ internal object NexusDownloadV11MediaReplacement {
                 // source member/edition, never a title/artist similarity or
                 // another track in the same album. Avoid restoring a prior
                 // recording when there is no possible storage improvement.
-                if(oldWork!=w.id||oldMember!=member.id||output.file.length()>=old.receipt.bytes)
-                    return prepared.copy(metadata=meta.put("mediaEditionHold","No exact same-member lossless storage improvement").toString())
+                if(output.file.length()>=old.receipt.bytes)
+                    return prepared.copy(metadata=meta.put("mediaEditionHold","No exact recording lossless storage improvement").toString())
                 NexusDownloadV11Publication.restore(c,old.receipt,file,stop)
                 val proof=(if(wavePrior)NexusFlacEditionEvidence.waveImprovement(file,output.file,stop)
                     else NexusFlacEditionEvidence.improvement(file,output.file,stop))
@@ -182,8 +197,8 @@ internal object NexusDownloadV11MediaReplacement {
             if(packetAudio){
                 // Unlike video publisher-version comparison, a recording
                 // must be the exact same canonical source member and edition.
-                if(oldWork!=w.id||oldMember!=member.id||output.file.length()>=old.receipt.bytes)
-                    return prepared.copy(metadata=meta.put("mediaEditionHold","No exact same-member smaller audio container").toString())
+                if(output.file.length()>=old.receipt.bytes)
+                    return prepared.copy(metadata=meta.put("mediaEditionHold","No exact smaller audio container").toString())
                 val next=NexusDownloadV11MediaEvidence.inspectAudioContainer(output.file,stop)
                 if(next.tracks.isEmpty()||next.tracks.any{it.handler!="soun"||!it.mime.startsWith("audio/")})
                     return prepared.copy(metadata=meta.put("mediaEditionHold","Audio container contains unqualified non-audio tracks").toString())
@@ -259,6 +274,16 @@ internal object NexusDownloadV11MediaReplacement {
                 proof.optInt("nextWidth")%proof.optInt("priorWidth")!=0||proof.optInt("nextHeight")%proof.optInt("priorHeight")!=0||
                 proof.optInt("nextWidth")/proof.optInt("priorWidth")!=proof.optInt("nextHeight")/proof.optInt("priorHeight"))return
         }
+        // Crash recovery revalidates the currently retained publisher
+        // witness for any nonvideo cross-route proof before new retirement.
+        // Same-member proof needs no publisher locator. The Store separately
+        // fences complete current old/new binding and reservation identities.
+        val oldWorkId=j.optString("oldWork",work);val oldMemberId=j.optString("oldMember",member)
+        val exactNonvideoLineage=if(oldWorkId==work)oldMemberId==member else {
+            val previous=store.work(oldWorkId);val replacement=store.work(work)
+            previous!=null&&replacement!=null&&store.comparablePublisherNonvideo(previous,replacement)&&
+                previous.members.single().id==oldMemberId&&replacement.members.single().id==member
+        }
         val owner=FgPermanentStorage.current(c)?.takeUnless{it.paused||it.expired}?:return
         require(owner.browser==old.account&&next.account==old.account&&old.remoteId!=next.remoteId)
         val cloud=FgTeraboxClient.forScope(c,old.account);val reg=NexusRegistry(c)
@@ -321,7 +346,7 @@ internal object NexusDownloadV11MediaReplacement {
                     NexusSubtitleGroupOrganization.conflicts(c,next.account,next.path,next.remoteId))return@withFolderLocks
                 val exactPacketAudio=j.optBoolean("packetAudio")&&module=="Audio"&&old.bytes>next.bytes&&
                     j.optString("method")=="same-member-exact-audio-packets-smaller-mp4-container/1"&&
-                    j.optString("oldWork")==work&&j.optString("oldMember")==member&&
+                    exactNonvideoLineage&&
                     j.optJSONObject("priorEvidence")?.toString()==j.optJSONObject("nextEvidence")?.toString()&&
                     j.optJSONObject("priorEvidence")?.optJSONArray("tracks")?.let{tracks->
                         tracks.length()>0&&(0 until tracks.length()).all{i->
@@ -329,22 +354,31 @@ internal object NexusDownloadV11MediaReplacement {
                             track!=null&&track.optString("handler")=="soun"&&track.optString("mime").startsWith("audio/")
                         }
                     }==true
+                if((j.optBoolean("raster")||j.has("losslessAudio")||j.optBoolean("packetAudio"))&&!exactNonvideoLineage)return@withFolderLocks
                 if(j.optBoolean("packetAudio")&&!exactPacketAudio)return@withFolderLocks
                 val exactDecodedRaster=j.optBoolean("raster")&&j.optString("method")==NexusDecodedRasterEditionEvidence.METHOD&&
-                    j.optString("oldWork")==work&&j.optString("oldMember")==member&&
+                    exactNonvideoLineage&&
                     j.optInt("priorWidth")>0&&j.optInt("priorHeight")>0&&
                     j.optInt("priorWidth")==j.optInt("nextWidth")&&j.optInt("priorHeight")==j.optInt("nextHeight")&&
                     j.optString("metadataProof").matches(Regex("[0-9a-f]{64}"))&&next.bytes<old.bytes&&
                     NexusDecodedRasterEditionEvidence.supported(j.optString("priorMime"),j.optString("nextMime"))
                 if(j.optString("method")==NexusDecodedRasterEditionEvidence.METHOD&&!exactDecodedRaster)return@withFolderLocks
+                val spatialScale=NexusRasterSpatialReducer.scale(j.optInt("priorWidth"),j.optInt("priorHeight"),j.optInt("nextWidth"),j.optInt("nextHeight"))
+                val exactDecodedSpatial=j.optBoolean("raster")&&j.optString("method")==NexusDecodedRasterEditionEvidence.SPATIAL_METHOD&&
+                    exactNonvideoLineage&&spatialScale!=null&&j.optBoolean("opaqueSrgbSpatial")&&
+                    j.optLong("spatialDetailBlocks")>=minOf(2L,j.optInt("priorWidth").toLong()*j.optInt("priorHeight"))&&
+                    j.optLong("spatialDetailBlocks")<=j.optInt("priorWidth").toLong()*j.optInt("priorHeight")&&
+                    j.optString("metadataProof").matches(Regex("[0-9a-f]{64}"))&&
+                    NexusDecodedRasterEditionEvidence.spatialSupported(j.optString("priorMime"),j.optString("nextMime"))
+                if(j.optString("method")==NexusDecodedRasterEditionEvidence.SPATIAL_METHOD&&!exactDecodedSpatial)return@withFolderLocks
                 val exactGif=j.optBoolean("raster")&&j.optString("method")==NexusGifEditionEvidence.METHOD&&
-                    j.optString("oldWork")==work&&j.optString("oldMember")==member&&j.optString("priorMime")=="image/gif"&&j.optString("nextMime")=="image/gif"&&
+                    exactNonvideoLineage&&j.optString("priorMime")=="image/gif"&&j.optString("nextMime")=="image/gif"&&
                     j.optInt("priorWidth")>0&&j.optInt("priorHeight")>0&&j.optInt("priorWidth")==j.optInt("nextWidth")&&j.optInt("priorHeight")==j.optInt("nextHeight")&&
                     j.optLong("gifFrames")>=2L&&j.optLong("gifDeclaredDelayCentiseconds",-1)>=0&&j.optBoolean("gifAnimatedReopened")&&
                     j.optString("metadataProof").matches(Regex("[0-9a-f]{64}"))&&next.bytes<old.bytes
                 if(j.optString("method")==NexusGifEditionEvidence.METHOD&&!exactGif)return@withFolderLocks
                 val exactApng=j.optBoolean("raster")&&j.optString("method")==NexusApngEditionEvidence.METHOD&&
-                    j.optString("oldWork")==work&&j.optString("oldMember")==member&&
+                    exactNonvideoLineage&&
                     j.optString("priorMime") in setOf("image/png","image/apng")&&j.optString("nextMime") in setOf("image/png","image/apng")&&
                     j.optInt("priorWidth")>0&&j.optInt("priorHeight")>0&&j.optInt("priorWidth")==j.optInt("nextWidth")&&j.optInt("priorHeight")==j.optInt("nextHeight")&&
                     j.optLong("apngFrames")>=2L&&j.optLong("apngPlays",-1)>=0&&j.optBoolean("apngReopened")&&
@@ -364,7 +398,7 @@ internal object NexusDownloadV11MediaReplacement {
                     j.optString("method")=="png-webp-exact-opaque-lossless-smaller-storage/1"&&
                         j.optInt("priorWidth")==j.optInt("nextWidth")&&j.optInt("priorHeight")==j.optInt("nextHeight")&&
                         j.optString("metadataProof").matches(Regex("[0-9a-f]{64}"))&&next.bytes<old.bytes,
-                    exactDecodedRaster,j.optString("priorMime"),j.optString("nextMime"),exactGif,exactUgoira,exactApng)
+                    exactDecodedRaster,j.optString("priorMime"),j.optString("nextMime"),exactGif,exactUgoira,exactApng,exactDecodedSpatial)
                     else reg.preserveMediaEditionState(old.account,old.remoteId,next.remoteId,old.sha256,next.sha256,revision,newPin.qualifiedRevision(),j.getLong("durationUs"),key,
                         j.has("losslessAudio"),j.optString("method")=="same-member-exact-wav-flac-pcm-and-metadata-smaller-original/1"&&
                             j.optJSONObject("losslessAudio")?.optString("priorContainer")=="wav",exactPacketAudio)

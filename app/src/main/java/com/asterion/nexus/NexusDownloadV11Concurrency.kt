@@ -281,6 +281,18 @@ internal object NexusDownloadV11Concurrency {
             return false
         }
     }
+    // Module admission must outlive the actual child operations rather
+    // than only their cancelled Futures. Android/process interruption can
+    // cancel I/O, but a worker still sealing private state must first settle.
+    internal fun stopAndSettle(pool:java.util.concurrent.ExecutorService){
+        var interrupted=Thread.interrupted()
+        pool.shutdownNow()
+        while(!pool.isTerminated){
+            try{pool.awaitTermination(250L,TimeUnit.MILLISECONDS)}
+            catch(_:InterruptedException){interrupted=true}
+        }
+        if(interrupted)Thread.currentThread().interrupt()
+    }
     fun runAgent(module:String,discover:()->Unit,lane:(Int)->Unit){
         val pool=Executors.newFixedThreadPool(3){r->Thread(r,"nexus-v11-$module").apply{isDaemon=true}}
         try{
@@ -297,6 +309,6 @@ internal object NexusDownloadV11Concurrency {
             // Surface failure only after other independent paths settled.
             // A swallowed worker exception is not evidence of completion.
             failure?.let{throw it}
-        }finally{pool.shutdownNow()}
+        }finally{stopAndSettle(pool)}
     }
 }

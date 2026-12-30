@@ -13,7 +13,15 @@ internal object NexusDownloadV11BookLanguage {
     private const val editionSchema="nexus.book-edition-language/1"
     fun language(raw:String?):String?{
         val value=raw?.trim()?.lowercase(java.util.Locale.ROOT)?.takeIf{it.isNotBlank()}?:return null
-        if(value in setOf("english","eng"))return "en"
+        // Actual publisher language fields frequently contain full names
+        // rather than ISO codes. Treat these explicit declarations exactly
+        // as their equivalent codes, never infer from the website UI.
+        when(value){
+            "english","eng","英語","영어","英语"->return "en"
+            "japanese","日本語","日语","일본어"->return "ja"
+            "korean","한국어","조선말","韓国語","韩语","韓語"->return "ko"
+            "chinese","simplified chinese","traditional chinese","mandarin","中文","漢語","汉语","简体中文","簡體中文","繁体中文","繁體中文","中国語","중국어"->return "zh"
+        }
         if(!value.matches(Regex("[a-z]{2,3}(-[a-z0-9]{2,8})*")))return null
         return value.substringBefore('-').let{when(it){"eng"->"en";"jpn"->"ja";"zho","chi"->"zh";"kor"->"ko";"fra","fre"->"fr";"deu","ger"->"de";"spa"->"es";"por"->"pt";"rus"->"ru";"und","mul","zxx","mis"->null;else->it}}
     }

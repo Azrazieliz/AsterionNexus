@@ -48,4 +48,17 @@ internal object NexusDownloadSearchRelevance {
         correspondence(query,listOf(title,description.orEmpty(),urlEvidence(url)))
     fun work(query:String,title:String,fields:Iterable<String>,url:String):Int=
         maxOf(correspondence(query,listOf(title)+fields),correspondence(query,listOf(urlEvidence(url)))/2)
+    /** Only lexical forms of the same requested spelling. No speculative
+     * unrelated interests or fixed per-site name lists. */
+    fun normalizedVariants(query:String):List<String>{
+        val n=normalize(query).trim()
+        return listOf(n,tokens(query).joinToString(" "),compact(query))
+            .filter{it.isNotBlank()&&it!=query.trim()}.distinct()
+    }
+    /** Aliases must be attached to a single selected publisher identity.
+     * A matched title or tag does not authorize exploring an unrelated
+     * creator simply because both appear on the same work. */
+    fun qualifiedAliasVariants(query:String,groups:List<List<String>>):List<String> =
+        groups.filter{correspondence(query,it)>0}.flatten().map(String::trim)
+            .filter{it.isNotBlank()&&it!=query.trim()}.distinct()
 }

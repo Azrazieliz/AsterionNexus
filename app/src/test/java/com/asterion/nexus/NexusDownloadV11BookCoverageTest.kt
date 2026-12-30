@@ -178,4 +178,39 @@ class NexusDownloadV11BookCoverageTest{
             JSONArray().put(claim(false).put("url","https://different.example/title")))))
         assertFalse(NexusDownloadV11Specialist.matchingEnglishVariant(a,JSONObject(claim.toString()).put("bookEdition","different"),b))
     }
+    @Test fun explicitNaturalLanguageDeclarationsRemainDistinctFromUnknown(){
+        assertEquals("ja",NexusDownloadV11BookLanguage.language("Japanese"))
+        assertEquals("ko",NexusDownloadV11BookLanguage.language("한국어"))
+        assertEquals("zh",NexusDownloadV11BookLanguage.language("繁體中文"))
+        assertEquals("en",NexusDownloadV11BookLanguage.language("English"))
+        assertNull(NexusDownloadV11BookLanguage.language("unknown"))
+        assertNull(NexusDownloadV11BookLanguage.language("mixed"))
+    }
+    @Test fun selectedBookEvidenceExcludesUnrelatedRecommendationMetadata(){
+        val doc=org.jsoup.Jsoup.parse("""<main data-work-url="/title" data-original-title="原題"
+            data-book-title="Original" data-author="Writer"></main>
+            <aside class="recommendations" data-work-url="/title" data-original-title="False title" data-author="Wrong"></aside>""",originalUrl)
+        val actual=JSONObject().put("@type","Book").put("url",originalUrl).put("name","Original")
+            .put("author",JSONObject().put("name","Writer")).put("inLanguage","Japanese")
+            .put("originalLanguage","日本語").put("isOriginalWork",true)
+        val recommendation=JSONObject().put("@type","Book").put("url","https://original.example/other")
+            .put("name","Other").put("author","Wrong")
+        val evidence=checkNotNull(NexusDownloadV11BookOrigin.identityEvidence(doc,listOf(actual,recommendation)))
+        assertEquals(listOf("Writer"),(0 until evidence.getJSONArray("authors").length()).map(evidence.getJSONArray("authors")::getString))
+        assertEquals(listOf("原題"),(0 until evidence.getJSONArray("originalTitles").length()).map(evidence.getJSONArray("originalTitles")::getString))
+        assertEquals("publisher-original-nonenglish",NexusDownloadV11BookOrigin.evidence(doc,listOf(actual,recommendation))?.getString("state"))
+    }
+    @Test fun englishFirstWaitsOnlyForAdvancingIndependentSearch(){
+        val queries=listOf("Original-script title","Alternate title")
+        assertTrue(NexusDownloadV11BookOrigin.searchCoverage(queries,emptySet(),queries[0],false,1,51)
+            .getBoolean("advancingEnglishDiscovery"))
+        val firstDone=NexusDownloadV11BookOrigin.searchCoverage(queries,emptySet(),queries[0],true,51,null)
+        assertTrue(firstDone.getBoolean("advancingEnglishDiscovery"))
+        assertFalse(firstDone.getBoolean("allPublicQueriesCovered"))
+        val done=NexusDownloadV11BookOrigin.searchCoverage(queries,setOf(queries[0]),queries[1],true,1,null)
+        assertTrue(done.getBoolean("allPublicQueriesCovered"))
+        assertFalse(done.getBoolean("advancingEnglishDiscovery"))
+        assertFalse(NexusDownloadV11BookOrigin.searchCoverage(queries,emptySet(),queries[0],false,1,1)
+            .getBoolean("advancingEnglishDiscovery"))
+    }
 }

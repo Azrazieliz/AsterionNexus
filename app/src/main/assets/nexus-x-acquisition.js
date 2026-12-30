@@ -78,7 +78,7 @@
   }
   function unwrap(raw){return raw?.tweet||raw}
   function tweetId(raw){const t=unwrap(raw);return String(t?.rest_id||t?.legacy?.id_str||"")}
-  function unpack(raw,out,allIds,promoted){
+  function unpack(raw,out,allIds,replyIds,promoted){
     const stack=[{raw,via:null,role:"entry",promoted:Boolean(promoted)}],visited=new WeakSet();
     while(stack.length){
       const node=stack.pop(),tweet=unwrap(node.raw);
@@ -95,6 +95,10 @@
       if(retweeted)stack.push({raw:retweeted,via:decimal(id)?id:node.via,role:"repost",promoted:node.promoted});
       if(!decimal(id)||!decimal(authorId))continue;
       allIds.add(id);
+      // A reply may be text-only. Preserve its referenced parent as
+      // internal discovery evidence, not as a Library object.
+      const reply=String(legacy.in_reply_to_status_id_str||"");
+      if(decimal(reply)&&reply!==id)replyIds.add(reply);
       let members=normalizeMedia(legacy);
       // A repeated wrapper media identity from the observed retweet source
       // is attribution to that original. Keep any genuine additional
@@ -146,7 +150,7 @@
     }
     const instructions=t?.instructions||t?.timeline?.instructions;
     if(!Array.isArray(instructions))throw Error("Actual X timeline structure unavailable");
-    const items=new Map(),allIds=new Set();
+    const items=new Map(),allIds=new Set(),replyIds=new Set();
     let bottom=null,terminal=false,observed=false;
     const entry=(e,top)=>{
       if(!e)return;const content=e.content||e.item||e;
@@ -159,7 +163,7 @@
         return;
       }
       const item=content.itemContent||content.item?.itemContent;
-      if(item?.tweet_results?.result){unpack(item.tweet_results.result,items,allIds,item.promotedMetadata!=null);observed=true;}
+      if(item?.tweet_results?.result){unpack(item.tweet_results.result,items,allIds,replyIds,item.promotedMetadata!=null);observed=true;}
       if(Array.isArray(content.items))content.items.forEach(x=>entry(x,false));
     };
     for(const instruction of instructions){
@@ -180,7 +184,7 @@
     if(bottom===null&&!terminal)throw Error("X timeline continuation unavailable");
     return {kind:desc.kind,cursor:desc.cursor,query:desc.variables.rawQuery||"",subject:subject||"",
       owner:desc.profile||profile(),selection:desc.selection,posts:Array.from(items.values()),
-      postIds:Array.from(allIds),next:bottom||"",terminal:terminal||bottom===""};
+      postIds:Array.from(allIds),relatedPostIds:Array.from(replyIds).filter(id=>!allIds.has(id)),next:bottom||"",terminal:terminal||bottom===""};
   }
   function received(desc,status,body){
     if(selection(desc.kind,desc.variables)!==desc.selection)return;
