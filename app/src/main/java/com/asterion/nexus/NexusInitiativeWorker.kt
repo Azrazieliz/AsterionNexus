@@ -75,6 +75,12 @@ internal class NexusInitiativeWorker(c:Context,p:WorkerParameters):Worker(c,p){
             }
             val journal=journal(c)
             val started=SystemClock.elapsedRealtime()
+            if(lane=="improvement"&&autonomous){
+                // Re-arm the independently scoped E08 curricula once per
+                // idle activation. They preserve their durable frontiers.
+                independent(signal){NexusE08VisualTraining.automatic(c,signal);false}
+                independent(signal){NexusE08LibraryTraining.automatic(c,signal);false}
+            }
             // End an activation between producer-owned durable boundaries. A
             // system stop is passed into the current slice; time slicing does
             // not intentionally cancel an indivisible operation before commit.

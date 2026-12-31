@@ -2262,59 +2262,111 @@ object StandaloneRuntime {
     fun trainE08RawSlice(afterOrder:Long,afterId:Int,account:String?,signal:android.os.CancellationSignal,
                          known:(Int,NexusRatingSource)->Boolean,
                          resume:(NexusRatingSource,()->Unit)->E08RawDisposition?,
+                         scopeKey:String=account.orEmpty(),
+                         afterSourceChange:Long=0L,
+                         activeImage:Int?=null,
+                         canDefer:(Int,NexusRatingSource)->Boolean={_,_->true},
+                         releasePointer:(Int)->Unit={},
                          acquire:(E08RawOriginal,()->Unit)->E08RawDisposition):E08LearningSlice{
         ensureInitialized()
-        val batch=resolutionStore.automationImageBatch(true,afterOrder,afterId,16)
-        if(batch.isEmpty())return E08LearningSlice(afterOrder,afterId,true,false,false,"Current Library visual encoder pass completed.")
+        val agenda=CoreE08RawLearningAgenda(database.writableDatabase,scopeKey)
         var order=afterOrder;var id=afterId
-        for(item in batch){
+        fun eligible(pin:NexusRatingSource)=pin.account==null||pin.account==account
+        fun clear(image:Int){agenda.clear(image);releasePointer(image)}
+        fun process(item:AutomationImageCandidate,targeted:Boolean):E08LearningSlice{
             signal.throwIfCanceled()
             val pin=item.original
-            if((pin.account!=null&&pin.account!=account)||known(item.imageId,pin)){order=item.importedOrder;id=item.imageId;continue}
-            // A conflicting catalogue binding is never usable teaching data.
-            if(nexusArtworkCatalogStore().hasSourceConflict(item.imageId)){order=item.importedOrder;id=item.imageId;continue}
+            fun progress(learned:Boolean,message:String)=E08LearningSlice(
+                if(targeted)order else item.importedOrder,if(targeted)id else item.imageId,
+                false,false,learned,message,deferredProgress=targeted)
+            fun delay(message:String):E08LearningSlice {
+                signal.throwIfCanceled()
+                if(Thread.currentThread().isInterrupted)throw InterruptedException()
+                // An in-flight signed update must not be reparented to an
+                // unrelated source. Only defer failures outside that update.
+                if(!canDefer(item.imageId,pin))return E08LearningSlice(order,id,false,true,false,message)
+                val latest=nexusRatingSource(item.imageId)
+                if(latest==null){clear(item.imageId);return progress(false,"The former Library source is unavailable.")}
+                agenda.defer(item.imageId,CoreE08DeferredLearning.key(item.imageId,latest),System.currentTimeMillis())
+                releasePointer(item.imageId)
+                return progress(false,message+" Other independent Library sources may continue.")
+            }
+            if(!eligible(pin)||known(item.imageId,pin)){clear(item.imageId);return progress(false,"Previously retained or reserved source.")}
+            if(nexusArtworkCatalogStore().hasSourceConflict(item.imageId))
+                return delay("Conflicting catalogue binding remains pending.")
             val record=repository.getImageRecordsByIds(listOf(item.imageId)).singleOrNull()
-                ?:return E08LearningSlice(order,id,false,true,false,"Library entry changed; retrying exact catalogue.")
-            val bytes=pin.bytes?.takeIf{it>0L}
-                ?:return E08LearningSlice(order,id,false,true,false,"Waiting for a verified original extent.")
+                ?:return delay("Library entry changed.")
+            val bytes=pin.bytes?.takeIf{it>0L}?:return delay("Waiting for verified original extent.")
             fun current(){
                 signal.throwIfCanceled()
                 if(Thread.currentThread().isInterrupted||!pin.matchesRevision(nexusRatingSource(item.imageId))||
                     nexusArtworkCatalogStore().hasSourceConflict(item.imageId))throw android.os.OperationCanceledException()
             }
             current()
-            if(record.uri!=pin.uri||record.sizeBytes!=bytes)
-                return E08LearningSlice(order,id,false,true,false,"Library original changed; retained cursor.")
-            // The account-bound catalogue row still names the same remote
-            // object, revision, checksum and grant. A signed native journal
-            // already contains authenticated source crops, so do not fetch
-            // the unchanged full original on every optimizer slice. A fresh
-            // or incomplete enrollment must still copy/verify the original.
+            if(record.uri!=pin.uri||record.sizeBytes!=bytes)return delay("Library original changed.")
+            // A signed retained native journal owns its exact source crops.
+            // Never reopen the original merely to continue a numerical slice.
             val exactRemote=pin.account==account&&pin.account!=null&&pin.path!=null&&pin.remoteId!=null&&!pin.checksum.isNullOrBlank()
             val exactLocal=pin.account==null&&pin.sha256?.matches(Regex("[a-f0-9]{64}"))==true
             if(exactRemote||exactLocal){
                 when(resume(pin,::current)){
-                    E08RawDisposition.COMPLETE->{current();return E08LearningSlice(item.importedOrder,item.imageId,false,false,true,"Retained the next visual encoder checkpoint.")}
+                    E08RawDisposition.COMPLETE->{current();clear(item.imageId);return progress(true,"Retained the next visual encoder checkpoint.")}
                     E08RawDisposition.CONTINUE->{current();return E08LearningSlice(order,id,false,false,true,"Continuing from the authenticated visual learning pages…")}
-                    E08RawDisposition.EXCLUDED->{order=item.importedOrder;id=item.imageId;continue}
+                    E08RawDisposition.EXCLUDED->{clear(item.imageId);return progress(false,"Source reserved or technically unsupported.")}
                     null->Unit
                 }
             }
-            val staged=stageAiImageSource(item.imageId,pin.uri,record.filename,bytes,exactReview=true,cancellation=signal)
-            val file=staged.file?:return E08LearningSlice(order,id,false,true,false,"Waiting for the exact Library original.")
+            val staged=try{stageAiImageSource(item.imageId,pin.uri,record.filename,bytes,exactReview=true,cancellation=signal)}
+                catch(failure:Exception){
+                    if(signal.isCanceled||Thread.currentThread().isInterrupted||failure is android.database.sqlite.SQLiteException)throw failure
+                    return delay("Exact Library original temporarily unavailable.")
+                }
+            val file=staged.file?:return delay("Waiting for the exact Library original.")
             try{
                 current()
                 val sha=staged.sha256?.takeIf{it.matches(Regex("[a-f0-9]{64}"))}
-                    ?:error("Original digest unavailable.")
-                require(file.length()==bytes&&(pin.sha256==null||pin.sha256==sha)){"The exact original changed."}
-                when(acquire(E08RawOriginal(file,sha,bytes),::current)){
-                    E08RawDisposition.COMPLETE -> {current();return E08LearningSlice(item.importedOrder,item.imageId,false,false,true,"Retained the next visual encoder checkpoint.")}
-                    E08RawDisposition.CONTINUE -> {current();return E08LearningSlice(order,id,false,false,true,"Learning visual features from this exact original…")}
-                    E08RawDisposition.EXCLUDED -> {order=item.importedOrder;id=item.imageId}
+                    ?:return delay("Verified original digest unavailable.")
+                if(file.length()!=bytes||pin.sha256!=null&&pin.sha256!=sha)return delay("The exact original changed.")
+                return when(acquire(E08RawOriginal(file,sha,bytes),::current)){
+                    E08RawDisposition.COMPLETE->{current();clear(item.imageId);progress(true,"Retained the next visual encoder checkpoint.")}
+                    E08RawDisposition.CONTINUE->{current();E08LearningSlice(order,id,false,false,true,"Learning visual features from this exact original…")}
+                    E08RawDisposition.EXCLUDED->{clear(item.imageId);progress(false,"Source reserved or technically unsupported.")}
                 }
             }finally{file.delete()}
         }
-        return E08LearningSlice(order,id,false,false,false,"Skipped previously retained or independently reserved evidence.")
+        fun targeted(image:Int):E08LearningSlice{
+            val pin=nexusRatingSource(image)
+            if(pin==null){clear(image);return E08LearningSlice(order,id,false,false,false,"Former source no longer available.",deferredProgress=true)}
+            return process(AutomationImageCandidate(image,order,pin),true)
+        }
+        // A current partial source takes precedence over every new source,
+        // including a retry or a source-change event selected after the pass.
+        activeImage?.let{return targeted(it)}
+        val batch=resolutionStore.automationImageBatch(true,afterOrder,afterId,16)
+        for(item in batch){
+            signal.throwIfCanceled()
+            val key=CoreE08DeferredLearning.key(item.imageId,item.original)
+            if(agenda.contains(item.imageId,key)){order=item.importedOrder;id=item.imageId;continue}
+            if(!eligible(item.original)||known(item.imageId,item.original)){
+                clear(item.imageId);order=item.importedOrder;id=item.imageId;continue
+            }
+            // Process one exact original or advance one durable deferral.
+            return process(item,false)
+        }
+        if(batch.isNotEmpty())return E08LearningSlice(order,id,false,false,false,"Reused or deferred prior exact originals.")
+        val changed=CoreOwnerArtworkEvidence.nextSourceChange(database.readableDatabase,afterSourceChange)
+        if(changed!=null){
+            val pin=nexusRatingSource(changed.imageId)
+            if(pin!=null&&agenda.contains(changed.imageId,CoreE08DeferredLearning.key(changed.imageId,pin)))
+                return E08LearningSlice(order,id,false,false,false,"Changed original already has a verified retry.",deferredProgress=true,sourceChangeSequence=changed.sequence)
+            val result=targeted(changed.imageId)
+            return if(result.deferredProgress)result.copy(sourceChangeSequence=changed.sequence)else result
+        }
+        agenda.due(System.currentTimeMillis())?.let{return targeted(it)}
+        val retryAt=agenda.earliest()
+        return if(retryAt!=null)E08LearningSlice(order,id,false,false,false,
+            "Current pass reached its end; deferred originals remain pending.",nextRetryAt=retryAt)
+        else E08LearningSlice(order,id,true,false,false,"Current Library visual encoder pass completed.")
     }
 
     /** Hold both the approval and the catalogue writer fences until the tag

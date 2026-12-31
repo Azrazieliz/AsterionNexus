@@ -67,6 +67,7 @@ internal object NexusE08VisualTraining {
             check(db.insertWithOnConflict("state",null,ContentValues().apply{put("scope",scope);put("name",key);put("value",value)},SQLiteDatabase.CONFLICT_REPLACE)>=0)
         }
         fun set(scope:String,key:String,value:String)=put(writableDatabase,scope,key,value)
+        fun clear(scope:String,key:String){writableDatabase.delete("state","scope=? AND name=?",arrayOf(scope,key))}
         private fun learnedTable(mode:Int)=when(mode){1->"learned";2->"detail_learned";else->"full_learned"}
         private fun sourceTable(mode:Int)=when(mode){1->"source_seen";2->"detail_source_seen";else->"full_source_seen"}
         fun seen(scope:String,sha:String,mode:Int)=readableDatabase.rawQuery("SELECT 1 FROM "+learnedTable(mode)+" WHERE scope=? AND sha=?",arrayOf(scope,sha)).use{it.moveToFirst()}
@@ -205,7 +206,7 @@ internal object NexusE08VisualTraining {
     fun begin(c:Context):String{
         val key=scope(c).key
         val prefs=preferences(c)
-        check(prefs.edit().putBoolean("$key:paused",false).commit())
+        check(prefs.edit().putBoolean("$key:paused",false).putBoolean("$key:automatic",false).commit())
         // A completed visual pass already owns its native parent. Resume
         // an approved pending semantic population directly after process loss.
         if(prefs.getBoolean("$key:complete",false)&&NexusE08SemanticBootstrap.running(c)){
@@ -216,6 +217,26 @@ internal object NexusE08VisualTraining {
         check(edit.putBoolean("$key:running",true).putString("$key:message","Learning from verified Library originals…").commit())
         schedule(c,key,false);return key
     }
+    private fun autoAllowed(c:Context)=com.azrael.pixivdumpsync.AppPower.enabled(c)&&
+        com.ailm.android.runtime.NexusAutomationPolicy.enabled(c,com.ailm.android.runtime.NexusAutomationPolicy.Feature.RECOGNITION)&&
+        NexusInitiativePower.intensiveReady(c)
+    fun isAutomatic(c:Context,key:String)=preferences(c).getBoolean("$key:automatic",false)
+    fun automaticReady(c:Context,key:String)=!isAutomatic(c,key)||autoAllowed(c)
+    /** Re-arm the same exact learning frontier when charging and idle.
+     * Explicit Pause is sticky. A completed pass retains its cursor, so only
+     * new/changed sources or deferred originals acquire numerical work. */
+    fun automatic(c:Context,signal:CancellationSignal){
+        signal.throwIfCanceled()
+        if(!autoAllowed(c))return
+        val key=scope(c).key
+        val prefs=preferences(c)
+        if(prefs.getBoolean("$key:paused",false))return
+        if(!prefs.getBoolean("$key:running",false)){
+            check(prefs.edit().putBoolean("$key:running",true).putBoolean("$key:automatic",true)
+                .putString("$key:message","Continuing incremental visual learning when charging and idle.").commit())
+        }
+        schedule(c,key,false)
+    }
     fun stop(c:Context,key:String){
         preferences(c).edit().putBoolean("$key:running",false).putBoolean("$key:paused",true)
             .putString("$key:message","Paused; signed visual encoder checkpoint retained.").commit()
@@ -223,10 +244,12 @@ internal object NexusE08VisualTraining {
     }
     fun retry(c:Context,key:String){if(status(c,key).running)preferences(c).edit().putString("$key:message",
         "Waiting for the same verified original, working storage or the native learner. The previous checkpoint is preserved.").commit()}
-    fun schedule(c:Context,key:String,again:Boolean){
+    fun schedule(c:Context,key:String,again:Boolean,notBefore:Long?=null){
         val job=OneTimeWorkRequestBuilder<NexusE08VisualTrainingWorker>().setInputData(workDataOf("scope" to key))
             .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true)
-                .setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
+                .setRequiresCharging(isAutomatic(c,key)).setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .apply{if(notBefore!=null)setInitialDelay((notBefore-System.currentTimeMillis()).coerceAtLeast(0L),java.util.concurrent.TimeUnit.MILLISECONDS)}
+            .build()
         WorkManager.getInstance(c).enqueueUniqueWork(WORK+key,if(again)ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP,job)
     }
     private fun acquire(c:Context,scope:Scope,store:Store,sha:String,bytes:Long,file:File?,revision:String,imageId:Int,signal:CancellationSignal,
@@ -238,6 +261,7 @@ internal object NexusE08VisualTraining {
         if(NexusE08SemanticBootstrap.reserved(c,sha))return StandaloneRuntime.E08RawDisposition.EXCLUDED
         fun boundary(){
             current();signal.throwIfCanceled()
+            if(!automaticReady(c,key))throw android.os.OperationCanceledException()
             require(this.scope(c)==scope&&status(c,key).running){"The approved Library changed or training was paused."}
             NexusVisualLessonVault.enforceBoundaries(c,setOf(sha),emptySet(),signal)
             NexusCreatorPersonalVault.enforceBoundaries(c,setOf(sha),emptySet(),signal)
@@ -279,7 +303,7 @@ internal object NexusE08VisualTraining {
             require(cursor.next in 0 until cursor.total&&NexusE08VisualApertures.Coverage(cursor.width,cursor.height,sha).count==cursor.total)
             identity.put("schema","nexus.e08-visual-library-batch/3").put("apertures","complete-original-space/3")
                 .put("first",cursor.next).put("total",cursor.total).put("width",cursor.width).put("height",cursor.height)
-            store.set(key,"source",JSONObject().put("sha",sha).put("bytes",bytes).put("sourceRevision",revision).toString())
+            store.set(key,"source",JSONObject().put("sha",sha).put("bytes",bytes).put("sourceRevision",revision).put("imageId",imageId).toString())
         }else if(!legacy)identity.put("schema","nexus.e08-visual-library-batch/2").put("apertures","original-space/2")
         val binding=p.digest(identity);val id=NexusWritingLibrarySamples.job(binding)
         val inherited=NexusCreatorTraining.componentParentCapacityForJob(c,id,"E08",parent,signal)
@@ -288,7 +312,7 @@ internal object NexusE08VisualTraining {
                 NexusPhoneBudget.automaticStudyMaximum(c.noBackupFilesDir),inherited,signal)
         if(mode<3&&file==null&&old?.optString("job")!=id)return null
         val active=JSONObject().put("job",id).put("maximum",maximum).put("binding",binding)
-            .put("sourceRevision",revision).put("sha",sha).put("bytes",bytes).put("apertures",mode)
+            .put("sourceRevision",revision).put("sha",sha).put("bytes",bytes).put("apertures",mode).put("imageId",imageId)
         if(paired!=null)active.put("pairedRoster",paired)
         position?.let{active.put("first",it.next).put("total",it.total).put("width",it.width).put("height",it.height)}
         store.set(key,"active",active.toString())
@@ -368,8 +392,8 @@ internal object NexusE08VisualTraining {
     }
     fun run(c:Context,key:String,signal:CancellationSignal):StandaloneRuntime.E08LearningSlice?{
         val scope=scope(c)
-        if(scope.key!=key){preferences(c).edit().putBoolean("$key:running",false).putString("$key:message","The connected Library changed. Start Train on the current Library.").commit();return null}
-        if(!status(c,key).running)return null
+        if(scope.key!=key){preferences(c).edit().putBoolean("$key:running",false).putString("$key:message","The connected Library changed; its previous checkpoint is retained.").commit();return null}
+        if(!status(c,key).running||!automaticReady(c,key))return null
         val prefs=preferences(c)
         val next=Store(c).use{store->
             // Existing global-image learning remains the numerical parent.
@@ -381,6 +405,10 @@ internal object NexusE08VisualTraining {
             val mode=prefs.getInt("$key:apertures",1)
             val order=prefs.getLong("$key:order",-1L);val id=prefs.getInt("$key:image",0)
             var revision:String?=null;var imageId=0
+            fun belongs(marker:JSONObject?,image:Int):Boolean=marker!=null&&(
+                marker.optInt("imageId",0)==image||image==imageId&&revision!=null&&marker.optString("sourceRevision")==revision)
+            val activeImage=(store.get(key,"active")?:store.get(key,"source"))?.let(::JSONObject)
+                ?.optInt("imageId",0)?.takeIf{it>0}
             StandaloneRuntime.trainE08RawSlice(order,id,scope.account,signal,{image,pin->
                 imageId=image;revision=p.digest("$image:"+pin.toString())
                 store.seenSource(key,checkNotNull(revision),mode)||pin.sha256?.let{store.seen(key,it,mode)||NexusE08SemanticBootstrap.reserved(c,it)}==true
@@ -393,7 +421,11 @@ internal object NexusE08VisualTraining {
                 else acquire(c,scope,store,sha,active.getLong("bytes"),null,source,imageId,signal,current).also{outcome->
                     if(outcome==StandaloneRuntime.E08RawDisposition.COMPLETE)store.bind(key,source,sha,mode)
                 }
-            }){original,current->
+            },scopeKey=key,afterSourceChange=prefs.getLong("$key:sourceChange",0L),activeImage=activeImage,
+                canDefer={image,_->!belongs(store.get(key,"active")?.let(::JSONObject),image)},
+                releasePointer={image->
+                    for(marker in listOf("active","source"))if(belongs(store.get(key,marker)?.let(::JSONObject),image))store.clear(key,marker)
+                }){original,current->
                 val source=checkNotNull(revision)
                 val outcome=checkNotNull(acquire(c,scope,store,original.sha,original.bytes,original.file,source,imageId,signal,current))
                 if(outcome==StandaloneRuntime.E08RawDisposition.COMPLETE)store.bind(key,source,original.sha,mode)
@@ -405,6 +437,7 @@ internal object NexusE08VisualTraining {
         check(prefs.edit().putLong("$key:order",next.order).putInt("$key:image",next.imageId)
             .putString("$key:message",if(migrate)"Continuing original-detail learning from the retained encoder." else next.message)
             .putBoolean("$key:complete",next.complete&&!migrate)
+            .apply{next.sourceChangeSequence?.let{putLong("$key:sourceChange",it)}}
             .putBoolean("$key:running",!next.complete||migrate).commit())
         return next
     }
@@ -414,13 +447,16 @@ class NexusE08VisualTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
     override fun onStopped(){signal.cancel();super.onStopped()}
     override fun doWork():Result{
         val key=inputData.getString("scope")?:return Result.failure()
+        if(!NexusE08VisualTraining.automaticReady(applicationContext,key))return Result.success()
+        val previousComplete=NexusE08VisualTraining.complete(applicationContext,key)
         val learning=NexusBackgroundLearningDemand.observe(applicationContext,signal)
+        val power=if(NexusE08VisualTraining.isAutomatic(applicationContext,key))NexusInitiativePower.watch(applicationContext,signal)else null
         return try{
             signal.throwIfCanceled()
             learning.promoteIfLong{setForegroundAsync(NexusBackgroundLearningDemand.foreground(applicationContext,key,"E08"))}
             signal.throwIfCanceled()
             val next=NexusE08VisualTraining.run(applicationContext,key,signal)?:run{
-                if(NexusE08VisualTraining.complete(applicationContext,key)){
+                if(NexusE08VisualTraining.complete(applicationContext,key)&&!previousComplete){
                     NexusE08RawApertures.afterRaw(applicationContext,signal)
                     // The initial ordinary vocabulary can start from the
                     // already signed global views with no semantic lessons.
@@ -435,8 +471,8 @@ class NexusE08VisualTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
             }
             if(isStopped)return Result.success()
             if(next.retry)return Result.retry()
-            if(NexusE08VisualTraining.status(applicationContext,key).running)NexusE08VisualTraining.schedule(applicationContext,key,true)
-            else if(next.complete){
+            if(NexusE08VisualTraining.status(applicationContext,key).running)NexusE08VisualTraining.schedule(applicationContext,key,true,next.nextRetryAt)
+            else if(next.complete&&!previousComplete){
                 // This separate feature bank can learn partial owner
                 // semantics before complete decoder/geometry supervision.
                 NexusE08RawApertures.afterRaw(applicationContext,signal)
@@ -448,6 +484,6 @@ class NexusE08VisualTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
             Result.success()
         }catch(e:InterruptedException){Thread.currentThread().interrupt();Result.retry()}
         catch(e:Exception){if(isStopped)Result.success()else{NexusE08VisualTraining.retry(applicationContext,key);Result.retry()}}
-        finally{learning.close()}
+        finally{power?.close();learning.close()}
     }
 }
