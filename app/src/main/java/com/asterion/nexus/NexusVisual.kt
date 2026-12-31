@@ -15,7 +15,7 @@ internal object NexusVisual {
     val silver = AsterionColors.Silver
     val text = AsterionColors.Text
     val muted = AsterionColors.TextMuted
-    val imageBackdrop = AsterionColors.Panel
+    val imageBackdrop = canvas
     val accent = AsterionColors.Accent
     val selected = AsterionColors.Selected
     val error = AsterionColors.Error

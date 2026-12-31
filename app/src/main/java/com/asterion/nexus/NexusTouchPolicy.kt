@@ -76,3 +76,24 @@ internal class NexusImageContact(private val touchSlop:Float){
         return owned
     }
 }
+
+/** One completed vertical reverse contact may reveal floating chrome. The
+ * total travelled distance (not final displacement) rejects long or returning
+ * drags. A fling and a competing horizontal or multi-touch gesture disqualify
+ * the contact permanently. No result is published before release. */
+internal class NexusChromeScrollContact(private val density:Float) {
+    private var reverse=0f
+    private var forward=0f
+    private var horizontal=0f
+    private var cancelled=false
+    fun begin(){reverse=0f;forward=0f;horizontal=0f;cancelled=false}
+    fun cancel(){cancelled=true}
+    fun fling(){cancelled=true}
+    fun motion(x:Float,y:Float){
+        if(!x.isFinite()||!y.isFinite()||density<=0f){cancel();return}
+        horizontal+=abs(x)/density
+        if(y>0f)reverse+=y/density else forward-=y/density
+    }
+    fun hide()=forward>4f||reverse>84f||horizontal>12f
+    fun release()=!cancelled&&reverse in 12f..84f&&forward<=4f&&horizontal<=12f
+}

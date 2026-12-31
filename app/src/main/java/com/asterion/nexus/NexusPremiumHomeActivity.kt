@@ -44,6 +44,12 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.unit.Velocity
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -230,6 +236,18 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         if(NexusNavigationFrame.isLibraryBrowser(current))
             destinationContext.edit().putString("primary_library",current.encode()).apply()
     }
+    private fun rememberDestinationTrail(current:NexusNavigationFrame){
+        val destination=NexusNavigationFrame.destination(current.section)
+        val frames=NexusNavigationFrame.destinationTrail(current.section,routeHistory)
+        destinationContext.edit().putString("trail:"+destination,NexusNavigationFrame.encodeTrail(frames)).apply()
+    }
+    private fun loadDestinationTrail(target:NexusNavigationFrame){
+        val destination=NexusNavigationFrame.destination(target.section)
+        val frames=NexusNavigationFrame.destinationTrail(target.section,
+            NexusNavigationFrame.decodeTrail(destinationContext.getString("trail:"+destination,"[]").orEmpty()))
+        routeHistory.clear()
+        routeHistory.addAll(frames)
+    }
     private fun navigate(requestedRoute:String){
         val route=NexusNavigationFrame.activeSection(requestedRoute)
         if(route==activeSection)return
@@ -239,7 +257,14 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         rememberDestination(previous)
         val retained=if(from!=to)NexusNavigationFrame.decode(destinationContext.getString(to,"").orEmpty())else null
         val target=NexusNavigationFrame.explicitRoute(previous,route,retained)
-        recordFrame()
+        if(from==to)recordFrame()
+        else{
+            rememberPrimaryLibrary(previous)
+            rememberDestinationTrail(previous)
+            loadDestinationTrail(target)
+            val former=retained?.takeIf{it!=target&&NexusNavigationFrame.destination(it.section)==to}
+            if(former!=null&&routeHistory.lastOrNull()!=former)routeHistory.add(former)
+        }
         restore(target)
     }
     private fun switchDestination(fallback:String){
@@ -254,7 +279,12 @@ class NexusPremiumHomeActivity : ComponentActivity() {
             NexusNavigationFrame.resumeDestination(requested,saved)
         }
         rememberDestination(current)
-        if(target!=current){recordFrame();restore(target)}
+        if(target!=current){
+            rememberPrimaryLibrary(current)
+            rememberDestinationTrail(current)
+            loadDestinationTrail(target)
+            restore(target)
+        }
     }
     private fun changeStorage(cloud:Boolean,account:String){
         val target=frame().copy(section="Library",cloud=true,account=account,query="",search=false,focus=null)
@@ -277,8 +307,18 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     private fun returnToPrevious():Boolean{
         val previous=if(routeHistory.isEmpty())null else routeHistory.removeAt(routeHistory.lastIndex)
         val current=frame()
-        val target=current.returnTarget(previous,::rememberDestination)?:return false
+        val target=if(previous!=null)current.returnTarget(previous,::rememberDestination) else
+            if(NexusNavigationFrame.destination(current.section)=="Library")current.returnTarget(null,::rememberDestination)
+            else NexusNavigationFrame.primaryLibrary(current,
+                NexusNavigationFrame.decode(destinationContext.getString("primary_library","").orEmpty()),
+                NexusNavigationFrame.decode(destinationContext.getString("Library","").orEmpty()))
+        if(target==null)return false
         rememberPrimaryLibrary(current)
+        if(NexusNavigationFrame.destination(current.section)!=NexusNavigationFrame.destination(target.section)){
+            rememberDestination(current)
+            rememberDestinationTrail(current)
+            loadDestinationTrail(target)
+        }
         restore(target)
         return true
     }
@@ -457,7 +497,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
             // last destination separately so its ordinary menu resumes it.
             // A recreated task (savedInstanceState) keeps its exact screen.
             val prior=frame()
-            if(!retiredCollection)rememberDestination(prior)
+            if(!retiredCollection){rememberDestination(prior);rememberDestinationTrail(prior)}
             val gallery=NexusNavigationFrame.primaryLibrary(if(retiredCollection)prior.copy(section="Home") else prior,
                 NexusNavigationFrame.decode(destinationContext.getString("primary_library","").orEmpty()),
                 NexusNavigationFrame.decode(destinationContext.getString("Library","").orEmpty()))
@@ -466,7 +506,12 @@ class NexusPremiumHomeActivity : ComponentActivity() {
             cloudMedia=true;cloudAccountScope=gallery.account
             query=gallery.query;showSearch=gallery.search
             websiteFocus=null;downloadFocus="Board";registeredView=NexusRegisteredView()
-            routeHistory.clear()
+            loadDestinationTrail(gallery)
+        }else{
+            // Historical saved trails may mix system switches. Preserve only
+            // this system's own stack; the other system histories are durable.
+            val destination=NexusNavigationFrame.destination(activeSection)
+            routeHistory.removeAll{NexusNavigationFrame.destination(it.section)!=destination}
         }
         if(savedInstanceState!=null){
             // Never replay an old launch Intent over a later filter or retry.
@@ -494,6 +539,8 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         WindowCompat.getInsetsController(window,window.decorView).apply{
             isAppearanceLightStatusBars=false
             isAppearanceLightNavigationBars=false
+            systemBarsBehavior=WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsetsCompat.Type.systemBars())
         }
         coldLaunch=NexusColdLaunch.claim(intent,savedInstanceState!=null,activeSection)
         if(android.os.Build.VERSION.SDK_INT>=31){
@@ -681,6 +728,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     private fun persistNavigation(trail:String=NexusNavigationFrame.encodeTrail(routeHistory)){
         rememberDestination(frame())
         rememberPrimaryLibrary(frame())
+        rememberDestinationTrail(frame())
         navigation.edit().putString("section",activeSection).putString("category",category)
             .putString("registered_view",registeredView.takeIf{it.active}?.encode())
             .putString("query",query).putBoolean("cloud_media",cloudMedia)
@@ -959,6 +1007,13 @@ private fun NexusHome(
     }
     var chromeVisible by remember{mutableStateOf(true)}
     var afterMovement by remember{mutableStateOf(false)}
+    var contextualChrome by remember(section){mutableStateOf(false)}
+    var galleryRoot by remember(section){mutableStateOf(true)}
+    var gallerySettings by rememberSaveable{mutableStateOf(false)}
+    val chromeDensity=androidx.compose.ui.platform.LocalDensity.current.density
+    val scrollContact=remember(chromeDensity){NexusChromeScrollContact(chromeDensity)}
+    var pendingReverse by remember{mutableIntStateOf(0)}
+    var reverseGeneration by remember{mutableIntStateOf(0)}
     // Only the idle timer observes these. Starting a press must not force a
     // fresh composition of the entire workspace under the user's finger.
     var interaction by remember{mutableIntStateOf(0)}
@@ -1027,7 +1082,7 @@ private fun NexusHome(
         if(showMore&&sectionMenuTarget.ifEmpty{destination}==target)showMore=false
         else openSections(target)
     }
-    val hasSearchAction=destination=="Library"&&section!="Library:Search"&&section!="Library:Series"||destination=="Downloading"&&section!="Search"
+    val hasSearchAction=destination=="Library"||destination=="Downloading"&&section!="Search"
     val context=NexusNavigationFrame.visibleChoice(section)
     var specialistOrigin by rememberSaveable{mutableStateOf("")}
     fun openSpecialist(route:String){
@@ -1079,6 +1134,7 @@ private fun NexusHome(
     // Close contextual navigation first. Back must not become a chrome toggle.
     androidx.activity.compose.BackHandler{
         when{
+            gallerySettings->gallerySettings=false
             showMore->showMore=false
              showTools->{showTools=false;toolGroup=""}
             searchSession->closeFolderSearch()
@@ -1092,65 +1148,52 @@ private fun NexusHome(
     LaunchedEffect(navigationKey){
         if(navigationKey>0){
             revealFolderActions();toolGroup=""
-            if(compactHome){showMore=false;showTools=!showTools}
-            else toggleSections(destination)
+            if(destination!="Library")toggleSections(destination)
         }
     }
-    val searchOpen by rememberUpdatedState(showSearch)
-    val popupOpen by rememberUpdatedState(showMore||showTools)
+    val searchOpen by rememberUpdatedState(searchSession)
+    val popupOpen by rememberUpdatedState(showMore||showTools||contextualChrome||gallerySettings)
     val immersiveWorkspace by rememberUpdatedState(immersiveChrome)
-    val scrollObserver=remember{
+    val scrollObserver=remember(scrollContact){
         object:NestedScrollConnection{
             override fun onPostScroll(consumed:Offset,available:Offset,source:NestedScrollSource):Offset{
-                // Only actual content movement can hide the chrome. A
-                // rejected edge drag, zoom or programmatic restore must not
-                // consume the gesture or hide the navigation unexpectedly.
-                if(immersiveWorkspace&&!searchOpen&&!popupOpen&&chromeVisible&&
-                    (kotlin.math.abs(consumed.y)>1f||kotlin.math.abs(consumed.x)>1f)&&
-                    source==NestedScrollSource.UserInput){
-                    // Keep the same hit targets mounted until the entire
-                    // contact ends. A scroll can begin over a floating control
-                    // before its child recognizer decides ownership.
-                    if(inContact)hideAfterContact=true
-                    else{afterMovement=true;chromeVisible=false}
+                if(!immersiveWorkspace||searchOpen||popupOpen)return Offset.Zero
+                if(source==NestedScrollSource.UserInput&&inContact){
+                    scrollContact.motion(consumed.x,consumed.y)
+                    if(scrollContact.hide()){
+                        hideAfterContact=true
+                        afterMovement=true;chromeVisible=false
+                    }
+                } else if(pendingReverse!=0&&(kotlin.math.abs(consumed.y)>1f||kotlin.math.abs(consumed.x)>1f)){
+                    // A fling or programmatic motion cannot reveal controls.
+                    pendingReverse=0
+                    afterMovement=true;chromeVisible=false
                 }
                 return Offset.Zero
             }
+            override suspend fun onPreFling(available:Velocity):Velocity{
+                if(!popupOpen&&!searchOpen&&(kotlin.math.abs(available.x)>60f*chromeDensity||kotlin.math.abs(available.y)>60f*chromeDensity)){
+                    scrollContact.fling()
+                    pendingReverse=0
+                    afterMovement=true;chromeVisible=false
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+    LaunchedEffect(pendingReverse){
+        val generation=pendingReverse
+        if(generation!=0){
+            // The release arrives before all nested-fling callbacks on
+            // some devices. Only expose after the short settling window.
+            kotlinx.coroutines.delay(120L)
+            if(pendingReverse==generation&&!inContact&&!popupOpen&&!searchOpen){pendingReverse=0;requestChrome()}
         }
     }
     LaunchedEffect(section){requestChrome()}
     LaunchedEffect(showSearch,section,searchSession){
         if(searchSession&&!librarySearch)onShowSearch(false)
         if(showSearch){showMore=false;showTools=false;toolGroup="";requestChrome()}
-    }
-    // Settling a scroll is not a request to reopen the immersive controls.
-    // The inward edge gesture, accessibility action and explicit navigation own that transition.
-    val focused=androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
-    val timeout=androidx.compose.ui.platform.LocalAccessibilityManager.current
-        ?.calculateRecommendedTimeoutMillis(4000L,containsIcons=true,containsText=true,containsControls=true)?:4000L
-    LaunchedEffect(section,chromeVisible,showMore,showTools,showSearch,focused,timeout){
-        if(immersiveChrome&&chromeVisible&&!showMore&&!showTools&&!showSearch&&focused){
-            snapshotFlow{interaction to inContact}.collectLatest{(epoch,pressed)->
-                if(!pressed){
-                    kotlinx.coroutines.delay(timeout)
-                    if(!inContact&&epoch==interaction&&!showMore&&!showTools){
-                        afterMovement=false
-                        chromeVisible=false
-                    }
-                }
-            }
-        }
-    }
-    // A one-time cue at the first idle hide, not a permanent tutorial,
-    // header or bottom strip. Never interrupt a scroll, dialog or text entry.
-    LaunchedEffect(immersiveChrome,chromeVisible,focused,showSearch){
-        if(immersiveChrome&&focused&&!showSearch&&!chromeVisible&&!afterMovement&&
-            !navigationPrefs.getBoolean("navigation_reveal_shown_v1",false)){
-            navigationPrefs.edit().putBoolean("navigation_reveal_shown_v1",true).apply()
-            android.widget.Toast.makeText(activity,
-                "Tap empty space or swipe inward just inside either edge for navigation.",
-                android.widget.Toast.LENGTH_LONG).show()
-        }
     }
     @Composable fun RegisteredFilterOptions(close:()->Unit){
         fun done(action:()->Unit){close();action()}
@@ -1177,41 +1220,24 @@ private fun NexusHome(
                 onClick={done{onRegisteredView(registeredView.copy(order=order))}})
         }
     }
-    @Composable fun ViewOptions(compact:Boolean){
+    @Composable fun ViewOptions(){
+        // Gallery has its own enduring settings and inline directory filters.
+        // This legacy systems submenu is never mounted in Gallery.
+        if(destination=="Library")return
         Box{
             fun open(){showMore=false;toolGroup="";showTools=true}
-            if(compact)TextButton(onClick=::open){Text("More")}
-            else NexusFloatingAction("More","Current view options",::open)
+            NexusFloatingAction("Actions","Current view options",::open)
             NexusAnchoredMenu(expanded=showTools,onDismissRequest={showTools=false;toolGroup=""},
                 title=if(toolGroup=="astra")"Astra" else "Current view options",page=toolGroup){
                 fun done(action:()->Unit){showTools=false;toolGroup="";action()}
-                if((!compact&&toolGroup.isEmpty())||toolGroup=="library-options")DropdownMenuItem(
+                if(toolGroup.isEmpty())DropdownMenuItem(
                     text={Text(applicationAudio.label)},enabled=!applicationAudio.saving,
                     onClick={done{applicationAudio.act()}})
                 if(toolGroup.isNotEmpty()){
                     DropdownMenuItem(text={Text("Back")},onClick={toolGroup=""})
                 }
                 if(toolGroup.isEmpty())DropdownMenuItem(text={Text("Settings")},onClick={done{openSpecialist("Core:Settings")}})
-                if(compact&&toolGroup.isEmpty()){
-                    DropdownMenuItem(text={Text("Customize Home")},onClick={done{customizeHome=true}})
-                    DropdownMenuItem(text={Text("Open a file")},onClick={done(onOpenFile)})
-                    DropdownMenuItem(text={Text("Downloads")},onClick={done{select("Downloading","Modules")}})
-                    DropdownMenuItem(text={Text("Core automation")},onClick={done{select("Organising","Activity")}})
-                    DropdownMenuItem(text={Text("External search")},onClick={done{select("Downloading","Search")}})
-                    DropdownMenuItem(text={Text("Library tools")},onClick={toolGroup="library-options"})
-                }else when(toolGroup){
-                    "astra"->contexts.getValue("Astra").forEach{choice->
-                        DropdownMenuItem(text={Text(choice)},onClick={done{select("Astra",choice)}})
-                    }
-                    "filters"->RegisteredFilterOptions{showTools=false;toolGroup=""}
-                    "library"->{
-                        DropdownMenuItem(text={Text("Artwork preference suggestions")},onClick={done{onRoute("Preference suggestions")}})
-                        listOf("Indexed artwork" to "LibraryBrowser","Manage artwork folders" to "FolderBrowser",
-                            "Advanced artwork search" to "AdvancedSearch","Match indexed descriptions" to "SemanticSearch",
-                            "Character recognition history" to "CharacterPage","Series recognition history" to "SeriesPage").forEach{(label,route)->
-                            DropdownMenuItem(text={Text(label)},onClick={done{openSpecialist("Core:"+route)}})
-                        }
-                    }
+                when(toolGroup){
                     "processing"->{
                         DropdownMenuItem(text={Text("Cloud move history")},onClick={done{NexusCloudActions.history(activity)}})
                         listOf("Processing history" to "Logs").forEach{(label,route)->
@@ -1237,21 +1263,17 @@ private fun NexusHome(
     }
 
     @Composable fun ContextActions(){
-        NexusFloatingPill{
-            Row(verticalAlignment=Alignment.CenterVertically){
-                if(hasSearchAction){
-                    NexusFloatingAction("Search",when{
-                        destination!="Library"->"External search"
-                        librarySearch->"Search connected folders"
-                        else->"Search Library"
-                    }){
-                        if(destination!="Library")select("Downloading","Search")
-                        else if(librarySearch){editingSearch=true;onShowSearch(true)}
-                        else onRoute("Library:Search")
-                    }
+        Row(verticalAlignment=Alignment.CenterVertically){
+            if(hasSearchAction){
+                NexusFloatingAction("Search",if(destination=="Library")"Search all Gallery" else "External search"){
+                    if(destination!="Library")select("Downloading","Search")
+                    else if(librarySearch){editingSearch=true;onShowSearch(true)}
+                    else onRoute("Library:Search")
                 }
-                ViewOptions(false)
             }
+            if(destination=="Library"){
+                if(galleryRoot)NexusFloatingAction("Settings","Gallery settings"){gallerySettings=true}
+            }else ViewOptions()
         }
     }
     @Composable fun SectionMenu(target:String){
@@ -1281,23 +1303,21 @@ private fun NexusHome(
         },resume=true)
     }
     @Composable fun DestinationNavigation(){
-        fun closeMenus(){showMore=false;showTools=false;toolGroup=""}
-        NexusFloatingPill{
-            Row(Modifier.horizontalScroll(rememberScrollState())){
-                destinations.zip(listOf("Folder","Organise","Astra","Download")).forEach{(target,mark)->
-                    val active=target==destination
-                    Box{
-                        TextButton(onClick={
-                            if(active&&target!="Library")toggleSections(target)
-                            else if(!active)switchTo(target)
-                        },modifier=Modifier.semantics{selected=active}){
-                            Column(horizontalAlignment=Alignment.CenterHorizontally){
-                                NexusActionMark(mark,if(active)NexusVisual.accent else NexusVisual.muted,20,workspaceLabel(target))
-                                Text(workspaceLabel(target),fontSize=10.sp,color=if(active)NexusVisual.accent else NexusVisual.muted)
-                            }
-                        }
-                        if(target!="Library")SectionMenu(target)
+        Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),
+            horizontalArrangement=Arrangement.SpaceEvenly,verticalAlignment=Alignment.CenterVertically){
+            destinations.zip(listOf("Gallery","Automation","Astra","Download")).forEach{(target,mark)->
+                val active=target==destination
+                Box{
+                    Column(Modifier.size(56.dp,56.dp).clickable(onClickLabel=workspaceLabel(target)){
+                        if(active&&target!="Library")toggleSections(target)
+                        else if(!active)switchTo(target)
+                    }.semantics{selected=active},horizontalAlignment=Alignment.CenterHorizontally,
+                        verticalArrangement=Arrangement.Center){
+                        NexusActionMark(mark,if(active)NexusVisual.accent else NexusVisual.text,25,workspaceLabel(target))
+                        Spacer(Modifier.height(6.dp))
+                        Canvas(Modifier.size(4.dp)){if(active)drawCircle(NexusVisual.accent)}
                     }
+                    if(target!="Library")SectionMenu(target)
                 }
             }
         }
@@ -1305,7 +1325,11 @@ private fun NexusHome(
     // Action rows in Astra, Review, Suggestions and Downloads are part of
     // the workspace, not floating media overlays. Never unmount those rows
     // when the user scrolls across a button rail, or while a menu is open.
-    CompositionLocalProvider(LocalNexusChromeVisible provides (!showSearch&&(!librarySearch||fixedLibraryChrome||chromeVisible)),
+    val setContextualChrome:(Boolean)->Unit=remember(section){{contextualChrome=it}}
+    val setGalleryRoot:(Boolean)->Unit=remember(section){{galleryRoot=it}}
+    CompositionLocalProvider(LocalNexusContextualChrome provides setContextualChrome,
+        LocalNexusGalleryRoot provides setGalleryRoot,
+        LocalNexusChromeVisible provides (!searchSession&&(!librarySearch||fixedLibraryChrome||chromeVisible)),
         LocalNexusRequestChrome provides revealFolderActions,
         LocalNexusContentInteraction provides {
             if(immersiveWorkspace&&!searchOpen&&!showMore&&!showTools&&chromeVisible){
@@ -1315,15 +1339,15 @@ private fun NexusHome(
         }){
     // Measure both pills and content inside the same system/cutout viewport.
     // Original viewer windows remain independently immersive.
-    BoxWithConstraints(Modifier.fillMaxSize().background(CanvasColor).safeDrawingPadding()
-        .pointerInput(section,showSearch,immersiveChrome){
-            if(immersiveChrome&&!showSearch)awaitEachGesture{
+    BoxWithConstraints(Modifier.fillMaxSize().background(CanvasColor)
+        .pointerInput(section,searchSession,immersiveChrome){
+            if(immersiveChrome&&!searchSession)awaitEachGesture{
                 val down=awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
                 inContact=true
+                pendingReverse=0
+                scrollContact.begin()
                 hideAfterContact=false
                 var released=false
-                var horizontalAvailable=true
-                var switched=false
                 try{
                     val startedVisible=chromeVisible
                     // Final pass lets scroll/pager/AndroidView recognizers get
@@ -1335,25 +1359,17 @@ private fun NexusHome(
                     do{
                         val event=awaitPointerEvent(PointerEventPass.Final)
                         val point=event.changes.singleOrNull()
-                        if(point==null||point.id!=down.id||showMore||showTools||startedVisible!=chromeVisible){
-                            gesture.cancel();horizontalAvailable=false
+                        if(point==null||point.id!=down.id||popupOpen||startedVisible!=chromeVisible){
+                            gesture.cancel();if(point==null||point.id!=down.id||popupOpen)scrollContact.cancel()
                         }else{
                             val delta=point.position-down.position
-                            if(point.isConsumed)horizontalAvailable=false
-                            if(horizontalAvailable&&(startedVisible||down.position.x in 24.dp.toPx()..(size.width-24.dp.toPx()))&&!switched&&!point.pressed&&kotlin.math.abs(delta.x)>96.dp.toPx()&&kotlin.math.abs(delta.x)>2*kotlin.math.abs(delta.y)){
-                                val next=destinations.indexOf(destination)+(if(delta.x<0)1 else -1)
-                                destinations.getOrNull(next)?.let{point.consume();switched=true;switchTo(it)}
-                            }
                             when(gesture.observe(delta.x,delta.y,point.uptimeMillis-down.uptimeMillis,
                                 point.isConsumed,point.pressed,
                                 event.type==androidx.compose.ui.input.pointer.PointerEventType.Release,
-                                allowInward=!startedVisible)){
-                                NexusNavigationGesture.Action.INWARD->{
-                                    // Cancel a pending tile click only after the
-                                    // child has declined this actual edge drag.
-                                    point.consume()
-                                    requestChrome()
-                                }
+                                allowInward=false)){
+                                // All horizontal motion stays with the child. The
+                                // historical inward action is not granted by this shell.
+                                NexusNavigationGesture.Action.INWARD->Unit
                                 NexusNavigationGesture.Action.EMPTY_TAP->{
                                     if(startedVisible){afterMovement=true;chromeVisible=false}
                                     else requestChrome()
@@ -1366,7 +1382,11 @@ private fun NexusHome(
                     }while(event.changes.any{it.pressed})
                 }finally{
                     inContact=false
-                    if(released&&hideAfterContact&&!showMore&&!showTools){
+                    if(released&&!popupOpen&&scrollContact.release()){
+                        reverseGeneration++
+                        if(reverseGeneration==0)reverseGeneration++
+                        pendingReverse=reverseGeneration
+                    }else if(released&&hideAfterContact&&!popupOpen){
                         afterMovement=true;chromeVisible=false
                     }
                     hideAfterContact=false
@@ -1381,38 +1401,38 @@ private fun NexusHome(
             if(destination!="Astra"&&!showSearch)add(CustomAccessibilityAction("Open Astra"){
                 switchTo("Astra");true
             })
-            if(destination!="Astra")add(CustomAccessibilityAction("Open current view options"){
-                revealFolderActions();showMore=false;toolGroup="";showTools=true;true
+            if(destination!="Astra")add(CustomAccessibilityAction(if(destination=="Library")"Open Gallery settings" else "Open current view options"){
+                revealFolderActions();showMore=false;toolGroup=""
+                if(destination=="Library")gallerySettings=true else showTools=true
+                true
             })
         }}){
         val stackedChrome=maxWidth<520.dp
         // In immersive workspaces the pills float, without resizing content
         // during a gesture. Library instead reserves a permanent bottom row.
-        Column(Modifier.fillMaxSize().nestedScroll(scrollObserver)){
-            if(librarySearch&&showSearch){
-                LaunchedEffect(Unit){searchFocus.requestFocus()}
-                OutlinedTextField(value=query,onValueChange=onQuery,singleLine=true,
-                    placeholder={Text("Search Library",fontSize=14.sp)},
-                    keyboardOptions=KeyboardOptions(imeAction=androidx.compose.ui.text.input.ImeAction.Search),
-                    keyboardActions=KeyboardActions(onSearch={revealFolderActions()},onDone={revealFolderActions()}),
-                    leadingIcon={IconButton(onClick=revealFolderActions){
-                        NexusActionMark("Search",MutedColor,18,"Show results and folder actions")
-                    }},
-                    trailingIcon={IconButton(onClick=::closeFolderSearch){
-                        NexusActionMark("Close",MutedColor,18,"Close search")
-                    }},modifier=Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=2.dp).focusRequester(searchFocus),
-                    shape=RoundedCornerShape(15.dp))
-            }else if(librarySearch&&searchSession){
-                Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
-                    Row(Modifier.weight(1f).heightIn(min=48.dp)
-                        .clickable(onClickLabel="Edit folder search"){editingSearch=true}
-                        .padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically,
-                        horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                        NexusActionMark("Search",SilverColor,18)
-                        Text(query,Modifier.weight(1f),fontSize=14.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+        val workspaceInsets=when{
+            searchSession->Modifier.imePadding().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+            destination!="Library"->Modifier.safeDrawingPadding()
+            else->Modifier
+        }
+        Column(Modifier.fillMaxSize().then(workspaceInsets).nestedScroll(scrollObserver)){
+            if(librarySearch&&searchSession){
+                Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)).padding(horizontal=20.dp)){
+                    Row(Modifier.fillMaxWidth().heightIn(min=56.dp),verticalAlignment=Alignment.CenterVertically){
+                        NexusFloatingAction("Back","Back to preceding Gallery location",::closeFolderSearch)
+                        BasicTextField(value=query,onValueChange=onQuery,singleLine=true,
+                            textStyle=TextStyle(color=NexusVisual.text,fontSize=18.sp),
+                            cursorBrush=SolidColor(NexusVisual.accent),
+                            keyboardOptions=KeyboardOptions(imeAction=androidx.compose.ui.text.input.ImeAction.Search),
+                            keyboardActions=KeyboardActions(onSearch={focus.clearFocus();editingSearch=false}),
+                            modifier=Modifier.weight(1f).focusRequester(searchFocus),
+                            decorationBox={field->Box{if(query.isEmpty())Text("Search Gallery",color=NexusVisual.muted,fontSize=18.sp);field()}})
+                        NexusFloatingAction("Close","Clear search"){onQuery("");editingSearch=true;searchFocus.requestFocus()}
                     }
-                    IconButton(onClick=::closeFolderSearch){NexusActionMark("Close",MutedColor,18,"Clear folder search")}
+                    Box(Modifier.fillMaxWidth().height(0.5.dp).background(NexusVisual.border))
+                    Text("GALLERY",Modifier.padding(top=22.dp,bottom=12.dp),fontSize=11.sp,letterSpacing=1.5.sp,color=NexusVisual.muted)
                 }
+                LaunchedEffect(searchSession){if(editingSearch)searchFocus.requestFocus()}
             }
             workspaceStates.SaveableStateProvider(section+":"+cloudMedia+":"+effectiveCloudScope){
             if(destination=="Astra"){
@@ -1437,11 +1457,14 @@ private fun NexusHome(
                     else navigationPrefs.edit().putString(seriesRouteKey,org.json.JSONArray(listOf(seriesAccount,folder,seriesFilter)).toString()).apply()
                 }
                 val physicalState=rememberSaveableStateHolder()
+                val seriesState=rememberSaveableStateHolder()
                 Box(Modifier.weight(1f).fillMaxWidth()){
-                    if(seriesFolder!=null){
+                    if(seriesFolder!=null&&!searchSession){
                         androidx.activity.compose.BackHandler { seriesFolder=null }
-                        NexusSeriesLibrary(Modifier.fillMaxSize(),seriesAccount,previewEnabled,onWorkspaceOpen,
-                            folderPath=seriesFolder, onClose={seriesFolder=null},filterDraft=seriesFilter,filenameQuery=query)
+                        seriesState.SaveableStateProvider("virtual:"+seriesAccount+":"+seriesFolder){
+                            NexusSeriesLibrary(Modifier.fillMaxSize(),seriesAccount,previewEnabled,onWorkspaceOpen,
+                                folderPath=seriesFolder, onClose={seriesFolder=null},filterDraft=seriesFilter,filenameQuery="")
+                        }
                     }else physicalState.SaveableStateProvider("physical"){NexusCloudMediaPane(category,query,previewEnabled,effectiveCloudScope,onWorkspaceOpen,
                         handoff=homeHandoff,onCategory=onCategory,onAccount={scope->onStorage(true,scope)},requestedFolder=requestedFolder,
                         onFolderRequestConsumed={requestedFolderState=emptyList()},
@@ -1480,6 +1503,10 @@ private fun NexusHome(
                 val selectionLookup=remember(selected){selected.toHashSet()}
                 var picking by rememberSaveable(currentScope){mutableStateOf(false)}
                 val selecting=picking||selectionState.active
+                DisposableEffect(selecting){
+                    setContextualChrome(selecting)
+                    onDispose{setContextualChrome(false)}
+                }
                 androidx.activity.compose.BackHandler(enabled=selecting){
                     picking=false;selected=emptyList()
                 }
@@ -1688,34 +1715,42 @@ private fun NexusHome(
             }
 
         }
-        AnimatedVisibility(visible=immersiveChrome&&!showSearch&&chromeVisible,
-            modifier=Modifier.align(Alignment.BottomStart).padding(8.dp),
-            enter=fadeIn(tween(100)),exit=androidx.compose.animation.ExitTransition.None){DestinationNavigation()}
-        AnimatedVisibility(visible=immersiveChrome&&!showSearch&&chromeVisible,
-            modifier=Modifier.align(Alignment.BottomEnd)
-                .padding(start=8.dp,end=8.dp,bottom=if(stackedChrome)78.dp else 8.dp),
+        AnimatedVisibility(visible=immersiveChrome&&!searchSession&&chromeVisible&&!contextualChrome&&!gallerySettings,
+            modifier=Modifier.align(Alignment.BottomCenter),
+            enter=fadeIn(tween(100)),exit=androidx.compose.animation.ExitTransition.None){
+            Box(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent,CanvasColor.copy(alpha=.88f))))
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom+WindowInsetsSides.Horizontal))
+                .padding(top=20.dp,bottom=18.dp)){DestinationNavigation()}
+        }
+        AnimatedVisibility(visible=immersiveChrome&&!searchSession&&chromeVisible&&!contextualChrome&&!gallerySettings,
+            modifier=Modifier.align(Alignment.TopEnd)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top+WindowInsetsSides.Horizontal))
+                .padding(start=8.dp,end=if(destination=="Library"&&!galleryRoot)48.dp else 8.dp,top=10.dp),
             enter=fadeIn(tween(100)),exit=androidx.compose.animation.ExitTransition.None){ContextActions()}
+        if(gallerySettings){
+            // The owning settings composable retains its display preferences.
+            NexusGallerySettings(onClose={gallerySettings=false;requestChrome()})
+        }
+
     }
     }
 }
 
 internal val LocalNexusChromeVisible=compositionLocalOf{true}
+internal val LocalNexusContextualChrome=staticCompositionLocalOf<(Boolean)->Unit>{{}}
+internal val LocalNexusGalleryRoot=staticCompositionLocalOf<(Boolean)->Unit>{{}}
 internal val LocalNexusRequestChrome=staticCompositionLocalOf<()->Unit>{{}}
 internal val LocalNexusContentInteraction=staticCompositionLocalOf<()->Unit>{{}}
 
 @Composable
 internal fun NexusFloatingPill(modifier:Modifier=Modifier,content:@Composable RowScope.()->Unit){
-    Surface(modifier=modifier,shape=RoundedCornerShape(28.dp),
-        color=NexusVisual.panel.copy(alpha=.98f),shadowElevation=2.dp,
-        border=BorderStroke(.6.dp,NexusVisual.border)){
-        Row(verticalAlignment=Alignment.CenterVertically,content=content)
-    }
+    Row(modifier,verticalAlignment=Alignment.CenterVertically,content=content)
 }
 
 @Composable
 internal fun NexusFloatingAction(name:String,description:String,onClick:()->Unit){
     IconButton(onClick=onClick,modifier=Modifier.size(48.dp)){
-        NexusActionMark(name,NexusVisual.text,21,description)
+        NexusActionMark(name,NexusVisual.text,24,description)
     }
 }
 
@@ -1726,15 +1761,36 @@ internal fun NexusActionMark(name:String,tint:Color,diameter:Int,description:Str
         val u=size.width/24f
         fun line(x1:Float,y1:Float,x2:Float,y2:Float)=drawLine(tint,
             androidx.compose.ui.geometry.Offset(x1*u,y1*u),androidx.compose.ui.geometry.Offset(x2*u,y2*u),
-            1.8f*u,cap=androidx.compose.ui.graphics.StrokeCap.Round)
+            1.6f*u,cap=androidx.compose.ui.graphics.StrokeCap.Round)
         when(name){
             "Home"->{line(3f,11f,12f,3f);line(12f,3f,21f,11f);line(5f,10f,5f,21f);line(19f,10f,19f,21f);line(5f,21f,19f,21f);line(10f,21f,10f,15f);line(10f,15f,14f,15f);line(14f,15f,14f,21f)}
-            "Organise"->{line(4f,5f,20f,5f);line(4f,12f,20f,12f);line(4f,19f,20f,19f);line(8f,3f,8f,7f);line(16f,10f,16f,14f);line(11f,17f,11f,21f)}
+            "Gallery"->{
+                line(3f,15f,3f,4f);line(3f,4f,16f,4f);line(21f,9f,21f,20f);line(21f,20f,7f,20f)
+                line(3f,17f,10f,9f);line(10f,9f,15f,15f);line(15f,15f,18f,12f);line(18f,12f,21f,15f)
+                drawCircle(tint,1.65f*u,Offset(20f*u,4f*u))
+            }
+            "Automation","Organise"->{
+                val p=androidx.compose.ui.graphics.Path().apply{moveTo(3f*u,15f*u);cubicTo(4f*u,6f*u,17f*u,2f*u,21f*u,6f*u);cubicTo(25f*u,12f*u,13f*u,22f*u,6f*u,20f*u);cubicTo(3f*u,19f*u,2f*u,17f*u,3f*u,15f*u)}
+                drawPath(p,tint,style=androidx.compose.ui.graphics.drawscope.Stroke(1.6f*u,cap=androidx.compose.ui.graphics.StrokeCap.Round))
+                drawCircle(tint,2f*u,Offset(12f*u,12f*u));line(5f,5f,8f,3f);line(17f,21f,20f,19f)
+            }
+            "Settings"->{
+                val p=androidx.compose.ui.graphics.Path()
+                for(i in 0 until 32){val a=i*Math.PI/16;val r=if(i%4==0||i%4==3)9.3f else 10.8f;val x=(12+r*kotlin.math.cos(a)).toFloat()*u;val y=(12+r*kotlin.math.sin(a)).toFloat()*u;if(i==0)p.moveTo(x,y)else p.lineTo(x,y)}
+                p.close();drawPath(p,tint,style=androidx.compose.ui.graphics.drawscope.Stroke(1.6f*u,join=androidx.compose.ui.graphics.StrokeJoin.Round))
+                drawCircle(tint,3.8f*u,Offset(12f*u,12f*u),style=androidx.compose.ui.graphics.drawscope.Stroke(1.6f*u))
+            }
             "Refresh"->{line(5f,10f,7f,5f);line(7f,5f,15f,3f);line(15f,3f,21f,9f);line(21f,9f,17f,9f);line(21f,9f,21f,5f);line(19f,14f,17f,19f);line(17f,19f,9f,21f);line(9f,21f,3f,15f);line(3f,15f,7f,15f)}
-            "Astra"->{line(12f,2f,15f,9f);line(15f,9f,22f,12f);line(22f,12f,15f,15f);line(15f,15f,12f,22f);line(12f,22f,9f,15f);line(9f,15f,2f,12f);line(2f,12f,9f,9f);line(9f,9f,12f,2f)}
-            "Download"->{line(12f,3f,12f,16f);line(6f,10f,12f,16f);line(12f,16f,18f,10f);line(4f,17f,4f,21f);line(4f,21f,20f,21f);line(20f,21f,20f,17f)}
+            "Astra"->{val p=androidx.compose.ui.graphics.Path().apply{
+                moveTo(12f*u,2f*u);quadraticBezierTo(12f*u,10f*u,22f*u,12f*u);quadraticBezierTo(12f*u,13f*u,12f*u,22f*u);quadraticBezierTo(11f*u,13f*u,2f*u,12f*u);quadraticBezierTo(11f*u,10f*u,12f*u,2f*u);close()}
+                drawPath(p,tint,style=androidx.compose.ui.graphics.drawscope.Stroke(1.6f*u,join=androidx.compose.ui.graphics.StrokeJoin.Round))}
+
+            "Download"->{line(12f,2f,12f,16f);line(6f,10f,12f,16f);line(12f,16f,18f,10f);val p=androidx.compose.ui.graphics.Path().apply{moveTo(2f*u,15f*u);quadraticBezierTo(12f*u,30f*u,22f*u,15f*u)};drawPath(p,tint,style=androidx.compose.ui.graphics.drawscope.Stroke(1.6f*u,cap=androidx.compose.ui.graphics.StrokeCap.Round))}
+
             "Menu"->{for(y in listOf(6f,12f,18f))line(4f,y,20f,y)}
-            "Filter"->{line(4f,5f,20f,5f);line(7f,12f,17f,12f);line(10f,19f,14f,19f)}
+            "Filter","Order"->{line(3f,8f,7f,8f);line(11f,8f,21f,8f);line(3f,16f,13f,16f);line(17f,16f,21f,16f);drawCircle(tint,2f*u,Offset(9f*u,8f*u),style=androidx.compose.ui.graphics.drawscope.Stroke(1.6f*u));drawCircle(tint,2f*u,Offset(15f*u,16f*u),style=androidx.compose.ui.graphics.drawscope.Stroke(1.6f*u))}
+            "Actions","More"->{for(x in listOf(5f,12f,19f))drawCircle(tint,1.35f*u,Offset(x*u,12f*u))}
+
             "Review"->{line(4f,12f,9f,17f);line(9f,17f,20f,6f)}
             "Info"->{drawCircle(tint,9f*u,androidx.compose.ui.geometry.Offset(12f*u,12f*u),style=androidx.compose.ui.graphics.drawscope.Stroke(1.7f*u));line(12f,11f,12f,17f);drawCircle(tint,1.1f*u,androidx.compose.ui.geometry.Offset(12f*u,7f*u))}
             "Cloud"->{val p=androidx.compose.ui.graphics.Path().apply{moveTo(6f*u,19f*u);cubicTo(0f*u,19f*u,1f*u,9f*u,7f*u,10f*u);cubicTo(7f*u,2f*u,18f*u,2f*u,18f*u,11f*u);cubicTo(24f*u,11f*u,24f*u,19f*u,18f*u,19f*u);close()};drawPath(p,tint,style=androidx.compose.ui.graphics.drawscope.Stroke(1.7f*u))}

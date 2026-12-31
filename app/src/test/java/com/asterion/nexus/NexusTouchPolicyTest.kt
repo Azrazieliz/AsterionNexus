@@ -47,6 +47,34 @@ class NexusTouchPolicyTest {
         assertEquals(NONE,drift.observe(0f,0f,90L,false,false,true,true))
     }
 
+    @Test fun completedShortReverseRevealsButLongReturningOrFlungMotionDoesNot(){
+        val contact=NexusChromeScrollContact(2f)
+        contact.begin()
+        contact.motion(0f,20f)
+        assertFalse(contact.release())
+        contact.motion(0f,24f)
+        assertTrue(contact.release())
+        assertFalse(contact.hide())
+        contact.fling()
+        assertFalse(contact.release())
+        contact.begin()
+        contact.motion(0f,200f)
+        contact.motion(0f,-156f)
+        assertTrue(contact.hide())
+        assertFalse(contact.release())
+        contact.begin()
+        contact.motion(34f,50f)
+        assertFalse(contact.release())
+        contact.begin()
+        contact.motion(0f,50f)
+        contact.cancel()
+        assertFalse(contact.release())
+        contact.begin()
+        contact.motion(0f,-22f)
+        assertTrue(contact.hide())
+        assertFalse(contact.release())
+    }
+
     @Test fun galleryMetadataDoesNotStealAClaimedOrMultipointerDrag(){
         val stopped=NexusMetadataContact.Action.STOP
         val waiting=NexusMetadataContact.Action.WAIT

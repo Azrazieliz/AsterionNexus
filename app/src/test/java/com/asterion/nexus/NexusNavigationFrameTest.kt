@@ -231,4 +231,18 @@ class NexusNavigationFrameTest {
         val old=NexusNavigationFrame("Library","Books",term+"x",true,"mine",true)
         assertNull(NexusNavigationFrame.decode(old.encode()))
     }
+    @Test fun galleryAndOtherSystemHistoriesNeverBecomeCrossSystemBackEntries(){
+        val gallery=NexusNavigationFrame("Library","All","snow",true,"owner",true)
+        val automation=gallery.copy(section="Activity",query="",search=false)
+        val astra=gallery.copy(section="Astra:Knowledge",query="",search=false)
+        val download=gallery.copy(section="Modules",query="",search=false)
+        val nested=download.copy(section="Download:Books")
+        val history=listOf(gallery,automation,download,astra,nested)
+        assertEquals(listOf(gallery),NexusNavigationFrame.destinationTrail("Library",history))
+        assertEquals(listOf(automation),NexusNavigationFrame.destinationTrail("Activity",history))
+        assertEquals(listOf(astra),NexusNavigationFrame.destinationTrail("Astra:Executables",history))
+        assertEquals(listOf(download,nested),NexusNavigationFrame.destinationTrail("Modules",history))
+        assertEquals(listOf(download,nested),NexusNavigationFrame.destinationTrail("Modules",
+            NexusNavigationFrame.decodeTrail(NexusNavigationFrame.encodeTrail(history))))
+    }
 }

@@ -169,6 +169,14 @@ internal data class NexusNavigationFrame(
         /** Aggregate scope remains aggregate; an explicit account must follow the selected real folder. */
         fun folderAccount(current:String,target:String):String=if(current.isEmpty())current else target
 
+        /** Migration and persistence must retain only the selected system's
+         * trail. Switching systems is a restoration, not a Back entry. */
+        fun destinationTrail(section:String,frames:List<NexusNavigationFrame>):List<NexusNavigationFrame>{
+            val owner=destination(section)
+            return frames.map(NexusNavigationFrame::withoutRetiredCollection)
+                .filter{destination(it.section)==owner}
+        }
+
         fun encodeTrail(frames:List<NexusNavigationFrame>):String=
             org.json.JSONArray(frames.takeLast(40).map{it.encode()}).toString()
         fun decodeTrail(raw:String):List<NexusNavigationFrame> = runCatching{
